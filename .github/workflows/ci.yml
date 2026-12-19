@@ -243,7 +243,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
       - name: Build the Engine crates at the floor
-        run: cargo build --locked -p runvil-engine -p runvil-runtime -p runvil-lua -p runvil-prompt -p runvil-types -p runvil-vfs
+        run: cargo build --locked -p runvil-engine -p runvil-runtime -p runvil-lua -p runvil-prompt -p runvil-markdown -p runvil-engine-types -p runvil-types -p runvil-vfs -p runvil-plugin -p runvil-providers
 
   # The live test that CheapSeek can serve: a Host sends the shipped hello
   # prompt through a real Gateway and the run ends with text. CheapSeek is

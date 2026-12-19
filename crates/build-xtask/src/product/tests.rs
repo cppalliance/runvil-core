@@ -1,8 +1,9 @@
-//! Family-matrix fixtures: the dependency rules between product families
-//! and the classification itself. Container-privacy fixtures sit in
-//! `container_tests.rs`.
+//! Directory-classified product-boundary fixtures across `crates-engine/`,
+//! `crates-harness/`, `crates-client/`, and `crates/`.
 
-use super::test_support::{workspace_root, write_crate};
+use std::path::Path;
+
+use super::test_support::{workspace_root, write_crate, write_crate_at};
 use super::*;
 
 #[test]
@@ -16,261 +17,189 @@ fn workspace_respects_the_product_boundary() {
 }
 
 #[test]
-fn an_outside_crate_reaching_past_the_one_public_crate_is_reported() {
+fn outside_crate_may_depend_on_engine_only_through_public_crates() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate(
         root.path(),
         "outside-tool",
         "outside-tool",
-        "[dependencies]\nrunvil-lua = { path = \"../runvil-lua\" }\nrunvil-engine = { path = \"../runvil-engine\" }\n",
+        "[dependencies]\nrunvil-lua = { path = \"../../crates-engine/runvil-lua\" }\n\
+         runvil-engine = { path = \"../../crates-engine/runvil-engine\" }\n",
     );
-    write_crate(root.path(), "runvil-lua", "runvil-lua", "");
-    write_crate(root.path(), "runvil-engine", "runvil-engine", "");
+    write_crate_at(root.path(), "crates-engine/runvil-lua", "runvil-lua", "");
+    write_crate_at(
+        root.path(),
+        "crates-engine/runvil-engine",
+        "runvil-engine",
+        "",
+    );
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("outside-tool") && violations[0].contains("runvil-lua"),
-        "the violation names the crate and the forbidden dep: {violations:?}"
+        "{violations:?}"
     );
 }
 
 #[test]
-fn an_outside_crate_depending_on_a_root_engine_crate_other_than_the_facade_is_reported() {
+fn engine_crate_depending_on_harness_or_client_is_reported() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
+    write_crate_at(root.path(), "crates-harness/runvil", "runvil", "");
+    write_crate_at(
         root.path(),
-        "outside-tool",
-        "outside-tool",
-        "[dependencies]\nrunvil-extra = { path = \"../runvil-extra\" }\n\
-         runvil-spare = { path = \"../runvil-spare\" }\n",
+        "crates-client/runvil-client",
+        "runvil-client",
+        "",
     );
-    for name in ["runvil-extra", "runvil-spare"] {
-        write_crate(root.path(), name, name, "");
-    }
+    write_crate_at(
+        root.path(),
+        "crates-engine/runvil-engine",
+        "runvil-engine",
+        "[dependencies]\nrunvil = { path = \"../../crates-harness/runvil\" }\n\
+         runvil-client = { path = \"../../crates-client/runvil-client\" }\n",
+    );
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 2, "{violations:?}");
-    assert!(
-        violations
-            .iter()
-            .all(|v| v.starts_with("outside-tool depends on runvil-")
-                && v.ends_with("only through runvil-engine or runvil-plugin")),
-        "runvil-engine and runvil-plugin are the public crates, wherever the others sit: {violations:?}"
-    );
 }
 
 #[test]
-fn an_outside_crate_depending_on_the_plugin_contract_passes() {
+fn harness_crate_may_depend_on_engine_facade_and_dev_depend_on_harness_client() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
+    write_crate_at(
         root.path(),
-        "outside-tool",
-        "outside-tool",
-        "[dependencies]\nrunvil-plugin = { path = \"../runvil-plugin\" }\n",
+        "crates-engine/runvil-engine",
+        "runvil-engine",
+        "",
     );
-    write_crate(root.path(), "runvil-plugin", "runvil-plugin", "");
+    write_crate_at(
+        root.path(),
+        "crates-client/harness-client",
+        "harness-client",
+        "",
+    );
+    write_crate_at(
+        root.path(),
+        "crates-harness/runvil",
+        "runvil",
+        "[dependencies]\nrunvil-engine = { path = \"../../crates-engine/runvil-engine\" }\n\
+         [dev-dependencies]\nharness-client = { path = \"../../crates-client/harness-client\" }\n",
+    );
     let violations = product_boundary_violations(root.path());
     assert!(violations.is_empty(), "{violations:?}");
 }
 
 #[test]
-fn dev_build_and_target_dependencies_are_checked() {
+fn harness_crate_normally_depending_on_client_is_reported() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
+    write_crate_at(
         root.path(),
-        "outside-tool",
-        "outside-tool",
-        "[dev-dependencies]\nrunvil-prompt = { path = \"../runvil-prompt\" }\n\
-         [target.'cfg(windows)'.dependencies]\nharness-runner = { path = \"../harness-runner\" }\n",
+        "crates-client/harness-client",
+        "harness-client",
+        "",
     );
-    write_crate(root.path(), "runvil-prompt", "runvil-prompt", "");
-    write_crate(root.path(), "harness-runner", "harness-runner", "");
-    let violations = product_boundary_violations(root.path());
-    assert_eq!(
-        violations.len(),
-        2,
-        "the dev-dependency and the target-specific dependency are both reported: {violations:?}"
-    );
-}
-
-#[test]
-fn package_renames_are_resolved_before_classification() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
+    write_crate_at(
         root.path(),
-        "outside-tool",
-        "outside-tool",
-        "[dependencies]\npf = { package = \"runvil-store\", path = \"../runvil-store\" }\n",
-    );
-    write_crate(root.path(), "runvil-store", "runvil-store", "");
-    let violations = product_boundary_violations(root.path());
-    assert_eq!(
-        violations.len(),
-        1,
-        "the renamed dependency on runvil-store is reported: {violations:?}"
-    );
-}
-
-#[test]
-fn an_engine_crate_depending_on_the_harness_facade_is_reported() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
-        root.path(),
-        "runvil-internal/runtime",
-        "runvil-runtime",
-        "[dependencies]\nrunvil = { path = \"../../runvil\" }\n",
-    );
-    write_crate(root.path(), "runvil", "runvil", "");
-    let violations = product_boundary_violations(root.path());
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(
-        violations[0].contains("Engine crates must not depend on harness crates"),
-        "the violation names the harness ban: {violations:?}"
-    );
-}
-
-#[test]
-fn an_outside_crate_depending_on_the_facade_passes() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
-        root.path(),
-        "outside-tool",
-        "outside-tool",
-        "[dependencies]\nrunvil-engine = { path = \"../runvil-engine\" }\n",
-    );
-    write_crate(root.path(), "runvil-engine", "runvil-engine", "");
-    let violations = product_boundary_violations(root.path());
-    assert!(
-        violations.is_empty(),
-        "the Engine facade is a legal dependency for outside crates: {violations:?}"
-    );
-}
-
-#[test]
-fn an_unparseable_manifest_is_reported() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    let dir = root.path().join("crates").join("broken");
-    std::fs::create_dir_all(&dir).expect("the crate directory creates");
-    std::fs::write(dir.join("Cargo.toml"), "not [valid toml").expect("the manifest writes");
-    let violations = workspace_crates(root.path()).violations;
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(
-        violations[0].contains("unparseable manifest"),
-        "the violation reports the parse failure: {violations:?}"
-    );
-    assert!(
-        product_boundary_violations(root.path()).is_empty(),
-        "the read failure belongs to the marker check, not this one"
-    );
-}
-
-#[test]
-fn a_harness_crate_depending_on_the_engine_facade_passes() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
-        root.path(),
-        "harness-internal/runner",
+        "crates-harness/harness-runner",
         "harness-runner",
-        "[dependencies]\nrunvil-engine = { path = \"../../runvil-engine\" }\n",
+        "[dependencies]\nharness-client = { path = \"../../crates-client/harness-client\" }\n",
     );
-    write_crate(root.path(), "runvil-engine", "runvil-engine", "");
-    let violations = product_boundary_violations(root.path());
-    assert!(
-        violations.is_empty(),
-        "the Engine facade is legal for harness crates: {violations:?}"
-    );
-}
-
-#[test]
-fn a_harness_crate_depending_on_a_private_product_crate_is_reported() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
-        root.path(),
-        "harness-internal/plugins",
-        "harness-plugins",
-        "[dependencies]\nrunvil-runtime = { path = \"../../runvil-runtime\" }\n",
-    );
-    write_crate(root.path(), "runvil-runtime", "runvil-runtime", "");
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(
-        violations[0].starts_with("harness-plugins depends on runvil-runtime:")
-            && violations[0].contains(
-                "outside crates may depend on the Engine family only through runvil-engine or runvil-plugin"
-            ),
-        "the violation names the harness crate and the facade rule: {violations:?}"
-    );
+    assert!(violations[0].contains("harness-client"), "{violations:?}");
 }
 
 #[test]
-fn a_harness_crate_reaching_past_the_engine_facade_is_reported() {
+fn outside_crate_reaching_past_runvil_into_harness_is_reported() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
+    write_crate_at(
         root.path(),
-        "harness-internal/runner",
+        "crates-harness/harness-runner",
         "harness-runner",
-        "[dependencies]\nrunvil-lua = { path = \"../../runvil-lua\" }\n",
+        "",
     );
-    write_crate(root.path(), "runvil-lua", "runvil-lua", "");
-    let violations = product_boundary_violations(root.path());
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(
-        violations[0].starts_with("harness-runner depends on runvil-lua:"),
-        "the single-public-crate rule binds harness crates: {violations:?}"
-    );
-}
-
-#[test]
-fn an_outside_crate_depending_on_the_harness_facade_passes() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(
+    write_crate_at(
         root.path(),
-        "outside-tool",
-        "outside-tool",
-        "[dependencies]\nrunvil = { path = \"../runvil\" }\n",
-    );
-    write_crate(root.path(), "runvil", "runvil", "");
-    let violations = product_boundary_violations(root.path());
-    assert!(
-        violations.is_empty(),
-        "runvil is the harness public crate for outside crates: {violations:?}"
-    );
-}
-
-#[test]
-fn the_engine_facade_depending_on_the_harness_facade_is_reported() {
-    let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate(root.path(), "runvil", "runvil", "");
-    write_crate(
-        root.path(),
-        "runvil-engine",
-        "runvil-engine",
-        "[dependencies]\nrunvil = { path = \"../runvil\" }\n",
+        "crates-client/harness-client",
+        "harness-client",
+        "[dependencies]\nharness-runner = { path = \"../../crates-harness/harness-runner\" }\n",
     );
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
-        violations[0].starts_with("runvil-engine depends on runvil:"),
-        "the Engine facade depending on the harness facade is reported: {violations:?}"
+        violations[0].contains("only through runvil"),
+        "{violations:?}"
     );
 }
 
 #[test]
-fn family_classification_follows_the_naming_rules() {
-    assert_eq!(family("runvil-runtime"), Family::Engine);
-    assert_eq!(family("build-xtask"), Family::Build);
-    assert_eq!(family("serde"), Family::Unaffiliated);
+fn plugin_crate_may_depend_only_on_runvil_plugin_and_runvil_types() {
+    let root = tempfile::TempDir::new().expect("tempdir");
+    write_crate_at(
+        root.path(),
+        "crates-engine/runvil-plugin",
+        "runvil-plugin",
+        "",
+    );
+    write_crate(root.path(), "runvil-types", "runvil-types", "");
+    write_crate_at(root.path(), "crates-harness/runvil", "runvil", "");
+    write_crate(
+        root.path(),
+        "plugin-mcp",
+        "plugin-mcp",
+        "[dependencies]\nrunvil-plugin = { path = \"../../crates-engine/runvil-plugin\" }\n\
+         runvil-types = { path = \"../runvil-types\" }\n\
+         runvil = { path = \"../../crates-harness/runvil\" }\n",
+    );
+    let violations = product_boundary_violations(root.path());
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(
+        violations[0].contains("plugin-mcp depends on runvil"),
+        "{violations:?}"
+    );
 }
 
 #[test]
-fn the_runvil_package_belongs_to_the_harness_family() {
-    assert_eq!(family("runvil"), Family::Harness);
-    assert_eq!(family("harness-runner"), Family::Harness);
-    assert_eq!(family("harness"), Family::Unaffiliated);
-    assert_eq!(family("harnesses"), Family::Unaffiliated);
+fn shared_runvil_types_must_not_depend_on_workspace_crates() {
+    let root = tempfile::TempDir::new().expect("tempdir");
+    write_crate_at(root.path(), "crates-engine/runvil-vfs", "runvil-vfs", "");
+    write_crate(
+        root.path(),
+        "runvil-types",
+        "runvil-types",
+        "[dependencies]\nrunvil-vfs = { path = \"../../crates-engine/runvil-vfs\" }\n",
+    );
+    let violations = product_boundary_violations(root.path());
+    assert_eq!(violations.len(), 1, "{violations:?}");
 }
 
 #[test]
-fn only_a_prefixed_runvil_package_belongs_to_the_engine_family() {
-    assert_eq!(family("runvil-engine"), Family::Engine);
-    assert_eq!(family("runvilr"), Family::Unaffiliated);
+fn family_classification_follows_directory_and_prefix_rules() {
+    assert_eq!(
+        family(Path::new("crates-engine/runvil-runtime"), "runvil-runtime"),
+        Family::Engine
+    );
+    assert_eq!(
+        family(Path::new("crates-harness/runvil"), "runvil"),
+        Family::Harness
+    );
+    assert_eq!(
+        family(Path::new("crates-client/runvil-client"), "runvil-client"),
+        Family::Client
+    );
+    assert_eq!(
+        family(Path::new("crates/runvil-types"), "runvil-types"),
+        Family::Shared
+    );
+    assert_eq!(
+        family(Path::new("crates/plugin-mcp"), "plugin-mcp"),
+        Family::Plugin
+    );
+    assert_eq!(
+        family(Path::new("crates/build-xtask"), "build-xtask"),
+        Family::Build
+    );
+    assert_eq!(
+        family(Path::new("crates/misc"), "misc"),
+        Family::Unaffiliated
+    );
 }

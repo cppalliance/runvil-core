@@ -1,5 +1,4 @@
-//! Shared fixtures for the product-boundary test siblings and the Engine
-//! guards.
+//! Shared fixtures for the product-boundary tests and the Engine guards.
 
 use std::path::{Path, PathBuf};
 
@@ -11,17 +10,22 @@ pub(crate) fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Writes a minimal crate manifest into a fake workspace; `dir_name` may
-/// contain a slash to nest the crate under a container
-/// (`runvil-internal/lua`).
-pub(crate) fn write_crate(root: &Path, dir_name: &str, package: &str, deps: &str) {
-    let dir = root.join("crates").join(dir_name);
+/// Writes a minimal crate manifest into a fake workspace at `<root>/<rel_dir>/`.
+pub(crate) fn write_crate_at(root: &Path, rel_dir: &str, package: &str, deps: &str) {
+    let dir = rel_dir
+        .split('/')
+        .fold(root.to_path_buf(), |path, part| path.join(part));
     std::fs::create_dir_all(&dir).expect("the crate directory creates");
     std::fs::write(
         dir.join("Cargo.toml"),
         format!("[package]\nname = \"{package}\"\n{deps}"),
     )
     .expect("the manifest writes");
+}
+
+/// Writes a minimal crate manifest into `<root>/crates/<dir_name>/`.
+pub(crate) fn write_crate(root: &Path, dir_name: &str, package: &str, deps: &str) {
+    write_crate_at(root, &format!("crates/{dir_name}"), package, deps);
 }
 
 /// Writes a fake workspace root holding each `(path, text)`.
@@ -38,8 +42,8 @@ pub(crate) fn tree(files: &[(&str, &[u8])]) -> tempfile::TempDir {
     root
 }
 
-/// Writes a crate at `crates/<dir>/` holding each `(path, text)` under its
-/// `src/`.
+/// Writes a crate at `<root>/crates/<dir>/` holding each `(path, text)` under
+/// its `src/`.
 pub(crate) fn write_crate_files(root: &Path, dir: &str, files: &[(&str, &str)]) {
     let krate = dir
         .split('/')
@@ -72,7 +76,7 @@ pub(crate) fn assert_line_violation(
 }
 
 /// A fixture root `clippy.toml`: one setting and one `disallowed-methods`
-/// entry for the Engine files to repeat.
+/// entry for the Engine file to repeat.
 pub(crate) const ROOT_CLIPPY_TOML: &str = "allow-unwrap-in-tests = true\n\
     disallowed-methods = [\n    \
     { path = \"std::panic::set_hook\", reason = \"use a returned error instead\" },\n\
@@ -96,15 +100,13 @@ pub(crate) fn engine_clippy_toml(omit: Option<&str>) -> String {
     lines.join("\n") + "\n"
 }
 
-/// Writes [`ROOT_CLIPPY_TOML`] at `root` and a passing Engine
-/// `clippy.toml` at each Engine location the guard requires.
+/// Writes [`ROOT_CLIPPY_TOML`] at `root` and a passing Engine `clippy.toml`
+/// at `crates-engine/clippy.toml`.
 pub(crate) fn write_engine_clippy_tomls(root: &Path) {
     std::fs::write(root.join("clippy.toml"), ROOT_CLIPPY_TOML)
         .expect("the root clippy.toml writes");
-    for dir in ["runvil-internal", "runvil-engine", "runvil-plugin"] {
-        let dir = root.join("crates").join(dir);
-        std::fs::create_dir_all(&dir).expect("the Engine clippy.toml directory creates");
-        std::fs::write(dir.join("clippy.toml"), engine_clippy_toml(None))
-            .expect("the Engine clippy.toml writes");
-    }
+    let dir = root.join(crate::engine_guards::ENGINE_DIR);
+    std::fs::create_dir_all(&dir).expect("the Engine clippy.toml directory creates");
+    std::fs::write(dir.join("clippy.toml"), engine_clippy_toml(None))
+        .expect("the Engine clippy.toml writes");
 }

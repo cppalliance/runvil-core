@@ -23,20 +23,16 @@ const RULE: &str = "doc(hidden) attribute";
 const REQUIRED: &str = "no hidden item in a facade or its container: document it, or make it \
     private or a `detail` function";
 
-/// The Harness facade's container, relative to `crates/`.
-pub(crate) const HARNESS_CONTAINER: &str = "harness-internal";
+/// The top-level Harness family directory, relative to the workspace root.
+pub(crate) const HARNESS_DIR: &str = "crates-harness";
 
-/// The directories the ban covers: every facade crate, then the Engine and
-/// Harness containers, whether or not they exist.
+/// The directories the ban covers: the Engine and Harness family directories,
+/// whether or not they exist.
 fn banned_dirs(root: &Path) -> Vec<PathBuf> {
-    let facades = crate::facade_shape::FACADE_DIRS.iter().map(|parts| {
-        parts
-            .iter()
-            .fold(root.to_path_buf(), |dir, part| dir.join(part))
-    });
-    let containers = [crate::engine_guards::ENGINE_CONTAINER, HARNESS_CONTAINER]
-        .map(|container| root.join("crates").join(container));
-    facades.chain(containers).collect()
+    vec![
+        root.join(crate::engine_guards::ENGINE_DIR),
+        root.join(HARNESS_DIR),
+    ]
 }
 
 /// Runs the ban over every `.rs` file under the facades and their

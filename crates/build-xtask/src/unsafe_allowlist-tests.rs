@@ -21,11 +21,21 @@ fn the_workspace_relaxes_unsafe_code_only_in_its_owned_crates() {
 #[test]
 fn the_owned_crates_may_relax_unsafe_code_and_text_that_spells_it_passes() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    for dir in [
-        "harness-internal/plugin-loader",
-        "harness-internal/test-plugin",
+    for rel in [
+        "crates-harness/harness-plugin-loader",
+        "crates-harness/harness-test-plugin",
+        "crates-client/runvil-client",
     ] {
-        write_crate(root.path(), dir, &[("lib.rs", RELAXES)]);
+        let dir = rel
+            .split('/')
+            .fold(root.path().to_path_buf(), |p, part| p.join(part));
+        std::fs::create_dir_all(dir.join("src")).expect("src dir creates");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{}\"\n", rel.replace('/', "-")),
+        )
+        .expect("manifest writes");
+        std::fs::write(dir.join("src").join("lib.rs"), RELAXES).expect("lib writes");
     }
     write_crate(
         root.path(),

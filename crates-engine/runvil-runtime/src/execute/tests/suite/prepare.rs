@@ -1,0 +1,483 @@
+//! Start tests that reach engine-only items: the separate stores of two
+//! runs over one handle, the caller's role map filling the model set, and
+//! the run's first step refusing an unsatisfiable prompt with the
+//! model-readable notice or running a satisfiable one. The rest of the
+//! suite runs against the `runvil-engine` facade.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
+
+use runvil_engine_types::error::ErrorCode;
+use runvil_engine_types::event::Event;
+use runvil_engine_types::models::{ModelId, ModelInfo, ModelRole, ThinkingMode};
+use runvil_prompt::Prompt;
+use runvil_prompt::test_support::parse_ok;
+use runvil_types::{Completion, CompletionResult, ModelBinding, Temperature};
+use runvil_vfs::VfsRef;
+
+use crate::execute::context::ChainState;
+use crate::execute::tests::context::test_params;
+use crate::execute::{Effect, EffectAnswer, RunParams};
+use crate::test_support::scenario::Scenario;
+use crate::test_support::scripted_chat::{ScriptedChat, text};
+
+/// A prompt declaring no Packs at all.
+const DECLARES_NOTHING: &str = concat!(
+    "---\n",
+    "name: declares-nothing\n",
+    "description: d\n",
+    "runvil: 0\n",
+    "---\n\n",
+    "## Only\n\n",
+    "Done.\n",
+);
+
+#[test]
+fn two_runs_over_one_handle_have_separate_stores() {
+    // Each run writes `paper.md` and a file named after itself, then
+    // lists its store. The two runs take their steps in turn over one
+    // handle, so both are live while both write the one path: each run's
+    // store is its own files under its own claims, so neither write
+    // conflicts, and neither run lists the file the other wrote.
+    let source = runvil_prompt::test_support::prompt(
+        "",
+        &[(
+            "Only",
+            "store.write('paper.md', 'from ' .. args.text)\n\
+             store.write(args.text .. '.md', 'x')\n\
+             return table.concat(store.glob('**'), ',') .. '|' .. store.read('paper.md')",
+        )],
+    );
+    let vfs = VfsRef::default();
+    let start = |text: &str| {
+        Scenario::new(&source)
+            .vfs(vfs.clone())
+            .args(&format!(r#"{{"text":"{text}"}}"#))
+            .start()
+    };
+    let (mut a, mut b) = (start("a"), start("b"));
+    assert!(a.step(), "run a's first step writes `paper.md`");
+    assert!(
+        b.step(),
+        "run b's first step writes `paper.md` while run a is live"
+    );
+    while a.step() | b.step() {}
+    assert_eq!(a.finish().text(), "a.md,paper.md|from a");
+    assert_eq!(b.finish().text(), "b.md,paper.md|from b");
+}
+
+/// The model `name` with the given context window and thinking capability.
+fn model_named(name: &str, context: u32, thinking: ThinkingMode) -> ModelInfo {
+    ModelInfo::new(
+        ModelId::gateway(name).expect("the id is valid"),
+        "A model for the prepare tests",
+        NonZeroU32::new(context).expect("the context window is non-zero"),
+        thinking,
+    )
+}
+
+/// The one current model the caller chose, with the given context window
+/// and thinking capability.
+fn current_model(context: u32, thinking: ThinkingMode) -> ModelInfo {
+    model_named("current", context, thinking)
+}
+
+/// The caller's role map holding `entries`.
+fn role_map(
+    entries: impl IntoIterator<Item = (ModelRole, ModelInfo)>,
+) -> BTreeMap<ModelRole, ModelInfo> {
+    entries.into_iter().collect()
+}
+
+/// A scenario over `source` run under the one current model `model`.
+fn under_model(source: &str, model: ModelInfo) -> Scenario {
+    Scenario::new(source).current_model(model)
+}
+
+/// The aliases of the bindings in `bindings`, in order.
+fn aliases(bindings: &[ModelBinding]) -> Vec<&str> {
+    bindings.iter().map(ModelBinding::alias).collect()
+}
+
+/// A scenario declaring `front` and one section that returns `lua`.
+fn declaring(front: &str, lua: &str) -> Scenario {
+    Scenario::declaring(front, lua)
+}
+
+/// The state a run of `prompt` builds over `params`, as `Run::new` builds
+/// it.
+fn state_of(prompt: &Prompt, params: RunParams) -> ChainState {
+    ChainState::root(Arc::new(prompt.clone()), "{}", params)
+}
+
+/// The refusal notice of `scenario`'s run, after asserting that its first
+/// step failed it as `RequirementsUnmet` with no run events and no
+/// effects.
+#[track_caller]
+fn refusal(scenario: Scenario) -> String {
+    let trace = scenario.run();
+    let error = trace.error();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet, "{error}");
+    assert!(
+        trace.events().is_empty(),
+        "a refused run reports no run events: {:?}",
+        trace.events()
+    );
+    assert!(trace.effects().is_empty(), "a refused run issues nothing");
+    error.to_string()
+}
+
+#[test]
+fn a_one_model_map_gives_all_five_roles_that_model() {
+    let model = model_named("only", 32_000, ThinkingMode::Switchable);
+    let state = state_of(
+        &parse_ok(DECLARES_NOTHING),
+        test_params().with_models(role_map([(ModelRole::Default, model.clone())])),
+    );
+    assert_eq!(state.refusal(), None);
+    let set = state.model_set();
+    let bindings = set.bindings();
+    assert_eq!(
+        aliases(bindings),
+        ["default", "strong", "small", "fast", "creative"],
+        "five bindings in role order, whether or not the prompt declares them"
+    );
+    for binding in bindings {
+        assert_eq!(binding.id(), model.id(), "role {}", binding.alias());
+    }
+}
+
+#[test]
+fn a_map_with_a_strong_entry_gives_strong_that_model_and_the_other_roles_the_default() {
+    let default = model_named("default-model", 32_000, ThinkingMode::Switchable);
+    let strong = model_named("strong-model", 200_000, ThinkingMode::Always);
+    let state = state_of(
+        &parse_ok(DECLARES_NOTHING),
+        test_params().with_models(role_map([
+            (ModelRole::Default, default.clone()),
+            (ModelRole::Strong, strong.clone()),
+        ])),
+    );
+    assert_eq!(state.refusal(), None);
+    for binding in state.model_set().bindings() {
+        let expected = if binding.alias() == "strong" {
+            &strong
+        } else {
+            &default
+        };
+        assert_eq!(binding.id(), expected.id(), "role {}", binding.alias());
+        assert_eq!(
+            binding.context(),
+            expected.context(),
+            "role {}",
+            binding.alias()
+        );
+    }
+}
+
+#[test]
+fn a_context_minimum_above_the_filling_models_refuses_the_run_naming_that_role() {
+    let notice = refusal(
+        declaring("models: { strong: { min_context: 200000 } }", "return 'x'")
+            .current_model(current_model(32_000, ThinkingMode::Switchable)),
+    );
+    assert_eq!(
+        notice,
+        "the environment cannot satisfy this prompt:\n\
+         - role 'strong': requires a context of at least 200000 tokens; \
+         the model filling it provides 32000"
+    );
+
+    let unannotated = ModelInfo::new(
+        ModelId::gateway("stock").expect("a valid model id"),
+        "An unannotated model",
+        None,
+        None,
+    );
+    let notice = refusal(
+        declaring("models: { strong: { min_context: 200000 } }", "return 'x'")
+            .current_model(unannotated),
+    );
+    assert_eq!(
+        notice,
+        "the environment cannot satisfy this prompt:\n\
+         - role 'strong': requires a context of at least 200000 tokens; \
+         the model filling it provides none"
+    );
+}
+
+#[test]
+fn a_thinking_requirement_the_filling_model_fails_refuses_the_run_in_role_order() {
+    let never = model_named("never", 32_000, ThinkingMode::Never);
+    let always = model_named("always", 32_000, ThinkingMode::Always);
+    let notice = refusal(
+        declaring(
+            "models: { strong: { thinking: true }, small: { thinking: false } }",
+            "return 'x'",
+        )
+        .current_model(never)
+        .role_model(ModelRole::Small, always),
+    );
+    assert_eq!(
+        notice,
+        "the environment cannot satisfy this prompt:\n\
+         - role 'strong': requires 'thinking: true'; \
+         the thinking capability of the model filling it is Never\n\
+         - role 'small': requires 'thinking: false'; \
+         the thinking capability of the model filling it is Always"
+    );
+
+    let unannotated = ModelInfo::new(
+        ModelId::gateway("stock").expect("a valid model id"),
+        "An unannotated model",
+        None,
+        None,
+    );
+    let notice = refusal(
+        declaring(
+            "models: { strong: { thinking: true }, small: { thinking: false } }",
+            "return 'x'",
+        )
+        .current_model(unannotated),
+    );
+    assert_eq!(
+        notice,
+        "the environment cannot satisfy this prompt:\n\
+         - role 'strong': requires 'thinking: true'; \
+         the thinking capability of the model filling it is none\n\
+         - role 'small': requires 'thinking: false'; \
+         the thinking capability of the model filling it is none"
+    );
+}
+
+#[test]
+fn a_role_binding_carries_the_description_of_the_model_that_fills_it() {
+    let prompt = parse_ok(&runvil_prompt::test_support::prompt(
+        "models: { strong: {} }",
+        &[("Only", "return 'x'")],
+    ));
+    let state = state_of(
+        &prompt,
+        test_params().with_models(role_map([(
+            ModelRole::Default,
+            current_model(32_000, ThinkingMode::Never),
+        )])),
+    );
+    assert_eq!(state.refusal(), None);
+    let set = state.model_set();
+    let strong = set.binding("strong").expect("the strong role is bound");
+    assert_eq!(strong.description(), "A model for the prepare tests");
+    assert_eq!(set.bindings().len(), 5);
+}
+
+#[test]
+fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
+    let gateway = ScriptedChat::new(vec![text("a"), text("b")]);
+    let trace = declaring(
+        "models: { strong: { thinking: true } }",
+        "
+        models.use('strong')
+        local first = models.infer('one')
+        models.use('fast')
+        return first .. '|' .. models.infer('two')",
+    )
+    .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
+    .chat(&gateway)
+    .run();
+    assert_eq!(trace.text(), "a|b");
+    assert_eq!(trace.reply_turns(), [1, 2]);
+    let thinking: Vec<Option<bool>> = gateway
+        .requests()
+        .iter()
+        .map(|body| body.options.thinking())
+        .collect();
+    assert_eq!(
+        thinking,
+        [Some(true), None],
+        "the strong round asks for thinking and the fast round does not"
+    );
+}
+
+#[test]
+fn a_non_empty_map_without_a_default_entry_leaves_the_roles_empty_and_refuses_the_run() {
+    let strong = model_named("strong-model", 200_000, ThinkingMode::Switchable);
+    let state = state_of(
+        &parse_ok(DECLARES_NOTHING),
+        test_params().with_models(role_map([(ModelRole::Strong, strong.clone())])),
+    );
+    assert!(
+        state.model_set().bindings().is_empty(),
+        "the model set stays empty when the role map has no default"
+    );
+    let notice = refusal(Scenario::new(DECLARES_NOTHING).role_model(ModelRole::Strong, strong));
+    assert_eq!(
+        notice,
+        "the environment cannot satisfy this prompt:\n\
+         - role 'default': requires a model; the caller's role map has no 'default' entry"
+    );
+}
+
+#[test]
+fn an_empty_map_leaves_the_model_set_empty_and_a_model_call_raises_model_required() {
+    let state = state_of(
+        &parse_ok(DECLARES_NOTHING),
+        test_params().with_models(BTreeMap::new()),
+    );
+    assert_eq!(state.refusal(), None);
+    assert!(state.model_set().bindings().is_empty());
+
+    let trace = declaring("", "return models.infer('ping')").run();
+    let error = trace.error();
+    assert_eq!(error.code, ErrorCode::ModelRequired, "{error}");
+    assert!(
+        error.to_string().contains("model binding required"),
+        "{error}"
+    );
+
+    assert_eq!(
+        declaring("", "return 'no model needed'").run().text(),
+        "no model needed"
+    );
+}
+
+#[test]
+fn a_prompt_with_no_models_block_runs_on_the_default_role_and_can_pick_another() {
+    let gateway = ScriptedChat::new(vec![text("a"), text("b")]);
+    let trace = declaring(
+        "",
+        "
+        local first = models.infer('one')
+        models.use('strong')
+        return first .. '|' .. models.infer('two')",
+    )
+    .current_model(model_named("only", 32_000, ThinkingMode::Switchable))
+    .chat(&gateway)
+    .run();
+    assert_eq!(trace.text(), "a|b");
+    assert_eq!(gateway.requested_models(), ["only", "only"]);
+}
+
+#[test]
+fn a_use_of_each_role_runs_its_round_on_the_model_that_fills_the_role() {
+    let gateway = ScriptedChat::new(vec![text("a"), text("b")]);
+    let trace = declaring(
+        "",
+        "
+        models.use('strong')
+        local strong = models.infer('one')
+        models.use('fast')
+        return strong .. '|' .. models.infer('two')",
+    )
+    .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
+    .role_model(
+        ModelRole::Strong,
+        model_named("model-b", 32_000, ThinkingMode::Switchable),
+    )
+    .chat(&gateway)
+    .run();
+    assert_eq!(trace.text(), "a|b");
+    assert_eq!(gateway.requested_models(), ["model-b", "model-a"]);
+}
+
+#[test]
+fn a_strong_round_attributes_its_request_and_its_events_to_the_strong_model() {
+    let requested = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorder = Arc::clone(&requested);
+    let trace = declaring(
+        "",
+        "
+        models.use('strong')
+        return models.infer('ping')",
+    )
+    .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
+    .role_model(
+        ModelRole::Strong,
+        model_named("model-b", 32_000, ThinkingMode::Switchable),
+    )
+    .chat_with(move |effect| {
+        let Effect::Chat { binding, .. } = effect else {
+            panic!("a model round, got {effect:?}");
+        };
+        let requested_name = binding.completion_options().model().to_owned();
+        recorder
+            .lock()
+            .expect("the recorder is not poisoned")
+            .push(requested_name.clone());
+        let completion =
+            Completion::from_result(CompletionResult::Text("pong".to_owned()), requested_name)
+                .expect("a text completion builds");
+        EffectAnswer::Chat(Ok(Box::new(completion)))
+    })
+    .run();
+    assert_eq!(trace.text(), "pong");
+    assert_eq!(
+        *requested.lock().expect("the recorder is not poisoned"),
+        ["model-b"]
+    );
+    let reply_models: Vec<&str> = trace
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Event::AssistantReply { model, .. } => Some(model.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reply_models, ["model-b"]);
+}
+
+/// A scenario over `lua`, with `default` on model A and `strong` on model B.
+fn two_role_scenario(lua: &str) -> Scenario {
+    declaring("", lua)
+        .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
+        .role_model(
+            ModelRole::Strong,
+            model_named("model-b", 32_000, ThinkingMode::Switchable),
+        )
+}
+
+#[test]
+fn a_saved_handle_puts_a_later_round_back_on_its_model() {
+    let gateway = ScriptedChat::new(vec![text("a"), text("b")]);
+    let trace = two_role_scenario(
+        "
+        local prev = models.current()
+        models.use('strong')
+        local first = models.infer('one')
+        models.use(prev)
+        return first .. '|' .. models.infer('two')",
+    )
+    .chat(&gateway)
+    .run();
+    assert_eq!(trace.text(), "a|b");
+    assert_eq!(
+        gateway.requested_models(),
+        ["model-b", "model-a"],
+        "the saved handle returns the section to the default model A"
+    );
+}
+
+#[test]
+fn models_use_of_a_handle_applies_its_options_on_top_of_the_handles_model() {
+    let gateway = ScriptedChat::new(vec![text("a")]);
+    let trace = two_role_scenario(
+        "
+        local prev = models.current()
+        models.use(prev, { temperature = 0.2 })
+        return models.infer('one')",
+    )
+    .chat(&gateway)
+    .run();
+    assert_eq!(trace.text(), "a");
+    assert_eq!(gateway.requested_models(), ["model-a"]);
+    assert_eq!(
+        gateway.requests()[0]
+            .options
+            .temperature()
+            .map(Temperature::get),
+        Some(0.2),
+        "the temperature applies on top of the handle's own binding"
+    );
+}
+#[path = "prepare-refusals.rs"]
+mod refusals;

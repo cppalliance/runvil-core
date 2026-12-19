@@ -10,13 +10,7 @@
 use std::fs;
 use std::path::Path;
 
-const GATEWAY_TOOL_REL: [&str; 5] = [
-    "gateway-client",
-    "crates",
-    "gateway-types",
-    "src",
-    "tool.rs",
-];
+const GATEWAY_TOOL_REL: [&str; 4] = ["crates", "runvil-types", "src", "tool.rs"];
 const PLUGIN_TOOL_REL: [&str; 5] = [
     "runvil-plugin-api",
     "crates",
@@ -25,8 +19,9 @@ const PLUGIN_TOOL_REL: [&str; 5] = [
     "tool_info.rs",
 ];
 
-/// Checks that the sibling `ToolInfo` sources match byte for byte when both
-/// sibling repositories exist beside `root`.
+/// Checks that `crates/runvil-types/src/tool.rs` matches the sibling
+/// `runvil-plugin-api` `ToolInfo` source byte for byte when `runvil-plugin-api`
+/// sits beside `root`.
 #[must_use]
 pub(crate) fn tool_info_sync_violations(root: &Path) -> Vec<String> {
     let Some(parent) = root.parent() else {
@@ -34,7 +29,7 @@ pub(crate) fn tool_info_sync_violations(root: &Path) -> Vec<String> {
     };
     let gateway = GATEWAY_TOOL_REL
         .iter()
-        .fold(parent.to_path_buf(), |acc, part| acc.join(part));
+        .fold(root.to_path_buf(), |acc, part| acc.join(part));
     let plugin = PLUGIN_TOOL_REL
         .iter()
         .fold(parent.to_path_buf(), |acc, part| acc.join(part));

@@ -111,7 +111,15 @@ test("rulebooks use Engine, Harness, Host, and Plugin as the root AGENTS.md defi
 // and strings included. The plain word "Harness" stays allowed for statements
 // that a responsibility belongs to the Harness, which the AGENTS.md rule
 // governs; a pattern cannot tell those apart.
-const ENGINE_ROOTS = ["crates/runvil-engine", "crates/runvil-internal"];
+const ENGINE_ROOTS = [
+  "crates-engine/runvil-engine",
+  "crates-engine/runvil-engine-types",
+  "crates-engine/runvil-lua",
+  "crates-engine/runvil-markdown",
+  "crates-engine/runvil-prompt",
+  "crates-engine/runvil-runtime",
+  "crates-engine/runvil-vfs",
+];
 const ENGINE_TEXT = /\.(rs|md|lua|toml|txt)$/;
 // Externally defined senses that keep a lowercase "harness".
 const ENGINE_HARNESS_ALLOWED = /harness = false|test harness/g;
@@ -149,12 +157,9 @@ test("Engine crates name the caller, never the Host or the Harness's crates and 
 // say a Pack is made for each run, never activated. Comment lines are
 // checked, not code, so a local variable keeps its name.
 const PLUGIN_DOC_DIRS = [
-  "crates/runvil-engine",
-  "crates/runvil-internal",
-  "crates/runvil-plugin",
-  "crates/runvil",
-  "crates/harness-internal",
-  "crates/harness-gateway-client",
+  "crates-engine",
+  "crates-harness",
+  "crates-client/harness-client",
   "crates/plugin-mcp",
 ];
 

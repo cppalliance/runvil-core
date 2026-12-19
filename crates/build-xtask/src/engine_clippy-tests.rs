@@ -1,4 +1,4 @@
-//! The Engine clippy guard over this workspace, plus fixtures that each
+//! The Engine clippy guard over `crates-engine/`, plus fixtures that each
 //! failure case is reported against a fake workspace that otherwise passes.
 
 use std::path::Path;
@@ -6,7 +6,6 @@ use std::path::Path;
 use super::*;
 use crate::product::test_support::{self, workspace_root};
 
-/// Writes `text` at `path`, written with `/`, under `root`.
 fn write(root: &Path, path: &str, text: &str) {
     let file = at(root, path);
     let dir = file.parent().expect("a fixture file has a directory");
@@ -14,28 +13,21 @@ fn write(root: &Path, path: &str, text: &str) {
     std::fs::write(&file, text).expect("the fixture file writes");
 }
 
-/// A fake workspace that passes the guard: the root `clippy.toml`, the
-/// three Engine files, both root Engine crates, and one container crate.
 fn clean_root() -> tempfile::TempDir {
     let root = tempfile::TempDir::new().expect("tempdir");
     test_support::write_engine_clippy_tomls(root.path());
-    for (dir, package) in [
-        ("runvil-engine", "runvil-engine"),
-        ("runvil-plugin", "runvil-plugin"),
-        ("runvil-internal/runtime", "runvil-runtime"),
-    ] {
-        test_support::write_crate(root.path(), dir, package, "");
+    for name in ["runvil-engine", "runvil-plugin", "runvil-runtime"] {
+        let rel = format!("crates-engine/{name}");
+        test_support::write_crate_at(root.path(), &rel, name, "");
         write(
             root.path(),
-            &format!("crates/{dir}/src/lib.rs"),
+            &format!("{rel}/src/lib.rs"),
             "pub struct Live;\n",
         );
     }
     root
 }
 
-/// Asserts the findings, in order: each starts with its file's path, and
-/// any `:<line>:` written after it, and holds each of its fragments.
 fn assert_findings(root: &Path, found: &[String], expected: &[(&str, &[&str])]) {
     assert_eq!(found.len(), expected.len(), "{found:#?}");
     for (finding, (path, fragments)) in found.iter().zip(expected) {
@@ -57,41 +49,40 @@ fn assert_findings(root: &Path, found: &[String], expected: &[(&str, &[&str])]) 
 #[test]
 fn an_engine_crate_resolving_to_another_clippy_toml_is_reported() {
     let root = clean_root();
-    test_support::write_crate(root.path(), "runvil-internal/lua", "runvil-lua", "");
+    test_support::write_crate_at(root.path(), "crates-engine/runvil-lua", "runvil-lua", "");
     write(
         root.path(),
-        "crates/runvil-internal/lua/clippy.toml",
+        "crates-engine/runvil-lua/clippy.toml",
         &test_support::engine_clippy_toml(None),
     );
-    // Clippy reads `.clippy.toml` before `clippy.toml` in one directory.
-    test_support::write_crate(root.path(), "runvil-internal/vfs", "runvil-vfs", "");
+    test_support::write_crate_at(root.path(), "crates-engine/runvil-vfs", "runvil-vfs", "");
     write(
         root.path(),
-        "crates/runvil-internal/vfs/.clippy.toml",
+        "crates-engine/runvil-vfs/.clippy.toml",
         &test_support::engine_clippy_toml(None),
     );
     write(
         root.path(),
-        "crates/runvil-internal/vfs/clippy.toml",
+        "crates-engine/runvil-vfs/clippy.toml",
         &test_support::engine_clippy_toml(None),
     );
     let found = engine_clippy_violations(root.path());
-    let lua_toml = at(root.path(), "crates/runvil-internal/lua/clippy.toml");
-    let vfs_toml = at(root.path(), "crates/runvil-internal/vfs/.clippy.toml");
+    let lua_toml = at(root.path(), "crates-engine/runvil-lua/clippy.toml");
+    let vfs_toml = at(root.path(), "crates-engine/runvil-vfs/.clippy.toml");
     assert_findings(
         root.path(),
         &found,
         &[
             (
-                "crates/runvil-internal/lua/Cargo.toml",
+                "crates-engine/runvil-lua/Cargo.toml",
                 &[
                     "required: the nearest clippy.toml is one of",
-                    "crates/runvil-internal/clippy.toml",
+                    "crates-engine/clippy.toml",
                     &format!("found: {}", lua_toml.display()),
                 ],
             ),
             (
-                "crates/runvil-internal/vfs/Cargo.toml",
+                "crates-engine/runvil-vfs/Cargo.toml",
                 &[&format!("found: {}", vfs_toml.display())],
             ),
         ],
@@ -99,12 +90,12 @@ fn an_engine_crate_resolving_to_another_clippy_toml_is_reported() {
 
     let bare = clean_root();
     std::fs::remove_file(at(bare.path(), "clippy.toml")).expect("the root clippy.toml removes");
-    std::fs::remove_file(at(bare.path(), "crates/runvil-plugin/clippy.toml"))
-        .expect("the plugin clippy.toml removes");
+    std::fs::remove_file(at(bare.path(), "crates-engine/clippy.toml"))
+        .expect("the engine clippy.toml removes");
     let found = engine_clippy_violations(bare.path());
     assert!(
         found.iter().any(|f| f.starts_with(
-            &at(bare.path(), "crates/runvil-plugin/Cargo.toml")
+            &at(bare.path(), "crates-engine/runvil-plugin/Cargo.toml")
                 .display()
                 .to_string()
         ) && f.contains("found: no clippy.toml")),
@@ -117,23 +108,11 @@ fn a_clippy_toml_missing_a_root_entry_is_reported() {
     let root = clean_root();
     write(
         root.path(),
-        "crates/runvil-internal/clippy.toml",
-        &test_support::engine_clippy_toml(Some("std::panic::set_hook")),
-    );
-    write(
-        root.path(),
-        "crates/runvil-plugin/clippy.toml",
-        &test_support::engine_clippy_toml(Some("allow-unwrap-in-tests")),
-    );
-    write(
-        root.path(),
-        "crates/runvil-engine/clippy.toml",
-        &test_support::engine_clippy_toml(None)
-            .replace(
-                "allow-unwrap-in-tests = true",
-                "allow-unwrap-in-tests = false",
-            )
-            .replace("use a returned error instead", "return an error"),
+        "crates-engine/clippy.toml",
+        &test_support::engine_clippy_toml(Some("std::panic::set_hook")).replace(
+            "allow-unwrap-in-tests = true",
+            "allow-unwrap-in-tests = false",
+        ),
     );
     let found = engine_clippy_violations(root.path());
     assert_findings(
@@ -141,29 +120,18 @@ fn a_clippy_toml_missing_a_root_entry_is_reported() {
         &found,
         &[
             (
-                "crates/runvil-internal/clippy.toml",
-                &[
-                    "required: the root clippy.toml's disallowed-methods entry",
-                    "std::panic::set_hook",
-                    "found: no entry",
-                ],
-            ),
-            (
-                "crates/runvil-engine/clippy.toml",
+                "crates-engine/clippy.toml",
                 &[
                     "required: the root clippy.toml's setting `allow-unwrap-in-tests = true`",
                     "found: `allow-unwrap-in-tests = false`",
                 ],
             ),
             (
-                "crates/runvil-engine/clippy.toml",
-                &["std::panic::set_hook", "found:", "return an error"],
-            ),
-            (
-                "crates/runvil-plugin/clippy.toml",
+                "crates-engine/clippy.toml",
                 &[
-                    "required: the root clippy.toml's setting `allow-unwrap-in-tests = true`",
-                    "found: no `allow-unwrap-in-tests`",
+                    "required: the root clippy.toml's disallowed-methods entry",
+                    "std::panic::set_hook",
+                    "found: no entry",
                 ],
             ),
         ],
@@ -185,13 +153,8 @@ fn a_clippy_toml_missing_a_determinism_ban_is_reported() {
     let root = clean_root();
     write(
         root.path(),
-        "crates/runvil-engine/clippy.toml",
-        &test_support::engine_clippy_toml(Some("\"std::thread::park_timeout\"")),
-    );
-    write(
-        root.path(),
-        "crates/runvil-plugin/clippy.toml",
-        &test_support::engine_clippy_toml(None).replace(
+        "crates-engine/clippy.toml",
+        &test_support::engine_clippy_toml(Some("\"std::thread::park_timeout\"")).replace(
             "{ path = \"std::thread::sleep\", reason = \"use the deterministic form instead\" }",
             "\"std::thread::sleep\"",
         ),
@@ -202,28 +165,28 @@ fn a_clippy_toml_missing_a_determinism_ban_is_reported() {
         &found,
         &[
             (
-                "crates/runvil-engine/clippy.toml",
+                "crates-engine/clippy.toml",
+                &["`std::thread::sleep`", "found: an entry with no reason"],
+            ),
+            (
+                "crates-engine/clippy.toml",
                 &[
                     "required: the determinism ban `std::thread::park_timeout` with a reason",
                     "found: no entry",
                 ],
             ),
-            (
-                "crates/runvil-plugin/clippy.toml",
-                &["`std::thread::sleep`", "found: an entry with no reason"],
-            ),
         ],
     );
 
     let missing = clean_root();
-    std::fs::remove_file(at(missing.path(), "crates/runvil-internal/clippy.toml"))
-        .expect("the internal clippy.toml removes");
+    std::fs::remove_file(at(missing.path(), "crates-engine/clippy.toml"))
+        .expect("the engine clippy.toml removes");
     let found = engine_clippy_violations(missing.path());
-    let internal = at(missing.path(), "crates/runvil-internal/clippy.toml");
+    let engine_toml = at(missing.path(), "crates-engine/clippy.toml");
     assert!(
         found
             .iter()
-            .any(|f| f.starts_with(&internal.display().to_string()) && f.contains("unreadable")),
+            .any(|f| f.starts_with(&engine_toml.display().to_string()) && f.contains("unreadable")),
         "a missing Engine clippy.toml holds no ban, so it is reported: {found:#?}"
     );
 }
@@ -231,7 +194,7 @@ fn a_clippy_toml_missing_a_determinism_ban_is_reported() {
 #[test]
 fn an_engine_source_suppressing_disallowed_methods_is_reported() {
     let root = clean_root();
-    let engine = "crates/runvil-internal/runtime";
+    let engine = "crates-engine/runvil-runtime";
     write(
         root.path(),
         &format!("{engine}/src/lib.rs"),
@@ -260,12 +223,10 @@ fn an_engine_source_suppressing_disallowed_methods_is_reported() {
         "macro_rules! m {\n    () => {\n        #[expect(clippy::style, reason = \"its group\")]\n        \
          fn g() {}\n    };\n}\nfn main() {}\n",
     );
-    // A crate outside the Engine may suppress the lint, as a binary entry
-    // point installing process-global state does.
-    test_support::write_crate(root.path(), "runvil", "runvil", "");
+    test_support::write_crate_at(root.path(), "crates-harness/runvil", "runvil", "");
     write(
         root.path(),
-        "crates/runvil/src/main.rs",
+        "crates-harness/runvil/src/main.rs",
         "#[expect(clippy::disallowed_methods, reason = \"entry point\")]\nfn main() {}\n",
     );
     let found = engine_clippy_violations(root.path());

@@ -53,18 +53,18 @@ pub(super) const FACADES: [Facade; 2] = [
     Facade {
         package: "runvil-engine",
         dir: crate::facade_shape::FACADE_DIR,
-        containers: &[crate::engine_guards::ENGINE_CONTAINER],
-        public: &["gateway-types"],
+        containers: &[crate::engine_guards::ENGINE_DIR],
+        public: &["runvil-types"],
         allowed: &[],
     },
     Facade {
         package: "runvil",
         dir: crate::facade_shape::FACADE_DIRS[1],
         containers: &[
-            crate::doc_hidden::HARNESS_CONTAINER,
-            crate::engine_guards::ENGINE_CONTAINER,
+            crate::doc_hidden::HARNESS_DIR,
+            crate::engine_guards::ENGINE_DIR,
         ],
-        public: &["gateway-types", "runvil-plugin"],
+        public: &["runvil-types", "runvil-plugin"],
         allowed: &["runvil_plugin_sys"],
     },
 ];
@@ -105,7 +105,12 @@ pub(super) struct Loaded {
 /// A manifest that cannot be read or names no package is an error: a
 /// crate the check cannot name cannot be documented or matched.
 fn internal_packages(root: &Path, container: &str) -> Result<Vec<String>, String> {
-    let container = root.join("crates").join(container);
+    let direct = root.join(container);
+    let container = if direct.is_dir() {
+        direct
+    } else {
+        root.join("crates").join(container)
+    };
     let mut dirs = Vec::new();
     crate::engine_guards::collect_crates(&container, &mut dirs);
     let mut packages = Vec::new();
@@ -139,6 +144,13 @@ pub(super) fn load(root: &Path, facade: &Facade) -> Result<Loaded, String> {
     for container in facade.containers {
         private.extend(internal_packages(root, container)?);
     }
+    private.retain(|package| {
+        package != facade.package
+            && !facade.public.contains(&package.as_str())
+            && package != "runvil-engine"
+            && package != "runvil-plugin"
+            && package != "harness-test-plugin"
+    });
     let mut packages = private.clone();
     packages.extend(facade.public.iter().map(|package| (*package).to_owned()));
     packages.sort();

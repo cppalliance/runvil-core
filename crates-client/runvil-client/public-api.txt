@@ -1,0 +1,139 @@
+pub mod gateway_client
+pub use gateway_client::ArgumentNames
+pub use gateway_client::BoxFuture
+pub use gateway_client::CallMetrics
+pub use gateway_client::ClientTiming
+pub use gateway_client::Completion
+pub use gateway_client::CompletionOptions
+pub use gateway_client::CompletionResult
+pub use gateway_client::Delta
+pub use gateway_client::Error
+pub use gateway_client::ErrorCode
+pub use gateway_client::ErrorFact
+pub use gateway_client::InferenceBroker
+pub use gateway_client::LlamaTimings
+pub use gateway_client::Message
+pub use gateway_client::ModelBinding
+pub use gateway_client::ModelCatalog
+pub use gateway_client::ModelId
+pub use gateway_client::ModelInfo
+pub use gateway_client::ModelInvocation
+pub use gateway_client::ModelKind
+pub use gateway_client::ModelRole
+pub use gateway_client::ModelSet
+pub use gateway_client::OfflineBroker
+pub use gateway_client::PieceSink
+pub use gateway_client::RawExchange
+pub use gateway_client::ReplyOrigin
+pub use gateway_client::Role
+pub use gateway_client::Round
+pub use gateway_client::RoundId
+pub use gateway_client::SourceLoc
+pub use gateway_client::Temperature
+pub use gateway_client::ThinkingMode
+pub use gateway_client::ToolArguments
+pub use gateway_client::ToolCall
+pub use gateway_client::ToolInfo
+pub use gateway_client::Usage
+pub use gateway_client::VllmMetrics
+pub use gateway_client::build_request_body
+pub use gateway_client::coordinates
+pub use gateway_client::escape_controls
+pub use gateway_client::is_alias
+pub use gateway_client::make_classify_http_failure_error
+pub use gateway_client::make_classify_stream_error
+pub use gateway_client::make_completion_error
+pub use gateway_client::make_context_overflow_error
+pub use gateway_client::make_empty_reply_error
+pub use gateway_client::make_failure_error
+pub use gateway_client::make_invalid_parts_error
+pub use gateway_client::phrase
+pub use gateway_client::place
+pub use gateway_client::validate_tool_schema
+pub use gateway_client::with_fact
+pub struct gateway_client::Gateway
+impl gateway_client::Gateway
+pub fn gateway_client::Gateway::client(&self) -> gateway_client::GatewayClient
+pub fn gateway_client::Gateway::endpoint(&self) -> &gateway_client::GatewayEndpoint
+pub fn gateway_client::Gateway::find() -> core::result::Result<gateway_client::Gateway, gateway_types::error::Error>
+pub fn gateway_client::Gateway::find_env() -> core::result::Result<gateway_client::Gateway, gateway_types::error::Error>
+pub fn gateway_client::Gateway::find_env_named(&str, &str) -> core::result::Result<gateway_client::Gateway, gateway_types::error::Error>
+pub fn gateway_client::Gateway::find_in(&std::path::Path) -> core::result::Result<gateway_client::Gateway, gateway_types::error::Error>
+pub fn gateway_client::Gateway::key(&self) -> core::option::Option<&gateway_client::SecretString>
+pub fn gateway_client::Gateway::new(gateway_client::GatewayEndpoint) -> gateway_client::Gateway
+pub fn gateway_client::Gateway::with_key(self, gateway_client::SecretString) -> gateway_client::Gateway
+impl core::clone::Clone for gateway_client::Gateway
+pub fn gateway_client::Gateway::clone(&self) -> gateway_client::Gateway
+impl core::fmt::Debug for gateway_client::Gateway
+pub fn gateway_client::Gateway::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for gateway_client::Gateway
+impl core::marker::Send for gateway_client::Gateway
+impl core::marker::Sync for gateway_client::Gateway
+impl core::marker::Unpin for gateway_client::Gateway
+impl core::marker::UnsafeUnpin for gateway_client::Gateway
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_client::Gateway
+impl core::panic::unwind_safe::UnwindSafe for gateway_client::Gateway
+pub struct gateway_client::GatewayClient
+impl gateway_client::GatewayClient
+pub async fn gateway_client::GatewayClient::complete<M: serde_core::ser::Serialize + core::marker::Sync>(&self, &[M], core::option::Option<&[alloc::sync::Arc<gateway_types::tool::ToolInfo>]>, &gateway_types::request::CompletionOptions, impl core::ops::function::Fn(gateway_types::reply::Delta)) -> core::result::Result<gateway_types::reply::Completion, gateway_types::error::Error>
+pub fn gateway_client::GatewayClient::disabled() -> gateway_client::GatewayClient
+pub async fn gateway_client::GatewayClient::fetch_models(&self) -> core::result::Result<alloc::vec::Vec<gateway_types::catalog::ModelInfo>, gateway_types::error::Error>
+pub fn gateway_client::GatewayClient::keyless(gateway_client::GatewayEndpoint) -> gateway_client::GatewayClient
+pub fn gateway_client::GatewayClient::new(gateway_client::GatewayEndpoint, gateway_client::SecretString) -> gateway_client::GatewayClient
+pub fn gateway_client::GatewayClient::with_request_limits(self, core::time::Duration, core::num::nonzero::NonZeroU64) -> gateway_client::GatewayClient
+impl core::clone::Clone for gateway_client::GatewayClient
+pub fn gateway_client::GatewayClient::clone(&self) -> gateway_client::GatewayClient
+impl core::fmt::Debug for gateway_client::GatewayClient
+pub fn gateway_client::GatewayClient::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl gateway_types::broker::InferenceBroker for gateway_client::GatewayClient
+pub fn gateway_client::GatewayClient::chat(&self, gateway_types::request::ModelBinding, alloc::vec::Vec<gateway_types::request::Message>, alloc::vec::Vec<alloc::sync::Arc<gateway_types::tool::ToolInfo>>, gateway_types::request::CompletionOptions, gateway_types::broker::Round, core::option::Option<gateway_types::broker::PieceSink>) -> gateway_types::broker::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::reply::Completion>, gateway_types::error::Error>>
+pub fn gateway_client::GatewayClient::models(&self) -> gateway_types::broker::BoxFuture<'static, core::result::Result<gateway_types::catalog::ModelCatalog, gateway_types::error::Error>>
+pub fn gateway_client::GatewayClient::supports_streaming(&self) -> bool
+impl core::marker::Freeze for gateway_client::GatewayClient
+impl core::marker::Send for gateway_client::GatewayClient
+impl core::marker::Sync for gateway_client::GatewayClient
+impl core::marker::Unpin for gateway_client::GatewayClient
+impl core::marker::UnsafeUnpin for gateway_client::GatewayClient
+impl !core::panic::unwind_safe::RefUnwindSafe for gateway_client::GatewayClient
+impl !core::panic::unwind_safe::UnwindSafe for gateway_client::GatewayClient
+pub struct gateway_client::GatewayEndpoint
+impl gateway_client::GatewayEndpoint
+pub fn gateway_client::GatewayEndpoint::is_loopback(&self) -> bool
+pub fn gateway_client::GatewayEndpoint::new(&str) -> core::result::Result<gateway_client::GatewayEndpoint, gateway_types::error::Error>
+pub fn gateway_client::GatewayEndpoint::url(&self) -> &str
+impl core::clone::Clone for gateway_client::GatewayEndpoint
+pub fn gateway_client::GatewayEndpoint::clone(&self) -> gateway_client::GatewayEndpoint
+impl core::cmp::Eq for gateway_client::GatewayEndpoint
+impl core::cmp::PartialEq for gateway_client::GatewayEndpoint
+pub fn gateway_client::GatewayEndpoint::eq(&self, &gateway_client::GatewayEndpoint) -> bool
+impl core::convert::TryFrom<&str> for gateway_client::GatewayEndpoint
+pub type gateway_client::GatewayEndpoint::Error = gateway_types::error::Error
+pub fn gateway_client::GatewayEndpoint::try_from(&str) -> core::result::Result<gateway_client::GatewayEndpoint, gateway_types::error::Error>
+impl core::fmt::Debug for gateway_client::GatewayEndpoint
+pub fn gateway_client::GatewayEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_client::GatewayEndpoint
+impl core::marker::Freeze for gateway_client::GatewayEndpoint
+impl core::marker::Send for gateway_client::GatewayEndpoint
+impl core::marker::Sync for gateway_client::GatewayEndpoint
+impl core::marker::Unpin for gateway_client::GatewayEndpoint
+impl core::marker::UnsafeUnpin for gateway_client::GatewayEndpoint
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_client::GatewayEndpoint
+impl core::panic::unwind_safe::UnwindSafe for gateway_client::GatewayEndpoint
+pub struct gateway_client::SecretString(_)
+impl gateway_client::SecretString
+pub fn gateway_client::SecretString::expose_secret(&self) -> &str
+pub fn gateway_client::SecretString::new(impl core::convert::Into<alloc::string::String>) -> core::result::Result<gateway_client::SecretString, gateway_types::error::Error>
+impl core::clone::Clone for gateway_client::SecretString
+pub fn gateway_client::SecretString::clone(&self) -> gateway_client::SecretString
+impl core::fmt::Debug for gateway_client::SecretString
+pub fn gateway_client::SecretString::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for gateway_client::SecretString
+pub fn gateway_client::SecretString::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for gateway_client::SecretString
+impl core::marker::Send for gateway_client::SecretString
+impl core::marker::Sync for gateway_client::SecretString
+impl core::marker::Unpin for gateway_client::SecretString
+impl core::marker::UnsafeUnpin for gateway_client::SecretString
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_client::SecretString
+impl core::panic::unwind_safe::UnwindSafe for gateway_client::SecretString
+pub type gateway_client::GatewayBroker = gateway_client::GatewayClient

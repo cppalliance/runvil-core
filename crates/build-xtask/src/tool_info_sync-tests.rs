@@ -32,24 +32,22 @@ fn skips_cleanly_when_sibling_repositories_are_absent() {
 #[test]
 fn passes_when_both_sibling_files_match_and_reports_drift_when_they_differ() {
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let harness = temp.path().join("runvil-harness");
-    let gateway = temp
-        .path()
-        .join("gateway-client/crates/gateway-types/src/tool.rs");
+    let core = temp.path().join("runvil-core");
+    let gateway = core.join("crates/runvil-types/src/tool.rs");
     let plugin = temp
         .path()
         .join("runvil-plugin-api/crates/runvil-plugin-sdk/src/tool_info.rs");
-    fs::create_dir_all(&harness).expect("creates harness dir");
-    fs::create_dir_all(gateway.parent().expect("parent")).expect("creates gateway dir");
+    fs::create_dir_all(&core).expect("creates core dir");
+    fs::create_dir_all(gateway.parent().expect("parent")).expect("creates types dir");
     fs::create_dir_all(plugin.parent().expect("parent")).expect("creates plugin dir");
 
-    fs::write(&gateway, "pub struct ToolInfo;\n").expect("writes gateway tool.rs");
+    fs::write(&gateway, "pub struct ToolInfo;\n").expect("writes types tool.rs");
     fs::write(&plugin, "pub struct ToolInfo;\n").expect("writes plugin tool_info.rs");
-    assert!(tool_info_sync_violations(&harness).is_empty());
+    assert!(tool_info_sync_violations(&core).is_empty());
 
     fs::write(&plugin, "pub struct ToolInfo { pub name: String }\n")
         .expect("rewrites plugin tool_info.rs");
-    let violations = tool_info_sync_violations(&harness);
+    let violations = tool_info_sync_violations(&core);
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
         violations[0].contains("ToolInfo sources drifted"),

@@ -1,7 +1,7 @@
-[![CI](https://github.com/cppalliance/runvil-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/cppalliance/runvil-harness/actions/workflows/ci.yml)
+[![CI](https://github.com/cppalliance/runvil-core/actions/workflows/ci.yml/badge.svg)](https://github.com/cppalliance/runvil-core/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-BSL--1.0-blue.svg)](LICENSE)
 
-# Runvil Engine and Harness
+# Runvil Core
 
 The Rust libraries that run [Runvil](https://github.com/cppalliance/runvil) prompts. A Runvil prompt is one Markdown file: prose for the model and Lua for the logic.
 
@@ -9,15 +9,14 @@ The Engine parses a prompt and steps through it. Whenever the run needs a model 
 
 ## Crates
 
-| Crate | What it is |
-|---|---|
-| `runvil` | The Harness, and the one crate a Host depends on. It also re-exports the Engine items a Host reads and the Rust Plugin API. |
-| `harness-gateway-client` | The standard client for the [Runvil Gateway](https://github.com/cppalliance/runvil-gateway): the inference broker that runs each model round, the model list, and the function that offers the Gateway's web search to library Plugins. It also has the stock timer of a Host that runs on tokio. The HTTP client itself is [gateway-client](https://github.com/cppalliance/gateway-client), a separate repository that this crate pins by commit and whose types it converts to and from the Engine's. |
-| `plugin-mcp` | A Plugin a Host links in and installs by calling `plugin_mcp::install`. Its Pack, `runvil/mcp`, reaches the tools of remote MCP servers. |
-| `runvil-engine` | The Engine's public API, for code that steps a run itself. |
-| `runvil-plugin` | The Rust Plugin API that `plugin-mcp` is written against. A Plugin outside this repository is written against the C contract in [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api). |
+The workspace is grouped into four flat top-level directories with directory-scoped guardrails:
 
-The Engine's private crates are under `crates/runvil-internal/`, and the Harness's are under `crates/harness-internal/`. `crates/build-xtask` holds the structural checks, and `prompts/` holds sample prompts.
+| Directory / Crate | What it is |
+|---|---|
+| `crates-engine/` (`runvil-engine`, `runvil-plugin`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-vfs`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine` and `runvil-plugin`. |
+| `crates-harness/` (`runvil`, `harness-runner`, `harness-plugin-loader`, `harness-test-plugin`) | Runtime-agnostic Harness crates (zero normal `tokio`). Outside crates import only `runvil`, the single facade crate a Host depends on. |
+| `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | Direct cloud inference (`DirectClient` / `DirectBroker` for Anthropic, Google Gemini, and OpenAI-compatible endpoints), optional Runvil Gateway transport (`GatewayClient` / `GatewayBroker`), and `TokioTimer`. |
+| `crates/` (`runvil-types`, `plugin-mcp`, `build-xtask`) | Shared universal `Error` / model / broker vocabulary (`runvil-types`), the built-in MCP client Plugin (`plugin-mcp`), and workspace structural checks (`build-xtask`). |
 
 ## Using it from a Host
 
@@ -25,8 +24,8 @@ No crate here is published to crates.io. A Host names the crates it uses by git,
 
 ```toml
 [dependencies]
-runvil = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-harness", rev = "<commit>" }
-harness-gateway-client = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-harness", rev = "<commit>" }
+runvil = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
+harness-client = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 ```
 
 The Harness loads library Plugins through the C contract in [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), which this workspace pins by commit as `runvil-plugin-sys`. That crate sets `links`, so Cargo refuses two commits of the contract in one build. A Host whose build also names `runvil-plugin-sdk`, or a Plugin built on it, pins that same commit.

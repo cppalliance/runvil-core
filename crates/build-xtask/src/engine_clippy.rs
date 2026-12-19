@@ -30,12 +30,8 @@ use std::path::{Path, PathBuf};
 
 use proc_macro2::TokenStream;
 
-/// The Engine `clippy.toml` files, relative to the workspace root.
-const ENGINE_CLIPPY_TOMLS: [&str; 3] = [
-    "crates/runvil-internal/clippy.toml",
-    "crates/runvil-engine/clippy.toml",
-    "crates/runvil-plugin/clippy.toml",
-];
+/// The Engine `clippy.toml` file, relative to the workspace root.
+const ENGINE_CLIPPY_TOMLS: [&str; 1] = ["crates-engine/clippy.toml"];
 
 /// The file names clippy looks for in each directory, in its order.
 const CONFIG_NAMES: [&str; 2] = [".clippy.toml", "clippy.toml"];

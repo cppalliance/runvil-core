@@ -1,0 +1,43 @@
+//! Public configuration constructors return universal `runvil::Error`, so a
+//! Host depending only on `runvil` and `harness-client` can propagate
+//! setup errors with `?` without naming `runvil-client`.
+
+use harness_client::{GatewayBroker, GatewayEndpoint, SecretString};
+use runvil::{Error, ErrorCode, ErrorFact};
+
+fn build_broker(url: &str, key: &str) -> Result<GatewayBroker, Error> {
+    let endpoint = GatewayEndpoint::new(url)?;
+    let secret = SecretString::new(key)?;
+    Ok(GatewayBroker::new(endpoint, secret))
+}
+
+#[test]
+fn invalid_endpoint_and_empty_secret_return_universal_runvil_error() {
+    let bad_url = build_broker("not-a-url", "tok").expect_err("bad URL fails");
+    assert_eq!(bad_url.code, ErrorCode::InvalidValue, "{bad_url:?}");
+
+    let bad_try = GatewayEndpoint::try_from("ftp://example.com").expect_err("non-http fails");
+    assert_eq!(bad_try.code, ErrorCode::InvalidValue, "{bad_try:?}");
+
+    let empty_key = build_broker("http://127.0.0.1:8080/v1", "").expect_err("empty key fails");
+    assert_eq!(empty_key.code, ErrorCode::InvalidValue, "{empty_key:?}");
+    assert!(
+        empty_key.facts.contains_key(&ErrorFact::Reason) || !empty_key.message.is_empty(),
+        "{empty_key:?}"
+    );
+}
+
+#[test]
+fn valid_endpoint_and_secret_preserve_helpers_and_redaction() {
+    const SECRET: &str = "ghp_super_secret_token_42";
+    let endpoint = GatewayEndpoint::new("http://127.0.0.1:8080/v1").expect("valid");
+    assert_eq!(endpoint.url(), "http://127.0.0.1:8080/v1");
+    assert!(endpoint.is_loopback());
+
+    let secret = SecretString::new(SECRET).expect("non-empty");
+    assert!(!format!("{secret:?}").contains(SECRET));
+    assert!(!format!("{secret}").contains(SECRET));
+
+    let broker = GatewayBroker::new(endpoint, secret);
+    assert!(!format!("{broker:?}").contains(SECRET));
+}

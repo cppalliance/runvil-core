@@ -605,29 +605,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gateway-client"
-version = "0.1.0"
-source = "git+https://github.com/cppalliance/gateway-client?rev=a385828ca983eb21c70d09282d24d54dd74b98b5#a385828ca983eb21c70d09282d24d54dd74b98b5"
-dependencies = [
- "bytes",
- "gateway-types",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "gateway-types"
-version = "0.1.0"
-source = "git+https://github.com/cppalliance/gateway-client?rev=a385828ca983eb21c70d09282d24d54dd74b98b5#a385828ca983eb21c70d09282d24d54dd74b98b5"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -678,13 +655,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-gateway-client"
+name = "harness-client"
 version = "0.3.0"
 dependencies = [
  "axum",
- "gateway-client",
  "reqwest",
  "runvil",
+ "runvil-client",
  "runvil-engine",
  "serde_json",
  "tokio",
@@ -705,12 +682,12 @@ name = "harness-runner"
 version = "0.3.0"
 dependencies = [
  "futures-util",
- "gateway-types",
  "harness-plugin-loader",
  "rand 0.9.5",
  "runvil-engine",
  "runvil-plugin",
  "runvil-plugin-sys",
+ "runvil-types",
  "serde_json",
  "tokio",
  "tracing",
@@ -720,7 +697,7 @@ dependencies = [
 name = "harness-test-plugin"
 version = "0.3.0"
 dependencies = [
- "harness-gateway-client",
+ "harness-client",
  "harness-plugin-loader",
  "libc",
  "libloading",
@@ -1674,7 +1651,7 @@ dependencies = [
 name = "runvil"
 version = "0.3.0"
 dependencies = [
- "harness-gateway-client",
+ "harness-client",
  "harness-plugin-loader",
  "harness-runner",
  "runvil-engine",
@@ -1684,10 +1661,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "runvil-client"
+version = "0.3.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "libc",
+ "reqwest",
+ "runvil-providers",
+ "runvil-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "runvil-engine"
 version = "0.3.0"
 dependencies = [
- "gateway-types",
+ "runvil-engine-types",
  "runvil-lua",
  "runvil-prompt",
  "runvil-runtime",
@@ -1697,12 +1693,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "runvil-engine-types"
+version = "0.3.0"
+dependencies = [
+ "runvil-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+]
+
+[[package]]
 name = "runvil-lua"
 version = "0.3.0"
 dependencies = [
  "criterion",
- "gateway-types",
  "mlua",
+ "runvil-engine-types",
  "runvil-markdown",
  "runvil-types",
  "runvil-vfs",
@@ -1724,8 +1731,8 @@ dependencies = [
 name = "runvil-plugin"
 version = "0.3.0"
 dependencies = [
+ "runvil-engine-types",
  "runvil-lua",
- "runvil-types",
  "runvil-vfs",
  "serde_json",
 ]
@@ -1741,11 +1748,21 @@ version = "0.3.0"
 dependencies = [
  "mlua",
  "pulldown-cmark",
+ "runvil-engine-types",
  "runvil-lua",
- "runvil-types",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+]
+
+[[package]]
+name = "runvil-providers"
+version = "0.3.0"
+dependencies = [
+ "runvil-types",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -1753,9 +1770,9 @@ name = "runvil-runtime"
 version = "0.3.0"
 dependencies = [
  "criterion",
- "gateway-types",
  "mlua",
  "regex",
+ "runvil-engine-types",
  "runvil-lua",
  "runvil-markdown",
  "runvil-prompt",
@@ -1770,11 +1787,8 @@ dependencies = [
 name = "runvil-types"
 version = "0.3.0"
 dependencies = [
- "gateway-types",
  "serde",
  "serde_json",
- "sha2",
- "time",
 ]
 
 [[package]]

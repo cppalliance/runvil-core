@@ -25,10 +25,10 @@ use syn::{UseTree, Visibility};
 
 /// The `runvil-engine` facade's crate directory, relative to the
 /// workspace root.
-pub(crate) const FACADE_DIR: [&str; 2] = ["crates", "runvil-engine"];
+pub(crate) const FACADE_DIR: [&str; 2] = ["crates-engine", "runvil-engine"];
 
 /// Every facade the shape check covers, relative to the workspace root.
-pub(crate) const FACADE_DIRS: [[&str; 2]; 2] = [FACADE_DIR, ["crates", "runvil"]];
+pub(crate) const FACADE_DIRS: [[&str; 2]; 2] = [FACADE_DIR, ["crates-harness", "runvil"]];
 
 const REEXPORT: &str = "a single-item re-export `pub use internal_crate::path::Item;`";
 const FACADE_ITEMS: &str = "only grouping `pub mod` blocks and single-item `pub use` re-exports";

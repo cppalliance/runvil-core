@@ -71,7 +71,9 @@ pub(crate) fn test_support_leak_violations(root: &Path) -> Vec<String> {
         );
     }
     let mut crates = Vec::new();
-    crate::engine_guards::collect_crates(&root.join("crates"), &mut crates);
+    for dir_name in crate::product::WORKSPACE_CRATE_DIRS {
+        crate::engine_guards::collect_crates(&root.join(dir_name), &mut crates);
+    }
     for dir in crates {
         let manifest_path = dir.join("Cargo.toml");
         let Some(manifest) = parse_manifest(&manifest_path) else {
@@ -204,12 +206,10 @@ fn family_of(package: &str, families: &[Vec<String>]) -> Option<usize> {
 /// The package names of each guarded family's crates whose manifests
 /// parse: the Engine crates, then the Harness crates.
 fn guarded_families(root: &Path) -> [Vec<String>; 2] {
-    let crates_dir = root.join("crates");
     [
         package_names(&crate::engine_guards::engine_crates(root)),
         package_names(&crate::harness_bans::harness_crates(
-            &crates_dir.join("harness-internal"),
-            &crates_dir.join("runvil"),
+            &root.join(crate::doc_hidden::HARNESS_DIR),
         )),
     ]
 }

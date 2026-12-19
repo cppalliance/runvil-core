@@ -26,17 +26,9 @@ fn at(root: &Path, path: &str) -> PathBuf {
 const HIDDEN: &[u8] = b"#[doc(hidden)]\npub struct Seam;\n";
 /// One clean source under each directory the ban covers, so none is
 /// reported missing.
-const BANNED_DIR_LIBS: [(&str, &[u8]); 4] = [
-    ("crates/runvil-engine/src/lib.rs", b"pub use x::Y;\n"),
-    ("crates/runvil/src/lib.rs", b"pub use x::Y;\n"),
-    (
-        "crates/runvil-internal/lua/src/lib.rs",
-        b"pub struct Plain;\n",
-    ),
-    (
-        "crates/harness-internal/runner/src/lib.rs",
-        b"pub struct Plain;\n",
-    ),
+const BANNED_DIR_LIBS: [(&str, &[u8]); 2] = [
+    ("crates-engine/runvil-engine/src/lib.rs", b"pub use x::Y;\n"),
+    ("crates-harness/runvil/src/lib.rs", b"pub use x::Y;\n"),
 ];
 
 /// Asserts a hidden item in `path`, beside a clean source under every
@@ -228,12 +220,12 @@ fn a_violation_names_the_file_line_rule_required_and_found() {
 #[test]
 fn every_rs_file_under_the_facade_and_the_container_is_scanned() {
     let hidden = [
-        "crates/runvil-engine/tests/suite/main.rs",
-        "crates/runvil-engine/benches/surface.rs",
-        "crates/runvil-internal/lua/src/nested/deep.rs",
-        "crates/runvil-internal/lua/build.rs",
-        "crates/runvil-internal/types/src/nested/wire.rs",
-        "crates/runvil-internal/stray.rs",
+        "crates-engine/runvil-engine/tests/suite/main.rs",
+        "crates-engine/runvil-engine/benches/surface.rs",
+        "crates-engine/runvil-lua/src/nested/deep.rs",
+        "crates-engine/runvil-lua/build.rs",
+        "crates-engine/runvil-engine-types/src/nested/wire.rs",
+        "crates-engine/stray.rs",
     ];
     let mut files = BANNED_DIR_LIBS.to_vec();
     files.extend(hidden.iter().map(|path| (*path, HIDDEN)));
@@ -253,12 +245,12 @@ fn every_rs_file_under_the_facade_and_the_container_is_scanned() {
 
 #[test]
 fn a_doc_hidden_under_the_harness_facade_is_rejected() {
-    assert_scanned("crates/runvil/src/log.rs");
+    assert_scanned("crates-harness/runvil/src/log.rs");
 }
 
 #[test]
 fn a_doc_hidden_under_a_harness_internal_crate_is_rejected() {
-    assert_scanned("crates/harness-internal/sessions/src/environment.rs");
+    assert_scanned("crates-harness/harness-runner/src/environment.rs");
 }
 
 #[test]
@@ -266,11 +258,10 @@ fn files_outside_the_facades_and_containers_are_not_scanned() {
     let mut files = BANNED_DIR_LIBS.to_vec();
     files.extend([
         ("crates/plugin-mcp/src/lib.rs", HIDDEN),
-        ("crates/shared-crypto/src/lib.rs", HIDDEN),
-        ("crates/runvil-internal-old/src/lib.rs", HIDDEN),
-        ("crates/harness-internal-old/src/lib.rs", HIDDEN),
-        ("crates/runvil-internal/target/debug/out.rs", HIDDEN),
-        ("crates/runvil-engine/src/notes.md", HIDDEN),
+        ("crates-client/runvil-client/src/lib.rs", HIDDEN),
+        ("crates/runvil-types/src/lib.rs", HIDDEN),
+        ("crates-engine/target/debug/out.rs", HIDDEN),
+        ("crates-engine/runvil-engine/src/notes.md", HIDDEN),
     ]);
     let root = tree(&files);
     let violations = doc_hidden_violations(root.path());
@@ -279,12 +270,7 @@ fn files_outside_the_facades_and_containers_are_not_scanned() {
 
 #[test]
 fn a_missing_facade_or_container_directory_is_reported_not_skipped() {
-    for missing in [
-        "crates/runvil-engine",
-        "crates/runvil",
-        "crates/runvil-internal",
-        "crates/harness-internal",
-    ] {
+    for missing in ["crates-engine", "crates-harness"] {
         let present: Vec<_> = BANNED_DIR_LIBS
             .into_iter()
             .filter(|(path, _)| !path.starts_with(&format!("{missing}/")))
@@ -312,7 +298,7 @@ fn an_unreadable_or_unparseable_source_is_reported_not_skipped() {
         ),
         (b"pub struct Seam {\n".as_slice(), ": unparseable source: "),
     ] {
-        let path = "crates/runvil-internal/lua/src/broken.rs";
+        let path = "crates-engine/runvil-lua/src/broken.rs";
         let mut files = BANNED_DIR_LIBS.to_vec();
         files.push((path, text));
         let root = tree(&files);

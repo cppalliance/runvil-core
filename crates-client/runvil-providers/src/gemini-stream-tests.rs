@@ -1,0 +1,220 @@
+use super::GeminiStream as Translator;
+use crate::sse::SseEvent;
+use crate::translate::{TEST_CREATED as CREATED, read_sse_events as read};
+use serde_json::Value;
+use serde_json::json;
+
+/// An event with `data` as its data.
+fn event(data: &Value) -> SseEvent {
+    SseEvent {
+        name: None,
+        data: Some(data.to_string()),
+    }
+}
+
+/// An event whose first candidate has `parts`.
+fn parts(parts: Value) -> SseEvent {
+    let mut data = json!({"candidates": [{"content": {"role": "model"}}]});
+    data["candidates"][0]["content"]["parts"] = parts;
+    event(&data)
+}
+
+/// Every event through one translator, then the end.
+fn translate(events: &[SseEvent], usage: bool) -> Vec<Value> {
+    let mut translator = Translator::new("public/gemini", CREATED, usage);
+    let mut out = Vec::new();
+    for one in events {
+        out.extend(translator.event(one));
+    }
+    out.extend(translator.end());
+    read(&out)
+}
+
+/// The deltas and finish reasons of `chunks`, `[DONE]` as itself.
+fn deltas(chunks: &[Value]) -> Vec<Value> {
+    chunks
+        .iter()
+        .map(|chunk| match chunk.get("choices").and_then(|c| c.get(0)) {
+            Some(choice) => json!([choice["delta"], choice["finish_reason"]]),
+            None => chunk.clone(),
+        })
+        .collect()
+}
+
+#[test]
+fn s16_20_every_step_in_order() {
+    let out = translate(
+        &[
+            parts(json!([
+                {"text": "Hmm ", "thought": true},
+                {"text": "Hel"},
+                {"text": "so.", "thought": true},
+                {"text": "lo"},
+            ])),
+            parts(json!([
+                {"functionCall": {"name": "find", "args": {"q": "x"}}},
+                {"functionCall": {"name": "bare"}},
+            ])),
+            event(&json!({
+                "candidates": [{
+                    "content": {"parts": [
+                        {"functionCall": {"name": "more", "args": {}}},
+                    ]},
+                    "finishReason": "STOP",
+                }],
+                "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 4},
+            })),
+        ],
+        true,
+    );
+    let call = |index: u64, name: &str, arguments: &str| {
+        json!({"tool_calls": [{"index": index, "id": format!("call_{index}"), "type": "function",
+            "function": {"name": name, "arguments": arguments}}]})
+    };
+    assert_eq!(
+        deltas(&out),
+        [
+            json!([{"role": "assistant", "content": ""}, null]),
+            json!([{"reasoning_content": "Hmm so."}, null]),
+            json!([{"content": "Hello"}, null]),
+            json!([call(0, "find", "{\"q\":\"x\"}"), null]),
+            json!([call(1, "bare", "{}"), null]),
+            json!([call(2, "more", "{}"), null]),
+            json!([{}, "tool_calls"]),
+            json!({"id": "chatcmpl-gemini-1700000000", "object": "chat.completion.chunk",
+                "created": CREATED, "model": "public/gemini", "choices": [],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}}),
+            json!("[DONE]"),
+        ]
+    );
+    for chunk in &out[..7] {
+        assert_eq!(chunk["id"], json!("chatcmpl-gemini-1700000000"));
+        assert_eq!(chunk["object"], json!("chat.completion.chunk"));
+        assert_eq!(chunk["created"], json!(CREATED));
+        assert_eq!(chunk["model"], json!("public/gemini"));
+        assert_eq!(chunk["choices"][0]["index"], json!(0));
+    }
+}
+
+#[test]
+fn s16_20_the_ending_comes_once_with_the_kept_reason_else_stop() {
+    let finish = |reason: Value| {
+        let mut translator = Translator::new("p", CREATED, false);
+        translator.event(&event(&json!({"candidates": [{"finishReason": reason}]})));
+        translator.event(&parts(json!([{"text": "late part, no reason"}])));
+        let out = read(&translator.end());
+        assert!(translator.finished());
+        assert!(translator.end().is_empty());
+        assert!(translator.event(&parts(json!([{"text": "x"}]))).is_empty());
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[1], json!("[DONE]"));
+        out[0]["choices"][0]["finish_reason"].clone()
+    };
+    assert_eq!(finish(json!("MAX_TOKENS")), json!("length"));
+    assert_eq!(finish(json!("SAFETY")), json!("content_filter"));
+    assert_eq!(finish(Value::Null), json!("stop"));
+    // A stream with no events at all still ends properly.
+    assert_eq!(
+        deltas(&translate(&[], true)),
+        [json!([{}, "stop"]), json!("[DONE]")]
+    );
+}
+
+#[test]
+fn s16_20_the_usage_chunk_only_when_asked_and_seen_the_latest_counts() {
+    let with = |prompt: u64| {
+        event(&json!({"candidates": [], "usageMetadata": {"promptTokenCount": prompt}}))
+    };
+    let out = translate(&[with(1), with(2)], true);
+    assert_eq!(
+        out[out.len() - 2]["usage"],
+        json!({"prompt_tokens": 2, "completion_tokens": 0, "total_tokens": 2})
+    );
+    assert_eq!(translate(&[with(1)], false).len(), 3);
+    assert_eq!(translate(&[parts(json!([{"text": "a"}]))], true).len(), 4);
+}
+
+#[test]
+fn s16_20_data_that_is_not_json_is_ignored() {
+    let out = translate(
+        &[
+            SseEvent {
+                name: None,
+                data: Some("not json".to_owned()),
+            },
+            SseEvent {
+                name: Some("ping".to_owned()),
+                data: None,
+            },
+            parts(json!([{"text": "a"}])),
+        ],
+        false,
+    );
+    assert_eq!(
+        deltas(&out),
+        [
+            json!([{"role": "assistant", "content": ""}, null]),
+            json!([{"content": "a"}, null]),
+            json!([{}, "stop"]),
+            json!("[DONE]"),
+        ]
+    );
+}
+
+#[test]
+fn s16_22_an_error_object_is_one_contract_event_and_ends_the_stream() {
+    let mut translator = Translator::new("p", CREATED, true);
+    let mut out = translator.event(&parts(json!([{"text": "a"}])));
+    out.extend(translator.event(&event(&json!({"error": {
+        "code": 429, "message": "Quota exceeded.", "status": "RESOURCE_EXHAUSTED", "details": [],
+    }}))));
+    assert!(translator.finished());
+    out.extend(translator.event(&parts(json!([{"text": "late"}]))));
+    out.extend(translator.end());
+    assert_eq!(out.len(), 3);
+    assert_eq!(
+        out[2],
+        "data: {\"error\":{\"code\":\"upstream_rate_limited\",\"message\":\"Quota exceeded.\",\"type\":\"rate_limit_error\"}}\n\n"
+    );
+}
+
+#[test]
+fn s16_22_googles_names_count_when_the_error_has_no_number() {
+    let error = |error: Value| {
+        let mut translator = Translator::new("p", CREATED, false);
+        let out = read(&translator.event(&event(&json!({"error": error}))));
+        assert_eq!(out.len(), 1);
+        out[0]["error"].clone()
+    };
+    let kinds = |status: &str| {
+        let got = error(json!({"status": status, "message": "m"}));
+        (got["type"].clone(), got["code"].clone())
+    };
+    let pair = |kind: &str, code: &str| (json!(kind), json!(code));
+    let auth = pair("authentication_error", "upstream_client_error");
+    let client = pair("invalid_request_error", "upstream_client_error");
+    let server = pair("server_error", "upstream_error");
+    assert_eq!(
+        kinds("RESOURCE_EXHAUSTED"),
+        pair("rate_limit_error", "upstream_rate_limited")
+    );
+    assert_eq!(kinds("UNAUTHENTICATED"), auth);
+    assert_eq!(kinds("PERMISSION_DENIED"), auth);
+    for status in [
+        "INVALID_ARGUMENT",
+        "NOT_FOUND",
+        "FAILED_PRECONDITION",
+        "OUT_OF_RANGE",
+    ] {
+        assert_eq!(kinds(status), client, "{status}");
+    }
+    for status in ["UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED"] {
+        assert_eq!(kinds(status), server, "{status}");
+    }
+    // The number wins over the name; the message defaults.
+    let got = error(json!({"code": 503, "status": "INVALID_ARGUMENT"}));
+    assert_eq!(
+        got,
+        json!({"message": "provider error", "type": "server_error", "code": "upstream_error"})
+    );
+}

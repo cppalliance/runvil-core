@@ -1,12 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates/runvil-internal/types", "crates/runvil-internal/runtime", "crates/runvil-internal/lua", "crates/runvil-internal/markdown", "crates/runvil-internal/prompt", "crates/runvil-internal/vfs", "crates/harness-internal/runner", "crates/harness-internal/plugin-loader", "crates/harness-internal/test-plugin"]
-# crates/runvil-internal and crates/harness-internal are manifestless
-# containers holding their families' private crates. Cargo prunes excluded
-# subtrees from member globs, so a "crates/runvil-internal/*" glob beside
-# the exclude below would match nothing; the container crates are
-# enumerated explicitly instead.
-exclude = ["crates/runvil-internal", "crates/harness-internal"]
+members = ["crates/*", "crates-engine/*", "crates-harness/*", "crates-client/*"]
 
 [workspace.package]
 version = "0.3.0"
@@ -15,32 +9,37 @@ edition = "2024"
 # `runvil-lua` calls the atomics' `try_update`, stable since 1.95.
 rust-version = "1.95"
 license = "BSL-1.0"
-repository = "https://github.com/cppalliance/runvil-harness"
+repository = "https://github.com/cppalliance/runvil-core"
 
 [workspace.dependencies]
-runvil-engine = { path = "crates/runvil-engine" }
-runvil-runtime = { path = "crates/runvil-internal/runtime" }
-runvil-plugin = { path = "crates/runvil-plugin" }
+runvil-types = { path = "crates/runvil-types" }
+runvil-engine-types = { path = "crates-engine/runvil-engine-types" }
+runvil-engine = { path = "crates-engine/runvil-engine" }
+runvil-runtime = { path = "crates-engine/runvil-runtime" }
+runvil-plugin = { path = "crates-engine/runvil-plugin" }
+runvil-lua = { path = "crates-engine/runvil-lua" }
+runvil-markdown = { path = "crates-engine/runvil-markdown" }
+runvil-prompt = { path = "crates-engine/runvil-prompt" }
+runvil-vfs = { path = "crates-engine/runvil-vfs" }
 # The C Plugin contract, version 0.10, from its own repository, pinned by
 # commit. `version` beside `git` keeps cargo-deny's wildcard check quiet.
 # The crate sets `links`, so Cargo refuses two commits of the contract in
 # one build: a Host that also names `runvil-plugin-sdk`, or a Plugin built
 # on it, pins this same commit.
 runvil-plugin-sys = { version = "0.10.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "626bd548706a1ab05b4eea5d218a5ad3723642ed" }
-runvil-types = { path = "crates/runvil-internal/types" }
-runvil = { path = "crates/runvil" }
-harness-runner = { path = "crates/harness-internal/runner" }
-harness-plugin-loader = { path = "crates/harness-internal/plugin-loader" }
-harness-gateway-client = { path = "crates/harness-gateway-client" }
-# The chat-completions client and shared model/error/metrics/broker
-# vocabulary, from their own repository, pinned by commit. `version`
-# beside `git` keeps cargo-deny's wildcard check quiet.
-gateway-client = { version = "0.1.0", git = "https://github.com/cppalliance/gateway-client", rev = "a385828ca983eb21c70d09282d24d54dd74b98b5", default-features = false }
-gateway-types = { version = "0.1.0", git = "https://github.com/cppalliance/gateway-client", rev = "a385828ca983eb21c70d09282d24d54dd74b98b5" }
-runvil-lua = { path = "crates/runvil-internal/lua" }
-runvil-markdown = { path = "crates/runvil-internal/markdown" }
-runvil-prompt = { path = "crates/runvil-internal/prompt" }
-runvil-vfs = { path = "crates/runvil-internal/vfs" }
+runvil = { path = "crates-harness/runvil" }
+harness-runner = { path = "crates-harness/harness-runner" }
+harness-plugin-loader = { path = "crates-harness/harness-plugin-loader" }
+runvil-providers = { path = "crates-client/runvil-providers" }
+runvil-client = { path = "crates-client/runvil-client", default-features = false }
+harness-client = { path = "crates-client/harness-client" }
+# Buffer type `reqwest` yields per body chunk in `runvil-client`.
+bytes = "1"
+url = "2"
+# Optional `discovery` feature of `runvil-client` derives its error type with
+# `thiserror` and queries process paths via `libc` / `windows-sys`.
+thiserror = "2"
+windows-sys = { version = "0.61", default-features = false }
 # default-features off: all three users (the Markdown parser, the prompt
 # parser, and build-xtask's doctest scan) read only the core event stream,
 # never the `html` renderer or the `getopts` binary.
@@ -61,8 +60,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream", "system-proxy"] }
 rand = "0.9"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
-# Dev-only: the mock servers that the Gateway client's and the mcp
-# Plugin's tests send real requests to.
+# Dev-only: the mock servers that the client and mcp Plugin tests send real
+# requests to.
 axum = "0.8"
 # Pinned to 3.9.0, which fixes RUSTSEC-2026-0457, -0461, and -0462. `plugin-mcp`
 # was written against 3.5.1 (its `ClientConfig` handler,

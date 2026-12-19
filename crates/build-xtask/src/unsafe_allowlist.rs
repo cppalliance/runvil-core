@@ -18,9 +18,10 @@ use syn::{Meta, Token};
 
 /// The crate directories, relative to the workspace root, that own an
 /// unsafe boundary and may relax `unsafe_code` in the module that holds it.
-const OWNED: [&str; 2] = [
-    "crates/harness-internal/plugin-loader",
-    "crates/harness-internal/test-plugin",
+const OWNED: [&str; 3] = [
+    "crates-harness/harness-plugin-loader",
+    "crates-harness/harness-test-plugin",
+    "crates-client/runvil-client",
 ];
 
 /// Runs the allowlist over every `.rs` file in every workspace crate

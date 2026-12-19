@@ -1,0 +1,584 @@
+//! SSE reassembly, capped body reading, and the always-streaming completion
+//! read loop.
+//!
+//! [`read_body_capped`] and [`read_completion_stream`] form the
+//! transport-independent half of reading a reply off the wire over a
+//! caller-supplied async chunk closure. [`SseScanner`] splits the raw byte
+//! stream into `data:` payloads, and [`StreamAccumulator`] folds those
+//! payloads back into the buffered chat-completion body shape, then
+//! [`finishes`](StreamAccumulator::finish) it into a [`Completion`]. The strict
+//! turn rules stay in [`super::parse`]: the accumulator only reassembles, so
+//! streamed and buffered turns are judged by one rule set.
+//!
+//! No HTTP happens here and no clock is read. The transport supplies the
+//! chunks and the clock; this module applies the one rule set every transport
+//! shares, so transports differ only in how they send.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use runvil_types::{
+    CallMetrics, ClientTiming, Completion, Delta, Error, RawExchange, escape_controls,
+    make_classify_stream_error,
+};
+use serde_json::{Map, Value, json};
+
+use crate::wire::parse::{decoded_parts, normalize, response_metadata};
+
+/// Reads a whole response body from `next_chunk`, refusing it once it would
+/// exceed `cap` bytes.
+///
+/// Use it for a body the transport decodes whole, such as the error body
+/// of a status outside the 2xx range or a JSON document like the
+/// gateway's model list. `label` names the body in limit errors (for example,
+/// `"response body"` or `"model list body"`).
+///
+/// `content_length` is the length the response advertises, when the
+/// transport knows it. An advertised length over `cap` fails at once,
+/// before any chunk is read. The function also counts bytes as the chunks
+/// arrive, so a gateway that omits or misstates the length still cannot
+/// force an unbounded allocation before the body is decoded.
+///
+/// # Errors
+/// Returns an [`Error`] with code `MalformedResponse` when the body would
+/// exceed `cap`, and the source's own error when a read fails.
+pub(crate) async fn read_body_capped<C: AsRef<[u8]>>(
+    mut next_chunk: impl AsyncFnMut() -> Result<Option<C>, Error>,
+    content_length: Option<u64>,
+    cap: u64,
+    label: &str,
+) -> Result<Vec<u8>, Error> {
+    if let Some(len) = content_length
+        && len > cap
+    {
+        return Err(Error::malformed(format!(
+            "{label} of {len} bytes exceeds the {cap}-byte limit"
+        )));
+    }
+    let initial_capacity = content_length
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(64 * 1024);
+    let mut body = Vec::with_capacity(initial_capacity);
+    while let Some(chunk) = next_chunk().await? {
+        let bytes = chunk.as_ref();
+        if body.len() as u64 + bytes.len() as u64 > cap {
+            return Err(Error::malformed(format!(
+                "{label} exceeds the {cap}-byte limit"
+            )));
+        }
+        body.extend_from_slice(bytes);
+    }
+    Ok(body)
+}
+
+/// Reads a streamed model reply from `next_chunk` and assembles it into a
+/// [`Completion`].
+///
+/// The reply arrives as server-sent events (SSE). The function reads
+/// events until the `[DONE]` sentinel and fails if the stream exceeds
+/// `max_bytes` bytes. It passes each [`Delta`] to `on_delta` as soon
+/// as it is decoded, so a caller can show the reply as it arrives. The
+/// returned completion holds the whole turn either way.
+///
+/// `request_body` is the body the transport sent, as
+/// [`build_request_body`](runvil_types::build_request_body) returned it.
+/// The completion holds it in its [`RawExchange`], so a caller that records a
+/// round has exactly what was sent. The completion is labeled with the model
+/// that `request_body` names.
+///
+/// `started` is the transport's clock reading from just before it sent
+/// the request, and `now` reads that same clock. The completion's
+/// [`ClientTiming`] holds three figures measured against them: time to
+/// first token, mean inter-token latency, and end-to-end time. It takes
+/// every clock reading from `started` and `now`.
+///
+/// # Errors
+/// Returns an [`Error`] with code `MalformedResponse` when the stream
+/// exceeds `max_bytes` or ends before the sentinel, and the source's own
+/// error when a read fails. Also returns the error that reassembling the
+/// reply raises for a malformed chunk, a mid-stream error envelope, a
+/// truncated tool-call batch, or an empty turn.
+pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
+    mut next_chunk: impl AsyncFnMut() -> Result<Option<C>, Error>,
+    request_body: Value,
+    max_bytes: u64,
+    on_delta: impl Fn(Delta),
+    started: Instant,
+    now: impl Fn() -> Instant,
+) -> Result<Completion, Error> {
+    let mut scanner = SseScanner::new();
+    let mut accumulator = StreamAccumulator::new();
+    let mut received: u64 = 0;
+    let mut first_delta: Option<Instant> = None;
+    let mut last_delta: Option<Instant> = None;
+    let mut delta_chunks: u32 = 0;
+    let mut done = false;
+    'read: while let Some(chunk) = next_chunk().await? {
+        let bytes = chunk.as_ref();
+        received += bytes.len() as u64;
+        if received > max_bytes {
+            return Err(Error::malformed(format!(
+                "response stream exceeds the {max_bytes}-byte limit"
+            )));
+        }
+        scanner.extend(bytes);
+        while let Some(data) = scanner.next_data() {
+            match accumulator.apply(&data, &on_delta)? {
+                Applied::Done => {
+                    done = true;
+                    break 'read;
+                }
+                Applied::Chunk { delta: true } => {
+                    let at = now();
+                    first_delta.get_or_insert(at);
+                    last_delta = Some(at);
+                    delta_chunks += 1;
+                }
+                Applied::Chunk { delta: false } => {}
+            }
+        }
+    }
+    // A stream that ends without the sentinel was cut off; its
+    // accumulation may be missing the tail, so it must never pass for a
+    // complete turn.
+    if !done {
+        return Err(Error::malformed(
+            "completion stream ended without the [DONE] sentinel",
+        ));
+    }
+    let client_timing = ClientTiming::new(duration_ms(now().duration_since(started)))
+        .with_ttft_ms(first_delta.map(|at| duration_ms(at.duration_since(started))))
+        .with_mean_itl_ms(match (first_delta, last_delta) {
+            (Some(first), Some(last)) if delta_chunks >= 2 => Some(round_to_microsecond(
+                duration_ms(last.duration_since(first)) / f64::from(delta_chunks - 1),
+            )),
+            _ => None,
+        });
+    // The truncation rule, the strict turn normalizer, and the lenient
+    // metadata parser all run inside `finish`: one rule set for every
+    // transport.
+    accumulator.finish(request_body, Some(client_timing))
+}
+
+/// A duration as fractional milliseconds, rounded to a whole microsecond
+/// so the text the run log stores parses back exactly.
+fn duration_ms(duration: Duration) -> f64 {
+    round_to_microsecond(duration.as_secs_f64() * 1000.0)
+}
+
+/// Rounds fractional-millisecond `ms` to the nearest whole microsecond.
+///
+/// A run log stores a timing as JSON text and parses that text back. A
+/// whole-microsecond value has a short decimal form the parser reproduces
+/// exactly, so the parsed timing equals the recorded one.
+fn round_to_microsecond(ms: f64) -> f64 {
+    (ms * 1000.0).round() / 1000.0
+}
+
+/// Splits a raw SSE byte stream into `data:` payloads.
+///
+/// Blank lines, `:` comments, and non-`data:` fields (`event:`, `id:`,
+/// `retry:`) are skipped; the caller sees only payload text.
+///
+/// Module-private: a transport reaches it only through
+/// [`read_completion_stream`].
+#[derive(Debug, Default)]
+struct SseScanner {
+    buffer: Vec<u8>,
+    /// How much of `buffer` is already known to hold no `\n`.
+    scanned: usize,
+}
+
+impl SseScanner {
+    /// A scanner with an empty buffer.
+    #[must_use]
+    fn new() -> SseScanner {
+        SseScanner::default()
+    }
+
+    /// Buffers freshly received bytes for line extraction.
+    fn extend(&mut self, bytes: &[u8]) {
+        self.buffer.extend_from_slice(bytes);
+    }
+
+    /// Returns the next complete `data:` payload, or `None` until one is
+    /// fully buffered.
+    fn next_data(&mut self) -> Option<String> {
+        loop {
+            let Some(offset) = self.buffer[self.scanned..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+            else {
+                self.scanned = self.buffer.len();
+                return None;
+            };
+            let end = self.scanned + offset;
+            self.scanned = 0;
+            let payload = self.buffer[..end].strip_prefix(b"data:").map(|rest| {
+                String::from_utf8_lossy(rest)
+                    .trim_end_matches('\r')
+                    .trim_start()
+                    .to_owned()
+            });
+            self.buffer.drain(..=end);
+            if let Some(payload) = payload {
+                return Some(payload);
+            }
+        }
+    }
+}
+
+/// The outcome of applying one `data:` payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    /// The payload advanced the accumulation; `delta` is true when it
+    /// included answer text, reasoning, or a tool-call fragment (the
+    /// TTFT/ITL clock ticks on those, never on role or summary chunks).
+    Chunk {
+        /// Whether the chunk included generated content.
+        delta: bool,
+    },
+    /// The payload was the terminal `[DONE]` sentinel.
+    Done,
+}
+
+/// One tool call assembled from streamed fragments, keyed by the fragment
+/// `index`. `id`, `name`, and `arguments` each grow by string concatenation
+/// as fragments arrive, per the `OpenAI` streaming contract.
+#[derive(Debug, Default)]
+struct ToolCallParts {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// Accumulates streamed chunks into the buffered chat-completion shape.
+///
+/// Only the first choice (`index == 0`) is accumulated, mirroring the
+/// buffered normalizer, which reads `choices[0]` alone. Metadata sections
+/// (`usage`, llama.cpp `timings`, vLLM `metrics`) are kept verbatim from
+/// whichever chunk held them last, including the empty-choices summary
+/// chunk `stream_options.include_usage` appends, and are handed to the
+/// lenient metadata parser unjudged.
+///
+/// Module-private: a transport reaches it only through
+/// [`read_completion_stream`].
+#[derive(Debug, Default)]
+struct StreamAccumulator {
+    /// Answer text; `None` until the first `content` fragment arrives.
+    content: Option<String>,
+    /// Reasoning side-channel text; `None` until the first fragment.
+    reasoning: Option<String>,
+    tool_calls: BTreeMap<u64, ToolCallParts>,
+    finish_reason: Option<String>,
+    model: Option<String>,
+    /// Raw top-level metadata sections, latest occurrence wins.
+    sections: Map<String, Value>,
+}
+
+impl StreamAccumulator {
+    /// An empty accumulator.
+    #[must_use]
+    fn new() -> StreamAccumulator {
+        StreamAccumulator::default()
+    }
+
+    /// Applies one `data:` payload, invoking `on_delta` for each text or
+    /// reasoning fragment it contains.
+    ///
+    /// # Errors
+    /// Returns an [`Error`] with code `MalformedResponse` when the
+    /// payload is not valid JSON or a recognized field has the wrong
+    /// shape, and the [`make_classify_stream_error`] result when the payload is
+    /// a mid-stream error envelope (`Transport` unless its text names a
+    /// known cause).
+    fn apply(&mut self, data: &str, on_delta: &impl Fn(Delta)) -> Result<Applied, Error> {
+        if data == "[DONE]" {
+            return Ok(Applied::Done);
+        }
+        let Value::Object(mut chunk) = serde_json::from_str::<Value>(data).map_err(|error| {
+            Error::malformed("stream chunk was not valid JSON").with_cause(&error)
+        })?
+        else {
+            return Ok(Applied::Chunk { delta: false });
+        };
+        // A mid-stream `error` envelope is how the gateway (and llama.cpp)
+        // report a failure after the 200 has already been sent: the
+        // completion died in flight, so it is a transport failure unless
+        // the bounded, control-escaped message names a known cause.
+        if let Some(envelope) = chunk.get("error").filter(|error| !error.is_null()) {
+            let message = envelope
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("stream error envelope omitted its message");
+            return Err(make_classify_stream_error(&escape_controls(message, 2000)));
+        }
+        if let Some(Value::String(model)) = chunk.remove("model")
+            && !model.is_empty()
+        {
+            self.model = Some(model);
+        }
+        for key in ["usage", "timings", "metrics"] {
+            if let Some((key, section)) = chunk.remove_entry(key)
+                && !section.is_null()
+            {
+                self.sections.insert(key, section);
+            }
+        }
+        // Absent or empty `choices` is the summary-chunk shape
+        // (`stream_options.include_usage`): metadata only, nothing to index.
+        let choices = match chunk.remove("choices") {
+            None | Some(Value::Null) => return Ok(Applied::Chunk { delta: false }),
+            Some(Value::Array(choices)) => choices,
+            Some(_) => {
+                return Err(Error::malformed(
+                    "stream chunk `choices` was present but not an array",
+                ));
+            }
+        };
+        let mut held_delta = false;
+        for choice in choices {
+            if self.apply_choice(choice, on_delta)? {
+                held_delta = true;
+            }
+        }
+        Ok(Applied::Chunk { delta: held_delta })
+    }
+
+    /// Applies one streamed choice, returning whether it held content.
+    fn apply_choice(&mut self, choice: Value, on_delta: &impl Fn(Delta)) -> Result<bool, Error> {
+        let Value::Object(mut choice) = choice else {
+            return Err(Error::malformed("stream choice had no integer index"));
+        };
+        let Some(index) = choice.get("index").and_then(Value::as_u64) else {
+            return Err(Error::malformed("stream choice had no integer index"));
+        };
+        // Mirror the buffered normalizer: the first choice is the turn.
+        if index != 0 {
+            return Ok(false);
+        }
+        match choice.remove("finish_reason") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(reason)) => self.finish_reason = Some(reason),
+            Some(_) => {
+                return Err(Error::malformed(
+                    "stream choice `finish_reason` was present but not a string",
+                ));
+            }
+        }
+        let mut delta = match choice.remove("delta") {
+            // A finish-only chunk may omit the delta entirely.
+            None | Some(Value::Null) => return Ok(false),
+            Some(Value::Object(delta)) => delta,
+            Some(_) => {
+                return Err(Error::malformed(
+                    "stream choice `delta` was present but not an object",
+                ));
+            }
+        };
+        let mut held = false;
+        if let Some(text) = append_string_fragment(&mut delta, "content", &mut self.content)?
+            && !text.is_empty()
+        {
+            held = true;
+            on_delta(Delta::Text(text));
+        }
+        for key in ["reasoning_content", "reasoning", "thinking"] {
+            if let Some(text) = append_string_fragment(&mut delta, key, &mut self.reasoning)?
+                && !text.is_empty()
+            {
+                held = true;
+                on_delta(Delta::Reasoning(text));
+            }
+        }
+        match delta.get("tool_calls") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(fragments)) => {
+                for fragment in fragments {
+                    self.apply_tool_fragment(fragment)?;
+                }
+                if !fragments.is_empty() {
+                    held = true;
+                }
+            }
+            Some(_) => {
+                return Err(Error::malformed(
+                    "stream delta `tool_calls` was present but not an array",
+                ));
+            }
+        }
+        Ok(held)
+    }
+
+    /// Merges one tool-call fragment into its index-keyed buffer.
+    fn apply_tool_fragment(&mut self, fragment: &Value) -> Result<(), Error> {
+        let Some(index) = fragment.get("index").and_then(Value::as_u64) else {
+            return Err(Error::malformed(
+                "stream tool-call fragment had no integer index",
+            ));
+        };
+        let parts = self.tool_calls.entry(index).or_default();
+        match fragment.get("id") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(id)) => parts.id.push_str(id),
+            Some(_) => {
+                return Err(Error::malformed(
+                    "stream tool-call fragment `id` was not a string",
+                ));
+            }
+        }
+        let function = match fragment.get("function") {
+            None | Some(Value::Null) => return Ok(()),
+            Some(function @ Value::Object(_)) => function,
+            Some(_) => {
+                return Err(Error::malformed(
+                    "stream tool-call fragment `function` was not an object",
+                ));
+            }
+        };
+        for (key, slot) in [
+            ("name", &mut parts.name),
+            ("arguments", &mut parts.arguments),
+        ] {
+            match function.get(key) {
+                None | Some(Value::Null) => {}
+                Some(Value::String(piece)) => slot.push_str(piece),
+                Some(_) => {
+                    return Err(Error::malformed(format!(
+                        "stream tool-call fragment `{key}` was not a string"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Finishes the accumulation into the [`Completion`] the turn produced:
+    /// the truncation rule, the strict turn normalizer, and the lenient
+    /// metadata parser, in that order. `request_body` is the body the
+    /// transport sent; the completion is labeled with the model it names, in
+    /// place of the name the response gave, and holds both bodies, the request
+    /// and the reassembled response, in its [`RawExchange`].
+    /// `client_timing` is what the transport measured on its own clock.
+    ///
+    /// # Errors
+    /// Returns an [`Error`] with code `MalformedResponse` when a
+    /// tool-call batch was cut short by a `length` or `content_filter`
+    /// finish (partial arguments must not execute), the normalizer's own
+    /// errors (`EmptyReply` for a turn with neither non-empty tool calls nor
+    /// non-empty text), and the refusal of a batch that repeats a call id,
+    /// reported as a `MalformedResponse`.
+    fn finish(
+        self,
+        request_body: Value,
+        client_timing: Option<ClientTiming>,
+    ) -> Result<Completion, Error> {
+        // The truncation rule runs before normalization: a tool-call batch
+        // cut short by `length` or `content_filter` may hold partial JSON
+        // arguments, and partial arguments must not execute.
+        if !self.tool_calls.is_empty()
+            && let Some(reason @ ("length" | "content_filter")) = self.finish_reason.as_deref()
+        {
+            return Err(Error::malformed(format!(
+                "tool-call batch truncated by finish_reason {reason:?}: \
+                 partial arguments must not execute"
+            )));
+        }
+        let response_body = self.into_body();
+        let turn = normalize(&response_body)?;
+        let metadata = response_metadata(&response_body);
+        let model = match request_body.get("model") {
+            Some(Value::String(model)) => model.clone(),
+            _ => metadata.model,
+        };
+        let mut completion = Completion::from_result(turn.outcome, model).map_err(decoded_parts)?;
+        let measured = metadata.usage.is_some()
+            || metadata.llama.is_some()
+            || metadata.vllm.is_some()
+            || client_timing.is_some();
+        let metrics = CallMetrics::new()
+            .with_usage(metadata.usage)
+            .with_llama(metadata.llama)
+            .with_vllm(metadata.vllm)
+            .with_client(client_timing);
+        completion = completion.with_metadata_diagnostics(metadata.diagnostics);
+        if let Some(reason) = turn.finish_reason {
+            completion = completion.with_finish_reason(reason);
+        }
+        if let Some(reasoning) = turn.reasoning_content {
+            completion = completion.with_reasoning_content(reasoning);
+        }
+        if measured {
+            completion = completion.with_metrics(metrics);
+        }
+        Ok(completion.with_raw(RawExchange::new(request_body, response_body)))
+    }
+
+    /// Reassembles the accumulation into the buffered chat-completion body
+    /// shape, ready for the strict turn normalizer and the lenient metadata
+    /// parser.
+    fn into_body(self) -> Value {
+        let mut message = Map::new();
+        message.insert("role".to_owned(), Value::String("assistant".to_owned()));
+        message.insert("content".to_owned(), Value::from(self.content));
+        if let Some(reasoning) = self.reasoning.filter(|text| !text.is_empty()) {
+            message.insert("reasoning_content".to_owned(), Value::String(reasoning));
+        }
+        if !self.tool_calls.is_empty() {
+            let calls: Vec<Value> = self
+                .tool_calls
+                .into_values()
+                .map(|parts| {
+                    json!({
+                        "id": parts.id,
+                        "type": "function",
+                        "function": { "name": parts.name, "arguments": parts.arguments },
+                    })
+                })
+                .collect();
+            message.insert("tool_calls".to_owned(), Value::Array(calls));
+        }
+        let mut choice = Map::new();
+        choice.insert("index".to_owned(), Value::from(0));
+        choice.insert("message".to_owned(), Value::Object(message));
+        if let Some(reason) = self.finish_reason {
+            choice.insert("finish_reason".to_owned(), Value::String(reason));
+        }
+        let mut body = self.sections;
+        if let Some(model) = self.model {
+            body.insert("model".to_owned(), Value::String(model));
+        }
+        body.insert(
+            "choices".to_owned(),
+            Value::Array(vec![Value::Object(choice)]),
+        );
+        Value::Object(body)
+    }
+}
+
+/// Appends a string fragment under `key` from `delta` into `slot`,
+/// returning the fragment when one was present.
+///
+/// Absent and JSON-null are no fragment; a present non-string is a
+/// malformed shape named after `key`.
+fn append_string_fragment(
+    delta: &mut Map<String, Value>,
+    key: &str,
+    slot: &mut Option<String>,
+) -> Result<Option<String>, Error> {
+    match delta.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            slot.get_or_insert_with(String::new).push_str(&text);
+            Ok(Some(text))
+        }
+        Some(_) => Err(Error::malformed(format!(
+            "stream delta `{key}` was present but not a string"
+        ))),
+    }
+}
+
+#[cfg(test)]
+#[path = "stream-tests.rs"]
+mod tests;

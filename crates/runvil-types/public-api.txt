@@ -1,0 +1,1074 @@
+pub mod gateway_types
+pub enum gateway_types::CompletionResult
+pub gateway_types::CompletionResult::Text(alloc::string::String)
+pub gateway_types::CompletionResult::ToolCalls(alloc::vec::Vec<gateway_types::ToolCall>)
+impl core::clone::Clone for gateway_types::CompletionResult
+pub fn gateway_types::CompletionResult::clone(&self) -> gateway_types::CompletionResult
+impl core::cmp::Eq for gateway_types::CompletionResult
+impl core::cmp::PartialEq for gateway_types::CompletionResult
+pub fn gateway_types::CompletionResult::eq(&self, &gateway_types::CompletionResult) -> bool
+impl core::fmt::Debug for gateway_types::CompletionResult
+pub fn gateway_types::CompletionResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::CompletionResult
+impl core::marker::Freeze for gateway_types::CompletionResult
+impl core::marker::Send for gateway_types::CompletionResult
+impl core::marker::Sync for gateway_types::CompletionResult
+impl core::marker::Unpin for gateway_types::CompletionResult
+impl core::marker::UnsafeUnpin for gateway_types::CompletionResult
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::CompletionResult
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::CompletionResult
+pub enum gateway_types::Delta
+pub gateway_types::Delta::Reasoning(alloc::string::String)
+pub gateway_types::Delta::Text(alloc::string::String)
+impl core::clone::Clone for gateway_types::Delta
+pub fn gateway_types::Delta::clone(&self) -> gateway_types::Delta
+impl core::cmp::Eq for gateway_types::Delta
+impl core::cmp::PartialEq for gateway_types::Delta
+pub fn gateway_types::Delta::eq(&self, &gateway_types::Delta) -> bool
+impl core::fmt::Debug for gateway_types::Delta
+pub fn gateway_types::Delta::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::Delta
+impl core::marker::Freeze for gateway_types::Delta
+impl core::marker::Send for gateway_types::Delta
+impl core::marker::Sync for gateway_types::Delta
+impl core::marker::Unpin for gateway_types::Delta
+impl core::marker::UnsafeUnpin for gateway_types::Delta
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::Delta
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::Delta
+#[repr(u16)] pub enum gateway_types::ErrorCode
+pub gateway_types::ErrorCode::AlreadyExists = 602
+pub gateway_types::ErrorCode::Anchor = 609
+pub gateway_types::ErrorCode::ApprovalRequired = 611
+pub gateway_types::ErrorCode::ArgsInvalid = 705
+pub gateway_types::ErrorCode::Backend = 621
+pub gateway_types::ErrorCode::CallDepthExceeded = 204
+pub gateway_types::ErrorCode::Canceled = 702
+pub gateway_types::ErrorCode::Conflict = 620
+pub gateway_types::ErrorCode::ContextExhausted = 414
+pub gateway_types::ErrorCode::ContextOverflow = 401
+pub gateway_types::ErrorCode::CrossMount = 617
+pub gateway_types::ErrorCode::Determinism = 622
+pub gateway_types::ErrorCode::DirectoryNotEmpty = 605
+pub gateway_types::ErrorCode::EmptyReply = 411
+pub gateway_types::ErrorCode::FenceInvalid = 103
+pub gateway_types::ErrorCode::FrontmatterInvalid = 101
+pub gateway_types::ErrorCode::Internal = 703
+pub gateway_types::ErrorCode::InvalidParts = 413
+pub gateway_types::ErrorCode::InvalidPath = 607
+pub gateway_types::ErrorCode::InvalidRange = 608
+pub gateway_types::ErrorCode::InvalidValue = 106
+pub gateway_types::ErrorCode::Io = 618
+pub gateway_types::ErrorCode::IsADirectory = 604
+pub gateway_types::ErrorCode::LuaCompile = 202
+pub gateway_types::ErrorCode::LuaQuota = 203
+pub gateway_types::ErrorCode::LuaRuntime = 201
+pub gateway_types::ErrorCode::MalformedResponse = 410
+pub gateway_types::ErrorCode::ModelOnlyTool = 507
+pub gateway_types::ErrorCode::ModelRequired = 415
+pub gateway_types::ErrorCode::NotADirectory = 603
+pub gateway_types::ErrorCode::NotFound = 601
+pub gateway_types::ErrorCode::NotUtf8 = 606
+pub gateway_types::ErrorCode::OutOfScopeTool = 505
+pub gateway_types::ErrorCode::OutsideRoot = 614
+pub gateway_types::ErrorCode::Overloaded = 404
+pub gateway_types::ErrorCode::PermissionDenied = 610
+pub gateway_types::ErrorCode::PluginLoadFailed = 802
+pub gateway_types::ErrorCode::QuotaExhausted = 403
+pub gateway_types::ErrorCode::RateLimited = 402
+pub gateway_types::ErrorCode::ReadOnly = 613
+pub gateway_types::ErrorCode::RecorderFailed = 801
+pub gateway_types::ErrorCode::Refused = 405
+pub gateway_types::ErrorCode::Rejected = 409
+pub gateway_types::ErrorCode::RequirementsUnmet = 701
+pub gateway_types::ErrorCode::RootProtected = 615
+pub gateway_types::ErrorCode::ScopeEnded = 612
+pub gateway_types::ErrorCode::ServerError = 408
+pub gateway_types::ErrorCode::Stalled = 704
+pub gateway_types::ErrorCode::StructureInvalid = 102
+pub gateway_types::ErrorCode::Substitution = 205
+pub gateway_types::ErrorCode::TaskCanceled = 304
+pub gateway_types::ErrorCode::TaskConsumed = 303
+pub gateway_types::ErrorCode::TaskNotOwned = 302
+pub gateway_types::ErrorCode::TasksLive = 301
+pub gateway_types::ErrorCode::Timeout = 406
+pub gateway_types::ErrorCode::ToolBackend = 502
+pub gateway_types::ErrorCode::ToolInvalidArguments = 501
+pub gateway_types::ErrorCode::ToolLoopExhausted = 508
+pub gateway_types::ErrorCode::ToolOther = 504
+pub gateway_types::ErrorCode::ToolSchemaInvalid = 509
+pub gateway_types::ErrorCode::ToolSetsInvalid = 510
+pub gateway_types::ErrorCode::ToolTransport = 503
+pub gateway_types::ErrorCode::Transport = 407
+pub gateway_types::ErrorCode::Unavailable = 412
+pub gateway_types::ErrorCode::UnboundTool = 506
+pub gateway_types::ErrorCode::Unsupported = 619
+pub gateway_types::ErrorCode::UnsupportedVersion = 105
+impl gateway_types::ErrorCode
+pub fn gateway_types::ErrorCode::from_tag(&str) -> core::option::Option<gateway_types::ErrorCode>
+pub const fn gateway_types::ErrorCode::number(self) -> u16
+pub const fn gateway_types::ErrorCode::prose(self) -> &'static str
+pub const fn gateway_types::ErrorCode::tag(self) -> &'static str
+impl core::clone::Clone for gateway_types::ErrorCode
+pub fn gateway_types::ErrorCode::clone(&self) -> gateway_types::ErrorCode
+impl core::cmp::Eq for gateway_types::ErrorCode
+impl core::cmp::PartialEq for gateway_types::ErrorCode
+pub fn gateway_types::ErrorCode::eq(&self, &gateway_types::ErrorCode) -> bool
+impl core::fmt::Debug for gateway_types::ErrorCode
+pub fn gateway_types::ErrorCode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for gateway_types::ErrorCode
+pub fn gateway_types::ErrorCode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for gateway_types::ErrorCode
+impl core::marker::StructuralPartialEq for gateway_types::ErrorCode
+impl core::marker::Freeze for gateway_types::ErrorCode
+impl core::marker::Send for gateway_types::ErrorCode
+impl core::marker::Sync for gateway_types::ErrorCode
+impl core::marker::Unpin for gateway_types::ErrorCode
+impl core::marker::UnsafeUnpin for gateway_types::ErrorCode
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ErrorCode
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ErrorCode
+pub enum gateway_types::ErrorFact
+pub gateway_types::ErrorFact::Anchor
+pub gateway_types::ErrorFact::Chain
+pub gateway_types::ErrorFact::Count
+pub gateway_types::ErrorFact::FinishReason
+pub gateway_types::ErrorFact::Limit
+pub gateway_types::ErrorFact::Name
+pub gateway_types::ErrorFact::Path
+pub gateway_types::ErrorFact::Reason
+pub gateway_types::ErrorFact::Rule
+pub gateway_types::ErrorFact::Run
+pub gateway_types::ErrorFact::Section
+pub gateway_types::ErrorFact::Task
+pub gateway_types::ErrorFact::Tasks
+pub gateway_types::ErrorFact::ValidUpTo
+impl core::clone::Clone for gateway_types::ErrorFact
+pub fn gateway_types::ErrorFact::clone(&self) -> gateway_types::ErrorFact
+impl core::cmp::Eq for gateway_types::ErrorFact
+impl core::cmp::Ord for gateway_types::ErrorFact
+pub fn gateway_types::ErrorFact::cmp(&self, &gateway_types::ErrorFact) -> core::cmp::Ordering
+impl core::cmp::PartialEq for gateway_types::ErrorFact
+pub fn gateway_types::ErrorFact::eq(&self, &gateway_types::ErrorFact) -> bool
+impl core::cmp::PartialOrd for gateway_types::ErrorFact
+pub fn gateway_types::ErrorFact::partial_cmp(&self, &gateway_types::ErrorFact) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for gateway_types::ErrorFact
+pub fn gateway_types::ErrorFact::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for gateway_types::ErrorFact
+impl core::marker::StructuralPartialEq for gateway_types::ErrorFact
+impl core::marker::Freeze for gateway_types::ErrorFact
+impl core::marker::Send for gateway_types::ErrorFact
+impl core::marker::Sync for gateway_types::ErrorFact
+impl core::marker::Unpin for gateway_types::ErrorFact
+impl core::marker::UnsafeUnpin for gateway_types::ErrorFact
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ErrorFact
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ErrorFact
+pub enum gateway_types::ModelKind
+pub gateway_types::ModelKind::Chat
+pub gateway_types::ModelKind::Classifier
+pub gateway_types::ModelKind::Embedding
+pub gateway_types::ModelKind::Image
+pub gateway_types::ModelKind::Speech
+pub gateway_types::ModelKind::Transcription
+pub gateway_types::ModelKind::Video
+impl gateway_types::ModelKind
+pub const gateway_types::ModelKind::ALL: [gateway_types::ModelKind; 7]
+pub const fn gateway_types::ModelKind::as_str(self) -> &'static str
+impl core::clone::Clone for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::clone(&self) -> gateway_types::ModelKind
+impl core::cmp::Eq for gateway_types::ModelKind
+impl core::cmp::Ord for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::cmp(&self, &gateway_types::ModelKind) -> core::cmp::Ordering
+impl core::cmp::PartialEq for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::eq(&self, &gateway_types::ModelKind) -> bool
+impl core::cmp::PartialOrd for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::partial_cmp(&self, &gateway_types::ModelKind) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for gateway_types::ModelKind
+impl core::marker::StructuralPartialEq for gateway_types::ModelKind
+impl serde_core::ser::Serialize for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::ModelKind
+impl core::marker::Send for gateway_types::ModelKind
+impl core::marker::Sync for gateway_types::ModelKind
+impl core::marker::Unpin for gateway_types::ModelKind
+impl core::marker::UnsafeUnpin for gateway_types::ModelKind
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelKind
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelKind
+pub enum gateway_types::ModelRole
+pub gateway_types::ModelRole::Creative
+pub gateway_types::ModelRole::Default
+pub gateway_types::ModelRole::Fast
+pub gateway_types::ModelRole::Small
+pub gateway_types::ModelRole::Strong
+impl gateway_types::ModelRole
+pub const gateway_types::ModelRole::ALL: [gateway_types::ModelRole; 5]
+pub const fn gateway_types::ModelRole::as_str(self) -> &'static str
+impl core::clone::Clone for gateway_types::ModelRole
+pub fn gateway_types::ModelRole::clone(&self) -> gateway_types::ModelRole
+impl core::cmp::Eq for gateway_types::ModelRole
+impl core::cmp::Ord for gateway_types::ModelRole
+pub fn gateway_types::ModelRole::cmp(&self, &gateway_types::ModelRole) -> core::cmp::Ordering
+impl core::cmp::PartialEq for gateway_types::ModelRole
+pub fn gateway_types::ModelRole::eq(&self, &gateway_types::ModelRole) -> bool
+impl core::cmp::PartialOrd for gateway_types::ModelRole
+pub fn gateway_types::ModelRole::partial_cmp(&self, &gateway_types::ModelRole) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for gateway_types::ModelRole
+pub fn gateway_types::ModelRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for gateway_types::ModelRole
+pub fn gateway_types::ModelRole::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for gateway_types::ModelRole
+impl core::marker::StructuralPartialEq for gateway_types::ModelRole
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::ModelRole
+pub fn gateway_types::ModelRole::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::ModelRole
+impl core::marker::Send for gateway_types::ModelRole
+impl core::marker::Sync for gateway_types::ModelRole
+impl core::marker::Unpin for gateway_types::ModelRole
+impl core::marker::UnsafeUnpin for gateway_types::ModelRole
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelRole
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelRole
+pub enum gateway_types::ReplyOrigin
+pub gateway_types::ReplyOrigin::Chat
+pub gateway_types::ReplyOrigin::Infer
+impl core::clone::Clone for gateway_types::ReplyOrigin
+pub fn gateway_types::ReplyOrigin::clone(&self) -> gateway_types::ReplyOrigin
+impl core::cmp::Eq for gateway_types::ReplyOrigin
+impl core::cmp::PartialEq for gateway_types::ReplyOrigin
+pub fn gateway_types::ReplyOrigin::eq(&self, &gateway_types::ReplyOrigin) -> bool
+impl core::default::Default for gateway_types::ReplyOrigin
+pub fn gateway_types::ReplyOrigin::default() -> gateway_types::ReplyOrigin
+impl core::fmt::Debug for gateway_types::ReplyOrigin
+pub fn gateway_types::ReplyOrigin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for gateway_types::ReplyOrigin
+impl core::marker::StructuralPartialEq for gateway_types::ReplyOrigin
+impl serde_core::ser::Serialize for gateway_types::ReplyOrigin
+pub fn gateway_types::ReplyOrigin::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::ReplyOrigin
+pub fn gateway_types::ReplyOrigin::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::ReplyOrigin
+impl core::marker::Send for gateway_types::ReplyOrigin
+impl core::marker::Sync for gateway_types::ReplyOrigin
+impl core::marker::Unpin for gateway_types::ReplyOrigin
+impl core::marker::UnsafeUnpin for gateway_types::ReplyOrigin
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ReplyOrigin
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ReplyOrigin
+pub enum gateway_types::Role
+pub gateway_types::Role::Assistant
+pub gateway_types::Role::System
+pub gateway_types::Role::Tool
+pub gateway_types::Role::User
+impl gateway_types::Role
+pub const gateway_types::Role::ALL: &'static [gateway_types::Role]
+pub const fn gateway_types::Role::as_str(self) -> &'static str
+impl core::clone::Clone for gateway_types::Role
+pub fn gateway_types::Role::clone(&self) -> gateway_types::Role
+impl core::cmp::Eq for gateway_types::Role
+impl core::cmp::PartialEq for gateway_types::Role
+pub fn gateway_types::Role::eq(&self, &gateway_types::Role) -> bool
+impl core::fmt::Debug for gateway_types::Role
+pub fn gateway_types::Role::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for gateway_types::Role
+pub fn gateway_types::Role::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for gateway_types::Role
+pub fn gateway_types::Role::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for gateway_types::Role
+impl core::marker::StructuralPartialEq for gateway_types::Role
+impl core::str::traits::FromStr for gateway_types::Role
+pub type gateway_types::Role::Err = gateway_types::Error
+pub fn gateway_types::Role::from_str(&str) -> core::result::Result<gateway_types::Role, gateway_types::Error>
+impl serde_core::ser::Serialize for gateway_types::Role
+pub fn gateway_types::Role::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::Role
+pub fn gateway_types::Role::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::Role
+impl core::marker::Send for gateway_types::Role
+impl core::marker::Sync for gateway_types::Role
+impl core::marker::Unpin for gateway_types::Role
+impl core::marker::UnsafeUnpin for gateway_types::Role
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::Role
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::Role
+pub enum gateway_types::ThinkingMode
+pub gateway_types::ThinkingMode::Always
+pub gateway_types::ThinkingMode::Never
+pub gateway_types::ThinkingMode::Switchable
+impl core::clone::Clone for gateway_types::ThinkingMode
+pub fn gateway_types::ThinkingMode::clone(&self) -> gateway_types::ThinkingMode
+impl core::cmp::Eq for gateway_types::ThinkingMode
+impl core::cmp::PartialEq for gateway_types::ThinkingMode
+pub fn gateway_types::ThinkingMode::eq(&self, &gateway_types::ThinkingMode) -> bool
+impl core::fmt::Debug for gateway_types::ThinkingMode
+pub fn gateway_types::ThinkingMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for gateway_types::ThinkingMode
+impl core::marker::StructuralPartialEq for gateway_types::ThinkingMode
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::ThinkingMode
+pub fn gateway_types::ThinkingMode::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::ThinkingMode
+impl core::marker::Send for gateway_types::ThinkingMode
+impl core::marker::Sync for gateway_types::ThinkingMode
+impl core::marker::Unpin for gateway_types::ThinkingMode
+impl core::marker::UnsafeUnpin for gateway_types::ThinkingMode
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ThinkingMode
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ThinkingMode
+pub struct gateway_types::ArgumentNames<'a>
+impl<'a> core::clone::Clone for gateway_types::ArgumentNames<'a>
+pub fn gateway_types::ArgumentNames<'a>::clone(&self) -> gateway_types::ArgumentNames<'a>
+impl<'a> core::fmt::Debug for gateway_types::ArgumentNames<'a>
+pub fn gateway_types::ArgumentNames<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::iter::traits::iterator::Iterator for gateway_types::ArgumentNames<'a>
+pub type gateway_types::ArgumentNames<'a>::Item = &'a str
+pub fn gateway_types::ArgumentNames<'a>::next(&mut self) -> core::option::Option<&'a str>
+pub fn gateway_types::ArgumentNames<'a>::size_hint(&self) -> (usize, core::option::Option<usize>)
+impl<'a> core::marker::Freeze for gateway_types::ArgumentNames<'a>
+impl<'a> core::marker::Send for gateway_types::ArgumentNames<'a>
+impl<'a> core::marker::Sync for gateway_types::ArgumentNames<'a>
+impl<'a> core::marker::Unpin for gateway_types::ArgumentNames<'a>
+impl<'a> core::marker::UnsafeUnpin for gateway_types::ArgumentNames<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for gateway_types::ArgumentNames<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for gateway_types::ArgumentNames<'a>
+pub struct gateway_types::CallMetrics
+pub gateway_types::CallMetrics::client: core::option::Option<gateway_types::ClientTiming>
+pub gateway_types::CallMetrics::llama: core::option::Option<gateway_types::LlamaTimings>
+pub gateway_types::CallMetrics::usage: core::option::Option<gateway_types::Usage>
+pub gateway_types::CallMetrics::vllm: core::option::Option<gateway_types::VllmMetrics>
+impl gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::new() -> gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::with_client(self, core::option::Option<gateway_types::ClientTiming>) -> gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::with_llama(self, core::option::Option<gateway_types::LlamaTimings>) -> gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::with_usage(self, core::option::Option<gateway_types::Usage>) -> gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::with_vllm(self, core::option::Option<gateway_types::VllmMetrics>) -> gateway_types::CallMetrics
+impl core::clone::Clone for gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::clone(&self) -> gateway_types::CallMetrics
+impl core::cmp::PartialEq for gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::eq(&self, &gateway_types::CallMetrics) -> bool
+impl core::default::Default for gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::default() -> gateway_types::CallMetrics
+impl core::fmt::Debug for gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::CallMetrics
+impl serde_core::ser::Serialize for gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::CallMetrics
+pub fn gateway_types::CallMetrics::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::CallMetrics
+impl core::marker::Send for gateway_types::CallMetrics
+impl core::marker::Sync for gateway_types::CallMetrics
+impl core::marker::Unpin for gateway_types::CallMetrics
+impl core::marker::UnsafeUnpin for gateway_types::CallMetrics
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::CallMetrics
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::CallMetrics
+pub struct gateway_types::ClientTiming
+pub gateway_types::ClientTiming::e2e_ms: f64
+pub gateway_types::ClientTiming::mean_itl_ms: core::option::Option<f64>
+pub gateway_types::ClientTiming::ttft_ms: core::option::Option<f64>
+impl gateway_types::ClientTiming
+pub fn gateway_types::ClientTiming::new(f64) -> gateway_types::ClientTiming
+pub fn gateway_types::ClientTiming::with_mean_itl_ms(self, core::option::Option<f64>) -> gateway_types::ClientTiming
+pub fn gateway_types::ClientTiming::with_ttft_ms(self, core::option::Option<f64>) -> gateway_types::ClientTiming
+impl core::clone::Clone for gateway_types::ClientTiming
+pub fn gateway_types::ClientTiming::clone(&self) -> gateway_types::ClientTiming
+impl core::cmp::PartialEq for gateway_types::ClientTiming
+pub fn gateway_types::ClientTiming::eq(&self, &gateway_types::ClientTiming) -> bool
+impl core::fmt::Debug for gateway_types::ClientTiming
+pub fn gateway_types::ClientTiming::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ClientTiming
+impl serde_core::ser::Serialize for gateway_types::ClientTiming
+pub fn gateway_types::ClientTiming::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::ClientTiming
+pub fn gateway_types::ClientTiming::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::ClientTiming
+impl core::marker::Send for gateway_types::ClientTiming
+impl core::marker::Sync for gateway_types::ClientTiming
+impl core::marker::Unpin for gateway_types::ClientTiming
+impl core::marker::UnsafeUnpin for gateway_types::ClientTiming
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ClientTiming
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ClientTiming
+pub struct gateway_types::Completion
+pub gateway_types::Completion::finish_reason: core::option::Option<alloc::string::String>
+pub gateway_types::Completion::metadata_diagnostics: alloc::vec::Vec<alloc::string::String>
+pub gateway_types::Completion::metrics: core::option::Option<gateway_types::CallMetrics>
+pub gateway_types::Completion::model: alloc::string::String
+pub gateway_types::Completion::raw: core::option::Option<gateway_types::RawExchange>
+pub gateway_types::Completion::reasoning_content: core::option::Option<alloc::string::String>
+pub gateway_types::Completion::result: gateway_types::CompletionResult
+impl gateway_types::Completion
+pub fn gateway_types::Completion::finish_reason(&self) -> core::option::Option<&str>
+pub fn gateway_types::Completion::from_result(gateway_types::CompletionResult, impl core::convert::Into<alloc::string::String>) -> core::result::Result<gateway_types::Completion, gateway_types::Error>
+pub fn gateway_types::Completion::metadata_diagnostics(&self) -> &[alloc::string::String]
+pub fn gateway_types::Completion::metrics(&self) -> core::option::Option<&gateway_types::CallMetrics>
+pub fn gateway_types::Completion::model(&self) -> &str
+pub fn gateway_types::Completion::raw(&self) -> core::option::Option<&gateway_types::RawExchange>
+pub fn gateway_types::Completion::reasoning_content(&self) -> core::option::Option<&str>
+pub fn gateway_types::Completion::result(&self) -> &gateway_types::CompletionResult
+pub fn gateway_types::Completion::with_finish_reason(self, impl core::convert::Into<alloc::string::String>) -> gateway_types::Completion
+pub fn gateway_types::Completion::with_metadata_diagnostics(self, alloc::vec::Vec<alloc::string::String>) -> gateway_types::Completion
+pub fn gateway_types::Completion::with_metrics(self, gateway_types::CallMetrics) -> gateway_types::Completion
+pub fn gateway_types::Completion::with_model(self, impl core::convert::Into<alloc::string::String>) -> gateway_types::Completion
+pub fn gateway_types::Completion::with_raw(self, gateway_types::RawExchange) -> gateway_types::Completion
+pub fn gateway_types::Completion::with_reasoning_content(self, impl core::convert::Into<alloc::string::String>) -> gateway_types::Completion
+impl core::clone::Clone for gateway_types::Completion
+pub fn gateway_types::Completion::clone(&self) -> gateway_types::Completion
+impl core::cmp::PartialEq for gateway_types::Completion
+pub fn gateway_types::Completion::eq(&self, &gateway_types::Completion) -> bool
+impl core::fmt::Debug for gateway_types::Completion
+pub fn gateway_types::Completion::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::Completion
+impl core::marker::Freeze for gateway_types::Completion
+impl core::marker::Send for gateway_types::Completion
+impl core::marker::Sync for gateway_types::Completion
+impl core::marker::Unpin for gateway_types::Completion
+impl core::marker::UnsafeUnpin for gateway_types::Completion
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::Completion
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::Completion
+pub struct gateway_types::CompletionOptions
+impl gateway_types::CompletionOptions
+pub fn gateway_types::CompletionOptions::invocation(&self) -> &gateway_types::ModelInvocation
+pub fn gateway_types::CompletionOptions::max_tokens(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn gateway_types::CompletionOptions::model(&self) -> &str
+pub fn gateway_types::CompletionOptions::new(impl core::convert::Into<alloc::string::String>) -> gateway_types::CompletionOptions
+pub fn gateway_types::CompletionOptions::temperature(&self) -> core::option::Option<gateway_types::Temperature>
+pub fn gateway_types::CompletionOptions::thinking(&self) -> core::option::Option<bool>
+pub fn gateway_types::CompletionOptions::with_invocation(self, gateway_types::ModelInvocation) -> gateway_types::CompletionOptions
+pub fn gateway_types::CompletionOptions::with_max_tokens(self, core::num::nonzero::NonZeroU32) -> gateway_types::CompletionOptions
+pub fn gateway_types::CompletionOptions::with_model(self, impl core::convert::Into<alloc::string::String>) -> gateway_types::CompletionOptions
+pub fn gateway_types::CompletionOptions::with_temperature(self, f64) -> core::result::Result<gateway_types::CompletionOptions, gateway_types::Error>
+pub fn gateway_types::CompletionOptions::with_thinking(self, bool) -> gateway_types::CompletionOptions
+impl core::clone::Clone for gateway_types::CompletionOptions
+pub fn gateway_types::CompletionOptions::clone(&self) -> gateway_types::CompletionOptions
+impl core::cmp::Eq for gateway_types::CompletionOptions
+impl core::cmp::PartialEq for gateway_types::CompletionOptions
+pub fn gateway_types::CompletionOptions::eq(&self, &gateway_types::CompletionOptions) -> bool
+impl core::fmt::Debug for gateway_types::CompletionOptions
+pub fn gateway_types::CompletionOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::CompletionOptions
+impl core::marker::Freeze for gateway_types::CompletionOptions
+impl core::marker::Send for gateway_types::CompletionOptions
+impl core::marker::Sync for gateway_types::CompletionOptions
+impl core::marker::Unpin for gateway_types::CompletionOptions
+impl core::marker::UnsafeUnpin for gateway_types::CompletionOptions
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::CompletionOptions
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::CompletionOptions
+pub struct gateway_types::Error
+pub gateway_types::Error::at: core::option::Option<gateway_types::SourceLoc>
+pub gateway_types::Error::code: gateway_types::ErrorCode
+pub gateway_types::Error::facts: alloc::collections::btree::map::BTreeMap<gateway_types::ErrorFact, serde_json::value::Value>
+pub gateway_types::Error::message: alloc::string::String
+pub gateway_types::Error::prose: alloc::string::String
+impl gateway_types::Error
+pub fn gateway_types::Error::canceled() -> gateway_types::Error
+pub fn gateway_types::Error::empty_reply(bool) -> gateway_types::Error
+pub fn gateway_types::Error::invalid_request(impl core::fmt::Display) -> gateway_types::Error
+pub fn gateway_types::Error::is_canceled(&self) -> bool
+pub fn gateway_types::Error::located_message(&self) -> alloc::string::String
+pub fn gateway_types::Error::malformed(impl core::fmt::Display) -> gateway_types::Error
+pub fn gateway_types::Error::new(gateway_types::ErrorCode, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> gateway_types::Error
+pub fn gateway_types::Error::phrased(gateway_types::ErrorCode) -> gateway_types::Error
+pub fn gateway_types::Error::setup(&'static str, impl core::convert::Into<alloc::string::String>) -> gateway_types::Error
+pub fn gateway_types::Error::specific(gateway_types::ErrorCode, impl core::fmt::Display) -> gateway_types::Error
+pub fn gateway_types::Error::unavailable() -> gateway_types::Error
+pub fn gateway_types::Error::with_cause(self, &(dyn core::error::Error + 'static)) -> gateway_types::Error
+pub fn gateway_types::Error::with_detail(self, &str) -> gateway_types::Error
+pub fn gateway_types::Error::with_prose(self, impl core::convert::Into<alloc::string::String>) -> gateway_types::Error
+impl core::clone::Clone for gateway_types::Error
+pub fn gateway_types::Error::clone(&self) -> gateway_types::Error
+impl core::cmp::Eq for gateway_types::Error
+impl core::cmp::PartialEq for gateway_types::Error
+pub fn gateway_types::Error::eq(&self, &gateway_types::Error) -> bool
+impl core::error::Error for gateway_types::Error
+impl core::fmt::Debug for gateway_types::Error
+pub fn gateway_types::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for gateway_types::Error
+pub fn gateway_types::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::Error
+impl core::marker::Freeze for gateway_types::Error
+impl core::marker::Send for gateway_types::Error
+impl core::marker::Sync for gateway_types::Error
+impl core::marker::Unpin for gateway_types::Error
+impl core::marker::UnsafeUnpin for gateway_types::Error
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::Error
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::Error
+pub struct gateway_types::LlamaTimings
+pub gateway_types::LlamaTimings::draft_n: u32
+pub gateway_types::LlamaTimings::draft_n_accepted: u32
+pub gateway_types::LlamaTimings::predicted_ms: f64
+pub gateway_types::LlamaTimings::predicted_n: u32
+pub gateway_types::LlamaTimings::predicted_per_second: f64
+pub gateway_types::LlamaTimings::prompt_ms: f64
+pub gateway_types::LlamaTimings::prompt_n: u32
+pub gateway_types::LlamaTimings::prompt_per_second: f64
+impl gateway_types::LlamaTimings
+pub fn gateway_types::LlamaTimings::new(u32, f64, f64, u32, f64, f64) -> gateway_types::LlamaTimings
+pub fn gateway_types::LlamaTimings::with_draft_n(self, u32) -> gateway_types::LlamaTimings
+pub fn gateway_types::LlamaTimings::with_draft_n_accepted(self, u32) -> gateway_types::LlamaTimings
+impl core::clone::Clone for gateway_types::LlamaTimings
+pub fn gateway_types::LlamaTimings::clone(&self) -> gateway_types::LlamaTimings
+impl core::cmp::PartialEq for gateway_types::LlamaTimings
+pub fn gateway_types::LlamaTimings::eq(&self, &gateway_types::LlamaTimings) -> bool
+impl core::fmt::Debug for gateway_types::LlamaTimings
+pub fn gateway_types::LlamaTimings::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::LlamaTimings
+impl serde_core::ser::Serialize for gateway_types::LlamaTimings
+pub fn gateway_types::LlamaTimings::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::LlamaTimings
+pub fn gateway_types::LlamaTimings::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::LlamaTimings
+impl core::marker::Send for gateway_types::LlamaTimings
+impl core::marker::Sync for gateway_types::LlamaTimings
+impl core::marker::Unpin for gateway_types::LlamaTimings
+impl core::marker::UnsafeUnpin for gateway_types::LlamaTimings
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::LlamaTimings
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::LlamaTimings
+pub struct gateway_types::Message
+pub gateway_types::Message::content: serde_json::value::Value
+pub gateway_types::Message::role: gateway_types::Role
+pub gateway_types::Message::tool_call_id: core::option::Option<alloc::string::String>
+pub gateway_types::Message::tool_calls: core::option::Option<alloc::vec::Vec<serde_json::value::Value>>
+impl gateway_types::Message
+pub fn gateway_types::Message::assistant(impl core::convert::Into<alloc::string::String>) -> gateway_types::Message
+pub fn gateway_types::Message::content(&self) -> &str
+pub fn gateway_types::Message::from_parts(gateway_types::Role, serde_json::value::Value, core::option::Option<alloc::string::String>, core::option::Option<alloc::vec::Vec<serde_json::value::Value>>) -> gateway_types::Message
+pub fn gateway_types::Message::role(&self) -> gateway_types::Role
+pub fn gateway_types::Message::system(impl core::convert::Into<alloc::string::String>) -> gateway_types::Message
+pub fn gateway_types::Message::text(gateway_types::Role, impl core::convert::Into<alloc::string::String>) -> gateway_types::Message
+pub fn gateway_types::Message::tool(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> gateway_types::Message
+pub fn gateway_types::Message::user(impl core::convert::Into<alloc::string::String>) -> gateway_types::Message
+impl core::clone::Clone for gateway_types::Message
+pub fn gateway_types::Message::clone(&self) -> gateway_types::Message
+impl core::cmp::Eq for gateway_types::Message
+impl core::cmp::PartialEq for gateway_types::Message
+pub fn gateway_types::Message::eq(&self, &gateway_types::Message) -> bool
+impl core::fmt::Debug for gateway_types::Message
+pub fn gateway_types::Message::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::Message
+impl serde_core::ser::Serialize for gateway_types::Message
+pub fn gateway_types::Message::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for gateway_types::Message
+impl core::marker::Send for gateway_types::Message
+impl core::marker::Sync for gateway_types::Message
+impl core::marker::Unpin for gateway_types::Message
+impl core::marker::UnsafeUnpin for gateway_types::Message
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::Message
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::Message
+pub struct gateway_types::ModelBinding
+impl gateway_types::ModelBinding
+pub fn gateway_types::ModelBinding::alias(&self) -> &str
+pub fn gateway_types::ModelBinding::completion_options(&self) -> gateway_types::CompletionOptions
+pub fn gateway_types::ModelBinding::context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn gateway_types::ModelBinding::description(&self) -> &str
+pub fn gateway_types::ModelBinding::id(&self) -> &gateway_types::ModelId
+pub fn gateway_types::ModelBinding::invocation(&self) -> &gateway_types::ModelInvocation
+pub fn gateway_types::ModelBinding::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn gateway_types::ModelBinding::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, gateway_types::ModelId, gateway_types::ModelInvocation, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
+pub fn gateway_types::ModelBinding::provider(&self) -> core::option::Option<&str>
+pub fn gateway_types::ModelBinding::render_info(&self) -> gateway_types::ModelInfo
+pub fn gateway_types::ModelBinding::with_catalog_info(self, gateway_types::ModelInfo) -> Self
+pub fn gateway_types::ModelBinding::with_invocation(self, gateway_types::ModelInvocation) -> Self
+pub fn gateway_types::ModelBinding::with_max_output(self, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
+pub fn gateway_types::ModelBinding::with_provider(self, impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for gateway_types::ModelBinding
+pub fn gateway_types::ModelBinding::clone(&self) -> gateway_types::ModelBinding
+impl core::cmp::Eq for gateway_types::ModelBinding
+impl core::cmp::PartialEq for gateway_types::ModelBinding
+pub fn gateway_types::ModelBinding::eq(&self, &gateway_types::ModelBinding) -> bool
+impl core::fmt::Debug for gateway_types::ModelBinding
+pub fn gateway_types::ModelBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ModelBinding
+impl core::marker::Freeze for gateway_types::ModelBinding
+impl core::marker::Send for gateway_types::ModelBinding
+impl core::marker::Sync for gateway_types::ModelBinding
+impl core::marker::Unpin for gateway_types::ModelBinding
+impl core::marker::UnsafeUnpin for gateway_types::ModelBinding
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelBinding
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelBinding
+pub struct gateway_types::ModelCatalog
+impl gateway_types::ModelCatalog
+pub fn gateway_types::ModelCatalog::contains(&self, &gateway_types::ModelId) -> bool
+pub fn gateway_types::ModelCatalog::empty() -> Self
+pub fn gateway_types::ModelCatalog::get(&self, &gateway_types::ModelId) -> core::option::Option<&gateway_types::ModelInfo>
+pub fn gateway_types::ModelCatalog::models(&self) -> &[gateway_types::ModelInfo]
+pub fn gateway_types::ModelCatalog::new(impl core::iter::traits::collect::IntoIterator<Item = gateway_types::ModelInfo>) -> core::result::Result<gateway_types::ModelCatalog, gateway_types::Error>
+impl core::clone::Clone for gateway_types::ModelCatalog
+pub fn gateway_types::ModelCatalog::clone(&self) -> gateway_types::ModelCatalog
+impl core::cmp::Eq for gateway_types::ModelCatalog
+impl core::cmp::PartialEq for gateway_types::ModelCatalog
+pub fn gateway_types::ModelCatalog::eq(&self, &gateway_types::ModelCatalog) -> bool
+impl core::default::Default for gateway_types::ModelCatalog
+pub fn gateway_types::ModelCatalog::default() -> gateway_types::ModelCatalog
+impl core::fmt::Debug for gateway_types::ModelCatalog
+pub fn gateway_types::ModelCatalog::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ModelCatalog
+impl core::marker::Freeze for gateway_types::ModelCatalog
+impl core::marker::Send for gateway_types::ModelCatalog
+impl core::marker::Sync for gateway_types::ModelCatalog
+impl core::marker::Unpin for gateway_types::ModelCatalog
+impl core::marker::UnsafeUnpin for gateway_types::ModelCatalog
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelCatalog
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelCatalog
+pub struct gateway_types::ModelId
+impl gateway_types::ModelId
+pub const gateway_types::ModelId::GATEWAY: &'static str
+pub fn gateway_types::ModelId::gateway(impl core::convert::Into<alloc::string::String>) -> core::result::Result<gateway_types::ModelId, gateway_types::Error>
+pub fn gateway_types::ModelId::name(&self) -> &str
+pub fn gateway_types::ModelId::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> core::result::Result<gateway_types::ModelId, gateway_types::Error>
+pub fn gateway_types::ModelId::server(&self) -> &str
+impl core::clone::Clone for gateway_types::ModelId
+pub fn gateway_types::ModelId::clone(&self) -> gateway_types::ModelId
+impl core::cmp::Eq for gateway_types::ModelId
+impl core::cmp::Ord for gateway_types::ModelId
+pub fn gateway_types::ModelId::cmp(&self, &gateway_types::ModelId) -> core::cmp::Ordering
+impl core::cmp::PartialEq for gateway_types::ModelId
+pub fn gateway_types::ModelId::eq(&self, &gateway_types::ModelId) -> bool
+impl core::cmp::PartialOrd for gateway_types::ModelId
+pub fn gateway_types::ModelId::partial_cmp(&self, &gateway_types::ModelId) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for gateway_types::ModelId
+pub fn gateway_types::ModelId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for gateway_types::ModelId
+pub fn gateway_types::ModelId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for gateway_types::ModelId
+impl core::marker::Freeze for gateway_types::ModelId
+impl core::marker::Send for gateway_types::ModelId
+impl core::marker::Sync for gateway_types::ModelId
+impl core::marker::Unpin for gateway_types::ModelId
+impl core::marker::UnsafeUnpin for gateway_types::ModelId
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelId
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelId
+pub struct gateway_types::ModelInfo
+pub gateway_types::ModelInfo::adaptive_thinking: bool
+pub gateway_types::ModelInfo::context: core::option::Option<core::num::nonzero::NonZeroU32>
+pub gateway_types::ModelInfo::default_effort: core::option::Option<alloc::string::String>
+pub gateway_types::ModelInfo::default_temperature: core::option::Option<gateway_types::Temperature>
+pub gateway_types::ModelInfo::description: alloc::string::String
+pub gateway_types::ModelInfo::effort_levels: alloc::vec::Vec<alloc::string::String>
+pub gateway_types::ModelInfo::id: gateway_types::ModelId
+pub gateway_types::ModelInfo::images: bool
+pub gateway_types::ModelInfo::kind: core::option::Option<gateway_types::ModelKind>
+pub gateway_types::ModelInfo::max_output: core::option::Option<core::num::nonzero::NonZeroU32>
+pub gateway_types::ModelInfo::parallel_tool_calls: bool
+pub gateway_types::ModelInfo::provider: core::option::Option<alloc::string::String>
+pub gateway_types::ModelInfo::thinking: core::option::Option<gateway_types::ThinkingMode>
+pub gateway_types::ModelInfo::voices: alloc::vec::Vec<alloc::string::String>
+impl gateway_types::ModelInfo
+pub fn gateway_types::ModelInfo::adaptive_thinking(&self) -> bool
+pub fn gateway_types::ModelInfo::context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn gateway_types::ModelInfo::default_effort(&self) -> core::option::Option<&str>
+pub fn gateway_types::ModelInfo::default_temperature(&self) -> core::option::Option<gateway_types::Temperature>
+pub fn gateway_types::ModelInfo::description(&self) -> &str
+pub fn gateway_types::ModelInfo::effort_levels(&self) -> &[alloc::string::String]
+pub fn gateway_types::ModelInfo::id(&self) -> &gateway_types::ModelId
+pub fn gateway_types::ModelInfo::images(&self) -> bool
+pub fn gateway_types::ModelInfo::kind(&self) -> core::option::Option<gateway_types::ModelKind>
+pub fn gateway_types::ModelInfo::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn gateway_types::ModelInfo::new(gateway_types::ModelId, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>, impl core::convert::Into<core::option::Option<gateway_types::ThinkingMode>>) -> gateway_types::ModelInfo
+pub fn gateway_types::ModelInfo::parallel_tool_calls(&self) -> bool
+pub fn gateway_types::ModelInfo::provider(&self) -> core::option::Option<&str>
+pub fn gateway_types::ModelInfo::thinking(&self) -> core::option::Option<gateway_types::ThinkingMode>
+pub fn gateway_types::ModelInfo::voices(&self) -> &[alloc::string::String]
+pub fn gateway_types::ModelInfo::with_adaptive_thinking(self, bool) -> Self
+pub fn gateway_types::ModelInfo::with_default_effort(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ModelInfo::with_default_temperature(self, impl core::convert::Into<core::option::Option<gateway_types::Temperature>>) -> Self
+pub fn gateway_types::ModelInfo::with_effort_levels(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn gateway_types::ModelInfo::with_images(self, bool) -> Self
+pub fn gateway_types::ModelInfo::with_kind(self, impl core::convert::Into<core::option::Option<gateway_types::ModelKind>>) -> Self
+pub fn gateway_types::ModelInfo::with_max_output(self, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
+pub fn gateway_types::ModelInfo::with_parallel_tool_calls(self, bool) -> Self
+pub fn gateway_types::ModelInfo::with_provider(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ModelInfo::with_voices(self, alloc::vec::Vec<alloc::string::String>) -> Self
+impl core::clone::Clone for gateway_types::ModelInfo
+pub fn gateway_types::ModelInfo::clone(&self) -> gateway_types::ModelInfo
+impl core::cmp::Eq for gateway_types::ModelInfo
+impl core::cmp::PartialEq for gateway_types::ModelInfo
+pub fn gateway_types::ModelInfo::eq(&self, &gateway_types::ModelInfo) -> bool
+impl core::fmt::Debug for gateway_types::ModelInfo
+pub fn gateway_types::ModelInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ModelInfo
+impl core::marker::Freeze for gateway_types::ModelInfo
+impl core::marker::Send for gateway_types::ModelInfo
+impl core::marker::Sync for gateway_types::ModelInfo
+impl core::marker::Unpin for gateway_types::ModelInfo
+impl core::marker::UnsafeUnpin for gateway_types::ModelInfo
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelInfo
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelInfo
+pub struct gateway_types::ModelInvocation
+pub gateway_types::ModelInvocation::max_tokens: core::option::Option<core::num::nonzero::NonZeroU32>
+pub gateway_types::ModelInvocation::temperature: core::option::Option<gateway_types::Temperature>
+pub gateway_types::ModelInvocation::thinking: core::option::Option<bool>
+impl gateway_types::ModelInvocation
+pub fn gateway_types::ModelInvocation::new() -> gateway_types::ModelInvocation
+pub fn gateway_types::ModelInvocation::with_max_tokens(self, core::option::Option<core::num::nonzero::NonZeroU32>) -> gateway_types::ModelInvocation
+pub fn gateway_types::ModelInvocation::with_temperature(self, core::option::Option<gateway_types::Temperature>) -> gateway_types::ModelInvocation
+pub fn gateway_types::ModelInvocation::with_thinking(self, core::option::Option<bool>) -> gateway_types::ModelInvocation
+impl core::clone::Clone for gateway_types::ModelInvocation
+pub fn gateway_types::ModelInvocation::clone(&self) -> gateway_types::ModelInvocation
+impl core::cmp::Eq for gateway_types::ModelInvocation
+impl core::cmp::PartialEq for gateway_types::ModelInvocation
+pub fn gateway_types::ModelInvocation::eq(&self, &gateway_types::ModelInvocation) -> bool
+impl core::default::Default for gateway_types::ModelInvocation
+pub fn gateway_types::ModelInvocation::default() -> gateway_types::ModelInvocation
+impl core::fmt::Debug for gateway_types::ModelInvocation
+pub fn gateway_types::ModelInvocation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ModelInvocation
+impl core::marker::Freeze for gateway_types::ModelInvocation
+impl core::marker::Send for gateway_types::ModelInvocation
+impl core::marker::Sync for gateway_types::ModelInvocation
+impl core::marker::Unpin for gateway_types::ModelInvocation
+impl core::marker::UnsafeUnpin for gateway_types::ModelInvocation
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelInvocation
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelInvocation
+pub struct gateway_types::ModelSet
+impl gateway_types::ModelSet
+pub fn gateway_types::ModelSet::binding(&self, &str) -> core::option::Option<&gateway_types::ModelBinding>
+pub fn gateway_types::ModelSet::bindings(&self) -> &[gateway_types::ModelBinding]
+pub fn gateway_types::ModelSet::push(&mut self, gateway_types::ModelBinding)
+impl core::clone::Clone for gateway_types::ModelSet
+pub fn gateway_types::ModelSet::clone(&self) -> gateway_types::ModelSet
+impl core::cmp::Eq for gateway_types::ModelSet
+impl core::cmp::PartialEq for gateway_types::ModelSet
+pub fn gateway_types::ModelSet::eq(&self, &gateway_types::ModelSet) -> bool
+impl core::default::Default for gateway_types::ModelSet
+pub fn gateway_types::ModelSet::default() -> gateway_types::ModelSet
+impl core::fmt::Debug for gateway_types::ModelSet
+pub fn gateway_types::ModelSet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ModelSet
+impl core::marker::Freeze for gateway_types::ModelSet
+impl core::marker::Send for gateway_types::ModelSet
+impl core::marker::Sync for gateway_types::ModelSet
+impl core::marker::Unpin for gateway_types::ModelSet
+impl core::marker::UnsafeUnpin for gateway_types::ModelSet
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelSet
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelSet
+pub struct gateway_types::OfflineBroker
+impl core::fmt::Debug for gateway_types::OfflineBroker
+pub fn gateway_types::OfflineBroker::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl gateway_types::InferenceBroker for gateway_types::OfflineBroker
+pub fn gateway_types::OfflineBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<alloc::sync::Arc<gateway_types::ToolInfo>>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
+pub fn gateway_types::OfflineBroker::models(&self) -> gateway_types::BoxFuture<'static, core::result::Result<gateway_types::ModelCatalog, gateway_types::Error>>
+pub fn gateway_types::OfflineBroker::supports_streaming(&self) -> bool
+impl core::marker::Freeze for gateway_types::OfflineBroker
+impl core::marker::Send for gateway_types::OfflineBroker
+impl core::marker::Sync for gateway_types::OfflineBroker
+impl core::marker::Unpin for gateway_types::OfflineBroker
+impl core::marker::UnsafeUnpin for gateway_types::OfflineBroker
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::OfflineBroker
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::OfflineBroker
+pub struct gateway_types::RawExchange
+pub gateway_types::RawExchange::request: serde_json::value::Value
+pub gateway_types::RawExchange::response: serde_json::value::Value
+impl gateway_types::RawExchange
+pub fn gateway_types::RawExchange::new(serde_json::value::Value, serde_json::value::Value) -> gateway_types::RawExchange
+pub fn gateway_types::RawExchange::request(&self) -> &serde_json::value::Value
+pub fn gateway_types::RawExchange::response(&self) -> &serde_json::value::Value
+impl core::clone::Clone for gateway_types::RawExchange
+pub fn gateway_types::RawExchange::clone(&self) -> gateway_types::RawExchange
+impl core::cmp::Eq for gateway_types::RawExchange
+impl core::cmp::PartialEq for gateway_types::RawExchange
+pub fn gateway_types::RawExchange::eq(&self, &gateway_types::RawExchange) -> bool
+impl core::fmt::Debug for gateway_types::RawExchange
+pub fn gateway_types::RawExchange::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::RawExchange
+impl core::marker::Freeze for gateway_types::RawExchange
+impl core::marker::Send for gateway_types::RawExchange
+impl core::marker::Sync for gateway_types::RawExchange
+impl core::marker::Unpin for gateway_types::RawExchange
+impl core::marker::UnsafeUnpin for gateway_types::RawExchange
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::RawExchange
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::RawExchange
+pub struct gateway_types::Round
+pub gateway_types::Round::id: gateway_types::RoundId
+pub gateway_types::Round::origin: gateway_types::ReplyOrigin
+impl gateway_types::Round
+pub fn gateway_types::Round::new(gateway_types::RoundId, gateway_types::ReplyOrigin) -> gateway_types::Round
+impl core::clone::Clone for gateway_types::Round
+pub fn gateway_types::Round::clone(&self) -> gateway_types::Round
+impl core::cmp::Eq for gateway_types::Round
+impl core::cmp::PartialEq for gateway_types::Round
+pub fn gateway_types::Round::eq(&self, &gateway_types::Round) -> bool
+impl core::fmt::Debug for gateway_types::Round
+pub fn gateway_types::Round::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for gateway_types::Round
+impl core::marker::StructuralPartialEq for gateway_types::Round
+impl core::marker::Freeze for gateway_types::Round
+impl core::marker::Send for gateway_types::Round
+impl core::marker::Sync for gateway_types::Round
+impl core::marker::Unpin for gateway_types::Round
+impl core::marker::UnsafeUnpin for gateway_types::Round
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::Round
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::Round
+pub struct gateway_types::RoundId(_)
+impl gateway_types::RoundId
+pub const fn gateway_types::RoundId::get(self) -> u64
+pub const fn gateway_types::RoundId::new(u64) -> Self
+impl core::clone::Clone for gateway_types::RoundId
+pub fn gateway_types::RoundId::clone(&self) -> gateway_types::RoundId
+impl core::cmp::Eq for gateway_types::RoundId
+impl core::cmp::Ord for gateway_types::RoundId
+pub fn gateway_types::RoundId::cmp(&self, &gateway_types::RoundId) -> core::cmp::Ordering
+impl core::cmp::PartialEq for gateway_types::RoundId
+pub fn gateway_types::RoundId::eq(&self, &gateway_types::RoundId) -> bool
+impl core::cmp::PartialOrd for gateway_types::RoundId
+pub fn gateway_types::RoundId::partial_cmp(&self, &gateway_types::RoundId) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for gateway_types::RoundId
+pub fn gateway_types::RoundId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for gateway_types::RoundId
+pub fn gateway_types::RoundId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for gateway_types::RoundId
+impl core::marker::StructuralPartialEq for gateway_types::RoundId
+impl serde_core::ser::Serialize for gateway_types::RoundId
+pub fn gateway_types::RoundId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::RoundId
+pub fn gateway_types::RoundId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::RoundId
+impl core::marker::Send for gateway_types::RoundId
+impl core::marker::Sync for gateway_types::RoundId
+impl core::marker::Unpin for gateway_types::RoundId
+impl core::marker::UnsafeUnpin for gateway_types::RoundId
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::RoundId
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::RoundId
+pub struct gateway_types::SourceLoc
+pub gateway_types::SourceLoc::end_column: core::num::nonzero::NonZeroU32
+pub gateway_types::SourceLoc::end_line: core::num::nonzero::NonZeroU32
+pub gateway_types::SourceLoc::file: alloc::string::String
+pub gateway_types::SourceLoc::start_column: core::num::nonzero::NonZeroU32
+pub gateway_types::SourceLoc::start_line: core::num::nonzero::NonZeroU32
+impl gateway_types::SourceLoc
+pub fn gateway_types::SourceLoc::line(impl core::convert::Into<alloc::string::String>, core::num::nonzero::NonZeroU32) -> gateway_types::SourceLoc
+pub fn gateway_types::SourceLoc::new(impl core::convert::Into<alloc::string::String>, core::num::nonzero::NonZeroU32, core::num::nonzero::NonZeroU32, core::num::nonzero::NonZeroU32, core::num::nonzero::NonZeroU32) -> core::option::Option<gateway_types::SourceLoc>
+impl core::clone::Clone for gateway_types::SourceLoc
+pub fn gateway_types::SourceLoc::clone(&self) -> gateway_types::SourceLoc
+impl core::cmp::Eq for gateway_types::SourceLoc
+impl core::cmp::PartialEq for gateway_types::SourceLoc
+pub fn gateway_types::SourceLoc::eq(&self, &gateway_types::SourceLoc) -> bool
+impl core::fmt::Debug for gateway_types::SourceLoc
+pub fn gateway_types::SourceLoc::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::SourceLoc
+impl core::marker::Freeze for gateway_types::SourceLoc
+impl core::marker::Send for gateway_types::SourceLoc
+impl core::marker::Sync for gateway_types::SourceLoc
+impl core::marker::Unpin for gateway_types::SourceLoc
+impl core::marker::UnsafeUnpin for gateway_types::SourceLoc
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::SourceLoc
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::SourceLoc
+pub struct gateway_types::Temperature(_)
+impl gateway_types::Temperature
+pub fn gateway_types::Temperature::get(self) -> f64
+pub fn gateway_types::Temperature::new(f64) -> core::result::Result<gateway_types::Temperature, gateway_types::Error>
+impl core::clone::Clone for gateway_types::Temperature
+pub fn gateway_types::Temperature::clone(&self) -> gateway_types::Temperature
+impl core::cmp::Eq for gateway_types::Temperature
+impl core::cmp::PartialEq for gateway_types::Temperature
+pub fn gateway_types::Temperature::eq(&self, &gateway_types::Temperature) -> bool
+impl core::fmt::Debug for gateway_types::Temperature
+pub fn gateway_types::Temperature::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for gateway_types::Temperature
+impl core::marker::StructuralPartialEq for gateway_types::Temperature
+impl core::marker::Freeze for gateway_types::Temperature
+impl core::marker::Send for gateway_types::Temperature
+impl core::marker::Sync for gateway_types::Temperature
+impl core::marker::Unpin for gateway_types::Temperature
+impl core::marker::UnsafeUnpin for gateway_types::Temperature
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::Temperature
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::Temperature
+pub struct gateway_types::ToolArguments<'a>
+impl gateway_types::ToolArguments<'_>
+pub fn gateway_types::ToolArguments<'_>::contains(&self, &str) -> bool
+pub fn gateway_types::ToolArguments<'_>::is_empty(&self) -> bool
+pub fn gateway_types::ToolArguments<'_>::names(&self) -> gateway_types::ArgumentNames<'_>
+pub fn gateway_types::ToolArguments<'_>::to_json_string(&self) -> alloc::string::String
+impl<'a> core::clone::Clone for gateway_types::ToolArguments<'a>
+pub fn gateway_types::ToolArguments<'a>::clone(&self) -> gateway_types::ToolArguments<'a>
+impl<'a> core::fmt::Debug for gateway_types::ToolArguments<'a>
+pub fn gateway_types::ToolArguments<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for gateway_types::ToolArguments<'a>
+impl<'a> core::marker::Freeze for gateway_types::ToolArguments<'a>
+impl<'a> core::marker::Send for gateway_types::ToolArguments<'a>
+impl<'a> core::marker::Sync for gateway_types::ToolArguments<'a>
+impl<'a> core::marker::Unpin for gateway_types::ToolArguments<'a>
+impl<'a> core::marker::UnsafeUnpin for gateway_types::ToolArguments<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for gateway_types::ToolArguments<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for gateway_types::ToolArguments<'a>
+pub struct gateway_types::ToolCall
+pub gateway_types::ToolCall::arguments: serde_json::map::Map<alloc::string::String, serde_json::value::Value>
+pub gateway_types::ToolCall::id: alloc::string::String
+pub gateway_types::ToolCall::name: alloc::string::String
+impl gateway_types::ToolCall
+pub fn gateway_types::ToolCall::arguments(&self) -> gateway_types::ToolArguments<'_>
+pub fn gateway_types::ToolCall::from_parts(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> core::result::Result<gateway_types::ToolCall, gateway_types::Error>
+pub fn gateway_types::ToolCall::id(&self) -> &str
+pub fn gateway_types::ToolCall::name(&self) -> &str
+impl core::clone::Clone for gateway_types::ToolCall
+pub fn gateway_types::ToolCall::clone(&self) -> gateway_types::ToolCall
+impl core::cmp::Eq for gateway_types::ToolCall
+impl core::cmp::PartialEq for gateway_types::ToolCall
+pub fn gateway_types::ToolCall::eq(&self, &gateway_types::ToolCall) -> bool
+impl core::fmt::Debug for gateway_types::ToolCall
+pub fn gateway_types::ToolCall::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ToolCall
+impl core::marker::Freeze for gateway_types::ToolCall
+impl core::marker::Send for gateway_types::ToolCall
+impl core::marker::Sync for gateway_types::ToolCall
+impl core::marker::Unpin for gateway_types::ToolCall
+impl core::marker::UnsafeUnpin for gateway_types::ToolCall
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ToolCall
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ToolCall
+pub struct gateway_types::ToolInfo
+pub gateway_types::ToolInfo::changes_files: bool
+pub gateway_types::ToolInfo::describes_tools: bool
+pub gateway_types::ToolInfo::description: alloc::string::String
+pub gateway_types::ToolInfo::destructive_hint: core::option::Option<bool>
+pub gateway_types::ToolInfo::idempotent_hint: core::option::Option<bool>
+pub gateway_types::ToolInfo::input_schema: serde_json::value::Value
+pub gateway_types::ToolInfo::model_only_call: bool
+pub gateway_types::ToolInfo::name: alloc::string::String
+pub gateway_types::ToolInfo::open_world_hint: core::option::Option<bool>
+pub gateway_types::ToolInfo::output_schema: core::option::Option<serde_json::value::Value>
+pub gateway_types::ToolInfo::pack: core::option::Option<alloc::string::String>
+pub gateway_types::ToolInfo::read_only_hint: core::option::Option<bool>
+pub gateway_types::ToolInfo::structured_output: bool
+pub gateway_types::ToolInfo::survives_stop: bool
+pub gateway_types::ToolInfo::title: core::option::Option<alloc::string::String>
+pub gateway_types::ToolInfo::wire_name: core::option::Option<alloc::string::String>
+impl gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::changes_files(&self) -> bool
+pub fn gateway_types::ToolInfo::describes_tools(&self) -> bool
+pub fn gateway_types::ToolInfo::description(&self) -> &str
+pub fn gateway_types::ToolInfo::destructive_hint(&self) -> core::option::Option<bool>
+pub fn gateway_types::ToolInfo::effective_wire_name(&self) -> alloc::borrow::Cow<'_, str>
+pub fn gateway_types::ToolInfo::idempotent_hint(&self) -> core::option::Option<bool>
+pub fn gateway_types::ToolInfo::input_schema(&self) -> &serde_json::value::Value
+pub fn gateway_types::ToolInfo::model_only_call(&self) -> bool
+pub fn gateway_types::ToolInfo::name(&self) -> &str
+pub fn gateway_types::ToolInfo::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::open_world_hint(&self) -> core::option::Option<bool>
+pub fn gateway_types::ToolInfo::output_schema(&self) -> core::option::Option<&serde_json::value::Value>
+pub fn gateway_types::ToolInfo::pack(&self) -> core::option::Option<&str>
+pub fn gateway_types::ToolInfo::qualified_name(&self) -> alloc::borrow::Cow<'_, str>
+pub fn gateway_types::ToolInfo::read_only_hint(&self) -> core::option::Option<bool>
+pub fn gateway_types::ToolInfo::structured_output(&self) -> bool
+pub fn gateway_types::ToolInfo::survives_stop(&self) -> bool
+pub fn gateway_types::ToolInfo::title(&self) -> core::option::Option<&str>
+pub fn gateway_types::ToolInfo::wire_name(&self) -> core::option::Option<&str>
+pub fn gateway_types::ToolInfo::with_changes_files(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_describes_tools(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ToolInfo::with_destructive_hint(self, core::option::Option<bool>) -> Self
+pub fn gateway_types::ToolInfo::with_idempotent_hint(self, core::option::Option<bool>) -> Self
+pub fn gateway_types::ToolInfo::with_input_schema(self, serde_json::value::Value) -> Self
+pub fn gateway_types::ToolInfo::with_model_only_call(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_open_world_hint(self, core::option::Option<bool>) -> Self
+pub fn gateway_types::ToolInfo::with_output_schema(self, serde_json::value::Value) -> Self
+pub fn gateway_types::ToolInfo::with_pack(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ToolInfo::with_read_only_hint(self, core::option::Option<bool>) -> Self
+pub fn gateway_types::ToolInfo::with_structured_output(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_survives_stop(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_title(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ToolInfo::with_wire_name(self, impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::clone(&self) -> gateway_types::ToolInfo
+impl core::cmp::Eq for gateway_types::ToolInfo
+impl core::cmp::PartialEq for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::eq(&self, &gateway_types::ToolInfo) -> bool
+impl core::fmt::Debug for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ToolInfo
+impl serde_core::ser::Serialize for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::ToolInfo
+impl core::marker::Send for gateway_types::ToolInfo
+impl core::marker::Sync for gateway_types::ToolInfo
+impl core::marker::Unpin for gateway_types::ToolInfo
+impl core::marker::UnsafeUnpin for gateway_types::ToolInfo
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ToolInfo
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ToolInfo
+pub struct gateway_types::Usage
+pub gateway_types::Usage::cached_tokens: core::option::Option<u32>
+pub gateway_types::Usage::completion_tokens: u32
+pub gateway_types::Usage::prompt_tokens: u32
+pub gateway_types::Usage::reasoning_tokens: core::option::Option<u32>
+pub gateway_types::Usage::total_tokens: u32
+impl gateway_types::Usage
+pub fn gateway_types::Usage::new(u32, u32, u32) -> gateway_types::Usage
+pub fn gateway_types::Usage::with_cached_tokens(self, core::option::Option<u32>) -> gateway_types::Usage
+pub fn gateway_types::Usage::with_reasoning_tokens(self, core::option::Option<u32>) -> gateway_types::Usage
+impl core::clone::Clone for gateway_types::Usage
+pub fn gateway_types::Usage::clone(&self) -> gateway_types::Usage
+impl core::cmp::Eq for gateway_types::Usage
+impl core::cmp::PartialEq for gateway_types::Usage
+pub fn gateway_types::Usage::eq(&self, &gateway_types::Usage) -> bool
+impl core::fmt::Debug for gateway_types::Usage
+pub fn gateway_types::Usage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::Usage
+impl serde_core::ser::Serialize for gateway_types::Usage
+pub fn gateway_types::Usage::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::Usage
+pub fn gateway_types::Usage::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::Usage
+impl core::marker::Send for gateway_types::Usage
+impl core::marker::Sync for gateway_types::Usage
+impl core::marker::Unpin for gateway_types::Usage
+impl core::marker::UnsafeUnpin for gateway_types::Usage
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::Usage
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::Usage
+pub struct gateway_types::VllmMetrics
+pub gateway_types::VllmMetrics::generation_time_ms: core::option::Option<f64>
+pub gateway_types::VllmMetrics::mean_itl_ms: core::option::Option<f64>
+pub gateway_types::VllmMetrics::queue_time_ms: core::option::Option<f64>
+pub gateway_types::VllmMetrics::time_to_first_token_ms: core::option::Option<f64>
+pub gateway_types::VllmMetrics::tokens_per_second: core::option::Option<f64>
+impl gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::new() -> gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::with_generation_time_ms(self, core::option::Option<f64>) -> gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::with_mean_itl_ms(self, core::option::Option<f64>) -> gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::with_queue_time_ms(self, core::option::Option<f64>) -> gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::with_time_to_first_token_ms(self, core::option::Option<f64>) -> gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::with_tokens_per_second(self, core::option::Option<f64>) -> gateway_types::VllmMetrics
+impl core::clone::Clone for gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::clone(&self) -> gateway_types::VllmMetrics
+impl core::cmp::PartialEq for gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::eq(&self, &gateway_types::VllmMetrics) -> bool
+impl core::default::Default for gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::default() -> gateway_types::VllmMetrics
+impl core::fmt::Debug for gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::VllmMetrics
+impl serde_core::ser::Serialize for gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::VllmMetrics
+pub fn gateway_types::VllmMetrics::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::VllmMetrics
+impl core::marker::Send for gateway_types::VllmMetrics
+impl core::marker::Sync for gateway_types::VllmMetrics
+impl core::marker::Unpin for gateway_types::VllmMetrics
+impl core::marker::UnsafeUnpin for gateway_types::VllmMetrics
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::VllmMetrics
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::VllmMetrics
+pub trait gateway_types::InferenceBroker: core::marker::Send + core::marker::Sync
+pub fn gateway_types::InferenceBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<alloc::sync::Arc<gateway_types::ToolInfo>>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
+pub fn gateway_types::InferenceBroker::models(&self) -> gateway_types::BoxFuture<'static, core::result::Result<gateway_types::ModelCatalog, gateway_types::Error>>
+pub fn gateway_types::InferenceBroker::supports_streaming(&self) -> bool
+impl gateway_types::InferenceBroker for gateway_types::OfflineBroker
+pub fn gateway_types::OfflineBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<alloc::sync::Arc<gateway_types::ToolInfo>>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
+pub fn gateway_types::OfflineBroker::models(&self) -> gateway_types::BoxFuture<'static, core::result::Result<gateway_types::ModelCatalog, gateway_types::Error>>
+pub fn gateway_types::OfflineBroker::supports_streaming(&self) -> bool
+pub fn gateway_types::build_request_body<M: serde_core::ser::Serialize>(&[M], core::option::Option<&[alloc::sync::Arc<gateway_types::ToolInfo>]>, &gateway_types::CompletionOptions) -> core::result::Result<serde_json::value::Value, gateway_types::Error>
+pub fn gateway_types::coordinates(&gateway_types::SourceLoc) -> alloc::string::String
+pub fn gateway_types::escape_controls(&str, usize) -> alloc::string::String
+pub fn gateway_types::is_alias(&str) -> bool
+pub fn gateway_types::make_classify_http_failure_error(u16, &str) -> gateway_types::Error
+pub fn gateway_types::make_classify_stream_error(&str) -> gateway_types::Error
+pub fn gateway_types::make_completion_error(gateway_types::ErrorCode, impl core::convert::Into<alloc::string::String>) -> gateway_types::Error
+pub fn gateway_types::make_context_overflow_error(core::option::Option<u32>, core::option::Option<u32>, impl core::convert::Into<alloc::string::String>) -> gateway_types::Error
+pub fn gateway_types::make_empty_reply_error(bool) -> gateway_types::Error
+pub fn gateway_types::make_failure_error(gateway_types::ErrorCode, impl core::convert::Into<alloc::string::String>) -> gateway_types::Error
+pub fn gateway_types::make_invalid_parts_error(impl core::fmt::Display) -> gateway_types::Error
+pub fn gateway_types::phrase(gateway_types::ErrorCode) -> &'static str
+pub fn gateway_types::place(gateway_types::Error, &str, core::option::Option<core::num::nonzero::NonZeroU32>) -> gateway_types::Error
+pub fn gateway_types::validate_tool_schema(&str, &serde_json::value::Value) -> core::result::Result<(), gateway_types::Error>
+pub fn gateway_types::with_fact(gateway_types::Error, gateway_types::ErrorFact, impl core::convert::Into<serde_json::value::Value>) -> gateway_types::Error
+pub type gateway_types::BoxFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = T> + core::marker::Send + 'a)>>
+pub type gateway_types::PieceSink = alloc::sync::Arc<(dyn core::ops::function::Fn(gateway_types::Delta) + core::marker::Send + core::marker::Sync)>

@@ -41,7 +41,7 @@ fn assert_one(text: &str, line: usize, rule: &str) {
 }
 
 fn facade_dir(root: &Path) -> PathBuf {
-    root.join("crates").join("runvil-engine")
+    root.join("crates-engine").join("runvil-engine")
 }
 
 /// Writes `manifest`, when given, as `dir/Cargo.toml`, and each
@@ -84,7 +84,7 @@ fn the_harness_facade_is_held_to_the_same_shape() {
         Some(FIXTURE_MANIFEST),
         &[("lib.rs", "pub use runvil_runtime::Run;\n")],
     );
-    let harness = root.path().join("crates").join("runvil");
+    let harness = root.path().join("crates-harness").join("runvil");
     write_facade(
         &harness,
         Some(
@@ -327,11 +327,10 @@ fn a_missing_facade_crate_root_is_reported_not_skipped() {
     let root = tempfile::TempDir::new().expect("tempdir");
     let violations = facade_shape_violations(root.path());
     assert_eq!(violations.len(), 2, "{violations:?}");
-    for (violation, facade) in violations.iter().zip(["runvil-engine", "runvil"]) {
-        let lib = root
-            .path()
-            .join("crates")
-            .join(facade)
+    for (violation, parts) in violations.iter().zip(FACADE_DIRS) {
+        let lib = parts
+            .iter()
+            .fold(root.path().to_path_buf(), |p, part| p.join(part))
             .join("src")
             .join("lib.rs");
         assert!(

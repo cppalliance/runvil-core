@@ -30,8 +30,7 @@ pub(crate) fn all_violations(root: &Path) -> Vec<String> {
     violations.extend(crate::unsafe_allowlist::unsafe_allowlist_violations(root));
     violations.extend(crate::product::product_boundary_violations(root));
     violations.extend(crate::harness_bans::harness_tokio_bans(
-        &root.join("crates").join("harness-internal"),
-        &root.join("crates").join("runvil"),
+        &root.join(crate::doc_hidden::HARNESS_DIR),
     ));
     violations.extend(crate::engine_guards::engine_guard_violations(root));
     violations.extend(crate::facade_shape::facade_shape_violations(root));

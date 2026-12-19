@@ -1,4 +1,4 @@
-// Runs the live test of `harness-gateway-client` that CheapSeek can serve,
+// Runs the live test of `harness-client` that CheapSeek can serve,
 // against a Gateway that this script starts and stops.
 //
 // Usage: node tools/live-tests.mjs <gateway>
@@ -146,7 +146,7 @@ console.log(`live-tests: a Gateway serves CheapSeek at ${root}`);
 const run = spawnSync(
   "cargo",
   [
-    "nextest", "run", "--locked", "-p", "harness-gateway-client", "--test", "live",
+    "nextest", "run", "--locked", "-p", "harness-client", "--test", "live",
     "--run-ignored", "ignored-only", "-E", `test(=${TEST})`,
   ],
   { stdio: "inherit", env: { ...process.env, RUNVIL_E2E_GATEWAY: root, RUNVIL_E2E_KEY: KEY } },

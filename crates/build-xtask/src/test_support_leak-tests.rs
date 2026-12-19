@@ -14,10 +14,19 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Writes one crate under `<root>/crates/<dir>/` named `name`, with the
+/// Writes one crate under `<root>/<dir>/` named `name`, with the
 /// given manifest body after `[package]`.
 fn write_crate(root: &Path, dir: &str, name: &str, manifest: &str) {
-    let crate_dir = root.join("crates").join(dir);
+    let rel = if dir.starts_with("runvil-internal/") {
+        dir.replacen("runvil-internal/", "crates-engine/", 1)
+    } else if dir.starts_with("harness-internal/") {
+        dir.replacen("harness-internal/", "crates-harness/", 1)
+    } else {
+        format!("crates/{dir}")
+    };
+    let crate_dir = rel
+        .split('/')
+        .fold(root.to_path_buf(), |p, part| p.join(part));
     std::fs::create_dir_all(crate_dir.join("src")).expect("the crate directory creates");
     std::fs::write(
         crate_dir.join("Cargo.toml"),
@@ -219,7 +228,7 @@ fn the_facade_forwarding_the_engine_test_support_feature_passes() {
     let root = engine_root();
     write_crate(
         root.path(),
-        "runvil-engine",
+        "runvil-internal/runvil-engine",
         "runvil-engine",
         "[dependencies]\nrunvil-runtime = { workspace = true }\n\
          [features]\ntest-support = [\"runvil-runtime/test-support\"]\n",

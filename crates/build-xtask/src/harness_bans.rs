@@ -22,24 +22,21 @@ const BANNED: [&str; 2] = ["tokio", "tokio-util"];
 /// The dependency tables the ban scans, directly and under `[target]`.
 const CHECKED_KINDS: [&str; 1] = ["dependencies"];
 
-/// Checks every Harness crate's manifest for a banned normal dependency.
+/// Checks every Harness crate's manifest under `harness_dir` for a banned
+/// normal dependency.
 #[must_use]
-pub(crate) fn harness_tokio_bans(container: &Path, public_crate: &Path) -> Vec<String> {
-    harness_crates(container, public_crate)
+pub(crate) fn harness_tokio_bans(harness_dir: &Path) -> Vec<String> {
+    harness_crates(harness_dir)
         .iter()
         .flat_map(|dir| check_manifest(&dir.join("Cargo.toml")))
         .collect()
 }
 
-/// The Harness family's crate directories: every crate under `container`
-/// plus `public_crate` when its directory exists.
+/// The Harness family's crate directories: every crate under `harness_dir`.
 #[must_use]
-pub(crate) fn harness_crates(container: &Path, public_crate: &Path) -> Vec<PathBuf> {
+pub(crate) fn harness_crates(harness_dir: &Path) -> Vec<PathBuf> {
     let mut crates = Vec::new();
-    collect_crates(container, &mut crates);
-    if public_crate.is_dir() {
-        crates.push(public_crate.to_path_buf());
-    }
+    collect_crates(harness_dir, &mut crates);
     crates
 }
 

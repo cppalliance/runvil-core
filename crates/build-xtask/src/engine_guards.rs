@@ -1,33 +1,20 @@
 //! Engine guards, live: the dependency guard's manifest scan and
-//! resolved-graph check and the clippy guard run over the Engine crates,
-//! and the `test-support` leak guard runs over the whole workspace, as
-//! part of `cargo test -p build-xtask` and `cargo xtask tidy`.
-//!
-//! The Engine is the `runvil-engine` facade, the `runvil-plugin`
-//! contract, and every crate under the `crates/runvil-internal/`
-//! container. The root crates are named, so a missing manifest is
-//! reported rather than skipped; the container's members are discovered,
-//! so a new Engine crate is covered the moment it lands.
+//! resolved-graph check and the clippy guard run over the Engine crates
+//! under `crates-engine/`, and the `test-support` leak guard runs over the
+//! whole workspace, as part of `cargo test -p build-xtask` and
+//! `cargo xtask tidy`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The Engine crates that live directly under `crates/`.
-const ENGINE_ROOT_CRATES: [&str; 2] = ["runvil-engine", "runvil-plugin"];
+/// The top-level directory whose every member is an Engine crate.
+pub(crate) const ENGINE_DIR: &str = "crates-engine";
 
-/// The private container whose every member is an Engine crate.
-pub(crate) const ENGINE_CONTAINER: &str = "runvil-internal";
-
-/// Every Engine crate directory: the named root crates first, whether or
-/// not they exist, then every crate under the container in path order.
+/// Every Engine crate directory under `crates-engine/`, in path order.
 #[must_use]
 pub(crate) fn engine_crates(root: &Path) -> Vec<PathBuf> {
-    let crates_dir = root.join("crates");
-    let mut crates: Vec<PathBuf> = ENGINE_ROOT_CRATES
-        .iter()
-        .map(|name| crates_dir.join(name))
-        .collect();
-    collect_crates(&crates_dir.join(ENGINE_CONTAINER), &mut crates);
+    let mut crates = Vec::new();
+    collect_crates(&root.join(ENGINE_DIR), &mut crates);
     crates
 }
 
