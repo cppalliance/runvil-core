@@ -1,6 +1,6 @@
 ---
 name: SQLite Run Journal and Debug Replay in runvil-core
-status: in_progress
+status: completed
 ---
 
 # SQLite Run Journal and Debug Replay (`runvil-core`)
@@ -51,5 +51,5 @@ node --test tools/docs-claims.mjs
 - [x] **Step 2 (Port `runvil-journal` on SQLite)**: Create `crates/runvil-journal` using `rusqlite` (`default-features = false, features = ["bundled"]`), WAL mode (`journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `busy_timeout = 5000`) with separate WAL reader/writer connections and synchronous close on drop, port all unit and integration tests from Workshop's `run-journal`, and pass the full `runvil-core` verification suite.
 - [x] **Step 3 (Host Plugin wrapping, breakpoints, and live observation)**: Add `Session::wrap_packs`, `Session::bind_control`, `Session::with_breakpoint` (`StopCondition`), `Session::with_observer` (`RecordObserver`), `BreakpointHit`, and `paused` / `paused_at_seq` persistence to `runvil-journal`, with tests covering section breakpoints, task-filtered fanout breakpoints, single-section stepping, and C-ABI/linked Plugin wrapping.
 - [x] **Step 4 (Prefix fork and live cutover)**: Add `Journal::fork` (`ForkPoint`: `Record`, `BeforeSection`, `AfterSection`, `PauseOrEnd`) creating a new self-contained run linked to `parent_run_id` that replays the selected prefix with zero re-execution of earlier LLM/tool calls and cuts over cleanly to live execution even when later sections of the prompt were edited. Test multi-step pipeline edit-and-replay and stepping loops.
-- [ ] **Step 5 (Store and VFS materialization + run inspection)**: Add `materialize` (in-memory snapshot + disk export of every prompt store by chain ID and tool VFS at any record cutoff) and `Journal::runs` / `Journal::run_info` / `section_timeline`, with unit and integration tests covering `Write`, `Append`, `StrReplace`, `Delete`, `execute` child stores, and tool file writes.
-- [ ] **Step 6 (Polish & remove temporary active-plan pointer if finished)**: Verify all `runvil-core` checks pass cleanly after every step and update this file to `status: completed`.
+- [x] **Step 5 (Store and VFS materialization + run inspection)**: Add `materialize` (in-memory snapshot + disk export of every prompt store by chain ID and tool VFS at any record cutoff) and `Journal::runs` / `Journal::run_info` / `section_timeline`, with unit and integration tests covering `Write`, `Append`, `StrReplace`, `Delete`, `execute` child stores, and tool file writes.
+- [x] **Step 6 (Polish & remove temporary active-plan pointer if finished)**: Verify all `runvil-core` checks pass cleanly after every step and update this file to `status: completed`.

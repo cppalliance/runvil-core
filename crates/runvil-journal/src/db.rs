@@ -12,6 +12,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Row, params};
 use serde_json::Value;
 
 use crate::error::JournalError;
+use crate::inspect::{RunInfo, RunStatus};
 use crate::journal::Launch;
 
 pub(crate) struct Db {
@@ -257,6 +258,27 @@ impl Db {
         }
     }
 
+    pub(crate) fn list_runs(&mut self) -> Result<Vec<RunInfo>, JournalError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(SELECT_ALL_RUNS_INFO)?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(run_info_row(row)?);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn run_info(&mut self, run: i64) -> Result<RunInfo, JournalError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(SELECT_ONE_RUN_INFO)?;
+        let mut rows = stmt.query(params![run])?;
+        match rows.next()? {
+            Some(row) => run_info_row(row),
+            None => Err(JournalError::UnknownRun(run)),
+        }
+    }
+
     pub(crate) fn records(&mut self, run: i64) -> Result<Vec<Stored>, JournalError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(SELECT_RECORDS)?;
@@ -468,6 +490,18 @@ const SELECT_RUN: &str = "SELECT \
     run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \
     FROM runs WHERE run_id = ?1";
 
+const SELECT_ALL_RUNS_INFO: &str = "SELECT \
+    r.run_id, r.prompt, r.args, r.model, r.started_at, r.ended_at, \
+    r.status, r.result, r.parent_run_id, r.replayed_records, r.paused_at_seq, \
+    (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) \
+    FROM runs r ORDER BY r.run_id ASC";
+
+const SELECT_ONE_RUN_INFO: &str = "SELECT \
+    r.run_id, r.prompt, r.args, r.model, r.started_at, r.ended_at, \
+    r.status, r.result, r.parent_run_id, r.replayed_records, r.paused_at_seq, \
+    (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) \
+    FROM runs r WHERE r.run_id = ?1";
+
 const SELECT_RECORDS: &str = "SELECT \
     task_id, task_seq, kind, effect_id, payload, answer, seq \
     FROM records WHERE run_id = ?1 ORDER BY seq";
@@ -494,6 +528,34 @@ fn run_row(row: &Row<'_>) -> Result<RunRow, JournalError> {
         ended: row.get::<_, Option<i64>>(5)?.is_some(),
         seed: row.get::<_, String>(6)?,
         paused_at_seq: row.get::<_, Option<i64>>(7)?.map(unsigned),
+    })
+}
+
+fn run_info_row(row: &Row<'_>) -> Result<RunInfo, JournalError> {
+    let record_count = row.get::<_, i64>(11)?;
+    let record_count = usize::try_from(record_count).map_err(|_| {
+        JournalError::Corrupt(format!("expected record count, found {record_count}"))
+    })?;
+    let status_text = row.get::<_, Option<String>>(6)?;
+    Ok(RunInfo {
+        id: runvil::harness::RunId::from_raw(row.get::<_, i64>(0)?),
+        launch: Launch {
+            prompt: row.get::<_, String>(1)?,
+            args: row.get::<_, String>(2)?,
+            model: row.get::<_, Option<String>>(3)?,
+        },
+        started_at: Timestamp::from_unix_millis(row.get::<_, i64>(4)?),
+        ended_at: row
+            .get::<_, Option<i64>>(5)?
+            .map(Timestamp::from_unix_millis),
+        status: RunStatus::from_db(status_text.as_deref()),
+        result: row.get::<_, Option<String>>(7)?,
+        parent_run_id: row
+            .get::<_, Option<i64>>(8)?
+            .map(runvil::harness::RunId::from_raw),
+        replayed_records: unsigned(row.get::<_, i64>(9)?),
+        paused_at_seq: row.get::<_, Option<i64>>(10)?.map(unsigned),
+        record_count,
     })
 }
 

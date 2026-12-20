@@ -10,6 +10,7 @@ mod broker;
 mod db;
 mod debug;
 mod error;
+mod inspect;
 mod journal;
 mod packs;
 mod recorder;
@@ -19,5 +20,8 @@ mod vfs;
 
 pub use debug::{BreakpointHit, RecordObserver, StopCondition};
 pub use error::JournalError;
+pub use inspect::{
+    MaterializedFiles, RunInfo, RunStatus, SectionSpan, materialize_records, section_timeline,
+};
 pub use journal::{ForkPoint, Journal, Launch};
 pub use session::Session;
