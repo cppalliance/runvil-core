@@ -30,6 +30,7 @@ pub(crate) struct RunRow {
     pub(crate) launch: Launch,
     pub(crate) started_at: Timestamp,
     pub(crate) ended: bool,
+    pub(crate) paused_at_seq: Option<u64>,
     seed: String,
 }
 
@@ -99,6 +100,8 @@ impl Db {
         launch: &Launch,
         seed: RunSeed,
         started_at: Timestamp,
+        parent_run_id: Option<i64>,
+        replayed_records: u64,
     ) -> Result<i64, JournalError> {
         let conn = self.lock_conn();
         conn.execute(
@@ -109,6 +112,8 @@ impl Db {
                 launch.model.as_deref(),
                 seed.to_string(),
                 started_at.unix_millis(),
+                parent_run_id,
+                signed(replayed_records),
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -441,8 +446,8 @@ const COUNT_RECORDS: &str = "SELECT count(*) FROM records WHERE run_id = ?1";
 const COUNT_STOPS: &str = "SELECT count(*) FROM stops WHERE run_id = ?1";
 
 const INSERT_RUN: &str = "INSERT INTO runs \
-    (prompt, args, model, seed, started_at) \
-    VALUES (?1, ?2, ?3, ?4, ?5)";
+    (prompt, args, model, seed, started_at, parent_run_id, replayed_records) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 const INSERT_RECORD: &str = "INSERT INTO records \
     (run_id, seq, task_id, task_seq, kind, effect_id, payload, answer) \
@@ -456,11 +461,11 @@ const UPDATE_RUN_MODEL: &str = "UPDATE runs SET model = ?2 \
     WHERE run_id = ?1 AND model IS NULL";
 
 const SELECT_LATEST_RUN: &str = "SELECT \
-    run_id, prompt, args, model, started_at, ended_at, seed \
+    run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \
     FROM runs ORDER BY run_id DESC LIMIT 1";
 
 const SELECT_RUN: &str = "SELECT \
-    run_id, prompt, args, model, started_at, ended_at, seed \
+    run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \
     FROM runs WHERE run_id = ?1";
 
 const SELECT_RECORDS: &str = "SELECT \
@@ -488,6 +493,7 @@ fn run_row(row: &Row<'_>) -> Result<RunRow, JournalError> {
         started_at: Timestamp::from_unix_millis(row.get::<_, i64>(4)?),
         ended: row.get::<_, Option<i64>>(5)?.is_some(),
         seed: row.get::<_, String>(6)?,
+        paused_at_seq: row.get::<_, Option<i64>>(7)?.map(unsigned),
     })
 }
 

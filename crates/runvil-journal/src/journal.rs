@@ -6,14 +6,45 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use runvil::harness::{Record, RunId};
+use runvil::harness::{Record, RecordKind, RunId};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 
-use crate::db::{Db, utf8};
+use crate::db::{Db, Stored, utf8};
 use crate::error::JournalError;
 use crate::session::{DbLock, Holder, LockFile, Resumed, Session, own};
+
+/// Cutoff point in a prior run where a forked replay switches to live execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ForkPoint {
+    /// Replay through the parent run's breakpoint pause boundary, or through
+    /// all recorded entries if the run did not pause at a breakpoint.
+    PauseOrEnd,
+    /// Replay the exact prefix of the first `count` records (`0..count`).
+    Record(usize),
+    /// Replay up to right before the `occurrence`-th (1-based) `section_started`
+    /// event for `section`, optionally restricted to `task_id`.
+    BeforeSection {
+        /// Section heading name.
+        section: String,
+        /// Optional task id filter (for example `"0.1"` for a fanout arm).
+        task_id: Option<String>,
+        /// 1-based occurrence index (values below 1 are treated as 1).
+        occurrence: usize,
+    },
+    /// Replay up to right after the `occurrence`-th (1-based) `section_finished`
+    /// event for `section`, optionally restricted to `task_id`.
+    AfterSection {
+        /// Section heading name.
+        section: String,
+        /// Optional task id filter (for example `"0.1"` for a fanout arm).
+        task_id: Option<String>,
+        /// 1-based occurrence index (values below 1 are treated as 1).
+        occurrence: usize,
+    },
+}
 
 /// Prompt launch parameters persisted with a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,11 +221,62 @@ impl Journal {
             self.lock.clone(),
             row.launch,
             Some(Resumed {
-                run: row.id,
+                run: Some(row.id),
+                fork_parent: None,
                 started_at: row.started_at,
                 seed,
                 records,
                 stops,
+            }),
+        ))
+    }
+
+    /// Opens a new session that replays a prefix of `parent` up to `point` and
+    /// then switches to live execution under a fresh run id.
+    ///
+    /// Unlike [`Journal::resume`], `fork` works on completed, paused, failed,
+    /// canceled, or unfinished runs and leaves `parent` untouched. Every
+    /// replayed record in the prefix is persisted onto the new child run so the
+    /// child run is self-contained for inspection and further forks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if the lock cannot be acquired, `parent` is
+    /// unknown, `point` is not present in `parent`, or stored rows are corrupt.
+    pub async fn fork(
+        &self,
+        parent: RunId,
+        point: ForkPoint,
+        launch_override: Option<Launch>,
+    ) -> Result<Session, JournalError> {
+        let _reading = own(self.lock.clone()).await?;
+        let mut db = self.db.lock().await;
+        let row = db.run(parent.get())?;
+        let seed = row.seed()?;
+        let mut records = db.records(row.id)?;
+        let stops = db.stops(row.id)?;
+        drop(db);
+
+        let prefix_len = resolve_fork_point(row.id, &records, row.paused_at_seq, &point)?;
+        records.truncate(prefix_len);
+        let prefix_limit = u64::try_from(prefix_len).unwrap_or(u64::MAX);
+        let prefix_stops = stops
+            .into_iter()
+            .filter(|stop| stop.after < prefix_limit)
+            .collect::<Vec<_>>();
+        let launch = launch_override.unwrap_or(row.launch);
+
+        Ok(Session::new(
+            Arc::clone(&self.writer),
+            self.lock.clone(),
+            launch,
+            Some(Resumed {
+                run: None,
+                fork_parent: Some(row.id),
+                started_at: row.started_at,
+                seed,
+                records,
+                stops: prefix_stops,
             }),
         ))
     }
@@ -296,4 +378,115 @@ fn resolve(path: &Path, create: bool) -> Result<Option<PathBuf>, JournalError> {
         Err(error) => return Err(failed(error)),
     }
     fs::canonicalize(path).map(Some).map_err(failed)
+}
+
+fn resolve_fork_point(
+    run_id: i64,
+    records: &[Stored],
+    paused_at_seq: Option<u64>,
+    point: &ForkPoint,
+) -> Result<usize, JournalError> {
+    match point {
+        ForkPoint::PauseOrEnd => {
+            let cutoff = paused_at_seq
+                .and_then(|seq| usize::try_from(seq).ok())
+                .unwrap_or(records.len())
+                .min(records.len());
+            Ok(cutoff)
+        }
+        ForkPoint::Record(count) => {
+            if *count > records.len() {
+                return Err(JournalError::ForkPointNotFound {
+                    run: run_id,
+                    detail: format!(
+                        "record offset {count} exceeds run length of {} records",
+                        records.len()
+                    ),
+                });
+            }
+            Ok(*count)
+        }
+        ForkPoint::BeforeSection {
+            section,
+            task_id,
+            occurrence,
+        } => {
+            let target = (*occurrence).max(1);
+            let found = find_section_event(
+                records,
+                "section_started",
+                section,
+                task_id.as_deref(),
+                target,
+            );
+            found.ok_or_else(|| JournalError::ForkPointNotFound {
+                run: run_id,
+                detail: format_missing_section("before", section, task_id.as_deref(), target),
+            })
+        }
+        ForkPoint::AfterSection {
+            section,
+            task_id,
+            occurrence,
+        } => {
+            let target = (*occurrence).max(1);
+            let found = find_section_event(
+                records,
+                "section_finished",
+                section,
+                task_id.as_deref(),
+                target,
+            );
+            found
+                .map(|index| index + 1)
+                .ok_or_else(|| JournalError::ForkPointNotFound {
+                    run: run_id,
+                    detail: format_missing_section("after", section, task_id.as_deref(), target),
+                })
+        }
+    }
+}
+
+fn find_section_event(
+    records: &[Stored],
+    event_kind: &str,
+    section: &str,
+    task_id: Option<&str>,
+    target_occurrence: usize,
+) -> Option<usize> {
+    let mut seen = 0usize;
+    for (index, stored) in records.iter().enumerate() {
+        let record = &stored.record;
+        if record.kind != RecordKind::Event {
+            continue;
+        }
+        if let Some(expected_task) = task_id
+            && record.task_id != expected_task
+        {
+            continue;
+        }
+        if record.payload.get("kind").and_then(Value::as_str) == Some(event_kind)
+            && record.payload.get("section").and_then(Value::as_str) == Some(section)
+        {
+            seen += 1;
+            if seen == target_occurrence {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+fn format_missing_section(
+    side: &str,
+    section: &str,
+    task_id: Option<&str>,
+    occurrence: usize,
+) -> String {
+    let task_note = task_id.map_or_else(String::new, |id| format!(" on task {id:?}"));
+    if occurrence <= 1 {
+        format!("no matching section {side} {section:?}{task_note}")
+    } else {
+        format!("occurrence {occurrence} {side} section {section:?}{task_note} was not reached")
+    }
 }
