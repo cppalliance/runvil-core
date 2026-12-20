@@ -381,3 +381,117 @@ async fn a_refused_connection_is_a_transport_failure() {
         "the connection error joins the message: {err:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_exceeds_65s() {
+    use axum::Router;
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. 503 Overloaded retries 3 times with 1s, 2s, 4s exponential backoff and succeeds on attempt 4.
+    let overloaded_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let overloaded_cb = std::sync::Arc::clone(&overloaded_calls);
+    let overloaded_app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let calls = std::sync::Arc::clone(&overloaded_cb);
+            async move {
+                let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if n <= 3 {
+                    (StatusCode::SERVICE_UNAVAILABLE, "temporarily overloaded").into_response()
+                } else {
+                    ([(header::CONTENT_TYPE, "text/event-stream")], ok_stream()).into_response()
+                }
+            }
+        }),
+    );
+    let overloaded_client = client_for(overloaded_app).await;
+    let start = tokio::time::Instant::now();
+    let completion = overloaded_client
+        .complete(
+            &[Message::text(Role::User, "hi")],
+            None,
+            &openai_options(),
+            |_| {},
+        )
+        .await
+        .expect("4th attempt succeeds");
+    let elapsed_ms = start.elapsed().as_millis();
+    assert_eq!(overloaded_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        completion.result(),
+        &CompletionResult::Text("ok".to_owned())
+    );
+    assert!(
+        (7_000..=8_600).contains(&elapsed_ms),
+        "expected 1s + 2s + 4s + jitter, got {elapsed_ms}ms"
+    );
+
+    // 2. Retry-After > 65s fails immediately on attempt 1 without sleeping.
+    let long_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let long_cb = std::sync::Arc::clone(&long_calls);
+    let long_app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let calls = std::sync::Arc::clone(&long_cb);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(header::RETRY_AFTER, "66")],
+                    "rate limit hit",
+                )
+            }
+        }),
+    );
+    let long_client = client_for(long_app).await;
+    let long_start = tokio::time::Instant::now();
+    let err = long_client
+        .complete(
+            &[Message::text(Role::User, "hi")],
+            None,
+            &openai_options(),
+            |_| {},
+        )
+        .await
+        .expect_err("Retry-After > 65s must fail fast");
+    assert_eq!(err.code, ErrorCode::RateLimited);
+    assert_eq!(long_calls.load(Ordering::SeqCst), 1);
+    assert!(long_start.elapsed() < Duration::from_millis(50));
+
+    // 3. Catalog fetch retries transient 502 and succeeds on attempt 2.
+    let catalog_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let catalog_cb = std::sync::Arc::clone(&catalog_calls);
+    let catalog_app = Router::new().route(
+        "/v1/models",
+        get(move || {
+            let calls = std::sync::Arc::clone(&catalog_cb);
+            async move {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (StatusCode::BAD_GATEWAY, "upstream 502").into_response()
+                } else {
+                    axum::Json(serde_json::json!({
+                        "object": "list",
+                        "data": [{
+                            "id": "m1",
+                            "kind": "chat",
+                            "description": "ok",
+                            "context": 8192,
+                            "thinking": "never"
+                        }]
+                    }))
+                    .into_response()
+                }
+            }
+        }),
+    );
+    let catalog_client = client_for(catalog_app).await;
+    let models = catalog_client
+        .fetch_models()
+        .await
+        .expect("catalog retries 502");
+    assert_eq!(catalog_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(models.len(), 1);
+}

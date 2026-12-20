@@ -21,13 +21,14 @@ use runvil_providers::{
 use runvil_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
     ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, ThinkingMode,
-    ToolInfo, build_request_body, escape_controls, make_classify_http_failure_error,
+    ToolInfo, build_request_body, classify_http_failure, escape_controls,
 };
 use serde::Serialize;
 use serde_json::Value;
 use tokio::time;
 
 use crate::gateway::{GatewayEndpoint, SecretString};
+use crate::retry::{has_short_retry_after, is_retryable_model_failure, model_retry_delay};
 use crate::transport::{
     DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT, MAX_ERROR_BODY_CHARS, from_elapsed,
     from_reqwest,
@@ -199,68 +200,83 @@ impl DirectClient {
             ));
         };
 
-        let started = Instant::now();
-        let response = match self.dialect {
-            Dialect::OpenAi => {
-                let outbound = strip_openai_provider_fields(&request_body);
-                let req = self
-                    .http
-                    .post(format!("{}/chat/completions", self.base_url))
-                    .bearer_auth(self.key.expose_secret())
-                    .json(&outbound);
-                time::timeout(self.receive_timeout, req.send())
-                    .await
-                    .map_err(from_elapsed)?
-                    .map_err(from_reqwest)?
-            }
-            Dialect::Anthropic => {
-                let translated = anthropic_request(chat_map, model_name);
-                let req = self
-                    .http
-                    .post(format!("{}/messages", self.base_url))
-                    .header("x-api-key", self.key.expose_secret())
-                    .header("anthropic-version", ANTHROPIC_VERSION)
-                    .json(&translated);
-                time::timeout(self.receive_timeout, req.send())
-                    .await
-                    .map_err(from_elapsed)?
-                    .map_err(from_reqwest)?
-            }
-            Dialect::Gemini => {
-                let translated = gemini_request(chat_map);
-                let url = gemini_address(&self.base_url, model_name, true)?;
-                let req = self
-                    .http
-                    .post(url)
-                    .header("x-goog-api-key", self.key.expose_secret())
-                    .json(&translated);
-                time::timeout(self.receive_timeout, req.send())
-                    .await
-                    .map_err(from_elapsed)?
-                    .map_err(from_reqwest)?
-            }
+        let prepared = match self.dialect {
+            Dialect::OpenAi => PreparedOutbound::OpenAi {
+                url: format!("{}/chat/completions", self.base_url),
+                body: strip_openai_provider_fields(&request_body),
+            },
+            Dialect::Anthropic => PreparedOutbound::Anthropic {
+                url: format!("{}/messages", self.base_url),
+                body: Value::Object(anthropic_request(chat_map, model_name)),
+            },
+            Dialect::Gemini => PreparedOutbound::Gemini {
+                url: gemini_address(&self.base_url, model_name, true)?,
+                body: Value::Object(gemini_request(chat_map)),
+            },
         };
 
-        let status = response.status();
-        let content_length = response.content_length();
         let timeout = self.receive_timeout;
-        if !status.is_success() {
-            let mut response = response;
-            let raw_body = read_body_capped(
-                async move || {
-                    time::timeout(timeout, response.chunk())
-                        .await
-                        .map_err(from_elapsed)?
-                        .map_err(from_reqwest)
-                },
-                content_length,
-                self.max_response_bytes,
-                "response body",
-            )
-            .await?;
-            let body = escape_controls(&String::from_utf8_lossy(&raw_body), MAX_ERROR_BODY_CHARS);
-            return Err(make_classify_http_failure_error(status.as_u16(), &body));
-        }
+        let (response, started) = {
+            let mut attempt = 0;
+            loop {
+                let started = Instant::now();
+                let req = match &prepared {
+                    PreparedOutbound::OpenAi { url, body } => self
+                        .http
+                        .post(url)
+                        .bearer_auth(self.key.expose_secret())
+                        .json(body.as_ref()),
+                    PreparedOutbound::Anthropic { url, body } => self
+                        .http
+                        .post(url)
+                        .header("x-api-key", self.key.expose_secret())
+                        .header("anthropic-version", ANTHROPIC_VERSION)
+                        .json(body),
+                    PreparedOutbound::Gemini { url, body } => self
+                        .http
+                        .post(url)
+                        .header("x-goog-api-key", self.key.expose_secret())
+                        .json(body),
+                };
+                let response = time::timeout(timeout, req.send())
+                    .await
+                    .map_err(from_elapsed)?
+                    .map_err(from_reqwest)?;
+
+                let status = response.status();
+                if status.is_success() {
+                    break (response, started);
+                }
+
+                let headers = response.headers().clone();
+                let content_length = response.content_length();
+                let mut response = response;
+                let raw_body = read_body_capped(
+                    async move || {
+                        time::timeout(timeout, response.chunk())
+                            .await
+                            .map_err(from_elapsed)?
+                            .map_err(from_reqwest)
+                    },
+                    content_length,
+                    self.max_response_bytes,
+                    "response body",
+                )
+                .await?;
+                let body =
+                    escape_controls(&String::from_utf8_lossy(&raw_body), MAX_ERROR_BODY_CHARS);
+                let error =
+                    classify_http_failure(status.as_u16(), &body, has_short_retry_after(&headers));
+                if is_retryable_model_failure(status.as_u16(), error.code)
+                    && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
+                {
+                    attempt += 1;
+                    time::sleep(delay).await;
+                    continue;
+                }
+                return Err(error);
+            }
+        };
 
         let created = unix_seconds();
         match self.dialect {
@@ -309,6 +325,12 @@ impl DirectClient {
             }
         }
     }
+}
+
+enum PreparedOutbound<'a> {
+    OpenAi { url: String, body: Cow<'a, Value> },
+    Anthropic { url: String, body: Value },
+    Gemini { url: String, body: Value },
 }
 
 async fn read_translated_stream<P: Provider>(
@@ -897,5 +919,145 @@ mod tests {
             !sent_anthropic.to_string().contains("thought_signature"),
             "Anthropic wire request must omit thought_signature: {sent_anthropic}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zero_immediately()
+    {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. Transient Paid Tier 2 TPM 429 with 32.28s prose + 32s RetryInfo retries once and succeeds.
+        let tpm_attempts = Arc::new(AtomicUsize::new(0));
+        let tpm_attempts_cb = Arc::clone(&tpm_attempts);
+        let filler = "x".repeat(2200);
+        let tpm_app = Router::new().route(
+            "/models/{*rest}",
+            post(move || {
+                let count = Arc::clone(&tpm_attempts_cb);
+                let filler = filler.clone();
+                async move {
+                    let call = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    if call == 1 {
+                        let body = serde_json::json!({
+                            "error": {
+                                "code": 429,
+                                "message": format!(
+                                    "You exceeded your current quota, please check your plan and billing details ({filler}).\n\
+                                     * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_2_input_token_count, limit: 2000000, model: gemini-2.5-pro\n\
+                                     Please retry in 32.28s."
+                                ),
+                                "status": "RESOURCE_EXHAUSTED",
+                                "details": [
+                                    {
+                                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                        "violations": [{
+                                            "quotaId": "GenerateContentPaidTier2InputTokenCountPerModelPerMinute"
+                                        }]
+                                    },
+                                    {
+                                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                        "retryDelay": "32s"
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string();
+                        (StatusCode::TOO_MANY_REQUESTS, body).into_response()
+                    } else {
+                        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Recovered\"}]},\"finishReason\":\"STOP\"}]}\n\n".into_response()
+                    }
+                }
+            }),
+        );
+        let tpm_url = spawn_mock(tpm_app).await;
+        let tpm_client = DirectClient::with_endpoint(
+            "gemini",
+            Dialect::Gemini,
+            &tpm_url,
+            "gemini-2.5-pro",
+            SecretString::new("gem-key").expect("key"),
+        )
+        .expect("client");
+
+        let start = tokio::time::Instant::now();
+        let completion = tpm_client
+            .complete(
+                &[Message::user("Hi")],
+                None,
+                &CompletionOptions::new("gemini-2.5-pro"),
+                |_| {},
+            )
+            .await
+            .expect("TPM 429 should retry and succeed");
+        let elapsed_ms = start.elapsed().as_millis();
+        assert_eq!(tpm_attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            completion.result(),
+            &CompletionResult::Text("Recovered".to_owned())
+        );
+        assert!(
+            (32_530..=33_100).contains(&elapsed_ms),
+            "expected 32.28s + 250..750ms safety pad, got {elapsed_ms}ms"
+        );
+        let ttft = completion
+            .metrics()
+            .and_then(|m| m.client.as_ref())
+            .and_then(|c| c.ttft_ms)
+            .expect("ttft measured");
+        assert!(
+            ttft < 500.0,
+            "started Instant must reset on the winning attempt, got ttft={ttft}ms"
+        );
+
+        // 2. Free-Tier `limit: 0` fails immediately on attempt 1 as QuotaExhausted.
+        let free_attempts = Arc::new(AtomicUsize::new(0));
+        let free_attempts_cb = Arc::clone(&free_attempts);
+        let free_app = Router::new().route(
+            "/models/{*rest}",
+            post(move || {
+                let count = Arc::clone(&free_attempts_cb);
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let body = serde_json::json!({
+                        "error": {
+                            "code": 429,
+                            "message": "You exceeded your current quota, please check your plan and billing details.\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0\nPlease retry in 32s.",
+                            "status": "RESOURCE_EXHAUSTED",
+                            "details": [{
+                                "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                "retryDelay": "32s"
+                            }]
+                        }
+                    })
+                    .to_string();
+                    (StatusCode::TOO_MANY_REQUESTS, body)
+                }
+            }),
+        );
+        let free_url = spawn_mock(free_app).await;
+        let free_client = DirectClient::with_endpoint(
+            "gemini",
+            Dialect::Gemini,
+            &free_url,
+            "gemini-2.5-pro",
+            SecretString::new("gem-key").expect("key"),
+        )
+        .expect("client");
+
+        let free_start = tokio::time::Instant::now();
+        let err = free_client
+            .complete(
+                &[Message::user("Hi")],
+                None,
+                &CompletionOptions::new("gemini-2.5-pro"),
+                |_| {},
+            )
+            .await
+            .expect_err("limit: 0 must fail immediately");
+        assert_eq!(err.code, ErrorCode::QuotaExhausted);
+        assert_eq!(free_attempts.load(Ordering::SeqCst), 1);
+        assert!(free_start.elapsed() < Duration::from_millis(50));
     }
 }
