@@ -33,6 +33,9 @@ harness-plugin-loader = { path = "crates-harness/harness-plugin-loader" }
 runvil-providers = { path = "crates-client/runvil-providers" }
 runvil-client = { path = "crates-client/runvil-client", default-features = false }
 harness-client = { path = "crates-client/harness-client" }
+runvil-journal = { path = "crates/runvil-journal" }
+# Embedded SQLite with bundled C library for the run journal.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 # Buffer type `reqwest` yields per body chunk in `runvil-client`.
 bytes = "1"
 url = "2"
