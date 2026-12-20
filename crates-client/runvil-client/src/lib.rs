@@ -28,11 +28,12 @@
 //! - Every failure is an [`Error`] with an [`ErrorCode`]. Its `prose` holds
 //!   this crate's own wording and never server text. Server text goes in the
 //!   `message` only, bounded and control-escaped.
-//! - A bearer key is never written to logs, `Debug`, `Display`, or error text.
-//! - The key leaves a [`SecretString`] in two places only: the `Authorization`
-//!   header of a request, and [`SecretString::expose_secret`], which a caller
-//!   uses to write the key where a program that calls the server itself reads
-//!   it.
+//! - A credential is never written to logs, `Debug`, `Display`, or error text.
+//! - A credential leaves a [`SecretString`] only in an outbound authentication
+//!   header (`Authorization`, `x-api-key`, `x-goog-api-key`, or
+//!   `x-subscription-token`) or through [`SecretString::expose_secret`], which
+//!   a caller uses to write the key where a program that calls the server
+//!   itself reads it.
 //! - A client sends requests without a key only when the caller builds it with
 //!   [`GatewayClient::keyless`], which does not check the endpoint's address,
 //!   or when [`Gateway::find_env`] finds no key for a loopback URL. A client
@@ -58,6 +59,7 @@ mod direct;
 #[cfg(feature = "discovery")]
 mod discovery;
 mod gateway;
+mod search;
 mod transport;
 mod wire;
 
@@ -67,4 +69,8 @@ pub use runvil_providers::{
 
 pub use crate::direct::DirectClient;
 pub use crate::gateway::{Gateway, GatewayEndpoint, SecretString};
+pub use crate::search::{
+    DEFAULT_BRAVE_BASE_URL, RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult,
+    SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource,
+};
 pub use crate::transport::{GatewayBroker, GatewayClient};
