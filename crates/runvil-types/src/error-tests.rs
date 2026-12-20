@@ -984,12 +984,12 @@ fn three_tier_429_distinguishes_hard_quota_from_transient_tpm_and_fallback_quota
         ("billing hard limit", "billing hard limit reached"),
     ] {
         assert_eq!(
-            classify_http_failure(429, body, false).code,
+            classify_http_failure(429, body, body, false).code,
             QuotaExhausted,
             "{label} without header"
         );
         assert_eq!(
-            classify_http_failure(429, body, true).code,
+            classify_http_failure(429, body, body, true).code,
             QuotaExhausted,
             "{label} even with Retry-After header"
         );
@@ -1031,7 +1031,7 @@ fn three_tier_429_distinguishes_hard_quota_from_transient_tpm_and_fallback_quota
         ),
     ] {
         assert_eq!(
-            classify_http_failure(429, body, has_retry_after).code,
+            classify_http_failure(429, body, body, has_retry_after).code,
             RateLimited,
             "{label}"
         );
@@ -1053,9 +1053,24 @@ fn three_tier_429_distinguishes_hard_quota_from_transient_tpm_and_fallback_quota
         ),
     ] {
         assert_eq!(
-            classify_http_failure(429, body, false).code,
+            classify_http_failure(429, body, body, false).code,
             QuotaExhausted,
             "{label}"
         );
     }
+
+    // Raw body markers past a shorter truncated detail still govern classification,
+    // while `error.message` attaches only `detail`.
+    let filler = "x".repeat(2600);
+    let long_raw = format!(
+        "You exceeded your current quota, please check your plan and billing details ({filler}). \
+         Please retry in 15s."
+    );
+    let truncated_detail = escape_controls(&long_raw, 2000);
+    let classified = classify_http_failure(429, &long_raw, &truncated_detail, false);
+    assert_eq!(classified.code, RateLimited);
+    assert_eq!(
+        classified.message,
+        format!("{}: {truncated_detail}", classified.prose)
+    );
 }

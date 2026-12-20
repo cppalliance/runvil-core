@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use runvil_types::{Error, ErrorCode, escape_controls};
+use runvil_types::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -603,17 +603,10 @@ impl WebSearchClient {
                     let prose = format!("web_search: backend returned {code}");
                     let raw_opt = read_bounded_bytes(response, MAX_RETRY_BODY_BYTES).await;
                     let raw_slice = raw_opt.as_deref().unwrap_or(&[]);
-                    let classifier_body =
-                        escape_controls(&String::from_utf8_lossy(raw_slice), MAX_ERROR_BODY);
                     let remaining = self.timeout.saturating_sub(started.elapsed());
-                    if let Some(delay) = search_retry_delay(
-                        attempt,
-                        code,
-                        &headers,
-                        raw_slice,
-                        &classifier_body,
-                        remaining,
-                    ) {
+                    if let Some(delay) =
+                        search_retry_delay(attempt, code, &headers, raw_slice, remaining)
+                    {
                         attempt += 1;
                         if matches!(code, 429 | 503) {
                             self.note_cooldown(delay, interval);

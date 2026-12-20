@@ -21,14 +21,14 @@ use runvil_providers::{
 use runvil_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
     ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, ThinkingMode,
-    ToolInfo, build_request_body, classify_http_failure, escape_controls,
+    ToolInfo, build_request_body,
 };
 use serde::Serialize;
 use serde_json::Value;
 use tokio::time;
 
 use crate::gateway::{GatewayEndpoint, SecretString};
-use crate::retry::{has_short_retry_after, is_retryable_model_failure, model_retry_delay};
+use crate::retry::{classify_model_http_failure, is_retryable_model_failure, model_retry_delay};
 use crate::transport::{
     DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT, MAX_ERROR_BODY_CHARS, from_elapsed,
     from_reqwest,
@@ -263,10 +263,12 @@ impl DirectClient {
                     "response body",
                 )
                 .await?;
-                let body =
-                    escape_controls(&String::from_utf8_lossy(&raw_body), MAX_ERROR_BODY_CHARS);
-                let error =
-                    classify_http_failure(status.as_u16(), &body, has_short_retry_after(&headers));
+                let error = classify_model_http_failure(
+                    status.as_u16(),
+                    &headers,
+                    &raw_body,
+                    MAX_ERROR_BODY_CHARS,
+                );
                 if is_retryable_model_failure(status.as_u16(), error.code)
                     && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
                 {
@@ -928,42 +930,43 @@ mod tests {
         use axum::response::IntoResponse;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        // 1. Transient Paid Tier 2 TPM 429 with 32.28s prose + 32s RetryInfo retries once and succeeds.
+        // 1. Transient Paid Tier 2 TPM 429 in wire key order (> 2,500 chars of quota/billing
+        // boilerplate and violation descriptions BEFORE `Please retry in 32.28s.` and `RetryInfo`)
+        // classifies as RateLimited, retries once, and succeeds.
         let tpm_attempts = Arc::new(AtomicUsize::new(0));
         let tpm_attempts_cb = Arc::clone(&tpm_attempts);
-        let filler = "x".repeat(2200);
+        let filler = "x".repeat(2600);
+        let wire_tpm_body = format!(
+            concat!(
+                r#"{{"error":{{"code":429,"message":"You exceeded your current quota, please check "#,
+                r#"your plan and billing details. For more information on this error, head to: "#,
+                r#"https://ai.google.dev/gemini-api/docs/rate-limits ({filler}).\n"#,
+                r#"* Quota exceeded for metric: generativelanguage.googleapis.com/"#,
+                r#"generate_content_paid_tier_2_input_token_count, limit: 2000000, model: gemini-2.5-pro\n"#,
+                r#"Please retry in 32.28s.","status":"RESOURCE_EXHAUSTED","details":["#,
+                r#"{{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":["#,
+                r#"{{"quotaMetric":"generativelanguage.googleapis.com/generate_content_paid_tier_2_input_token_count","#,
+                r#""quotaId":"GenerateContentPaidTier2InputTokenCountPerModelPerMinute"}}]}},"#,
+                r#"{{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"32s"}}]}}"#,
+                r#"}}"#
+            ),
+            filler = filler,
+        );
+        assert!(wire_tpm_body.len() > 2800);
+        assert!(
+            wire_tpm_body[..2000].contains("quota") && wire_tpm_body[..2000].contains("billing")
+        );
+        assert!(!wire_tpm_body[..2000].to_lowercase().contains("retry"));
+        assert!(!wire_tpm_body[..2000].to_lowercase().contains("minute"));
+
         let tpm_app = Router::new().route(
             "/models/{*rest}",
             post(move || {
                 let count = Arc::clone(&tpm_attempts_cb);
-                let filler = filler.clone();
+                let body = wire_tpm_body.clone();
                 async move {
                     let call = count.fetch_add(1, Ordering::SeqCst) + 1;
                     if call == 1 {
-                        let body = serde_json::json!({
-                            "error": {
-                                "code": 429,
-                                "message": format!(
-                                    "You exceeded your current quota, please check your plan and billing details ({filler}).\n\
-                                     * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_2_input_token_count, limit: 2000000, model: gemini-2.5-pro\n\
-                                     Please retry in 32.28s."
-                                ),
-                                "status": "RESOURCE_EXHAUSTED",
-                                "details": [
-                                    {
-                                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-                                        "violations": [{
-                                            "quotaId": "GenerateContentPaidTier2InputTokenCountPerModelPerMinute"
-                                        }]
-                                    },
-                                    {
-                                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
-                                        "retryDelay": "32s"
-                                    }
-                                ]
-                            }
-                        })
-                        .to_string();
                         (StatusCode::TOO_MANY_REQUESTS, body).into_response()
                     } else {
                         "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Recovered\"}]},\"finishReason\":\"STOP\"}]}\n\n".into_response()

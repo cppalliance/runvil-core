@@ -3,10 +3,12 @@
 //! model, an optional [`SourceLoc`], and values named by [`ErrorFact`].
 //!
 //! [`make_classify_http_failure_error`] takes a non-success status and its
-//! bounded, control-escaped body. [`make_classify_stream_error`] applies the
+//! bounded, control-escaped body, and [`classify_http_failure`] classifies
+//! against a bounded raw body while attaching a shorter control-escaped
+//! diagnostic detail. [`make_classify_stream_error`] applies the
 //! same body-text rules to an error envelope that arrives inside a 200 stream,
-//! where there is no status. Both append the body to the error's message and
-//! never put it in the prose.
+//! where there is no status. All three append the escaped detail to the
+//! error's message and never put it in the prose.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -500,9 +502,9 @@ pub fn make_invalid_parts_error(part: impl fmt::Display) -> Error {
 /// terminal control sequences into a diagnostic.
 ///
 /// A transport passes the error body of a response with a failure status
-/// through this function before it hands the body to the failure classifier.
-/// Every transport therefore truncates and escapes a backend body by the same
-/// rule.
+/// through this function to form the bounded diagnostic `detail` attached to
+/// [`Error::message`]. Every transport therefore truncates and escapes stored
+/// backend diagnostics by the same rule.
 #[must_use]
 pub fn escape_controls(body: &str, max: usize) -> String {
     if body.is_empty() {
@@ -522,19 +524,21 @@ pub fn escape_controls(body: &str, max: usize) -> String {
 /// Classifies a failed HTTP response into an [`Error`] under a model
 /// [`ErrorCode`], without an accompanying `Retry-After` header signal.
 ///
-/// Equivalent to `classify_http_failure(status, body, false)`; see
+/// Equivalent to `classify_http_failure(status, body, body, false)`; see
 /// [`classify_http_failure`] for the full classification rules.
 #[must_use]
 pub fn make_classify_http_failure_error(status: u16, body: &str) -> Error {
-    classify_http_failure(status, body, false)
+    classify_http_failure(status, body, body, false)
 }
 
 /// Classifies a failed HTTP response into an [`Error`] under a model
 /// [`ErrorCode`].
 ///
-/// `body` must already be bounded and passed through [`escape_controls`]. The
-/// error's message ends with exactly that text after `: `. The prose never
-/// includes it. `has_retry_after` reports whether the response carried a
+/// `raw_body` is the bounded UTF-8 response body inspected for status-specific
+/// classification markers (before diagnostic character truncation). `detail`
+/// must already be bounded and passed through [`escape_controls`]; the error's
+/// message ends with `detail` after `: `, and the prose never includes either
+/// string. `has_retry_after` reports whether the response carried a
 /// short-horizon `Retry-After` or `retry-after-ms` header.
 ///
 /// The prose is the code's fixed phrase with ` (status N)` appended. A 401 or
@@ -556,9 +560,14 @@ pub fn make_classify_http_failure_error(status: u16, body: &str) -> Error {
 /// [`ErrorCode::Overloaded`], any other 5xx is [`ErrorCode::ServerError`], and
 /// any other status except 401 and 403 is [`ErrorCode::Rejected`].
 #[must_use]
-pub fn classify_http_failure(status: u16, body: &str, has_retry_after: bool) -> Error {
-    let lower = body.to_lowercase();
-    let http = |code: ErrorCode| make_http_error(code, phrase(code), status).with_detail(body);
+pub fn classify_http_failure(
+    status: u16,
+    raw_body: &str,
+    detail: &str,
+    has_retry_after: bool,
+) -> Error {
+    let lower = raw_body.to_lowercase();
+    let http = |code: ErrorCode| make_http_error(code, phrase(code), status).with_detail(detail);
     if matches!(status, 400 | 413) && names_any(&lower, OVERFLOW_PHRASES) {
         let (prompt_tokens, window) = overflow_counts(&lower);
         let overflow = make_context_overflow_error(
@@ -566,7 +575,7 @@ pub fn classify_http_failure(status: u16, body: &str, has_retry_after: bool) -> 
             window,
             format!("{} (status {status})", phrase(ErrorCode::ContextOverflow)),
         );
-        return overflow.with_detail(body);
+        return overflow.with_detail(detail);
     }
     match status {
         429 => http(classify_429(&lower, has_retry_after)),
@@ -574,7 +583,7 @@ pub fn classify_http_failure(status: u16, body: &str, has_retry_after: bool) -> 
         500..=599 if lower.contains("overloaded") => http(ErrorCode::Overloaded),
         500..=599 => http(ErrorCode::ServerError),
         401 | 403 => {
-            make_http_error(ErrorCode::Unavailable, CREDENTIALS_PHRASE, status).with_detail(body)
+            make_http_error(ErrorCode::Unavailable, CREDENTIALS_PHRASE, status).with_detail(detail)
         }
         400 if names_any(&lower, REFUSAL_WORDS) => http(ErrorCode::Refused),
         _ => http(ErrorCode::Rejected),
