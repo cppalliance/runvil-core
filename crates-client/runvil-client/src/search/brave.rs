@@ -2,7 +2,7 @@
 //! text cleaning, tracking-parameter removal, domain filtering, per-host
 //! deduplication, and API-key error redaction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use reqwest::header::HeaderValue;
@@ -37,14 +37,32 @@ const MAX_BRAVE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Field character caps applied to cleaned Brave result text.
 const MAX_TITLE_CHARS: usize = 512;
-const MAX_DESCRIPTION_CHARS: usize = 4096;
-const MAX_SNIPPETS: usize = 8;
-const MAX_SNIPPET_CHARS: usize = 1024;
+const MAX_DESCRIPTION_CHARS: usize = 2048;
+const MAX_SNIPPETS: usize = 3;
+const MAX_SNIPPET_CHARS: usize = 600;
 const MAX_AGE_CHARS: usize = 64;
 const MAX_URL_CHARS: usize = 2048;
 
-/// Tracking query parameters stripped from result URLs alongside `utm_*`.
-const TRACKING_PARAMS: [&str; 4] = ["fbclid", "gclid", "mc_cid", "mc_eid"];
+/// Unambiguous tracking query parameters stripped case-insensitively alongside `utm_*`.
+const TRACKING_PARAMS: [&str; 17] = [
+    "fbclid",
+    "gclid",
+    "srsltid",
+    "msclkid",
+    "yclid",
+    "igshid",
+    "igsh",
+    "gbraid",
+    "wbraid",
+    "twclid",
+    "ttclid",
+    "li_fat_id",
+    "_hsenc",
+    "_hsmi",
+    "mkt_tok",
+    "mc_cid",
+    "mc_eid",
+];
 
 /// Redaction marker replacing any occurrence of the subscription key.
 const REDACTED: &str = "<redacted>";
@@ -412,17 +430,19 @@ fn clean_and_filter_results(
     raw_hits: Vec<RawHit>,
 ) -> SearchResults {
     let limit = usize::try_from(prepared.count).unwrap_or(usize::MAX);
+    let mut seen_urls: HashSet<String> = HashSet::new();
     let mut per_host: HashMap<String, usize> = HashMap::new();
     let results = raw_hits
         .into_iter()
         .filter_map(clean_hit)
-        .filter(|(_, host)| domain_matches(host, prepared))
-        .filter(|(_, host)| {
-            let seen = per_host.entry(host.clone()).or_default();
+        .filter(|(_, host, _)| domain_matches(host, prepared))
+        .filter(|(hit, _, _)| seen_urls.insert(hit.url.clone()))
+        .filter(|(_, _, host_group)| {
+            let seen = per_host.entry(host_group.clone()).or_default();
             *seen += 1;
             *seen <= MAX_PER_HOST
         })
-        .map(|(hit, _)| hit)
+        .map(|(hit, _, _)| hit)
         .take(limit)
         .collect();
     SearchResults {
@@ -431,15 +451,15 @@ fn clean_and_filter_results(
     }
 }
 
-fn clean_hit(raw: RawHit) -> Option<(SearchResult, String)> {
+fn clean_hit(raw: RawHit) -> Option<(SearchResult, String, String)> {
     let clean_opt = |text: Option<String>, cap: usize| clean_text(&text.unwrap_or_default(), cap);
     let non_empty = |text: String| (!text.is_empty()).then_some(text);
 
-    let url = strip_tracking_params(raw.url.trim());
-    let parsed = Url::parse(&url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || url.chars().count() > MAX_URL_CHARS {
+    let mut parsed = Url::parse(raw.url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
+    clean_web_url(&mut parsed);
     let host = parsed
         .host_str()?
         .trim_end_matches('.')
@@ -447,17 +467,21 @@ fn clean_hit(raw: RawHit) -> Option<(SearchResult, String)> {
     if host.is_empty() {
         return None;
     }
+    let url = String::from(parsed);
+    if url.chars().count() > MAX_URL_CHARS {
+        return None;
+    }
 
     let title = clean_opt(raw.title, MAX_TITLE_CHARS);
     let description = clean_opt(raw.description, MAX_DESCRIPTION_CHARS);
     let age = non_empty(clean_opt(raw.age, MAX_AGE_CHARS));
     let profile_site = non_empty(clean_opt(raw.site_name, usize::MAX));
-    let derived_site = host
+    let host_group = host
         .strip_prefix("www.")
         .filter(|rest| !rest.is_empty())
         .unwrap_or(&host)
         .to_owned();
-    let site_name = profile_site.or(Some(derived_site));
+    let site_name = profile_site.or_else(|| Some(host_group.clone()));
     let extra_snippets = raw
         .extra_snippets
         .iter()
@@ -476,6 +500,7 @@ fn clean_hit(raw: RawHit) -> Option<(SearchResult, String)> {
             extra_snippets,
         },
         host,
+        host_group,
     ))
 }
 
@@ -490,35 +515,69 @@ fn domain_matches(host: &str, prepared: &ValidatedBraveQuery) -> bool {
         && !prepared.exclude_domains.iter().any(within)
 }
 
-fn strip_tracking_params(link: &str) -> String {
-    let (before_frag, fragment) = match link.split_once('#') {
-        Some((before, frag)) => (before, Some(frag)),
-        None => (link, None),
-    };
-    let mut out = match before_frag.split_once('?') {
-        None => before_frag.to_owned(),
-        Some((path, query)) => {
-            let kept: Vec<&str> = query
-                .split('&')
-                .filter(|pair| {
-                    let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
-                    !(name.is_empty()
-                        || TRACKING_PARAMS.contains(&name)
-                        || name.to_ascii_lowercase().starts_with("utm_"))
-                })
-                .collect();
-            if kept.is_empty() {
-                path.to_owned()
-            } else {
-                format!("{path}?{}", kept.join("&"))
+/// Cleans a parsed web [`Url`] in place for citation and deduplication:
+/// removes `#fragment`, strips default `http:80` / `https:443` ports, ensures
+/// an `http`/`https` authority root path is `/`, and case-insensitively drops
+/// unambiguous tracking query parameters (`utm_*`, `fbclid`, `gclid`,
+/// `srsltid`, `msclkid`, `yclid`, `igshid`, `igsh`, `gbraid`, `wbraid`,
+/// `twclid`, `ttclid`, `li_fat_id`, `_hsenc`, `_hsmi`, `mkt_tok`, `mc_cid`,
+/// `mc_eid`), omitting `?` when no query parameters remain.
+pub fn clean_web_url(url: &mut Url) {
+    url.set_fragment(None);
+    if matches!(
+        (url.scheme(), url.port()),
+        ("http", Some(80)) | ("https", Some(443))
+    ) {
+        let _ = url.set_port(None);
+    }
+    if matches!(url.scheme(), "http" | "https") && url.path().is_empty() {
+        url.set_path("/");
+    }
+    if let Some(raw_query) = url.query() {
+        let kept: Vec<&str> = raw_query
+            .split('&')
+            .filter(|pair| {
+                let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
+                !name.is_empty() && !is_tracking_param(name)
+            })
+            .collect();
+        if kept.is_empty() {
+            url.set_query(None);
+        } else {
+            let joined = kept.join("&");
+            if joined != raw_query {
+                url.set_query(Some(&joined));
             }
         }
-    };
-    if let Some(frag) = fragment {
-        out.push('#');
-        out.push_str(frag);
     }
-    out
+}
+
+/// Parses `raw` as an `http` or `https` URL with a non-empty host, applies
+/// [`clean_web_url`], and returns the canonicalized URL string.
+#[must_use]
+pub fn canonicalize_web_url(raw: &str) -> Option<String> {
+    let mut parsed = Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed
+        .host_str()
+        .map(|host| host.trim_end_matches('.'))
+        .is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    clean_web_url(&mut parsed);
+    Some(parsed.into())
+}
+
+fn is_tracking_param(name: &str) -> bool {
+    name.as_bytes()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"utm_"))
+        || TRACKING_PARAMS
+            .iter()
+            .any(|known| name.eq_ignore_ascii_case(known))
 }
 
 fn clean_text(raw: &str, limit: usize) -> String {

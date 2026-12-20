@@ -13,6 +13,7 @@ use runvil_types::{Error, ErrorCode, escape_controls};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use self::brave::{canonicalize_web_url, clean_web_url};
 use self::resource::BackendKind;
 pub use self::resource::{DEFAULT_BRAVE_BASE_URL, WEB_SEARCH_RESOURCE, WebSearchResource};
 use crate::gateway::SecretString;
