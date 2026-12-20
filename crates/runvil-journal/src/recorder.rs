@@ -72,7 +72,7 @@ impl RunRecorder for JournalRecorder {
             let begun = self.begun(&meta).await;
             match &begun {
                 Ok(run) => self.shared.notify_run_start(*run, &meta),
-                Err(_) => self.shared.refuse(),
+                Err(_) => self.shared.refuse().await,
             }
             begun
         })

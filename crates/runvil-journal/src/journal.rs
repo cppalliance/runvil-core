@@ -105,13 +105,18 @@ impl Journal {
         }))
     }
 
+    async fn reader(&self) -> tokio::sync::MutexGuard<'_, Db> {
+        self.writer.settled().await;
+        self.db.lock().await
+    }
+
     /// Returns the latest run if it has not ended.
     ///
     /// # Errors
     ///
     /// Returns [`JournalError`] if querying the database fails.
     pub async fn unfinished(&self) -> Result<Option<(RunId, Launch)>, JournalError> {
-        let latest = self.db.lock().await.latest()?;
+        let latest = self.reader().await.latest()?;
         Ok(latest
             .filter(|run| !run.ended)
             .map(|run| (RunId::from_raw(run.id), run.launch)))
@@ -123,7 +128,7 @@ impl Journal {
     ///
     /// Returns [`JournalError`] if querying the database fails.
     pub async fn has_runs(&self) -> Result<bool, JournalError> {
-        Ok(self.db.lock().await.latest()?.is_some())
+        Ok(self.reader().await.latest()?.is_some())
     }
 
     /// Lists summary metadata for every run stored in the journal, ordered by
@@ -133,7 +138,7 @@ impl Journal {
     ///
     /// Returns [`JournalError`] if querying the database fails.
     pub async fn runs(&self) -> Result<Vec<RunInfo>, JournalError> {
-        self.db.lock().await.list_runs()
+        self.reader().await.list_runs()
     }
 
     /// Returns summary metadata for one run.
@@ -142,7 +147,7 @@ impl Journal {
     ///
     /// Returns [`JournalError`] if `run` is unknown or querying fails.
     pub async fn run_info(&self, run: RunId) -> Result<RunInfo, JournalError> {
-        self.db.lock().await.run_info(run.get())
+        self.reader().await.run_info(run.get())
     }
 
     /// Reconstructs every prompt store and virtual tool filesystem from `run`'s
@@ -167,7 +172,7 @@ impl Journal {
     ///
     /// Returns [`JournalError`] if `run` is unknown or reading records fails.
     pub async fn records(&self, run: RunId) -> Result<Vec<Record>, JournalError> {
-        let mut db = self.db.lock().await;
+        let mut db = self.reader().await;
         db.run(run.get())?;
         Ok(db
             .records(run.get())?
@@ -187,7 +192,7 @@ impl Journal {
         task_id: &str,
         kind: &str,
     ) -> Result<Option<Value>, JournalError> {
-        self.db.lock().await.first_event(run.get(), task_id, kind)
+        self.reader().await.first_event(run.get(), task_id, kind)
     }
 
     /// Scans matching events for `run`, `task_id`, and `kind` in order until `pick` returns `Some`.
@@ -202,8 +207,7 @@ impl Journal {
         kind: &str,
         pick: impl FnMut(&Value) -> Option<T>,
     ) -> Result<Option<T>, JournalError> {
-        self.db
-            .lock()
+        self.reader()
             .await
             .find_event(run.get(), task_id, kind, pick)
     }
@@ -214,6 +218,7 @@ impl Journal {
     ///
     /// Returns [`JournalError`] if the lock cannot be acquired, `run` is unknown, or updating fails.
     pub async fn abandon(&self, run: RunId, reason: &str) -> Result<(), JournalError> {
+        self.writer.settled().await;
         let _owned = own(self.lock.clone()).await?;
         let mut db = self.db.lock().await;
         db.run(run.get())?;
@@ -232,6 +237,7 @@ impl Journal {
     ///
     /// Returns [`JournalError`] if the lock cannot be acquired, `run` is unknown or ended, or stored rows are corrupt.
     pub async fn resume(&self, run: RunId) -> Result<Session, JournalError> {
+        self.writer.settled().await;
         let _reading = own(self.lock.clone()).await?;
         let mut db = self.db.lock().await;
         let row = db.run(run.get())?;
@@ -285,6 +291,7 @@ impl Journal {
         point: ForkPoint,
         launch_override: Option<Launch>,
     ) -> Result<Session, JournalError> {
+        self.writer.settled().await;
         let _reading = own(self.lock.clone()).await?;
         let mut db = self.db.lock().await;
         let row = db.run(parent.get())?;

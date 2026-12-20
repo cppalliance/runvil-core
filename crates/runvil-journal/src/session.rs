@@ -315,6 +315,26 @@ pub(crate) struct Resumed {
 pub(crate) struct DbLock {
     mutex: AsyncMutex<Db>,
     released: Notify,
+    closing: watch::Sender<usize>,
+}
+
+struct DeferredClose {
+    db: Arc<DbLock>,
+    owned: Option<Owned>,
+}
+
+impl DeferredClose {
+    fn new(db: Arc<DbLock>, owned: Option<Owned>) -> Self {
+        db.closing.send_modify(|pending| *pending += 1);
+        DeferredClose { db, owned }
+    }
+}
+
+impl Drop for DeferredClose {
+    fn drop(&mut self) {
+        drop(self.owned.take());
+        self.db.closing.send_modify(|pending| *pending -= 1);
+    }
 }
 
 struct NotifyOnDrop<'a>(&'a Notify);
@@ -346,15 +366,24 @@ impl DerefMut for DbGuard<'_> {
 
 impl DbLock {
     pub(crate) fn new(db: Db) -> Self {
+        let (closing, _) = watch::channel(0);
         DbLock {
             mutex: AsyncMutex::new(db),
             released: Notify::new(),
+            closing,
         }
     }
 
     pub(crate) async fn lock(&self) -> DbGuard<'_> {
         DbGuard {
             guard: self.mutex.lock().await,
+            _notify: NotifyOnDrop(&self.released),
+        }
+    }
+
+    pub(crate) fn blocking_lock(&self) -> DbGuard<'_> {
+        DbGuard {
+            guard: self.mutex.blocking_lock(),
             _notify: NotifyOnDrop(&self.released),
         }
     }
@@ -367,6 +396,14 @@ impl DbLock {
             }),
             Err(_) => None,
         }
+    }
+
+    pub(crate) async fn settled(&self) {
+        if *self.closing.borrow() == 0 {
+            return;
+        }
+        let mut closing = self.closing.subscribe();
+        let _ = closing.wait_for(|&pending| pending == 0).await;
     }
 
     pub(crate) async fn lock_unfair(&self) -> DbGuard<'_> {
@@ -540,6 +577,7 @@ impl Shared {
         if !controlled && (read > 0 || !self.stops.is_empty()) {
             return Err(JournalError::Unbound);
         }
+        self.db.settled().await;
         let file = own(self.lock.clone()).await?;
         let mut db = self.db.lock().await;
         if let Some(run) = run {
@@ -561,18 +599,29 @@ impl Shared {
         Ok(())
     }
 
-    pub(crate) fn refuse(&self) {
-        self.close_aborted_fork();
+    pub(crate) async fn refuse(&self) {
+        if let Some((run_id, reason, begun)) = self.pending_aborted_fork() {
+            {
+                let mut db = self.db.lock().await;
+                if !self.state().ended {
+                    // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and begin_run already failed
+                    let _ = db.end(run_id, "failed", &reason, None);
+                    self.mark_ended();
+                }
+            }
+            if begun {
+                let failed = Err(make_recorder_error(reason));
+                self.notify_run_end(RunId::from_raw(run_id), &failed);
+            }
+        }
         let owned = self.owned().take();
         drop(owned);
         self.progress
             .send_modify(|progress| progress.diverged = true);
     }
 
-    pub(crate) fn leave(&self) {
-        self.close_aborted_fork();
-        let owned = self.owned().take();
-        drop(owned);
+    pub(crate) fn leave(self: &Arc<Self>) {
+        self.close_aborted_fork_or_release();
         self.progress.send_if_modified(|progress| {
             let unsettled = !progress.settled();
             progress.diverged |= unsettled;
@@ -580,32 +629,66 @@ impl Shared {
         });
     }
 
-    fn close_aborted_fork(&self) {
+    fn pending_aborted_fork(&self) -> Option<(i64, String, bool)> {
         if !self.is_fork() {
-            return;
+            return None;
         }
-        let pending = {
-            let mut state = self.state();
-            if state.ended {
-                None
-            } else if let Some(run_id) = state.run {
-                state.ended = true;
-                let reason = state
-                    .divergence
-                    .clone()
-                    .unwrap_or_else(|| String::from("the forked run aborted before completion"));
-                let begun = state.begun;
-                Some((run_id, reason, begun))
-            } else {
-                None
-            }
-        };
-        let Some((run_id, reason, begun)) = pending else {
+        let state = self.state();
+        if state.ended {
+            return None;
+        }
+        let run_id = state.run?;
+        let reason = state
+            .divergence
+            .clone()
+            .unwrap_or_else(|| String::from("the forked run aborted before completion"));
+        Some((run_id, reason, state.begun))
+    }
+
+    fn close_aborted_fork_or_release(self: &Arc<Self>) {
+        let Some((run_id, reason, begun)) = self.pending_aborted_fork() else {
+            let owned = self.owned().take();
+            drop(owned);
             return;
         };
         if let Some(mut db) = self.db.try_lock() {
-            // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and Drop cannot propagate errors
-            let _ = db.end(run_id, "failed", &reason, None);
+            if !self.state().ended {
+                // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and Drop cannot propagate errors
+                let _ = db.end(run_id, "failed", &reason, None);
+                self.mark_ended();
+            }
+            drop(db);
+            let owned = self.owned().take();
+            drop(owned);
+        } else {
+            let deferred = DeferredClose::new(Arc::clone(&self.db), self.owned().take());
+            let shared = Arc::clone(self);
+            let reason_for_db = reason.clone();
+            if let Ok(runtime) = Handle::try_current() {
+                runtime.spawn(async move {
+                    let deferred = deferred;
+                    let mut db = shared.db.lock().await;
+                    if !shared.state().ended {
+                        // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and Drop cannot propagate errors
+                        let _ = db.end(run_id, "failed", &reason_for_db, None);
+                        shared.mark_ended();
+                    }
+                    drop(db);
+                    drop(deferred);
+                });
+            } else {
+                std::thread::spawn(move || {
+                    let deferred = deferred;
+                    let mut db = shared.db.blocking_lock();
+                    if !shared.state().ended {
+                        // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and Drop cannot propagate errors
+                        let _ = db.end(run_id, "failed", &reason_for_db, None);
+                        shared.mark_ended();
+                    }
+                    drop(db);
+                    drop(deferred);
+                });
+            }
         }
         if begun {
             let failed = Err(make_recorder_error(reason));
@@ -1412,24 +1495,39 @@ mod tests {
     use std::env;
     use std::fs;
     use std::future::{Future, poll_fn};
-    use std::path::Path;
+    use std::num::NonZeroU32;
+    use std::path::{Path, PathBuf};
     use std::pin::pin;
     use std::process;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
+    use runvil::effect::Round;
+    use runvil::event::Event;
     use runvil::harness::{
-        MemoryRecorder, OfflineBroker, Record, RecordKind, RunId, StopAt, StopCheck, Timer,
+        FindTextPrompt, InferenceBroker, MemoryRecorder, OfflineBroker, PieceSink, Record,
+        RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck, Timer,
     };
-    use runvil::model::ModelId;
-    use runvil::{BoxFuture, Harness, Host, RunControl, RunSeed, RunSetup, Timestamp};
+    use runvil::model::{
+        Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog,
+        ModelId, ModelInfo, ThinkingMode,
+    };
+    use runvil::{
+        BoxFuture, Error, Harness, Host, RunControl, RunSeed, RunSetup, Timestamp, ToolInfo,
+    };
     use serde_json::{Map, Value, json};
+    use tokio::sync::Notify;
     use tokio::time::{sleep, timeout};
 
-    use super::{DbLock, Holder, LockFile, Rendered, Resumed, Session, own, reads};
+    use super::{DbLock, Holder, LockFile, Rendered, Resumed, Session, own, own_blocking, reads};
     use crate::db::{Db, Stored};
-    use crate::journal::Launch;
+    use crate::debug::RecordObserver;
+    use crate::error::JournalError;
+    use crate::inspect::RunStatus;
+    use crate::journal::{ForkPoint, Journal, Launch};
+    use crate::recorder::JournalRecorder;
     use crate::timer::JournalTimer;
 
     #[tokio::test]
@@ -1806,6 +1904,261 @@ mod tests {
         }
         // lint-allow(drop-call-result): best-effort cleanup of test lock file
         let _ = fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn contended_fork_drop_closes_row_once_db_unlocks_and_allows_next_start() {
+        let path = temp_journal_path("contended_fork_drop");
+        let journal = Journal::open(&path).await.unwrap();
+        let launch = Launch {
+            prompt: String::from("one.md"),
+            args: String::from("{}"),
+            model: None,
+        };
+        let parent_id = run_one_step(&journal, &launch).await;
+
+        let entered = Arc::new(Notify::new());
+        let mut notified = Box::pin(entered.notified());
+        notified.as_mut().enable();
+
+        let fork_session = journal
+            .fork(parent_id, ForkPoint::Record(0), None)
+            .await
+            .unwrap();
+        let observer = Arc::new(EndCounter::default());
+        fork_session.set_observer(Arc::clone(&observer) as Arc<dyn RecordObserver>);
+        let setup = fork_session
+            .setup(
+                Arc::new(PendingChatBroker {
+                    entered: Arc::clone(&entered),
+                }),
+                Arc::new(FixedTimer(Timestamp::from_unix_millis(2_000))),
+            )
+            .unwrap();
+        let wrap = fork_session.clone();
+        let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT))
+            .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
+            .build();
+        let parsed = host.parse("one.md").unwrap();
+        let harness = Harness::new(host, parsed, setup);
+        fork_session.bind_control(harness.control()).unwrap();
+
+        let task = tokio::spawn(async move { harness.run().await });
+        notified.await;
+        let fork_id = fork_session.run_id().expect("fork run id assigned");
+
+        let held = fork_session.shared.db.lock().await;
+        task.abort();
+        let _ = task.await;
+
+        assert!(!fork_session.shared.state().ended);
+        assert_eq!(observer.ended.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            own_blocking(&fork_session.shared.lock),
+            Err(JournalError::InUse)
+        ));
+
+        drop(held);
+
+        assert_eq!(journal.unfinished().await.unwrap(), None);
+        let fork_info = journal.run_info(fork_id).await.unwrap();
+        assert_eq!(fork_info.status, RunStatus::Failed);
+        assert!(fork_session.shared.state().ended);
+        assert_eq!(observer.ended.load(Ordering::SeqCst), 1);
+
+        let next_id = run_one_step(&journal, &launch).await;
+        assert_eq!(next_id.get(), fork_id.get() + 1);
+
+        drop(fork_session);
+        drop(journal);
+        remove_temp_journal(&path);
+    }
+
+    #[tokio::test]
+    async fn contended_fork_drop_outside_tokio_runtime_closes_row_via_thread() {
+        let path = temp_journal_path("contended_fork_drop_thread");
+        let journal = Journal::open(&path).await.unwrap();
+        let launch = Launch {
+            prompt: String::from("one.md"),
+            args: String::from("{}"),
+            model: None,
+        };
+        let parent_id = run_one_step(&journal, &launch).await;
+
+        let fork_session = journal
+            .fork(parent_id, ForkPoint::Record(0), None)
+            .await
+            .unwrap();
+        let recorder = JournalRecorder::new(Arc::clone(&fork_session.shared));
+        let fork_id = recorder
+            .begin_run(RunMeta {
+                started_at: Timestamp::from_unix_millis(3_000),
+                seed: RunSeed::from_bytes([7; 32]),
+            })
+            .await
+            .unwrap();
+
+        let held = fork_session.shared.db.lock().await;
+        std::thread::spawn(move || drop(recorder)).join().unwrap();
+
+        assert!(!fork_session.shared.state().ended);
+        assert!(matches!(
+            own_blocking(&fork_session.shared.lock),
+            Err(JournalError::InUse)
+        ));
+
+        drop(held);
+
+        assert_eq!(journal.unfinished().await.unwrap(), None);
+        assert_eq!(
+            journal.run_info(fork_id).await.unwrap().status,
+            RunStatus::Failed
+        );
+        assert!(fork_session.shared.state().ended);
+
+        let next_id = run_one_step(&journal, &launch).await;
+        assert_eq!(next_id.get(), fork_id.get() + 1);
+
+        drop(fork_session);
+        drop(journal);
+        remove_temp_journal(&path);
+    }
+
+    const ONE_STEP_PROMPT: &str = "\
+---
+name: one
+description: One step prompt
+runvil: 0
+---
+
+## Run
+
+```lua
+return models.infer('hello')
+```
+";
+
+    fn temp_journal_path(test: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = env::temp_dir().join(format!(
+            "run-journal-session-{test}-{}-{}",
+            process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("journal.db")
+    }
+
+    fn remove_temp_journal(path: &Path) {
+        if let Some(dir) = path.parent() {
+            // lint-allow(drop-call-result): best-effort cleanup of test directory
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    async fn run_one_step(journal: &Journal, launch: &Launch) -> RunId {
+        let session = journal.start(launch.clone());
+        let setup = session
+            .setup(
+                Arc::new(ReplyBroker),
+                Arc::new(FixedTimer(Timestamp::from_unix_millis(1_000))),
+            )
+            .unwrap();
+        let wrap = session.clone();
+        let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT))
+            .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
+            .build();
+        let parsed = host.parse("one.md").unwrap();
+        let harness = Harness::new(host, parsed, setup);
+        session.bind_control(harness.control()).unwrap();
+        let report = harness.run().await.unwrap();
+        assert_eq!(report.result.unwrap(), "ok");
+        report.run_id
+    }
+
+    #[derive(Default)]
+    struct EndCounter {
+        ended: AtomicUsize,
+    }
+
+    impl RecordObserver for EndCounter {
+        fn on_record(
+            &self,
+            _run: RunId,
+            _seq: u64,
+            _record: &Record,
+            _event: Option<&Event>,
+            _replayed: bool,
+        ) {
+        }
+
+        fn on_run_end(&self, _run: RunId, _result: &Result<String, Error>) {
+            self.ended.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct ReplyBroker;
+
+    impl InferenceBroker for ReplyBroker {
+        fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+            let window = NonZeroU32::new(131_072).unwrap();
+            let catalog = ModelCatalog::new([ModelInfo::new(
+                ModelId::gateway("stub-model").unwrap(),
+                "stub",
+                window,
+                ThinkingMode::Never,
+            )]);
+            Box::pin(async move { catalog })
+        }
+
+        fn supports_streaming(&self) -> bool {
+            false
+        }
+
+        fn chat(
+            &self,
+            _binding: ModelBinding,
+            _messages: Vec<Message>,
+            _tools: Vec<Arc<ToolInfo>>,
+            _options: CompletionOptions,
+            _round: Round,
+            _on_piece: Option<PieceSink>,
+        ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+            Box::pin(async move {
+                Completion::from_result(CompletionResult::Text(String::from("ok")), "stub-model")
+                    .map(Box::new)
+            })
+        }
+    }
+
+    struct PendingChatBroker {
+        entered: Arc<Notify>,
+    }
+
+    impl InferenceBroker for PendingChatBroker {
+        fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+            ReplyBroker.models()
+        }
+
+        fn supports_streaming(&self) -> bool {
+            false
+        }
+
+        fn chat(
+            &self,
+            _binding: ModelBinding,
+            _messages: Vec<Message>,
+            _tools: Vec<Arc<ToolInfo>>,
+            _options: CompletionOptions,
+            _round: Round,
+            _on_piece: Option<PieceSink>,
+        ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+            let entered = Arc::clone(&self.entered);
+            Box::pin(async move {
+                entered.notify_waiters();
+                std::future::pending().await
+            })
+        }
     }
 
     struct FixedTimer(Timestamp);
