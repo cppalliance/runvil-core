@@ -207,7 +207,19 @@ fn assistant<'a>(turn: &'a Value, names: &mut HashMap<&'a str, &'a Value>) -> Ve
             .and_then(Value::as_str)
             .and_then(|text| serde_json::from_str::<Value>(text).ok())
             .unwrap_or_else(|| json!({}));
-        out.push(json!({"functionCall": {"name": name, "args": args}}));
+        let mut part = json!({"functionCall": {"name": name, "args": args}});
+        if let Some(sig) = call
+            .get("thought_signature")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                call.pointer("/extra_content/google/thought_signature")
+                    .and_then(Value::as_str)
+            })
+            .filter(|sig| !sig.is_empty())
+        {
+            part["thoughtSignature"] = Value::String(sig.to_owned());
+        }
+        out.push(part);
     }
     out
 }
@@ -274,12 +286,20 @@ fn tool_config(choice: &Value) -> Option<Value> {
     }
 }
 
+/// One function call read from a Gemini candidate part.
+#[derive(Debug)]
+struct GeminiCall {
+    name: Value,
+    arguments: String,
+    thought_signature: Option<String>,
+}
+
 /// One reply's or event's parts, read.
 #[derive(Debug, Default)]
 struct Parts {
     text: String,
     thought: String,
-    calls: Vec<(Value, String)>,
+    calls: Vec<GeminiCall>,
 }
 
 fn reply_parts(answer: &Value) -> Parts {
@@ -294,7 +314,16 @@ fn reply_parts(answer: &Value) -> Parts {
         if let Some(call) = part.get("functionCall") {
             let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
             let name = call.get("name").cloned().unwrap_or(Value::Null);
-            out.calls.push((name, args.to_string()));
+            let thought_signature = part
+                .get("thoughtSignature")
+                .and_then(Value::as_str)
+                .filter(|sig| !sig.is_empty())
+                .map(str::to_owned);
+            out.calls.push(GeminiCall {
+                name,
+                arguments: args.to_string(),
+                thought_signature,
+            });
         } else if let Some(text) = part.get("text").and_then(Value::as_str) {
             if part.get("thought") == Some(&Value::Bool(true)) {
                 out.thought.push_str(text);
@@ -310,12 +339,21 @@ fn candidate(answer: &Value) -> Option<&Value> {
     answer.get("candidates")?.get(0)
 }
 
-fn tool_call(index: usize, name: &Value, arguments: &str) -> Value {
-    json!({
+fn tool_call(
+    index: usize,
+    name: &Value,
+    arguments: &str,
+    thought_signature: Option<&str>,
+) -> Value {
+    let mut call = json!({
         "id": format!("call_{index}"),
         "type": "function",
         "function": {"name": name, "arguments": arguments},
-    })
+    });
+    if let Some(sig) = thought_signature.filter(|sig| !sig.is_empty()) {
+        call["thought_signature"] = Value::String(sig.to_owned());
+    }
+    call
 }
 
 fn usage_of(metadata: Option<&Value>) -> Value {
@@ -351,7 +389,14 @@ pub(crate) fn reply(answer: &Value, model: &str, created: u64) -> Value {
         finish_reason(reason.and_then(Value::as_str))
     } else {
         let calls = calls.into_iter().enumerate();
-        let calls = calls.map(|(index, (name, arguments))| tool_call(index, &name, &arguments));
+        let calls = calls.map(|(index, call)| {
+            tool_call(
+                index,
+                &call.name,
+                &call.arguments,
+                call.thought_signature.as_deref(),
+            )
+        });
         message.insert("tool_calls".to_owned(), calls.collect());
         "tool_calls"
     };
@@ -432,8 +477,13 @@ impl GeminiStream {
         if !read.text.is_empty() {
             out.push(self.chunk(&json!({"content": read.text}), None));
         }
-        for (name, arguments) in read.calls {
-            let mut call = tool_call(self.calls, &name, &arguments);
+        for read_call in read.calls {
+            let mut call = tool_call(
+                self.calls,
+                &read_call.name,
+                &read_call.arguments,
+                read_call.thought_signature.as_deref(),
+            );
             call["index"] = json!(self.calls);
             self.calls = self.calls.saturating_add(1);
             out.push(self.chunk(&json!({"tool_calls": [call]}), None));

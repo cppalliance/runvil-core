@@ -218,3 +218,35 @@ fn s16_22_googles_names_count_when_the_error_has_no_number() {
         json!({"message": "provider error", "type": "server_error", "code": "upstream_error"})
     );
 }
+
+#[test]
+fn stream_preserves_thought_signature_on_tool_call_deltas() {
+    let out = translate(
+        &[parts(json!([
+            {"functionCall": {"name": "find", "args": {"q": "x"}}, "thoughtSignature": "c2lnXzA="},
+            {"functionCall": {"name": "bare", "args": {}}},
+        ]))],
+        false,
+    );
+    assert_eq!(
+        deltas(&out),
+        [
+            json!([{"role": "assistant", "content": ""}, null]),
+            json!([{"tool_calls": [{
+                "index": 0,
+                "id": "call_0",
+                "type": "function",
+                "function": {"name": "find", "arguments": "{\"q\":\"x\"}"},
+                "thought_signature": "c2lnXzA=",
+            }]}, null]),
+            json!([{"tool_calls": [{
+                "index": 1,
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "bare", "arguments": "{}"},
+            }]}, null]),
+            json!([{}, "tool_calls"]),
+            json!("[DONE]"),
+        ]
+    );
+}

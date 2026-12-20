@@ -53,16 +53,8 @@ fn tool_call_and_tool_calls_parse_aliases_args_and_model_rounds() {
              } }",
             Request::ToolCalls {
                 calls: vec![
-                    ToolCallRecord {
-                        id: "call_1".to_owned(),
-                        name: "echo".to_owned(),
-                        arguments: json!({ "value": "a" }),
-                    },
-                    ToolCallRecord {
-                        id: "call_2".to_owned(),
-                        name: "grab".to_owned(),
-                        arguments: json!({}),
-                    },
+                    ToolCallRecord::new("call_1", "echo", json!({ "value": "a" })),
+                    ToolCallRecord::new("call_2", "grab", json!({})),
                 ],
                 turn: 4,
             },

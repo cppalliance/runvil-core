@@ -276,6 +276,35 @@ fn tool_call_fragments_buffer_across_chunks_by_index() {
 }
 
 #[test]
+fn tool_call_thought_signature_survives_stream_finish() {
+    let completion = accumulate(&[
+        serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [
+            { "index": 0, "id": "call_0", "type": "function",
+              "function": { "name": "search", "arguments": "{\"q\":\"x\"}" },
+              "thought_signature": "c2lnXzA=" },
+            { "index": 1, "id": "call_1", "type": "function",
+              "function": { "name": "fetch", "arguments": "{}" },
+              "extra_content": { "google": { "thought_signature": "c2lnXzE=" } } },
+            { "index": 2, "id": "call_2", "type": "function",
+              "function": { "name": "noop", "arguments": "{}" } }
+        ] } }] }),
+        serde_json::json!({
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }]
+        }),
+    ])
+    .finish(serde_json::json!({ "model": "gemini-2.5-pro" }), None)
+    .expect("stream finishes");
+
+    let CompletionResult::ToolCalls(calls) = completion.result() else {
+        panic!("expected tool calls");
+    };
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].thought_signature(), Some("c2lnXzA="));
+    assert_eq!(calls[1].thought_signature(), Some("c2lnXzE="));
+    assert_eq!(calls[2].thought_signature(), None);
+}
+
+#[test]
 fn reasoning_and_text_deltas_reach_the_callback_separated_in_order() {
     let seen = std::sync::Mutex::new(Vec::new());
     let mut accumulator = StreamAccumulator::new();
@@ -387,6 +416,10 @@ const MALFORMED_CHUNKS: &[(&str, &str)] = &[
     (
         "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"t\",\"arguments\":123}}]}}]}",
         "non-string tool-call arguments",
+    ),
+    (
+        "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"thought_signature\":7,\"function\":{\"name\":\"t\",\"arguments\":\"{}\"}}]}}]}",
+        "non-string thought_signature",
     ),
 ];
 

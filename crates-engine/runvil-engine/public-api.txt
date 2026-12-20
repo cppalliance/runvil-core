@@ -174,7 +174,7 @@ derives runvil_engine::model::Role: Clone, Copy, Debug, Deserialize, Eq, Hash, P
 derives runvil_engine::model::Temperature: Clone, Copy, Debug, Eq, PartialEq
 derives runvil_engine::model::ThinkingMode: Clone, Copy, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::model::ToolArguments: Clone, Copy, Debug
-derives runvil_engine::model::ToolCall: Clone, Debug, Eq, PartialEq
+derives runvil_engine::model::ToolCall: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_engine::packs::PackId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil_engine::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
@@ -525,6 +525,8 @@ pub fn runvil_engine::model::ToolCall::arguments(&self) -> runvil_engine::model:
 pub fn runvil_engine::model::ToolCall::from_parts(id: impl core::convert::Into<alloc::string::String>, name: impl core::convert::Into<alloc::string::String>, arguments: serde_json::value::Value) -> core::result::Result<runvil_engine::model::ToolCall, runvil_engine::Error>
 pub fn runvil_engine::model::ToolCall::id(&self) -> &str
 pub fn runvil_engine::model::ToolCall::name(&self) -> &str
+pub fn runvil_engine::model::ToolCall::thought_signature(&self) -> core::option::Option<&str>
+pub fn runvil_engine::model::ToolCall::with_thought_signature(self, thought_signature: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::ToolCall
 pub fn runvil_engine::model::make_completion_error(code: runvil_engine::ErrorCode, message: impl core::convert::Into<alloc::string::String>) -> runvil_engine::Error
 pub fn runvil_engine::model::make_context_overflow_error(prompt_tokens: core::option::Option<u32>, window: core::option::Option<u32>, message: impl core::convert::Into<alloc::string::String>) -> runvil_engine::Error
 pub fn runvil_engine::model::make_empty_reply_error(reasoning_present: bool) -> runvil_engine::Error
@@ -1119,6 +1121,7 @@ pub runvil_engine::model::ThinkingMode::Switchable
 pub runvil_engine::model::ToolCall::arguments: serde_json::map::Map<alloc::string::String, serde_json::value::Value>
 pub runvil_engine::model::ToolCall::id: alloc::string::String
 pub runvil_engine::model::ToolCall::name: alloc::string::String
+pub runvil_engine::model::ToolCall::thought_signature: core::option::Option<alloc::string::String>
 pub runvil_engine::packs::RosterEntry::Unavailable { .. }
 pub runvil_engine::packs::RosterEntry::Unavailable::reason: alloc::string::String
 pub runvil_engine::packs::RosterEntry::Usable { .. }

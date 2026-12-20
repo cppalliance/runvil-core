@@ -3,8 +3,9 @@
 
 use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::ids::TaskId;
-use runvil_engine_types::metrics::ToolCallEvent;
 use runvil_vfs::VfsOutcome;
+
+use super::record::ToolCallRecord;
 
 use crate::bindings::ToolOutputKind;
 use crate::compactors::OverflowReason;
@@ -91,7 +92,7 @@ pub enum ChatOutcome {
     /// can deliver an empty string, which the loop reads as no reply.
     Reply(String),
     /// The round completed requesting these tool calls, unexecuted.
-    ToolCalls(Vec<ToolCallEvent>),
+    ToolCalls(Vec<ToolCallRecord>),
     /// The round completed with neither text nor tool calls, holding the
     /// client's fixed phrase naming the empty product when it named one.
     /// The loop's state machine (`models_loop`) applies its exit rules

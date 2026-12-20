@@ -258,7 +258,24 @@ fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> 
                 ));
             }
         };
-        calls.push(ToolCall::from_parts(id, name, arguments).map_err(decoded_parts)?);
+        let thought_signature = match raw.get("thought_signature") {
+            None | Some(Value::Null) => raw
+                .pointer("/extra_content/google/thought_signature")
+                .and_then(Value::as_str)
+                .filter(|sig| !sig.is_empty())
+                .map(str::to_owned),
+            Some(Value::String(sig)) => (!sig.is_empty()).then(|| sig.clone()),
+            Some(_) => {
+                return Err(Error::malformed(
+                    "tool call `thought_signature` was not a string",
+                ));
+            }
+        };
+        let mut call = ToolCall::from_parts(id, name, arguments).map_err(decoded_parts)?;
+        if let Some(sig) = thought_signature {
+            call = call.with_thought_signature(sig);
+        }
+        calls.push(call);
     }
     let mut seen = HashSet::with_capacity(calls.len());
     for call in &calls {
@@ -451,6 +468,10 @@ mod tests {
         (
             "missing id",
             r#"{"type":"function","function":{"name":"ping","arguments":"{}"}}"#,
+        ),
+        (
+            "non-string thought_signature",
+            r#"{"id":"call_x","type":"function","thought_signature":42,"function":{"name":"ping","arguments":"{}"}}"#,
         ),
     ];
 

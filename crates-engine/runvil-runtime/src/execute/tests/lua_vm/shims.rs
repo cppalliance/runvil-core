@@ -4,9 +4,9 @@
 //! handshake, the loop's batch and its requesting turn, `models.infer` with a
 //! leading model handle, and a model handle's fields and lack of methods.
 
-use runvil_engine_types::metrics::ToolCallEvent;
 use runvil_lua::{
-    AdhocToolOutcome, Answer, ChatOutcome, ChatResult, Request, ToolCallOutcome, YieldParse,
+    AdhocToolOutcome, Answer, ChatOutcome, ChatResult, Request, ToolCallOutcome, ToolCallRecord,
+    YieldParse,
 };
 use runvil_types::ModelSet;
 use runvil_vfs::{VfsOp, VfsOutcome};
@@ -298,7 +298,7 @@ fn the_loops_tool_call_yields_carry_the_turn_of_the_requesting_round() {
     let vm = scheduler_vm_with_tools(&test_models(), &test_tools(), None);
     let (thread, yielded) = start(&vm, "messages:user('hi')\nmodels.loop()\nreturn #messages");
     assert!(matches!(parse_request(&vm, yielded), Request::Chat { .. }));
-    let call = |id: &str| ToolCallEvent::new(id, "tools_echo", json!({ "value": id }));
+    let call = |id: &str| ToolCallRecord::new(id, "tools_echo", json!({ "value": id }));
     let round = ChatResult {
         outcome: ChatOutcome::ToolCalls(vec![call("c1"), call("c2")]),
         finish_reason: Some("tool_calls".to_owned()),

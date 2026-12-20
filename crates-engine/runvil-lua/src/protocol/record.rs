@@ -33,7 +33,8 @@ pub enum MessageContent {
 
 /// One normalized tool call an assistant message holds: the
 /// provider-neutral `{id, name, arguments}` record every later component
-/// consumes.
+/// consumes, plus any opaque reasoning signature preserved for multi-turn
+/// replay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallRecord {
     /// The call identifier tool results correlate against.
@@ -43,6 +44,34 @@ pub struct ToolCallRecord {
     /// The call arguments; always an object, normalized to `{}` when the
     /// record had none.
     pub arguments: serde_json::Value,
+    /// Opaque reasoning signature carried across rounds for providers that
+    /// validate replayed tool calls; omitted from Lua record views.
+    pub thought_signature: Option<String>,
+}
+
+impl ToolCallRecord {
+    /// Builds a normalized tool-call record with no provider signature.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: serde_json::Value,
+    ) -> ToolCallRecord {
+        ToolCallRecord {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+            thought_signature: None,
+        }
+    }
+
+    /// Attaches an opaque reasoning signature when `thought_signature` is
+    /// `Some` and non-empty.
+    #[must_use]
+    pub fn with_thought_signature(mut self, thought_signature: Option<String>) -> ToolCallRecord {
+        self.thought_signature = thought_signature.filter(|sig| !sig.is_empty());
+        self
+    }
 }
 
 /// How compaction treats a message record, from its `meta.compact` field.
@@ -435,11 +464,7 @@ pub(crate) fn parse_record(
                         ));
                     }
                 };
-                Ok(ToolCallRecord {
-                    id,
-                    name,
-                    arguments,
-                })
+                Ok(ToolCallRecord::new(id, name, arguments))
             })
             .collect::<std::result::Result<Vec<_>, _>>()?,
         Some(_) => {

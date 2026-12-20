@@ -146,7 +146,14 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
                 record
                     .tool_calls
                     .iter()
-                    .map(|call| wire_tool_call(&call.id, &call.name, &call.arguments))
+                    .map(|call| {
+                        wire_tool_call(
+                            &call.id,
+                            &call.name,
+                            &call.arguments,
+                            call.thought_signature.as_deref(),
+                        )
+                    })
                     .collect()
             });
             Message::from_parts(
@@ -250,16 +257,26 @@ fn leading_system_len<R: AsRef<MessageRecord>>(messages: &[R]) -> usize {
         .count()
 }
 
-/// Renders one tool call as the OpenAI function-call wire object.
-fn wire_tool_call(id: &str, name: &str, arguments: &Value) -> Value {
-    serde_json::json!({
+/// Renders one tool call as the OpenAI function-call wire object, keeping
+/// any provider `thought_signature` attached for multi-turn replay.
+fn wire_tool_call(
+    id: &str,
+    name: &str,
+    arguments: &Value,
+    thought_signature: Option<&str>,
+) -> Value {
+    let mut call = serde_json::json!({
         "id": id,
         "type": "function",
         "function": {
             "name": name,
             "arguments": arguments.to_string(),
         },
-    })
+    });
+    if let Some(sig) = thought_signature.filter(|sig| !sig.is_empty()) {
+        call["thought_signature"] = Value::String(sig.to_owned());
+    }
+    call
 }
 
 /// Builds the projected assistant [`Message`] that `outcome` appends to a
@@ -280,7 +297,14 @@ pub fn reply_message(outcome: &crate::protocol::ChatOutcome) -> Option<Message> 
             let tool_calls = (!calls.is_empty()).then(|| {
                 calls
                     .iter()
-                    .map(|call| wire_tool_call(&call.id, &call.name, &call.arguments))
+                    .map(|call| {
+                        wire_tool_call(
+                            &call.id,
+                            &call.name,
+                            &call.arguments,
+                            call.thought_signature.as_deref(),
+                        )
+                    })
                     .collect()
             });
             Some(Message::from_parts(

@@ -56,11 +56,11 @@ fn each_builder_chains_and_appends_its_record() {
             system("be terse"),
             user("hi"),
             MessageRecord {
-                tool_calls: vec![ToolCallRecord {
-                    id: "call_1".to_owned(),
-                    name: "echo".to_owned(),
-                    arguments: json!({ "value": "hi" }),
-                }],
+                tool_calls: vec![ToolCallRecord::new(
+                    "call_1",
+                    "echo",
+                    json!({ "value": "hi" }),
+                )],
                 ..assistant("working")
             },
             tool_result("call_1", "echoed"),

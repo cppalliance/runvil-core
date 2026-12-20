@@ -67,11 +67,7 @@ fn leaf_structural_and_adhoc_requests_parse_their_fields() {
         (
             "{ op = 'tool_calls', turn = 7, calls = { { alias = 'echo', call_id = 'c1' } } }",
             Request::ToolCalls {
-                calls: vec![ToolCallRecord {
-                    id: "c1".to_owned(),
-                    name: "echo".to_owned(),
-                    arguments: json!({}),
-                }],
+                calls: vec![ToolCallRecord::new("c1", "echo", json!({}))],
                 turn: 7,
             },
         ),

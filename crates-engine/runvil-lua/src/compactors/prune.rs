@@ -220,6 +220,7 @@ pub(crate) fn elide_completed_tool_args(
                                 id: call.id.clone(),
                                 name: call.name.clone(),
                                 arguments: args,
+                                thought_signature: call.thought_signature.clone(),
                             });
                         }
                         if record_changed {

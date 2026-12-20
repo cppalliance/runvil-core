@@ -93,6 +93,8 @@ struct StoredCall {
     id: String,
     name: String,
     arguments: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thought_signature: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,7 +156,13 @@ impl StoredCompletion {
             _ => CompletionResult::ToolCalls(
                 self.tool_calls
                     .into_iter()
-                    .map(|call| ToolCall::from_parts(call.id, call.name, call.arguments))
+                    .map(|call| {
+                        let mut built = ToolCall::from_parts(call.id, call.name, call.arguments)?;
+                        if let Some(sig) = call.thought_signature {
+                            built = built.with_thought_signature(sig);
+                        }
+                        Ok(built)
+                    })
                     .collect::<Result<Vec<_>, _>>()?,
             ),
         };
@@ -182,6 +190,7 @@ impl StoredCall {
             id: call.id().to_owned(),
             name: call.name().to_owned(),
             arguments: serde_json::from_str::<Value>(&call.arguments().to_json_string()).ok()?,
+            thought_signature: call.thought_signature().map(str::to_owned),
         })
     }
 }
@@ -331,7 +340,7 @@ fn unreadable(what: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use runvil::model::{Completion, CompletionResult, RawExchange};
+    use runvil::model::{Completion, CompletionResult, RawExchange, ToolCall};
     use serde_json::{Value, json};
 
     use super::{chat, of_chat};
@@ -349,5 +358,31 @@ mod tests {
         let rebuilt = chat(Some(&stored), &Value::Null).expect("completion rebuilds");
 
         assert_eq!(rebuilt.raw(), Some(&raw));
+    }
+
+    #[test]
+    fn chat_answer_round_trips_tool_call_thought_signature_and_omits_when_none() {
+        let first = ToolCall::from_parts("c1", "find", json!({ "q": "x" }))
+            .expect("call 1")
+            .with_thought_signature("sig_first");
+        let second = ToolCall::from_parts("c2", "bare", json!({})).expect("call 2");
+        let original = Completion::from_result(
+            CompletionResult::ToolCalls(vec![first, second]),
+            "gemini-2.5-pro",
+        )
+        .expect("completion");
+        let stored = of_chat(&Ok(Box::new(original.clone()))).expect("serializes");
+        assert_eq!(
+            stored["Ok"]["tool_calls"][0]["thought_signature"],
+            "sig_first"
+        );
+        assert!(
+            stored["Ok"]["tool_calls"][1]
+                .get("thought_signature")
+                .is_none()
+        );
+
+        let rebuilt = chat(Some(&stored), &Value::Null).expect("rebuilds");
+        assert_eq!(rebuilt.result(), original.result());
     }
 }

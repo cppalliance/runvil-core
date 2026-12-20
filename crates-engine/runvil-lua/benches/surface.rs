@@ -104,11 +104,11 @@ fn projection(c: &mut Criterion) {
         text(Role::Assistant, "a summary"),
         text(Role::User, "now with tools"),
         MessageRecord {
-            tool_calls: vec![ToolCallRecord {
-                id: "call_1".to_owned(),
-                name: "echo".to_owned(),
-                arguments: json!({ "value": "polish" }),
-            }],
+            tool_calls: vec![ToolCallRecord::new(
+                "call_1",
+                "echo",
+                json!({ "value": "polish" }),
+            )],
             ..text(Role::Assistant, "")
         },
         MessageRecord {

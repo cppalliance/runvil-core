@@ -217,3 +217,28 @@ fn delta_variants_distinguish_text_and_reasoning() {
     assert_ne!(text, reasoning);
     assert_eq!(text.clone(), Delta::Text("hello".to_owned()));
 }
+
+#[test]
+fn tool_call_thought_signature_round_trips_and_omits_when_absent() {
+    let plain = ToolCall::from_parts("call_1", "search", json!({"q": "rust"})).expect("whole");
+    assert_eq!(plain.thought_signature(), None);
+    assert_eq!(
+        serde_json::to_string(&plain).expect("serializes"),
+        r#"{"id":"call_1","name":"search","arguments":{"q":"rust"}}"#
+    );
+    assert_eq!(
+        plain.clone().with_thought_signature("").thought_signature(),
+        None,
+        "an empty signature normalizes to None"
+    );
+
+    let signed = plain.with_thought_signature("c2lnXzE=");
+    assert_eq!(signed.thought_signature(), Some("c2lnXzE="));
+    let wire = serde_json::to_string(&signed).expect("serializes");
+    assert_eq!(
+        wire,
+        r#"{"id":"call_1","name":"search","arguments":{"q":"rust"},"thought_signature":"c2lnXzE="}"#
+    );
+    let decoded: ToolCall = serde_json::from_str(&wire).expect("deserializes");
+    assert_eq!(decoded, signed);
+}
