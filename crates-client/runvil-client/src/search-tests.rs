@@ -351,7 +351,7 @@ async fn direct_brave_mode_cleans_filters_deduplicates_redacts_and_isolates_redi
     assert_eq!(results.results[0].title, "Rust & Safety \u{1F980}");
     assert_eq!(
         results.results[0].url,
-        "https://www.rust-lang.org/learn?keep=1#top"
+        "https://www.rust-lang.org/learn?keep=1"
     );
     assert_eq!(
         results.results[0].description,
@@ -683,4 +683,112 @@ async fn brave_429_retries_pushes_next_slot_for_concurrent_arms_and_skips_monthl
     assert_eq!(err.code, ErrorCode::ToolBackend);
     assert_eq!(counter.load(Ordering::SeqCst) - before_monthly, 1);
     assert!(monthly_start.elapsed() < Duration::from_millis(100));
+}
+
+#[tokio::test]
+async fn brave_caps_snippets_to_3x600_strips_trackers_deduplicates_urls_and_groups_www_hosts() {
+    let long_snippet = format!("{} tail", "s".repeat(750));
+    let app = Router::new().route(
+        "/res/v1/web/search",
+        get(move || {
+            let long_snippet = long_snippet.clone();
+            async move {
+                Json(json!({
+                    "web": {
+                        "results": [
+                            {
+                                "title": "First canonical hit",
+                                "url": "https://example.com/p#a",
+                                "description": "d".repeat(2500),
+                                "extra_snippets": [
+                                    long_snippet,
+                                    "second snippet",
+                                    "third snippet",
+                                    "fourth dropped",
+                                    "fifth dropped"
+                                ]
+                            },
+                            {
+                                "title": "Duplicate URL via trackers, port, and fragment",
+                                "url": "https://EXAMPLE.com:443/p?srsltid=1&MSCLKID=2&igshid=3&UTM_Medium=cpc#b",
+                                "description": "Duplicate of first; must not take second host slot."
+                            },
+                            {
+                                "title": "Second host slot via www.",
+                                "url": "http://www.example.com:80/other?keep=yes&igsh=x&yclid=y&gbraid=z&wbraid=w#sec",
+                                "description": "Shares 2-result diversity cap with example.com."
+                            },
+                            {
+                                "title": "Third host hit dropped by www. grouping",
+                                "url": "https://example.com/third?twclid=1&ttclid=2&li_fat_id=3",
+                                "description": "Exceeds MAX_PER_HOST = 2 across example.com + www.example.com."
+                            },
+                            {
+                                "title": "Root normalization and HubSpot/Marketo trackers",
+                                "url": "https://other.example.org?_hsenc=a&_hsmi=b&mkt_tok=c#frag",
+                                "description": "Different host."
+                            }
+                        ]
+                    }
+                }))
+            }
+        }),
+    );
+    let base = spawn_mock(app).await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&format!("{base}/res/v1"))
+        .expect("brave backend");
+    let client = WebSearchClient::try_new()
+        .expect("client")
+        .without_rate_limit();
+
+    let results = client
+        .search(&backend, &SearchRequest::new("canonicalization"))
+        .await
+        .expect("brave search");
+
+    assert_eq!(results.results.len(), 3);
+
+    // Hit 0: 3 extra snippets max, each <= 600 chars, description <= 2048 chars, #fragment stripped.
+    assert_eq!(results.results[0].url, "https://example.com/p");
+    assert_eq!(results.results[0].description.chars().count(), 2048);
+    assert_eq!(results.results[0].extra_snippets.len(), 3);
+    assert_eq!(
+        results.results[0].extra_snippets[0].chars().count(),
+        600,
+        "extra_snippets[0] capped at 600 chars"
+    );
+    assert_eq!(results.results[0].extra_snippets[1], "second snippet");
+    assert_eq!(results.results[0].extra_snippets[2], "third snippet");
+
+    // Hit 1: duplicate was dropped without consuming slot 2; www.example.com took slot 2; third hit on example.com dropped.
+    assert_eq!(
+        results.results[1].url,
+        "http://www.example.com/other?keep=yes"
+    );
+    assert_eq!(results.results[1].site_name.as_deref(), Some("example.com"));
+
+    // Hit 2: root path normalized to `/` and empty `?` omitted.
+    assert_eq!(results.results[2].url, "https://other.example.org/");
+}
+
+#[test]
+fn clean_web_url_and_canonicalize_web_url_strip_trackers_ports_and_fragments() {
+    let mut parsed = url::Url::parse(
+        "https://Docs.Example.com:443/guide?UTM_Source=nl&a=1&SrSlTiD=99&fbclid=f&gclid=g&mc_cid=c&mc_eid=e#intro",
+    )
+    .expect("valid url");
+    crate::clean_web_url(&mut parsed);
+    assert_eq!(parsed.as_str(), "https://docs.example.com/guide?a=1");
+
+    assert_eq!(
+        crate::canonicalize_web_url("http://example.com:80?msclkid=1&_hsenc=2#top").as_deref(),
+        Some("http://example.com/")
+    );
+    assert_eq!(
+        crate::canonicalize_web_url("https://example.com:8443/path?a=1&&utm_term=x").as_deref(),
+        Some("https://example.com:8443/path?a=1")
+    );
+    assert_eq!(crate::canonicalize_web_url("ftp://example.com/file"), None);
+    assert_eq!(crate::canonicalize_web_url("not a url"), None);
 }

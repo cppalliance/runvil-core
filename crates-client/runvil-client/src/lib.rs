@@ -72,6 +72,7 @@ pub use crate::direct::DirectClient;
 pub use crate::gateway::{Gateway, GatewayEndpoint, SecretString};
 pub use crate::search::{
     DEFAULT_BRAVE_BASE_URL, RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult,
-    SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource,
+    SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource, canonicalize_web_url,
+    clean_web_url,
 };
 pub use crate::transport::{GatewayBroker, GatewayClient};
