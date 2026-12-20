@@ -2,10 +2,6 @@
 
 Multi-crate Rust workspace for the Engine, the Harness that runs it, and `plugin-mcp`, the Rust Plugin a Host links in. A Host lives in a repository of its own. The Gateway is a separate product in its own repository, `cppalliance/runvil-gateway`.
 
-## Active Plan
-
-Current work is tracked in `plan/2026-12-20-1-sqlite-journal-and-debug-replay.plan.md` (porting the SQLite run journal into `crates/runvil-journal` and adding breakpoints, prefix replay, and store/VFS materialization). Read that file first after any context compaction to resume at the next unchecked step.
-
 ## Definitions
 
 Seven terms have exactly one meaning each, everywhere in this repository: code comments, docs, rulebooks, and plans. Write them capitalized.
