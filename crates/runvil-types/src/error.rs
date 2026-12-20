@@ -44,7 +44,47 @@ const OVERFLOW_PHRASES: &[&str] = &[
     "too large for model",
 ];
 
-/// Body words that mark a 429 as a spent quota rather than a rate limit.
+/// Body substrings that mark a 429 as a hard or long-horizon quota failure
+/// even when the provider also includes a retry hint.
+const HARD_QUOTA_PHRASES: &[&str] = &[
+    "insufficient_quota",
+    "perday",
+    "per_day",
+    "per day",
+    "daily quota",
+    "permonth",
+    "per_month",
+    "monthly quota",
+    "credit balance",
+    "out of credit",
+    "billing hard limit",
+];
+
+/// Body substrings that mark a 429 as a transient per-second or per-minute
+/// rate limit even when the provider calls the bucket a "quota".
+const TRANSIENT_429_PHRASES: &[&str] = &[
+    "retrydelay",
+    "please retry in ",
+    "try again in ",
+    "perminute",
+    "per_minute",
+    "per minute",
+    "tokens per min",
+    "requests per min",
+    "persecond",
+    "per_second",
+    "per second",
+    "per100seconds",
+    "rate_limit_exceeded",
+    "rate_limit_error",
+];
+
+/// Longest body-stated retry delay (in seconds) still treated as a transient
+/// rate limit rather than a long-horizon quota lockout.
+const MAX_TRANSIENT_429_RETRY_SECS: f64 = 300.0;
+
+/// Fallback body words that mark a 429 as a spent quota when neither hard-quota
+/// nor transient rate-limit markers matched.
 const QUOTA_WORDS: &[&str] = &["quota", "billing", "insufficient_quota", "credit"];
 
 /// Body words that mark a refusal on content policy grounds.
@@ -480,22 +520,43 @@ pub fn escape_controls(body: &str, max: usize) -> String {
 }
 
 /// Classifies a failed HTTP response into an [`Error`] under a model
+/// [`ErrorCode`], without an accompanying `Retry-After` header signal.
+///
+/// Equivalent to `classify_http_failure(status, body, false)`; see
+/// [`classify_http_failure`] for the full classification rules.
+#[must_use]
+pub fn make_classify_http_failure_error(status: u16, body: &str) -> Error {
+    classify_http_failure(status, body, false)
+}
+
+/// Classifies a failed HTTP response into an [`Error`] under a model
 /// [`ErrorCode`].
 ///
 /// `body` must already be bounded and passed through [`escape_controls`]. The
 /// error's message ends with exactly that text after `: `. The prose never
-/// includes it.
+/// includes it. `has_retry_after` reports whether the response carried a
+/// short-horizon `Retry-After` or `retry-after-ms` header.
 ///
 /// The prose is the code's fixed phrase with ` (status N)` appended. A 401 or
 /// 403 is [`ErrorCode::Unavailable`], and its prose uses
 /// `the model backend did not accept the credentials` in place of the phrase.
 ///
-/// The result is always an error. When the body matches a rule, that rule sets
-/// the code. Otherwise a 429 is [`ErrorCode::RateLimited`], a 503 or 529 is
+/// On status 429, classification evaluates three ordered tiers:
+/// 1. Hard or long-horizon quota markers (`insufficient_quota`, hard-zero
+///    `limit: 0` or `"quotaValue": "0"`, daily/monthly limits, or exhausted
+///    credit balance) classify as [`ErrorCode::QuotaExhausted`].
+/// 2. Transient rate-limit signals (`has_retry_after` or per-minute/per-second
+///    and retry-delay markers whose stated delay does not exceed 300 seconds)
+///    classify as [`ErrorCode::RateLimited`].
+/// 3. Remaining bodies mentioning `quota`, `billing`, or `credit` classify as
+///    [`ErrorCode::QuotaExhausted`], and any other 429 is
+///    [`ErrorCode::RateLimited`].
+///
+/// For other statuses, a 503 or 529 (or any 5xx mentioning `overloaded`) is
 /// [`ErrorCode::Overloaded`], any other 5xx is [`ErrorCode::ServerError`], and
 /// any other status except 401 and 403 is [`ErrorCode::Rejected`].
 #[must_use]
-pub fn make_classify_http_failure_error(status: u16, body: &str) -> Error {
+pub fn classify_http_failure(status: u16, body: &str, has_retry_after: bool) -> Error {
     let lower = body.to_lowercase();
     let http = |code: ErrorCode| make_http_error(code, phrase(code), status).with_detail(body);
     if matches!(status, 400 | 413) && names_any(&lower, OVERFLOW_PHRASES) {
@@ -508,8 +569,7 @@ pub fn make_classify_http_failure_error(status: u16, body: &str) -> Error {
         return overflow.with_detail(body);
     }
     match status {
-        429 if names_any(&lower, QUOTA_WORDS) => http(ErrorCode::QuotaExhausted),
-        429 => http(ErrorCode::RateLimited),
+        429 => http(classify_429(&lower, has_retry_after)),
         503 | 529 => http(ErrorCode::Overloaded),
         500..=599 if lower.contains("overloaded") => http(ErrorCode::Overloaded),
         500..=599 => http(ErrorCode::ServerError),
@@ -519,6 +579,138 @@ pub fn make_classify_http_failure_error(status: u16, body: &str) -> Error {
         400 if names_any(&lower, REFUSAL_WORDS) => http(ErrorCode::Refused),
         _ => http(ErrorCode::Rejected),
     }
+}
+
+fn classify_429(lower: &str, has_retry_after: bool) -> ErrorCode {
+    if names_any(lower, HARD_QUOTA_PHRASES) || has_hard_zero_quota(lower) {
+        return ErrorCode::QuotaExhausted;
+    }
+    let within_cap =
+        max_body_retry_seconds(lower).is_none_or(|secs| secs <= MAX_TRANSIENT_429_RETRY_SECS);
+    if within_cap && (has_retry_after || names_any(lower, TRANSIENT_429_PHRASES)) {
+        return ErrorCode::RateLimited;
+    }
+    if names_any(lower, QUOTA_WORDS) {
+        ErrorCode::QuotaExhausted
+    } else {
+        ErrorCode::RateLimited
+    }
+}
+
+fn has_hard_zero_quota(lower: &str) -> bool {
+    let zero_limit = lower.match_indices("limit: 0").any(|(idx, matched)| {
+        let after = &lower[idx + matched.len()..];
+        !matches!(after.chars().next(), Some('.' | '0'..='9'))
+    });
+    if zero_limit {
+        return true;
+    }
+    lower.match_indices("quotavalue").any(|(idx, matched)| {
+        let after = lower[idx + matched.len()..]
+            .trim_start_matches('\\')
+            .strip_prefix('"')
+            .map(str::trim_start)
+            .and_then(|s| s.strip_prefix(':'))
+            .map(str::trim_start)
+            .map(|s| s.trim_start_matches('\\'));
+        after.is_some_and(|s| s.starts_with("\"0\""))
+    })
+}
+
+fn max_body_retry_seconds(lower: &str) -> Option<f64> {
+    let mut max_secs: Option<f64> = None;
+    let mut record = |secs: f64| {
+        max_secs = Some(max_secs.map_or(secs, |prev| prev.max(secs)));
+    };
+    for (idx, matched) in lower.match_indices("retrydelay") {
+        let after = lower[idx + matched.len()..]
+            .trim_start_matches('\\')
+            .strip_prefix('"')
+            .map(str::trim_start)
+            .and_then(|s| s.strip_prefix(':'))
+            .map(str::trim_start)
+            .map(|s| s.trim_start_matches('\\'))
+            .and_then(|s| s.strip_prefix('"'));
+        if let Some(secs) = after.and_then(parse_leading_duration_secs) {
+            record(secs);
+        }
+    }
+    for marker in ["retry in ", "try again in "] {
+        for (idx, matched) in lower.match_indices(marker) {
+            if let Some(secs) = parse_leading_duration_secs(&lower[idx + matched.len()..]) {
+                record(secs);
+            }
+        }
+    }
+    max_secs
+}
+
+fn parse_leading_duration_secs(text: &str) -> Option<f64> {
+    let mut rest = text.trim_start();
+    let mut total = 0.0_f64;
+    let mut matched = false;
+    while !rest.is_empty() {
+        let Some((value, after_num)) = parse_positive_float_prefix(rest) else {
+            break;
+        };
+        let after_space = after_num.strip_prefix(' ').unwrap_or(after_num);
+        let (scale, tail) = if let Some(t) =
+            strip_unit_word(after_space, &["milliseconds", "millisecond", "ms"])
+        {
+            (0.001, t)
+        } else if let Some(t) =
+            strip_unit_word(after_space, &["seconds", "second", "secs", "sec", "s"])
+        {
+            (1.0, t)
+        } else if let Some(t) =
+            strip_unit_word(after_space, &["minutes", "minute", "mins", "min", "m"])
+        {
+            (60.0, t)
+        } else if let Some(t) = strip_unit_word(after_space, &["hours", "hour", "hrs", "hr", "h"]) {
+            (3_600.0, t)
+        } else {
+            break;
+        };
+        total += value * scale;
+        matched = true;
+        rest = tail;
+    }
+    matched.then_some(total)
+}
+
+fn parse_positive_float_prefix(text: &str) -> Option<(f64, &str)> {
+    let int_len = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    if int_len == 0 {
+        return None;
+    }
+    let after_int = &text[int_len..];
+    let total_len = if let Some(after_dot) = after_int.strip_prefix('.') {
+        let frac_len = after_dot
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after_dot.len());
+        if frac_len > 0 {
+            int_len + 1 + frac_len
+        } else {
+            int_len
+        }
+    } else {
+        int_len
+    };
+    let value: f64 = text[..total_len].parse().ok()?;
+    (value.is_finite() && value >= 0.0).then_some((value, &text[total_len..]))
+}
+
+fn strip_unit_word<'a>(text: &'a str, units: &[&str]) -> Option<&'a str> {
+    for &unit in units {
+        if let Some(tail) = text.strip_prefix(unit)
+            && !tail.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            return Some(tail);
+        }
+    }
+    None
 }
 
 /// Classifies an error envelope that arrives inside a 200 response stream.

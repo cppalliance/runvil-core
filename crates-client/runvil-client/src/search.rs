@@ -9,13 +9,14 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use runvil_types::{Error, ErrorCode};
+use runvil_types::{Error, ErrorCode, escape_controls};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use self::resource::BackendKind;
 pub use self::resource::{DEFAULT_BRAVE_BASE_URL, WEB_SEARCH_RESOURCE, WebSearchResource};
 use crate::gateway::SecretString;
+use crate::retry::{MAX_RETRY_BODY_BYTES, search_retry_delay};
 
 /// Maximum accepted `query` length in characters (Brave's documented cap).
 const MAX_QUERY_LEN: usize = 400;
@@ -319,6 +320,12 @@ enum PacingPolicy {
     Disabled,
 }
 
+#[derive(Default)]
+struct SlotState {
+    next_slot: Option<tokio::time::Instant>,
+    cooldown_until: Option<tokio::time::Instant>,
+}
+
 /// Shared HTTP client for Gateway and direct Brave web searches, with a
 /// clone-shared slot-reservation rate limiter.
 #[derive(Clone)]
@@ -327,7 +334,7 @@ pub struct WebSearchClient {
     brave_http: reqwest::Client,
     timeout: Duration,
     pacing: PacingPolicy,
-    next_slot: Arc<Mutex<Option<tokio::time::Instant>>>,
+    next_slot: Arc<Mutex<SlotState>>,
 }
 
 impl fmt::Debug for WebSearchClient {
@@ -374,7 +381,7 @@ impl WebSearchClient {
             brave_http,
             timeout: DEFAULT_SEARCH_TIMEOUT,
             pacing: PacingPolicy::Default,
-            next_slot: Arc::new(Mutex::new(None)),
+            next_slot: Arc::new(Mutex::new(SlotState::default())),
         })
     }
 
@@ -389,7 +396,7 @@ impl WebSearchClient {
             brave_http: reqwest::Client::new(),
             timeout: DEFAULT_SEARCH_TIMEOUT,
             pacing: PacingPolicy::Default,
-            next_slot: Arc::new(Mutex::new(None)),
+            next_slot: Arc::new(Mutex::new(SlotState::default())),
         }
     }
 
@@ -433,21 +440,84 @@ impl WebSearchClient {
     }
 
     async fn acquire_slot(&self, limit: RateLimit) {
-        let wait_until = {
-            let mut guard = self
-                .next_slot
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let now = tokio::time::Instant::now();
-            let slot = match *guard {
-                Some(scheduled) if scheduled > now => scheduled,
-                _ => now,
+        loop {
+            let wait_until = {
+                let mut state = self
+                    .next_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let now = tokio::time::Instant::now();
+                let floor = state
+                    .cooldown_until
+                    .filter(|&until| until > now)
+                    .unwrap_or(now);
+                let slot = match state.next_slot {
+                    Some(scheduled) if scheduled > floor => scheduled,
+                    _ => floor,
+                };
+                state.next_slot = slot.checked_add(limit.interval);
+                (slot > now).then_some(slot)
             };
-            *guard = slot.checked_add(limit.interval);
-            (slot > now).then_some(slot)
-        };
-        if let Some(deadline) = wait_until {
+            let Some(deadline) = wait_until else {
+                return;
+            };
             tokio::time::sleep_until(deadline).await;
+            let cooled = {
+                let state = self
+                    .next_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                state.cooldown_until.is_none_or(|until| until <= deadline)
+            };
+            if cooled {
+                return;
+            }
+        }
+    }
+
+    async fn wait_active_cooldown(&self) {
+        if matches!(self.pacing, PacingPolicy::Disabled) {
+            return;
+        }
+        loop {
+            let deadline = {
+                let state = self
+                    .next_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let now = tokio::time::Instant::now();
+                state.cooldown_until.filter(|&until| until > now)
+            };
+            let Some(until) = deadline else {
+                return;
+            };
+            tokio::time::sleep_until(until).await;
+        }
+    }
+
+    pub(super) fn note_cooldown(&self, delay: Duration, interval: Option<Duration>) {
+        if matches!(self.pacing, PacingPolicy::Disabled) {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let Some(resume_at) = now.checked_add(delay) else {
+            return;
+        };
+        let after_retry = interval
+            .and_then(|step| resume_at.checked_add(step))
+            .unwrap_or(resume_at);
+        let mut state = self
+            .next_slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.cooldown_until.is_none_or(|until| until < resume_at) {
+            state.cooldown_until = Some(resume_at);
+        }
+        if state
+            .next_slot
+            .is_none_or(|scheduled| scheduled < after_retry)
+        {
+            state.next_slot = Some(after_retry);
         }
     }
 
@@ -465,30 +535,36 @@ impl WebSearchClient {
         backend: &WebSearchResource,
         request: &SearchRequest,
     ) -> Result<SearchResults, Error> {
+        let limit = self.effective_rate_limit(backend);
         match &backend.backend {
             BackendKind::Gateway { url, api_key } => {
                 request.validate()?;
-                if let Some(limit) = self.effective_rate_limit(backend) {
+                if let Some(limit) = limit {
                     self.acquire_slot(limit).await;
+                } else {
+                    self.wait_active_cooldown().await;
                 }
                 self.search_gateway(
                     url,
                     api_key.as_ref().map(SecretString::expose_secret),
                     request,
+                    limit,
                 )
                 .await
             }
             BackendKind::Brave { base_url, api_key } => {
                 let prepared = brave::validate_brave_request(request)?;
-                if let Some(limit) = self.effective_rate_limit(backend) {
+                if let Some(limit) = limit {
                     self.acquire_slot(limit).await;
+                } else {
+                    self.wait_active_cooldown().await;
                 }
                 brave::execute_brave_search(
-                    &self.brave_http,
+                    self,
                     base_url,
                     api_key.expose_secret(),
                     &prepared,
-                    self.timeout,
+                    limit,
                 )
                 .await
             }
@@ -500,73 +576,97 @@ impl WebSearchClient {
         url: &str,
         api_key: Option<&str>,
         request: &SearchRequest,
+        limit: Option<RateLimit>,
     ) -> Result<SearchResults, Error> {
-        let mut post = self.gateway_http.post(url).json(request);
-        if let Some(key) = api_key.filter(|key| !key.is_empty()) {
-            post = post.bearer_auth(key);
-        }
+        let started = tokio::time::Instant::now();
+        let interval = limit.map(RateLimit::interval);
         let exchange = async {
-            let response = post.send().await.map_err(|err| {
-                if err.is_timeout() {
-                    tool_error(ErrorCode::Timeout, "web_search: request timed out")
-                } else {
-                    tool_error(ErrorCode::Transport, "web_search: request failed")
+            let mut attempt = 0;
+            loop {
+                let mut post = self.gateway_http.post(url).json(request);
+                if let Some(key) = api_key.filter(|key| !key.is_empty()) {
+                    post = post.bearer_auth(key);
                 }
-            })?;
-
-            let status = response.status();
-            if !status.is_success() {
-                let code = status.as_u16();
-                let prose = format!("web_search: backend returned {code}");
-                return match read_bounded(response, MAX_ERROR_BODY).await {
-                    Some(body) => {
-                        let rendered = if body.is_empty() {
-                            "(empty body)".to_owned()
-                        } else if let Some(key) = api_key {
-                            sanitize_diagnostic(&brave::redact_error_body(
-                                code,
-                                body.as_bytes(),
-                                key,
-                            ))
-                        } else {
-                            sanitize_diagnostic(&body)
-                        };
-                        Err(Error::new(
-                            ErrorCode::ToolBackend,
-                            format!("web_search: backend returned {code}: {rendered}"),
-                            prose,
-                        ))
+                let response = post.send().await.map_err(|err| {
+                    if err.is_timeout() {
+                        tool_error(ErrorCode::Timeout, "web_search: request timed out")
+                    } else {
+                        tool_error(ErrorCode::Transport, "web_search: request failed")
                     }
-                    None => Err(Error::new(
+                })?;
+
+                let status = response.status();
+                if !status.is_success() {
+                    let code = status.as_u16();
+                    let headers = response.headers().clone();
+                    let prose = format!("web_search: backend returned {code}");
+                    let raw_opt = read_bounded_bytes(response, MAX_RETRY_BODY_BYTES).await;
+                    let raw_slice = raw_opt.as_deref().unwrap_or(&[]);
+                    let classifier_body =
+                        escape_controls(&String::from_utf8_lossy(raw_slice), MAX_ERROR_BODY);
+                    let remaining = self.timeout.saturating_sub(started.elapsed());
+                    if let Some(delay) = search_retry_delay(
+                        attempt,
+                        code,
+                        &headers,
+                        raw_slice,
+                        &classifier_body,
+                        remaining,
+                    ) {
+                        attempt += 1;
+                        if matches!(code, 429 | 503) {
+                            self.note_cooldown(delay, interval);
+                        }
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return match raw_opt {
+                        Some(raw) => {
+                            let capped = &raw[..raw.len().min(MAX_ERROR_BODY)];
+                            let rendered = if capped.is_empty() {
+                                "(empty body)".to_owned()
+                            } else if let Some(key) = api_key {
+                                sanitize_diagnostic(&brave::redact_error_body(code, capped, key))
+                            } else {
+                                sanitize_diagnostic(&String::from_utf8_lossy(capped))
+                            };
+                            Err(Error::new(
+                                ErrorCode::ToolBackend,
+                                format!("web_search: backend returned {code}: {rendered}"),
+                                prose,
+                            ))
+                        }
+                        None => Err(Error::new(
+                            ErrorCode::ToolBackend,
+                            format!(
+                                "web_search: backend returned {code}, and its error body could not be read"
+                            ),
+                            prose,
+                        )),
+                    };
+                }
+
+                let body = read_capped(response, MAX_GATEWAY_RESPONSE_BYTES).await?;
+                let results: SearchResults = serde_json::from_str(&body).map_err(|_| {
+                    tool_error(
+                        ErrorCode::ToolBackend,
+                        "web_search: malformed search response",
+                    )
+                })?;
+                if let Some(index) = results
+                    .results
+                    .iter()
+                    .position(|item| item.url.trim().is_empty())
+                {
+                    return Err(tool_error(
                         ErrorCode::ToolBackend,
                         format!(
-                            "web_search: backend returned {code}, and its error body could not be read"
+                            "web_search: malformed search response: result {index} has an empty url"
                         ),
-                        prose,
-                    )),
-                };
+                    ));
+                }
+                return Ok(results);
             }
-
-            let body = read_capped(response, MAX_GATEWAY_RESPONSE_BYTES).await?;
-            let results: SearchResults = serde_json::from_str(&body).map_err(|_| {
-                tool_error(
-                    ErrorCode::ToolBackend,
-                    "web_search: malformed search response",
-                )
-            })?;
-            if let Some(index) = results
-                .results
-                .iter()
-                .position(|item| item.url.trim().is_empty())
-            {
-                return Err(tool_error(
-                    ErrorCode::ToolBackend,
-                    format!(
-                        "web_search: malformed search response: result {index} has an empty url"
-                    ),
-                ));
-            }
-            Ok(results)
         };
 
         tokio::time::timeout(self.timeout, exchange)
@@ -597,7 +697,10 @@ fn sanitize_diagnostic(body: &str) -> String {
     out
 }
 
-async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Option<String> {
+pub(super) async fn read_bounded_bytes(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Option<Vec<u8>> {
     let mut buffer: Vec<u8> = Vec::new();
     while buffer.len() < limit {
         let chunk = response.chunk().await.ok()?;
@@ -608,7 +711,7 @@ async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Option<S
             break;
         }
     }
-    Some(String::from_utf8_lossy(&buffer).into_owned())
+    Some(buffer)
 }
 
 async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<String, Error> {

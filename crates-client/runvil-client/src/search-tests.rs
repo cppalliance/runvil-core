@@ -585,3 +585,102 @@ async fn rate_limiter_paces_concurrent_brave_calls_and_leaves_gateway_unpaced() 
         "Gateway mode defaults to zero client-side pacing"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn brave_429_retries_pushes_next_slot_for_concurrent_arms_and_skips_monthly_exhaustion() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let start = Instant::now();
+    let arrivals = Arc::new(Mutex::new(Vec::<(usize, u128)>::new()));
+    let arrivals_cb = Arc::clone(&arrivals);
+    let counter = Arc::new(AtomicUsize::new(0));
+    let counter_cb = Arc::clone(&counter);
+
+    let app = Router::new().route(
+        "/res/v1/web/search",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let arrivals = Arc::clone(&arrivals_cb);
+            let counter = Arc::clone(&counter_cb);
+            async move {
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                arrivals
+                    .lock()
+                    .expect("lock")
+                    .push((n, start.elapsed().as_millis()));
+                if params.get("q").map(String::as_str) == Some("monthly_empty") {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [
+                            ("x-ratelimit-remaining", "0, 0"),
+                            ("x-ratelimit-reset", "1, 2419200"),
+                        ],
+                        "rate limit exceeded",
+                    )
+                        .into_response();
+                }
+                if n == 1 {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(axum::http::header::RETRY_AFTER, "4")],
+                        "rate limit exceeded",
+                    )
+                        .into_response();
+                }
+                Json(json!({ "web": { "results": [] } })).into_response()
+            }
+        }),
+    );
+    let base = spawn_mock(app).await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&format!("{base}/res/v1"))
+        .expect("brave backend");
+    let client = WebSearchClient::try_new().expect("client");
+
+    // 3 concurrent fanout arms: arm 0 gets 429 (Retry-After: 4s) at t=0, pushing next_slot
+    // forward so arms 1 and 2 wait behind the 4s cooldown instead of hitting Brave at 1s and 2s.
+    let mut handles = Vec::new();
+    for i in 0..3 {
+        let c = client.clone();
+        let b = backend.clone();
+        handles.push(tokio::spawn(async move {
+            c.search(&b, &SearchRequest::new(format!("arm-{i}")))
+                .await
+                .expect("fanout arm succeeds after cooldown")
+        }));
+    }
+    for h in handles {
+        h.await.expect("join");
+    }
+
+    let recorded = arrivals.lock().expect("lock").clone();
+    assert_eq!(
+        recorded.len(),
+        4,
+        "1 initial 429 + 3 successful hits: {recorded:?}"
+    );
+    assert!(recorded[0].1 < 50, "initial attempt at ~0ms: {recorded:?}");
+    assert!(
+        (4080..4350).contains(&recorded[1].1),
+        "retry wakes after 4s Retry-After + pad: {recorded:?}"
+    );
+    assert!(
+        recorded[2].1 >= recorded[1].1 + 950,
+        "second arm held behind cooldown + 1s slot: {recorded:?}"
+    );
+    assert!(
+        recorded[3].1 >= recorded[2].1 + 950,
+        "third arm spaced 1s after second: {recorded:?}"
+    );
+
+    // Monthly quota exhaustion (`X-RateLimit-Remaining: 0, 0`) fails immediately with 0 retries.
+    let before_monthly = counter.load(Ordering::SeqCst);
+    let monthly_start = Instant::now();
+    let monthly_client = WebSearchClient::try_new().expect("fresh client");
+    let err = monthly_client
+        .search(&backend, &SearchRequest::new("monthly_empty"))
+        .await
+        .expect_err("monthly 0 must fail immediately");
+    assert_eq!(err.code, ErrorCode::ToolBackend);
+    assert_eq!(counter.load(Ordering::SeqCst) - before_monthly, 1);
+    assert!(monthly_start.elapsed() < Duration::from_millis(100));
+}

@@ -16,13 +16,16 @@ use reqwest::Client;
 use runvil_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
     ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, Temperature,
-    ThinkingMode, ToolInfo, build_request_body, escape_controls, make_classify_http_failure_error,
+    ThinkingMode, ToolInfo, build_request_body, classify_http_failure, escape_controls,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time;
 use tokio::time::error::Elapsed;
 
 use crate::gateway::{GatewayEndpoint, SecretString};
+use crate::retry::{
+    MAX_RETRY_BODY_BYTES, has_short_retry_after, is_retryable_model_failure, model_retry_delay,
+};
 use crate::wire::stream::{read_body_capped, read_completion_stream};
 
 /// Alias for [`GatewayClient`], matching the Harness inference-broker name.
@@ -292,37 +295,54 @@ impl GatewayClient {
         let Some(http) = &self.http else {
             return Err(Error::unavailable());
         };
-        let mut request = http.get(format!("{}/models", self.base_url));
-        if let Some(key) = &self.key {
-            request = request.bearer_auth(key.expose_secret());
-        }
-        let mut response = time::timeout(self.receive_timeout, request.send())
-            .await
-            .map_err(from_elapsed)?
-            .map_err(from_reqwest)?;
-        let status = response.status();
+        let url = format!("{}/models", self.base_url);
         let timeout = self.receive_timeout;
-        if !status.is_success() {
-            let mut buffer = Vec::with_capacity(MAX_ERROR_BODY_CHARS);
-            while buffer.len() < MAX_ERROR_BODY_CHARS {
-                match time::timeout(timeout, response.chunk())
+        let mut response = {
+            let mut attempt = 0;
+            loop {
+                let mut request = http.get(&url);
+                if let Some(key) = &self.key {
+                    request = request.bearer_auth(key.expose_secret());
+                }
+                let mut response = time::timeout(timeout, request.send())
                     .await
                     .map_err(from_elapsed)?
-                    .map_err(from_reqwest)?
-                {
-                    Some(chunk) => {
-                        let take = (MAX_ERROR_BODY_CHARS - buffer.len()).min(chunk.len());
-                        buffer.extend_from_slice(&chunk[..take]);
-                        if take < chunk.len() {
-                            break;
-                        }
-                    }
-                    None => break,
+                    .map_err(from_reqwest)?;
+                let status = response.status();
+                if status.is_success() {
+                    break response;
                 }
+                let headers = response.headers().clone();
+                let mut buffer = Vec::with_capacity(MAX_ERROR_BODY_CHARS);
+                while buffer.len() < MAX_RETRY_BODY_BYTES {
+                    match time::timeout(timeout, response.chunk())
+                        .await
+                        .map_err(from_elapsed)?
+                        .map_err(from_reqwest)?
+                    {
+                        Some(chunk) => {
+                            let take = (MAX_RETRY_BODY_BYTES - buffer.len()).min(chunk.len());
+                            buffer.extend_from_slice(&chunk[..take]);
+                            if take < chunk.len() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                let body = escape_controls(&String::from_utf8_lossy(&buffer), MAX_ERROR_BODY_CHARS);
+                let error =
+                    classify_http_failure(status.as_u16(), &body, has_short_retry_after(&headers));
+                if is_retryable_model_failure(status.as_u16(), error.code)
+                    && let Some(delay) = model_retry_delay(attempt, &headers, &buffer)
+                {
+                    attempt += 1;
+                    time::sleep(delay).await;
+                    continue;
+                }
+                return Err(error);
             }
-            let body = escape_controls(&String::from_utf8_lossy(&buffer), MAX_ERROR_BODY_CHARS);
-            return Err(make_classify_http_failure_error(status.as_u16(), &body));
-        }
+        };
         let content_length = response.content_length();
         let body = read_body_capped(
             async move || {
@@ -447,45 +467,67 @@ impl GatewayClient {
         };
         let request_body = build_request_body(messages, tools, options)?;
 
-        let started = Instant::now();
-        // No reqwest `.timeout`: it caps the whole request including the
-        // body, which would cut off a long stream that is still arriving.
-        // The timeout bounds the headers here and each chunk receive below.
-        let mut request = http
-            .post(format!("{}/chat/completions", self.base_url))
-            .json(&request_body);
-        if let Some(key) = &self.key {
-            request = request.bearer_auth(key.expose_secret());
-        }
-        let mut response = time::timeout(self.receive_timeout, request.send())
-            .await
-            .map_err(from_elapsed)?
-            .map_err(from_reqwest)?;
-
-        let status = response.status();
-        let content_length = response.content_length();
+        let url = format!("{}/chat/completions", self.base_url);
         let timeout = self.receive_timeout;
+        let (mut response, started) = {
+            let mut attempt = 0;
+            loop {
+                let started = Instant::now();
+                // No reqwest `.timeout`: it caps the whole request including the
+                // body, which would cut off a long stream that is still arriving.
+                // The timeout bounds the headers here and each chunk receive below.
+                let mut request = http.post(&url).json(&request_body);
+                if let Some(key) = &self.key {
+                    request = request.bearer_auth(key.expose_secret());
+                }
+                let mut response = time::timeout(timeout, request.send())
+                    .await
+                    .map_err(from_elapsed)?
+                    .map_err(from_reqwest)?;
+
+                let status = response.status();
+                if status.is_success() {
+                    break (response, started);
+                }
+
+                let headers = response.headers().clone();
+                let content_length = response.content_length();
+                let raw_body = read_body_capped(
+                    async move || {
+                        time::timeout(timeout, response.chunk())
+                            .await
+                            .map_err(from_elapsed)?
+                            .map_err(from_reqwest)
+                    },
+                    content_length,
+                    self.max_response_bytes,
+                    "response body",
+                )
+                .await?;
+                // F5: bound the body, then escape control characters so a hostile
+                // payload cannot forge log lines. The classifier appends the
+                // escaped body to the error's message only, never to its prose.
+                let body = String::from_utf8_lossy(&raw_body);
+                let body = escape_controls(&body, MAX_ERROR_BODY_CHARS);
+                let error =
+                    classify_http_failure(status.as_u16(), &body, has_short_retry_after(&headers));
+                if is_retryable_model_failure(status.as_u16(), error.code)
+                    && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
+                {
+                    attempt += 1;
+                    time::sleep(delay).await;
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+
         let next_chunk = async move || {
             time::timeout(timeout, response.chunk())
                 .await
                 .map_err(from_elapsed)?
                 .map_err(from_reqwest)
         };
-        if !status.is_success() {
-            let raw_body = read_body_capped(
-                next_chunk,
-                content_length,
-                self.max_response_bytes,
-                "response body",
-            )
-            .await?;
-            // F5: bound the body, then escape control characters so a hostile
-            // payload cannot forge log lines. The classifier appends the
-            // escaped body to the error's message only, never to its prose.
-            let body = String::from_utf8_lossy(&raw_body);
-            let body = escape_controls(&body, MAX_ERROR_BODY_CHARS);
-            return Err(make_classify_http_failure_error(status.as_u16(), &body));
-        }
 
         // The byte cap, the `[DONE]` rule, the truncation rule, the strict
         // turn normalizer, and the timing arithmetic all run inside the

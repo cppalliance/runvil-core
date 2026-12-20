@@ -4,17 +4,18 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use reqwest::header::HeaderValue;
-use runvil_types::{Error, ErrorCode};
+use runvil_types::{Error, ErrorCode, escape_controls};
 use serde_json::{Map, Value};
 use url::Url;
 
 use super::{
-    MAX_ERROR_BODY, SafeSearch, SearchFreshness, SearchRequest, SearchResult, SearchResults,
-    read_bounded, read_capped, sanitize_diagnostic, tool_error,
+    MAX_ERROR_BODY, RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult,
+    SearchResults, WebSearchClient, read_bounded_bytes, read_capped, sanitize_diagnostic,
+    tool_error,
 };
+use crate::retry::{MAX_RETRY_BODY_BYTES, search_retry_delay};
 
 /// Header carrying the Brave Search subscription credential.
 const SUBSCRIPTION_TOKEN_HEADER: &str = "x-subscription-token";
@@ -164,15 +165,16 @@ fn is_domain(value: &str) -> bool {
     value.len() <= 253 && value.split('.').count() >= 2 && value.split('.').all(valid_label)
 }
 
-/// Executes one direct Brave Web Search call under `timeout`, stripping
-/// `X-Subscription-Token` across any off-origin redirect and redacting `api_key`
-/// from all error messages.
+/// Executes one direct Brave Web Search call under `client.timeout`, retrying
+/// transient `429` and `502..=504` responses, stripping `X-Subscription-Token`
+/// across any off-origin redirect, and redacting `api_key` from all error
+/// messages.
 pub(super) async fn execute_brave_search(
-    no_redirect_http: &reqwest::Client,
+    client: &WebSearchClient,
     base_url: &str,
     api_key: &str,
     prepared: &ValidatedBraveQuery,
-    timeout: Duration,
+    limit: Option<RateLimit>,
 ) -> Result<SearchResults, Error> {
     let mut url = Url::parse(&format!("{}/web/search", base_url.trim_end_matches('/')))
         .map_err(|_| tool_error(ErrorCode::Transport, "web_search: invalid Brave base URL"))?;
@@ -214,34 +216,64 @@ pub(super) async fn execute_brave_search(
     })?;
     token.set_sensitive(true);
 
+    let started = tokio::time::Instant::now();
+    let interval = limit.map(RateLimit::interval);
+    let timeout = client.timeout;
     let exchange = async {
-        let response = send_following_safe_redirects(no_redirect_http, url, token).await?;
-        let status = response.status();
-        if !status.is_success() {
-            let code = status.as_u16();
-            let prose = format!("web_search: backend returned {code}");
-            return match read_bounded(response, MAX_ERROR_BODY).await {
-                Some(raw) => {
-                    let redacted = redact_error_body(code, raw.as_bytes(), api_key);
-                    let sanitized = sanitize_diagnostic(&redacted);
-                    Err(Error::new(
-                        ErrorCode::ToolBackend,
-                        format!("web_search: backend returned {code}: {sanitized}"),
-                        prose,
-                    ))
+        let mut attempt = 0;
+        loop {
+            let response =
+                send_following_safe_redirects(&client.brave_http, url.clone(), token.clone())
+                    .await?;
+            let status = response.status();
+            if !status.is_success() {
+                let code = status.as_u16();
+                let headers = response.headers().clone();
+                let prose = format!("web_search: backend returned {code}");
+                let raw_opt = read_bounded_bytes(response, MAX_RETRY_BODY_BYTES).await;
+                let raw_slice = raw_opt.as_deref().unwrap_or(&[]);
+                let classifier_body =
+                    escape_controls(&String::from_utf8_lossy(raw_slice), MAX_ERROR_BODY);
+                let remaining = timeout.saturating_sub(started.elapsed());
+                if let Some(delay) = search_retry_delay(
+                    attempt,
+                    code,
+                    &headers,
+                    raw_slice,
+                    &classifier_body,
+                    remaining,
+                ) {
+                    attempt += 1;
+                    if matches!(code, 429 | 503) {
+                        client.note_cooldown(delay, interval);
+                    }
+                    tokio::time::sleep(delay).await;
+                    continue;
                 }
-                None => Err(Error::new(
-                    ErrorCode::ToolBackend,
-                    format!(
-                        "web_search: backend returned {code}, and its error body could not be read"
-                    ),
-                    prose,
-                )),
-            };
+                return match raw_opt {
+                    Some(raw) => {
+                        let capped = &raw[..raw.len().min(MAX_ERROR_BODY)];
+                        let redacted = redact_error_body(code, capped, api_key);
+                        let sanitized = sanitize_diagnostic(&redacted);
+                        Err(Error::new(
+                            ErrorCode::ToolBackend,
+                            format!("web_search: backend returned {code}: {sanitized}"),
+                            prose,
+                        ))
+                    }
+                    None => Err(Error::new(
+                        ErrorCode::ToolBackend,
+                        format!(
+                            "web_search: backend returned {code}, and its error body could not be read"
+                        ),
+                        prose,
+                    )),
+                };
+            }
+            let body = read_capped(response, MAX_BRAVE_RESPONSE_BYTES).await?;
+            let raw_hits = parse_brave_results(body.as_bytes())?;
+            return Ok(clean_and_filter_results(prepared, raw_hits));
         }
-        let body = read_capped(response, MAX_BRAVE_RESPONSE_BYTES).await?;
-        let raw_hits = parse_brave_results(body.as_bytes())?;
-        Ok(clean_and_filter_results(prepared, raw_hits))
     };
 
     tokio::time::timeout(timeout, exchange)

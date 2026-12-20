@@ -15,7 +15,7 @@ use super::ErrorCode::{
     Transport, Unavailable,
 };
 use super::{
-    Error, ErrorCode, ErrorFact, SourceLoc, coordinates, escape_controls,
+    Error, ErrorCode, ErrorFact, SourceLoc, classify_http_failure, coordinates, escape_controls,
     make_classify_http_failure_error, make_classify_stream_error, make_completion_error,
     make_context_overflow_error, make_empty_reply_error, make_failure_error,
     make_invalid_parts_error, phrase, place, with_fact,
@@ -941,5 +941,121 @@ fn in_stream_error_envelopes_apply_body_rules_without_a_status() {
             "{label}: an in-stream envelope carries no status"
         );
         assert_eq!(error.message, format!("{}: {body}", error.prose), "{label}");
+    }
+}
+
+#[test]
+fn three_tier_429_distinguishes_hard_quota_from_transient_tpm_and_fallback_quota() {
+    // Tier 1: hard or long-horizon quota stays QuotaExhausted even with retry hints or Retry-After.
+    let gemini_free_tier = concat!(
+        r#"{"error":{"code":429,"message":"You exceeded your current quota, please check your plan "#,
+        r#"and billing details.\n* Quota exceeded for metric: "#,
+        r#"generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0\n"#,
+        r#"Please retry in 41.2s.","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","#,
+        r#""retryDelay":"41s"}]}}"#,
+    );
+    let gemini_daily = concat!(
+        r#"{"error":{"code":429,"message":"Quota exceeded. Please retry in 12s.","#,
+        r#""details":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}}"#,
+    );
+    for (label, body) in [
+        ("gemini free tier limit: 0", gemini_free_tier),
+        ("gemini per-day quotaId", gemini_daily),
+        (
+            "quotaValue zero compact",
+            r#"{"quotaValue":"0","retryDelay":"5s"}"#,
+        ),
+        (
+            "quotaValue zero spaced",
+            r#"{"quotaValue": "0", "retryDelay": "5s"}"#,
+        ),
+        (
+            "openai insufficient_quota with try again",
+            r#"{"error":{"code":"insufficient_quota","message":"Please try again in 5s"}}"#,
+        ),
+        ("daily quota phrase", "Daily quota exceeded, retry in 10s"),
+        ("per_month phrase", "rate_limit_error: per_month cap hit"),
+        ("monthly quota phrase", "monthly quota reached"),
+        (
+            "credit balance",
+            "Your credit balance is too low; please retry in 5s",
+        ),
+        ("out of credit", "account is out of credit"),
+        ("billing hard limit", "billing hard limit reached"),
+    ] {
+        assert_eq!(
+            classify_http_failure(429, body, false).code,
+            QuotaExhausted,
+            "{label} without header"
+        );
+        assert_eq!(
+            classify_http_failure(429, body, true).code,
+            QuotaExhausted,
+            "{label} even with Retry-After header"
+        );
+    }
+
+    // Tier 2: transient per-minute / per-second / short retry hints classify as RateLimited
+    // even when the provider calls the bucket "quota" or mentions "billing details".
+    let gemini_paid_tpm = concat!(
+        r#"{"error":{"code":429,"message":"You exceeded your current quota, please check your plan "#,
+        r#"and billing details.\n* Quota exceeded for metric: "#,
+        r#"generativelanguage.googleapis.com/generate_content_paid_tier_2_input_token_count, "#,
+        r#"limit: 2000000, model: gemini-2.5-pro\nPlease retry in 32.28149281s.","#,
+        r#""status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","#,
+        r#""violations":[{"quotaId":"GenerateContentPaidTier2InputTokenCountPerModelPerMinute"}]},"#,
+        r#"{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"32s"}]}}"#,
+    );
+    for (label, body, has_retry_after) in [
+        ("gemini paid tier 2 TPM", gemini_paid_tpm, false),
+        (
+            "fractional limit 0.5 is not hard zero",
+            "quota limit: 0.5 requests per second, please retry in 2s",
+            false,
+        ),
+        (
+            "openai TPM rate_limit_exceeded",
+            r#"{"error":{"code":"rate_limit_exceeded","message":"Rate limit reached for tokens per min. Please try again in 650ms."}}"#,
+            false,
+        ),
+        (
+            "anthropic rate_limit_error",
+            r#"{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization's quota of 400,000 input tokens per minute."}}"#,
+            false,
+        ),
+        ("per100seconds", "Quota exceeded per100seconds", false),
+        (
+            "quota word with Retry-After header",
+            "You exceeded your current quota",
+            true,
+        ),
+    ] {
+        assert_eq!(
+            classify_http_failure(429, body, has_retry_after).code,
+            RateLimited,
+            "{label}"
+        );
+    }
+
+    // Body retry delay > 300s disqualifies Tier 2 and falls through to Tier 3 QuotaExhausted.
+    for (label, body) in [
+        (
+            "retry in 3600s",
+            "You exceeded your current quota. Please retry in 3600s.",
+        ),
+        (
+            "retryDelay 600s",
+            r#"{"error":{"message":"Quota exceeded","details":[{"retryDelay":"600s"}]}}"#,
+        ),
+        (
+            "try again in 10m",
+            "Quota exceeded, please try again in 10m.",
+        ),
+    ] {
+        assert_eq!(
+            classify_http_failure(429, body, false).code,
+            QuotaExhausted,
+            "{label}"
+        );
     }
 }
