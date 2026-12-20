@@ -139,6 +139,94 @@ fn s16_18_tools_become_function_declarations_with_the_cleaned_schema() {
 }
 
 #[test]
+fn cleaned_schema_preserves_literal_value_keywords_and_definitions_entry_names() {
+    let body = translated(json!({
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "configure",
+                "description": "Configures options.",
+                "parameters": {
+                    "$schema": "https://json-schema.org/draft-07/schema#",
+                    "type": "object",
+                    "definitions": {
+                        "strict": {
+                            "type": "object",
+                            "$schema": "inner-draft",
+                            "$id": "inner-id",
+                            "strict": true,
+                            "properties": {
+                                "flag": {"type": "boolean"}
+                            }
+                        },
+                        "$id": {
+                            "type": "string",
+                            "$defs": {"unused": {}}
+                        }
+                    },
+                    "properties": {
+                        "default": {
+                            "type": "object",
+                            "$schema": "prop-schema",
+                            "default": {"strict": true, "$id": "raw-id", "$defs": {"k": 1}}
+                        },
+                        "const_obj": {
+                            "const": {"$schema": "keep-me", "strict": false, "$id": "x"}
+                        },
+                        "enum_objs": {
+                            "enum": [
+                                {"strict": true, "$defs": "literal"},
+                                {"$id": "y"}
+                            ]
+                        },
+                        "example_objs": {
+                            "type": "object",
+                            "examples": [{"strict": true, "$schema": "v1"}]
+                        }
+                    }
+                }
+            }
+        }]
+    }));
+    assert_eq!(
+        body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
+        json!({
+            "type": "object",
+            "definitions": {
+                "strict": {
+                    "type": "object",
+                    "properties": {
+                        "flag": {"type": "boolean"}
+                    }
+                },
+                "$id": {
+                    "type": "string"
+                }
+            },
+            "properties": {
+                "default": {
+                    "type": "object",
+                    "default": {"strict": true, "$id": "raw-id", "$defs": {"k": 1}}
+                },
+                "const_obj": {
+                    "const": {"$schema": "keep-me", "strict": false, "$id": "x"}
+                },
+                "enum_objs": {
+                    "enum": [
+                        {"strict": true, "$defs": "literal"},
+                        {"$id": "y"}
+                    ]
+                },
+                "example_objs": {
+                    "type": "object",
+                    "examples": [{"strict": true, "$schema": "v1"}]
+                }
+            }
+        })
+    );
+}
+
+#[test]
 fn s16_18_tool_choice_becomes_tool_config() {
     let config = |choice: Value| {
         let mut chat = Map::new();

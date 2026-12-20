@@ -234,6 +234,8 @@ pub(super) async fn execute_brave_search(
     })?;
     token.set_sensitive(true);
 
+    let brave_http = client.brave_http.as_ref().map_err(Clone::clone)?;
+
     let started = tokio::time::Instant::now();
     let interval = limit.map(RateLimit::interval);
     let timeout = client.timeout;
@@ -241,8 +243,7 @@ pub(super) async fn execute_brave_search(
         let mut attempt = 0;
         loop {
             let response =
-                send_following_safe_redirects(&client.brave_http, url.clone(), token.clone())
-                    .await?;
+                send_following_safe_redirects(brave_http, url.clone(), token.clone()).await?;
             let status = response.status();
             if !status.is_success() {
                 let code = status.as_u16();

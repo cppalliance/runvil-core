@@ -27,9 +27,18 @@ use url::Url;
 const REFUSED_KEYS: [&str; 4] = ["$schema", "$id", "$defs", "strict"];
 
 /// Schema keywords whose object entries map caller-defined names (such as
-/// parameter names) to sub-schemas, so their entry keys must never be filtered
-/// against [`REFUSED_KEYS`].
-const PROPERTY_MAP_KEYS: [&str; 3] = ["properties", "patternProperties", "dependentSchemas"];
+/// parameter or definition names) to sub-schemas, so their entry keys must
+/// never be filtered against [`REFUSED_KEYS`].
+const PROPERTY_MAP_KEYS: [&str; 4] = [
+    "properties",
+    "patternProperties",
+    "dependentSchemas",
+    "definitions",
+];
+
+/// Schema keywords whose values are literal JSON data rather than sub-schemas,
+/// so their contents must be copied verbatim without stripping keys.
+const LITERAL_VALUE_KEYS: [&str; 4] = ["const", "default", "enum", "examples"];
 
 /// The address for the model `upstream` at `base_url`, streamed when
 /// `stream`. What an address can't carry in its path is percent-encoded, `/`
@@ -274,23 +283,27 @@ fn declaration(tool: &Value) -> Option<Value> {
 }
 
 /// `schema` without [`REFUSED_KEYS`] at schema-keyword positions, preserving
-/// user-defined parameter names inside [`PROPERTY_MAP_KEYS`] maps.
+/// user-defined entry names inside [`PROPERTY_MAP_KEYS`] maps and literal JSON
+/// values under [`LITERAL_VALUE_KEYS`].
 fn cleaned(schema: &Value) -> Value {
     match schema {
         Value::Object(map) => Value::Object(
             map.iter()
                 .filter(|(key, _)| !REFUSED_KEYS.contains(&key.as_str()))
                 .map(|(key, value)| {
-                    let next = match value {
-                        Value::Object(entries) if PROPERTY_MAP_KEYS.contains(&key.as_str()) => {
-                            Value::Object(
-                                entries
-                                    .iter()
-                                    .map(|(prop, sub)| (prop.clone(), cleaned(sub)))
-                                    .collect(),
-                            )
-                        }
-                        other => cleaned(other),
+                    let next = if LITERAL_VALUE_KEYS.contains(&key.as_str()) {
+                        value.clone()
+                    } else if let Value::Object(entries) = value
+                        && PROPERTY_MAP_KEYS.contains(&key.as_str())
+                    {
+                        Value::Object(
+                            entries
+                                .iter()
+                                .map(|(prop, sub)| (prop.clone(), cleaned(sub)))
+                                .collect(),
+                        )
+                    } else {
+                        cleaned(value)
                     };
                     (key.clone(), next)
                 })
