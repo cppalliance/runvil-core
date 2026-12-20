@@ -29,32 +29,35 @@ use crate::vm::{InjectFailure, SectionVm, Uninjected};
 /// and reads back the most VMs alive at any moment.
 mod vm_tally {
     use std::cell::Cell;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
 
     thread_local! {
-        pub(super) static LIVE: Cell<usize> = const { Cell::new(0) };
+        pub(super) static LIVE: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
         pub(super) static PEAK: Cell<usize> = const { Cell::new(0) };
     }
 }
 
 /// One section VM's count in the tally: entering counts it, dropping it
-/// releases the count.
+/// releases the count on the counter it entered, even if a multi-threaded
+/// executor drops the run on another worker thread.
 #[derive(Debug)]
-struct VmTally;
+struct VmTally(Arc<std::sync::atomic::AtomicUsize>);
 
 impl VmTally {
     fn enter() -> Self {
-        vm_tally::LIVE.with(|live| {
-            let now = live.get() + 1;
-            live.set(now);
+        let counter = vm_tally::LIVE.with(|live| {
+            let now = live.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             vm_tally::PEAK.with(|peak| peak.set(peak.get().max(now)));
+            Arc::clone(live)
         });
-        Self
+        Self(counter)
     }
 }
 
 impl Drop for VmTally {
     fn drop(&mut self) {
-        vm_tally::LIVE.with(|live| live.set(live.get() - 1));
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
