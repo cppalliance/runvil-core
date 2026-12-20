@@ -49,6 +49,7 @@ fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
     vm.assert_values(&[
         ("type(models.use)", r#""function""#),
         ("type(models.get)", r#""function""#),
+        ("type(models.stop)", r#""function""#),
         ("models.infer", "nil"),
         ("models.get('default').name", r#""default""#),
         (
@@ -58,13 +59,36 @@ fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
             r#""default|m1|A general model for tests|8192|4096|true|acme""#,
         ),
     ]);
-    for method in ["infer", "loop"] {
+    for method in ["infer", "loop", "stop"] {
         let error = vm.eval_err(&format!("return models.get('default').{method}"));
         assert!(
             error.to_string().contains(method),
             "a handle has no `{method}`: {error}"
         );
     }
+}
+
+#[test]
+fn models_stop_rejects_arguments_and_calls_outside_a_loop() {
+    let vm = models_vm();
+    vm.assert_raises(&[
+        (
+            "models.stop()",
+            "models.stop is only available while models.loop is running",
+        ),
+        (
+            "models.stop(1)",
+            "models.stop takes no arguments, got integer",
+        ),
+        (
+            "models.stop(nil)",
+            "models.stop takes no arguments, got nil",
+        ),
+        (
+            "models.stop('now')",
+            "models.stop takes no arguments, got string",
+        ),
+    ]);
 }
 
 #[test]

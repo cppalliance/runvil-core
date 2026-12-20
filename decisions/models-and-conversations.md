@@ -1,6 +1,6 @@
 # Model calls and conversations: design decisions
 
-This page covers how a prompt calls a model and what a conversation is: the `models` API, model roles, the model loop, replies, limits on a round, messages, compaction, and the client that sends a model request. A prompt names a model role, and the Host decides which model fills each role. Lua starts every model request: `models.infer` sends one prompt, `models.loop` runs rounds of model replies and tool calls over `messages`, the one conversation of a section entry, and `models.compact` compacts `messages` on demand. When `messages` exceeds the model's context window, the Engine compacts the conversation in Rust. The Engine asks for each round as an effect, and the Host's broker sends it. The standard broker uses the Gateway client.
+This page covers how a prompt calls a model and what a conversation is: the `models` API, model roles, the model loop, replies, limits on a round, messages, compaction, and the client that sends a model request. A prompt names a model role, and the Host decides which model fills each role. Lua starts every model request: `models.infer` sends one prompt, `models.loop` runs rounds of model replies and tool calls over `messages`, the one conversation of a section entry, `models.stop` ends an active `models.loop` after its current tool turn commits, and `models.compact` compacts `messages` on demand. When `messages` exceeds the model's context window, the Engine compacts the conversation in Rust. The Engine asks for each round as an effect, and the Host's broker sends it. The standard broker uses the Gateway client.
 
 ## 1. Model roles and the models that fill them
 
@@ -90,9 +90,17 @@ The yields are in Lua because a loop written as async Rust on the scheduler's th
 
 ### A section runs one loop or one compaction at a time
 
-A `models.loop` or `models.compact` call that starts while a loop or a compaction runs in the same section raises an error of kind `lua`. For `models.loop`, the text includes "ask a side question with models.infer(prompt)". Such a call can start from the handler of an adhoc tool ([Tools and Packs](tools-and-packs.md)), where `models.infer` and `tools.call` work.
+A `models.loop` or `models.compact` call that starts while a loop or a compaction runs in the same section raises an error of kind `lua`. For `models.loop`, the text includes "ask a side question with models.infer(prompt)". Such a call can start from the handler of an adhoc tool ([Tools and Packs](tools-and-packs.md)), where `models.infer`, `models.stop`, and `tools.call` work.
 
 The Engine refuses the nested loop or compaction because its records would interleave with the outer loop's in-flight batch of tool calls.
+
+### `models.stop` ends an active `models.loop` after the current tool-call batch commits
+
+`models.stop()` takes no arguments, returns nil, and is idempotent when called more than once in the same tool turn. Calling it outside a running `models.loop` - including in top-level section code, in a script `tools.call`, or during `models.compact` - raises a `lua` error. When an adhoc tool handler calls `models.stop()` during a model turn, any remaining sibling tool calls in that same turn still run in order, and the loop appends the complete assistant tool-call record and all tool results to `messages` atomically, then returns nil immediately without starting another model round or re-reading the inbox.
+
+If any tool call in that same model turn failed argument validation - either an adhoc tool failing schema validation or a Pack tool returning `tool_invalid_arguments` - the Engine suppresses the stop for that turn, clears the stop request, and continues to the next model round so the model can fix the invalid sibling call instead of exiting with partial work. If a handler raises after calling `models.stop()`, the error aborts `models.loop` with the round uncommitted and clears the stop state.
+
+Ending the loop from a tool handler lets a structured extraction or intake section finish in one model round without paying for a throwaway confirmation turn, while keeping `messages` valid for any follow-up `models.loop` call in the same section.
 
 ### A prompt writes its own chat loop from `tasks.receive` and `models.loop`
 
@@ -114,7 +122,7 @@ A reply with only reasoning text is empty because the client refuses to promote 
 
 ### One `models.loop` call runs at most 24 rounds by default
 
-The cap counts the rounds that one call starts, the final text round included. After the tool results of the last allowed round, the loop raises an error of kind `tool_loop_exhausted`. A `models.infer` round, the retry after a compaction, and a request sent again for a message are outside the count. A prompt sets its own cap with `max_tool_iterations`, from 1 to 1000, under the Host's ceiling ([Tools and Packs](tools-and-packs.md)).
+The cap counts the rounds that one call starts, the final text round included. After the tool results of the last allowed round, the loop raises an error of kind `tool_loop_exhausted`, unless a tool handler in that round ended the loop with `models.stop()`. A `models.infer` round, the retry after a compaction, and a request sent again for a message are outside the count. A prompt sets its own cap with `max_tool_iterations`, from 1 to 1000, under the Host's ceiling ([Tools and Packs](tools-and-packs.md)).
 
 ### Each tool allows up to 3 consecutive invalid-argument rounds inside `models.loop`
 
