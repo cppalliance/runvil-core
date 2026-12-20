@@ -1662,7 +1662,8 @@ async fn a_path_that_only_starts_like_memory_is_a_locked_file_journal() {
 #[tokio::test]
 async fn a_journal_whose_name_leaves_room_only_for_the_wal_suffix_runs() {
     let beside = journal_path("long_name");
-    let path = beside.with_file_name(format!("{}.db", "j".repeat(248)));
+    // SQLite reserves 8 bytes for its `-journal` sidecar suffix, leaving 247 bytes of NAME_MAX (255).
+    let path = beside.with_file_name(format!("{}.db", "j".repeat(244)));
     let phase = Phase::journaled(&path, DESK, &[]).await;
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
