@@ -150,7 +150,7 @@ impl Journal {
         let _owned = own(self.lock.clone()).await?;
         let mut db = self.db.lock().await;
         db.run(run.get())?;
-        db.end(run.get(), "failed", reason)
+        db.end(run.get(), "failed", reason, None)
     }
 
     /// Creates a new recording session for `launch`.
