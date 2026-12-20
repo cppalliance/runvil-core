@@ -91,6 +91,34 @@ fn integer_accepts_whole_finite_floats_in_i64_range_and_rejects_fractions_or_ove
         Ok(())
     );
     assert_eq!(
+        validate_arguments(
+            &schema,
+            &json!({ "count": -9_223_372_036_854_775_808.0_f64 })
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        validate_arguments(
+            &schema,
+            &json!({ "count": 9_223_372_036_854_774_784.0_f64 })
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        validate_arguments(
+            &schema,
+            &json!({ "count": 9_223_372_036_854_775_808.0_f64 })
+        ),
+        Err("field 'count': expected integer, got number".to_owned())
+    );
+    assert_eq!(
+        validate_arguments(
+            &schema,
+            &json!({ "count": -9_223_372_036_854_777_856.0_f64 })
+        ),
+        Err("field 'count': expected integer, got number".to_owned())
+    );
+    assert_eq!(
         validate_arguments(&schema, &json!({ "count": 3.5 })),
         Err("field 'count': expected integer, got number".to_owned())
     );

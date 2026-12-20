@@ -331,8 +331,8 @@ struct SlotState {
 /// clone-shared slot-reservation rate limiter.
 #[derive(Clone)]
 pub struct WebSearchClient {
-    gateway_http: reqwest::Client,
-    brave_http: reqwest::Client,
+    gateway_http: Result<reqwest::Client, Error>,
+    brave_http: Result<reqwest::Client, Error>,
     timeout: Duration,
     pacing: PacingPolicy,
     next_slot: Arc<Mutex<SlotState>>,
@@ -362,24 +362,11 @@ impl WebSearchClient {
     /// Returns [`ErrorCode::Transport`] if the underlying TLS HTTP client
     /// cannot be initialized.
     pub fn try_new() -> Result<WebSearchClient, Error> {
-        let gateway_http = reqwest::Client::builder()
-            .tls_backend_rustls()
-            .build()
-            .map_err(|err| {
-                Error::specific(ErrorCode::Transport, "failed to initialize HTTP client")
-                    .with_cause(&err)
-            })?;
-        let brave_http = reqwest::Client::builder()
-            .tls_backend_rustls()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|err| {
-                Error::specific(ErrorCode::Transport, "failed to initialize HTTP client")
-                    .with_cause(&err)
-            })?;
+        let gateway_http = build_http_client(reqwest::redirect::Policy::default(), true)?;
+        let brave_http = build_http_client(reqwest::redirect::Policy::none(), true)?;
         Ok(WebSearchClient {
-            gateway_http,
-            brave_http,
+            gateway_http: Ok(gateway_http),
+            brave_http: Ok(brave_http),
             timeout: DEFAULT_SEARCH_TIMEOUT,
             pacing: PacingPolicy::Default,
             next_slot: Arc::new(Mutex::new(SlotState::default())),
@@ -392,9 +379,13 @@ impl WebSearchClient {
         if let Ok(client) = Self::try_new() {
             return client;
         }
+        Self::new_fallback()
+    }
+
+    fn new_fallback() -> WebSearchClient {
         WebSearchClient {
-            gateway_http: reqwest::Client::new(),
-            brave_http: reqwest::Client::new(),
+            gateway_http: build_http_client(reqwest::redirect::Policy::default(), false),
+            brave_http: build_http_client(reqwest::redirect::Policy::none(), false),
             timeout: DEFAULT_SEARCH_TIMEOUT,
             pacing: PacingPolicy::Default,
             next_slot: Arc::new(Mutex::new(SlotState::default())),
@@ -579,12 +570,13 @@ impl WebSearchClient {
         request: &SearchRequest,
         limit: Option<RateLimit>,
     ) -> Result<SearchResults, Error> {
+        let gateway_http = self.gateway_http.as_ref().map_err(Clone::clone)?;
         let started = tokio::time::Instant::now();
         let interval = limit.map(RateLimit::interval);
         let exchange = async {
             let mut attempt = 0;
             loop {
-                let mut post = self.gateway_http.post(url).json(request);
+                let mut post = gateway_http.post(url).json(request);
                 if let Some(key) = api_key.filter(|key| !key.is_empty()) {
                     post = post.bearer_auth(key);
                 }
@@ -667,6 +659,21 @@ impl WebSearchClient {
             .await
             .map_err(|_| tool_error(ErrorCode::Timeout, "web_search: request timed out"))?
     }
+}
+
+fn build_http_client(
+    redirect: reqwest::redirect::Policy,
+    use_system_proxy: bool,
+) -> Result<reqwest::Client, Error> {
+    let mut builder = reqwest::Client::builder()
+        .tls_backend_rustls()
+        .redirect(redirect);
+    if !use_system_proxy {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|err| {
+        Error::specific(ErrorCode::Transport, "failed to initialize HTTP client").with_cause(&err)
+    })
 }
 
 fn tool_error(code: ErrorCode, text: impl Into<String>) -> Error {

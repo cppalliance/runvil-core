@@ -436,16 +436,23 @@ async fn direct_brave_mode_cleans_filters_deduplicates_redacts_and_isolates_redi
     let redirect_backend = WebSearchResource::brave(secret(SECRET_KEY))
         .with_base_url(&format!("{redirect_base}/res/v1"))
         .expect("redirect backend");
-    let empty = client
-        .search(&redirect_backend, &SearchRequest::new("redirected"))
-        .await
-        .expect("redirect search");
-    assert!(empty.results.is_empty());
-    assert_eq!(
-        *target_token.lock().expect("lock"),
-        None,
-        "X-Subscription-Token must never cross origins on redirect"
-    );
+    for candidate in [
+        client.clone(),
+        WebSearchClient::new().without_rate_limit(),
+        WebSearchClient::new_fallback().without_rate_limit(),
+    ] {
+        *target_token.lock().expect("lock") = Some("stale".to_owned());
+        let empty = candidate
+            .search(&redirect_backend, &SearchRequest::new("redirected"))
+            .await
+            .expect("redirect search");
+        assert!(empty.results.is_empty());
+        assert_eq!(
+            *target_token.lock().expect("lock"),
+            None,
+            "X-Subscription-Token must never cross origins on redirect"
+        );
+    }
 
     // Brave-specific argument checks return ToolInvalidArguments.
     let mut bad_country = SearchRequest::new("rust");

@@ -211,7 +211,7 @@ fn is_whole_i64(number: &Number) -> bool {
     }
     match number.as_f64() {
         Some(float) if float.is_finite() && float.fract() == 0.0 => {
-            !number.is_u64() && float.abs() < ABOVE_INTEGERS
+            !number.is_u64() && (MIN_I64_F64..ABOVE_INTEGERS).contains(&float)
         }
         _ => false,
     }
