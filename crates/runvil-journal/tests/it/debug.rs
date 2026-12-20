@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use runvil::effect::Round;
 use runvil::event::Event;
 use runvil::harness::{
-    FindTextPrompt, InferenceBroker, PieceSink, Record, RecordKind, RunId, RunMeta, Timer,
+    FindTextPrompt, InferenceBroker, OfflineBroker, PieceSink, Record, RecordKind, RunId, RunMeta,
+    Timer,
 };
 use runvil::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
@@ -13,7 +14,7 @@ use runvil::model::{
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, ToolContext};
-use runvil::{BoxFuture, Error, Harness, Host, Timestamp, ToolId, ToolInfo, ToolOutput};
+use runvil::{BoxFuture, Error, ErrorCode, Harness, Host, Timestamp, ToolId, ToolInfo, ToolOutput};
 use runvil_journal::{
     ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, StopCondition,
     section_timeline,
@@ -757,6 +758,330 @@ return store.read('child_note.md')
     );
 
     drop(session);
+    drop(journal);
+    remove(&path);
+}
+
+struct PendingLiveBroker {
+    entered: Arc<tokio::sync::Notify>,
+}
+
+impl InferenceBroker for PendingLiveBroker {
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        let window = NonZeroU32::new(131_072).unwrap();
+        let catalog = ModelCatalog::new([ModelInfo::new(
+            ModelId::gateway(MODEL).unwrap(),
+            "stub",
+            window,
+            ThinkingMode::Never,
+        )]);
+        Box::pin(async move { catalog })
+    }
+
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    fn chat(
+        &self,
+        _binding: ModelBinding,
+        _messages: Vec<Message>,
+        _tools: Vec<Arc<ToolInfo>>,
+        _options: CompletionOptions,
+        _round: Round,
+        _on_piece: Option<PieceSink>,
+    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        let entered = Arc::clone(&self.entered);
+        Box::pin(async move {
+            entered.notify_waiters();
+            std::future::pending().await
+        })
+    }
+}
+
+struct StopDuringReplayObserver {
+    control: Mutex<Option<runvil::RunControl>>,
+    fired: AtomicUsize,
+}
+
+impl RecordObserver for StopDuringReplayObserver {
+    fn on_record(
+        &self,
+        _run: RunId,
+        _seq: u64,
+        record: &Record,
+        _event: Option<&Event>,
+        replayed: bool,
+    ) {
+        if replayed
+            && record.payload.get("Chat").is_some()
+            && self.fired.fetch_add(1, Ordering::SeqCst) == 0
+            && let Some(control) = self.control.lock().unwrap().as_ref()
+        {
+            control.stop_round();
+        }
+    }
+}
+
+async fn run_pipeline(journal: &Journal) -> runvil::RunReport {
+    let session = journal.start(Launch {
+        prompt: String::from("pipe.md"),
+        args: String::from("{}"),
+        model: None,
+    });
+    let (broker, _) = CountingBroker::new();
+    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let wrap = session.clone();
+    let host = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
+        .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
+        .build();
+    let parsed = host.parse("pipe.md").unwrap();
+    let harness = Harness::new(host, parsed, setup);
+    session.bind_control(harness.control()).unwrap();
+    harness.run().await.unwrap()
+}
+
+#[tokio::test]
+async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start() {
+    let path = journal_path("debug_fork_diverges_closes");
+    let journal = Journal::open(&path).await.unwrap();
+
+    let parent = run_pipeline(&journal).await;
+    assert_eq!(parent.run_id.get(), 1);
+    assert!(parent.result.is_ok());
+
+    let diverged_step1 = THREE_STEP_PIPELINE.replace("models.infer('s1')", "models.infer('DIFF')");
+    let fork_session = journal
+        .fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: String::from("Step2"),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let observer = Arc::new(RecordingObserver::default());
+    fork_session.set_observer(Arc::clone(&observer) as Arc<dyn RecordObserver>);
+
+    let (broker, calls) = CountingBroker::new();
+    let setup = fork_session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let wrap = fork_session.clone();
+    let host = Host::builder(FindTextPrompt::new("pipe.md", diverged_step1))
+        .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
+        .build();
+    let parsed = host.parse("pipe.md").unwrap();
+    let harness = Harness::new(host, parsed, setup);
+    fork_session.bind_control(harness.control()).unwrap();
+
+    let err = harness.run().await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::RecorderFailed);
+    assert!(err.message.contains("replay diverged"), "{}", err.message);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(observer.started.load(Ordering::SeqCst), 1);
+    assert_eq!(observer.ended.load(Ordering::SeqCst), 1);
+
+    let fork_id = fork_session.run_id().expect("fork run id assigned");
+    assert_eq!(fork_id.get(), 2);
+    assert_eq!(journal.unfinished().await.unwrap(), None);
+
+    let fork_info = journal.run_info(fork_id).await.unwrap();
+    assert_eq!(fork_info.status, RunStatus::Failed);
+    assert!(fork_info.ended_at.is_some());
+    assert_eq!(fork_info.parent_run_id, Some(parent.run_id));
+    assert!(
+        fork_info
+            .result
+            .as_deref()
+            .is_some_and(|msg| msg.contains("replay diverged")),
+        "{:?}",
+        fork_info.result
+    );
+
+    // Immediate subsequent journal.start succeeds without Unfinished(2).
+    let next = run_pipeline(&journal).await;
+    assert_eq!(next.run_id.get(), 3);
+    assert!(next.result.is_ok());
+
+    drop(fork_session);
+    drop(journal);
+    remove(&path);
+}
+
+#[tokio::test]
+async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_closes_as_failed() {
+    let path = journal_path("debug_fork_early_aborts");
+    let journal = Journal::open(&path).await.unwrap();
+
+    let parent = run_pipeline(&journal).await;
+    assert_eq!(parent.run_id.get(), 1);
+
+    // 1. Shared::ending failure (broker fails catalog fetch before prefix replays).
+    let fork_ending = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    let setup_ending = fork_ending
+        .setup(Arc::new(OfflineBroker), Arc::new(FixedTimer))
+        .unwrap();
+    let wrap_ending = fork_ending.clone();
+    let host_ending = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
+        .with_rust_plugin(move |reg| wrap_ending.wrap_packs(reg))
+        .build();
+    let parsed_ending = host_ending.parse("pipe.md").unwrap();
+    let harness_ending = Harness::new(host_ending, parsed_ending, setup_ending);
+    fork_ending.bind_control(harness_ending.control()).unwrap();
+
+    let err_ending = harness_ending.run().await.unwrap_err();
+    assert_eq!(err_ending.code, ErrorCode::RecorderFailed);
+    assert!(
+        err_ending
+            .message
+            .contains("so the journal marks the forked run failed"),
+        "{}",
+        err_ending.message
+    );
+    assert!(!err_ending.message.contains("keeps the run open"));
+    let ending_id = fork_ending.run_id().unwrap();
+    assert_eq!(
+        journal.run_info(ending_id).await.unwrap().status,
+        RunStatus::Failed
+    );
+    assert_eq!(journal.unfinished().await.unwrap(), None);
+
+    // 2. Shared::stopped divergence (unrecorded stop raised mid-replay).
+    let fork_stop = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    let stop_observer = Arc::new(StopDuringReplayObserver {
+        control: Mutex::new(None),
+        fired: AtomicUsize::new(0),
+    });
+    fork_stop.set_observer(Arc::clone(&stop_observer) as Arc<dyn RecordObserver>);
+    let (broker_stop, _) = CountingBroker::new();
+    let setup_stop = fork_stop.setup(broker_stop, Arc::new(FixedTimer)).unwrap();
+    let wrap_stop = fork_stop.clone();
+    let host_stop = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
+        .with_rust_plugin(move |reg| wrap_stop.wrap_packs(reg))
+        .build();
+    let parsed_stop = host_stop.parse("pipe.md").unwrap();
+    let harness_stop = Harness::new(host_stop, parsed_stop, setup_stop);
+    let ctrl_stop = harness_stop.control();
+    *stop_observer.control.lock().unwrap() = Some(ctrl_stop.clone());
+    fork_stop.bind_control(ctrl_stop).unwrap();
+
+    let err_stop = harness_stop.run().await.unwrap_err();
+    assert_eq!(err_stop.code, ErrorCode::RecorderFailed);
+    assert!(
+        err_stop.message.contains("is not one the journal holds"),
+        "{}",
+        err_stop.message
+    );
+    let stop_id = fork_stop.run_id().unwrap();
+    assert_eq!(
+        journal.run_info(stop_id).await.unwrap().status,
+        RunStatus::Failed
+    );
+    assert_eq!(journal.unfinished().await.unwrap(), None);
+
+    // 3. Dropped future mid-flight (prefix replays, then live chat pends and task aborts).
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let mut notified = Box::pin(entered.notified());
+    notified.as_mut().enable();
+    let fork_drop = journal
+        .fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: String::from("Step1"),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let setup_drop = fork_drop
+        .setup(
+            Arc::new(PendingLiveBroker {
+                entered: Arc::clone(&entered),
+            }),
+            Arc::new(FixedTimer),
+        )
+        .unwrap();
+    let wrap_drop = fork_drop.clone();
+    let host_drop = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
+        .with_rust_plugin(move |reg| wrap_drop.wrap_packs(reg))
+        .build();
+    let parsed_drop = host_drop.parse("pipe.md").unwrap();
+    let harness_drop = Harness::new(host_drop, parsed_drop, setup_drop);
+    fork_drop.bind_control(harness_drop.control()).unwrap();
+
+    let task = tokio::spawn(async move { harness_drop.run().await });
+    notified.await;
+    let drop_id = fork_drop.run_id().unwrap();
+    assert_eq!(
+        journal.unfinished().await.unwrap().map(|(id, _)| id),
+        Some(drop_id)
+    );
+    task.abort();
+    let _ = task.await;
+
+    assert_eq!(journal.unfinished().await.unwrap(), None);
+    assert_eq!(
+        journal.run_info(drop_id).await.unwrap().status,
+        RunStatus::Failed
+    );
+
+    // 4. DriveError::StopsDiffer before end_run (mismatched stop check in parent stops).
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO stops (run_id, position, ordinal, place, dropped) VALUES (?1, 0, 1, 'after_step', 0)",
+        [parent.run_id.get()],
+    )
+    .unwrap();
+    drop(conn);
+
+    let fork_differ = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    let (broker_differ, _) = CountingBroker::new();
+    let setup_differ = fork_differ
+        .setup(broker_differ, Arc::new(FixedTimer))
+        .unwrap();
+    let wrap_differ = fork_differ.clone();
+    let host_differ = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
+        .with_rust_plugin(move |reg| wrap_differ.wrap_packs(reg))
+        .build();
+    let parsed_differ = host_differ.parse("pipe.md").unwrap();
+    let harness_differ = Harness::new(host_differ, parsed_differ, setup_differ);
+    fork_differ.bind_control(harness_differ.control()).unwrap();
+
+    let err_differ = harness_differ.run().await.unwrap_err();
+    assert_eq!(err_differ.code, ErrorCode::RecorderFailed);
+    assert!(
+        err_differ.message.contains("differs from the stop"),
+        "{}",
+        err_differ.message
+    );
+    let differ_id = fork_differ.run_id().unwrap();
+    assert_eq!(
+        journal.run_info(differ_id).await.unwrap().status,
+        RunStatus::Failed
+    );
+    assert_eq!(journal.unfinished().await.unwrap(), None);
+
+    // Next fresh start still succeeds cleanly.
+    let next = run_pipeline(&journal).await;
+    assert!(next.result.is_ok());
+
+    drop(fork_ending);
+    drop(fork_stop);
+    drop(fork_drop);
+    drop(fork_differ);
     drop(journal);
     remove(&path);
 }

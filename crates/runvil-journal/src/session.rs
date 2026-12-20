@@ -262,6 +262,8 @@ impl Session {
                 state: Mutex::new(State {
                     run,
                     begun: false,
+                    ended: false,
+                    notified_end: false,
                     started_at,
                     next_seq: u64::try_from(total).unwrap_or(u64::MAX),
                     old,
@@ -354,6 +356,16 @@ impl DbLock {
         DbGuard {
             guard: self.mutex.lock().await,
             _notify: NotifyOnDrop(&self.released),
+        }
+    }
+
+    pub(crate) fn try_lock(&self) -> Option<DbGuard<'_>> {
+        match self.mutex.try_lock() {
+            Ok(guard) => Some(DbGuard {
+                guard,
+                _notify: NotifyOnDrop(&self.released),
+            }),
+            Err(_) => None,
         }
     }
 
@@ -467,10 +479,21 @@ impl Shared {
     }
 
     pub(crate) fn notify_run_end(&self, run: RunId, result: &Result<String, Error>) {
-        let observer = self.state().observer.clone();
+        let observer = {
+            let mut state = self.state();
+            if state.notified_end {
+                return;
+            }
+            state.notified_end = true;
+            state.observer.clone()
+        };
         if let Some(observer) = observer {
             observer.on_run_end(run, result);
         }
+    }
+
+    pub(crate) fn mark_ended(&self) {
+        self.state().ended = true;
     }
 
     pub(crate) fn check_breakpoint(&self, seq: u64, record: &Record, event: Option<&Event>) {
@@ -539,6 +562,7 @@ impl Shared {
     }
 
     pub(crate) fn refuse(&self) {
+        self.close_aborted_fork();
         let owned = self.owned().take();
         drop(owned);
         self.progress
@@ -546,6 +570,7 @@ impl Shared {
     }
 
     pub(crate) fn leave(&self) {
+        self.close_aborted_fork();
         let owned = self.owned().take();
         drop(owned);
         self.progress.send_if_modified(|progress| {
@@ -555,23 +580,55 @@ impl Shared {
         });
     }
 
+    fn close_aborted_fork(&self) {
+        if !self.is_fork() {
+            return;
+        }
+        let pending = {
+            let mut state = self.state();
+            if state.ended {
+                None
+            } else if let Some(run_id) = state.run {
+                state.ended = true;
+                let reason = state
+                    .divergence
+                    .clone()
+                    .unwrap_or_else(|| String::from("the forked run aborted before completion"));
+                let begun = state.begun;
+                Some((run_id, reason, begun))
+            } else {
+                None
+            }
+        };
+        let Some((run_id, reason, begun)) = pending else {
+            return;
+        };
+        if let Some(mut db) = self.db.try_lock() {
+            // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and Drop cannot propagate errors
+            let _ = db.end(run_id, "failed", &reason, None);
+        }
+        if begun {
+            let failed = Err(make_recorder_error(reason));
+            self.notify_run_end(RunId::from_raw(run_id), &failed);
+        }
+    }
+
     pub(crate) fn begin(self: &Arc<Self>, run: RunId) -> Result<(), &'static str> {
         let replaying = {
             let mut state = self.state();
             state.run = Some(run.get());
-            state.begun = true;
             state.deliver();
             state.cursor < state.old.len() || !state.stops.is_empty()
         };
-        if !replaying {
-            return Ok(());
+        if replaying {
+            let runtime = Handle::try_current().map_err(|_| NO_RUNTIME)?;
+            runtime.spawn(watch_replay(
+                Arc::downgrade(self),
+                self.progress.subscribe(),
+                Box::pin(sleep(REPLAY_STALL)),
+            ));
         }
-        let runtime = Handle::try_current().map_err(|_| NO_RUNTIME)?;
-        runtime.spawn(watch_replay(
-            Arc::downgrade(self),
-            self.progress.subscribe(),
-            Box::pin(sleep(REPLAY_STALL)),
-        ));
+        self.state().begun = true;
         Ok(())
     }
 
@@ -621,8 +678,13 @@ impl Shared {
                 stop.after
             )
         });
+        let disposition = if self.is_fork() {
+            "so the journal marks the forked run failed"
+        } else {
+            "so the journal keeps the run open"
+        };
         Err(format!(
-            "the run ended after replaying {} of the journal's {} records{pending}, so the journal keeps the run open; it ended with {ended}",
+            "the run ended after replaying {} of the journal's {} records{pending}, {disposition}; it ended with {ended}",
             state.cursor,
             state.old.len()
         ))
@@ -1107,6 +1169,8 @@ impl Progress {
 struct State {
     run: Option<i64>,
     begun: bool,
+    ended: bool,
+    notified_end: bool,
     started_at: Option<Timestamp>,
     old: Vec<Stored>,
     answers: HashMap<Key, usize>,

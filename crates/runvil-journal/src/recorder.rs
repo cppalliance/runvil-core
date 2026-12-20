@@ -41,7 +41,13 @@ impl JournalRecorder {
                 consume_budget().await;
                 Ok(())
             }
-            Observed::Diverged(difference) => Err(make_recorder_error(difference)),
+            Observed::Diverged(difference) => {
+                if self.shared.is_fork() {
+                    Err(self.fail_fork(run, difference).await)
+                } else {
+                    Err(make_recorder_error(difference))
+                }
+            }
             Observed::Live { seq, answer } => {
                 {
                     let mut db = self.shared.db.lock().await;
@@ -87,7 +93,15 @@ impl RunRecorder for JournalRecorder {
 
     fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            let live_stop = self.shared.stopped(stop).map_err(make_recorder_error)?;
+            let live_stop = match self.shared.stopped(stop) {
+                Ok(live_stop) => live_stop,
+                Err(reason) => {
+                    if self.shared.is_fork() {
+                        return Err(self.fail_fork(run, reason).await);
+                    }
+                    return Err(make_recorder_error(reason));
+                }
+            };
             if live_stop || self.shared.is_fork() {
                 let mut db = self.shared.db.lock().await;
                 db.stop(run.get(), stop).map_err(make_recorder_error)?;
@@ -102,7 +116,12 @@ impl RunRecorder for JournalRecorder {
         result: Result<String, Error>,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            self.shared.ending(&result).map_err(make_recorder_error)?;
+            if let Err(reason) = self.shared.ending(&result) {
+                if self.shared.is_fork() {
+                    return Err(self.fail_fork(run, reason).await);
+                }
+                return Err(make_recorder_error(reason));
+            }
             self.shared.notify_run_end(run, &result);
             let (status, text, paused_at_seq) = if let Some(hit) = self.shared.breakpoint_hit() {
                 ("paused", hit.reason, Some(hit.pause_seq))
@@ -117,12 +136,27 @@ impl RunRecorder for JournalRecorder {
             };
             let mut db = self.shared.db.lock().await;
             db.end(run.get(), status, &text, paused_at_seq)
-                .map_err(make_recorder_error)
+                .map_err(make_recorder_error)?;
+            self.shared.mark_ended();
+            Ok(())
         })
     }
 }
 
 impl JournalRecorder {
+    async fn fail_fork(&self, run: RunId, reason: String) -> Error {
+        {
+            let mut db = self.shared.db.lock().await;
+            // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and the divergence error takes precedence
+            let _ = db.end(run.get(), "failed", &reason, None);
+        }
+        self.shared.mark_ended();
+        let error = make_recorder_error(reason);
+        let failed = Err(error.clone());
+        self.shared.notify_run_end(run, &failed);
+        error
+    }
+
     async fn begun(&self, meta: &RunMeta) -> Result<RunId, Error> {
         self.shared.own().await.map_err(make_recorder_error)?;
         let run = if let Some(run) = self.shared.resumed_run() {
