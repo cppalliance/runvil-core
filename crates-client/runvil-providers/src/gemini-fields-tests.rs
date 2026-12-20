@@ -35,6 +35,24 @@ fn s16_18_generation_config_takes_the_four_fields() {
     );
     let none = translated(json!({"messages": [], "temperature": null}));
     assert!(none.get("generationConfig").is_none(), "{none}");
+
+    let off = translated(json!({
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {"enable_thinking": false},
+    }));
+    assert_eq!(
+        off["generationConfig"],
+        json!({"thinkingConfig": {"thinkingBudget": 0}})
+    );
+
+    let on = translated(json!({
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {"enable_thinking": true},
+    }));
+    assert_eq!(
+        on["generationConfig"],
+        json!({"thinkingConfig": {"includeThoughts": true}})
+    );
 }
 
 #[test]
@@ -65,13 +83,21 @@ fn s16_18_tools_become_function_declarations_with_the_cleaned_schema() {
                     "additionalProperties": false, "strict": true,
                     "$defs": {"a": {}},
                     "properties": {
-                        "q": {"type": "string", "additionalProperties": false},
-                        "strict": {"type": "boolean"},
+                        "q": {"type": ["string", "null"], "default": "all"},
+                        "strict": {"type": "boolean", "$schema": "inner"},
+                        "$id": {"type": "string"},
+                        "arguments": {"type": "object", "description": "Open object"},
+                        "mode": {"oneOf": [{"const": "fast"}, {"const": "deep"}]},
                         "list": {"type": "array", "items": [
                             {"type": "object", "$id": "z", "properties": {}},
                         ]},
                     },
                 },
+            }},
+            {"type": "function", "function": {
+                "name": "finish",
+                "description": "Zero-arg tool.",
+                "parameters": {"type": "object", "properties": {}, "additionalProperties": false},
             }},
             {"type": "function", "function": {"name": "bare", "parameters": "nope"}},
             {"type": "retrieval"},
@@ -80,12 +106,22 @@ fn s16_18_tools_become_function_declarations_with_the_cleaned_schema() {
     assert_eq!(
         body["tools"],
         json!([{"functionDeclarations": [
-            {"name": "find", "description": "Finds.", "parameters": {
+            {"name": "find", "description": "Finds.", "parametersJsonSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "q": {"type": "string"},
+                    "q": {"type": ["string", "null"], "default": "all"},
+                    "strict": {"type": "boolean"},
+                    "$id": {"type": "string"},
+                    "arguments": {"type": "object", "description": "Open object"},
+                    "mode": {"oneOf": [{"const": "fast"}, {"const": "deep"}]},
                     "list": {"type": "array", "items": [{"type": "object", "properties": {}}]},
                 },
+            }},
+            {"name": "finish", "description": "Zero-arg tool.", "parametersJsonSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false,
             }},
             {"name": "bare", "description": ""},
         ]}])

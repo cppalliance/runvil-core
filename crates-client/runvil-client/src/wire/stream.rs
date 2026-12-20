@@ -313,7 +313,14 @@ impl StreamAccumulator {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("stream error envelope omitted its message");
-            return Err(make_classify_stream_error(&escape_controls(message, 2000)));
+            let escaped = escape_controls(message, 2000);
+            if envelope.get("code").and_then(Value::as_str) == Some("malformed_response") {
+                return Err(
+                    Error::malformed("upstream stream reported a malformed response")
+                        .with_detail(&escaped),
+                );
+            }
+            return Err(make_classify_stream_error(&escaped));
         }
         if let Some(Value::String(model)) = chunk.remove("model")
             && !model.is_empty()

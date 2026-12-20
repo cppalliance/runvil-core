@@ -41,6 +41,12 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// caller does not supply an explicit window.
 const DEFAULT_CONTEXT_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(199_999);
 
+/// Default 1M-token context window advertised for direct Google Gemini models.
+const GEMINI_CONTEXT_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(1_048_575);
+
+/// Default 64K-token maximum output limit advertised for direct Google Gemini models.
+const GEMINI_MAX_OUTPUT: NonZeroU32 = NonZeroU32::MIN.saturating_add(65_535);
+
 /// An inference client that talks directly to a cloud provider endpoint
 /// (Anthropic, Google Gemini, or any OpenAI-compatible API) and implements
 /// [`InferenceBroker`].
@@ -114,13 +120,17 @@ impl DirectClient {
     ) -> Result<DirectClient, Error> {
         let model_id = ModelId::new(provider, model)?;
         let endpoint = GatewayEndpoint::new(base_url)?;
+        let context_window = match dialect {
+            Dialect::Gemini => GEMINI_CONTEXT_WINDOW,
+            Dialect::OpenAi | Dialect::Anthropic => DEFAULT_CONTEXT_WINDOW,
+        };
         Ok(DirectClient {
             http: Client::new(),
             model_id,
             dialect,
             base_url: endpoint.url().to_owned(),
             key,
-            context_window: DEFAULT_CONTEXT_WINDOW,
+            context_window,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
         })
@@ -393,14 +403,20 @@ impl InferenceBroker for DirectClient {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let id = self.model_id.clone();
         let context = self.context_window;
+        let dialect = self.dialect;
         Box::pin(async move {
             let provider = id.server().to_owned();
             let display = runvil_providers::provider_by_name(&provider)
                 .map_or(provider.as_str(), |spec| spec.display_name);
             let desc = format!("Direct {display} model `{}`", id.name());
-            let info = ModelInfo::new(id, desc, context, ThinkingMode::Never)
+            let (thinking, max_output) = match dialect {
+                Dialect::Gemini => (ThinkingMode::Switchable, Some(GEMINI_MAX_OUTPUT)),
+                Dialect::OpenAi | Dialect::Anthropic => (ThinkingMode::Never, None),
+            };
+            let info = ModelInfo::new(id, desc, context, thinking)
                 .with_kind(Some(ModelKind::Chat))
                 .with_provider(provider)
+                .with_max_output(max_output)
                 .with_parallel_tool_calls(true);
             ModelCatalog::new(vec![info])
         })
@@ -584,7 +600,114 @@ mod tests {
         .expect("client");
         let catalog = InferenceBroker::models(&client).await.expect("catalog");
         let expected = ModelId::new("anthropic", "claude-sonnet-4-5").expect("id");
-        assert!(catalog.get(&expected).is_some());
+        let anthropic_info = catalog.get(&expected).expect("anthropic info");
+        assert_eq!(anthropic_info.context(), Some(DEFAULT_CONTEXT_WINDOW));
+        assert_eq!(anthropic_info.max_output(), None);
+        assert_eq!(anthropic_info.thinking(), Some(ThinkingMode::Never));
+
+        let gemini = DirectClient::from_slug(
+            "gemini/gemini-2.5-pro",
+            SecretString::new("gem-test").expect("key"),
+        )
+        .expect("gemini client");
+        let gemini_catalog = InferenceBroker::models(&gemini)
+            .await
+            .expect("gemini catalog");
+        let gemini_id = ModelId::new("gemini", "gemini-2.5-pro").expect("gemini id");
+        let gemini_info = gemini_catalog.get(&gemini_id).expect("gemini info");
+        assert_eq!(
+            gemini_info.context().map(NonZeroU32::get),
+            Some(1_048_576),
+            "Gemini defaults to a 1M context window"
+        );
+        assert_eq!(
+            gemini_info.max_output().map(NonZeroU32::get),
+            Some(65_536),
+            "Gemini advertises a 64K max_output"
+        );
+        assert_eq!(gemini_info.thinking(), Some(ThinkingMode::Switchable));
+    }
+
+    #[tokio::test]
+    async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed_streams() {
+        let captured_body = Arc::new(Mutex::new(Value::Null));
+        let captured_cb = Arc::clone(&captured_body);
+        let usage_app = Router::new().route(
+            "/models/{*rest}",
+            post(move |body: Bytes| {
+                let captured = Arc::clone(&captured_cb);
+                async move {
+                    *captured.lock().expect("lock") =
+                        serde_json::from_slice(&body).expect("request json");
+                    "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Answer\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":15,\"thoughtsTokenCount\":25,\"cachedContentTokenCount\":64,\"totalTokenCount\":140}}\n\n"
+                }
+            }),
+        );
+        let usage_url = spawn_mock(usage_app).await;
+        let client = DirectClient::with_endpoint(
+            "gemini",
+            Dialect::Gemini,
+            &usage_url,
+            "gemini-2.5-pro",
+            SecretString::new("gem-key").expect("key"),
+        )
+        .expect("client");
+        let completion = client
+            .complete(
+                &[Message::user("Hi")],
+                None,
+                &CompletionOptions::new("gemini-2.5-pro").with_thinking(false),
+                |_| {},
+            )
+            .await
+            .expect("gemini usage completion");
+        assert_eq!(
+            captured_body.lock().expect("lock")["generationConfig"]["thinkingConfig"],
+            serde_json::json!({"thinkingBudget": 0})
+        );
+        let usage = completion
+            .metrics()
+            .and_then(|m| m.usage.as_ref())
+            .expect("usage");
+        assert_eq!(usage.prompt_tokens, 100);
+        assert_eq!(usage.completion_tokens, 40);
+        assert_eq!(usage.total_tokens, 140);
+        assert_eq!(usage.cached_tokens, Some(64));
+        assert_eq!(usage.reasoning_tokens, Some(25));
+
+        for stream_payload in [
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"find\",\"args\":{\"q\":\"x\"}}}]},\"finishReason\":\"MAX_TOKENS\"}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"MALFORMED_FUNCTION_CALL\"}]}\n\n",
+            "data: {broken json\n\n",
+        ] {
+            let app = Router::new().route(
+                "/models/{*rest}",
+                post(move || async move { stream_payload }),
+            );
+            let url = spawn_mock(app).await;
+            let bad_client = DirectClient::with_endpoint(
+                "gemini",
+                Dialect::Gemini,
+                &url,
+                "gemini-2.5-pro",
+                SecretString::new("gem-key").expect("key"),
+            )
+            .expect("client");
+            let err = bad_client
+                .complete(
+                    &[Message::user("Hi")],
+                    None,
+                    &CompletionOptions::new("gemini-2.5-pro"),
+                    |_| {},
+                )
+                .await
+                .expect_err("must reject broken Gemini stream");
+            assert_eq!(
+                err.code,
+                ErrorCode::MalformedResponse,
+                "payload {stream_payload:?}: {err:?}"
+            );
+        }
     }
 
     #[tokio::test]

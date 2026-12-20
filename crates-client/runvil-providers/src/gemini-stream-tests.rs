@@ -135,13 +135,10 @@ fn s16_20_the_usage_chunk_only_when_asked_and_seen_the_latest_counts() {
 }
 
 #[test]
-fn s16_20_data_that_is_not_json_is_ignored() {
-    let out = translate(
+fn invalid_json_data_surfaces_malformed_error_while_comment_or_ping_is_ignored() {
+    // An event without `data:` (such as `event: ping`) is ignored.
+    let ok = translate(
         &[
-            SseEvent {
-                name: None,
-                data: Some("not json".to_owned()),
-            },
             SseEvent {
                 name: Some("ping".to_owned()),
                 data: None,
@@ -151,7 +148,7 @@ fn s16_20_data_that_is_not_json_is_ignored() {
         false,
     );
     assert_eq!(
-        deltas(&out),
+        deltas(&ok),
         [
             json!([{"role": "assistant", "content": ""}, null]),
             json!([{"content": "a"}, null]),
@@ -159,6 +156,78 @@ fn s16_20_data_that_is_not_json_is_ignored() {
             json!("[DONE]"),
         ]
     );
+
+    // A `data:` frame that is not valid JSON emits a `malformed_response`
+    // error event and terminates the stream.
+    let mut translator = Translator::new("p", CREATED, true);
+    let out = translator.event(&SseEvent {
+        name: None,
+        data: Some("not json".to_owned()),
+    });
+    assert!(translator.finished());
+    assert!(translator.end().is_empty());
+    let parsed = read(&out);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0]["error"]["code"], json!("malformed_response"));
+}
+
+#[test]
+fn malformed_function_call_and_unexpected_tool_call_emit_stream_errors() {
+    for reason in ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL"] {
+        let mut translator = Translator::new("p", CREATED, false);
+        let mut out = translator.event(&parts(json!([{"text": "partial"}])));
+        out.extend(translator.event(&event(&json!({
+            "candidates": [{"finishReason": reason}]
+        }))));
+        assert!(translator.finished(), "{reason}");
+        assert!(translator.end().is_empty(), "{reason}");
+        let parsed = read(&out);
+        let last = parsed.last().expect("error event");
+        assert_eq!(last["error"]["code"], json!("malformed_response"));
+        assert!(
+            last["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(reason),
+            "{last}"
+        );
+    }
+}
+
+#[test]
+fn tool_calls_preserve_max_tokens_and_content_filter_finish_reasons_and_thoughts_usage() {
+    for (raw, expected) in [("MAX_TOKENS", "length"), ("SAFETY", "content_filter")] {
+        let out = translate(
+            &[
+                parts(json!([{"functionCall": {"name": "find", "args": {"q": "x"}}}])),
+                event(&json!({
+                    "candidates": [{"finishReason": raw}],
+                    "usageMetadata": {
+                        "promptTokenCount": 10,
+                        "candidatesTokenCount": 5,
+                        "thoughtsTokenCount": 7,
+                        "cachedContentTokenCount": 4,
+                    },
+                })),
+            ],
+            true,
+        );
+        assert_eq!(
+            out[out.len() - 3]["choices"][0]["finish_reason"],
+            json!(expected),
+            "{raw}"
+        );
+        assert_eq!(
+            out[out.len() - 2]["usage"],
+            json!({
+                "prompt_tokens": 10,
+                "completion_tokens": 12,
+                "total_tokens": 22,
+                "prompt_tokens_details": {"cached_tokens": 4},
+                "completion_tokens_details": {"reasoning_tokens": 7},
+            })
+        );
+    }
 }
 
 #[test]

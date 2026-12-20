@@ -145,6 +145,13 @@ pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
             ));
         }
     };
+    if let Some(reason @ ("malformed_function_call" | "unexpected_tool_call")) =
+        finish_reason.as_deref()
+    {
+        return Err(Error::malformed(format!(
+            "model turn aborted with finish_reason {reason:?}"
+        )));
+    }
     let message = choice
         .get("message")
         .ok_or_else(|| Error::malformed("choice had no message"))?;
