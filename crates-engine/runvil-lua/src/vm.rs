@@ -2,7 +2,7 @@
 //! shim installation, block coroutines, and state reads.
 
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::thread::ThreadStatus;
@@ -28,6 +28,7 @@ use crate::globals::{
 use crate::hardening::{CancelHook, harden, install_cancel_hook, set_global_function};
 use crate::messages::{MessageList, install_messages};
 use crate::models::{SELECTION_POISONED, install_models};
+use crate::models_loop::LoopControl;
 use crate::packs::is_adhoc;
 use crate::program::{LuaProgram, ran_off_marker};
 use crate::prose::ProseState;
@@ -113,7 +114,7 @@ pub struct SectionVm<S = Injected> {
     jump_slot: Arc<Mutex<Option<Jump>>>,
     adhoc_handler_depth: Arc<AtomicU32>,
     loop_running: Arc<AtomicBool>,
-    loop_generation: Arc<AtomicU64>,
+    loop_control: Arc<LoopControl>,
     library_load_depth: Arc<AtomicU32>,
     library_programs: Arc<Mutex<Vec<LuaProgram>>>,
     block_programs: Mutex<Vec<LuaProgram>>,
@@ -147,7 +148,7 @@ impl SectionVm<Uninjected> {
             jump_slot: Arc::new(Mutex::new(None)),
             adhoc_handler_depth: Arc::new(AtomicU32::new(0)),
             loop_running,
-            loop_generation: Arc::new(AtomicU64::new(0)),
+            loop_control: Arc::new(LoopControl::default()),
             library_load_depth: Arc::new(AtomicU32::new(0)),
             library_programs: Arc::new(Mutex::new(Vec::new())),
             block_programs: Mutex::new(Vec::new()),
@@ -260,6 +261,7 @@ impl SectionVm<Uninjected> {
                 &self.bound_models,
                 selection,
                 &sys_live,
+                &self.loop_control,
             )?;
             install_messages(&self.lua, &self.messages)
         })();
@@ -277,7 +279,7 @@ impl SectionVm<Uninjected> {
             jump_slot,
             adhoc_handler_depth,
             loop_running,
-            loop_generation,
+            loop_control,
             library_load_depth,
             library_programs,
             block_programs,
@@ -294,7 +296,7 @@ impl SectionVm<Uninjected> {
             jump_slot,
             adhoc_handler_depth,
             loop_running,
-            loop_generation,
+            loop_control,
             library_load_depth,
             library_programs,
             block_programs,
@@ -438,7 +440,7 @@ impl SectionVm {
             &self.state.selection,
             &self.adhoc_handler_depth,
             &self.loop_running,
-            &self.loop_generation,
+            &self.loop_control,
             &self.cancel_hook,
         )
     }
@@ -447,9 +449,14 @@ impl SectionVm {
     /// currently running on this VM, or `None` outside `models.loop`.
     #[must_use]
     pub fn active_loop_generation(&self) -> Option<u64> {
-        self.loop_running
-            .load(Ordering::Relaxed)
-            .then(|| self.loop_generation.load(Ordering::Relaxed))
+        self.loop_control.active_generation()
+    }
+
+    /// Records that a tool call in the active `models.loop` turn failed
+    /// argument validation, suppressing any `models.stop()` in that turn so
+    /// the model can retry the broken sibling call.
+    pub fn note_loop_invalid_args(&self) {
+        self.loop_control.note_invalid_args();
     }
 
     /// Installs Runvil's `require` as a persistent global.

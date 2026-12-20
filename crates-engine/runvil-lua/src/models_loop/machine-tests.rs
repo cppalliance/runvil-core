@@ -5,11 +5,10 @@
 //! it returns, unless its round cap is spent.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use runvil_engine_types::error::ErrorFact;
 
-use super::super::{Machine, Phase, Then, UNEXPECTED_INPUT};
+use super::super::{LoopControl, Machine, Phase, Then, UNEXPECTED_INPUT};
 use super::{echo_call, round};
 use crate::compactors::OverflowReason;
 use crate::error;
@@ -49,6 +48,8 @@ impl<V: Clone> Machine<V> {
         handle: Option<V>,
         on_task: bool,
     ) -> (Self, Then<V>) {
+        let control = Arc::new(LoopControl::default());
+        control.enter();
         Self::begin(
             max_rounds,
             list,
@@ -56,7 +57,7 @@ impl<V: Clone> Machine<V> {
             handle,
             on_task,
             CancelHook::default(),
-            Arc::new(AtomicBool::new(false)),
+            control,
         )
     }
 
@@ -634,4 +635,92 @@ fn a_tool_call_id_repeated_across_rounds_is_disambiguated_on_storage() {
     );
     crate::projection::project_messages(&list.to_records())
         .expect("disambiguated ids project cleanly across rounds");
+}
+
+#[test]
+fn models_stop_finishes_the_batch_commits_and_returns_without_inbox_check_or_next_round() {
+    let list = MessageList::default();
+    let control = Arc::new(LoopControl::default());
+    control.enter();
+    let (mut machine, first) = Machine::begin(
+        1,
+        list.clone(),
+        "list",
+        None,
+        false,
+        CancelHook::default(),
+        Arc::clone(&control),
+    );
+    assert_eq!(show(&first), "chat list -");
+    assert_eq!(
+        show(&machine.step(batch(&["c1", "c2"]))),
+        "tool_calls c1,c2@7"
+    );
+    assert_eq!(
+        show(&machine.step(batched(&[]))),
+        r#"tool_call c1 echo {"id":"c1"}@7"#
+    );
+    assert_eq!(
+        show(&machine.step(Input::Adhoc {
+            handler: "finish",
+            args: "a1",
+        })),
+        "handle finish a1"
+    );
+    assert!(control.request_stop(), "active loop accepts stop");
+    assert!(control.request_stop(), "repeated stop is idempotent");
+    assert_eq!(
+        show(&machine.step(called(Ok("done"), false))),
+        "report done"
+    );
+    assert_eq!(
+        show(&machine.step(Input::Reported(Ok("recorded".to_owned())))),
+        "tool_calls c2@7",
+        "remaining sibling calls in the same turn still execute"
+    );
+    assert_eq!(
+        show(&machine.step(batched(&["sibling"]))),
+        "return",
+        "once the batch commits, the loop returns immediately even at cap 1"
+    );
+    assert!(matches!(machine.phase(), Phase::Done));
+    assert_eq!(
+        records(&list),
+        ["assistant |c1,c2|", "tool recorded||c1", "tool sibling||c2",]
+    );
+}
+
+#[test]
+fn retry_wins_suppresses_models_stop_when_a_sibling_failed_argument_validation() {
+    let list = MessageList::default();
+    let control = Arc::new(LoopControl::default());
+    control.enter();
+    let (mut machine, _) = Machine::begin(
+        3,
+        list.clone(),
+        "list",
+        None,
+        false,
+        CancelHook::default(),
+        Arc::clone(&control),
+    );
+    assert_eq!(
+        show(&machine.step(batch(&["c1", "c2"]))),
+        "tool_calls c1,c2@7"
+    );
+    control.note_invalid_args();
+    assert!(control.request_stop());
+    assert_eq!(
+        show(&machine.step(batched(&["invalid args", "ok"]))),
+        "chat list -",
+        "invalid arguments in the same turn suppress stop and continue to next round"
+    );
+    // Next turn has no stop request and no invalid args: must continue, not leak the suppressed stop.
+    assert_eq!(show(&machine.step(batch(&["c3"]))), "tool_calls c3@7");
+    assert_eq!(
+        show(&machine.step(batched(&["fixed"]))),
+        "chat list -",
+        "suppressed stop was cleared and never leaks into the next turn"
+    );
+    assert_eq!(show(&machine.step(reply("done"))), "return");
 }

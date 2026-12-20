@@ -16,6 +16,9 @@ use crate::test_support::scenario::Trace;
 #[path = "models_loop_contract-rounds.rs"]
 mod rounds;
 
+#[path = "models_loop_contract-stop.rs"]
+mod stop;
+
 /// Runs `source` against a model whose every round is a provider
 /// overflow, returning the run's trace and the rounds the model answered.
 fn run_overflowing(source: String) -> (Trace, usize) {

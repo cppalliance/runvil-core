@@ -2,7 +2,7 @@
 //! both entries' argument checks, the envelope failure, the chat answer's
 //! userdata, and each step's action.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, MultiValue, Value};
@@ -13,8 +13,8 @@ use runvil_types::{ModelBinding, ModelId, ModelInvocation, make_completion_error
 use serde_json::json;
 
 use super::{
-    LOOP_RUNNING, Machine, Phase, Then, act, compact_begin, engine_type_name, envelope_failure,
-    loop_begin,
+    LOOP_RUNNING, LoopControl, Machine, Phase, STOP_OUTSIDE_LOOP, Then, act, compact_begin,
+    engine_type_name, envelope_failure, loop_begin, stop_function,
 };
 use crate::compactors::OverflowReason;
 use crate::error_value::{ErrorKind, error_kind, error_table, retained_error};
@@ -92,22 +92,22 @@ fn install_section_list(lua: &Lua) -> MessageList {
     list
 }
 
-/// `loop_begin` over a new flag on `lua`, capped at `max_rounds`, and that
-/// flag. The guard and the section's list must already be installed.
-fn begin_with_flag(lua: &Lua, max_rounds: usize) -> (Function, Arc<AtomicBool>) {
+/// `loop_begin` over a new flag and control on `lua`, capped at `max_rounds`.
+/// The guard and the section's list must already be installed.
+fn begin_with_flag(lua: &Lua, max_rounds: usize) -> (Function, Arc<AtomicBool>, Arc<LoopControl>) {
     let running = Arc::new(AtomicBool::new(false));
-    let generation = Arc::new(AtomicU64::new(0));
+    let control = Arc::new(LoopControl::default());
     let selection = Arc::new(Mutex::new(None));
     let hook = CancelHook::default();
-    let begin = loop_begin(lua, max_rounds, &selection, &running, &generation, &hook).unwrap();
-    (begin, running)
+    let begin = loop_begin(lua, max_rounds, &selection, &running, &control, &hook).unwrap();
+    (begin, running, control)
 }
 
 #[test]
 fn the_entry_checks_its_arguments_in_order_with_the_shims_texts() {
     let lua = Lua::new();
     install_section_list(&lua);
-    let (begin, running) = begin_with_flag(&lua, 2);
+    let (begin, running, _) = begin_with_flag(&lua, 2);
     let selection = Arc::new(Mutex::new(None));
     let compact = compact_begin(&lua, &selection, &running).unwrap();
     let outcomes: Vec<String> = lua
@@ -158,7 +158,7 @@ fn the_entry_checks_its_arguments_in_order_with_the_shims_texts() {
 fn every_started_loop_yields_the_sections_one_list() {
     let lua = Lua::new();
     let list = install_section_list(&lua);
-    let (begin, _) = begin_with_flag(&lua, 2);
+    let (begin, _, _) = begin_with_flag(&lua, 2);
     lua.load("messages:user('u')").exec().unwrap();
     let (sent, served): (Value, Value) = lua
         .load(
@@ -182,15 +182,14 @@ fn every_started_loop_yields_the_sections_one_list() {
 fn a_running_loop_refuses_another_until_its_step_ends_or_fails() {
     let lua = Lua::new();
     install_section_list(&lua);
-    let (begin, running) = begin_with_flag(&lua, 2);
-    let generation = Arc::new(AtomicU64::new(0));
+    let (begin, running, control) = begin_with_flag(&lua, 2);
     let selection = Arc::new(Mutex::new(None));
     let capped = loop_begin(
         &lua,
         0,
         &selection,
         &running,
-        &generation,
+        &control,
         &CancelHook::default(),
     )
     .unwrap();
@@ -245,7 +244,7 @@ fn a_step_failing_on_a_full_heap_after_an_overflow_leaves_no_flag_set() {
     )
     .exec()
     .unwrap();
-    let (begin, running) = begin_with_flag(&lua, 2);
+    let (begin, running, control) = begin_with_flag(&lua, 2);
     let mut judged = false;
     for headroom in (0..64 * 1024).step_by(8) {
         let (_guard, step, _, _): (Value, Function, Value, Value) = begin.call(()).unwrap();
@@ -258,10 +257,11 @@ fn a_step_failing_on_a_full_heap_after_an_overflow_leaves_no_flag_set() {
         lua.set_memory_limit(lua.used_memory() + headroom).unwrap();
         let stepped = step.call::<MultiValue>(envelope);
         lua.set_memory_limit(0).unwrap();
-        let failed = stepped.is_err() && !running.load(Ordering::Relaxed);
+        let failed = stepped.is_err() && !running.load(Ordering::Relaxed) && !control.is_active();
         let returned = step.call::<MultiValue>((true, "summary")).is_ok();
         judged |= failed && returned;
         assert!(!running.load(Ordering::Relaxed));
+        assert!(!control.is_active());
         if stepped.is_ok() {
             break;
         }
@@ -270,6 +270,69 @@ fn a_step_failing_on_a_full_heap_after_an_overflow_leaves_no_flag_set() {
         judged,
         "no headroom failed the step after it judged the overflow"
     );
+}
+
+#[test]
+fn models_stop_is_refused_during_models_compact_and_available_only_during_models_loop() {
+    let lua = Lua::new();
+    let _list = install_section_list(&lua);
+    lua.load(
+        "messages:user('a prompt long enough to summarize')\
+         :assistant('a1')\
+         :user('q2')\
+         :assistant('a2')\
+         :user('q3')",
+    )
+    .exec()
+    .unwrap();
+    let (begin, running, control) = begin_with_flag(&lua, 2);
+    let selection = Arc::new(Mutex::new(None));
+    let compact = compact_begin(&lua, &selection, &running).unwrap();
+    let stop = stop_function(&lua, &control).unwrap();
+    let results: Vec<String> = lua
+        .load(
+            "local begin, compact, stop = ...
+             local function call_stop(...)
+               local ok, value = pcall(stop, ...)
+               return tostring(ok) .. '|' .. tostring(value)
+             end
+             local out = {}
+             out[#out + 1] = call_stop()
+             do
+               local _ <close>, cstep, ctag = compact()
+               assert(ctag == 'yield', 'compact suspends on infer')
+               out[#out + 1] = call_stop()
+               cstep(true, 'short summary')
+             end
+             do
+               local _ <close>, lstep, ltag = begin()
+               assert(ltag == 'yield', 'loop suspends on chat')
+               out[#out + 1] = call_stop()
+               out[#out + 1] = call_stop()
+               out[#out + 1] = call_stop(1)
+               lstep(false, 'ended')
+             end
+             out[#out + 1] = call_stop()
+             return out",
+        )
+        .call((begin, compact, stop))
+        .unwrap();
+    assert_eq!(results.len(), 6);
+    assert!(results[0].starts_with("false|") && results[0].contains(STOP_OUTSIDE_LOOP));
+    assert!(
+        results[1].starts_with("false|") && results[1].contains(STOP_OUTSIDE_LOOP),
+        "models.stop must raise while models.compact holds loop_running: {}",
+        results[1]
+    );
+    assert_eq!(results[2], "true|nil");
+    assert_eq!(results[3], "true|nil");
+    assert!(
+        results[4].starts_with("false|")
+            && results[4].contains("models.stop takes no arguments, got integer"),
+        "{}",
+        results[4]
+    );
+    assert!(results[5].starts_with("false|") && results[5].contains(STOP_OUTSIDE_LOOP));
 }
 
 #[test]
@@ -314,7 +377,7 @@ fn a_chat_answer_resumes_as_a_chat_result_userdata_the_step_takes_whole() {
         None,
         false,
         CancelHook::default(),
-        Arc::new(AtomicBool::new(false)),
+        Arc::new(LoopControl::default()),
     );
     let then = machine.step_values(&lua, values).unwrap();
     assert!(matches!(then, Then::ToolCalls { .. }));
@@ -338,7 +401,7 @@ fn an_arrivals_answer_reads_as_its_messages_in_a_round_and_in_the_final_check() 
             None,
             false,
             CancelHook::default(),
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(LoopControl::default()),
         );
         if checking {
             machine.phase = Phase::Checking;
@@ -355,7 +418,7 @@ fn an_arrivals_answer_reads_as_its_messages_in_a_round_and_in_the_final_check() 
         None,
         false,
         CancelHook::default(),
-        Arc::new(AtomicBool::new(false)),
+        Arc::new(LoopControl::default()),
     );
     machine.phase = Phase::Checking;
     let refusal = machine

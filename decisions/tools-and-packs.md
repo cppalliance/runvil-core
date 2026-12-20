@@ -193,11 +193,11 @@ A prompt calls `jump` from the block, after the tool call returns. Inside a hand
 
 With a jump inside a handler, `models.loop` would need rules for reporting a batch that the jump abandons partway.
 
-### An adhoc handler makes a model call with `models.infer`, and a `models.loop` there raises
+### An adhoc handler makes a model call with `models.infer`, ends the loop with `models.stop`, and a `models.loop` there raises
 
-A handler uses `models.infer` for a model call. A `models.loop` that a handler starts while the section's loop runs raises an error.
+A handler uses `models.infer` for a model call and `models.stop()` to end the enclosing `models.loop` once the current tool-call batch finishes and commits ([Model calls and conversations](models-and-conversations.md)). A `models.loop` that a handler starts while the section's loop runs raises an error.
 
-The records of a loop started there would precede the outer batch's.
+The records of a loop started there would precede the outer batch's, whereas `models.stop()` waits for the current batch to commit as a whole before returning nil from `models.loop`.
 
 ## 5. Tool calls
 

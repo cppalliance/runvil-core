@@ -507,7 +507,9 @@ impl SectionContext {
         latest: &str,
     ) -> Result<()> {
         self.invalid_arg_retries
-            .record_invalid(generation, turn, tool, alias, latest)
+            .record_invalid(generation, turn, tool, alias, latest)?;
+        self.vm().note_loop_invalid_args();
+        Ok(())
     }
 }
 
