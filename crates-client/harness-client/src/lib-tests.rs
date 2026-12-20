@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::{
-    GatewayEndpoint, SecretString, TokioTimer, WEB_SEARCH, provide_gateway_resources, web_search,
+    DEFAULT_BRAVE_BASE_URL, GatewayEndpoint, RateLimit, SecretString, TokioTimer, WEB_SEARCH,
+    WebSearchResource, provide_gateway_resources, provide_web_search, web_search, web_search_entry,
 };
 
 /// The bearer key of every Gateway here but the one the pinned entry
@@ -179,6 +180,124 @@ fn the_debug_of_the_resources_shows_the_name_and_never_the_key() {
         asked.load(Ordering::SeqCst),
         0,
         "showing the resources asks for no Gateway, so it reads no key"
+    );
+}
+
+#[test]
+fn provide_web_search_supports_keyed_keyless_gateway_and_direct_brave_entries() {
+    let gw_keyed = web_search_entry(&|| {
+        Some(WebSearchResource::gateway(
+            &endpoint("http://127.0.0.1:52814/v1"),
+            Some(key(KEY)),
+        ))
+    })
+    .expect("keyed gateway entry");
+    assert_eq!(
+        gw_keyed,
+        json!({
+            "version": 1,
+            "url": "http://127.0.0.1:52814/v1/tools/web_search",
+            "api_key": KEY,
+        })
+    );
+
+    let gw_keyless = web_search_entry(&|| {
+        Some(WebSearchResource::gateway(
+            &endpoint("http://127.0.0.1:52814/v1"),
+            None,
+        ))
+    })
+    .expect("keyless gateway entry");
+    assert_eq!(
+        gw_keyless,
+        json!({
+            "version": 1,
+            "url": "http://127.0.0.1:52814/v1/tools/web_search",
+        })
+    );
+    assert!(gw_keyless.get("api_key").is_none());
+
+    let brave_default =
+        web_search_entry(&|| Some(WebSearchResource::brave(key("bsa-direct-secret"))))
+            .expect("brave default entry");
+    assert_eq!(
+        brave_default,
+        json!({
+            "version": 1,
+            "provider": "brave",
+            "base_url": DEFAULT_BRAVE_BASE_URL,
+            "api_key": "bsa-direct-secret",
+        })
+    );
+    let round_tripped =
+        WebSearchResource::from_resources_json(&json!({ WEB_SEARCH: brave_default }).to_string())
+            .expect("brave entry parses back");
+    assert!(round_tripped.is_brave());
+    assert_eq!(round_tripped.rate_limit(), None);
+    assert!(!format!("{round_tripped:?}").contains("bsa-direct-secret"));
+
+    let brave_custom = web_search_entry(&|| {
+        Some(
+            WebSearchResource::brave(key("bsa-custom-secret"))
+                .with_base_url("http://127.0.0.1:9911/res/v1/")
+                .expect("base_url")
+                .with_max_rps(2.5)
+                .expect("max_rps"),
+        )
+    })
+    .expect("brave custom entry");
+    assert_eq!(
+        brave_custom,
+        json!({
+            "version": 1,
+            "provider": "brave",
+            "base_url": "http://127.0.0.1:9911/res/v1",
+            "api_key": "bsa-custom-secret",
+            "max_rps": 2.5,
+        })
+    );
+    let parsed_custom =
+        WebSearchResource::from_resources_json(&json!({ WEB_SEARCH: brave_custom }).to_string())
+            .expect("custom brave entry parses back");
+    assert_eq!(
+        parsed_custom.rate_limit(),
+        Some(RateLimit::per_second(2.5).expect("2.5 rps"))
+    );
+
+    assert_eq!(web_search_entry(&|| None), None);
+}
+
+#[test]
+fn provide_web_search_rejects_duplicate_registration_and_redacts_secrets_in_debug() {
+    let mut resources = HostResources::new();
+    provide_web_search(&mut resources, || Some(WebSearchResource::brave(key(KEY))))
+        .expect("first provide_web_search succeeds");
+
+    let shown = format!("{resources:?}");
+    assert_eq!(shown, SHOWN);
+    assert!(!shown.contains(KEY));
+
+    let dup_brave = provide_web_search(&mut resources, || None)
+        .expect_err("duplicate provide_web_search must fail");
+    assert_eq!(dup_brave.code, ErrorCode::InvalidValue);
+    assert_eq!(
+        dup_brave.facts.get(&ErrorFact::Reason),
+        Some(&Value::from("duplicate_name"))
+    );
+    assert_eq!(
+        dup_brave.facts.get(&ErrorFact::Name),
+        Some(&Value::from(WEB_SEARCH))
+    );
+    assert!(!format!("{dup_brave:?}").contains(KEY));
+
+    let dup_gateway = provide_gateway_resources(&mut resources, || {
+        Some((endpoint("http://127.0.0.1:52814/v1"), key(KEY)))
+    })
+    .expect_err("provide_gateway_resources shares the runvil/web-search slot");
+    assert_eq!(dup_gateway.code, ErrorCode::InvalidValue);
+    assert_eq!(
+        dup_gateway.facts.get(&ErrorFact::Reason),
+        Some(&Value::from("duplicate_name"))
     );
 }
 
