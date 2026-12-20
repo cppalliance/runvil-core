@@ -31,7 +31,12 @@ impl JournalRecorder {
         event: Option<&Event>,
     ) -> Result<(), Error> {
         match self.shared.observe(&record) {
-            Observed::Replayed { seq } => {
+            Observed::Replayed { seq, stored_answer } => {
+                if self.shared.is_fork() {
+                    let mut db = self.shared.db.lock().await;
+                    db.append(run.get(), seq, &record, stored_answer.as_ref())
+                        .map_err(make_recorder_error)?;
+                }
                 self.shared.notify_record(run, seq, &record, event, true);
                 consume_budget().await;
                 Ok(())
@@ -82,7 +87,8 @@ impl RunRecorder for JournalRecorder {
 
     fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            if self.shared.stopped(stop).map_err(make_recorder_error)? {
+            let live_stop = self.shared.stopped(stop).map_err(make_recorder_error)?;
+            if live_stop || self.shared.is_fork() {
                 let mut db = self.shared.db.lock().await;
                 db.stop(run.get(), stop).map_err(make_recorder_error)?;
             }
@@ -123,9 +129,15 @@ impl JournalRecorder {
             run
         } else {
             let mut db = self.shared.db.lock().await;
-            db.begin(&self.shared.launch, meta.seed, meta.started_at)
-                .map(RunId::from_raw)
-                .map_err(make_recorder_error)?
+            db.begin(
+                &self.shared.launch,
+                meta.seed,
+                meta.started_at,
+                self.shared.fork_parent(),
+                self.shared.replayed_prefix_len(),
+            )
+            .map(RunId::from_raw)
+            .map_err(make_recorder_error)?
         };
         self.shared.begin(run).map_err(make_recorder_error)?;
         Ok(run)

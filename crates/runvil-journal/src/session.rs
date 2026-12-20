@@ -180,15 +180,16 @@ impl Session {
         launch: Launch,
         resumed: Option<Resumed>,
     ) -> Self {
-        let (run, started_at, seed, old, stops) = match resumed {
+        let (run, fork_parent, started_at, seed, old, stops) = match resumed {
             Some(resumed) => (
-                Some(resumed.run),
+                resumed.run,
+                resumed.fork_parent,
                 Some(resumed.started_at),
                 Some(resumed.seed),
                 resumed.records,
                 resumed.stops,
             ),
-            None => (None, None, None, Vec::new(), Vec::new()),
+            None => (None, None, None, None, Vec::new(), Vec::new()),
         };
         let answers = old
             .iter()
@@ -254,6 +255,8 @@ impl Session {
                 claimed: AtomicBool::new(false),
                 bound,
                 seed,
+                fork_parent,
+                replayed_prefix_len: u64::try_from(total).unwrap_or(u64::MAX),
                 stops: stops.clone(),
                 progress,
                 state: Mutex::new(State {
@@ -298,7 +301,8 @@ impl fmt::Debug for Session {
 }
 
 pub(crate) struct Resumed {
-    pub(crate) run: i64,
+    pub(crate) run: Option<i64>,
+    pub(crate) fork_parent: Option<i64>,
     pub(crate) started_at: Timestamp,
     pub(crate) seed: RunSeed,
     pub(crate) records: Vec<Stored>,
@@ -376,6 +380,8 @@ pub(crate) struct Shared {
     claimed: AtomicBool,
     bound: OnceCell<()>,
     seed: Option<RunSeed>,
+    fork_parent: Option<i64>,
+    replayed_prefix_len: u64,
     stops: Vec<StopAt>,
     progress: watch::Sender<Progress>,
     state: Mutex<State>,
@@ -407,14 +413,32 @@ pub(crate) enum Rendered {
 }
 
 pub(crate) enum Observed {
-    Replayed { seq: u64 },
+    Replayed {
+        seq: u64,
+        stored_answer: Option<Value>,
+    },
     Diverged(String),
-    Live { seq: u64, answer: Option<Value> },
+    Live {
+        seq: u64,
+        answer: Option<Value>,
+    },
 }
 
 impl Shared {
     pub(crate) fn resumed_run(&self) -> Option<RunId> {
         self.state().run.map(RunId::from_raw)
+    }
+
+    pub(crate) fn is_fork(&self) -> bool {
+        self.fork_parent.is_some()
+    }
+
+    pub(crate) fn fork_parent(&self) -> Option<i64> {
+        self.fork_parent
+    }
+
+    pub(crate) fn replayed_prefix_len(&self) -> u64 {
+        self.replayed_prefix_len
     }
 
     pub(crate) fn breakpoint_hit(&self) -> Option<BreakpointHit> {
@@ -503,7 +527,8 @@ impl Shared {
             if row.launch.model != self.launch.model || db.count(run)? != (read, self.stops.len()) {
                 return Err(JournalError::Changed(run));
             }
-        } else if let Some(latest) = db.latest()?
+        } else if self.fork_parent.is_none()
+            && let Some(latest) = db.latest()?
             && !latest.ended
         {
             return Err(JournalError::Unfinished(latest.id));
@@ -670,11 +695,12 @@ impl Shared {
             return Observed::Diverged(divergence);
         }
         let seq = u64::try_from(state.cursor).unwrap_or(u64::MAX);
+        let stored_answer = state.old[state.cursor].answer.clone();
         state.cursor += 1;
         state.deliver();
         self.progress
             .send_modify(|progress| progress.cursor = state.cursor);
-        Observed::Replayed { seq }
+        Observed::Replayed { seq, stored_answer }
     }
 
     pub(crate) fn claim_round(&self, round: u64) -> Claim {
@@ -1398,7 +1424,8 @@ mod tests {
                 model: None,
             },
             Some(Resumed {
-                run: 1,
+                run: Some(1),
+                fork_parent: None,
                 started_at: Timestamp::from_unix_millis(0),
                 seed: RunSeed::from_bytes([0; 32]),
                 records: Vec::new(),
@@ -1447,7 +1474,8 @@ mod tests {
                 model: None,
             },
             Some(Resumed {
-                run: 1,
+                run: Some(1),
+                fork_parent: None,
                 started_at: Timestamp::from_unix_millis(0),
                 seed: RunSeed::from_bytes([0; 32]),
                 records: Vec::from([Stored {
@@ -1573,7 +1601,8 @@ mod tests {
                 model: None,
             },
             Some(Resumed {
-                run: 1,
+                run: Some(1),
+                fork_parent: None,
                 started_at: Timestamp::from_unix_millis(0),
                 seed: RunSeed::from_bytes([0; 32]),
                 records: Vec::from([
@@ -1631,7 +1660,8 @@ mod tests {
                 model: None,
             },
             Some(Resumed {
-                run: 1,
+                run: Some(1),
+                fork_parent: None,
                 started_at: recorded,
                 seed: RunSeed::from_bytes([0; 32]),
                 records: Vec::new(),
@@ -1663,6 +1693,8 @@ mod tests {
                 &launch,
                 RunSeed::from_bytes([0; 32]),
                 Timestamp::from_unix_millis(1_000),
+                None,
+                0,
             )
             .expect("run inserts");
         let db = Arc::new(DbLock::new(db));

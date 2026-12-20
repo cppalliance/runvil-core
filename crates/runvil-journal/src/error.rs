@@ -57,6 +57,14 @@ pub enum JournalError {
     /// Resumed run was not constructed via [`crate::Session::harness`].
     #[error("journal: a resumed run must be made by Session::harness, which binds its control")]
     Unbound,
+    /// Requested fork cutoff point was not found in the parent run.
+    #[error("journal: fork point not found in run {run}: {detail}")]
+    ForkPointNotFound {
+        /// Parent run id that was searched.
+        run: i64,
+        /// Explanation of which section, task, or record offset was missing.
+        detail: String,
+    },
 }
 
 impl JournalError {

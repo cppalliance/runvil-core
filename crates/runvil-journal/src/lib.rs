@@ -19,5 +19,5 @@ mod vfs;
 
 pub use debug::{BreakpointHit, RecordObserver, StopCondition};
 pub use error::JournalError;
-pub use journal::{Journal, Launch};
+pub use journal::{ForkPoint, Journal, Launch};
 pub use session::Session;
