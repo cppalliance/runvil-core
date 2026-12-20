@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
-use runvil_types::{ErrorCode, classify_http_failure};
+use runvil_types::{Error, ErrorCode, classify_http_failure, escape_controls};
 use serde_json::Value;
 
 /// Maximum retry attempts for model completion and catalog requests (4 total attempts).
@@ -30,6 +30,21 @@ const MAX_TRANSIENT_HEADER_DELAY: Duration = Duration::from_secs(300);
 /// header within the transient 300-second horizon.
 pub(crate) fn has_short_retry_after(headers: &HeaderMap) -> bool {
     extract_explicit_retry_after(headers).is_some_and(|delay| delay <= MAX_TRANSIENT_HEADER_DELAY)
+}
+
+/// Classifies a non-2xx model or catalog HTTP response against up to
+/// [`MAX_RETRY_BODY_BYTES`] (64 KiB) of raw UTF-8 body text while keeping at
+/// most `max_detail_chars` of control-escaped diagnostic detail on [`Error`].
+pub(crate) fn classify_model_http_failure(
+    status: u16,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+    max_detail_chars: usize,
+) -> Error {
+    let bounded = &raw_body[..raw_body.len().min(MAX_RETRY_BODY_BYTES)];
+    let raw_text = String::from_utf8_lossy(bounded);
+    let detail = escape_controls(&raw_text, max_detail_chars);
+    classify_http_failure(status, &raw_text, &detail, has_short_retry_after(headers))
 }
 
 /// Returns whether a failed model or catalog HTTP response is eligible for a
@@ -88,7 +103,6 @@ pub(crate) fn search_retry_delay(
     status: u16,
     headers: &HeaderMap,
     raw_body: &[u8],
-    sanitized_body: &str,
     remaining_budget: Duration,
 ) -> Option<Duration> {
     search_retry_delay_seeded(
@@ -96,7 +110,6 @@ pub(crate) fn search_retry_delay(
         status,
         headers,
         raw_body,
-        sanitized_body,
         remaining_budget,
         next_jitter_raw(attempt),
     )
@@ -107,7 +120,6 @@ fn search_retry_delay_seeded(
     status: u16,
     headers: &HeaderMap,
     raw_body: &[u8],
-    sanitized_body: &str,
     remaining_budget: Duration,
     jitter_raw: u64,
 ) -> Option<Duration> {
@@ -119,8 +131,14 @@ fn search_retry_delay_seeded(
             if brave_monthly_quota_exhausted(headers) {
                 return None;
             }
-            let classified =
-                classify_http_failure(429, sanitized_body, has_short_retry_after(headers));
+            let bounded = &raw_body[..raw_body.len().min(MAX_RETRY_BODY_BYTES)];
+            let raw_text = String::from_utf8_lossy(bounded);
+            let classified = classify_http_failure(
+                429,
+                &raw_text,
+                "(empty body)",
+                has_short_retry_after(headers),
+            );
             if classified.code == ErrorCode::QuotaExhausted {
                 return None;
             }
@@ -543,15 +561,7 @@ mod tests {
         monthly_zero.insert("x-ratelimit-remaining", HeaderValue::from_static("0, 0"));
         monthly_zero.insert("x-ratelimit-reset", HeaderValue::from_static("1, 86400"));
         assert_eq!(
-            search_retry_delay_seeded(
-                0,
-                429,
-                &monthly_zero,
-                b"",
-                "(empty body)",
-                Duration::from_secs(30),
-                0
-            ),
+            search_retry_delay_seeded(0, 429, &monthly_zero, b"", Duration::from_secs(30), 0),
             None
         );
 
@@ -559,30 +569,52 @@ mod tests {
         per_sec_zero.insert("x-ratelimit-remaining", HeaderValue::from_static("0, 100"));
         per_sec_zero.insert("x-ratelimit-reset", HeaderValue::from_static("1, 86400"));
         assert_eq!(
-            search_retry_delay_seeded(
-                0,
-                429,
-                &per_sec_zero,
-                b"",
-                "(empty body)",
-                Duration::from_secs(30),
-                50
-            ),
+            search_retry_delay_seeded(0, 429, &per_sec_zero, b"", Duration::from_secs(30), 50),
             Some(Duration::from_millis(1150))
         );
 
         // Rejects if sleep does not fit remaining timeout budget.
         assert_eq!(
+            search_retry_delay_seeded(0, 429, &per_sec_zero, b"", Duration::from_millis(900), 50),
+            None
+        );
+
+        // Retries a > 2,500-char 429 body whose quota/billing prose precedes transient markers past char 2,000.
+        let filler = "v".repeat(2600);
+        let long_search_429 = format!(
+            r#"{{"error":{{"code":429,"message":"You exceeded your current quota, please check your plan and billing details ({filler}). Please retry in 2s.","details":[{{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"}}]}}}}"#
+        );
+        assert!(!long_search_429[..2000].to_lowercase().contains("retry"));
+        assert_eq!(
             search_retry_delay_seeded(
                 0,
                 429,
-                &per_sec_zero,
-                b"",
-                "(empty body)",
-                Duration::from_millis(900),
-                50
+                &HeaderMap::new(),
+                long_search_429.as_bytes(),
+                Duration::from_secs(30),
+                20
             ),
-            None
+            Some(Duration::from_millis(2120))
         );
+    }
+
+    #[test]
+    fn classify_model_http_failure_reads_past_2000_chars_while_bounding_detail() {
+        let filler = "b".repeat(2600);
+        let wire_json = format!(
+            r#"{{"error":{{"code":429,"message":"You exceeded your current quota, please check your plan and billing details ({filler}).\nPlease retry in 32.28s.","status":"RESOURCE_EXHAUSTED","details":[{{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{{"quotaId":"GenerateContentPaidTier2InputTokenCountPerModelPerMinute"}}]}},{{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"32s"}}]}}}}"#
+        );
+        assert!(wire_json[..2000].contains("quota") && wire_json[..2000].contains("billing"));
+        assert!(!wire_json[..2000].to_lowercase().contains("retry"));
+        assert!(!wire_json[..2000].to_lowercase().contains("minute"));
+
+        let err = classify_model_http_failure(429, &HeaderMap::new(), wire_json.as_bytes(), 2000);
+        assert_eq!(err.code, ErrorCode::RateLimited);
+        let detail = err
+            .message
+            .strip_prefix(&format!("{}: ", err.prose))
+            .expect("detail suffix");
+        assert_eq!(detail.chars().count(), 2000);
+        assert!(!detail.to_lowercase().contains("retryinfo"));
     }
 }

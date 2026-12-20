@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use reqwest::header::HeaderValue;
-use runvil_types::{Error, ErrorCode, escape_controls};
+use runvil_types::{Error, ErrorCode};
 use serde_json::{Map, Value};
 use url::Url;
 
@@ -250,17 +250,10 @@ pub(super) async fn execute_brave_search(
                 let prose = format!("web_search: backend returned {code}");
                 let raw_opt = read_bounded_bytes(response, MAX_RETRY_BODY_BYTES).await;
                 let raw_slice = raw_opt.as_deref().unwrap_or(&[]);
-                let classifier_body =
-                    escape_controls(&String::from_utf8_lossy(raw_slice), MAX_ERROR_BODY);
                 let remaining = timeout.saturating_sub(started.elapsed());
-                if let Some(delay) = search_retry_delay(
-                    attempt,
-                    code,
-                    &headers,
-                    raw_slice,
-                    &classifier_body,
-                    remaining,
-                ) {
+                if let Some(delay) =
+                    search_retry_delay(attempt, code, &headers, raw_slice, remaining)
+                {
                     attempt += 1;
                     if matches!(code, 429 | 503) {
                         client.note_cooldown(delay, interval);

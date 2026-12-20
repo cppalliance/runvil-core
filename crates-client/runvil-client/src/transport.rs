@@ -16,7 +16,7 @@ use reqwest::Client;
 use runvil_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
     ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, Temperature,
-    ThinkingMode, ToolInfo, build_request_body, classify_http_failure, escape_controls,
+    ThinkingMode, ToolInfo, build_request_body, escape_controls,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time;
@@ -24,7 +24,8 @@ use tokio::time::error::Elapsed;
 
 use crate::gateway::{GatewayEndpoint, SecretString};
 use crate::retry::{
-    MAX_RETRY_BODY_BYTES, has_short_retry_after, is_retryable_model_failure, model_retry_delay,
+    MAX_RETRY_BODY_BYTES, classify_model_http_failure, is_retryable_model_failure,
+    model_retry_delay,
 };
 use crate::wire::stream::{read_body_capped, read_completion_stream};
 
@@ -330,9 +331,12 @@ impl GatewayClient {
                         None => break,
                     }
                 }
-                let body = escape_controls(&String::from_utf8_lossy(&buffer), MAX_ERROR_BODY_CHARS);
-                let error =
-                    classify_http_failure(status.as_u16(), &body, has_short_retry_after(&headers));
+                let error = classify_model_http_failure(
+                    status.as_u16(),
+                    &headers,
+                    &buffer,
+                    MAX_ERROR_BODY_CHARS,
+                );
                 if is_retryable_model_failure(status.as_u16(), error.code)
                     && let Some(delay) = model_retry_delay(attempt, &headers, &buffer)
                 {
@@ -504,13 +508,15 @@ impl GatewayClient {
                     "response body",
                 )
                 .await?;
-                // F5: bound the body, then escape control characters so a hostile
-                // payload cannot forge log lines. The classifier appends the
-                // escaped body to the error's message only, never to its prose.
-                let body = String::from_utf8_lossy(&raw_body);
-                let body = escape_controls(&body, MAX_ERROR_BODY_CHARS);
-                let error =
-                    classify_http_failure(status.as_u16(), &body, has_short_retry_after(&headers));
+                // F5: classify against up to 64 KiB of raw UTF-8, while
+                // keeping the diagnostic detail bounded and control-escaped so
+                // a hostile payload cannot forge log lines or leak into prose.
+                let error = classify_model_http_failure(
+                    status.as_u16(),
+                    &headers,
+                    &raw_body,
+                    MAX_ERROR_BODY_CHARS,
+                );
                 if is_retryable_model_failure(status.as_u16(), error.code)
                     && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
                 {
