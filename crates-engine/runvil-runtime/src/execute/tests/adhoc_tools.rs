@@ -373,5 +373,7 @@ fn an_adhoc_tool_name_cannot_be_defined_twice() {
     );
 }
 
+#[path = "adhoc_tools-validation.rs"]
+mod validation;
 #[path = "adhoc_tools-wrappers.rs"]
 mod wrappers;

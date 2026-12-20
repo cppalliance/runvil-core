@@ -18,7 +18,7 @@
 //! the trampoline passes into the machine's typed input, steps the machine,
 //! and turns its next step into that action.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{
@@ -105,13 +105,23 @@ pub(crate) fn loop_begin(
     max_tool_iterations: usize,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     loop_running: &Arc<AtomicBool>,
+    loop_generation: &Arc<AtomicU64>,
     hook: &CancelHook,
 ) -> Result<Function> {
     let selection = Arc::clone(selection);
     let running = Arc::clone(loop_running);
+    let generation = Arc::clone(loop_generation);
     let hook = hook.clone();
     lua.create_function(move |lua, args: MultiValue| {
-        begin(lua, args, max_tool_iterations, &selection, &running, &hook)
+        begin(
+            lua,
+            args,
+            max_tool_iterations,
+            &selection,
+            &running,
+            &generation,
+            &hook,
+        )
     })
     .map_err(error::make_lua_error)
 }
@@ -156,6 +166,7 @@ fn begin(
     max_rounds: usize,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     running: &Arc<AtomicBool>,
+    generation: &Arc<AtomicU64>,
     hook: &CancelHook,
 ) -> mlua::Result<MultiValue> {
     let handle = match parse_optional_handle(args, LOOP_ARITY) {
@@ -209,6 +220,7 @@ fn begin(
     action.push_front(Value::Function(step));
     action.push_front(guard);
     if started {
+        generation.fetch_add(1, Ordering::Relaxed);
         running.store(true, Ordering::Relaxed);
     }
     Ok(action)

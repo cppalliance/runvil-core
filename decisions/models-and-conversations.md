@@ -116,6 +116,14 @@ A reply with only reasoning text is empty because the client refuses to promote 
 
 The cap counts the rounds that one call starts, the final text round included. After the tool results of the last allowed round, the loop raises an error of kind `tool_loop_exhausted`. A `models.infer` round, the retry after a compaction, and a request sent again for a message are outside the count. A prompt sets its own cap with `max_tool_iterations`, from 1 to 1000, under the Host's ceiling ([Tools and Packs](tools-and-packs.md)).
 
+### Each tool allows up to 3 consecutive invalid-argument rounds inside `models.loop`
+
+Within a `models.loop` call, the Engine tracks consecutive rounds in which each tool fails argument validation - both adhoc tools failing schema validation and Pack tools returning `tool_invalid_arguments`. Up to 3 consecutive invalid-argument rounds for a tool return the error to the model so it can correct its arguments. On the fourth consecutive round where that tool fails argument validation, `models.loop` aborts with a `tool` error (`tool_invalid_arguments`) naming the tool, the limit, and the latest error, leaving the aborted round uncommitted in `messages`.
+
+Multiple invalid calls to the same tool in a single parallel round count as one invalid-argument round for that tool, so one bad batch never exhausts the retry budget before the model sees the error. A round in which a tool passes argument validation with no invalid-argument failures for that tool resets its counter to zero, while a round containing both valid and invalid calls to the same tool counts as an invalid round for that tool. Each `models.loop` call starts with fresh counters.
+
+Capping consecutive invalid-argument retries per tool stops a stuck model from burning through the full loop iteration budget repeating malformed calls, while giving it enough attempts to recover from ordinary schema mistakes.
+
 ### The loop appends queued messages before each request and reads the inbox once more after its final reply
 
 A chain's inbox can receive a message while its loop runs ([Tasks and fanout](tasks-and-fanout.md)). Before each round, the Engine answers the loop with the queued messages, and the loop appends each as a user record under a line such as `This message arrived while you were working:`. After its final reply the loop reads the inbox once more, and a message there starts another round. A loop that has used its last round returns, and the message waits for the chain's next read.
