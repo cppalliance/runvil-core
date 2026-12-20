@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use crate::db::{Db, Stored, utf8};
 use crate::error::JournalError;
+use crate::inspect::{MaterializedFiles, RunInfo, materialize_records};
 use crate::session::{DbLock, Holder, LockFile, Resumed, Session, own};
 
 /// Cutoff point in a prior run where a forked replay switches to live execution.
@@ -123,6 +124,41 @@ impl Journal {
     /// Returns [`JournalError`] if querying the database fails.
     pub async fn has_runs(&self) -> Result<bool, JournalError> {
         Ok(self.db.lock().await.latest()?.is_some())
+    }
+
+    /// Lists summary metadata for every run stored in the journal, ordered by
+    /// ascending run id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if querying the database fails.
+    pub async fn runs(&self) -> Result<Vec<RunInfo>, JournalError> {
+        self.db.lock().await.list_runs()
+    }
+
+    /// Returns summary metadata for one run.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if `run` is unknown or querying fails.
+    pub async fn run_info(&self, run: RunId) -> Result<RunInfo, JournalError> {
+        self.db.lock().await.run_info(run.get())
+    }
+
+    /// Reconstructs every prompt store and virtual tool filesystem from `run`'s
+    /// recorded `Vfs` effects up to `up_to_seq` (exclusive record count, or the
+    /// entire run when `None`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if `run` is unknown or reading records fails.
+    pub async fn materialize(
+        &self,
+        run: RunId,
+        up_to_seq: Option<usize>,
+    ) -> Result<MaterializedFiles, JournalError> {
+        let records = self.records(run).await?;
+        Ok(materialize_records(&records, up_to_seq))
     }
 
     /// Returns all records stored for `run`.

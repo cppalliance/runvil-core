@@ -14,7 +14,10 @@ use runvil::model::{
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, ToolContext};
 use runvil::{BoxFuture, Error, Harness, Host, Timestamp, ToolId, ToolInfo, ToolOutput};
-use runvil_journal::{ForkPoint, Journal, JournalError, Launch, RecordObserver, StopCondition};
+use runvil_journal::{
+    ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, StopCondition,
+    section_timeline,
+};
 use serde_json::{Value, json};
 
 use crate::support::{MODEL, journal_path, remove};
@@ -529,6 +532,9 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
     assert_eq!(journal.records(report1.run_id).await.unwrap(), run1_records);
     let run2_records = journal.records(report2.run_id).await.unwrap();
     assert!(run2_records.len() > 5);
+    let run2_info = journal.run_info(report2.run_id).await.unwrap();
+    assert_eq!(run2_info.parent_run_id, Some(report1.run_id));
+    assert!(run2_info.replayed_records > 0);
 
     drop(session1);
     drop(session2);
@@ -626,6 +632,131 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
     drop(s1);
     drop(s2);
     drop(s3);
+    drop(journal);
+    remove(&path);
+}
+
+#[tokio::test]
+async fn materializes_stores_exports_to_disk_and_reports_run_info_and_timeline() {
+    let path = journal_path("debug_materialize_and_inspect");
+    let journal = Journal::open(&path).await.unwrap();
+
+    // Parent prompt writes store files and executes a child prompt with its own isolated store.
+    let parent_src = "\
+---
+name: parent
+description: Parent with child store
+runvil: 0
+prompts: [child.md]
+---
+
+## Stage1
+
+```lua
+store.write('drafts/plan.md', 'v1')
+store.append('drafts/plan.md', '\\nv2')
+store.str_replace('drafts/plan.md', 'v2', 'v2-final')
+local child_out = execute('child.md', {})
+store.write('summary.md', child_out)
+```
+
+## Stage2
+
+```lua
+store.write('final.md', store.read('summary.md') .. ':done')
+return store.read('final.md')
+```
+";
+    let child_src = "\
+---
+name: child
+description: Child prompt
+runvil: 0
+---
+
+## Run
+
+```lua
+store.write('child_note.md', 'from-child')
+return store.read('child_note.md')
+```
+";
+    let mut prompts = runvil::harness::PromptSet::new();
+    prompts.insert("parent.md", parent_src);
+    prompts.insert("child.md", child_src);
+
+    let session = journal.start(Launch {
+        prompt: String::from("parent.md"),
+        args: String::from("{}"),
+        model: None,
+    });
+    let (broker, _) = CountingBroker::new();
+    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let wrap = session.clone();
+    let host = Host::builder(Arc::new(prompts))
+        .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
+        .build();
+    let parsed = host.parse("parent.md").unwrap();
+    let harness = Harness::new(host, parsed, setup);
+    session.bind_control(harness.control()).unwrap();
+
+    let report = harness.run().await.unwrap();
+    assert_eq!(report.result.unwrap(), "from-child:done");
+
+    // Inspect runs list and run_info.
+    let runs = journal.runs().await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, report.run_id);
+    assert_eq!(runs[0].status, RunStatus::Completed);
+    assert_eq!(runs[0].parent_run_id, None);
+    assert_eq!(runs[0].replayed_records, 0);
+    assert!(runs[0].ended_at.is_some());
+    assert!(runs[0].record_count > 0);
+    let info = journal.run_info(report.run_id).await.unwrap();
+    assert_eq!(info, runs[0]);
+
+    // Check section timeline and time-travel materialization at end of Stage1.
+    let records = journal.records(report.run_id).await.unwrap();
+    let timeline = section_timeline(&records);
+    let stage1 = timeline
+        .iter()
+        .find(|span| span.task_id == "0" && span.section == "Stage1")
+        .expect("Stage1 span");
+    assert!(stage1.store_writes >= 4);
+    let stage1_end = stage1.end_seq.expect("Stage1 finished") + 1;
+
+    let at_stage1 = journal
+        .materialize(report.run_id, Some(stage1_end))
+        .await
+        .unwrap();
+    assert_eq!(at_stage1.stores["0"]["drafts/plan.md"], b"v1\nv2-final");
+    assert_eq!(at_stage1.stores["0"]["summary.md"], b"from-child");
+    assert!(!at_stage1.stores["0"].contains_key("final.md"));
+
+    // Full materialization includes Stage2 and child store.
+    let full = journal.materialize(report.run_id, None).await.unwrap();
+    assert_eq!(full.stores["0"]["final.md"], b"from-child:done");
+    let child_store = full
+        .stores
+        .iter()
+        .find(|(chain, _)| chain.as_str() != "0")
+        .expect("child store should exist");
+    assert_eq!(child_store.1["child_note.md"], b"from-child");
+
+    // Export to disk and verify exported files exist with exact content.
+    let dump_dir = path.parent().unwrap().join("exported");
+    let exported = full.export(&dump_dir).unwrap();
+    assert!(exported.len() >= 4);
+    assert_eq!(
+        std::fs::read_to_string(dump_dir.join("store/0/drafts/plan.md")).unwrap(),
+        "v1\nv2-final"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dump_dir.join("store/0/final.md")).unwrap(),
+        "from-child:done"
+    );
+
+    drop(session);
     drop(journal);
     remove(&path);
 }
