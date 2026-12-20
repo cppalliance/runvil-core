@@ -1,0 +1,299 @@
+use std::fs::{self, OpenOptions};
+use std::io;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use runvil::harness::{Record, RunId};
+use serde_json::Value;
+use tokio::runtime::Handle;
+use tokio::sync::Mutex;
+
+use crate::db::{Db, utf8};
+use crate::error::JournalError;
+use crate::session::{DbLock, Holder, LockFile, Resumed, Session, own};
+
+/// Prompt launch parameters persisted with a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// Entry prompt reference.
+    pub prompt: String,
+    /// Prompt arguments string.
+    pub args: String,
+    /// Optional model identifier.
+    pub model: Option<String>,
+}
+
+/// Persistent SQLite/Turso journal of runs and their recorded effects.
+#[derive(Debug, Clone)]
+pub struct Journal {
+    db: Arc<Mutex<Db>>,
+    writer: Arc<DbLock>,
+    lock: LockFile,
+}
+
+impl Journal {
+    /// Opens or creates a journal at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if the path is invalid or the database cannot be opened.
+    pub async fn open(path: &Path) -> Result<Journal, JournalError> {
+        let (opened, lock) = Self::prepare_async(path, true).await?.ok_or_else(|| {
+            JournalError::Corrupt("journal path missing after creation".to_owned())
+        })?;
+        let db = Db::open(&opened)?;
+        let writer = db.connect()?;
+        Ok(Journal {
+            db: Arc::new(Mutex::new(db)),
+            writer: Arc::new(DbLock::new(writer)),
+            lock,
+        })
+    }
+
+    /// Opens an existing journal at `path` without creating files or tables.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if the path is invalid or the database cannot be opened.
+    pub async fn open_existing(path: &Path) -> Result<Option<Journal>, JournalError> {
+        let Some((opened, lock)) = Self::prepare_async(path, false).await? else {
+            return Ok(None);
+        };
+        let Some(db) = Db::open_existing(&opened)? else {
+            return Ok(None);
+        };
+        let writer = db.connect()?;
+        Ok(Some(Journal {
+            db: Arc::new(Mutex::new(db)),
+            writer: Arc::new(DbLock::new(writer)),
+            lock,
+        }))
+    }
+
+    /// Returns the latest run if it has not ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if querying the database fails.
+    pub async fn unfinished(&self) -> Result<Option<(RunId, Launch)>, JournalError> {
+        let latest = self.db.lock().await.latest()?;
+        Ok(latest
+            .filter(|run| !run.ended)
+            .map(|run| (RunId::from_raw(run.id), run.launch)))
+    }
+
+    /// Returns whether the journal contains any run row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if querying the database fails.
+    pub async fn has_runs(&self) -> Result<bool, JournalError> {
+        Ok(self.db.lock().await.latest()?.is_some())
+    }
+
+    /// Returns all records stored for `run`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if `run` is unknown or reading records fails.
+    pub async fn records(&self, run: RunId) -> Result<Vec<Record>, JournalError> {
+        let mut db = self.db.lock().await;
+        db.run(run.get())?;
+        Ok(db
+            .records(run.get())?
+            .into_iter()
+            .map(|stored| stored.record)
+            .collect::<Vec<_>>())
+    }
+
+    /// Returns the payload of the first matching event for `run`, `task_id`, and `kind`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if querying or decoding the event fails.
+    pub async fn first_event(
+        &self,
+        run: RunId,
+        task_id: &str,
+        kind: &str,
+    ) -> Result<Option<Value>, JournalError> {
+        self.db.lock().await.first_event(run.get(), task_id, kind)
+    }
+
+    /// Scans matching events for `run`, `task_id`, and `kind` in order until `pick` returns `Some`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if querying or decoding an event fails.
+    pub async fn find_event<T>(
+        &self,
+        run: RunId,
+        task_id: &str,
+        kind: &str,
+        pick: impl FnMut(&Value) -> Option<T>,
+    ) -> Result<Option<T>, JournalError> {
+        self.db
+            .lock()
+            .await
+            .find_event(run.get(), task_id, kind, pick)
+    }
+
+    /// Marks `run` as failed with `reason`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if the lock cannot be acquired, `run` is unknown, or updating fails.
+    pub async fn abandon(&self, run: RunId, reason: &str) -> Result<(), JournalError> {
+        let _owned = own(self.lock.clone()).await?;
+        let mut db = self.db.lock().await;
+        db.run(run.get())?;
+        db.end(run.get(), "failed", reason)
+    }
+
+    /// Creates a new recording session for `launch`.
+    #[must_use]
+    pub fn start(&self, launch: Launch) -> Session {
+        Session::new(Arc::clone(&self.writer), self.lock.clone(), launch, None)
+    }
+
+    /// Opens a replay session for an unfinished `run`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if the lock cannot be acquired, `run` is unknown or ended, or stored rows are corrupt.
+    pub async fn resume(&self, run: RunId) -> Result<Session, JournalError> {
+        let _reading = own(self.lock.clone()).await?;
+        let mut db = self.db.lock().await;
+        let row = db.run(run.get())?;
+        if row.ended {
+            return Err(JournalError::RunEnded(row.id));
+        }
+        let seed = row.seed()?;
+        let records = db.records(row.id)?;
+        let stops = db.stops(row.id)?;
+        drop(db);
+        if let Some(stop) = stops
+            .iter()
+            .find(|stop| usize::try_from(stop.after).map_or(true, |after| after > records.len()))
+        {
+            return Err(JournalError::Corrupt(format!(
+                "expected a stop after at most the run's {} records, found one after record {}",
+                records.len(),
+                stop.after
+            )));
+        }
+        Ok(Session::new(
+            Arc::clone(&self.writer),
+            self.lock.clone(),
+            row.launch,
+            Some(Resumed {
+                run: row.id,
+                started_at: row.started_at,
+                seed,
+                records,
+                stops,
+            }),
+        ))
+    }
+
+    async fn prepare_async(
+        path: &Path,
+        create: bool,
+    ) -> Result<Option<(PathBuf, LockFile)>, JournalError> {
+        let owned = path.to_path_buf();
+        let Ok(runtime) = Handle::try_current() else {
+            // lint-allow(blocking-transitive): fallback only runs when no Tokio runtime is active
+            return Self::prepare(&owned, create);
+        };
+        runtime
+            .spawn_blocking(move || Self::prepare(&owned, create))
+            .await
+            .map_err(|source| JournalError::Io {
+                context: format!("prepare {}", path.display()),
+                source: io::Error::other(source),
+            })?
+    }
+
+    fn prepare(path: &Path, create: bool) -> Result<Option<(PathBuf, LockFile)>, JournalError> {
+        static MEMORY: AtomicU64 = AtomicU64::new(0);
+        if in_memory(path) {
+            if !create {
+                return Ok(None);
+            }
+            let lock = LockFile {
+                path: None,
+                id: Some(Holder::Memory(MEMORY.fetch_add(1, Ordering::Relaxed))),
+            };
+            return Ok(Some((path.to_path_buf(), lock)));
+        }
+        utf8(path)?;
+        let Some(resolved) = resolve(path, create)? else {
+            return Ok(None);
+        };
+        let mut lock = resolved.clone().into_os_string();
+        lock.push("-lck");
+        let id = file_id(&resolved);
+        let lock = LockFile {
+            path: Some(PathBuf::from(lock)),
+            id,
+        };
+        let opened = if resolved.to_str().is_some() {
+            resolved
+        } else {
+            path.to_path_buf()
+        };
+        Ok(Some((opened, lock)))
+    }
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<Holder> {
+    fs::metadata(path)
+        // lint-allow(swallowed-error): absent file identity falls back to OS file lock alone
+        .ok()
+        .map(|metadata| Holder::File(metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_path: &Path) -> Option<Holder> {
+    None
+}
+
+fn in_memory(path: &Path) -> bool {
+    path.as_os_str() == ":memory:"
+}
+
+fn resolve(path: &Path, create: bool) -> Result<Option<PathBuf>, JournalError> {
+    let failed = |source| JournalError::Io {
+        context: format!("resolve {}", path.display()),
+        source,
+    };
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            if !create && metadata.len() == 0 {
+                return Ok(None);
+            }
+        }
+        Ok(_) => {
+            return Err(failed(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "journal path is not a regular file",
+            )));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(failed)?;
+        }
+        Err(error) => return Err(failed(error)),
+    }
+    fs::canonicalize(path).map(Some).map_err(failed)
+}
