@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use regex::{Regex, RegexBuilder};
+use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::tools::{OutputTrust, ToolId, ToolOutput};
 use runvil_lua::{
@@ -24,6 +25,7 @@ use super::{CallSite, ChainIndex, Continuation, Scheduler, ToolCallContinuation,
 use crate::execute::run::{Effect, ToolCallOrigin, ToolCaller};
 use crate::execute::scope::PATTERN_LIMIT;
 use crate::execute::section_context::AdhocCall;
+use crate::schema::{REGEX_SIZE_LIMIT, json_kind, validate_arguments};
 use crate::{Error, Result, error};
 
 /// The error for a name that resolves to no tool in the run: the name and
@@ -273,44 +275,89 @@ impl Scheduler {
         result: std::result::Result<ToolOutput, runvil_engine_types::error::Error>,
     ) -> Result<ToolCallOutcome> {
         let chain = &mut self.chains[id];
-        let emitter = chain.ctx.emitter();
-        let section = chain.section_name();
-        let nonce = chain.ctx.nonce();
-        let vendor = chain.ctx.tool_set().vendor_for(call.binding.id());
+        let section = chain.section_name().to_owned();
+        let vendor = chain
+            .ctx
+            .tool_set()
+            .vendor_for(call.binding.id())
+            .map(str::to_owned);
         match call.site {
             CallSite::Model { call_id, .. } | CallSite::Batch { call_id, .. } => {
+                let generation = chain.frame()?.vm().active_loop_generation();
+                if let Some(generation) = generation {
+                    match &result {
+                        Err(failure) if failure.code == ErrorCode::ToolInvalidArguments => {
+                            let latest = if failure.prose.is_empty() {
+                                failure.message.as_str()
+                            } else {
+                                failure.prose.as_str()
+                            };
+                            if let Err(exhausted) = chain.frame_mut()?.record_invalid_arguments(
+                                generation,
+                                call.report.turn,
+                                call.binding.id(),
+                                call.binding.alias(),
+                                latest,
+                            ) {
+                                chain
+                                    .ctx
+                                    .emitter()
+                                    .report(&section, event_lifecycle::TOOL_CALL_FAILED);
+                                return Err(exhausted);
+                            }
+                        }
+                        Err(failure)
+                            if matches!(
+                                failure.code,
+                                ErrorCode::Canceled | ErrorCode::Internal
+                            ) => {}
+                        _ => {
+                            chain.frame_mut()?.record_valid_arguments(
+                                generation,
+                                call.report.turn,
+                                call.binding.id(),
+                            );
+                        }
+                    }
+                }
+                let emitter = chain.ctx.emitter();
+                let nonce = chain.ctx.nonce();
                 let report = ModelCall {
                     call_id,
                     turn: call.report.turn,
                 };
                 prepare_model_dispatch(
                     &call.binding,
-                    vendor,
+                    vendor.as_deref(),
                     result,
                     nonce,
                     emitter,
-                    section,
+                    &section,
                     &report,
                 )
                 .map(|outcome| ToolCallOutcome::Plain(outcome.into_content()))
             }
-            CallSite::Script => match prepare_dispatch(
-                &call.binding,
-                vendor,
-                result,
-                nonce,
-                emitter,
-                section,
-                call.report,
-            ) {
-                Ok(outcome) => {
-                    if outcome.listing() {
-                        chain.frame_mut()?.mark_listing();
+            CallSite::Script => {
+                let emitter = chain.ctx.emitter();
+                let nonce = chain.ctx.nonce();
+                match prepare_dispatch(
+                    &call.binding,
+                    vendor.as_deref(),
+                    result,
+                    nonce,
+                    emitter,
+                    &section,
+                    call.report,
+                ) {
+                    Ok(outcome) => {
+                        if outcome.listing() {
+                            chain.frame_mut()?.mark_listing();
+                        }
+                        Ok(outcome.into_outcome())
                     }
-                    Ok(outcome.into_outcome())
+                    Err(failure) => Err(failure),
                 }
-                Err(failure) => Err(failure),
-            },
+            }
         }
     }
 
@@ -385,14 +432,65 @@ impl Scheduler {
         site: CallSite,
     ) -> Result<Option<Answer>> {
         let chain = &mut self.chains[id];
-        let report = ScriptReport {
-            turn: chain.call_turn(&site),
-        };
+        let turn = chain.call_turn(&site);
         let counted = binding.id().to_string();
         chain.section_call_counts()?.increment(&counted)?;
+        if let Err(errors) = validate_arguments(binding.schema(), &args) {
+            let section = chain.section_name().to_owned();
+            let detail = format!(
+                "Invalid arguments for '{}': {errors}. Fix the arguments and call the tool again.",
+                binding.alias()
+            );
+            match site {
+                CallSite::Script => {
+                    chain
+                        .ctx
+                        .emitter()
+                        .report(&section, event_lifecycle::TOOL_CALL_FAILED);
+                    return Err(error::make_adhoc_invalid_arguments_error(
+                        binding.alias(),
+                        detail,
+                    ));
+                }
+                CallSite::Model { call_id, .. } | CallSite::Batch { call_id, .. } => {
+                    chain
+                        .ctx
+                        .emitter()
+                        .report(&section, event_lifecycle::TOOL_CALL_FAILED);
+                    if let Some(generation) = chain.frame()?.vm().active_loop_generation() {
+                        chain.frame_mut()?.record_invalid_arguments(
+                            generation,
+                            turn,
+                            binding.id(),
+                            binding.alias(),
+                            &errors,
+                        )?;
+                    }
+                    chain.ctx.emitter().tool_result(
+                        &section,
+                        turn,
+                        &call_id,
+                        binding.alias(),
+                        binding.id(),
+                        None,
+                        &detail,
+                        OutputTrust::Trusted,
+                    );
+                    return Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Plain(detail))));
+                }
+            }
+        }
+        let report = ScriptReport { turn };
         let call_id = match site {
             CallSite::Script => None,
-            CallSite::Model { call_id, .. } | CallSite::Batch { call_id, .. } => Some(call_id),
+            CallSite::Model { call_id, .. } | CallSite::Batch { call_id, .. } => {
+                if let Some(generation) = chain.frame()?.vm().active_loop_generation() {
+                    chain
+                        .frame_mut()?
+                        .record_valid_arguments(generation, turn, binding.id());
+                }
+                Some(call_id)
+            }
         };
         chain.frame_mut()?.push_adhoc_call(AdhocCall {
             tool: binding.id().clone(),
@@ -645,10 +743,6 @@ fn dynamic_target<'a>(
     }
 }
 
-/// Compiled NFA and DFA size ceiling for model-supplied `GetDynamicTools`
-/// regexes, so a short nested-repetition pattern cannot stall the step thread.
-const REGEX_SIZE_LIMIT: usize = 256 * 1024;
-
 /// Compiles a search's `pattern`, or the refusal for one past
 /// [`PATTERN_LIMIT`] characters, past [`REGEX_SIZE_LIMIT`], or that is no
 /// regex.
@@ -694,16 +788,4 @@ fn listing(listed: &impl Serialize) -> Result<Discovered> {
     serde_json::to_string(listed)
         .map(Discovered::Listing)
         .map_err(|_| error::make_internal_error("a discovery listing serializes"))
-}
-
-/// The JSON type of `value`, for a refusal.
-fn json_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
 }

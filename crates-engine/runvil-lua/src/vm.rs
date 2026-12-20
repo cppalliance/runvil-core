@@ -2,7 +2,7 @@
 //! shim installation, block coroutines, and state reads.
 
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::thread::ThreadStatus;
@@ -113,6 +113,7 @@ pub struct SectionVm<S = Injected> {
     jump_slot: Arc<Mutex<Option<Jump>>>,
     adhoc_handler_depth: Arc<AtomicU32>,
     loop_running: Arc<AtomicBool>,
+    loop_generation: Arc<AtomicU64>,
     library_load_depth: Arc<AtomicU32>,
     library_programs: Arc<Mutex<Vec<LuaProgram>>>,
     block_programs: Mutex<Vec<LuaProgram>>,
@@ -146,6 +147,7 @@ impl SectionVm<Uninjected> {
             jump_slot: Arc::new(Mutex::new(None)),
             adhoc_handler_depth: Arc::new(AtomicU32::new(0)),
             loop_running,
+            loop_generation: Arc::new(AtomicU64::new(0)),
             library_load_depth: Arc::new(AtomicU32::new(0)),
             library_programs: Arc::new(Mutex::new(Vec::new())),
             block_programs: Mutex::new(Vec::new()),
@@ -275,6 +277,7 @@ impl SectionVm<Uninjected> {
             jump_slot,
             adhoc_handler_depth,
             loop_running,
+            loop_generation,
             library_load_depth,
             library_programs,
             block_programs,
@@ -291,6 +294,7 @@ impl SectionVm<Uninjected> {
             jump_slot,
             adhoc_handler_depth,
             loop_running,
+            loop_generation,
             library_load_depth,
             library_programs,
             block_programs,
@@ -434,8 +438,18 @@ impl SectionVm {
             &self.state.selection,
             &self.adhoc_handler_depth,
             &self.loop_running,
+            &self.loop_generation,
             &self.cancel_hook,
         )
+    }
+
+    /// Returns the active `models.loop` call's generation when a loop is
+    /// currently running on this VM, or `None` outside `models.loop`.
+    #[must_use]
+    pub fn active_loop_generation(&self) -> Option<u64> {
+        self.loop_running
+            .load(Ordering::Relaxed)
+            .then(|| self.loop_generation.load(Ordering::Relaxed))
     }
 
     /// Installs Runvil's `require` as a persistent global.

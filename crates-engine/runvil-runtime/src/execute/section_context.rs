@@ -18,6 +18,7 @@
 //! The run-scoped inputs (bindings, models, limits, the shared tools)
 //! arrive through the [`ChainState`].
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -119,6 +120,97 @@ pub(super) struct AdhocCall {
     pub(super) listing: bool,
 }
 
+/// Default cap on consecutive invalid-argument rounds per tool inside one
+/// `models.loop` call: up to 3 consecutive rounds return the error to the
+/// model, and the 4th aborts the loop.
+const DEFAULT_INVALID_ARG_RETRIES: usize = 3;
+
+/// Per-tool argument-validation status accumulated within one model turn.
+#[derive(Default)]
+struct TurnToolStatus {
+    had_valid: bool,
+    had_invalid: bool,
+}
+
+/// Tracks consecutive invalid-argument turns per tool for the active
+/// `models.loop` call on a [`SectionContext`].
+///
+/// Resets whenever a new `models.loop` generation begins. Within one turn,
+/// multiple invalid calls to the same tool count once; at the turn boundary,
+/// any invalid-argument failure increments that tool's counter by 1, while
+/// valid calls with zero invalid-argument failures reset it to 0.
+struct InvalidArgTracker {
+    max_retries: usize,
+    generation: Option<u64>,
+    current_turn: Option<u32>,
+    prior: BTreeMap<ToolId, usize>,
+    turn_seen: BTreeMap<ToolId, TurnToolStatus>,
+}
+
+impl Default for InvalidArgTracker {
+    fn default() -> Self {
+        Self {
+            max_retries: DEFAULT_INVALID_ARG_RETRIES,
+            generation: None,
+            current_turn: None,
+            prior: BTreeMap::new(),
+            turn_seen: BTreeMap::new(),
+        }
+    }
+}
+
+impl InvalidArgTracker {
+    fn align(&mut self, generation: u64, turn: u32) {
+        if self.generation != Some(generation) {
+            self.generation = Some(generation);
+            self.current_turn = Some(turn);
+            self.prior.clear();
+            self.turn_seen.clear();
+            return;
+        }
+        if self.current_turn != Some(turn) {
+            self.flush_turn();
+            self.current_turn = Some(turn);
+        }
+    }
+
+    fn flush_turn(&mut self) {
+        for (tool, status) in std::mem::take(&mut self.turn_seen) {
+            if status.had_invalid {
+                *self.prior.entry(tool).or_insert(0) += 1;
+            } else if status.had_valid {
+                self.prior.remove(&tool);
+            }
+        }
+    }
+
+    fn record_valid(&mut self, generation: u64, turn: u32, tool: &ToolId) {
+        self.align(generation, turn);
+        self.turn_seen.entry(tool.clone()).or_default().had_valid = true;
+    }
+
+    fn record_invalid(
+        &mut self,
+        generation: u64,
+        turn: u32,
+        tool: &ToolId,
+        alias: &str,
+        latest: &str,
+    ) -> Result<()> {
+        self.align(generation, turn);
+        self.turn_seen.entry(tool.clone()).or_default().had_invalid = true;
+        let consecutive = self.prior.get(tool).copied().unwrap_or(0) + 1;
+        if consecutive > self.max_retries {
+            return Err(error::make_tool_invalid_arguments_exhausted_error(
+                alias,
+                self.max_retries,
+                latest,
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// One section entry's owned frame within a run.
 ///
 /// The frame is born at a section entry and dies at its teardown. One
@@ -150,6 +242,9 @@ pub(super) struct SectionContext {
     /// handler that calls another adhoc tool opens a nested entry, and
     /// each `adhoc_tool_done` closes the innermost.
     adhoc_calls: Vec<AdhocCall>,
+    /// Per-tool consecutive invalid-argument retry tracker for the active
+    /// `models.loop` call in this section.
+    invalid_arg_retries: InvalidArgTracker,
     /// The frame's reporting handles: the chain's own, so every report
     /// the frame makes - the teardown boundary, the completion - is
     /// stamped with the chain's task.
@@ -250,6 +345,7 @@ impl SectionContext {
             counts: None,
             frozen_seeded: false,
             adhoc_calls: Vec::new(),
+            invalid_arg_retries: InvalidArgTracker::default(),
             reporting: ctx.reporting().clone(),
         })
     }
@@ -387,6 +483,31 @@ impl SectionContext {
         if let Some(call) = self.adhoc_calls.last_mut() {
             call.listing = true;
         }
+    }
+
+    /// Records a call to `tool` in `turn` of `models.loop` `generation` that
+    /// passed argument validation.
+    pub(super) fn record_valid_arguments(&mut self, generation: u64, turn: u32, tool: &ToolId) {
+        self.invalid_arg_retries
+            .record_valid(generation, turn, tool);
+    }
+
+    /// Records an invalid-argument failure for `tool` (wire name `alias`) in
+    /// `turn` of `models.loop` `generation`.
+    ///
+    /// # Errors
+    /// Returns [`ErrorCode::ToolInvalidArguments`](runvil_engine_types::error::ErrorCode::ToolInvalidArguments)
+    /// when `tool` exceeds the per-tool consecutive invalid-argument retry cap.
+    pub(super) fn record_invalid_arguments(
+        &mut self,
+        generation: u64,
+        turn: u32,
+        tool: &ToolId,
+        alias: &str,
+        latest: &str,
+    ) -> Result<()> {
+        self.invalid_arg_retries
+            .record_invalid(generation, turn, tool, alias, latest)
     }
 }
 

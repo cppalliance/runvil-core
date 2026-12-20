@@ -25,6 +25,7 @@
 
 mod error;
 mod execute;
+mod schema;
 mod section_path;
 mod subst;
 #[cfg(any(test, feature = "test-support"))]

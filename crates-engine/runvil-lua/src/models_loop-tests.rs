@@ -2,7 +2,7 @@
 //! both entries' argument checks, the envelope failure, the chat answer's
 //! userdata, and each step's action.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, MultiValue, Value};
@@ -96,9 +96,10 @@ fn install_section_list(lua: &Lua) -> MessageList {
 /// flag. The guard and the section's list must already be installed.
 fn begin_with_flag(lua: &Lua, max_rounds: usize) -> (Function, Arc<AtomicBool>) {
     let running = Arc::new(AtomicBool::new(false));
+    let generation = Arc::new(AtomicU64::new(0));
     let selection = Arc::new(Mutex::new(None));
     let hook = CancelHook::default();
-    let begin = loop_begin(lua, max_rounds, &selection, &running, &hook).unwrap();
+    let begin = loop_begin(lua, max_rounds, &selection, &running, &generation, &hook).unwrap();
     (begin, running)
 }
 
@@ -182,8 +183,17 @@ fn a_running_loop_refuses_another_until_its_step_ends_or_fails() {
     let lua = Lua::new();
     install_section_list(&lua);
     let (begin, running) = begin_with_flag(&lua, 2);
+    let generation = Arc::new(AtomicU64::new(0));
     let selection = Arc::new(Mutex::new(None));
-    let capped = loop_begin(&lua, 0, &selection, &running, &CancelHook::default()).unwrap();
+    let capped = loop_begin(
+        &lua,
+        0,
+        &selection,
+        &running,
+        &generation,
+        &CancelHook::default(),
+    )
+    .unwrap();
     let flag = Arc::clone(&running);
     let is_running = lua
         .create_function(move |_, ()| Ok(flag.load(Ordering::Relaxed)))

@@ -307,3 +307,39 @@ pub(crate) fn make_model_only_tool_error(name: &str, id: &str) -> Error {
         name,
     )
 }
+
+/// A script `tools.call` to an adhoc tool whose arguments failed schema
+/// validation.
+pub(crate) fn make_adhoc_invalid_arguments_error(alias: &str, detail: String) -> Error {
+    with_fact(
+        Error::new(
+            ErrorCode::ToolInvalidArguments,
+            format!("tool call failure: {detail}"),
+            detail,
+        ),
+        ErrorFact::Name,
+        alias,
+    )
+}
+
+/// A `models.loop` call aborted because `alias` failed argument validation
+/// past `limit` consecutive retries.
+pub(crate) fn make_tool_invalid_arguments_exhausted_error(
+    alias: &str,
+    limit: usize,
+    latest: &str,
+) -> Error {
+    let text = format!(
+        "tool {alias:?} failed argument validation past the retry limit of {limit} \
+         consecutive retries; latest error: {latest}"
+    );
+    with_fact(
+        with_fact(
+            Error::new(ErrorCode::ToolInvalidArguments, text.clone(), text),
+            ErrorFact::Name,
+            alias,
+        ),
+        ErrorFact::Limit,
+        limit,
+    )
+}

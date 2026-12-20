@@ -23,7 +23,7 @@
 //! coroutine, then yields `adhoc_tool_done` with the outcome for the
 //! driver to report, and finally returns the text or raises.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mlua::{Function, Lua, LuaSerdeExt, StdLib, Table, Value};
@@ -227,6 +227,7 @@ pub(crate) fn install_shims(
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     adhoc_handler_depth: &Arc<AtomicU32>,
     loop_running: &Arc<AtomicBool>,
+    loop_generation: &Arc<AtomicU64>,
     cancel_hook: &CancelHook,
 ) -> Result<()> {
     lua.load_std_libs(StdLib::COROUTINE).map_err(map_lua)?;
@@ -277,6 +278,7 @@ pub(crate) fn install_shims(
         max_tool_iterations,
         selection,
         loop_running,
+        loop_generation,
         cancel_hook,
     )?;
     let compact_begin = crate::models_loop::compact_begin(lua, selection, loop_running)?;

@@ -167,6 +167,14 @@ The handler runs in the coroutine of the Lua block that called it, and the Engin
 
 A handler that Rust called outside any coroutine would fail at every `store` call. Inside the block's coroutine, the handler's calls yield the same way as the block's own calls, and a chain needs only one coroutine.
 
+### The Engine validates adhoc tool arguments against the tool's parameter schema before running the handler
+
+Before invoking an adhoc handler, the Engine checks the call's JSON arguments against the tool's parameter schema. Standard JSON Schema rules apply: types (including union type arrays and exact whole-float integer matching), `nullable`, `properties`, `required`, `additionalProperties` when declared, `items`, `enum`, `const`, numeric bounds, string length and pattern bounds, array item bounds, `anyOf`, `oneOf`, and a nesting depth cap. Because short-form and omitted parameter definitions leave `additionalProperties` unset, extra fields are accepted unless a full JSON Schema explicitly sets `additionalProperties: false` or a sub-schema.
+
+On a script `tools.call`, invalid arguments raise a `tool` error (`tool_invalid_arguments`) immediately without invoking the handler. On a model call, whether direct or through `CallDynamicTool`, invalid arguments skip the handler and return a trusted correction message naming the tool and the field errors so the model can fix its arguments, while valid sibling calls in the same round still run.
+
+Checking arguments in the Engine keeps malformed model calls from triggering raw Lua runtime errors inside prompt handlers and lets the model self-correct within the loop's invalid-argument retry cap ([Model calls and conversations](models-and-conversations.md)), while preserving immediate failure for script calls that the prompt author wrote.
+
 ### A failing adhoc handler raises at `models.loop`
 
 When a handler raises an error, the Engine raises the same value at the place the tool was called. For a call the model made, that place is `models.loop`, so the loop ends unless the prompt wraps it in `pcall`. The Engine raises the value unaltered so that a structured error table still has its `kind`. The Engine sends a successful result to the model as written, marked trusted, because the prompt author wrote the handler. The exception is a handler whose own `tools.call` read an untrusted tool listing: the Engine wraps that handler's result and marks it untrusted. `mcp/get_dynamic_tools` is flagged `describes_tools` and returns untrusted output for all callers, so Lua scripts still read raw JSON while any adhoc handler that calls it has its return text wrapped in the untrusted envelope (see Trust of tool output).
