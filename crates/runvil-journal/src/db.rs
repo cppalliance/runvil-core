@@ -140,9 +140,18 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) fn end(&mut self, run: i64, status: &str, result: &str) -> Result<(), JournalError> {
+    pub(crate) fn end(
+        &mut self,
+        run: i64,
+        status: &str,
+        result: &str,
+        paused_at_seq: Option<u64>,
+    ) -> Result<(), JournalError> {
         let conn = self.lock_conn();
-        let changed = conn.execute(UPDATE_RUN_ENDED, params![run, now_ms(), status, result])?;
+        let changed = conn.execute(
+            UPDATE_RUN_ENDED,
+            params![run, now_ms(), status, result, paused_at_seq.map(signed)],
+        )?;
         if changed == 0 {
             return Err(JournalError::RunEnded(run));
         }
@@ -377,15 +386,18 @@ fn open_file_connection(name: &str, create: bool) -> Result<Connection, JournalE
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runs (
-    run_id     INTEGER PRIMARY KEY,
-    prompt     TEXT    NOT NULL,
-    args       TEXT    NOT NULL,
-    model      TEXT,
-    seed       TEXT    NOT NULL,
-    started_at INTEGER NOT NULL,
-    ended_at   INTEGER,
-    status     TEXT    CHECK (status IN ('completed', 'failed', 'canceled')),
-    result     TEXT
+    run_id           INTEGER PRIMARY KEY,
+    prompt           TEXT    NOT NULL,
+    args             TEXT    NOT NULL,
+    model            TEXT,
+    seed             TEXT    NOT NULL,
+    started_at       INTEGER NOT NULL,
+    ended_at         INTEGER,
+    status           TEXT    CHECK (status IN ('completed', 'failed', 'canceled', 'paused')),
+    result           TEXT,
+    parent_run_id    INTEGER REFERENCES runs (run_id),
+    replayed_records INTEGER NOT NULL DEFAULT 0,
+    paused_at_seq    INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS records (
@@ -437,7 +449,7 @@ const INSERT_RECORD: &str = "INSERT INTO records \
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
 const UPDATE_RUN_ENDED: &str = "UPDATE runs SET \
-    ended_at = ?2, status = ?3, result = ?4 \
+    ended_at = ?2, status = ?3, result = ?4, paused_at_seq = ?5 \
     WHERE run_id = ?1 AND ended_at IS NULL";
 
 const UPDATE_RUN_MODEL: &str = "UPDATE runs SET model = ?2 \

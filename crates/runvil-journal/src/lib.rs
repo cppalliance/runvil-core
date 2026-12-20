@@ -8,6 +8,7 @@ compile_error!(
 mod answer;
 mod broker;
 mod db;
+mod debug;
 mod error;
 mod journal;
 mod packs;
@@ -16,6 +17,7 @@ mod session;
 mod timer;
 mod vfs;
 
+pub use debug::{BreakpointHit, RecordObserver, StopCondition};
 pub use error::JournalError;
 pub use journal::{Journal, Launch};
 pub use session::Session;

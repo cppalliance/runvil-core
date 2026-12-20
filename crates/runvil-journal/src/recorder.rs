@@ -1,6 +1,9 @@
+//! `RunRecorder` implementation backed by a [`crate::Session`].
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use runvil::event::Event;
 use runvil::harness::{Record, RunId, RunMeta, RunRecorder, StopAt, make_recorder_error};
 use runvil::{BoxFuture, Error};
 use tokio::task::consume_budget;
@@ -20,6 +23,32 @@ impl JournalRecorder {
             claimed: AtomicBool::new(false),
         }
     }
+
+    async fn record_entry(
+        &self,
+        run: RunId,
+        record: Record,
+        event: Option<&Event>,
+    ) -> Result<(), Error> {
+        match self.shared.observe(&record) {
+            Observed::Replayed { seq } => {
+                self.shared.notify_record(run, seq, &record, event, true);
+                consume_budget().await;
+                Ok(())
+            }
+            Observed::Diverged(difference) => Err(make_recorder_error(difference)),
+            Observed::Live { seq, answer } => {
+                {
+                    let mut db = self.shared.db.lock().await;
+                    db.append(run.get(), seq, &record, answer.as_ref())
+                        .map_err(make_recorder_error)?;
+                }
+                self.shared.notify_record(run, seq, &record, event, false);
+                self.shared.check_breakpoint(seq, &record, event);
+                Ok(())
+            }
+        }
+    }
 }
 
 impl RunRecorder for JournalRecorder {
@@ -29,29 +58,26 @@ impl RunRecorder for JournalRecorder {
                 return Err(make_recorder_error(JournalError::Begun));
             }
             self.claimed.store(true, Ordering::SeqCst);
-            let begun = self.begun(meta).await;
-            if begun.is_err() {
-                self.shared.refuse();
+            let begun = self.begun(&meta).await;
+            match &begun {
+                Ok(run) => self.shared.notify_run_start(*run, &meta),
+                Err(_) => self.shared.refuse(),
             }
             begun
         })
     }
 
     fn append(&self, run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            match self.shared.observe(&record) {
-                Observed::Replayed => {
-                    consume_budget().await;
-                    Ok(())
-                }
-                Observed::Diverged(difference) => Err(make_recorder_error(difference)),
-                Observed::Live { seq, answer } => {
-                    let mut db = self.shared.db.lock().await;
-                    db.append(run.get(), seq, &record, answer.as_ref())
-                        .map_err(make_recorder_error)
-                }
-            }
-        })
+        Box::pin(async move { self.record_entry(run, record, None).await })
+    }
+
+    fn append_event<'a>(
+        &'a self,
+        run: RunId,
+        record: Record,
+        event: &'a Event,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move { self.record_entry(run, record, Some(event)).await })
     }
 
     fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
@@ -71,20 +97,27 @@ impl RunRecorder for JournalRecorder {
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.shared.ending(&result).map_err(make_recorder_error)?;
-            let (status, result) = match result {
-                Ok(text) => ("completed", text),
-                Err(error) if error.is_canceled() => ("canceled", error.located_message()),
-                Err(error) => ("failed", error.located_message()),
+            self.shared.notify_run_end(run, &result);
+            let (status, text, paused_at_seq) = if let Some(hit) = self.shared.breakpoint_hit() {
+                ("paused", hit.reason, Some(hit.pause_seq))
+            } else {
+                match result {
+                    Ok(text) => ("completed", text, None),
+                    Err(error) if error.is_canceled() => {
+                        ("canceled", error.located_message(), None)
+                    }
+                    Err(error) => ("failed", error.located_message(), None),
+                }
             };
             let mut db = self.shared.db.lock().await;
-            db.end(run.get(), status, &result)
+            db.end(run.get(), status, &text, paused_at_seq)
                 .map_err(make_recorder_error)
         })
     }
 }
 
 impl JournalRecorder {
-    async fn begun(&self, meta: RunMeta) -> Result<RunId, Error> {
+    async fn begun(&self, meta: &RunMeta) -> Result<RunId, Error> {
         self.shared.own().await.map_err(make_recorder_error)?;
         let run = if let Some(run) = self.shared.resumed_run() {
             run

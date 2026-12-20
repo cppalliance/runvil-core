@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
+use runvil::event::Event;
 use runvil::harness::{
-    InferenceBroker, Record, RecordKind, RunId, StopAt, Timer, make_recorder_error,
+    InferenceBroker, Record, RecordKind, RunId, RunMeta, StopAt, Timer, make_recorder_error,
 };
 use runvil::model::ModelId;
 use runvil::plugin::PackRegistry;
@@ -29,6 +30,7 @@ use tokio::time::{Instant, Sleep, sleep};
 use crate::answer;
 use crate::broker::JournalBroker;
 use crate::db::{Db, Stored};
+use crate::debug::{BreakpointHit, RecordObserver, StopCondition};
 use crate::error::JournalError;
 use crate::journal::Launch;
 use crate::packs;
@@ -105,6 +107,60 @@ impl Session {
         let harness = Harness::new(host, prompt, setup);
         state.control = Some(harness.control());
         Ok(harness)
+    }
+
+    /// Wraps every Pack currently in `registry` so tool calls and renders
+    /// participate in this session's journal recording and replay.
+    ///
+    /// Pass this inside a final [`runvil::HostBuilder::with_rust_plugin`] step
+    /// after adding C-ABI library or linked Plugins so their Packs are wrapped
+    /// without disturbing the Host's plugin reports.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if any wrapped Pack cannot be re-inserted into the registry.
+    pub fn wrap_packs(&self, registry: &mut PackRegistry) -> Result<(), Error> {
+        let existing = std::mem::replace(registry, PackRegistry::new());
+        *registry = packs::wrap(&self.shared, existing)?;
+        Ok(())
+    }
+
+    /// Binds a [`Harness`]'s [`RunControl`] to this session for callers that
+    /// construct [`Host`] and [`Harness`] directly instead of calling
+    /// [`Session::harness`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if a control handle was already bound on this session.
+    pub fn bind_control(&self, control: RunControl) -> Result<(), Error> {
+        let mut state = self.shared.state();
+        if state.control.is_some() {
+            return Err(make_recorder_error(JournalError::Begun));
+        }
+        state.control = Some(control);
+        Ok(())
+    }
+
+    /// Installs a live breakpoint condition that pauses the run when matched.
+    pub fn set_stop_condition(&self, condition: StopCondition) {
+        self.shared.state().stop_condition = Some(condition);
+    }
+
+    /// Installs an observer that receives every replayed and live record.
+    pub fn set_observer(&self, observer: Arc<dyn RecordObserver>) {
+        self.shared.state().observer = Some(observer);
+    }
+
+    /// Returns the breakpoint that paused this run, if any.
+    #[must_use]
+    pub fn breakpoint_hit(&self) -> Option<BreakpointHit> {
+        self.shared.breakpoint_hit()
+    }
+
+    /// Returns the journal run id assigned to this session once started.
+    #[must_use]
+    pub fn run_id(&self) -> Option<RunId> {
+        self.shared.state().run.map(RunId::from_raw)
     }
 
     /// Reports whether replay of stored records is still in progress.
@@ -221,6 +277,10 @@ impl Session {
                     renders: Vec::new(),
                     stash: HashMap::new(),
                     control: None,
+                    stop_condition: None,
+                    breakpoint_hit: None,
+                    live_records: 0,
+                    observer: None,
                 }),
             }),
         }
@@ -347,7 +407,7 @@ pub(crate) enum Rendered {
 }
 
 pub(crate) enum Observed {
-    Replayed,
+    Replayed { seq: u64 },
     Diverged(String),
     Live { seq: u64, answer: Option<Value> },
 }
@@ -355,6 +415,60 @@ pub(crate) enum Observed {
 impl Shared {
     pub(crate) fn resumed_run(&self) -> Option<RunId> {
         self.state().run.map(RunId::from_raw)
+    }
+
+    pub(crate) fn breakpoint_hit(&self) -> Option<BreakpointHit> {
+        self.state().breakpoint_hit.clone()
+    }
+
+    pub(crate) fn notify_run_start(&self, run: RunId, meta: &RunMeta) {
+        let observer = self.state().observer.clone();
+        if let Some(observer) = observer {
+            observer.on_run_start(run, meta);
+        }
+    }
+
+    pub(crate) fn notify_record(
+        &self,
+        run: RunId,
+        seq: u64,
+        record: &Record,
+        event: Option<&Event>,
+        replayed: bool,
+    ) {
+        let observer = self.state().observer.clone();
+        if let Some(observer) = observer {
+            observer.on_record(run, seq, record, event, replayed);
+        }
+    }
+
+    pub(crate) fn notify_run_end(&self, run: RunId, result: &Result<String, Error>) {
+        let observer = self.state().observer.clone();
+        if let Some(observer) = observer {
+            observer.on_run_end(run, result);
+        }
+    }
+
+    pub(crate) fn check_breakpoint(&self, seq: u64, record: &Record, event: Option<&Event>) {
+        let cancel = {
+            let mut state = self.state();
+            if state.breakpoint_hit.is_some() {
+                return;
+            }
+            state.live_records += 1;
+            let live_records = state.live_records;
+            let Some(condition) = state.stop_condition.as_ref() else {
+                return;
+            };
+            let Some(hit) = condition.evaluate(seq, live_records, record, event) else {
+                return;
+            };
+            state.breakpoint_hit = Some(hit);
+            state.control.clone()
+        };
+        if let Some(control) = cancel {
+            control.cancel();
+        }
     }
 
     pub(crate) fn started_at(&self) -> Option<Timestamp> {
@@ -555,11 +669,12 @@ impl Shared {
                 .send_modify(|progress| progress.diverged = true);
             return Observed::Diverged(divergence);
         }
+        let seq = u64::try_from(state.cursor).unwrap_or(u64::MAX);
         state.cursor += 1;
         state.deliver();
         self.progress
             .send_modify(|progress| progress.cursor = state.cursor);
-        Observed::Replayed
+        Observed::Replayed { seq }
     }
 
     pub(crate) fn claim_round(&self, round: u64) -> Claim {
@@ -984,6 +1099,10 @@ struct State {
     renders: Vec<(String, Render)>,
     stash: HashMap<Key, Value>,
     control: Option<RunControl>,
+    stop_condition: Option<StopCondition>,
+    breakpoint_hit: Option<BreakpointHit>,
+    live_records: usize,
+    observer: Option<Arc<dyn RecordObserver>>,
 }
 
 struct Render {

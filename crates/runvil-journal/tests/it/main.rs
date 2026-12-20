@@ -5,5 +5,6 @@
     reason = "a broken fixture fails its test where it breaks"
 )]
 
+mod debug;
 mod resume;
 mod support;
