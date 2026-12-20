@@ -96,12 +96,66 @@ fn s16_19_finish_reasons_follow_the_table() {
     for reason in [Some("STOP"), Some("OTHER"), Some("LANGUAGE"), None] {
         assert_eq!(finish_reason(reason), "stop", "{reason:?}");
     }
+    assert_eq!(
+        finish_reason(Some("MALFORMED_FUNCTION_CALL")),
+        "malformed_function_call"
+    );
+    assert_eq!(
+        finish_reason(Some("UNEXPECTED_TOOL_CALL")),
+        "unexpected_tool_call"
+    );
     let got = reply(
         &answer(json!([{"text": "a"}]), json!("MAX_TOKENS"), Value::Null),
         "p",
         1,
     );
     assert_eq!(got["choices"][0]["finish_reason"], json!("length"));
+
+    for (raw, expected) in [("MAX_TOKENS", "length"), ("SAFETY", "content_filter")] {
+        let truncated_calls = reply(
+            &answer(
+                json!([{"functionCall": {"name": "find", "args": {"q": "x"}}}]),
+                json!(raw),
+                Value::Null,
+            ),
+            "p",
+            1,
+        );
+        assert_eq!(
+            truncated_calls["choices"][0]["finish_reason"],
+            json!(expected),
+            "{raw} must not be overwritten with tool_calls"
+        );
+    }
+}
+
+#[test]
+fn usage_includes_thoughts_and_cached_tokens_matching_openai_totals() {
+    let got = reply(
+        &answer(
+            json!([{"text": "ok"}]),
+            json!("STOP"),
+            json!({
+                "promptTokenCount": 100,
+                "candidatesTokenCount": 15,
+                "thoughtsTokenCount": 25,
+                "cachedContentTokenCount": 64,
+                "totalTokenCount": 140,
+            }),
+        ),
+        "p",
+        1,
+    );
+    assert_eq!(
+        got["usage"],
+        json!({
+            "prompt_tokens": 100,
+            "completion_tokens": 40,
+            "total_tokens": 140,
+            "prompt_tokens_details": {"cached_tokens": 64},
+            "completion_tokens_details": {"reasoning_tokens": 25},
+        })
+    );
 }
 
 #[test]

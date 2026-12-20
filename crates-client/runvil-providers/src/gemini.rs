@@ -15,15 +15,21 @@
 //! cleaned; every other field (`model` and `stream` included) is left out.
 
 use crate::sse::{DONE, SseEvent};
-use crate::translate::{Provider, chunk, given, stream_error, texts, usage, usage_chunk};
+use crate::translate::{Provider, chunk, given, malformed_event, stream_error, texts, usage_chunk};
 use runvil_types::{Error, ErrorCode};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use url::Url;
 
-/// The schema keys Gemini refuses, removed at every depth.
-const REFUSED_KEYS: [&str; 5] = ["$schema", "additionalProperties", "$id", "$defs", "strict"];
+/// Non-keyword or draft metadata keys stripped from schema objects before
+/// sending `parametersJsonSchema` to Gemini.
+const REFUSED_KEYS: [&str; 4] = ["$schema", "$id", "$defs", "strict"];
+
+/// Schema keywords whose object entries map caller-defined names (such as
+/// parameter names) to sub-schemas, so their entry keys must never be filtered
+/// against [`REFUSED_KEYS`].
+const PROPERTY_MAP_KEYS: [&str; 3] = ["properties", "patternProperties", "dependentSchemas"];
 
 /// The address for the model `upstream` at `base_url`, streamed when
 /// `stream`. What an address can't carry in its path is percent-encoded, `/`
@@ -109,6 +115,18 @@ pub fn request(chat: &Map<String, Value>) -> Map<String, Value> {
             config.insert("stopSequences".to_owned(), Value::Array(stops.clone()));
         }
         _ => {}
+    }
+    if let Some(enable_thinking) = chat
+        .get("chat_template_kwargs")
+        .and_then(|kwargs| kwargs.get("enable_thinking"))
+        .and_then(Value::as_bool)
+    {
+        let thinking_config = if enable_thinking {
+            json!({"includeThoughts": true})
+        } else {
+            json!({"thinkingBudget": 0})
+        };
+        config.insert("thinkingConfig".to_owned(), thinking_config);
     }
     if !config.is_empty() {
         body.insert("generationConfig".to_owned(), Value::Object(config));
@@ -250,18 +268,32 @@ fn declaration(tool: &Value) -> Option<Value> {
         "description": field("description").and_then(Value::as_str).unwrap_or_default(),
     });
     if let Some(parameters) = field("parameters").filter(|p| p.is_object()) {
-        out["parameters"] = cleaned(parameters);
+        out["parametersJsonSchema"] = cleaned(parameters);
     }
     Some(out)
 }
 
-/// `schema` without the keys Gemini refuses, at every depth and inside lists.
+/// `schema` without [`REFUSED_KEYS`] at schema-keyword positions, preserving
+/// user-defined parameter names inside [`PROPERTY_MAP_KEYS`] maps.
 fn cleaned(schema: &Value) -> Value {
     match schema {
         Value::Object(map) => Value::Object(
             map.iter()
                 .filter(|(key, _)| !REFUSED_KEYS.contains(&key.as_str()))
-                .map(|(key, value)| (key.clone(), cleaned(value)))
+                .map(|(key, value)| {
+                    let next = match value {
+                        Value::Object(entries) if PROPERTY_MAP_KEYS.contains(&key.as_str()) => {
+                            Value::Object(
+                                entries
+                                    .iter()
+                                    .map(|(prop, sub)| (prop.clone(), cleaned(sub)))
+                                    .collect(),
+                            )
+                        }
+                        other => cleaned(other),
+                    };
+                    (key.clone(), next)
+                })
                 .collect(),
         ),
         Value::Array(items) => Value::Array(items.iter().map(cleaned).collect()),
@@ -358,7 +390,23 @@ fn tool_call(
 
 fn usage_of(metadata: Option<&Value>) -> Value {
     let count = |name: &str| metadata.and_then(|m| m.get(name)).and_then(Value::as_u64);
-    usage(count("promptTokenCount"), count("candidatesTokenCount"))
+    let prompt = count("promptTokenCount").unwrap_or(0);
+    let candidates = count("candidatesTokenCount").unwrap_or(0);
+    let thoughts = count("thoughtsTokenCount");
+    let cached = count("cachedContentTokenCount");
+    let completion = candidates.saturating_add(thoughts.unwrap_or(0));
+    let mut out = json!({
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt.saturating_add(completion),
+    });
+    if let Some(cached) = cached {
+        out["prompt_tokens_details"] = json!({"cached_tokens": cached});
+    }
+    if let Some(thoughts) = thoughts {
+        out["completion_tokens_details"] = json!({"reasoning_tokens": thoughts});
+    }
+    out
 }
 
 fn id(created: u64) -> String {
@@ -384,12 +432,17 @@ pub(crate) fn reply(answer: &Value, model: &str, created: u64) -> Value {
     if !thought.is_empty() {
         message.insert("reasoning_content".to_owned(), Value::String(thought));
     }
-    let finish = if calls.is_empty() {
-        let reason = candidate(answer).and_then(|c| c.get("finishReason"));
-        finish_reason(reason.and_then(Value::as_str))
-    } else {
-        let calls = calls.into_iter().enumerate();
-        let calls = calls.map(|(index, call)| {
+    let mapped = finish_reason(
+        candidate(answer)
+            .and_then(|c| c.get("finishReason"))
+            .and_then(Value::as_str),
+    );
+    let finish = match mapped {
+        "stop" if !calls.is_empty() => "tool_calls",
+        other => other,
+    };
+    if !calls.is_empty() {
+        let calls = calls.into_iter().enumerate().map(|(index, call)| {
             tool_call(
                 index,
                 &call.name,
@@ -398,8 +451,7 @@ pub(crate) fn reply(answer: &Value, model: &str, created: u64) -> Value {
             )
         });
         message.insert("tool_calls".to_owned(), calls.collect());
-        "tool_calls"
-    };
+    }
     json!({
         "id": id(created),
         "object": "chat.completion",
@@ -417,6 +469,8 @@ pub(crate) fn finish_reason(reason: Option<&str>) -> &'static str {
         Some("SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII") => {
             "content_filter"
         }
+        Some("MALFORMED_FUNCTION_CALL") => "malformed_function_call",
+        Some("UNEXPECTED_TOOL_CALL") => "unexpected_tool_call",
         _ => "stop",
     }
 }
@@ -455,16 +509,33 @@ impl GeminiStream {
 
     /// What `event` sends, each an event written out.
     pub fn event(&mut self, event: &SseEvent) -> Vec<String> {
-        let data = event
-            .data
-            .as_deref()
-            .and_then(|data| serde_json::from_str::<Value>(data).ok());
-        let Some(data) = data.filter(|_| !self.finished) else {
+        if self.finished {
             return Vec::new();
+        }
+        let Some(raw) = event.data.as_deref() else {
+            return Vec::new();
+        };
+        let data = match serde_json::from_str::<Value>(raw) {
+            Ok(data) => data,
+            Err(err) => {
+                self.finished = true;
+                return vec![malformed_event(&format!(
+                    "Gemini stream data was not valid JSON: {err}"
+                ))];
+            }
         };
         if let Some(error) = data.get("error").filter(|e| e.is_object()) {
             self.finished = true;
             return vec![stream_error(Some(error))];
+        }
+        let raw_reason = candidate(&data)
+            .and_then(|c| c.get("finishReason"))
+            .and_then(Value::as_str);
+        if let Some(reason @ ("MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL")) = raw_reason {
+            self.finished = true;
+            return vec![malformed_event(&format!(
+                "Gemini aborted turn with finishReason {reason}"
+            ))];
         }
         let mut out = Vec::new();
         if !std::mem::replace(&mut self.started, true) {
@@ -488,8 +559,7 @@ impl GeminiStream {
             self.calls = self.calls.saturating_add(1);
             out.push(self.chunk(&json!({"tool_calls": [call]}), None));
         }
-        let reason = candidate(&data).and_then(|c| c.get("finishReason"));
-        if let Some(reason) = reason.and_then(Value::as_str) {
+        if let Some(reason) = raw_reason {
             self.finish = Some(finish_reason(Some(reason)));
         }
         if let Some(metadata) = data.get("usageMetadata") {
@@ -503,10 +573,10 @@ impl GeminiStream {
         if std::mem::replace(&mut self.finished, true) {
             return Vec::new();
         }
-        let finish = if self.calls > 0 {
-            "tool_calls"
-        } else {
-            self.finish.unwrap_or("stop")
+        let finish = match self.finish {
+            Some("stop") | None if self.calls > 0 => "tool_calls",
+            Some(reason) => reason,
+            None => "stop",
         };
         let mut out = vec![self.chunk(&json!({}), Some(finish))];
         if self.usage

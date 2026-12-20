@@ -101,6 +101,17 @@ pub(crate) fn error_event(message: &str, status: u16) -> String {
     }}))
 }
 
+/// A provider's malformed payload or terminal malformed reason inside a
+/// translated stream, written out with code `"malformed_response"` so the
+/// downstream stream reader classifies it as `MalformedResponse`.
+pub(crate) fn malformed_event(message: &str) -> String {
+    written(&json!({"error": {
+        "message": message,
+        "type": "server_error",
+        "code": "malformed_response",
+    }}))
+}
+
 /// `chat`'s `field`, unless missing or `null`.
 pub(crate) fn given<'a>(chat: &'a Map<String, Value>, field: &str) -> Option<&'a Value> {
     chat.get(field).filter(|value| !value.is_null())
