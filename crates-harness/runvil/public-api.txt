@@ -195,7 +195,7 @@ derives runvil::model::Role: Clone, Copy, Debug, Deserialize, Eq, Hash, PartialE
 derives runvil::model::Temperature: Clone, Copy, Debug, Eq, PartialEq
 derives runvil::model::ThinkingMode: Clone, Copy, Debug, Deserialize, Eq, PartialEq
 derives runvil::model::ToolArguments: Clone, Copy, Debug
-derives runvil::model::ToolCall: Clone, Debug, Eq, PartialEq
+derives runvil::model::ToolCall: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil::packs::PackId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
@@ -591,6 +591,8 @@ pub fn runvil::model::ToolCall::arguments(&self) -> runvil::model::ToolArguments
 pub fn runvil::model::ToolCall::from_parts(id: impl core::convert::Into<alloc::string::String>, name: impl core::convert::Into<alloc::string::String>, arguments: serde_json::value::Value) -> core::result::Result<runvil::model::ToolCall, runvil::Error>
 pub fn runvil::model::ToolCall::id(&self) -> &str
 pub fn runvil::model::ToolCall::name(&self) -> &str
+pub fn runvil::model::ToolCall::thought_signature(&self) -> core::option::Option<&str>
+pub fn runvil::model::ToolCall::with_thought_signature(self, thought_signature: impl core::convert::Into<alloc::string::String>) -> runvil::model::ToolCall
 pub fn runvil::model::make_completion_error(code: runvil::ErrorCode, message: impl core::convert::Into<alloc::string::String>) -> runvil::Error
 pub fn runvil::model::make_context_overflow_error(prompt_tokens: core::option::Option<u32>, window: core::option::Option<u32>, message: impl core::convert::Into<alloc::string::String>) -> runvil::Error
 pub fn runvil::model::make_empty_reply_error(reasoning_present: bool) -> runvil::Error
@@ -1176,6 +1178,7 @@ pub runvil::model::ThinkingMode::Switchable
 pub runvil::model::ToolCall::arguments: serde_json::map::Map<alloc::string::String, serde_json::value::Value>
 pub runvil::model::ToolCall::id: alloc::string::String
 pub runvil::model::ToolCall::name: alloc::string::String
+pub runvil::model::ToolCall::thought_signature: core::option::Option<alloc::string::String>
 pub runvil::plugin::PackInfo::description: &'static str
 pub runvil::plugin::PackInfo::fqn: &'static str
 pub runvil::plugin::PackInfo::prelude: core::option::Option<&'static str>

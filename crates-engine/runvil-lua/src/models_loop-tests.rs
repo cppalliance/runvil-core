@@ -7,8 +7,6 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, MultiValue, Value};
 use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_engine_types::metrics::ToolCallEvent;
-use runvil_engine_types::tools::ToolId;
 use runvil_types::{ModelBinding, ModelId, ModelInvocation, make_completion_error};
 use serde_json::json;
 
@@ -21,7 +19,9 @@ use crate::error_value::{ErrorKind, error_kind, error_table, retained_error};
 use crate::hardening::CancelHook;
 use crate::messages::MessageList;
 use crate::models::LuaModelHandle;
-use crate::protocol::{AdhocToolOutcome, Answer, ChatOutcome, ChatResult, Request, YieldParse};
+use crate::protocol::{
+    AdhocToolOutcome, Answer, ChatOutcome, ChatResult, Request, ToolCallRecord, YieldParse,
+};
 use crate::test_support::answer_envelope;
 use crate::tests::refused;
 
@@ -29,8 +29,8 @@ use crate::tests::refused;
 mod machine;
 
 /// A requested call named `echo`, its arguments naming its id.
-pub(super) fn echo_call(id: &str) -> ToolCallEvent {
-    ToolCallEvent::new(id, "echo", json!({ "id": id }))
+pub(super) fn echo_call(id: &str) -> ToolCallRecord {
+    ToolCallRecord::new(id, "echo", json!({ "id": id }))
 }
 
 /// A served round with no product, under turn 7.
@@ -357,7 +357,7 @@ fn a_chat_answer_resumes_as_a_chat_result_userdata_the_step_takes_whole() {
     let lua = Lua::new();
     let served = ChatResult {
         outcome: ChatOutcome::ToolCalls(vec![
-            echo_call("c1").with_tool(Some(ToolId::parse("web/fetch").unwrap())),
+            echo_call("c1").with_thought_signature(Some("c2lnXzE=".to_owned())),
         ]),
         finish_reason: Some("tool_calls".to_owned()),
         ..round()
@@ -553,7 +553,7 @@ fn act_names_each_call_return_and_raise_with_its_values() {
 fn model_tool_call_args_preserve_u64_above_i64_max_and_non_object_values() {
     let lua = Lua::new();
     let big: u64 = 9_223_372_036_854_775_809;
-    let big_call = ToolCallEvent::new("c_big", "echo", json!({ "big": big }));
+    let big_call = ToolCallRecord::new("c_big", "echo", json!({ "big": big }));
     let Request::ToolCall { args, .. } = parsed(
         &lua,
         Then::ToolCall {
@@ -569,7 +569,7 @@ fn model_tool_call_args_preserve_u64_above_i64_max_and_non_object_values() {
         "u64 above i64::MAX must survive the trampoline without float rounding: {args}"
     );
 
-    let non_object_call = ToolCallEvent::new("c_arr", "echo", json!([1, 2]));
+    let non_object_call = ToolCallRecord::new("c_arr", "echo", json!([1, 2]));
     let Request::ToolCalls { calls, .. } = parsed(
         &lua,
         Then::ToolCalls {

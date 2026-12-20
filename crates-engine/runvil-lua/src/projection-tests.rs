@@ -12,11 +12,7 @@ use crate::protocol::{
 use crate::tests::{assistant, system, tool_result as tool, user};
 
 fn call(id: &str, name: &str) -> ToolCallRecord {
-    ToolCallRecord {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        arguments: json!({}),
-    }
+    ToolCallRecord::new(id, name, json!({}))
 }
 
 fn assistant_calls(text: &str, calls: Vec<ToolCallRecord>) -> MessageRecord {
@@ -219,16 +215,16 @@ fn a_two_call_assistant_turn_renders_the_openai_wire_shape() {
         assistant_calls(
             "checking",
             vec![
-                ToolCallRecord {
-                    id: "call_a".to_owned(),
-                    name: "read_file".to_owned(),
-                    arguments: json!({ "path": "notes.txt", "limit": 3 }),
-                },
-                ToolCallRecord {
-                    id: "call_b".to_owned(),
-                    name: "search".to_owned(),
-                    arguments: json!({ "query": "tool_calls", "recursive": true }),
-                },
+                ToolCallRecord::new(
+                    "call_a",
+                    "read_file",
+                    json!({ "path": "notes.txt", "limit": 3 }),
+                ),
+                ToolCallRecord::new(
+                    "call_b",
+                    "search",
+                    json!({ "query": "tool_calls", "recursive": true }),
+                ),
             ],
         ),
         tool("call_a", "notes"),
@@ -440,6 +436,45 @@ fn secrets_in_stripped_fields_never_reach_the_wire() {
         json!([
             { "role": "system", "content": "be terse" },
             { "role": "user", "content": "hi" },
+        ])
+    );
+}
+
+#[test]
+fn projection_preserves_thought_signature_on_wire_and_hides_it_from_record_json() {
+    let signed = ToolCallRecord::new("call_1", "find", json!({ "q": "rust" }))
+        .with_thought_signature(Some("c2lnXzE=".to_owned()));
+    let unsigned = ToolCallRecord::new("call_2", "bare", json!({}));
+    let assistant_record = assistant_calls("", vec![signed, unsigned]);
+    assert_eq!(
+        assistant_record.to_json()["tool_calls"],
+        json!([
+            { "id": "call_1", "name": "find", "arguments": { "q": "rust" } },
+            { "id": "call_2", "name": "bare", "arguments": {} },
+        ]),
+        "Lua record views keep the neutral {{id, name, arguments}} shape"
+    );
+
+    let records = vec![
+        user("go"),
+        assistant_record,
+        tool("call_1", "found"),
+        tool("call_2", "ok"),
+    ];
+    assert_eq!(
+        wire(&records)[1]["tool_calls"],
+        json!([
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": { "name": "find", "arguments": "{\"q\":\"rust\"}" },
+                "thought_signature": "c2lnXzE=",
+            },
+            {
+                "id": "call_2",
+                "type": "function",
+                "function": { "name": "bare", "arguments": "{}" },
+            },
         ])
     );
 }

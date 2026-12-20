@@ -31,11 +31,7 @@ fn with_meta(mut record: MessageRecord, meta: Value) -> Arc<MessageRecord> {
 fn tool_batch(call_id: &str, name: &str, args: Value, result: &str) -> Vec<Arc<MessageRecord>> {
     vec![
         Arc::new(MessageRecord {
-            tool_calls: vec![ToolCallRecord {
-                id: call_id.to_owned(),
-                name: name.to_owned(),
-                arguments: args,
-            }],
+            tool_calls: vec![ToolCallRecord::new(call_id, name, args)],
             ..assistant("")
         }),
         Arc::new(tool_result(call_id, result)),
@@ -110,11 +106,11 @@ fn plan_compaction_keeps_system_and_last_two_user_turns_and_summarizes_earlier_t
     let with_tools = vec![
         Arc::new(user("set safe mode")),
         Arc::new(MessageRecord {
-            tool_calls: vec![ToolCallRecord {
-                id: "c1".to_owned(),
-                name: "set_config".to_owned(),
-                arguments: json!({ "mode": "safe" }),
-            }],
+            tool_calls: vec![ToolCallRecord::new(
+                "c1",
+                "set_config",
+                json!({ "mode": "safe" }),
+            )],
             ..assistant("")
         }),
         Arc::new(tool_result("c1", "ok")),
@@ -197,11 +193,7 @@ fn plan_compaction_returns_discard_only_or_unchanged_when_nothing_is_summarizabl
         with_meta(user("q1"), json!({ "compact": "pin" })),
         with_meta(
             MessageRecord {
-                tool_calls: vec![ToolCallRecord {
-                    id: "c1".to_owned(),
-                    name: "echo".to_owned(),
-                    arguments: json!({}),
-                }],
+                tool_calls: vec![ToolCallRecord::new("c1", "echo", json!({}))],
                 ..assistant("")
             },
             json!({ "compact": "pin" }),

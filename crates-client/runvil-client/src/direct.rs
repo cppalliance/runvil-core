@@ -7,6 +7,7 @@
 //! uses, so timeouts, byte caps, `[DONE]` validation, tool-call truncation
 //! checks, and error classification follow one rule set across every backend.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
@@ -191,11 +192,12 @@ impl DirectClient {
         let started = Instant::now();
         let response = match self.dialect {
             Dialect::OpenAi => {
+                let outbound = strip_openai_provider_fields(&request_body);
                 let req = self
                     .http
                     .post(format!("{}/chat/completions", self.base_url))
                     .bearer_auth(self.key.expose_secret())
-                    .json(&request_body);
+                    .json(&outbound);
                 time::timeout(self.receive_timeout, req.send())
                     .await
                     .map_err(from_elapsed)?
@@ -343,6 +345,42 @@ async fn read_translated_stream<P: Provider>(
         Instant::now,
     )
     .await
+}
+
+fn strip_openai_provider_fields(request_body: &Value) -> Cow<'_, Value> {
+    let has_provider_fields = request_body
+        .get("messages")
+        .and_then(Value::as_array)
+        .is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|calls| {
+                        calls.iter().any(|call| {
+                            call.get("thought_signature").is_some()
+                                || call.get("extra_content").is_some()
+                        })
+                    })
+            })
+        });
+    if !has_provider_fields {
+        return Cow::Borrowed(request_body);
+    }
+    let mut cleaned = request_body.clone();
+    if let Some(messages) = cleaned.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages {
+            if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
+                for call in calls {
+                    if let Some(map) = call.as_object_mut() {
+                        map.remove("thought_signature");
+                        map.remove("extra_content");
+                    }
+                }
+            }
+        }
+    }
+    Cow::Owned(cleaned)
 }
 
 fn unix_seconds() -> u64 {
@@ -547,5 +585,194 @@ mod tests {
         let catalog = InferenceBroker::models(&client).await.expect("catalog");
         let expected = ModelId::new("anthropic", "claude-sonnet-4-5").expect("id");
         assert!(catalog.get(&expected).is_some());
+    }
+
+    #[tokio::test]
+    async fn direct_gemini_replays_thought_signature_while_openai_and_anthropic_strip_it() {
+        use serde_json::json;
+
+        let gemini_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let gemini_bodies_cb = Arc::clone(&gemini_bodies);
+        let gemini_app = Router::new().route(
+            "/models/{*rest}",
+            post(move |body: Bytes| {
+                let bodies = Arc::clone(&gemini_bodies_cb);
+                async move {
+                    let parsed: Value = serde_json::from_slice(&body).expect("json");
+                    let round = {
+                        let mut guard = bodies.lock().expect("lock");
+                        guard.push(parsed);
+                        guard.len()
+                    };
+                    if round == 1 {
+                        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"find\",\"args\":{\"q\":\"rust\"}},\"thoughtSignature\":\"c2lnXzE=\"},{\"functionCall\":{\"name\":\"bare\",\"args\":{}}}]},\"finishReason\":\"STOP\"}]}\n\n"
+                    } else {
+                        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"All done\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+                    }
+                }
+            }),
+        );
+        let gemini_url = spawn_mock(gemini_app).await;
+        let gemini_client = DirectClient::with_endpoint(
+            "gemini",
+            Dialect::Gemini,
+            &gemini_url,
+            "gemini-2.5-pro",
+            SecretString::new("gem-key").expect("key"),
+        )
+        .expect("client");
+
+        let round1 = gemini_client
+            .complete(
+                &[Message::user("search")],
+                None,
+                &CompletionOptions::new("gemini-2.5-pro"),
+                |_| {},
+            )
+            .await
+            .expect("round 1");
+        let CompletionResult::ToolCalls(calls) = round1.result() else {
+            panic!("expected tool calls");
+        };
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].thought_signature(), Some("c2lnXzE="));
+        assert_eq!(calls[1].thought_signature(), None);
+
+        let replayed_assistant = Message::from_parts(
+            runvil_types::Role::Assistant,
+            Value::String(String::new()),
+            None,
+            Some(vec![
+                json!({
+                    "id": calls[0].id(),
+                    "type": "function",
+                    "function": {
+                        "name": calls[0].name(),
+                        "arguments": calls[0].arguments().to_json_string(),
+                    },
+                    "thought_signature": calls[0].thought_signature(),
+                }),
+                json!({
+                    "id": calls[1].id(),
+                    "type": "function",
+                    "function": {
+                        "name": calls[1].name(),
+                        "arguments": calls[1].arguments().to_json_string(),
+                    },
+                }),
+            ]),
+        );
+        let history = [
+            Message::user("search"),
+            replayed_assistant,
+            Message::tool("call_0", "found rust"),
+            Message::tool("call_1", "bare ok"),
+        ];
+
+        let round2 = gemini_client
+            .complete(
+                &history,
+                None,
+                &CompletionOptions::new("gemini-2.5-pro"),
+                |_| {},
+            )
+            .await
+            .expect("round 2");
+        assert_eq!(
+            round2.result(),
+            &CompletionResult::Text("All done".to_owned())
+        );
+
+        let sent_gemini = gemini_bodies.lock().expect("lock")[1].clone();
+        assert_eq!(
+            sent_gemini["contents"][1],
+            json!({
+                "role": "model",
+                "parts": [
+                    {"functionCall": {"name": "find", "args": {"q": "rust"}}, "thoughtSignature": "c2lnXzE="},
+                    {"functionCall": {"name": "bare", "args": {}}},
+                ]
+            })
+        );
+
+        // OpenAI dialect strips `thought_signature` from `messages[].tool_calls[]`.
+        let openai_captured = Arc::new(Mutex::new(Value::Null));
+        let openai_captured_cb = Arc::clone(&openai_captured);
+        let openai_app = Router::new().route(
+            "/chat/completions",
+            post(move |body: Bytes| {
+                let captured = Arc::clone(&openai_captured_cb);
+                async move {
+                    *captured.lock().expect("lock") =
+                        serde_json::from_slice(&body).expect("openai json");
+                    "data: {\"id\":\"1\",\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"1\",\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                }
+            }),
+        );
+        let openai_url = spawn_mock(openai_app).await;
+        let openai_client = DirectClient::with_endpoint(
+            "openai",
+            Dialect::OpenAi,
+            &openai_url,
+            "gpt-5",
+            SecretString::new("sk-test").expect("key"),
+        )
+        .expect("client");
+        openai_client
+            .complete(&history, None, &CompletionOptions::new("gpt-5"), |_| {})
+            .await
+            .expect("openai round");
+        let sent_openai = openai_captured.lock().expect("lock").clone();
+        assert!(
+            !sent_openai.to_string().contains("thought_signature"),
+            "OpenAI wire request must strip thought_signature: {sent_openai}"
+        );
+
+        // Anthropic dialect never emits `thought_signature` on `tool_use` blocks.
+        let anthropic_captured = Arc::new(Mutex::new(Value::Null));
+        let anthropic_captured_cb = Arc::clone(&anthropic_captured);
+        let anthropic_app = Router::new().route(
+            "/messages",
+            post(move |body: Bytes| {
+                let captured = Arc::clone(&anthropic_captured_cb);
+                async move {
+                    *captured.lock().expect("lock") =
+                        serde_json::from_slice(&body).expect("anthropic json");
+                    concat!(
+                        "event: message_start\n",
+                        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":3}}}\n\n",
+                        "event: content_block_delta\n",
+                        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                        "event: message_delta\n",
+                        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+                        "event: message_stop\n",
+                        "data: {\"type\":\"message_stop\"}\n\n"
+                    )
+                }
+            }),
+        );
+        let anthropic_url = spawn_mock(anthropic_app).await;
+        let anthropic_client = DirectClient::with_endpoint(
+            "anthropic",
+            Dialect::Anthropic,
+            &anthropic_url,
+            "claude-sonnet-4-5",
+            SecretString::new("sk-ant").expect("key"),
+        )
+        .expect("client");
+        anthropic_client
+            .complete(
+                &history,
+                None,
+                &CompletionOptions::new("claude-sonnet-4-5"),
+                |_| {},
+            )
+            .await
+            .expect("anthropic round");
+        let sent_anthropic = anthropic_captured.lock().expect("lock").clone();
+        assert!(
+            !sent_anthropic.to_string().contains("thought_signature"),
+            "Anthropic wire request must omit thought_signature: {sent_anthropic}"
+        );
     }
 }

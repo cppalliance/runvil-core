@@ -116,3 +116,35 @@ fn s16_19_a_missing_count_is_zero() {
         json!({"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5})
     );
 }
+
+#[test]
+fn reply_preserves_thought_signature_on_signed_function_calls_only() {
+    let got = reply(
+        &answer(
+            json!([
+                {"functionCall": {"name": "find", "args": {"q": "x"}}, "thoughtSignature": "c2lnXzA="},
+                {"functionCall": {"name": "bare", "args": {}}},
+            ]),
+            json!("STOP"),
+            Value::Null,
+        ),
+        "public/gemini",
+        1,
+    );
+    assert_eq!(
+        got["choices"][0]["message"]["tool_calls"],
+        json!([
+            {
+                "id": "call_0",
+                "type": "function",
+                "function": {"name": "find", "arguments": "{\"q\":\"x\"}"},
+                "thought_signature": "c2lnXzA=",
+            },
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "bare", "arguments": "{}"},
+            },
+        ])
+    );
+}

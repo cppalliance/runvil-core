@@ -57,11 +57,11 @@ fn to_json_round_trips_every_record_shape_through_parse_record() {
             ..user("")
         },
         MessageRecord {
-            tool_calls: vec![ToolCallRecord {
-                id: "call_1".to_owned(),
-                name: "echo".to_owned(),
-                arguments: json!({ "value": "hi" }),
-            }],
+            tool_calls: vec![ToolCallRecord::new(
+                "call_1",
+                "echo",
+                json!({ "value": "hi" }),
+            )],
             meta: Some(json!("plan")),
             ..assistant("working")
         },

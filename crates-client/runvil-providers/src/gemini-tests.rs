@@ -65,6 +65,31 @@ fn s16_18_assistant_text_and_tool_calls_become_function_calls() {
 }
 
 #[test]
+fn assistant_tool_calls_replay_thought_signatures_on_function_call_parts() {
+    let body = translated(json!([
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_0", "type": "function",
+             "function": {"name": "find", "arguments": "{\"q\":\"x\"}"},
+             "thought_signature": "c2lnXzE="},
+            {"id": "call_1", "type": "function",
+             "function": {"name": "bare", "arguments": "{}"}},
+            {"id": "call_2", "type": "function",
+             "function": {"name": "extra", "arguments": "{}"},
+             "extra_content": {"google": {"thought_signature": "c2lnXzM="}}},
+        ]},
+    ]));
+    assert_eq!(
+        body["contents"][1],
+        json!({"role": "model", "parts": [
+            {"functionCall": {"name": "find", "args": {"q": "x"}}, "thoughtSignature": "c2lnXzE="},
+            {"functionCall": {"name": "bare", "args": {}}},
+            {"functionCall": {"name": "extra", "args": {}}, "thoughtSignature": "c2lnXzM="},
+        ]})
+    );
+}
+
+#[test]
 fn s16_18_a_tool_turn_is_a_function_response_named_by_the_earlier_call() {
     let body = translated(json!([
         {"role": "user", "content": "go"},

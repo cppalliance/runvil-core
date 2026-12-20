@@ -11,9 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use mlua::{HookTriggers, MultiValue, Value, VmState};
 use serde_json::json;
 
-use runvil_engine_types::metrics::ToolCallEvent;
-
-use runvil_lua::{Answer, ChatOutcome, ChatResult, Request};
+use runvil_lua::{Answer, ChatOutcome, ChatResult, Request, ToolCallRecord};
 
 use super::{parse_request, resume_with, scheduler_vm_with_tools, test_models, test_tools};
 
@@ -39,7 +37,7 @@ const MEASURED_ROUNDS: i64 = 3;
 /// A completed round that requested one `tools_echo` call.
 fn tool_call_round() -> Answer {
     Answer::Chat(Box::new(ChatResult {
-        outcome: ChatOutcome::ToolCalls(vec![ToolCallEvent::new(
+        outcome: ChatOutcome::ToolCalls(vec![ToolCallRecord::new(
             "call_1",
             "tools_echo",
             json!({ "value": "hi" }),

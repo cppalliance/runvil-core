@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{Error, make_empty_reply_error, make_invalid_parts_error};
@@ -25,7 +26,7 @@ mod tests;
 /// A decoded `ToolCall` holds that string parsed into a JSON object.
 /// Decoding fails with an error when the arguments are missing, are not a
 /// string, are not valid JSON, or do not parse to an object.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {
     /// The id the model assigned to this call, echoed back with its result.
     pub id: String,
@@ -33,6 +34,10 @@ pub struct ToolCall {
     pub name: String,
     /// The parsed arguments for the call, as a JSON object.
     pub arguments: Map<String, Value>,
+    /// Opaque reasoning signature attached by the backend for multi-turn
+    /// tool-call replay, when the backend supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
 }
 
 impl ToolCall {
@@ -67,7 +72,16 @@ impl ToolCall {
             id,
             name,
             arguments,
+            thought_signature: None,
         })
+    }
+
+    /// Returns the tool call with `thought_signature` attached when non-empty.
+    #[must_use]
+    pub fn with_thought_signature(mut self, thought_signature: impl Into<String>) -> ToolCall {
+        let signature = thought_signature.into();
+        self.thought_signature = (!signature.is_empty()).then_some(signature);
+        self
     }
 
     /// Returns the id the model assigned to this call.
@@ -80,6 +94,13 @@ impl ToolCall {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Returns the opaque reasoning signature attached to this call, when the
+    /// backend supplied one.
+    #[must_use]
+    pub fn thought_signature(&self) -> Option<&str> {
+        self.thought_signature.as_deref()
     }
 
     /// Returns a borrowed view of the call's arguments.

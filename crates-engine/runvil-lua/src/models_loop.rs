@@ -28,7 +28,6 @@ use mlua::{
     AnyUserData, Function, Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value,
 };
 use runvil_engine_types::error::{ErrorCode, ErrorFact};
-use runvil_engine_types::metrics::ToolCallEvent;
 use runvil_types::{ModelBinding, Role, make_completion_error, make_empty_reply_error};
 
 use crate::compactors::{
@@ -546,7 +545,7 @@ impl UserData for ModelToolArgs {}
 /// A requested call's `alias`, `args`, and `call_id` fields, as both the
 /// `tool_calls` entries and the `tool_call` request carry them. Takes `call`
 /// by value so `call.arguments` moves into [`ModelToolArgs`] without cloning.
-fn call_fields(lua: &Lua, call: ToolCallEvent) -> mlua::Result<[(&'static str, Value); 3]> {
+fn call_fields(lua: &Lua, call: ToolCallRecord) -> mlua::Result<[(&'static str, Value); 3]> {
     Ok([
         ("alias", Value::String(lua.create_string(&call.name)?)),
         (
@@ -632,7 +631,7 @@ pub(super) struct Machine<V> {
     handle: Option<V>,
     budget: CompactionBudget,
     turn: u32,
-    calls: Vec<ToolCallEvent>,
+    calls: Vec<ToolCallRecord>,
     results: Vec<String>,
     arrival: &'static str,
     hook: CancelHook,
@@ -670,11 +669,11 @@ pub(super) enum Then<V> {
         handle: Option<V>,
     },
     ToolCalls {
-        calls: Vec<ToolCallEvent>,
+        calls: Vec<ToolCallRecord>,
         turn: u32,
     },
     ToolCall {
-        call: Box<ToolCallEvent>,
+        call: Box<ToolCallRecord>,
         turn: u32,
     },
     Handle {
@@ -1007,6 +1006,7 @@ impl<V: Clone> Machine<V> {
                 id: tool_call_id.clone(),
                 name: call.name,
                 arguments: call.arguments,
+                thought_signature: call.thought_signature,
             });
             tool_records.push(Arc::new(MessageRecord {
                 role: Role::Tool,

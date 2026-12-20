@@ -683,11 +683,7 @@ fn parse_tool_calls(lua: &Lua, table: &mlua::Table) -> std::result::Result<Reque
             else {
                 return Err(FieldFailure::Malformed);
             };
-            Ok(ToolCallRecord {
-                id,
-                name: alias,
-                arguments: args,
-            })
+            Ok(ToolCallRecord::new(id, alias, args))
         })
         .collect::<std::result::Result<_, _>>()?;
     Ok(Request::ToolCalls { calls, turn })

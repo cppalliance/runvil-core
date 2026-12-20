@@ -12,7 +12,7 @@ use runvil_engine_types::ids::RoundId;
 use runvil_engine_types::metrics::{CallMetrics, ToolCallEvent};
 use runvil_engine_types::tools::ToolInfo;
 use runvil_lua::{
-    Answer, ChatOutcome, ChatResult, MessageList, OverflowReason, RenderedTools,
+    Answer, ChatOutcome, ChatResult, MessageList, OverflowReason, RenderedTools, ToolCallRecord,
     binding_output_reserve, near_limit, precheck, project_messages, reply_message, wire_name_of,
 };
 use runvil_types::{
@@ -555,8 +555,19 @@ impl Scheduler {
                             !frozen.dynamic_set.is_empty(),
                         ))
                     } else {
+                        let records = calls
+                            .into_iter()
+                            .map(|call| {
+                                ToolCallRecord::new(
+                                    call.id,
+                                    call.name,
+                                    Value::Object(call.arguments),
+                                )
+                                .with_thought_signature(call.thought_signature)
+                            })
+                            .collect();
                         Ok(ChatResult {
-                            outcome: ChatOutcome::ToolCalls(events),
+                            outcome: ChatOutcome::ToolCalls(records),
                             finish_reason,
                             turn,
                         })

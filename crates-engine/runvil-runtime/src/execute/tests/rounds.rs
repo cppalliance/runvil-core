@@ -128,3 +128,53 @@ fn a_rounds_thinking_reply_and_tool_call_events_hold_the_id_its_chat_effect_held
         "each content event holds the id of the round that produced it"
     );
 }
+
+#[test]
+fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
+    let prompt = one_section(
+        "tools.offer('tools/echo')\n\
+         messages:user('go')\n\
+         models.loop()\n\
+         local seen = json.encode(messages[2].tool_calls)\n\
+         return seen .. '|' .. messages[#messages].content",
+    );
+    let run = loop_scenario(prompt).offer("echo", echo_tool()).into_run();
+    let call_1 = ToolCall::from_parts("call_0", "echo", json!({ "value": "one" }))
+        .expect("call 1")
+        .with_thought_signature("c2lnXzA=");
+    let call_2 = ToolCall::from_parts("call_1", "echo", json!({ "value": "two" })).expect("call 2");
+    let mut answers = vec![
+        EffectAnswer::Chat(Ok(Box::new(
+            Completion::from_result(CompletionResult::ToolCalls(vec![call_1, call_2]), "gemini")
+                .expect("round 1"),
+        ))),
+        EffectAnswer::Chat(Ok(Box::new(
+            Completion::from_result(CompletionResult::Text("done".to_owned()), "gemini")
+                .expect("round 2"),
+        ))),
+    ]
+    .into_iter();
+    let mut chat_messages = Vec::new();
+    let (result, _) = drive(run, |_, effect| match effect {
+        Effect::Chat { messages, .. } => {
+            chat_messages.push(messages.clone());
+            answers.next().expect("scripted round")
+        }
+        Effect::Render { .. } => pass_through(effect),
+        Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("echoed"))),
+        other => panic!("unexpected effect: {other:?}"),
+    });
+    let output = text_of(result);
+    assert!(
+        !output.contains("thought_signature") && !output.contains("c2lnXzA="),
+        "Lua messages[i].tool_calls view must not leak wire thought_signature: {output}"
+    );
+    assert!(output.ends_with("|done"), "unexpected output: {output}");
+    assert_eq!(chat_messages.len(), 2);
+    let round2_calls = chat_messages[1][1]
+        .tool_calls
+        .as_ref()
+        .expect("assistant tool_calls in round 2");
+    assert_eq!(round2_calls[0]["thought_signature"], "c2lnXzA=");
+    assert!(round2_calls[1].get("thought_signature").is_none());
+}

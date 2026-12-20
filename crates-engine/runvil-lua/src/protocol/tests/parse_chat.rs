@@ -91,11 +91,11 @@ fn chat_parses_every_message_shape() {
             assert_eq!(messages[2].role, Role::Assistant);
             assert_eq!(
                 messages[2].tool_calls,
-                vec![ToolCallRecord {
-                    id: "call_1".to_owned(),
-                    name: "echo".to_owned(),
-                    arguments: json!({ "value": "hi" }),
-                }]
+                vec![ToolCallRecord::new(
+                    "call_1",
+                    "echo",
+                    json!({ "value": "hi" }),
+                )]
             );
             assert_eq!(messages[3].tool_call_id.as_deref(), Some("call_1"));
         }
@@ -127,16 +127,8 @@ fn an_assistant_message_holds_visible_text_plus_multiple_normalized_tool_calls()
             assert_eq!(
                 messages[0].tool_calls,
                 vec![
-                    ToolCallRecord {
-                        id: "call_1".to_owned(),
-                        name: "echo".to_owned(),
-                        arguments: json!({ "value": "hi" }),
-                    },
-                    ToolCallRecord {
-                        id: "call_2".to_owned(),
-                        name: "search".to_owned(),
-                        arguments: json!({}),
-                    },
+                    ToolCallRecord::new("call_1", "echo", json!({ "value": "hi" })),
+                    ToolCallRecord::new("call_2", "search", json!({})),
                 ],
                 "an absent arguments normalizes to the empty object"
             );

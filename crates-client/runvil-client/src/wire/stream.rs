@@ -251,6 +251,7 @@ struct ToolCallParts {
     id: String,
     name: String,
     arguments: String,
+    thought_signature: String,
 }
 
 /// Accumulates streamed chunks into the buffered chat-completion shape.
@@ -428,6 +429,22 @@ impl StreamAccumulator {
                 ));
             }
         }
+        match fragment.get("thought_signature") {
+            None | Some(Value::Null) => {
+                if let Some(sig) = fragment
+                    .pointer("/extra_content/google/thought_signature")
+                    .and_then(Value::as_str)
+                {
+                    parts.thought_signature.push_str(sig);
+                }
+            }
+            Some(Value::String(sig)) => parts.thought_signature.push_str(sig),
+            Some(_) => {
+                return Err(Error::malformed(
+                    "stream tool-call fragment `thought_signature` was not a string",
+                ));
+            }
+        }
         let function = match fragment.get("function") {
             None | Some(Value::Null) => return Ok(()),
             Some(function @ Value::Object(_)) => function,
@@ -530,11 +547,15 @@ impl StreamAccumulator {
                 .tool_calls
                 .into_values()
                 .map(|parts| {
-                    json!({
+                    let mut call = json!({
                         "id": parts.id,
                         "type": "function",
                         "function": { "name": parts.name, "arguments": parts.arguments },
-                    })
+                    });
+                    if !parts.thought_signature.is_empty() {
+                        call["thought_signature"] = Value::String(parts.thought_signature);
+                    }
+                    call
                 })
                 .collect();
             message.insert("tool_calls".to_owned(), Value::Array(calls));
