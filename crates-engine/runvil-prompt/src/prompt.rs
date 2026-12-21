@@ -129,7 +129,7 @@ pub enum Block {
     Lua(LuaProgram),
     /// Author prose: the pending Markdown accumulated since the nearest
     /// preceding heading, `lua` fence, or thematic break, or since the
-    /// body's start.
+    /// preamble's start (after any ignored leading H1 document title).
     ///
     /// The executor installs it as the following Lua block's lazy `prose`
     /// template.
@@ -144,9 +144,9 @@ pub enum Block {
 
 /// One section of a prompt: a heading, ordered blocks, and children.
 ///
-/// The preamble, the content before the body's first heading, is a section
-/// too when it holds a `lua` fence: it has an empty name, no children, and
-/// the top level.
+/// The preamble, the content before the body's first section heading (after
+/// any ignored leading H1 document title), is a section too when it holds a
+/// `lua` fence: it has an empty name, no children, and the top level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     /// The heading text (the section's address), empty for the preamble.
@@ -335,8 +335,8 @@ impl Prompt {
     ///   [`Frontmatter`] declarations.
     /// - `StructureInvalid` when a heading skips a level (such as an H4
     ///   directly under an H2, or a first heading deeper than a later
-    ///   one), a heading is empty, or two sibling sections have the same
-    ///   name.
+    ///   one), a second H1 heading follows a leading H1 document title, a
+    ///   heading is empty, or two sibling sections have the same name.
     /// - `FenceInvalid` when a `lua` fence is left open, or anywhere in the
     ///   body a fence or line breaks the strict Lua fence rule.
     /// - `LuaCompile` when a Lua block fails to compile as Lua.

@@ -115,10 +115,10 @@ fn the_decision_tool_idiom_runs_in_the_preamble() {
 }
 
 #[test]
-fn a_level_one_section_above_level_two_sections_ends_the_run_without_running_them() {
+fn a_parent_section_above_deeper_sections_ends_the_run_without_running_them() {
     let md = sections(&[
-        ("# A", "store.append('order.txt', 'A\\n')"),
-        ("## B", "error('a child must not run by fall-through')"),
+        ("## A", "store.append('order.txt', 'A\\n')"),
+        ("### B", "error('a child must not run by fall-through')"),
     ]);
     let trace = scheduler_scenario(md).run();
     assert_eq!(trace.text(), "done");
@@ -126,13 +126,20 @@ fn a_level_one_section_above_level_two_sections_ends_the_run_without_running_the
 }
 
 #[test]
-fn a_level_one_section_runs_its_level_two_child_when_it_calls_or_jumps_to_it() {
+fn a_parent_section_runs_its_child_when_it_calls_or_jumps_to_it() {
     for (lua, expected) in [
         ("return 'called:' .. call('B')", "called:b-ran"),
         ("jump('B')", "b-ran"),
     ] {
-        let md = sections(&[("# A", lua), ("## B", "return 'b-ran'")]);
+        let md = sections(&[("## A", lua), ("### B", "return 'b-ran'")]);
         let trace = scheduler_scenario(md).run();
         assert_eq!(trace.text(), expected, "{lua}");
     }
+}
+
+#[test]
+fn a_leading_h1_title_is_ignored_and_runs_preamble_then_h2_sections() {
+    let md = "---\nname: titled\ndescription: d\nrunvil: 0\n---\n\n# My Prompt\n\nHello.\n\n```lua\nvar.seen = prose\n```\n\n## Second\n\n```lua\nreturn var.seen .. ':' .. sys.section_count\n```\n";
+    let trace = scheduler_scenario(md.to_owned()).run();
+    assert_eq!(trace.text(), "Hello.:2");
 }

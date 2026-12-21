@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use runvil_engine_types::error::ErrorCode;
 
 use crate::{Block, BodyText, Result, Section, error, fence};
@@ -42,12 +42,20 @@ pub(crate) struct PromptBody<'a> {
     pub(crate) file: &'a str,
     pub(crate) lua_openings: Vec<usize>,
     pub(crate) rules: Vec<Range<usize>>,
+    /// Byte offset where the preamble begins: `0`, or the end of an ignored
+    /// leading H1 document title.
+    pub(crate) preamble_start: usize,
 }
 
 impl<'a> PromptBody<'a> {
     /// Scans `shared` in one CommonMark pass, validates the strict Lua fence
     /// rules over the whole body before any Lua compiles, and returns the
-    /// body context alongside the top-level headings.
+    /// body context alongside the section headings.
+    ///
+    /// When the first Markdown element in the body is a non-empty H1 heading,
+    /// it is treated as the document title and omitted from `headings` (with
+    /// `preamble_start` advancing past it); any later H1 heading in that body
+    /// fails with [`ErrorCode::StructureInvalid`].
     pub(crate) fn scan(
         shared: &'a Arc<str>,
         frontmatter_lines: u32,
@@ -55,44 +63,62 @@ impl<'a> PromptBody<'a> {
     ) -> Result<(Self, Vec<Heading<'a>>)> {
         let body: &str = shared;
         let mut headings: Vec<Heading<'a>> = Vec::new();
-        let mut current: Option<(u8, Range<usize>, String)> = None;
+        let mut current: Option<(u8, Range<usize>, String, bool)> = None;
         let mut container_depth: usize = 0;
+        let mut seen_element = false;
+        let mut has_title = false;
+        let mut preamble_start: usize = 0;
         let mut fence_extents: Vec<(Range<usize>, CowStr<'a>)> = Vec::new();
         let mut lua_openings: Vec<usize> = Vec::new();
         let mut rules: Vec<Range<usize>> = Vec::new();
 
         for (event, range) in Parser::new_ext(body, Options::empty()).into_offset_iter() {
+            let is_first = !seen_element && container_depth == 0;
             match event {
-                Event::Start(Tag::BlockQuote(_) | Tag::Item) => container_depth += 1,
+                Event::Start(Tag::BlockQuote(_) | Tag::Item) => {
+                    seen_element = true;
+                    container_depth += 1;
+                }
                 Event::End(TagEnd::BlockQuote(_) | TagEnd::Item) => {
                     container_depth = container_depth.saturating_sub(1);
                 }
                 Event::Start(Tag::Heading { level, .. }) if container_depth == 0 => {
+                    seen_element = true;
                     if let Some(prev) = headings.last_mut() {
                         prev.content = &body[prev.span.end..range.start];
                     }
-                    current = Some((level as u8, range, String::new()));
+                    let is_title_candidate = is_first && level == HeadingLevel::H1;
+                    current = Some((level as u8, range, String::new(), is_title_candidate));
                 }
                 Event::End(TagEnd::Heading(_)) => {
-                    if let Some((level, span, title)) = current.take() {
-                        let content_body_line = line_add(newlines_before(body, span.end)?, 1)?;
-                        let body_line = line_add(newlines_before(body, span.start)?, 1)?;
-                        headings.push(Heading {
-                            level,
-                            title: title.trim().to_owned(),
-                            content: "",
-                            content_body_line,
-                            body_line,
-                            span,
-                        });
+                    if let Some((level, span, title, is_title_candidate)) = current.take() {
+                        let trimmed = title.trim();
+                        if is_title_candidate && !trimmed.is_empty() {
+                            has_title = true;
+                            preamble_start = span.end;
+                        } else {
+                            let content_body_line = line_add(newlines_before(body, span.end)?, 1)?;
+                            let body_line = line_add(newlines_before(body, span.start)?, 1)?;
+                            headings.push(Heading {
+                                level,
+                                title: trimmed.to_owned(),
+                                content: "",
+                                content_body_line,
+                                body_line,
+                                span,
+                            });
+                        }
                     }
                 }
                 Event::Text(t) | Event::Code(t) => {
-                    if let Some((_, _, ref mut title)) = current {
+                    if let Some((_, _, ref mut title, _)) = current {
                         title.push_str(&t);
+                    } else if container_depth == 0 {
+                        seen_element = true;
                     }
                 }
                 Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(label))) => {
+                    seen_element = true;
                     let line_start = body[..range.start]
                         .rfind('\n')
                         .map_or(0, |newline| newline + 1);
@@ -102,7 +128,13 @@ impl<'a> PromptBody<'a> {
                     }
                     fence_extents.push((extent, label));
                 }
-                Event::Rule => rules.push(range),
+                Event::Rule => {
+                    seen_element = true;
+                    rules.push(range);
+                }
+                Event::Start(_) | Event::Html(_) | Event::InlineHtml(_) if container_depth == 0 => {
+                    seen_element = true;
+                }
                 _ => {}
             }
         }
@@ -114,6 +146,23 @@ impl<'a> PromptBody<'a> {
         {
             return Err(violation);
         }
+        if has_title && let Some(extra) = headings.iter().find(|h| h.level == 1) {
+            let msg = if extra.title.is_empty() {
+                "an H1 section heading must not be empty".to_owned()
+            } else {
+                format!(
+                    "unexpected H1 heading `{}`: only a single leading H1 title is allowed",
+                    extra.title
+                )
+            };
+            return Err(error::make_failure_at_error(
+                ErrorCode::StructureInvalid,
+                msg,
+                shared,
+                extra.span.clone(),
+                frontmatter_lines,
+            ));
+        }
         Ok((
             Self {
                 shared,
@@ -121,6 +170,7 @@ impl<'a> PromptBody<'a> {
                 file,
                 lua_openings,
                 rules,
+                preamble_start,
             },
             headings,
         ))
@@ -193,17 +243,21 @@ impl<'a> SectionWalker<'a> {
         }
     }
 
-    /// Builds the preamble: the content before the body's first heading, as
-    /// a section at `level`, the top level, with an empty name and no
-    /// children.
+    /// Builds the preamble: the content before the body's first section
+    /// heading (skipping any leading H1 document title), as a section at
+    /// `level`, the top level, with an empty name and no children.
     pub(crate) fn build_preamble(&self, level: u8) -> Result<Option<Section>> {
         let body: &str = self.body.shared;
+        let start = self.body.preamble_start;
         let end = self
             .headings
             .first()
             .map_or(body.len(), |heading| heading.span.start);
-        let content = &body[..end];
-        let content_abs_line = line_add(self.body.frontmatter_lines, 1)?;
+        let content = &body[start..end];
+        let content_abs_line = line_add(
+            self.body.frontmatter_lines,
+            line_add(newlines_before(body, start)?, 1)?,
+        )?;
         let blocks = fence::compile_section_blocks(
             &self.body,
             content,

@@ -187,6 +187,7 @@ fn a_fence_split_that_disagrees_with_the_markdown_parser_is_an_internal_error() 
         file: "prompt",
         lua_openings: vec![0, 23],
         rules: Vec::new(),
+        preamble_start: 0,
     };
     let Err(error) = crate::fence::compile_section_blocks(&body, &shared, "S", 10) else {
         panic!("required a split failure, actual a split of {shared:?}");
