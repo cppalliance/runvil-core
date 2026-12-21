@@ -356,13 +356,13 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
          end))
          messages:user('audit')
          local res = models.loop()
-         return table.concat(ran, ',') .. '|' .. res .. '|' .. messages[3].content .. '|' .. messages[4].content",
+         return table.concat(ran, ',') .. '|' .. tools.stats.total .. ':' .. tools.stats.tools['adhoc/pass_test'] .. ':' .. tools.stats.tools['adhoc/flag_finding'] .. '|' .. res .. '|' .. messages[3].content .. '|' .. messages[4].content",
     );
     let conflict_trace = loop_scenario(conflict_src).chat(&conflict_gw).run();
     let expected_conflict = "Conflicting stop tool calls in one turn (pass_test, flag_finding); call at most one stop tool as the final call of the turn.";
     assert_eq!(
         conflict_trace.text(),
-        format!("pass|passed|{expected_conflict}|{expected_conflict}")
+        format!("pass|1:1:0|passed|{expected_conflict}|{expected_conflict}")
     );
     assert_eq!(conflict_gw.call_count(), 2);
 
@@ -384,7 +384,7 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
          end))
          messages:user('work')
          local res = models.loop()
-         return finishes .. '|' .. tools.stats.tools['tools/echo'] .. '|' .. res .. '|' .. messages[3].content",
+         return finishes .. '|' .. tools.stats.total .. ':' .. tools.stats.tools['tools/echo'] .. ':' .. tools.stats.tools['adhoc/finish'] .. '|' .. res .. '|' .. messages[3].content",
     );
     let order_trace = loop_scenario(order_src)
         .offer("echo", echo_tool())
@@ -392,7 +392,7 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
         .run();
     assert_eq!(
         order_trace.text(),
-        "1|1|done|Stop tool 'finish' must be the final tool call of the turn; call at most one stop tool as the final call of the turn."
+        "1|2:1:1|done|Stop tool 'finish' must be the final tool call of the turn; call at most one stop tool as the final call of the turn."
     );
     assert_eq!(order_gw.call_count(), 2);
 
@@ -410,11 +410,11 @@ fn conflicting_stop_calls_and_non_final_stop_call_reject_batch_and_exhaust_after
          messages:user('conflict forever')
          local ok, err = pcall(models.loop)
          assert(not ok)
-         return runs .. '|' .. err.kind .. '|' .. err.code .. '|' .. #messages",
+         return runs .. '|' .. tostring(tools.stats) .. '|' .. err.kind .. '|' .. err.code .. '|' .. #messages",
     );
     let exhaust_trace = loop_scenario(exhaust_src).chat(&exhaust_gw).run();
     // 1 user + 3 committed turns (assistant + 2 tool records each = 9) = 10 records; turn 4 stays uncommitted.
-    assert_eq!(exhaust_trace.text(), "0|tool|tool_invalid_arguments|10");
+    assert_eq!(exhaust_trace.text(), "0|nil|tool|tool_invalid_arguments|10");
     let uncaught_gw = ScriptedChat::new(vec![
         calls(&[("c1", "finish", "{}"), ("e1", "echo", r#"{"value":"x"}"#)]),
         calls(&[("c2", "finish", "{}"), ("e2", "echo", r#"{"value":"x"}"#)]),
