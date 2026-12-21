@@ -644,7 +644,10 @@ impl Scheduler {
                 id,
                 &target,
                 args,
-                TaskSeed { item, index },
+                TaskSeed {
+                    item: item.map(Arc::new),
+                    index,
+                },
                 var,
                 from.as_ref(),
             ),

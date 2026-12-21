@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::thread::ThreadStatus;
-use mlua::{Function, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib, Table, Thread, Value};
+use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value};
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::error::{ErrorCode, place};
 use runvil_engine_types::event_lifecycle;
@@ -23,7 +23,8 @@ use crate::bindings::{
 use crate::coro::{StashedFailure, block_guard, install_shims, take_failure};
 use crate::error::{self, Error, Result, authored_at, prompt_file, set_call_line};
 use crate::globals::{
-    SYS_LIVE_POISONED, check_sys_object, install_args, install_log, install_untrusted, seal_sys,
+    SYS_LIVE_POISONED, check_sys_object, install_args, install_item, install_log,
+    install_untrusted, seal_sys,
 };
 use crate::hardening::{CancelHook, harden, install_cancel_hook, set_global_function};
 use crate::messages::{MessageList, install_messages};
@@ -735,18 +736,14 @@ impl SectionVm {
         var_to_json(&self.lua)
     }
 
-    /// Sets a global in the VM to the Lua form of a JSON value, overwriting
-    /// any existing value.
+    /// Installs `item`, a spawned task chain's item seed, on the `_G` guard
+    /// as a read-only JSON view (or scalar Lua value).
     ///
     /// # Errors
-    /// Returns a `LuaRuntime` failure if the value cannot convert or the global
-    /// cannot be set.
-    pub fn set_global_json(&self, name: &str, value: &Json) -> Result<()> {
-        let value = self.lua.to_value(value).map_err(error::make_lua_error)?;
-        self.lua
-            .globals()
-            .raw_set(name, value)
-            .map_err(error::make_lua_error)
+    /// Returns a `LuaRuntime` failure if the value cannot convert or the
+    /// guard slot cannot be set.
+    pub fn install_item(&self, item: &Json) -> Result<()> {
+        install_item(&self.lua, item)
     }
 
     /// Installs `tools.stats`, the read-only Lua view of a fresh

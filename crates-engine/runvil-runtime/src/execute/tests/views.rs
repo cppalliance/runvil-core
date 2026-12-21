@@ -227,3 +227,38 @@ fn a_bare_global_holding_an_args_table_renders_as_its_data_in_prose() {
         r#"Files: ["a.md","b.md"]; first a.md of ["a.md","b.md"]; whole {"files":["a.md","b.md"]}."#
     );
 }
+
+#[test]
+fn an_item_table_passes_across_tool_calls_var_fanout_and_bare_globals_as_its_data() {
+    let source = PromptSource::new()
+        .section(
+            "Parent",
+            "local r = tasks.fanout('Worker', { { value = 'hi', tags = { 'a', 'b' } } })\n\
+             return r[1].text",
+        )
+        .prose(
+            "### Worker",
+            "
+            ```lua
+            var.copy = item
+            var.copy.value = 'changed'
+            copied = item.tags
+            local sub = tasks.fanout('../Leaf', item.tags)
+            local called = tools.call('tools/args', item)
+            var.summary = called .. '|' .. sub[1].text .. ',' .. sub[2].text .. '|' .. item.value
+            ```
+
+            Tags: {{ copied }}; item={{ item.value }}.
+
+            ```lua
+            return var.summary .. '|' .. prose .. '|' .. var.copy.value
+            ```",
+        )
+        .section("### Leaf", "return item .. sys.index")
+        .build();
+    let trace = Scenario::new(source).tool(args_tool()).run();
+    assert_eq!(
+        trace.text(),
+        r#"{"tags":["a","b"],"value":"hi"}|a1,b2|hi|Tags: ["a","b"]; item=hi.|changed"#
+    );
+}

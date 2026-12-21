@@ -64,9 +64,9 @@ A heading in place of the table is one of the refused values. `prompt.section(pa
 It is the order of `pairs`, so a block that walks a table and fans out over it meets the entries in one order.
 The list ends at the first gap because the length that Lua gives a table with a gap differs between two runs ([The prompt language](prompt-language.md)).
 
-### Each arm is a task that runs the worker section with `item` and `sys.index`
+### Each arm is a task that runs its chain with `item` and `sys.index`
 
-An arm's chain starts at the worker section in a fresh Lua VM. The member is the global `item` and the value of `{{ item }}` in prose, its 1-based position is `sys.index`, and `var` is a copy of the caller's. The worker section can do what any section does, including `call`, `jump`, and a nested `tasks.fanout`.
+An arm's chain starts at the worker section in a fresh Lua VM. The member is the read-only global `item`, and the source of `{{ item }}` and `{{ item.key }}` in prose, its 1-based position is `sys.index`, and `var` is a copy of the caller's. When `item` is a table, each table inside it is a read-only view, by the rule of `args` ([The prompt language](prompt-language.md)). Every section that the task chain enters, by fall-through or by `jump`, keeps the chain's `item` and `sys.index`. A chain started by `call` or `execute` from inside the task starts with `item` nil and with no `sys.index`. The worker section can do what any section does, including `call`, `jump`, and a nested `tasks.fanout`.
 
 An arm is normal flow: its chain follows the rules of every other chain.
 

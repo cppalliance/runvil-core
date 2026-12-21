@@ -4,17 +4,17 @@
 //! resolves `{{ path }}` placeholders in the pending Markdown template. Lua
 //! source is never substituted. Four sources are available: `args` (the
 //! chain's arguments, a JSON object), `item` (the item seeded into this
-//! section - a fanout arm's or a `tasks.spawn` task's first entry - nil
+//! spawned task chain - a fanout arm's or a `tasks.spawn` task's - nil
 //! otherwise), `var` (values the section's Lua wrote), and `sys`
 //! (runtime-provided metadata). An unknown
 //! first segment resolves as a bare global: a section-local Lua global
 //! (`x = 42` without `local`) read through a caller-supplied lookup, with
 //! dotted paths indexing into its JSON form. Resolution is a single pass with
 //! no recursion: scalars render as strings, tables/arrays as JSON, and a
-//! missing path is a hard error. `{{ item }}` with no item seeded into this
-//! section is a hard error. A missing bare global, or one holding a function
-//! or userdata, is a hard error. Substitution does no arithmetic - compute in
-//! Lua and reference the result.
+//! missing path is a hard error. `{{ item }}` or `{{ item.key }}` with no
+//! item seeded into this section is a hard error. A missing bare global, or
+//! one holding a function or userdata, is a hard error. Substitution does no
+//! arithmetic - compute in Lua and reference the result.
 //!
 //! # Escape grammar
 //!
@@ -53,14 +53,13 @@ use crate::Result;
 ///   (`var.`, `var..x`).
 /// - `unknown_namespace`: the leading namespace is not one of the known
 ///   roots and names no bare global.
-/// - `not_a_table`: a key path after `item`, which renders whole only.
 /// - `missing_key`: a key path found no value: under `var`, `sys`, `args`,
-///   or a bare global.
+///   `item`, or a bare global.
 /// - `null_value`: the resolved value was JSON null, for a `var`, `sys`,
-///   `args`, or bare global source. A null `item` is not this: `{{ item }}`
-///   renders it as the text `null`.
-/// - `nil_item`: `{{ item }}` was used with no item seeded into this
-///   section.
+///   `args`, bare global, or `item.key` source. A bare `{{ item }}` over a
+///   null `item` is not this: `{{ item }}` renders it as the text `null`.
+/// - `nil_item`: `{{ item }}` or `{{ item.key }}` was used with no item
+///   seeded into this section.
 /// - `serialize`: the bare-global lookup failed: the global cannot become
 ///   JSON data, the name is `prose` itself, or the lookup raised.
 fn make_failure_error(reason: &str, offset: usize, detail: String) -> Error {
@@ -203,15 +202,6 @@ fn resolve(
     sys: &Value,
     globals: &dyn Fn(&[&str]) -> Result<GlobalLookup>,
 ) -> SubstResult<String> {
-    if path == "item" {
-        return item.map(render_item).ok_or_else(|| {
-            make_failure_error(
-                "nil_item",
-                offset,
-                "{{ item }} is nil (no item is seeded into this section)".to_string(),
-            )
-        });
-    }
     // Validate the complete segment grammar before any lookup: every segment
     // (namespace included) must be nonempty and free of leading or trailing
     // whitespace, so `var.`, `var..x`, and `var. .x` are rejected up front even
@@ -239,11 +229,20 @@ fn resolve(
         "sys" => sys,
         "args" => args,
         "item" => {
-            return Err(make_failure_error(
-                "not_a_table",
-                offset,
-                "item takes no key path; {{ item }} renders the whole item".to_string(),
-            ));
+            let Some(item) = item else {
+                return Err(make_failure_error(
+                    "nil_item",
+                    offset,
+                    format!(
+                        "{{{{ {} }}}} is nil (no item is seeded into this section)",
+                        path_preview(path)
+                    ),
+                ));
+            };
+            if keys.is_none() {
+                return Ok(render_item(item));
+            }
+            item
         }
         _ => {
             let value = if keys.is_none() {

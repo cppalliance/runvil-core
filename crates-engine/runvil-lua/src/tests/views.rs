@@ -8,21 +8,26 @@ use mlua::{LuaSerdeExt, Table};
 use super::*;
 use crate::data::{data_of, plain};
 
-/// A VM whose `var` and `args` each hold a list, an object, and an empty
-/// list.
+/// A VM whose `var`, `args`, and `item` each hold a list, an object, and
+/// an empty list.
 fn views_vm() -> BuiltVm {
     let data = json!({
         "items": ["a", "b", "c"],
         "cfg": { "mode": "fast", "depth": 2 },
         "empty": [],
     });
-    TestVm::new().var(&data).args(&data).shims().build()
+    TestVm::new()
+        .var(&data)
+        .args(&data)
+        .item(&data)
+        .shims()
+        .build()
 }
 
 #[test]
 fn the_length_of_a_view_is_the_length_of_its_table() {
     let vm = views_vm();
-    for root in ["var", "args"] {
+    for root in ["var", "args", "item"] {
         let lengths: (i64, i64, i64, i64) = vm.eval(&format!(
             "return #{root}.items, #{root}.cfg, #{root}.empty, #{root}"
         ));
@@ -33,7 +38,7 @@ fn the_length_of_a_view_is_the_length_of_its_table() {
 #[test]
 fn pairs_walks_a_view_as_its_table_in_key_order() {
     let vm = views_vm();
-    for root in ["var", "args"] {
+    for root in ["var", "args", "item"] {
         let walked: String = vm.eval(&format!(
             "local seen = {{}}\n\
              for key, value in pairs({root}) do seen[#seen + 1] = key .. ':' .. type(value) end\n\
@@ -51,7 +56,7 @@ fn pairs_walks_a_view_as_its_table_in_key_order() {
 #[test]
 fn next_reads_a_view_as_its_table() {
     let vm = views_vm();
-    for root in ["var", "args"] {
+    for root in ["var", "args", "item"] {
         let (first, value, second, ended, empty): (String, i64, String, bool, bool) =
             vm.eval(&format!(
                 "local first, value = next({root}.cfg)\n\
@@ -72,7 +77,7 @@ fn next_reads_a_view_as_its_table() {
 #[test]
 fn table_concat_and_table_unpack_read_a_view_as_its_table() {
     let vm = views_vm();
-    for root in ["var", "args"] {
+    for root in ["var", "args", "item"] {
         let (joined, first, last, count): (String, String, String, i64) = vm.eval(&format!(
             "local first, _, last = table.unpack({root}.items)\n\
              return table.concat({root}.items, ','), first, last, \

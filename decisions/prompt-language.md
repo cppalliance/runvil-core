@@ -260,7 +260,7 @@ Apart from writes, a view behaves like the table it stands for. `#`, `pairs`, `n
 
 ### A placeholder names data in `args`, `item`, `var`, `sys`, or a Lua global
 
-A placeholder is a path between double braces, such as `{{ var.greeting }}`. The first segment selects the source: `args` for the arguments, `item` for the member a task or a fanout arm runs for, `var`, or `sys`. Any other first segment reads the Lua global of that name. The segments after the first are keys, as in `{{ args.query }}`. A string renders as written, a number as text, and a table as compact JSON, so `{{ args }}` renders the whole object.
+A placeholder is a path between double braces, such as `{{ var.greeting }}`. The first segment selects the source: `args` for the arguments, `item` for the member a task or a fanout arm runs for, `var`, or `sys`. Any other first segment reads the Lua global of that name. The segments after the first are keys, as in `{{ args.query }}` and `{{ item.name }}`. A string renders as written, a number as text, and a table as compact JSON, so `{{ args }}` renders the whole object and `{{ item }}` renders the whole item.
 
 A missing key, a null value, or a path that ends at a function raises an error at the read of `prose`, and an uncaught one ends the run with the code `substitution`. The owner's rule: "No function calls in {{ }}." Substitution is data only: a placeholder that called a function would let prose invoke tools.
 
@@ -401,7 +401,7 @@ So a function that a block holds under two names, as `up` and `string.upper` abo
 
 ### The Engine installs a fixed set of globals and reserves their names
 
-The Engine globals that are the data of the run are `args`, `item`, `messages`, `prose`, `sys`, and `var`. The tables of operations are `json`, `markdown`, `models`, `prompt`, `store`, `tasks`, and `tools`. The functions are `call`, `execute`, `jump`, `log`, `require`, and `untrusted`. One global exists only in some VMs: `item`, in the first section of a task whose spawn supplied one. The reserved names are these globals, the Lua globals that the sandbox leaves in place, and the keywords of Lua 5.5. A Pack prelude, the Lua that the Engine runs for a Pack in each section VM, fails to install when it defines a reserved name.
+The Engine globals that are the data of the run are `args`, `item`, `messages`, `prose`, `sys`, and `var`. The tables of operations are `json`, `markdown`, `models`, `prompt`, `store`, `tasks`, and `tools`. The functions are `call`, `execute`, `jump`, `log`, `require`, and `untrusted`. One global exists only in some VMs: `item`, in every section of a task chain whose spawn supplied one. The reserved names are these globals, the Lua globals that the sandbox leaves in place, and the keywords of Lua 5.5. A Pack prelude, the Lua that the Engine runs for a Pack in each section VM, fails to install when it defines a reserved name.
 
 Other pages cover `models` and `messages` ([Model calls and conversations](models-and-conversations.md)), `tools` and `untrusted` ([Tools and Packs](tools-and-packs.md)), `tasks` and `item` ([Tasks and fanout](tasks-and-fanout.md)), and `store` ([Files and the VFS](files-and-the-vfs.md)).
 
@@ -429,7 +429,7 @@ A key that is not UTF-8 has no JSON form, so the read-back of `var` would fail o
 
 ### `sys` is a sealed table of facts about the run and the section entry
 
-`sys.when` is the run's start time, `sys.id` is the section entry's id, such as `0.0` for the first section that the main walk enters ([Tasks and fanout](tasks-and-fanout.md)), `sys.taskid` is the enclosing task, `sys.section_name` is the name of the running section, which is the empty string in the preamble, and `sys.section_count` is the number of top-level sections of the section's own prompt, the preamble included. `sys.index` exists in a task's first section when the spawn supplied an index, and `sys.model` exists after the entry's first tool call. A read of any other field raises an error that begins `unknown sys field`, and a write raises one that begins `sys is read-only`.
+`sys.when` is the run's start time, `sys.id` is the section entry's id, such as `0.0` for the first section that the main walk enters ([Tasks and fanout](tasks-and-fanout.md)), `sys.taskid` is the enclosing task, `sys.section_name` is the name of the running section, which is the empty string in the preamble, and `sys.section_count` is the number of top-level sections of the section's own prompt, the preamble included. `sys.index` exists in every section of a task chain when the spawn supplied an index, and `sys.model` exists after the entry's first tool call. A read of any other field raises an error that begins `unknown sys field`, and a write raises one that begins `sys is read-only`.
 
 The table refuses writes because `sys` is runtime metadata: the Engine writes it, and an author only reads it. The Engine reads the start time from its caller ([The Engine](engine.md)).
 
@@ -498,9 +498,9 @@ An error text goes to the model, the log, and the record of the run.
 A key can be as long as the VM's memory allows, and a text that quoted it whole, once for each level of a path, could be many times that size.
 An error that quotes one key once is no longer than the key and the words around it, and a block can raise a text of that length itself with `error`.
 
-### One guard on `_G` answers reads of `args`, `prose`, and `messages`, and `setmetatable` refuses finalizers and weak tables
+### One guard on `_G` answers reads of `args`, `item`, `prose`, and `messages`, and `setmetatable` refuses finalizers and weak tables
 
-The Engine puts one metatable on the globals table. It answers reads of `args`, `prose`, and `messages` and raises on an assignment to any of them. An author's `setmetatable(_G, mt)` records `mt` behind the guard, so the documented pattern of default values for globals works. Author code can overwrite every other Engine global for the rest of that VM.
+The Engine puts one metatable on the globals table. It answers reads of `args`, `item`, `prose`, and `messages` and raises on an assignment to any of them. An author's `setmetatable(_G, mt)` records `mt` behind the guard, so the documented pattern of default values for globals works. Author code can overwrite every other Engine global for the rest of that VM.
 
 An `__index` or a `__newindex` of the author's metatable that is a function runs as stock Lua runs it, with the same levels for `error`.
 One that Lua cannot index, such as a number, fails in Lua's own text, as in `attempt to index a number value`, on the line of the read or the write.

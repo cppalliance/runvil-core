@@ -6,11 +6,13 @@
 -- captures `setmetatable` or `getmetatable`. The chunk arguments are
 -- privileged captures, never globals: `globals` is the VM's globals table,
 -- `state` is the Engine's slot table (`args` once injection installs the
--- read-only table of the chain's arguments,
--- `prose` once a block installs its render,
+-- read-only table of the chain's arguments, `item` once a spawned task
+-- chain installs its read-only item, `prose` once a block installs its
+-- render,
 -- `messages` once injection installs the section's list, and `author` for
 -- the metatable author code set on `_G`), `refuse_args()`,
--- `refuse_prose()`, and `refuse_messages()` raise the Engine's assignment
+-- `refuse_item()`, `refuse_prose()`, and `refuse_messages()` raise the
+-- Engine's assignment
 -- refusals, and `argument_error(level, function, argument, reason)`
 -- returns the text stock Lua refuses an argument with, with the name that
 -- the author's call of the function at `level` is written with. The
@@ -22,7 +24,7 @@
 -- handler of the author's that it cannot index fails in Lua's words
 -- alone, `attempt to index a number value`, with no variable of this
 -- chunk after them.
-local globals, state, refuse_args, refuse_prose, refuse_messages, argument_error, ud_type_name = ...
+local globals, state, refuse_args, refuse_item, refuse_prose, refuse_messages, argument_error, ud_type_name = ...
 
 local base_setmetatable, base_getmetatable = setmetatable, getmetatable
 local rawequal, rawget, rawset = rawequal, rawget, rawset
@@ -40,15 +42,19 @@ local guard = { __metatable = "_G is guarded" }
 -- author's other metamethods.
 local own = { __index = true, __newindex = true, __metatable = true }
 
--- `args`, `prose`, and `messages` never reach the author: `args` always
--- serves the table injection installed, and `messages` always serves the
--- section's one list. Every other key goes to the author's handler, read
--- raw from the author's metatable on each access the way Lua reads a
--- metamethod, and tail-called so the handler's error levels and yields
--- behave as if it were the metamethod.
+-- `args`, `item`, `prose`, and `messages` never reach the author: `args`
+-- always serves the table injection installed, `item` serves a spawned
+-- task chain's item (or nil when none is seeded), and `messages` always
+-- serves the section's one list. Every other key goes to the author's
+-- handler, read raw from the author's metatable on each access the way
+-- Lua reads a metamethod, and tail-called so the handler's error levels
+-- and yields behave as if it were the metamethod.
 function guard.__index(t, key)
   if key == "args" then
     return state.args
+  end
+  if key == "item" then
+    return state.item
   end
   if key == "prose" then
     local render = state.prose
@@ -68,6 +74,9 @@ end
 function guard.__newindex(t, key, value)
   if key == "args" then
     return refuse_args()
+  end
+  if key == "item" then
+    return refuse_item()
   end
   if key == "prose" then
     return refuse_prose()

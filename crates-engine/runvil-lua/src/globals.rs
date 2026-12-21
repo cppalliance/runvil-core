@@ -1,10 +1,13 @@
 //! The `_G` guard: the one metatable on a section VM's globals table.
 //!
-//! The guard owns the three Engine-owned globals, and no metatable author
+//! The guard owns the four Engine-owned globals, and no metatable author
 //! code sets on `_G` ever sees any of their keys. `args`, the read-only
 //! table of the chain's arguments ([`set_args`]), is never a raw
 //! global: reads return the table injection installed and writes raise
-//! the read-only refusal. `prose`, each block's
+//! the read-only refusal. `item`, a spawned task chain's read-only item
+//! ([`install_item`]), is never a raw global either: reads return the
+//! installed item (or nil when none is seeded) and writes raise the
+//! read-only refusal. `prose`, each block's
 //! lazily rendered text ([`crate::prose`]), is never a raw global either:
 //! reads render through the Engine and writes raise the read-only refusal.
 //! `messages`, the section's one conversation ([`crate::messages`]), is
@@ -26,7 +29,7 @@
 //! `__mode` field: finalizers and weak tables are not available in the
 //! sandbox. With no debug library, `rawset`, or code loading in the
 //! sandbox, author code has no route to the guard or to a raw `args`,
-//! `prose`, or `messages` global.
+//! `item`, `prose`, or `messages` global.
 //!
 //! The Lua side lives in `__impl_globals.lua`; the Rust side is the slot
 //! table the chunk reads, held in the registry.
@@ -56,6 +59,14 @@ pub(crate) const ARGS_ASSIGNMENT_REFUSAL: &str =
 /// The label `getmetatable` returns for `args` and each table inside it.
 const ARGS_LABEL: &str = "args is read-only";
 
+/// The refusal an assignment of the `item` global raises.
+pub(crate) const ITEM_ASSIGNMENT_REFUSAL: &str =
+    "item is read-only: assign to `var` or a section global instead";
+
+/// The label `getmetatable` returns for a table `item` and each table
+/// inside it.
+const ITEM_LABEL: &str = "item is read-only";
+
 /// The failure of a poisoned live `sys` slot.
 pub(crate) const SYS_LIVE_POISONED: &str = "sys live slot was poisoned";
 
@@ -66,7 +77,7 @@ const GLOBALS_CHUNK_NAME: &str = "@crates-engine/runvil-lua/src/__impl_globals.l
 const GLOBALS_SOURCE: &str = include_str!("__impl_globals.lua");
 
 /// The registry key of the slot table the guard chunk reads: `args`,
-/// `prose`, `messages`, and `author`.
+/// `item`, `prose`, `messages`, and `author`.
 const STATE_REGISTRY: &str = "runvil.globals.state";
 
 /// The guard program, with no debug info, so a failure Lua raises in the
@@ -80,6 +91,7 @@ pub(crate) fn install(lua: &Lua) -> Result<()> {
     let globals = lua.globals();
     let state = lua.create_table().map_err(error::make_lua_error)?;
     let refuse_args = refusal(lua, ARGS_ASSIGNMENT_REFUSAL)?;
+    let refuse_item = refusal(lua, ITEM_ASSIGNMENT_REFUSAL)?;
     let refuse_prose = refusal(lua, crate::prose::ASSIGNMENT_REFUSAL)?;
     let refuse_messages = refusal(lua, crate::messages::ASSIGNMENT_REFUSAL)?;
     let argument_error = crate::stdlib::argument_error(lua).map_err(error::make_lua_error)?;
@@ -94,6 +106,7 @@ pub(crate) fn install(lua: &Lua) -> Result<()> {
             &globals,
             &state,
             refuse_args,
+            refuse_item,
             refuse_prose,
             refuse_messages,
             argument_error,
@@ -123,24 +136,36 @@ pub(crate) fn install_args(lua: &Lua, args: &Json) -> Result<()> {
                 .type_name()
         )));
     }
-    let value = read_only_json_value(lua, args)?;
+    let value = read_only_json_value(lua, args, "args", ARGS_LABEL)?;
     set_args(lua, value)
 }
 
-/// Builds the read-only Lua form of a JSON value inside `args`.
-fn read_only_json_value(lua: &Lua, value: &Json) -> Result<Value> {
+/// Installs `item`, a spawned task chain's item seed, on the `_G` guard.
+pub(crate) fn install_item(lua: &Lua, item: &Json) -> Result<()> {
+    let value = read_only_json_value(lua, item, "item", ITEM_LABEL)?;
+    set_item(lua, value)
+}
+
+/// Builds the read-only Lua form of a JSON value under `name` (`args` or
+/// `item`).
+fn read_only_json_value(
+    lua: &Lua,
+    value: &Json,
+    name: &'static str,
+    label: &'static str,
+) -> Result<Value> {
     let wrap = |data: Table| -> Result<Value> {
         read_only_proxy(
             lua,
             Value::Table(data),
-            |key| {
+            move |key| {
                 let field = match key {
                     Value::String(_) => format!("'{}'", key_text(key)),
                     other => key_text(other),
                 };
-                format!("args is read-only: cannot set field {field}")
+                format!("{name} is read-only: cannot set field {field}")
             },
-            ARGS_LABEL,
+            label,
         )
         .map(Value::Table)
         .map_err(error::make_lua_error)
@@ -153,7 +178,7 @@ fn read_only_json_value(lua: &Lua, value: &Json) -> Result<Value> {
             data.set_metatable(Some(lua.array_metatable()))
                 .map_err(error::make_lua_error)?;
             for (index, value) in values.iter().enumerate() {
-                data.raw_set(index + 1, read_only_json_value(lua, value)?)
+                data.raw_set(index + 1, read_only_json_value(lua, value, name, label)?)
                     .map_err(error::make_lua_error)?;
             }
             wrap(data)
@@ -163,7 +188,7 @@ fn read_only_json_value(lua: &Lua, value: &Json) -> Result<Value> {
                 .create_table_with_capacity(0, values.len())
                 .map_err(error::make_lua_error)?;
             for (key, value) in values {
-                data.raw_set(key.as_str(), read_only_json_value(lua, value)?)
+                data.raw_set(key.as_str(), read_only_json_value(lua, value, name, label)?)
                     .map_err(error::make_lua_error)?;
             }
             wrap(data)
@@ -297,6 +322,20 @@ pub(crate) fn is_guard(lua: &Lua, function: &Function) -> mlua::Result<bool> {
 pub(crate) fn set_args(lua: &Lua, value: Value) -> Result<()> {
     state(lua)?
         .raw_set("args", value)
+        .map_err(error::make_lua_error)
+}
+
+/// Puts `value`, the read-only form of a spawned task chain's item, in the
+/// `item` slot, which every later read of the global returns. Every
+/// assignment of the global raises the read-only refusal, with or without
+/// a value in the slot.
+///
+/// # Errors
+/// Returns a `LuaRuntime` failure if the guard's slot table is missing or cannot
+/// be written.
+fn set_item(lua: &Lua, value: Value) -> Result<()> {
+    state(lua)?
+        .raw_set("item", value)
         .map_err(error::make_lua_error)
 }
 

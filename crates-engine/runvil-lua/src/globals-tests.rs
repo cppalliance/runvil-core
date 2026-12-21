@@ -1,6 +1,6 @@
-//! Tests for the `_G` guard: `args`, `prose`, and `messages` stay guarded
-//! whatever author code does to `_G`'s metatable, the author's metatable
-//! composes behind the
+//! Tests for the `_G` guard: `args`, `item`, `prose`, and `messages` stay
+//! guarded whatever author code does to `_G`'s metatable, the author's
+//! metatable composes behind the
 //! guard, and `setmetatable` and `getmetatable` behave as the base
 //! functions for every other value. Also the reserved-name list's own
 //! shape: each name once, and each keyword a word the compiler refuses as
@@ -17,6 +17,9 @@ use crate::tests::{assert_chunk_name_resolves, refusal_line};
 /// The refusal line of an assignment to the `args` global.
 const ARGS_REFUSAL: &str = "args is read-only: assign to `var` or a section global instead";
 
+/// The refusal line of an assignment to the `item` global.
+const ITEM_REFUSAL: &str = "item is read-only: assign to `var` or a section global instead";
+
 /// The refusal line of an assignment to `prose`.
 const PROSE_REFUSAL: &str = "prose is read-only: assign to `var` or a section global instead";
 
@@ -29,49 +32,60 @@ const MESSAGES_REFUSAL: &str = "messages is the section's conversation and canno
 const PROSE: &str = "the block's prose";
 
 /// Builds a section VM the way section setup does up to the Pack
-/// preludes: `args`, the Engine globals, the control globals, and the
-/// coroutine shims, with a block's lazy `prose` installed and one `kept`
-/// user record in `messages`.
+/// preludes: `args`, `item`, the Engine globals, the control globals, and
+/// the coroutine shims, with a block's lazy `prose` installed and one
+/// `kept` user record in `messages`.
 #[track_caller]
 fn guarded_vm() -> BuiltVm {
     let args = json!({ "query": "papers" });
-    let vm = TestVm::new().args(&args).shims().build();
+    let item = json!({ "topic": "member" });
+    let vm = TestVm::new().args(&args).item(&item).shims().build();
     vm.install_lazy_prose(|_| Ok(PROSE.to_owned()))
         .expect("the prose guard installs");
     vm.exec("messages:user('kept')");
     vm
 }
 
-/// The caught refusals of assigning `args`, `prose`, and `messages`, each
-/// reduced to its first line.
+/// The caught refusals of assigning `args`, `item`, `prose`, and
+/// `messages`, each reduced to its first line.
 #[track_caller]
-fn assignment_refusals(vm: &BuiltVm) -> [String; 3] {
-    let refusals: [String; 3] = vm
-        .eval::<(String, String, String)>(
+fn assignment_refusals(vm: &BuiltVm) -> [String; 4] {
+    let refusals: [String; 4] = vm
+        .eval::<(String, String, String, String)>(
             "local _, args_err = pcall(function() args = 'hijacked' end)\n\
+             local _, item_err = pcall(function() item = 'hijacked' end)\n\
              local _, prose_err = pcall(function() prose = 'overwritten' end)\n\
              local _, messages_err = pcall(function() messages = {} end)\n\
-             return tostring(args_err), tostring(prose_err), tostring(messages_err)",
+             return tostring(args_err), tostring(item_err), tostring(prose_err), tostring(messages_err)",
         )
         .into();
     refusals.map(|refusal| refusal_line(&refusal).unwrap_or(&refusal).to_owned())
 }
 
-/// Asserts `args`, `prose`, and `messages` still read as the Engine set
-/// them and still refuse assignment with their unchanged refusals.
+/// Asserts `args`, `item`, `prose`, and `messages` still read as the Engine
+/// set them and still refuse assignment with their unchanged refusals.
 #[track_caller]
 fn assert_guards_hold(vm: &BuiltVm, after: &str) {
-    let (query, prose, kept): (String, String, String) =
-        vm.eval("return args.query, prose, messages[1].content");
+    let (query, topic, prose, kept): (String, String, String, String) =
+        vm.eval("return args.query, item.topic, prose, messages[1].content");
     assert_eq!(
-        (query.as_str(), prose.as_str(), kept.as_str()),
-        ("papers", PROSE, "kept"),
-        "args, prose, and messages read as the Engine set them after {after}"
+        (
+            query.as_str(),
+            topic.as_str(),
+            prose.as_str(),
+            kept.as_str()
+        ),
+        ("papers", "member", PROSE, "kept"),
+        "args, item, prose, and messages read as the Engine set them after {after}"
     );
-    let [args_refusal, prose_refusal, messages_refusal] = assignment_refusals(vm);
+    let [args_refusal, item_refusal, prose_refusal, messages_refusal] = assignment_refusals(vm);
     assert_eq!(
         args_refusal, ARGS_REFUSAL,
         "args stays read-only after {after}"
+    );
+    assert_eq!(
+        item_refusal, ITEM_REFUSAL,
+        "item stays read-only after {after}"
     );
     assert_eq!(
         prose_refusal, PROSE_REFUSAL,
@@ -117,14 +131,30 @@ fn no_setmetatable_call_on_g_frees_args_prose_or_messages() {
         vm.eval::<()>(attempt);
         assert_guards_hold(&vm, attempt);
         let captured: bool = vm.eval(
-            "return captured == nil or (captured.args == nil and captured.prose == nil \
-             and captured.messages == nil)",
+            "return captured == nil or (captured.args == nil and captured.item == nil \
+             and captured.prose == nil and captured.messages == nil)",
         );
         assert!(
             captured,
-            "the author's __newindex never sees args, prose, or messages after {attempt}"
+            "the author's __newindex never sees args, item, prose, or messages after {attempt}"
         );
     }
+
+    let unseeded = TestVm::new().shims().build();
+    let (item_is_nil, err): (bool, String) = unseeded.eval(
+        "setmetatable(_G, { __index = function() return 'forged' end })\n\
+         local _, err = pcall(function() item = 'forged' end)\n\
+         return item == nil, tostring(err)",
+    );
+    assert!(
+        item_is_nil,
+        "an author __index on _G cannot forge item when none is seeded"
+    );
+    assert_eq!(
+        refusal_line(&err),
+        Some(ITEM_REFUSAL),
+        "item stays read-only even when unset"
+    );
 }
 
 #[test]
@@ -367,14 +397,21 @@ return table.concat(out, '\\n')";
 #[test]
 fn sealed_engine_values_keep_their_metatable_protection() {
     let vm = guarded_vm();
-    let (sys_label, args_label, sys_refusal, var_refusal): (String, String, String, String) = vm
-        .eval(
-            "local _, sys_err = pcall(function() setmetatable(sys, {}) end)\n\
+    let (sys_label, args_label, item_label, sys_refusal, var_refusal): (
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = vm.eval(
+        "local _, sys_err = pcall(function() setmetatable(sys, {}) end)\n\
          local _, var_err = pcall(function() setmetatable(var, {}) end)\n\
-         return getmetatable(sys), getmetatable(args), tostring(sys_err), tostring(var_err)",
-        );
+         return getmetatable(sys), getmetatable(args), getmetatable(item), \
+                tostring(sys_err), tostring(var_err)",
+    );
     assert_eq!(sys_label, "sys is sealed");
     assert_eq!(args_label, "args is read-only");
+    assert_eq!(item_label, "item is read-only");
     assert_eq!(
         sys_refusal,
         "[string \"probe\"]:1: cannot change a protected metatable"
