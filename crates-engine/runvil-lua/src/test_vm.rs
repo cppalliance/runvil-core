@@ -359,6 +359,7 @@ pub(crate) struct TestVm<'a> {
     emitter: Emitter,
     section: &'a str,
     args: Option<&'a Json>,
+    item: Option<&'a Json>,
     sys: Option<&'a Json>,
     var: Option<&'a Json>,
     limits: Option<usize>,
@@ -383,6 +384,7 @@ impl<'a> TestVm<'a> {
             emitter: null_emitter(),
             section: TEST_SECTION,
             args: None,
+            item: None,
             sys: None,
             var: None,
             limits: None,
@@ -432,6 +434,14 @@ impl<'a> TestVm<'a> {
     #[track_caller]
     pub(crate) fn args(mut self, args: &'a Json) -> Self {
         self.args = Some(args);
+        self
+    }
+
+    /// A spawned task chain's `item` seed, installed on the `_G` guard as a
+    /// read-only JSON view (or scalar Lua value); unset, `item` reads nil.
+    #[track_caller]
+    pub(crate) fn item(mut self, item: &'a Json) -> Self {
+        self.item = Some(item);
         self
     }
 
@@ -515,6 +525,9 @@ impl<'a> TestVm<'a> {
         let (mut vm, selection, access) = self.run_injection();
         vm.install_engine_globals(&self.emitter, self.section)
             .expect("the Engine globals install");
+        if let Some(item) = self.item {
+            vm.install_item(item).expect("the item global installs");
+        }
         let shims = self.shims.is_some();
         if let Some(read) = self.shims.take() {
             vm.install_control_globals(move |path, from| {

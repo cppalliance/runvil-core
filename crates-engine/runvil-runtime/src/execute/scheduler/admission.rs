@@ -330,7 +330,7 @@ impl Scheduler {
                 task: chain.task.clone(),
                 target: target.to_owned(),
                 args: has_own_args.then(|| serde_json::Value::clone(chain.ctx.args())),
-                item: chain.seed.item.clone(),
+                item: chain.seed.item.as_deref().cloned(),
                 index: chain.seed.index,
                 var: (*chain.var).clone(),
             });

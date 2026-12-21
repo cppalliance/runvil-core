@@ -6,6 +6,7 @@
 //! The chain-end rules sit in `chain_end`.
 
 use runvil_engine_types::ids::{AbandonReason, TaskId};
+use runvil_prompt::test_support::PromptSource;
 
 use super::context::task;
 use super::scheduler::scheduler_scenario;
@@ -187,6 +188,47 @@ fn task_started_includes_the_spawn_seeds_and_the_child_sees_them() {
     assert_eq!(
         trace.lua_logs("Child"),
         ["taskid=0.0 id=0.0.0 index=7 item=alpha topic=child args k=1"]
+    );
+}
+
+#[test]
+fn spawned_task_persists_item_and_sys_index_across_fallthrough_and_jump() {
+    let md = PromptSource::new()
+        .section(
+            "Spawner",
+            "local t = tasks.spawn('StepOne', { item = { name = 'alpha', meta = { tag = 'v2' } }, index = 7 })\n\
+             local _, ok, res = tasks.join_any({ t })\n\
+             assert(ok, tostring(res))\n\
+             return res",
+        )
+        .prose(
+            "### StepOne",
+            "S1:{{ item.name }}/{{ item.meta.tag }}@{{ sys.index }}\n\n\
+             ```lua\n\
+             var.seen = prose .. '[' .. item.name .. ':' .. sys.index .. ']'\n\
+             ```",
+        )
+        .prose(
+            "### StepTwo",
+            "S2:{{ item.name }}@{{ sys.index }}\n\n\
+             ```lua\n\
+             var.seen = var.seen .. '->' .. prose\n\
+             jump('../StepThree')\n\
+             ```",
+        )
+        .section("### Unused", "error('jump must skip Unused')")
+        .prose(
+            "### StepThree",
+            "S3:{{ item.meta.tag }}@{{ sys.index }}\n\n\
+             ```lua\n\
+             return var.seen .. '->' .. prose .. '[' .. item.meta.tag .. ':' .. sys.index .. ']'\n\
+             ```",
+        )
+        .build();
+    let rig = Rig::run(scheduler_scenario(&md));
+    assert_eq!(
+        rig.trace().text(),
+        "S1:alpha/v2@7[alpha:7]->S2:alpha@7->S3:v2@7[v2:7]"
     );
 }
 

@@ -318,8 +318,9 @@ pub(super) struct Chain {
     pub(super) kind: ChainKind,
     /// The nearest enclosing task.
     pub(super) task: TaskId,
-    /// A spawned chain's `item` and `sys.index` seeds, taken by its first
-    /// section entry; empty afterward and on every other chain.
+    /// A spawned task chain's `item` and `sys.index` seeds, shared by every
+    /// section entry of that chain; empty on every other chain, and cleared
+    /// when the chain ends.
     pub(super) seed: TaskSeed,
     /// What the chain's suspended request is parked on.
     pub(super) parked: Option<Parked>,
@@ -569,7 +570,6 @@ impl Chain {
         let Some(section) = walk.current().section(prompt) else {
             return Ok(false);
         };
-        let seed = std::mem::take(seed);
         let frame =
             SectionContext::new(ctx, selection, walk.current(), section_id, task, var, seed)?;
         *entered = Some(Entered::new(frame));

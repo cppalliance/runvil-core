@@ -155,3 +155,67 @@ fn the_args_guard_leaves_other_globals_alone() {
     assert_eq!(out.as_deref(), Some("ok"));
     vm.teardown();
 }
+
+#[test]
+fn item_reads_tables_lists_and_scalars_through_the_guard_and_refuses_writes() {
+    let item = json!({
+        "name": "alpha",
+        "none": null,
+        "tags": ["x", "y"],
+        "empty": [],
+        "nested": { "hits": 2 },
+    });
+    let vm = TestVm::new().item(&item).shims().build();
+    vm.assert_values(&[
+        ("item.name", r#""alpha""#),
+        ("item.nested.hits", "2"),
+        ("item.absent", "nil"),
+        ("item.none == json.null", "true"),
+        ("item.empty", "[]"),
+        (
+            "#item.tags .. ',' .. #item.empty .. ',' .. #item",
+            r#""2,0,0""#,
+        ),
+        ("getmetatable(item)", r#""item is read-only""#),
+        ("getmetatable(item.nested)", r#""item is read-only""#),
+        ("getmetatable(item.tags)", r#""item is read-only""#),
+    ]);
+    vm.assert_raises(&[
+        (
+            "item = 'hijacked'",
+            "item is read-only: assign to `var` or a section global instead",
+        ),
+        (
+            "item.name = 'hijacked'",
+            "item is read-only: cannot set field 'name'",
+        ),
+        (
+            "item.nested.hits = 9",
+            "item is read-only: cannot set field 'hits'",
+        ),
+        (
+            "item.tags[1] = 'z'",
+            "item is read-only: cannot set field 1",
+        ),
+        (
+            "item[2.5] = 1",
+            "item is read-only: cannot set field number",
+        ),
+    ]);
+    vm.teardown();
+
+    for (scalar, check) in [
+        (json!("plain"), "item == 'plain'"),
+        (json!(7), "item == 7 and math.type(item) == 'integer'"),
+        (json!(true), "item == true"),
+        (json!(null), "item == json.null"),
+    ] {
+        let vm = TestVm::new().item(&scalar).shims().build();
+        vm.assert_values(&[(check, "true")]);
+        vm.assert_raises(&[(
+            "item = 'other'",
+            "item is read-only: assign to `var` or a section global instead",
+        )]);
+        vm.teardown();
+    }
+}

@@ -39,15 +39,15 @@ use super::context::{ChainState, ReportingHandles};
 use crate::section_path::{self, SectionPos};
 use crate::{Error, Result, error, subst};
 
-/// The seeds a spawned task chain's first section entry receives beyond the
-/// shared Engine values: `tasks.spawn`'s `opts.item` (installed as the
+/// The seeds a spawned task chain carries across every section entry of
+/// that chain: `tasks.spawn`'s `opts.item` (installed as the read-only
 /// `item` global and the `{{ item }}` substitution source) and `opts.index`
-/// (reported as `sys.index`). Empty for every other entry.
+/// (reported as `sys.index`). Empty on every other chain.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct TaskSeed {
-    /// The chain's `item` global, when the spawn gave one.
-    pub(super) item: Option<serde_json::Value>,
-    /// The chain's `sys.index`, when the spawn gave one.
+    /// The task chain's `item` global, when the spawn gave one.
+    pub(super) item: Option<Arc<serde_json::Value>>,
+    /// The task chain's `sys.index`, when the spawn gave one.
     pub(super) index: Option<u64>,
 }
 
@@ -74,7 +74,8 @@ pub(super) struct SectionSys {
     pub(super) section_name: String,
     /// The prompt's top-level section count, the preamble included.
     pub(super) section_count: usize,
-    /// A spawned chain's `opts.index`, on its first entry only.
+    /// A spawned task chain's `opts.index`, across every section entry of
+    /// that chain.
     pub(super) index: Option<u64>,
     /// The name of the section's bound model, set by the first-call install.
     pub(super) model: Option<String>,
@@ -227,9 +228,10 @@ pub(super) struct SectionContext {
     completed: bool,
     /// The section's `sys`. The first-call install sets its `model`.
     sys: SectionSys,
-    /// A spawned chain's `item` seed (a fanout arm's collection member) for
-    /// `{{ item }}` substitution; `None` on every other entry. Shared across
-    /// every lazy `prose` closure installed on this frame without re-cloning.
+    /// A spawned task chain's `item` seed (a fanout arm's collection member)
+    /// for `{{ item }}` substitution across the chain's sections; `None` on
+    /// every other chain. Shared across every section entry and lazy `prose`
+    /// closure on this chain without re-cloning.
     item: Option<Arc<serde_json::Value>>,
     /// The per-section tool-call counts, set once a tool call, a script's
     /// or a model's, has fully installed the section's first-call state,
@@ -267,8 +269,8 @@ impl SectionContext {
     /// by its local entry counter, allocated by the scheduler; `task_id`
     /// is the entering chain's `sys.taskid`. `var` is the walk's current
     /// `var` table, seeded into the section's VM. `seed` holds a spawned
-    /// chain's `item` and `sys.index` on its first entry and is empty on
-    /// every other entry.
+    /// task chain's `item` and `sys.index` across every section entry of
+    /// that chain and is empty on every other chain.
     ///
     /// # Errors
     /// Returns an `Internal` failure when `pos` is past its slice, and
@@ -280,7 +282,7 @@ impl SectionContext {
         section_id: String,
         task_id: &TaskId,
         var: &serde_json::Value,
-        seed: TaskSeed,
+        seed: &TaskSeed,
     ) -> Result<Self> {
         let section = pos.section(ctx.prompt()).ok_or_else(|| {
             error::make_internal_error("an entered section is absent from its slice")
@@ -306,7 +308,7 @@ impl SectionContext {
             index: seed.index,
             model: None,
         };
-        let item = seed.item.map(Arc::new);
+        let item = seed.item.as_ref().map(Arc::clone);
         let prompt_for_resolve = Arc::clone(ctx.prompt());
         let resolve =
             move |path: String| section_path::resolve_library_key(&prompt_for_resolve, &path);
@@ -553,7 +555,7 @@ where
     let installed: Result<()> = (|| {
         vm.install_engine_globals(emitter, section_name)?;
         if let Some(item) = item {
-            vm.set_global_json("item", item)?;
+            vm.install_item(item)?;
         }
         vm.install_control_globals(read)?;
         vm.install_coro_shims(max_tool_iterations)?;

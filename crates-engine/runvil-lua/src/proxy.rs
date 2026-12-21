@@ -1,5 +1,6 @@
 //! The read-only proxy every seal builds on - `sys`, the `args` table of
-//! the chain's arguments and each table inside it, a sealed prelude
+//! the chain's arguments and each table inside it, a table `item` of a
+//! spawned task chain and each table inside it, a sealed prelude
 //! global, and a prelude's `var` view - the key
 //! formatter their refusals and field paths share, and [`unseal`], which
 //! resolves registered Engine views in O(1) via a weak-keyed registry table.
@@ -20,9 +21,10 @@ use mlua::{
 const VIEW_LEN_REGISTRY: &str = "runvil.view_len";
 
 /// Weak-keyed registry map from every Engine view proxy to its backing
-/// target: the backing `Table` for table-backed views (`args`, `var`,
-/// Pack prelude `var` views, sealed Pack prelude tables), or the label
-/// `String` for function-backed views (`sys`, `tools.packs`, `tools.stats`).
+/// target: the backing `Table` for table-backed views (`args`, `item`,
+/// `var`, Pack prelude `var` views, sealed Pack prelude tables), or the
+/// label `String` for function-backed views (`sys`, `tools.packs`,
+/// `tools.stats`).
 const VIEW_BACKING_REGISTRY: &str = "runvil.view_backing";
 
 /// Returns (creating on first use) the weak-keyed `VIEW_BACKING_REGISTRY`

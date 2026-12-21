@@ -139,8 +139,8 @@ fn jump_inside_a_fanout_arm_drives_a_child_walk() {
 
 /// A jump from an arm into one of the worker's own children drives the
 /// child-level walk over the worker's child slice: the target takes the arm
-/// chain's next `sys.id` and no `item` seed, and the walk falls
-/// through to the target's child siblings.
+/// chain's next `sys.id` and keeps the arm chain's `item` and `sys.index`,
+/// and the walk falls through to the target's child siblings.
 #[test]
 fn jump_inside_a_fanout_arm_to_a_worker_child_walks_the_child_slice() {
     let source = arm_fanout()
@@ -154,21 +154,216 @@ fn jump_inside_a_fanout_arm_to_a_worker_child_walks_the_child_slice() {
             "#### Child",
             "
             assert(sys.id == '0.0.1', 'the child walk continues the arm chain sys.id sequence')
-            assert(item == nil, 'the child walk runs as a plain section')
-            store.append('order.txt', 'Child\\n')",
+            assert(item == 'alpha' and sys.index == 1, 'the child walk keeps the arm chain seed')
+            store.append('order.txt', 'Child:' .. item .. ':' .. sys.index .. '\\n')",
         )
         .section(
             "#### ChildTail",
             "
-            store.append('order.txt', 'ChildTail\\n')
+            assert(item == 'alpha' and sys.index == 1, 'fall-through on the child walk keeps the arm chain seed')
+            store.append('order.txt', 'ChildTail:' .. item .. ':' .. sys.index .. '\\n')
             return 'child-tail-reply'",
         );
     let trace = Scenario::new(source.build()).run();
     assert_eq!(trace.text(), "child-tail-reply");
     assert_eq!(
         trace.read("order.txt").expect("order log"),
-        "Child\nChildTail\n",
+        "Child:alpha:1\nChildTail:alpha:1\n",
         "the child walk runs the target and falls through to its child siblings"
+    );
+}
+
+/// Across a fanout arm's entry section, fall-through section, and jumped
+/// target section, `item`, `{{ item.name }}`, nested `{{ item.user.role }}`,
+/// `sys.index`, and `{{ sys.index }}` stay intact on the task chain.
+#[test]
+fn fanout_arm_persists_item_and_sys_index_across_fallthrough_and_jump() {
+    let source = PromptSource::new()
+        .section(
+            "Parent",
+            "
+            local r = tasks.fanout('SectionA', {
+              { name = 'alpha', user = { role = 'lead' } },
+              { name = 'beta', user = { role = 'peer' } },
+            })
+            return r[1].text .. '|' .. r[2].text",
+        )
+        .prose(
+            "### SectionA",
+            "
+            A={{ item.name }}/{{ item.user.role }}#{{ sys.index }}
+
+            ```lua
+            var.trace = prose .. '(' .. item.name .. ':' .. sys.index .. ')'
+            ```",
+        )
+        .prose(
+            "### SectionB",
+            "
+            B={{ item.name }}/{{ item.user.role }}#{{ sys.index }}
+
+            ```lua
+            var.trace = var.trace .. '->' .. prose .. '(' .. item.user.role .. ':' .. sys.index .. ')'
+            jump('../SectionC')
+            ```",
+        )
+        .section("### Skipped", "error('jump must skip Skipped')")
+        .prose(
+            "### SectionC",
+            "
+            C={{ item.name }}#{{ sys.index }}:{{ item }}
+
+            ```lua
+            return var.trace .. '->' .. prose .. '(' .. item.name .. ':' .. sys.index .. ')'
+            ```",
+        );
+    let trace = Scenario::new(source.build()).run();
+    assert_eq!(
+        trace.text(),
+        concat!(
+            r#"A=alpha/lead#1(alpha:1)->B=alpha/lead#1(lead:1)->C=alpha#1:{"name":"alpha","user":{"role":"lead"}}(alpha:1)"#,
+            "|",
+            r#"A=beta/peer#2(beta:2)->B=beta/peer#2(peer:2)->C=beta#2:{"name":"beta","user":{"role":"peer"}}(beta:2)"#,
+        )
+    );
+}
+
+/// `call`, `execute`, and an unseeded `tasks.spawn` inside a fanout arm start
+/// with `item == nil` and no `sys.index`, while the parent task chain keeps
+/// its own `item` and `sys.index` after returning and falling through.
+#[test]
+fn call_execute_and_unseeded_spawn_do_not_inherit_item_or_sys_index_and_parent_task_keeps_them() {
+    let child_prompt = PromptSource::new()
+        .name("child")
+        .prose(
+            "Only",
+            "
+            Exec {{ item.name }}
+
+            ```lua
+            assert(item == nil, 'executed prompt sees nil item')
+            local ok_idx = pcall(function() return sys.index end)
+            assert(not ok_idx, 'executed prompt has no sys.index')
+            local ok_prose, err_prose = pcall(function() return prose end)
+            assert(not ok_prose and tostring(err_prose):find('{{ item.name }} is nil', 1, true), tostring(err_prose))
+            return 'exec-clean'
+            ```",
+        )
+        .build();
+    let main_prompt = PromptSource::new()
+        .front("prompts: [child.md]")
+        .section(
+            "Parent",
+            "
+            local r = tasks.fanout('Evaluate', { { name = 'diag-1' } })
+            return r[1].text",
+        )
+        .section(
+            "### Evaluate",
+            "
+            assert(item.name == 'diag-1' and sys.index == 1)
+            local sub = call('../Helper')
+            local exec = execute('child.md')
+            local t = tasks.spawn('../PlainTask')
+            local _, ok_t, plain = tasks.join_any({ t })
+            assert(ok_t, tostring(plain))
+            assert(item.name == 'diag-1' and sys.index == 1, 'Evaluate still sees item and sys.index after call/execute/spawn')
+            var.checks = sub .. '+' .. exec .. '+' .. plain",
+        )
+        .prose(
+            "### Challenge",
+            "
+            Challenge {{ item.name }} #{{ sys.index }}
+
+            ```lua
+            return var.checks .. '|' .. prose .. '|' .. item.name .. ':' .. sys.index
+            ```",
+        )
+        .prose(
+            "### Helper",
+            "
+            Helper {{ item }} / {{ sys.index }}
+
+            ```lua
+            assert(item == nil, 'call child sees nil item')
+            local ok_idx, err_idx = pcall(function() return sys.index end)
+            assert(not ok_idx and tostring(err_idx):find(\"unknown sys field 'index'\", 1, true), tostring(err_idx))
+            local ok_prose, err_prose = pcall(function() return prose end)
+            assert(not ok_prose and tostring(err_prose):find('{{ item }} is nil', 1, true), tostring(err_prose))
+            return 'call-clean'
+            ```",
+        )
+        .section(
+            "### PlainTask",
+            "
+            assert(item == nil, 'unseeded spawn sees nil item')
+            local ok_idx = pcall(function() return sys.index end)
+            assert(not ok_idx, 'unseeded spawn has no sys.index')
+            return 'spawn-clean'",
+        )
+        .build();
+    let trace = Scenario::new(main_prompt)
+        .prompt("child.md", child_prompt)
+        .run();
+    assert_eq!(
+        trace.text(),
+        "call-clean+exec-clean+spawn-clean|Challenge diag-1 #1|diag-1:1"
+    );
+}
+
+/// `item` in a fanout arm and in a spawned task is sealed read-only at every
+/// depth while indexing, `#`, `pairs`, `ipairs`, and `json.encode` read its
+/// data.
+#[test]
+fn item_is_sealed_read_only_while_behaving_as_its_table() {
+    let source = prompt(
+        "",
+        &[
+            (
+                "Parent",
+                "
+                local r = tasks.fanout('Worker', { { x = 'alpha', tags = { 'p', 'q' }, nested = { k = 3 } } })
+                local task = tasks.spawn('Failing', { item = { x = 'beta' } })
+                local _, ok, err = tasks.join_any({ task })
+                assert(not ok, 'uncaught write to item fails the task')
+                return r[1].text .. '|' .. err.kind .. ':' .. tostring(err)",
+            ),
+            (
+                "### Worker",
+                "
+                local function refused(write)
+                  local ok, err = pcall(write)
+                  assert(not ok, 'write to item must raise')
+                  return tostring(err)
+                end
+                local r1 = refused(function() item = 'other' end)
+                local r2 = refused(function() item.x = 1 end)
+                local r3 = refused(function() item.nested.k = 9 end)
+                local r4 = refused(function() item.tags[1] = 'z' end)
+                local keys = {}
+                for k in pairs(item) do keys[#keys + 1] = k end
+                local list = {}
+                for i, v in ipairs(item.tags) do list[#list + 1] = i .. '=' .. v end
+                return table.concat({
+                  tostring(r1:find('item is read-only: assign to `var`', 1, true) ~= nil),
+                  tostring(r2:find(\"item is read-only: cannot set field 'x'\", 1, true) ~= nil),
+                  tostring(r3:find(\"item is read-only: cannot set field 'k'\", 1, true) ~= nil),
+                  tostring(r4:find('item is read-only: cannot set field 1', 1, true) ~= nil),
+                  item.x, tostring(#item.tags), table.concat(keys, ','),
+                  table.concat(list, ','), json.encode(item),
+                }, ';')",
+            ),
+            ("### Failing", "item.x = 'mutated'\nreturn 'unreachable'"),
+        ],
+    );
+    let trace = Scenario::new(source).run();
+    assert_eq!(
+        trace.text(),
+        concat!(
+            r#"true;true;true;true;alpha;2;nested,tags,x;1=p,2=q;{"nested":{"k":3},"tags":["p","q"],"x":"alpha"}"#,
+            "|",
+            "lua:prompt:46: item is read-only: cannot set field 'x'. The Lua code failed at runtime. Fix the code at this location.",
+        )
     );
 }
 

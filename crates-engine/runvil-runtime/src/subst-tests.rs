@@ -197,8 +197,8 @@ const SUBST_ERR: &[(&str, &str, Option<&str>)] = &[
     ("{{ sys }}", "bad_path", None),
     (
         "{{ item.x }}",
-        "not_a_table",
-        Some("item takes no key path; {{ item }} renders the whole item [NotATable at byte 0]"),
+        "missing_key",
+        Some("missing {{ item.x }} [MissingKey at byte 0]"),
     ),
 ];
 
@@ -333,26 +333,131 @@ fn bare_global_resolves_scalars_dotted_paths_and_tables_and_rejects_non_json() {
 }
 
 #[test]
-fn item_resolves_when_present_and_fails_when_nil() {
+fn item_resolves_whole_and_dotted_paths_and_fails_on_nil_missing_or_null_fields() {
     let empty = json!({});
-    let item = json!("the angle");
-    let out = substitute(
-        "topic: {{ item }}",
-        &STOCK_ARGS,
-        Some(&item),
-        &empty,
-        &empty,
-        &no_globals,
-        "prompt",
-        Some(PROSE_LINE),
-    )
-    .unwrap();
-    assert_eq!(out, "topic: the angle");
+    let sub_item = |prose: &str, item: Option<&Value>| {
+        substitute(
+            prose,
+            &STOCK_ARGS,
+            item,
+            &empty,
+            &empty,
+            &no_globals,
+            "prompt",
+            Some(PROSE_LINE),
+        )
+    };
 
-    let err = sub_stock("{{ item }}", &empty, &empty).expect_err("nil item must fail");
-    assert_eq!(reason(&err), Some("nil_item"));
-    assert!(
-        err.to_string()
-            .contains("{{ item }} is nil (no item is seeded into this section)")
+    let scalar = json!("the angle");
+    assert_eq!(
+        sub_item("topic: {{ item }}", Some(&scalar)).unwrap(),
+        "topic: the angle"
     );
+    assert_eq!(sub_item("{{ item }}", Some(&Value::Null)).unwrap(), "null");
+
+    let object = json!({
+        "name": "Acme",
+        "count": 4,
+        "active": true,
+        "user": { "name": "Ada", "roles": ["author", "reviewer"] },
+        "first name": "Grace",
+        "none": null,
+    });
+    for (prose, expected) in [
+        (
+            "whole={{ item }}",
+            "whole={\"active\":true,\"count\":4,\"first name\":\"Grace\",\"name\":\"Acme\",\"none\":null,\"user\":{\"name\":\"Ada\",\"roles\":[\"author\",\"reviewer\"]}}",
+        ),
+        (
+            "{{ item.name }}/{{ item.count }}/{{ item.active }}",
+            "Acme/4/true",
+        ),
+        (
+            "{{ item.user.name }}:{{ item.user.roles }}:{{ item.first name }}",
+            "Ada:[\"author\",\"reviewer\"]:Grace",
+        ),
+    ] {
+        assert_eq!(
+            sub_item(prose, Some(&object)).unwrap(),
+            expected,
+            "{prose:?}"
+        );
+    }
+
+    for (prose, item, expected_reason, expected_msg) in [
+        (
+            "{{ item }}",
+            None,
+            "nil_item",
+            "{{ item }} is nil (no item is seeded into this section) [NilItem at byte 0]",
+        ),
+        (
+            "{{ item.name }}",
+            None,
+            "nil_item",
+            "{{ item.name }} is nil (no item is seeded into this section) [NilItem at byte 0]",
+        ),
+        (
+            "{{ item.missing }}",
+            Some(&object),
+            "missing_key",
+            "missing {{ item.missing }} [MissingKey at byte 0]",
+        ),
+        (
+            "{{ item.user.missing }}",
+            Some(&object),
+            "missing_key",
+            "missing {{ item.user.missing }} [MissingKey at byte 0]",
+        ),
+        (
+            "{{ item.name.sub }}",
+            Some(&object),
+            "missing_key",
+            "missing {{ item.name.sub }} [MissingKey at byte 0]",
+        ),
+        (
+            "{{ item.user.roles.0 }}",
+            Some(&object),
+            "missing_key",
+            "missing {{ item.user.roles.0 }} [MissingKey at byte 0]",
+        ),
+        (
+            "{{ item.none }}",
+            Some(&object),
+            "null_value",
+            "missing {{ item.none }} [NullValue at byte 0]",
+        ),
+        (
+            "{{ item. }}",
+            None,
+            "empty_segment",
+            "empty or padded path segment in {{ item. }} [EmptySegment at byte 0]",
+        ),
+        (
+            "{{ item..x }}",
+            Some(&object),
+            "empty_segment",
+            "empty or padded path segment in {{ item..x }} [EmptySegment at byte 0]",
+        ),
+    ] {
+        let err = sub_item(prose, item).expect_err("expected item placeholder failure");
+        assert_eq!(reason(&err), Some(expected_reason), "prose: {prose:?}");
+        assert_eq!(err.message, expected_msg, "prose: {prose:?}");
+    }
+
+    for non_object in [
+        json!("hello"),
+        json!(42),
+        json!(true),
+        json!(["a", "b"]),
+        Value::Null,
+    ] {
+        let err = sub_item("{{ item.key }}", Some(&non_object))
+            .expect_err("indexing a non-object item fails");
+        assert_eq!(reason(&err), Some("missing_key"), "item: {non_object}");
+        assert_eq!(
+            err.message, "missing {{ item.key }} [MissingKey at byte 0]",
+            "item: {non_object}"
+        );
+    }
 }

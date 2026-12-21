@@ -128,9 +128,9 @@ fn a_jump_inside_a_fanout_arm_drives_a_child_walk() {
 #[test]
 fn a_jump_from_an_arm_to_a_worker_child_walks_the_child_slice() {
     // The descent runs the worker's child slice from the target, the target
-    // takes the arm chain's next entry id with no `item` seed (the transfer
-    // clears the arm's at-worker state, so the child walk runs as plain
-    // sections), and the walk falls through to the target's child siblings.
+    // takes the arm chain's next entry id and keeps the arm chain's `item`
+    // and `sys.index`, and the walk falls through to the target's child
+    // siblings.
     let md = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
         ## Parent\n\n\
         ```lua\n\
@@ -145,12 +145,13 @@ fn a_jump_from_an_arm_to_a_worker_child_walks_the_child_slice() {
         #### Child\n\n\
         ```lua\n\
         assert(sys.id == '0.0.1', 'the child walk continues the arm chain sys.id sequence')\n\
-        assert(item == nil, 'the child walk runs as a plain section')\n\
-        store.append('order.txt', 'Child\\n')\n\
+        assert(item == 'alpha' and sys.index == 1, 'the child walk keeps the arm chain seed')\n\
+        store.append('order.txt', 'Child:' .. item .. ':' .. sys.index .. '\\n')\n\
         ```\n\n\
         #### ChildTail\n\n\
         ```lua\n\
-        store.append('order.txt', 'ChildTail\\n')\n\
+        assert(item == 'alpha' and sys.index == 1, 'child fall-through keeps the arm chain seed')\n\
+        store.append('order.txt', 'ChildTail:' .. item .. ':' .. sys.index .. '\\n')\n\
         return 'child-tail-reply'\n\
         ```\n";
     let trace = scheduler_scenario(md).run();
@@ -158,7 +159,7 @@ fn a_jump_from_an_arm_to_a_worker_child_walks_the_child_slice() {
     assert_eq!(trace.text(), "child-tail-reply");
     assert_eq!(
         trace.read("order.txt").expect("the order log"),
-        "Child\nChildTail\n",
+        "Child:alpha:1\nChildTail:alpha:1\n",
         "the child walk runs the target and falls through to its child siblings"
     );
 }
