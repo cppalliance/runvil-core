@@ -18,7 +18,7 @@ pub(crate) const MAX_SEARCH_RETRIES: u32 = 2;
 pub(crate) const MAX_RETRY_BODY_BYTES: usize = 64 * 1024;
 
 /// Longest server-hinted wait honored on model or catalog calls; longer hints fail fast.
-const MAX_MODEL_RETRY_DELAY: Duration = Duration::from_secs(65);
+pub(crate) const MAX_MODEL_RETRY_DELAY: Duration = Duration::from_secs(65);
 
 /// Longest retry sleep permitted on a web search call.
 const MAX_SEARCH_RETRY_DELAY: Duration = Duration::from_secs(10);
@@ -258,6 +258,27 @@ fn extract_ratelimit_reset_delay(headers: &HeaderMap) -> Option<Duration> {
             max_bucket = Some(max_bucket.map_or(delay, |prev| prev.max(delay)));
         }
     }
+    for (rem_name, reset_name) in [
+        (
+            "anthropic-ratelimit-input-tokens-remaining",
+            "anthropic-ratelimit-input-tokens-reset",
+        ),
+        (
+            "anthropic-ratelimit-tokens-remaining",
+            "anthropic-ratelimit-tokens-reset",
+        ),
+        (
+            "anthropic-ratelimit-requests-remaining",
+            "anthropic-ratelimit-requests-reset",
+        ),
+    ] {
+        if header_str(headers, rem_name).map(str::trim) == Some("0")
+            && let Some(reset_raw) = header_str(headers, reset_name)
+            && let Some(delay) = crate::pacer::parse_reset_duration(reset_raw, SystemTime::now())
+        {
+            max_bucket = Some(max_bucket.map_or(delay, |prev| prev.max(delay)));
+        }
+    }
     if max_bucket.is_some() {
         return max_bucket;
     }
@@ -279,7 +300,7 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 /// Parses a Go-style duration string (such as `"1m2.5s"`, `"650ms"`, `"32s"`)
 /// or a plain non-negative float number of seconds (such as `"1"`, `"2.5"`).
-fn parse_go_duration_or_secs(raw: &str) -> Option<Duration> {
+pub(crate) fn parse_go_duration_or_secs(raw: &str) -> Option<Duration> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') {
         return None;
@@ -404,7 +425,7 @@ fn parse_float_prefix(text: &str) -> Option<(f64, &str)> {
     (value.is_finite() && value >= 0.0).then_some((value, &text[total_len..]))
 }
 
-fn next_jitter_raw(attempt: u32) -> u64 {
+pub(crate) fn next_jitter_raw(attempt: u32) -> u64 {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

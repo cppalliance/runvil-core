@@ -266,6 +266,12 @@ The client waits at most 120 seconds for the response headers and then for each 
 
 The timeout restarts with each chunk because a cap of 120 seconds on the whole reply would end a long thinking turn.
 
+### The client paces concurrent rounds against provider rate limits and retries transient throttling
+
+Clones of a client share one adaptive rate-limit pacer per model. When a provider reports remaining token or request budgets and reset times on a reply, or rejects a request with a transient rate-limit or overload status within a 65-second wait horizon, the client holds sibling requests behind a shared cooldown with staggered wake jitter, tracks a rolling 60-second prompt-token window reconciled from reported usage, and retries transient failures up to three times before surfacing an error. Requests whose estimated tokens exceed a learned per-minute limit wait only for active tokens in the window to age out before trying.
+
+Pacing in the client lets a prompt keep one concurrency setting across provider tiers instead of stampeding an endpoint that is already throttling.
+
 ### A model failure's prose is a fixed phrase, and provider text is only in the message
 
 A failed round is an `Error` with a model code such as `Overloaded`, `Timeout`, or `ContextOverflow` ([The Engine](engine.md)). Its `prose` field, the text that a model reads, is the code's fixed phrase, with ` (status N)` appended for an HTTP status. The client appends the provider's escaped text to the error's message, and Lua receives the prose. In Lua a caught failure has the kind `model_failure`, and a round on a chain that lacks a model has `model_required`.

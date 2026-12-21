@@ -39,14 +39,21 @@ pub(crate) fn assert_setup_error(error: &Error, reason: &str, variable: Option<&
     assert_eq!(error.prose, error.message, "{error:?}");
 }
 
+/// Serves `app` on a loopback port and returns its `http://127.0.0.1:<port>` origin.
+pub(crate) async fn spawn_mock(app: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
 /// Serves `app` on a loopback port and returns its `/v1` root.
 pub(crate) async fn serve(app: axum::Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    format!("http://{addr}/v1")
+    format!("{}/v1", spawn_mock(app).await)
 }
 
 /// Serves `app` on a loopback port and returns a keyed client pointed at

@@ -495,3 +495,87 @@ async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_excee
     assert_eq!(catalog_calls.load(Ordering::SeqCst), 2);
     assert_eq!(models.len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models() {
+    use axum::Router;
+    use axum::extract::Json;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fast_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let fast_cb = std::sync::Arc::clone(&fast_calls);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let fast = std::sync::Arc::clone(&fast_cb);
+            async move {
+                let model = body["model"].as_str().unwrap_or_default();
+                if model == "cloud-fast" {
+                    let n = fast.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        let mut headers = HeaderMap::new();
+                        headers.insert(
+                            header::CONTENT_TYPE,
+                            HeaderValue::from_static("text/event-stream"),
+                        );
+                        headers
+                            .insert("x-ratelimit-limit-tokens", HeaderValue::from_static("5000"));
+                        headers.insert(
+                            "x-ratelimit-remaining-tokens",
+                            HeaderValue::from_static("1"),
+                        );
+                        headers.insert(
+                            "x-ratelimit-reset-tokens",
+                            HeaderValue::from_static("300ms"),
+                        );
+                        return (StatusCode::OK, headers, ok_stream()).into_response();
+                    }
+                }
+                ([(header::CONTENT_TYPE, "text/event-stream")], ok_stream()).into_response()
+            }
+        }),
+    );
+
+    let client = client_for(app).await;
+    let t0 = tokio::time::Instant::now();
+    client
+        .complete(
+            &[Message::text(Role::User, "hi")],
+            None,
+            &CompletionOptions::new("cloud-fast"),
+            |_| {},
+        )
+        .await
+        .expect("first cloud-fast call");
+
+    // Another model on the same GatewayClient proceeds immediately without waiting 300ms.
+    let local_start = tokio::time::Instant::now();
+    client
+        .clone()
+        .complete(
+            &[Message::text(Role::User, "hi")],
+            None,
+            &CompletionOptions::new("local-qwen"),
+            |_| {},
+        )
+        .await
+        .expect("local-qwen call unblocked");
+    assert!(local_start.elapsed() < Duration::from_millis(50));
+
+    // A clone calling `cloud-fast` honors the shared 300ms proactive reset window.
+    client
+        .clone()
+        .complete(
+            &[Message::text(Role::User, "hi")],
+            None,
+            &CompletionOptions::new("cloud-fast"),
+            |_| {},
+        )
+        .await
+        .expect("second cloud-fast call paced");
+    assert!(t0.elapsed() >= Duration::from_millis(300));
+    assert_eq!(fast_calls.load(Ordering::SeqCst), 2);
+}

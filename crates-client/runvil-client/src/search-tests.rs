@@ -12,22 +12,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use runvil_types::ErrorCode;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use tokio::time::Instant;
 
 use super::*;
 use crate::gateway::{GatewayEndpoint, SecretString};
+use crate::transport::tests::spawn_mock;
 
 const SECRET_KEY: &str = "bsa-secret-key-99+/=";
-
-async fn spawn_mock(app: Router) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    format!("http://{addr}")
-}
 
 fn secret(value: &str) -> SecretString {
     SecretString::new(value).expect("non-empty secret")
