@@ -30,7 +30,10 @@ use tokio::time;
 
 use crate::gateway::{GatewayEndpoint, SecretString};
 use crate::pacer::{TokenRatePacer, estimate_prompt_tokens};
-use crate::retry::{classify_model_http_failure, is_retryable_model_failure, model_retry_delay};
+use crate::retry::{
+    MAX_MODEL_RETRY_DELAY, classify_model_http_failure, extract_retry_delay,
+    is_retryable_model_failure, model_retry_delay,
+};
 use crate::transport::{
     DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT, MAX_ERROR_BODY_CHARS, from_elapsed,
     from_reqwest,
@@ -308,7 +311,22 @@ impl DirectClient {
                     time::sleep(delay).await;
                     continue;
                 }
-                permit.release();
+                if matches!(status.as_u16(), 429 | 503 | 529)
+                    || matches!(error.code, ErrorCode::RateLimited | ErrorCode::Overloaded)
+                {
+                    let fallback_delay = extract_retry_delay(&headers, &raw_body)
+                        .unwrap_or_else(|| Duration::from_secs(1_u64 << attempt.min(6)))
+                        .min(MAX_MODEL_RETRY_DELAY);
+                    permit.release_with_rate_limit(
+                        status.as_u16(),
+                        fallback_delay,
+                        &headers,
+                        &raw_body,
+                        est_prompt_tokens,
+                    );
+                } else {
+                    permit.release();
+                }
                 return Err(error);
             }
         };
