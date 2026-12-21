@@ -58,7 +58,7 @@ pub struct Launch {
     pub model: Option<String>,
 }
 
-/// Persistent SQLite/Turso journal of runs and their recorded effects.
+/// Persistent SQLite journal of runs and their recorded effects.
 #[derive(Debug, Clone)]
 pub struct Journal {
     db: Arc<Mutex<Db>>,

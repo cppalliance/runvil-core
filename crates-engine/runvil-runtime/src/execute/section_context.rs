@@ -137,8 +137,9 @@ struct TurnToolStatus {
 ///
 /// Resets whenever a new `models.loop` generation begins. Within one turn,
 /// multiple invalid calls to the same tool count once; at the turn boundary,
-/// any invalid-argument failure increments that tool's counter by 1, while
-/// valid calls with zero invalid-argument failures reset it to 0.
+/// any invalid-argument failure increments that tool's counter by 1, a turn
+/// calling that tool with only valid arguments resets its counter to 0, and
+/// turns where that tool is not called leave its counter unchanged.
 struct InvalidArgTracker {
     max_retries: usize,
     generation: Option<u64>,
