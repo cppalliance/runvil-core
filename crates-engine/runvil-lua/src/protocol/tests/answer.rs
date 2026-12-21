@@ -234,31 +234,35 @@ fn lua_with_adhoc_grab() -> Lua {
 }
 
 #[test]
-fn an_adhoc_tool_call_answer_resumes_with_its_handler_and_args() {
+fn an_adhoc_tool_call_answer_resumes_with_its_handler_args_and_stop_flag() {
     let lua = lua_with_adhoc_grab();
-    let (envelope, retained) = answer_envelope(
-        &lua,
-        Ok(Answer::ToolCallResult(ToolCallOutcome::Adhoc {
-            alias: "grab".to_owned(),
-            args: json!({ "value": "hi" }),
-        })),
-    )
-    .expect("the envelope renders");
-    assert!(retained.is_none());
-    let (ok, result_is_nil, handler_is_fn, called): (bool, bool, bool, String) = lua
-        .load(
-            "local ok, result, handler, args = ...\n\
-             return ok, result == nil, type(handler) == 'function', handler(args)",
+    for expected_stop in [false, true] {
+        let (envelope, retained) = answer_envelope(
+            &lua,
+            Ok(Answer::ToolCallResult(ToolCallOutcome::Adhoc {
+                alias: "grab".to_owned(),
+                args: json!({ "value": "hi" }),
+                stop: expected_stop,
+            })),
         )
-        .call(envelope)
-        .expect("the envelope reads back through Lua");
-    assert!(ok);
-    assert!(
-        result_is_nil,
-        "the result slot stays nil for an adhoc answer"
-    );
-    assert!(handler_is_fn, "the handler resumes as a function");
-    assert_eq!(called, "got hi", "the registered handler runs on the args");
+        .expect("the envelope renders");
+        assert!(retained.is_none());
+        let (ok, result_is_nil, handler_is_fn, called, stop): (bool, bool, bool, String, bool) =
+            lua.load(
+                "local ok, result, handler, args, stop = ...\n\
+                 return ok, result == nil, type(handler) == 'function', handler(args), stop",
+            )
+            .call(envelope)
+            .expect("the envelope reads back through Lua");
+        assert!(ok);
+        assert!(
+            result_is_nil,
+            "the result slot stays nil for an adhoc answer"
+        );
+        assert!(handler_is_fn, "the handler resumes as a function");
+        assert_eq!(called, "got hi", "the registered handler runs on the args");
+        assert_eq!(stop, expected_stop);
+    }
 }
 
 #[test]
@@ -269,6 +273,7 @@ fn an_adhoc_tool_call_answer_for_an_unregistered_alias_is_an_error() {
         Ok(Answer::ToolCallResult(ToolCallOutcome::Adhoc {
             alias: "missing".to_owned(),
             args: json!({}),
+            stop: false,
         })),
     )
     .expect_err("an alias with no registered handler cannot render");

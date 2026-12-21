@@ -29,7 +29,7 @@ impl mlua::UserData for Foreign {}
 fn echo_handle() -> LuaToolHandle {
     let info = echo_tool();
     let id = runvil_engine_types::tools::ToolId::from_tool_info(&info).expect("valid id");
-    LuaToolHandle::new(id, std::sync::Arc::new(info))
+    LuaToolHandle::new(id, std::sync::Arc::new(info), false)
 }
 
 fn string(lua: &Lua, text: &str) -> Value {

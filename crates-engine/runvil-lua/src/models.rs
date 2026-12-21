@@ -1,14 +1,12 @@
-//! The Lua `models` Engine global: `use` / `get` / `current` / `stop`.
+//! The Lua `models` Engine global: `use` / `get` / `current`.
 //!
 //! Each prompt of a run builds its own [`ModelSet`], holding all five roles
 //! or, when the caller supplied no model, none, and the table selects among
 //! them by role name; a role read from the empty set fails saying so. `models.use`
 //! takes a role name or a model handle and stores the binding it selects,
 //! with its optional sampling options applied, as the section's current
-//! model. `models.get` inspects a role without selecting it,
-//! `models.current` returns the handle for the current model, and
-//! `models.stop` ends an active `models.loop` once its current tool-call
-//! turn finishes and commits. A handle has
+//! model. `models.get` inspects a role without selecting it, and
+//! `models.current` returns the handle for the current model. A handle has
 //! no methods, so the `models` namespace functions, which take it as their
 //! leading argument, are the one way to run a model. The suspending
 //! `models.infer`, `models.loop`, and `models.compact` are coroutine shims
@@ -22,7 +20,6 @@ use runvil_engine_types::models::ModelRole;
 use runvil_types::{ModelBinding, ModelSet, Temperature};
 
 use crate::error::{self, Result};
-use crate::models_loop::{LoopControl, stop_function};
 use crate::order::FirstRefusal;
 
 /// One model handle over a frozen `ModelBinding`, the inspectable value
@@ -143,7 +140,6 @@ pub(crate) fn install_models(
     set: &Arc<ModelSet>,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     sys_live: &Arc<Mutex<serde_json::Value>>,
-    loop_control: &Arc<LoopControl>,
 ) -> Result<()> {
     let models = lua.create_table().map_err(error::make_lua_error)?;
 
@@ -315,9 +311,6 @@ pub(crate) fn install_models(
     models
         .set("current", current_fn)
         .map_err(error::make_lua_error)?;
-
-    let stop_fn = stop_function(lua, loop_control)?;
-    models.set("stop", stop_fn).map_err(error::make_lua_error)?;
 
     globals
         .raw_set("models", models)

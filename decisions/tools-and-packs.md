@@ -146,7 +146,7 @@ The model sees wire names, and a render can alter them. Prose that tells the mod
 
 ### `tools.adhoc` defines a tool in Lua, and `tools.offer` offers it
 
-`tools.adhoc(attrs, f)` takes a name, a description, optional parameters, and a function, and returns a tool object. The tool's wire name is the name as written, and its id is `adhoc/<name>` with the name in lower case. The prompt passes that object to `tools.offer`, or calls the tool itself with `tools.call`.
+`tools.adhoc(attrs, f)` takes a name, a description, optional parameters, an optional boolean `stop` (`false` by default), and a function, and returns a tool object whose read-only fields include `stop` (`false` on catalog tools). The tool's wire name is the name as written, and its id is `adhoc/<name>` with the name in lower case. The prompt passes that object to `tools.offer`, or calls the tool itself with `tools.call`.
 The parameters are a JSON Schema object, or a short form: a table that maps each parameter's name to its type, or to an array of its type and its description.
 The attributes and the parameters may each be a view, such as a table that a block reads from `var` or `args`, and the Engine reads the table that the view stands for, so a tool defined from stored data gets the name and the parameters that the data has.
 A name in the short form is a string, and a number in its place raises an error.
@@ -181,11 +181,11 @@ When a handler raises an error, the Engine raises the same value at the place th
 
 The Engine raises because a handler is the author's own Lua, so its failure is a bug in the prompt. A prompt that wants the model to read a handler's failure calls `pcall` inside the handler and returns the text.
 
-### An adhoc handler's first return value is the tool's result, and a table fails the call
+### An adhoc handler's first return value is the tool's result, a table fails the call, and `(nil, reason)` or `(false, reason)` rejects a `stop = true` call
 
-The Engine uses the handler's first return value as the tool's result: `nil` becomes the empty string, and a string, a number, or a boolean becomes its text. A table fails the call with the error "cannot return a table as a result".
+The Engine uses the handler's first return value as the tool's result: `nil` becomes the empty string, and a string, a number, or a boolean becomes its text. A table fails the call with the error "cannot return a table as a result". On a `stop = true` tool, returning `nil, reason` or `false, reason` with a string `reason` records `reason` as the tool's result without ending `models.loop` (and returns `(nil, reason)` or `(false, reason)` to a script `tools.call`), whereas returning nothing (`nil`) or a non-nil, non-`false` scalar ends `models.loop` once the batch commits and returns that scalar (or `nil` on a bare `return`).
 
-A block's `return` turns its value into text the same way and refuses a table with the same error. The two differ for `nil`: a handler's `nil` is the empty string, and a block's `return` of `nil` ends its chain with a nil result ([The prompt language](prompt-language.md)).
+A block's `return` turns its value into text the same way and refuses a table with the same error. The two differ for `nil`: a handler's `nil` is the empty string on the wire, and a block's `return` of `nil` ends its chain with a nil result ([The prompt language](prompt-language.md)).
 
 ### `jump` raises inside an adhoc handler
 
@@ -193,11 +193,11 @@ A prompt calls `jump` from the block, after the tool call returns. Inside a hand
 
 With a jump inside a handler, `models.loop` would need rules for reporting a batch that the jump abandons partway.
 
-### An adhoc handler makes a model call with `models.infer`, ends the loop with `models.stop`, and a `models.loop` there raises
+### An adhoc handler makes a model call with `models.infer`, a `stop = true` tool ends the loop, and a `models.loop` inside a handler raises
 
-A handler uses `models.infer` for a model call and `models.stop()` to end the enclosing `models.loop` once the current tool-call batch finishes and commits ([Model calls and conversations](models-and-conversations.md)). A `models.loop` that a handler starts while the section's loop runs raises an error.
+A handler uses `models.infer` for a side model call, and an adhoc tool declared with `stop = true` ends the enclosing `models.loop` once its tool-call batch finishes and commits ([Model calls and conversations](models-and-conversations.md)). A `models.loop` that a handler starts while the section's loop runs raises an error.
 
-The records of a loop started there would precede the outer batch's, whereas `models.stop()` waits for the current batch to commit as a whole before returning nil from `models.loop`.
+The records of a loop started inside a handler would precede the outer batch's, whereas a `stop = true` tool runs as the final call of its batch and commits the batch as a whole before returning from `models.loop`.
 
 ## 5. Tool calls
 

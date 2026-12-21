@@ -11,8 +11,8 @@ use runvil_types::{ModelBinding, ModelId, ModelInvocation, make_completion_error
 use serde_json::json;
 
 use super::{
-    LOOP_RUNNING, LoopControl, Machine, Phase, STOP_OUTSIDE_LOOP, Then, act, compact_begin,
-    engine_type_name, envelope_failure, loop_begin, stop_function,
+    LOOP_RUNNING, LoopGeneration, Machine, Phase, ReportKind, Then, act, compact_begin,
+    engine_type_name, envelope_failure, loop_begin,
 };
 use crate::compactors::OverflowReason;
 use crate::error_value::{ErrorKind, error_kind, error_table, retained_error};
@@ -92,15 +92,18 @@ fn install_section_list(lua: &Lua) -> MessageList {
     list
 }
 
-/// `loop_begin` over a new flag and control on `lua`, capped at `max_rounds`.
-/// The guard and the section's list must already be installed.
-fn begin_with_flag(lua: &Lua, max_rounds: usize) -> (Function, Arc<AtomicBool>, Arc<LoopControl>) {
+/// `loop_begin` over a new flag and generation tracker on `lua`, capped at
+/// `max_rounds`. The guard and the section's list must already be installed.
+fn begin_with_flag(
+    lua: &Lua,
+    max_rounds: usize,
+) -> (Function, Arc<AtomicBool>, Arc<LoopGeneration>) {
     let running = Arc::new(AtomicBool::new(false));
-    let control = Arc::new(LoopControl::default());
+    let generation = Arc::new(LoopGeneration::default());
     let selection = Arc::new(Mutex::new(None));
     let hook = CancelHook::default();
-    let begin = loop_begin(lua, max_rounds, &selection, &running, &control, &hook).unwrap();
-    (begin, running, control)
+    let begin = loop_begin(lua, max_rounds, &selection, &running, &generation, &hook).unwrap();
+    (begin, running, generation)
 }
 
 #[test]
@@ -273,7 +276,7 @@ fn a_step_failing_on_a_full_heap_after_an_overflow_leaves_no_flag_set() {
 }
 
 #[test]
-fn models_stop_is_refused_during_models_compact_and_available_only_during_models_loop() {
+fn loop_generation_is_inactive_during_models_compact_and_advances_per_models_loop() {
     let lua = Lua::new();
     let _list = install_section_list(&lua);
     lua.load(
@@ -285,54 +288,42 @@ fn models_stop_is_refused_during_models_compact_and_available_only_during_models
     )
     .exec()
     .unwrap();
-    let (begin, running, control) = begin_with_flag(&lua, 2);
+    let (begin, running, generation) = begin_with_flag(&lua, 2);
     let selection = Arc::new(Mutex::new(None));
     let compact = compact_begin(&lua, &selection, &running).unwrap();
-    let stop = stop_function(&lua, &control).unwrap();
+    let gen_ref = Arc::clone(&generation);
+    let active_gen = lua
+        .create_function(move |_, ()| Ok(gen_ref.active_generation()))
+        .unwrap();
     let results: Vec<String> = lua
         .load(
-            "local begin, compact, stop = ...
-             local function call_stop(...)
-               local ok, value = pcall(stop, ...)
-               return tostring(ok) .. '|' .. tostring(value)
-             end
+            "local begin, compact, active_gen = ...
              local out = {}
-             out[#out + 1] = call_stop()
+             out[#out + 1] = tostring(active_gen())
              do
                local _ <close>, cstep, ctag = compact()
                assert(ctag == 'yield', 'compact suspends on infer')
-               out[#out + 1] = call_stop()
+               out[#out + 1] = tostring(active_gen())
                cstep(true, 'short summary')
              end
              do
                local _ <close>, lstep, ltag = begin()
                assert(ltag == 'yield', 'loop suspends on chat')
-               out[#out + 1] = call_stop()
-               out[#out + 1] = call_stop()
-               out[#out + 1] = call_stop(1)
+               out[#out + 1] = tostring(active_gen())
                lstep(false, 'ended')
              end
-             out[#out + 1] = call_stop()
+             out[#out + 1] = tostring(active_gen())
+             do
+               local _ <close>, lstep = begin()
+               out[#out + 1] = tostring(active_gen())
+               lstep(false, 'ended')
+             end
+             out[#out + 1] = tostring(active_gen())
              return out",
         )
-        .call((begin, compact, stop))
+        .call((begin, compact, active_gen))
         .unwrap();
-    assert_eq!(results.len(), 6);
-    assert!(results[0].starts_with("false|") && results[0].contains(STOP_OUTSIDE_LOOP));
-    assert!(
-        results[1].starts_with("false|") && results[1].contains(STOP_OUTSIDE_LOOP),
-        "models.stop must raise while models.compact holds loop_running: {}",
-        results[1]
-    );
-    assert_eq!(results[2], "true|nil");
-    assert_eq!(results[3], "true|nil");
-    assert!(
-        results[4].starts_with("false|")
-            && results[4].contains("models.stop takes no arguments, got integer"),
-        "{}",
-        results[4]
-    );
-    assert!(results[5].starts_with("false|") && results[5].contains(STOP_OUTSIDE_LOOP));
+    assert_eq!(results, ["nil", "nil", "1", "nil", "2", "nil"]);
 }
 
 #[test]
@@ -377,7 +368,6 @@ fn a_chat_answer_resumes_as_a_chat_result_userdata_the_step_takes_whole() {
         None,
         false,
         CancelHook::default(),
-        Arc::new(LoopControl::default()),
     );
     let then = machine.step_values(&lua, values).unwrap();
     assert!(matches!(then, Then::ToolCalls { .. }));
@@ -401,7 +391,6 @@ fn an_arrivals_answer_reads_as_its_messages_in_a_round_and_in_the_final_check() 
             None,
             false,
             CancelHook::default(),
-            Arc::new(LoopControl::default()),
         );
         if checking {
             machine.phase = Phase::Checking;
@@ -418,7 +407,6 @@ fn an_arrivals_answer_reads_as_its_messages_in_a_round_and_in_the_final_check() 
         None,
         false,
         CancelHook::default(),
-        Arc::new(LoopControl::default()),
     );
     machine.phase = Phase::Checking;
     let refusal = machine
@@ -466,14 +454,17 @@ fn act_yields_each_request_as_the_protocol_parses_it() {
     );
     assert_eq!(args, json!({ "id": "c1" }));
     let returned = Value::String(lua.create_string("text").unwrap());
+    let rejected = Value::String(lua.create_string("need 3").unwrap());
     let outcome = |then| match parsed(&lua, then) {
         Request::AdhocToolDone { outcome } => outcome,
         other => panic!("an adhoc_tool_done request, got {other:?}"),
     };
-    let done = outcome(Then::Report(Some(returned)));
+    let done = outcome(Then::Report(ReportKind::Returned(Some(returned))));
     assert!(matches!(done, AdhocToolOutcome::Returned(text) if text == "text"));
+    let refused_stop = outcome(Then::Report(ReportKind::Rejected(rejected)));
+    assert!(matches!(refused_stop, AdhocToolOutcome::Returned(text) if text == "need 3"));
     assert!(matches!(
-        outcome(Then::Report(None)),
+        outcome(Then::Report(ReportKind::Raised)),
         AdhocToolOutcome::Raised
     ));
     let arrivals = parsed(&lua, Then::Arrivals);
@@ -517,7 +508,14 @@ fn act_names_each_call_return_and_raise_with_its_values() {
         action(&lua, handler),
         tagged("handler", vec![value("h"), value("a")])
     );
-    assert_eq!(action(&lua, Then::Return), tagged("return", Vec::new()));
+    assert_eq!(
+        action(&lua, Then::Return(None)),
+        tagged("return", Vec::new())
+    );
+    assert_eq!(
+        action(&lua, Then::Return(Some(value("done")))),
+        tagged("return", vec![value("done")])
+    );
     assert_eq!(
         action(&lua, Then::Raise(value("x"))),
         tagged("raise", vec![value("x")])

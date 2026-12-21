@@ -261,11 +261,12 @@ pub(crate) fn render_envelope(
         Answer::ToolCallResult(ToolCallOutcome::Structured(json)) => {
             vec![Value::Boolean(true), lua.to_value(&json)?]
         }
-        Answer::ToolCallResult(ToolCallOutcome::Adhoc { alias, args }) => vec![
+        Answer::ToolCallResult(ToolCallOutcome::Adhoc { alias, args, stop }) => vec![
             Value::Boolean(true),
             Value::Nil,
             Value::Function(adhoc_handler(lua, &alias)?),
             lua.to_value(&args)?,
+            Value::Boolean(stop),
         ],
         Answer::Chat(result) => vec![
             Value::Boolean(true),

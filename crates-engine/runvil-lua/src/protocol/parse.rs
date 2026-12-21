@@ -693,10 +693,25 @@ fn parse_tool_calls(lua: &Lua, table: &mlua::Table) -> std::result::Result<Reque
 fn parse_adhoc_tool_done(table: &mlua::Table) -> Option<Request> {
     let outcome = match table.raw_get::<Value>("ok").ok()? {
         Value::Boolean(true) => {
+            let rejected = match table.raw_get::<Value>("rejected").ok()? {
+                Value::Nil | Value::Boolean(false) => false,
+                Value::Boolean(true) => true,
+                _ => return None,
+            };
             let value = table.raw_get::<Value>("value").ok()?;
-            match scalar_return(MultiValue::from_vec(vec![value])) {
-                Ok(text) => AdhocToolOutcome::Returned(text.unwrap_or_default()),
-                Err(error) => AdhocToolOutcome::BadReturn(error),
+            if rejected {
+                match value {
+                    Value::String(reason) => AdhocToolOutcome::Returned(reason.to_string_lossy()),
+                    other => AdhocToolOutcome::BadReturn(make_lua_runtime_error(format!(
+                        "stop tool rejection reason must be a string, got {}",
+                        other.type_name()
+                    ))),
+                }
+            } else {
+                match scalar_return(MultiValue::from_vec(vec![value])) {
+                    Ok(text) => AdhocToolOutcome::Returned(text.unwrap_or_default()),
+                    Err(error) => AdhocToolOutcome::BadReturn(error),
+                }
             }
         }
         Value::Boolean(false) => AdhocToolOutcome::Raised,

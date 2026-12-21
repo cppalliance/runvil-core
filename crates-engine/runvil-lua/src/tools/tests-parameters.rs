@@ -131,17 +131,24 @@ fn a_model_only_tool_reads_true_and_stays_named_in_the_catalog() {
 }
 
 #[test]
-fn a_tool_object_holds_exactly_id_description_parameters_pack_and_model_only_call() {
+fn a_tool_object_holds_exactly_id_description_parameters_pack_model_only_call_and_stop() {
     let vm = lua_over(search_set());
-    let fields: (String, bool, bool, String, bool) = vm.eval(
+    let fields: (String, bool, bool, String, bool, bool) = vm.eval(
         "local tool = tools.get('web/search')\n\
          return tool.id, type(tool.description) == 'string', \
-           type(tool.parameters) == 'table', tool.pack.name, tool.model_only_call",
+           type(tool.parameters) == 'table', tool.pack.name, tool.model_only_call, tool.stop",
     );
     assert_eq!(
         fields,
-        ("web/search".to_owned(), true, true, "web".to_owned(), false),
-        "a catalog tool a Pack did not mark model-only reads false"
+        (
+            "web/search".to_owned(),
+            true,
+            true,
+            "web".to_owned(),
+            false,
+            false,
+        ),
+        "a catalog tool reads false for model_only_call and stop"
     );
     let extra: Option<String> = vm.eval(
         "local tool = tools.get('web/search')\n\
@@ -152,7 +159,7 @@ fn a_tool_object_holds_exactly_id_description_parameters_pack_and_model_only_cal
          end\n\
          return nil",
     );
-    assert_eq!(extra, None, "a tool object reads no field beyond its five");
+    assert_eq!(extra, None, "a tool object reads no field beyond its six");
 }
 
 /// Every string in `value`, keys included, depth first.

@@ -104,6 +104,20 @@ fn leaf_structural_and_adhoc_requests_parse_their_fields() {
             },
         ),
         (
+            "{ op = 'adhoc_tool_done', ok = true, rejected = true, value = 'need 3 searches' }",
+            Request::AdhocToolDone {
+                outcome: AdhocToolOutcome::Returned("need 3 searches".to_owned()),
+            },
+        ),
+        (
+            "{ op = 'adhoc_tool_done', ok = true, rejected = true, value = nil }",
+            Request::AdhocToolDone {
+                outcome: AdhocToolOutcome::BadReturn(crate::make_lua_runtime_error(
+                    "stop tool rejection reason must be a string, got nil",
+                )),
+            },
+        ),
+        (
             "{ op = 'adhoc_tool_done', ok = false, value = 'ignored' }",
             Request::AdhocToolDone {
                 outcome: AdhocToolOutcome::Raised,
@@ -202,5 +216,6 @@ fn non_table_unknown_or_corrupted_shim_yields_are_rejected_as_malformed() {
         "{ op = 'tool_calls', turn = 7, calls = { { alias = 'echo', call_id = 7 } } }",
         "{ op = 'adhoc_tool_done', value = 'hi' }",
         "{ op = 'adhoc_tool_done', ok = 1, value = 'hi' }",
+        "{ op = 'adhoc_tool_done', ok = true, rejected = 1, value = 'hi' }",
     ]);
 }

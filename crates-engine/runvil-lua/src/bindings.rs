@@ -31,8 +31,8 @@ pub enum ToolOutputKind {
 /// One tool bound under the name its caller reaches it by, holding the
 /// tool's data - its schema, description, output kind, whether it lists
 /// tools, whether only a model may call it, whether a stop leaves its
-/// calls running, and whether it changes files - and never its
-/// implementation.
+/// calls running, whether it changes files, and whether an adhoc handler
+/// ends `models.loop` - and never its implementation.
 ///
 /// Run-time execution (schema preparation, script dispatch) reads the
 /// binding alone; a call is issued as an effect naming the identity, and
@@ -46,6 +46,8 @@ pub struct ToolBinding {
     id: ToolId,
     /// The tool's shared metadata.
     info: Arc<ToolInfo>,
+    /// Whether `tools.adhoc` set `stop = true` on this tool.
+    stop: bool,
 }
 
 impl ToolBinding {
@@ -56,7 +58,21 @@ impl ToolBinding {
             alias: alias.into(),
             id,
             info,
+            stop: false,
         }
+    }
+
+    /// Sets whether an adhoc tool ends `models.loop` once its batch commits.
+    #[must_use]
+    pub fn with_stop(mut self, stop: bool) -> Self {
+        self.stop = stop;
+        self
+    }
+
+    /// Returns whether `tools.adhoc` set `stop = true` on this tool.
+    #[must_use]
+    pub fn stop(&self) -> bool {
+        self.stop
     }
 
     /// Returns the name the call reaches the tool by.
@@ -527,6 +543,17 @@ impl RenderedTools {
                 .find(|binding| binding.alias() == wire_name)
                 .map(|binding| (binding, mode))
         })
+    }
+
+    /// Returns the wire names of the `stop = true` tools in the Static Set, in
+    /// Static Set order.
+    #[must_use]
+    pub fn stop_tool_names(&self) -> Vec<&str> {
+        self.static_set
+            .iter()
+            .filter(|binding| binding.stop())
+            .map(ToolBinding::alias)
+            .collect()
     }
 }
 
