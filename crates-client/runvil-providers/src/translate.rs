@@ -7,6 +7,10 @@ use runvil_types::Error;
 use serde_json::{Map, Value, json};
 use std::fmt;
 
+/// Minimum UTF-8 byte length (~1,024 tokens) before shaping outbound provider
+/// requests for KV prefix caching while leaving smaller payloads unchanged.
+pub(crate) const CACHE_CHECKPOINT_MIN_BYTES: usize = 4_096;
+
 /// One provider's translation: its non-streaming reply converter and its
 /// streaming event translator.
 pub trait Provider: Send + fmt::Debug + 'static {

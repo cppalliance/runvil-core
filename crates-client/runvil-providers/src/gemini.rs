@@ -9,13 +9,38 @@
 //! other turns are user entries. Text and `data:` pictures become parts,
 //! other parts are dropped, and an empty text is left out (question 2's
 //! recommendation). Entries left without parts are skipped, and
-//! neighbours of the same role are merged. `temperature`, `top_p`, the
+//! neighbours of the same role are merged unless implicit-cache boundary
+//! shaping applies. `temperature`, `top_p`, the
 //! reply length and `stop` go into `generationConfig`; `tools` and
 //! `tool_choice` are carried over in Gemini's terms with the schema
 //! cleaned; every other field (`model` and `stream` included) is left out.
+//!
+//! ## Implicit KV Prefix Cache Shaping
+//!
+//! Google's Gemini `generateContent` implicit cache indexer checkpoints a
+//! request prefix only when `contents` contains at least one completed
+//! `user -> model` turn pair ahead of the trailing `user` turn. Payloads
+//! below `CACHE_CHECKPOINT_MIN_BYTES` (`4,096` UTF-8 bytes, roughly `1,024`
+//! tokens) stay untouched; at or above `4,096` bytes:
+//!
+//! - When an accumulated plain `user` entry (carrying no `functionResponse`
+//!   parts) already holds at least `4,096` text bytes and another plain `user`
+//!   turn follows, [`request`] inserts `{"role": "model", "parts": [{"text": " "}]}`
+//!   between them instead of merging them into one open turn. Consecutive
+//!   `tool` (`functionResponse`) turns always merge into one `user` entry so
+//!   parallel tool responses stay paired with the preceding `functionCall`
+//!   batch.
+//! - When `systemInstruction` holds at least `4,096` UTF-8 bytes and
+//!   `contents` has only a single plain `user` turn (`contents.len() == 1`),
+//!   [`request`] prepends a minimal `user(" ") -> model(" ")` turn pair ahead
+//!   of `contents[0]` so Gemini checkpoints `systemInstruction` on the first
+//!   call.
 
 use crate::sse::{DONE, SseEvent};
-use crate::translate::{Provider, chunk, given, malformed_event, stream_error, texts, usage_chunk};
+use crate::translate::{
+    CACHE_CHECKPOINT_MIN_BYTES, Provider, chunk, given, malformed_event, stream_error, texts,
+    usage_chunk,
+};
 use runvil_types::{Error, ErrorCode};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -97,9 +122,21 @@ pub fn address(base_url: &str, upstream: &str, stream: bool) -> Result<String, E
 /// The request's body for Gemini.
 #[must_use]
 pub fn request(chat: &Map<String, Value>) -> Map<String, Value> {
-    let (system, contents) = contents(chat.get("messages"));
+    let (system, mut contents) = contents(chat.get("messages"));
     let mut body = Map::new();
     if let Some(system) = system {
+        if system.len() >= CACHE_CHECKPOINT_MIN_BYTES
+            && contents.len() == 1
+            && is_plain_user_entry(&contents[0])
+        {
+            contents.splice(
+                0..0,
+                [
+                    json!({"role": "user", "parts": [{"text": " "}]}),
+                    json!({"role": "model", "parts": [{"text": " "}]}),
+                ],
+            );
+        }
         body.insert(
             "systemInstruction".to_owned(),
             json!({"parts": [{"text": system}]}),
@@ -164,20 +201,27 @@ pub fn request(chat: &Map<String, Value>) -> Map<String, Value> {
     body
 }
 
+/// One accumulated `contents` turn before JSON assembly.
+struct ContentEntry {
+    role: &'static str,
+    parts: Vec<Value>,
+    has_tool_response: bool,
+}
+
 /// The system text and the contents, skipped and merged.
 fn contents(turns: Option<&Value>) -> (Option<String>, Vec<Value>) {
     let mut system: Vec<String> = Vec::new();
-    let mut out: Vec<(&'static str, Vec<Value>)> = Vec::new();
+    let mut out: Vec<ContentEntry> = Vec::new();
     // Each tool call's name, by its id, for the tool turns after it.
     let mut names: HashMap<&str, &Value> = HashMap::new();
     for turn in turns.and_then(Value::as_array).into_iter().flatten() {
         let content = turn.get("content");
-        let (role, parts) = match turn.get("role").and_then(Value::as_str) {
+        let (role, parts, is_tool) = match turn.get("role").and_then(Value::as_str) {
             Some("system" | "developer") => {
                 system.push(texts(content));
                 continue;
             }
-            Some("assistant") => ("model", assistant(turn, &mut names)),
+            Some("assistant") => ("model", assistant(turn, &mut names), false),
             Some("tool") => {
                 let id = turn.get("tool_call_id").and_then(Value::as_str);
                 let name = id.and_then(|id| names.get(id).copied());
@@ -185,23 +229,70 @@ fn contents(turns: Option<&Value>) -> (Option<String>, Vec<Value>) {
                     "name": name.cloned().unwrap_or_else(|| json!("")),
                     "response": {"content": texts(content)},
                 });
-                ("user", vec![json!({"functionResponse": response})])
+                ("user", vec![json!({"functionResponse": response})], true)
             }
-            _ => ("user", parts(content)),
+            _ => ("user", parts(content), false),
         };
         if parts.is_empty() {
             continue;
         }
         match out.last_mut() {
-            Some((last, held)) if *last == role => held.extend(parts),
-            _ => out.push((role, parts)),
+            Some(last)
+                if last.role == "user"
+                    && role == "user"
+                    && !last.has_tool_response
+                    && !is_tool
+                    && text_bytes(&last.parts) >= CACHE_CHECKPOINT_MIN_BYTES =>
+            {
+                out.push(ContentEntry {
+                    role: "model",
+                    parts: vec![json!({"text": " "})],
+                    has_tool_response: false,
+                });
+                out.push(ContentEntry {
+                    role,
+                    parts,
+                    has_tool_response: false,
+                });
+            }
+            Some(last) if last.role == role => {
+                last.parts.extend(parts);
+                last.has_tool_response |= is_tool;
+            }
+            _ => out.push(ContentEntry {
+                role,
+                parts,
+                has_tool_response: is_tool,
+            }),
         }
     }
     let contents = out
         .into_iter()
-        .map(|(role, parts)| json!({"role": role, "parts": parts}))
+        .map(|entry| json!({"role": entry.role, "parts": entry.parts}))
         .collect();
     ((!system.is_empty()).then(|| system.join("\n\n")), contents)
+}
+
+/// Total UTF-8 byte length across `"text"` parts in `parts`.
+fn text_bytes(parts: &[Value]) -> usize {
+    parts
+        .iter()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .map(str::len)
+        .fold(0_usize, usize::saturating_add)
+}
+
+/// Whether `entry` is a `"user"` turn carrying no `functionResponse` parts.
+fn is_plain_user_entry(entry: &Value) -> bool {
+    entry.get("role").and_then(Value::as_str) == Some("user")
+        && entry
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts
+                    .iter()
+                    .all(|part| part.get("functionResponse").is_none())
+            })
 }
 
 /// A content's parts: a string as one text part (an empty one left out),

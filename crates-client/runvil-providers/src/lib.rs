@@ -14,6 +14,9 @@
 //! - Zero async runtime (`tokio`) and zero HTTP client (`reqwest`) dependencies.
 //! - Built-in provider descriptors cover static endpoint URLs, wire dialects,
 //!   and credential environment variable names without network I/O.
+//! - Outbound Anthropic and Gemini request translators shape prefixes of at
+//!   least `4,096` UTF-8 bytes for provider KV prefix caching while leaving
+//!   smaller payloads unchanged.
 
 mod anthropic;
 mod catalog;
