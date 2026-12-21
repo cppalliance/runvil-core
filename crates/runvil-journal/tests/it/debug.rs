@@ -8,6 +8,7 @@ use runvil::harness::{
     FindTextPrompt, InferenceBroker, OfflineBroker, PieceSink, Record, RecordKind, RunId, RunMeta,
     Timer,
 };
+use runvil::metrics::{CallMetrics, ClientTiming, Usage};
 use runvil::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
     ModelInfo, ThinkingMode,
@@ -1082,6 +1083,208 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     drop(fork_stop);
     drop(fork_drop);
     drop(fork_differ);
+    drop(journal);
+    remove(&path);
+}
+
+struct MetricsBroker {
+    calls: Arc<AtomicUsize>,
+}
+
+impl MetricsBroker {
+    fn new() -> (Arc<Self>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        (
+            Arc::new(Self {
+                calls: Arc::clone(&calls),
+            }),
+            calls,
+        )
+    }
+}
+
+impl InferenceBroker for MetricsBroker {
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        let window = NonZeroU32::new(131_072).unwrap();
+        let catalog = ModelCatalog::new([ModelInfo::new(
+            ModelId::gateway(MODEL).unwrap(),
+            "stub",
+            window,
+            ThinkingMode::Switchable,
+        )]);
+        Box::pin(async move { catalog })
+    }
+
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    fn chat(
+        &self,
+        _binding: ModelBinding,
+        messages: Vec<Message>,
+        _tools: Vec<Arc<ToolInfo>>,
+        _options: CompletionOptions,
+        _round: Round,
+        _on_piece: Option<PieceSink>,
+    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let n_u32 = u32::try_from(n).unwrap_or(1);
+        let prompt_hint = messages
+            .last()
+            .map(|msg| msg.content().to_owned())
+            .unwrap_or_default();
+        Box::pin(async move {
+            let prompt_tokens = 1_000 * n_u32;
+            let cached_tokens = 600 * n_u32;
+            let completion_tokens = 200 * n_u32;
+            let reasoning_tokens = 100 * n_u32;
+            let usage = Usage::new(
+                prompt_tokens,
+                completion_tokens,
+                prompt_tokens + completion_tokens,
+            )
+            .with_cached_tokens(Some(cached_tokens))
+            .with_reasoning_tokens(Some(reasoning_tokens));
+            let client = ClientTiming::new(500.0 * f64::from(n_u32)).with_ttft_ms(Some(100.0));
+            let metrics = CallMetrics::new()
+                .with_usage(Some(usage))
+                .with_client(Some(client));
+            let reply = format!("m-{n}:{prompt_hint}");
+            Completion::from_result(CompletionResult::Text(reply), MODEL)
+                .map(|c| Box::new(c.with_metrics(metrics)))
+        })
+    }
+}
+
+#[tokio::test]
+async fn stored_records_and_usage_report_preserve_metrics_across_fanout_and_fork_replay() {
+    let path = journal_path("debug_usage_report_fanout_fork");
+    let journal = Journal::open(&path).await.unwrap();
+
+    let prompt_v1 = "\
+---
+name: fan_synth
+description: Fanout plus synthesis
+runvil: 0
+---
+
+## Gather
+
+```lua
+local res = tasks.fanout('../Worker', { 'a', 'b', 'c' })
+local parts = {}
+for i, r in ipairs(res) do
+  parts[i] = r.text
+end
+var.gathered = table.concat(parts, '|')
+```
+
+## Synthesis
+
+```lua
+return models.infer('synth-v1:' .. var.gathered)
+```
+
+## Worker
+
+```lua
+return models.infer('arm:' .. item)
+```
+";
+
+    let s1 = journal.start(Launch {
+        prompt: String::from("fan_synth.md"),
+        args: String::from("{}"),
+        model: None,
+    });
+    let (b1, calls1) = MetricsBroker::new();
+    let setup1 = s1.setup(b1, Arc::new(FixedTimer)).unwrap();
+    let w1 = s1.clone();
+    let h1 = Host::builder(FindTextPrompt::new("fan_synth.md", prompt_v1))
+        .with_rust_plugin(move |reg| w1.wrap_packs(reg))
+        .build();
+    let p1 = h1.parse("fan_synth.md").unwrap();
+    let har1 = Harness::new(h1, p1, setup1);
+    s1.bind_control(har1.control()).unwrap();
+    let rep1 = har1.run().await.unwrap();
+    assert!(rep1.result.is_ok());
+    assert_eq!(calls1.load(Ordering::SeqCst), 4);
+
+    let stored1 = journal.stored_records(rep1.run_id).await.unwrap();
+    let chat_answers_with_metrics = stored1.iter().filter(|sr| sr.metrics().is_some()).count();
+    assert_eq!(chat_answers_with_metrics, 4);
+
+    let usage1 = journal.usage_report(rep1.run_id, None, None).await.unwrap();
+    assert_eq!(usage1.totals.calls, 4);
+    assert_eq!(usage1.replayed_calls, 0);
+    assert_eq!(usage1.live_calls, 4);
+    // Calls 1..=4: sum(n) = 10 -> prompt = 10_000, cached = 6_000, uncached = 4_000, out = 2_000, reasoning = 1_000
+    assert_eq!(usage1.totals.prompt_tokens, 10_000);
+    assert_eq!(usage1.totals.cached_tokens, 6_000);
+    assert_eq!(usage1.totals.uncached_prompt_tokens, 4_000);
+    assert_eq!(usage1.totals.completion_tokens, 2_000);
+    assert_eq!(usage1.totals.reasoning_tokens, 1_000);
+    assert_eq!(usage1.totals.total_tokens, 12_000);
+    assert!((usage1.totals.model_ms - 5_000.0).abs() < 1e-6);
+    assert!((usage1.totals.max_call_ms - 2_000.0).abs() < 1e-6);
+
+    let worker_sec = usage1
+        .sections
+        .iter()
+        .find(|sec| sec.section == "Worker")
+        .expect("Worker section present");
+    assert_eq!(worker_sec.tasks, 3);
+    assert_eq!(worker_sec.spans, 3);
+    assert_eq!(worker_sec.usage.calls, 3);
+
+    // Fork Run 1 after Gather (which finished after all 3 Worker arms completed),
+    // editing Synthesis so only Synthesis runs live (1 live broker call, 3 replayed).
+    let prompt_v2 = prompt_v1.replace("synth-v1:", "synth-v2:");
+    let s2 = journal
+        .fork(
+            rep1.run_id,
+            ForkPoint::AfterSection {
+                section: String::from("Gather"),
+                task_id: Some(String::from("0")),
+                occurrence: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let (b2, calls2) = MetricsBroker::new();
+    let setup2 = s2.setup(b2, Arc::new(FixedTimer)).unwrap();
+    let w2 = s2.clone();
+    let h2 = Host::builder(FindTextPrompt::new("fan_synth.md", prompt_v2))
+        .with_rust_plugin(move |reg| w2.wrap_packs(reg))
+        .build();
+    let p2 = h2.parse("fan_synth.md").unwrap();
+    let har2 = Harness::new(h2, p2, setup2);
+    s2.bind_control(har2.control()).unwrap();
+    let rep2 = har2.run().await.unwrap();
+    assert!(rep2.result.unwrap().contains("synth-v2:"));
+    assert_eq!(calls2.load(Ordering::SeqCst), 1);
+
+    let stored2 = journal.stored_records(rep2.run_id).await.unwrap();
+    assert_eq!(
+        stored2.iter().filter(|sr| sr.metrics().is_some()).count(),
+        4
+    );
+
+    let usage2 = journal.usage_report(rep2.run_id, None, None).await.unwrap();
+    assert_eq!(usage2.totals.calls, 4);
+    assert_eq!(usage2.replayed_calls, 3);
+    assert_eq!(usage2.live_calls, 1);
+    // Replayed calls 1,2,3 (sum=6) + new live call 1 (n=1) -> sum(n) = 7
+    assert_eq!(usage2.totals.prompt_tokens, 7_000);
+    assert_eq!(usage2.totals.cached_tokens, 4_200);
+    assert_eq!(usage2.totals.uncached_prompt_tokens, 2_800);
+    assert_eq!(usage2.totals.completion_tokens, 1_400);
+    assert_eq!(usage2.totals.reasoning_tokens, 700);
+
+    drop(s1);
+    drop(s2);
     drop(journal);
     remove(&path);
 }
