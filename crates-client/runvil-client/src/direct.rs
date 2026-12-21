@@ -269,12 +269,10 @@ impl DirectClient {
 
                 let status = response.status();
                 if status.is_success() {
-                    self.pacer.observe_headers(response.headers());
-                    permit.mark_accepted();
+                    permit.note_headers_received(response.headers());
                     break (response, started, permit);
                 }
 
-                permit.release();
                 let headers = response.headers().clone();
                 let content_length = response.content_length();
                 let mut response = response;
@@ -300,7 +298,7 @@ impl DirectClient {
                     && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
                 {
                     attempt += 1;
-                    self.pacer.note_rate_limit(
+                    permit.release_with_rate_limit(
                         status.as_u16(),
                         delay,
                         &headers,
@@ -310,6 +308,7 @@ impl DirectClient {
                     time::sleep(delay).await;
                     continue;
                 }
+                permit.release();
                 return Err(error);
             }
         };

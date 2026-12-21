@@ -260,8 +260,30 @@ pub(crate) fn reply(message: &Value, model: &str, created: u64) -> Value {
             "message": answer,
             "finish_reason": finish_reason(message.get("stop_reason").and_then(Value::as_str)),
         }],
-        "usage": usage(count("input_tokens"), count("output_tokens")),
+        "usage": usage_of(
+            count("input_tokens"),
+            count("cache_creation_input_tokens"),
+            count("cache_read_input_tokens"),
+            count("output_tokens"),
+        ),
     })
+}
+
+fn usage_of(
+    input: Option<u64>,
+    cache_creation: Option<u64>,
+    cache_read: Option<u64>,
+    output: Option<u64>,
+) -> Value {
+    let prompt = input
+        .unwrap_or(0)
+        .saturating_add(cache_creation.unwrap_or(0))
+        .saturating_add(cache_read.unwrap_or(0));
+    let mut out = usage(Some(prompt), output);
+    if let Some(cached) = cache_read {
+        out["prompt_tokens_details"] = json!({"cached_tokens": cached});
+    }
+    out
 }
 
 /// The `finish_reason` for Anthropic's `stop_reason`.
@@ -286,8 +308,12 @@ pub struct AnthropicStream {
     model: String,
     /// Whether the usage chunk is sent.
     usage: bool,
-    /// `message_start`'s input token count.
+    /// `message_start`'s uncached input token count.
     input: Option<u64>,
+    /// Tokens written to create a prompt cache entry.
+    cache_creation: Option<u64>,
+    /// Tokens read from an existing prompt cache entry.
+    cache_read: Option<u64>,
     /// `message_delta`'s output token count.
     output: Option<u64>,
     /// The `finish_reason` kept from `message_delta`.
@@ -311,6 +337,8 @@ impl AnthropicStream {
             model: model.to_owned(),
             usage,
             input: None,
+            cache_creation: None,
+            cache_read: None,
             output: None,
             finish: None,
             tools: HashMap::new(),
@@ -346,6 +374,14 @@ impl AnthropicStream {
                 if let Some(input) = number(usage.and_then(|u| u.get("input_tokens"))) {
                     self.input = Some(input);
                 }
+                if let Some(created) =
+                    number(usage.and_then(|u| u.get("cache_creation_input_tokens")))
+                {
+                    self.cache_creation = Some(created);
+                }
+                if let Some(cached) = number(usage.and_then(|u| u.get("cache_read_input_tokens"))) {
+                    self.cache_read = Some(cached);
+                }
                 vec![self.chunk(&json!({"role": "assistant", "content": ""}), None)]
             }
             "content_block_start" => self.block_start(&data),
@@ -355,8 +391,21 @@ impl AnthropicStream {
                 if let Some(stop) = stop {
                     self.finish = Some(finish_reason(stop.as_str()));
                 }
-                let output = data.get("usage").and_then(|u| u.get("output_tokens"));
-                if let Some(output) = number(output) {
+                let delta_usage = data.get("usage");
+                if let Some(input) = number(delta_usage.and_then(|u| u.get("input_tokens"))) {
+                    self.input = Some(input);
+                }
+                if let Some(created) =
+                    number(delta_usage.and_then(|u| u.get("cache_creation_input_tokens")))
+                {
+                    self.cache_creation = Some(created);
+                }
+                if let Some(cached) =
+                    number(delta_usage.and_then(|u| u.get("cache_read_input_tokens")))
+                {
+                    self.cache_read = Some(cached);
+                }
+                if let Some(output) = number(delta_usage.and_then(|u| u.get("output_tokens"))) {
                     self.output = Some(output);
                 }
                 Vec::new()
@@ -377,7 +426,12 @@ impl AnthropicStream {
         }
         let mut out = vec![self.chunk(&json!({}), Some(self.finish.unwrap_or("stop")))];
         if self.usage {
-            let usage = usage(self.input, self.output);
+            let usage = usage_of(
+                self.input,
+                self.cache_creation,
+                self.cache_read,
+                self.output,
+            );
             out.push(usage_chunk(&self.id, self.created, &self.model, &usage));
         }
         out.push(DONE.to_owned());

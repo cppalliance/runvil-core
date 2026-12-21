@@ -865,7 +865,10 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
         "sibling clone must hold behind shared cooldown instead of stampeding"
     );
     assert!(e1 >= Duration::from_millis(2_250));
-    assert!(e2 >= Duration::from_millis(2_250));
+    assert!(
+        e2 >= e1 + Duration::from_millis(1_950),
+        "AIMD steps adaptive_min_gap to 2s after initial 429: e1={e1:?}, e2={e2:?}"
+    );
     assert_eq!(client.pacer().learned_tpm(), Some(1_000));
     assert_eq!(
         client.pacer().rolling_tokens(),
@@ -873,8 +876,8 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
         "both arms reconciled to 600 actual promptTokenCount each"
     );
 
-    // A third call now sees rolling_tokens (1,200) + est > 1,000 and paces ~60.1s
-    // until the sliding 60-second window frees enough room.
+    // A third call now sees rolling_tokens (1,200) + est > effective_tpm (800) and paces
+    // until arm 1's 60-second sliding window entry expires (~62.5s from start).
     let third_start = tokio::time::Instant::now();
     client
         .complete(
@@ -886,13 +889,303 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
         .await
         .expect("arm 3 paced smoothly by sliding 60s window");
     assert!(
-        third_start.elapsed() >= Duration::from_secs(59),
-        "expected sliding window wait ~60s, got {:?}",
-        third_start.elapsed()
+        third_start.elapsed() >= Duration::from_secs(57)
+            && start.elapsed() >= Duration::from_secs(62),
+        "expected sliding window wait until ~62.5s from start, got third_wait={:?}, total={:?}",
+        third_start.elapsed(),
+        start.elapsed()
     );
     assert_eq!(
         calls.load(Ordering::SeqCst),
         4,
         "1 initial 429 + 3 successful completions with zero subsequent 429s"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_first_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Anthropic mock (raw TCP so headers flush at t=4s while SSE body finishes at t=7s):
+    // proves BOTH per-provider isolation AND that Request #2 wakes as soon as Request #1
+    // receives HTTP headers (at t=4s) BEFORE Request #1's SSE stream body finishes (at t=7s).
+    let anth_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind anthropic");
+    let anth_addr = anth_listener.local_addr().expect("addr");
+    let anth_arrivals = Arc::new(Mutex::new(Vec::<u128>::new()));
+    let anth_arrivals_cb = Arc::clone(&anth_arrivals);
+    let t0 = tokio::time::Instant::now();
+
+    tokio::spawn(async move {
+        for call_idx in 0..2_usize {
+            let Ok((mut sock, _)) = anth_listener.accept().await else {
+                return;
+            };
+            let arrivals = Arc::clone(&anth_arrivals_cb);
+            tokio::spawn(async move {
+                sock.set_nodelay(true).expect("nodelay");
+                let mut req_buf = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                while let Ok(n @ 1..) = sock.read(&mut chunk).await {
+                    req_buf.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = String::from_utf8_lossy(&req_buf).find("\r\n\r\n") {
+                        let clen = String::from_utf8_lossy(&req_buf[..end])
+                            .lines()
+                            .filter_map(|l| l.split_once(':'))
+                            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if req_buf.len() >= end + 4 + clen {
+                            break;
+                        }
+                    }
+                }
+                arrivals
+                    .lock()
+                    .expect("lock")
+                    .push(t0.elapsed().as_millis());
+                if call_idx == 0 {
+                    // Cold-start prefill takes 4s before HTTP 200 headers flush.
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                }
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+                if sock.write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+                if call_idx == 0 {
+                    // Keep SSE body streaming for 3 more seconds (finishing at t=7s).
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                let sse = concat!(
+                    "event: message_start\n",
+                    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":12}}}\n\n",
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"anth\"}}\n\n",
+                    "event: message_delta\n",
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+                    "event: message_stop\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                );
+                let frame = format!("{:x}\r\n{sse}\r\n0\r\n\r\n", sse.len());
+                sock.write_all(frame.as_bytes()).await.expect("write sse");
+            });
+        }
+    });
+
+    // Separate Gemini DirectClient responds immediately with zero delay.
+    let gemini_arrivals = Arc::new(Mutex::new(Vec::<u128>::new()));
+    let gemini_arrivals_cb = Arc::clone(&gemini_arrivals);
+    let gemini_app = Router::new().route(
+        "/models/{*rest}",
+        post(move || {
+            let arrivals = Arc::clone(&gemini_arrivals_cb);
+            async move {
+                arrivals.lock().expect("lock").push(t0.elapsed().as_millis());
+                "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"gem\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":8,\"candidatesTokenCount\":1,\"totalTokenCount\":9}}\n\n"
+            }
+        }),
+    );
+    let gemini_url = spawn_mock(gemini_app).await;
+
+    let anth_client = DirectClient::with_endpoint(
+        "anthropic",
+        Dialect::Anthropic,
+        &format!("http://{anth_addr}"),
+        "claude-sonnet-4-5",
+        SecretString::new("sk-ant").expect("key"),
+    )
+    .expect("anthropic client");
+    let gemini_client = DirectClient::with_endpoint(
+        "gemini",
+        Dialect::Gemini,
+        &gemini_url,
+        "gemini-2.5-pro",
+        SecretString::new("gem-key").expect("key"),
+    )
+    .expect("gemini client");
+
+    // Launch 2 Anthropic calls and 2 Gemini calls concurrently at t=0.
+    let a1_client = anth_client.clone();
+    let a1 = tokio::spawn(async move {
+        a1_client
+            .complete(
+                &[Message::user("a1")],
+                None,
+                &CompletionOptions::new("claude-sonnet-4-5"),
+                |_| {},
+            )
+            .await
+            .expect("a1");
+        t0.elapsed().as_millis()
+    });
+    let a2_client = anth_client.clone();
+    let a2 = tokio::spawn(async move {
+        a2_client
+            .complete(
+                &[Message::user("a2")],
+                None,
+                &CompletionOptions::new("claude-sonnet-4-5"),
+                |_| {},
+            )
+            .await
+            .expect("a2");
+        t0.elapsed().as_millis()
+    });
+    let g1_client = gemini_client.clone();
+    let g1 = tokio::spawn(async move {
+        g1_client
+            .complete(
+                &[Message::user("g1")],
+                None,
+                &CompletionOptions::new("gemini-2.5-pro"),
+                |_| {},
+            )
+            .await
+            .expect("g1");
+        t0.elapsed().as_millis()
+    });
+    let g2_client = gemini_client.clone();
+    let g2 = tokio::spawn(async move {
+        g2_client
+            .complete(
+                &[Message::user("g2")],
+                None,
+                &CompletionOptions::new("gemini-2.5-pro"),
+                |_| {},
+            )
+            .await
+            .expect("g2");
+        t0.elapsed().as_millis()
+    });
+
+    let (a1_done, a2_done, g1_done, g2_done) = tokio::join!(a1, a2, g1, g2);
+    let (a1_done, a2_done, g1_done, g2_done) = (
+        a1_done.expect("a1"),
+        a2_done.expect("a2"),
+        g1_done.expect("g1"),
+        g2_done.expect("g2"),
+    );
+
+    // Gemini completed both requests (~0ms and ~1,000ms) completely unblocked by Anthropic's 4s probe!
+    let mut gem_seen = gemini_arrivals.lock().expect("lock").clone();
+    gem_seen.sort_unstable();
+    assert!(
+        gem_seen[0] < 50,
+        "Gemini #1 launched immediately: {gem_seen:?}"
+    );
+    assert!(
+        (950..=1_100).contains(&gem_seen[1]),
+        "Gemini #2 paced at its own 1s slot while Anthropic probe was still cold: {gem_seen:?}"
+    );
+    assert!(g1_done < 50 && (950..=1_150).contains(&g2_done));
+
+    // Anthropic #1 arrived at ~0ms and finished streaming at ~7,000ms, while Anthropic #2
+    // woke as soon as #1's HTTP headers arrived at ~4,000ms (3s BEFORE #1's stream finished!).
+    let mut anth_seen = anth_arrivals.lock().expect("lock").clone();
+    anth_seen.sort_unstable();
+    assert!(
+        anth_seen[0] < 50,
+        "Anthropic #1 probe at ~0ms: {anth_seen:?}"
+    );
+    assert!(
+        (3_950..=4_150).contains(&anth_seen[1]),
+        "Anthropic #2 launched on #1's first headers (~4s), before #1 finished streaming (~7s): {anth_seen:?}"
+    );
+    assert!((6_950..=7_200).contains(&a1_done), "a1_done={a1_done}ms");
+    assert!(
+        (3_950..=4_200).contains(&a2_done),
+        "Anthropic #2 even finished before #1's slow stream ended: a2_done={a2_done}ms"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_read_from_itpm() {
+    // 1. `x-should-retry: FALSE` fast-fails a 429 on attempt 1 even when `retry-after: 1` is present.
+    let no_retry_calls = Arc::new(AtomicUsize::new(0));
+    let no_retry_cb = Arc::clone(&no_retry_calls);
+    let no_retry_app = Router::new().route(
+        "/chat/completions",
+        post(move || {
+            let calls = Arc::clone(&no_retry_cb);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let mut headers = HeaderMap::new();
+                headers.insert("x-should-retry", HeaderValue::from_static("FALSE"));
+                headers.insert("retry-after", HeaderValue::from_static("1"));
+                (StatusCode::TOO_MANY_REQUESTS, headers, "policy rate limit")
+            }
+        }),
+    );
+    let no_retry_url = spawn_mock(no_retry_app).await;
+    let no_retry_client = DirectClient::with_endpoint(
+        "openai",
+        Dialect::OpenAi,
+        &no_retry_url,
+        "gpt-5",
+        SecretString::new("sk-test").expect("key"),
+    )
+    .expect("client");
+
+    let start = tokio::time::Instant::now();
+    let err = no_retry_client
+        .complete(
+            &[Message::user("hi")],
+            None,
+            &CompletionOptions::new("gpt-5"),
+            |_| {},
+        )
+        .await
+        .expect_err("x-should-retry: FALSE must fail without retrying");
+    assert_eq!(err.code, ErrorCode::RateLimited);
+    assert_eq!(no_retry_calls.load(Ordering::SeqCst), 1);
+    assert!(start.elapsed() < Duration::from_millis(50));
+
+    // 2. Anthropic `cache_read_input_tokens` populates `Usage.cached_tokens` and reconciles
+    // pacer rolling ITPM tokens to `prompt_tokens - cached_tokens` (20 + 30 = 50 uncached).
+    let cache_app = Router::new().route(
+        "/messages",
+        post(|| async move {
+            concat!(
+                "event: message_start\n",
+                "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_c\",\"usage\":{\"input_tokens\":20,\"cache_creation_input_tokens\":30,\"cache_read_input_tokens\":4950}}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"cached\"}}\n\n",
+                "event: message_delta\n",
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+                "event: message_stop\n",
+                "data: {\"type\":\"message_stop\"}\n\n"
+            )
+        }),
+    );
+    let cache_url = spawn_mock(cache_app).await;
+    let cache_client = DirectClient::with_endpoint(
+        "anthropic",
+        Dialect::Anthropic,
+        &cache_url,
+        "claude-sonnet-4-5",
+        SecretString::new("sk-ant").expect("key"),
+    )
+    .expect("client");
+
+    let completion = cache_client
+        .complete(
+            &[Message::user("warm prefix")],
+            None,
+            &CompletionOptions::new("claude-sonnet-4-5"),
+            |_| {},
+        )
+        .await
+        .expect("anthropic cached completion");
+    let usage = completion
+        .metrics()
+        .and_then(|m| m.usage.as_ref())
+        .expect("usage");
+    assert_eq!(usage.prompt_tokens, 5_000);
+    assert_eq!(usage.cached_tokens, Some(4_950));
+    assert_eq!(
+        cache_client.pacer().rolling_tokens(),
+        50,
+        "ITPM ledger excludes 4,950 cached input tokens and retains 50 uncached tokens"
     );
 }

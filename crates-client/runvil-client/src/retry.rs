@@ -26,10 +26,21 @@ const MAX_SEARCH_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Longest `Retry-After` header treated as a short-horizon rate-limit signal.
 const MAX_TRANSIENT_HEADER_DELAY: Duration = Duration::from_secs(300);
 
-/// Reports whether `headers` carries a numeric `retry-after-ms` or `retry-after`
-/// header within the transient 300-second horizon.
+/// Reports whether `headers` includes `x-should-retry: false` (case-insensitive),
+/// signaling a non-retryable billing, policy, or hard quota failure.
+pub(crate) fn has_explicit_no_retry(headers: &HeaderMap) -> bool {
+    headers.get_all("x-should-retry").iter().any(|val| {
+        val.to_str()
+            .is_ok_and(|raw| raw.trim().eq_ignore_ascii_case("false"))
+    })
+}
+
+/// Reports whether `headers` includes a numeric `retry-after-ms` or `retry-after`
+/// header within the transient 300-second horizon and permits retries.
 pub(crate) fn has_short_retry_after(headers: &HeaderMap) -> bool {
-    extract_explicit_retry_after(headers).is_some_and(|delay| delay <= MAX_TRANSIENT_HEADER_DELAY)
+    !has_explicit_no_retry(headers)
+        && extract_explicit_retry_after(headers)
+            .is_some_and(|delay| delay <= MAX_TRANSIENT_HEADER_DELAY)
 }
 
 /// Classifies a non-2xx model or catalog HTTP response against up to
@@ -71,7 +82,7 @@ fn model_retry_delay_seeded(
     raw_body: &[u8],
     jitter_raw: u64,
 ) -> Option<Duration> {
-    if attempt >= MAX_MODEL_RETRIES {
+    if attempt >= MAX_MODEL_RETRIES || has_explicit_no_retry(headers) {
         return None;
     }
     if let Some(hint) = extract_retry_delay(headers, raw_body) {
@@ -123,7 +134,7 @@ fn search_retry_delay_seeded(
     remaining_budget: Duration,
     jitter_raw: u64,
 ) -> Option<Duration> {
-    if attempt >= MAX_SEARCH_RETRIES {
+    if attempt >= MAX_SEARCH_RETRIES || has_explicit_no_retry(headers) {
         return None;
     }
     match status {
@@ -176,13 +187,21 @@ fn search_retry_delay_seeded(
 ///    segment of `x-ratelimit-reset` when first segment of
 ///    `x-ratelimit-remaining` is `"0"`).
 pub(crate) fn extract_retry_delay(headers: &HeaderMap, raw_body: &[u8]) -> Option<Duration> {
+    extract_retry_delay_at(headers, raw_body, SystemTime::now())
+}
+
+fn extract_retry_delay_at(
+    headers: &HeaderMap,
+    raw_body: &[u8],
+    wall_now: SystemTime,
+) -> Option<Duration> {
     if let Some(explicit) = extract_explicit_retry_after(headers) {
         return Some(explicit);
     }
     if let Some(from_body) = extract_json_body_retry_delay(raw_body) {
         return Some(from_body);
     }
-    extract_ratelimit_reset_delay(headers)
+    extract_ratelimit_reset_delay(headers, wall_now)
 }
 
 fn extract_explicit_retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -242,7 +261,7 @@ fn extract_json_body_retry_delay(raw_body: &[u8]) -> Option<Duration> {
     max_delay
 }
 
-fn extract_ratelimit_reset_delay(headers: &HeaderMap) -> Option<Duration> {
+fn extract_ratelimit_reset_delay(headers: &HeaderMap, wall_now: SystemTime) -> Option<Duration> {
     let mut max_bucket: Option<Duration> = None;
     for (rem_name, reset_name) in [
         ("x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens"),
@@ -250,15 +269,6 @@ fn extract_ratelimit_reset_delay(headers: &HeaderMap) -> Option<Duration> {
             "x-ratelimit-remaining-requests",
             "x-ratelimit-reset-requests",
         ),
-    ] {
-        if header_str(headers, rem_name).map(str::trim) == Some("0")
-            && let Some(reset_raw) = header_str(headers, reset_name)
-            && let Some(delay) = parse_go_duration_or_secs(reset_raw)
-        {
-            max_bucket = Some(max_bucket.map_or(delay, |prev| prev.max(delay)));
-        }
-    }
-    for (rem_name, reset_name) in [
         (
             "anthropic-ratelimit-input-tokens-remaining",
             "anthropic-ratelimit-input-tokens-reset",
@@ -274,7 +284,7 @@ fn extract_ratelimit_reset_delay(headers: &HeaderMap) -> Option<Duration> {
     ] {
         if header_str(headers, rem_name).map(str::trim) == Some("0")
             && let Some(reset_raw) = header_str(headers, reset_name)
-            && let Some(delay) = crate::pacer::parse_reset_duration(reset_raw, SystemTime::now())
+            && let Some(delay) = crate::pacer::parse_reset_duration(reset_raw, wall_now)
         {
             max_bucket = Some(max_bucket.map_or(delay, |prev| prev.max(delay)));
         }
@@ -288,7 +298,7 @@ fn extract_ratelimit_reset_delay(headers: &HeaderMap) -> Option<Duration> {
         && let Some(reset) = header_str(headers, "x-ratelimit-reset")
         && let Some(first_reset) = reset.split(',').next()
     {
-        return parse_go_duration_or_secs(first_reset);
+        return crate::pacer::parse_reset_duration(first_reset, wall_now);
     }
 
     None
@@ -530,6 +540,27 @@ mod tests {
             extract_retry_delay(&brave_headers, b""),
             Some(Duration::from_secs(2))
         );
+
+        // OpenRouter x-ratelimit-reset in epoch milliseconds (> 1_000_000_000_000) vs seconds.
+        let wall = UNIX_EPOCH + Duration::from_secs(1_797_800_000);
+        let mut openrouter_ms = HeaderMap::new();
+        openrouter_ms.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+        openrouter_ms.insert(
+            "x-ratelimit-reset",
+            HeaderValue::from_static("1797800004750"),
+        );
+        assert_eq!(
+            extract_retry_delay_at(&openrouter_ms, b"", wall),
+            Some(Duration::from_millis(4_750))
+        );
+
+        let mut openrouter_secs = HeaderMap::new();
+        openrouter_secs.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+        openrouter_secs.insert("x-ratelimit-reset", HeaderValue::from_static("1797800007"));
+        assert_eq!(
+            extract_retry_delay_at(&openrouter_secs, b"", wall),
+            Some(Duration::from_secs(7))
+        );
     }
 
     #[test]
@@ -562,6 +593,19 @@ mod tests {
         let mut too_long = HeaderMap::new();
         too_long.insert("retry-after", HeaderValue::from_static("66"));
         assert_eq!(model_retry_delay_seeded(0, &too_long, b"", 100), None);
+
+        // `x-should-retry: false` (case-insensitive) fast-fails even with short Retry-After.
+        for val in ["false", "FALSE", " False "] {
+            let mut no_retry = HeaderMap::new();
+            no_retry.insert("retry-after", HeaderValue::from_static("1"));
+            no_retry.insert(
+                "x-should-retry",
+                HeaderValue::from_str(val).expect("header"),
+            );
+            assert!(has_explicit_no_retry(&no_retry));
+            assert!(!has_short_retry_after(&no_retry));
+            assert_eq!(model_retry_delay_seeded(0, &no_retry, b"", 100), None);
+        }
 
         // Eligibility checks.
         assert!(is_retryable_model_failure(429, ErrorCode::RateLimited));

@@ -115,3 +115,26 @@ fn s16_16_usage_counts_a_missing_number_as_zero() {
         json!({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
     );
 }
+
+#[test]
+fn usage_includes_cache_creation_and_cache_read_tokens_in_prompt_totals() {
+    let out = completion(
+        json!([{"type": "text", "text": "ok"}]),
+        json!("end_turn"),
+        json!({
+            "input_tokens": 18,
+            "cache_creation_input_tokens": 120,
+            "cache_read_input_tokens": 2400,
+            "output_tokens": 32,
+        }),
+    );
+    assert_eq!(
+        out["usage"],
+        json!({
+            "prompt_tokens": 2538,
+            "completion_tokens": 32,
+            "total_tokens": 2570,
+            "prompt_tokens_details": {"cached_tokens": 2400},
+        })
+    );
+}

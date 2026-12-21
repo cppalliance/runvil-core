@@ -510,12 +510,10 @@ impl GatewayClient {
 
                 let status = response.status();
                 if status.is_success() {
-                    pacer.observe_headers(response.headers());
-                    permit.mark_accepted();
+                    permit.note_headers_received(response.headers());
                     break (response, started, permit);
                 }
 
-                permit.release();
                 let headers = response.headers().clone();
                 let content_length = response.content_length();
                 let raw_body = read_body_capped(
@@ -543,7 +541,7 @@ impl GatewayClient {
                     && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
                 {
                     attempt += 1;
-                    pacer.note_rate_limit(
+                    permit.release_with_rate_limit(
                         status.as_u16(),
                         delay,
                         &headers,
@@ -553,6 +551,7 @@ impl GatewayClient {
                     time::sleep(delay).await;
                     continue;
                 }
+                permit.release();
                 return Err(error);
             }
         };
