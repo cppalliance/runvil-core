@@ -429,7 +429,8 @@ async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_excee
         "expected 1s + 2s + 4s + jitter, got {elapsed_ms}ms"
     );
 
-    // 2. Retry-After > 65s fails immediately on attempt 1 without sleeping.
+    // 2. Retry-After > 65s fails immediately on attempt 1 without sleeping, while still
+    // publishing a 65s cooldown and AIMD step-up so waiting siblings do not stampede.
     let long_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let long_cb = std::sync::Arc::clone(&long_calls);
     let long_app = Router::new().route(
@@ -437,17 +438,35 @@ async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_excee
         post(move || {
             let calls = std::sync::Arc::clone(&long_cb);
             async move {
-                calls.fetch_add(1, Ordering::SeqCst);
-                (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    [(header::RETRY_AFTER, "66")],
-                    "rate limit hit",
-                )
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(header::RETRY_AFTER, "66")],
+                        "rate limit hit",
+                    )
+                        .into_response()
+                } else {
+                    ([(header::CONTENT_TYPE, "text/event-stream")], ok_stream()).into_response()
+                }
             }
         }),
     );
     let long_client = client_for(long_app).await;
     let long_start = tokio::time::Instant::now();
+    let sibling_client = long_client.clone();
+    let sibling = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        sibling_client
+            .complete(
+                &[Message::text(Role::User, "sibling")],
+                None,
+                &openai_options(),
+                |_| {},
+            )
+            .await
+            .expect("sibling succeeds after 65s cooldown");
+        long_start.elapsed()
+    });
     let err = long_client
         .complete(
             &[Message::text(Role::User, "hi")],
@@ -460,6 +479,12 @@ async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_excee
     assert_eq!(err.code, ErrorCode::RateLimited);
     assert_eq!(long_calls.load(Ordering::SeqCst), 1);
     assert!(long_start.elapsed() < Duration::from_millis(50));
+    let sibling_elapsed = sibling.await.expect("sibling joined");
+    assert!(
+        sibling_elapsed >= Duration::from_secs(65),
+        "non-retried 429 must still hold waiting sibling behind 65s cooldown: {sibling_elapsed:?}"
+    );
+    assert_eq!(long_calls.load(Ordering::SeqCst), 2);
 
     // 3. Catalog fetch retries transient 502 and succeeds on attempt 2.
     let catalog_calls = std::sync::Arc::new(AtomicUsize::new(0));

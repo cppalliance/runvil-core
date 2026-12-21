@@ -1140,6 +1140,16 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
     assert_eq!(err.code, ErrorCode::RateLimited);
     assert_eq!(no_retry_calls.load(Ordering::SeqCst), 1);
     assert!(start.elapsed() < Duration::from_millis(50));
+    assert!(no_retry_client.pacer().is_probed());
+    assert_eq!(
+        no_retry_client.pacer().adaptive_min_gap(),
+        Duration::from_secs(2),
+        "non-retried 429 still records AIMD backoff and cooldown for sibling callers"
+    );
+    assert_eq!(
+        no_retry_client.pacer().active_cooldown(),
+        Some(Duration::from_secs(1))
+    );
 
     // 2. Anthropic `cache_read_input_tokens` populates `Usage.cached_tokens` and reconciles
     // pacer rolling ITPM tokens to `prompt_tokens - cached_tokens` (20 + 30 = 50 uncached).
