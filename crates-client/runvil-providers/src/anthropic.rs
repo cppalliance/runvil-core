@@ -13,9 +13,33 @@
 //! one; `temperature`, `top_p`, `stream`, `stop`, `tools` and
 //! `tool_choice` are carried over in Anthropic's terms, and every other
 //! field is left out.
+//!
+//! ## Ephemeral KV Prefix Cache Checkpoints
+//!
+//! Anthropic's `POST /v1/messages` endpoint caches prefixes only up to
+//! explicit `cache_control: {"type": "ephemeral"}` breakpoints (up to 4 per
+//! request, evaluated in `tools -> system -> messages` order). Payloads below
+//! `CACHE_CHECKPOINT_MIN_BYTES` (`4,096` UTF-8 bytes, roughly `1,024` tokens)
+//! stay untouched so small requests keep compact wire shapes; at or above
+//! `4,096` bytes:
+//!
+//! - When `system` holds at least `4,096` UTF-8 bytes of non-whitespace text,
+//!   [`request`] emits `system` as a single text-block array carrying
+//!   `"cache_control": {"type": "ephemeral"}` instead of a bare JSON string.
+//! - When `messages` has at least two turns and the content across
+//!   `messages[..len - 1]` totals at least `4,096` bytes, [`request`] stamps
+//!   `"cache_control": {"type": "ephemeral"}` on the last cacheable content
+//!   block of `messages[len - 2]`.
+//! - When the final message in `messages` holds multiple content blocks (such
+//!   as merged consecutive `user` turns or a `tool_result` followed by user
+//!   text) whose leading blocks `content[..len - 1]` total at least `4,096`
+//!   bytes, [`request`] stamps `"cache_control": {"type": "ephemeral"}` on
+//!   the last cacheable block in `content[..len - 1]`.
 
 use crate::sse::{DONE, SseEvent};
-use crate::translate::{Provider, chunk, given, stream_error, texts, usage, usage_chunk};
+use crate::translate::{
+    CACHE_CHECKPOINT_MIN_BYTES, Provider, chunk, given, stream_error, texts, usage, usage_chunk,
+};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -28,11 +52,21 @@ const NO_ID: &str = "chatcmpl-anthropic";
 /// The request's body for Anthropic, `upstream` naming the model.
 #[must_use]
 pub fn request(chat: &Map<String, Value>, upstream: &str) -> Map<String, Value> {
-    let (system, messages) = messages(chat.get("messages"));
+    let (system, mut messages) = messages(chat.get("messages"));
+    stamp_message_cache_checkpoints(&mut messages);
     let mut body = Map::new();
     body.insert("model".to_owned(), Value::String(upstream.to_owned()));
     if let Some(system) = system {
-        body.insert("system".to_owned(), Value::String(system));
+        let value = if system.len() >= CACHE_CHECKPOINT_MIN_BYTES && !system.trim().is_empty() {
+            json!([{
+                "type": "text",
+                "text": system,
+                "cache_control": {"type": "ephemeral"},
+            }])
+        } else {
+            Value::String(system)
+        };
+        body.insert("system".to_owned(), value);
     }
     body.insert("messages".to_owned(), Value::Array(messages));
     let length = given(chat, "max_completion_tokens")
@@ -96,6 +130,107 @@ fn messages(turns: Option<&Value>) -> (Option<String>, Vec<Value>) {
         .map(|(role, content)| json!({"role": role, "content": content}))
         .collect();
     ((!system.is_empty()).then(|| system.join("\n\n")), messages)
+}
+
+/// Attaches ephemeral `cache_control` breakpoints on multi-turn history and
+/// multi-block trailing messages once their leading content reaches
+/// [`CACHE_CHECKPOINT_MIN_BYTES`].
+fn stamp_message_cache_checkpoints(messages: &mut [Value]) {
+    if messages.len() >= 2 {
+        let history_bytes = messages[..messages.len() - 1]
+            .iter()
+            .map(message_content_bytes)
+            .fold(0_usize, usize::saturating_add);
+        if history_bytes >= CACHE_CHECKPOINT_MIN_BYTES
+            && let Some(blocks) = messages[messages.len() - 2]
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+            && let Some(target) = blocks.iter_mut().rev().find(|b| is_cacheable_block(b))
+        {
+            stamp_ephemeral(target);
+        }
+    }
+    if let Some(last_blocks) = messages
+        .last_mut()
+        .and_then(|msg| msg.get_mut("content"))
+        .and_then(Value::as_array_mut)
+        && last_blocks.len() >= 2
+    {
+        let split = last_blocks.len() - 1;
+        let leading_bytes = last_blocks[..split]
+            .iter()
+            .map(block_content_bytes)
+            .fold(0_usize, usize::saturating_add);
+        if leading_bytes >= CACHE_CHECKPOINT_MIN_BYTES
+            && let Some(target) = last_blocks[..split]
+                .iter_mut()
+                .rev()
+                .find(|b| is_cacheable_block(b))
+        {
+            stamp_ephemeral(target);
+        }
+    }
+}
+
+fn stamp_ephemeral(block: &mut Value) {
+    if let Some(map) = block.as_object_mut() {
+        map.insert("cache_control".to_owned(), json!({"type": "ephemeral"}));
+    }
+}
+
+fn is_cacheable_block(block: &Value) -> bool {
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => block
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty()),
+        Some("tool_result" | "tool_use" | "image") => true,
+        _ => false,
+    }
+}
+
+fn message_content_bytes(message: &Value) -> usize {
+    message
+        .get("content")
+        .and_then(Value::as_array)
+        .map_or(0, |blocks| {
+            blocks
+                .iter()
+                .map(block_content_bytes)
+                .fold(0_usize, usize::saturating_add)
+        })
+}
+
+fn block_content_bytes(block: &Value) -> usize {
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => block
+            .get("text")
+            .and_then(Value::as_str)
+            .map_or(0, str::len),
+        Some("tool_result") => block
+            .get("content")
+            .and_then(Value::as_str)
+            .map_or(0, str::len),
+        Some("tool_use") => {
+            let name_len = block
+                .get("name")
+                .and_then(Value::as_str)
+                .map_or(0, str::len);
+            let input_len = block
+                .get("input")
+                .map_or(0, |input| input.to_string().len());
+            name_len.saturating_add(input_len)
+        }
+        Some("image") => block
+            .get("source")
+            .and_then(|src| {
+                src.get("data")
+                    .or_else(|| src.get("url"))
+                    .and_then(Value::as_str)
+            })
+            .map_or(0, str::len),
+        _ => 0,
+    }
 }
 
 /// A content's blocks: a string as one text block, parts as [`part`] says.

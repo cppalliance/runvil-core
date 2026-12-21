@@ -160,3 +160,123 @@ fn s16_18_empty_part_lists_are_skipped_and_same_roles_merged() {
         ])
     );
 }
+
+#[test]
+fn kv_cache_leaves_below_threshold_system_and_user_turns_unchanged() {
+    let sub_threshold = "a".repeat(4_095);
+    let single = translated(json!([
+        {"role": "system", "content": sub_threshold.clone()},
+        {"role": "user", "content": "hi"},
+    ]));
+    assert_eq!(
+        single["systemInstruction"],
+        json!({"parts": [{"text": sub_threshold.clone()}]})
+    );
+    assert_eq!(
+        single["contents"],
+        json!([{"role": "user", "parts": [{"text": "hi"}]}])
+    );
+
+    let consecutive = translated(json!([
+        {"role": "user", "content": sub_threshold.clone()},
+        {"role": "user", "content": "follow up"},
+    ]));
+    assert_eq!(
+        consecutive["contents"],
+        json!([{
+            "role": "user",
+            "parts": [{"text": sub_threshold}, {"text": "follow up"}],
+        }])
+    );
+}
+
+#[test]
+fn kv_cache_injects_warmup_pair_for_large_system_with_single_user_turn() {
+    let large_system = "s".repeat(4_096);
+    let single = translated(json!([
+        {"role": "system", "content": large_system.clone()},
+        {"role": "user", "content": "question"},
+    ]));
+    assert_eq!(
+        single["systemInstruction"],
+        json!({"parts": [{"text": large_system.clone()}]})
+    );
+    assert_eq!(
+        single["contents"],
+        json!([
+            {"role": "user", "parts": [{"text": " "}]},
+            {"role": "model", "parts": [{"text": " "}]},
+            {"role": "user", "parts": [{"text": "question"}]},
+        ])
+    );
+
+    // Multi-turn history already carries a completed user -> model pair.
+    let multi = translated(json!([
+        {"role": "system", "content": large_system.clone()},
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "q2"},
+    ]));
+    assert_eq!(
+        multi["contents"],
+        json!([
+            {"role": "user", "parts": [{"text": "q1"}]},
+            {"role": "model", "parts": [{"text": "a1"}]},
+            {"role": "user", "parts": [{"text": "q2"}]},
+        ])
+    );
+
+    // Empty contents stay empty even when systemInstruction is large.
+    let empty = translated(json!([
+        {"role": "system", "content": large_system},
+    ]));
+    assert_eq!(empty["contents"], json!([]));
+}
+
+#[test]
+fn kv_cache_splits_large_plain_user_turns_while_keeping_tool_responses_merged() {
+    let large_doc = "d".repeat(4_096);
+    let large_system = "s".repeat(4_096);
+    let split = translated(json!([
+        {"role": "system", "content": large_system},
+        {"role": "user", "content": large_doc.clone()},
+        {"role": "user", "content": "summarize"},
+    ]));
+    assert_eq!(
+        split["contents"],
+        json!([
+            {"role": "user", "parts": [{"text": large_doc.clone()}]},
+            {"role": "model", "parts": [{"text": " "}]},
+            {"role": "user", "parts": [{"text": "summarize"}]},
+        ])
+    );
+
+    // Parallel tool responses always stay in a single user entry regardless of size.
+    let big_tool_a = "x".repeat(5_000);
+    let big_tool_b = "y".repeat(5_000);
+    let tool_batch = translated(json!([
+        {"role": "user", "content": "run both"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read_a", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "read_b", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": big_tool_a.clone()},
+        {"role": "tool", "tool_call_id": "c2", "content": big_tool_b.clone()},
+        {"role": "user", "content": "now compare"},
+    ]));
+    assert_eq!(
+        tool_batch["contents"],
+        json!([
+            {"role": "user", "parts": [{"text": "run both"}]},
+            {"role": "model", "parts": [
+                {"functionCall": {"name": "read_a", "args": {}}},
+                {"functionCall": {"name": "read_b", "args": {}}},
+            ]},
+            {"role": "user", "parts": [
+                {"functionResponse": {"name": "read_a", "response": {"content": big_tool_a}}},
+                {"functionResponse": {"name": "read_b", "response": {"content": big_tool_b}}},
+                {"text": "now compare"},
+            ]},
+        ])
+    );
+}
