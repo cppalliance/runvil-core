@@ -153,7 +153,10 @@ fn lua_similarity<'a>(
         }
         Ok(())
     })?;
-    let score = similarity(&a, &b, opts).map_err(|e| LuaError::new(format!("{WHO}: {e}")))?;
+    let score = match similarity(&a, &b, opts) {
+        Ok(score) => score,
+        Err(msg) => return Err(LuaError::new(format!("{WHO}: {msg}"))),
+    };
     Ok(vec![LuaValue::number(score)])
 }
 
@@ -197,8 +200,10 @@ fn lua_fuzzy_match<'a>(
         }
         Ok(())
     })?;
-    let hits =
-        fuzzy_match(&query, &candidates, opts).map_err(|e| LuaError::new(format!("{WHO}: {e}")))?;
+    let hits = match fuzzy_match(&query, &candidates, opts) {
+        Ok(hits) => hits,
+        Err(msg) => return Err(LuaError::new(format!("{WHO}: {msg}"))),
+    };
     let list = lua.new_table(u32::try_from(hits.len()).unwrap_or(u32::MAX), 0, true)?;
     for (idx, hit) in hits.iter().enumerate() {
         let entry = lua.new_table(0, 2, false)?;
@@ -580,9 +585,10 @@ fn for_each_opt<'a>(
                         key.kind().type_name()
                     )));
                 }
-                let name = lua
-                    .string_str(key)
-                    .map_err(|e| LuaError::new(format!("{who}: {e}")))?;
+                let name = match lua.string_str(key) {
+                    Ok(name) => name,
+                    Err(err) => return Err(LuaError::new(format!("{who}: {err}"))),
+                };
                 handle(&name, field_val)?;
             }
             Ok(())
@@ -621,8 +627,10 @@ fn expect_string<'a>(
             val.kind().type_name()
         )));
     }
-    lua.string_str(val)
-        .map_err(|e| LuaError::new(format!("{who}: {name}: {e}")))
+    match lua.string_str(val) {
+        Ok(s) => Ok(s),
+        Err(err) => Err(LuaError::new(format!("{who}: {name}: {err}"))),
+    }
 }
 
 fn expect_bool(val: LuaValue<'_>, who: &str, name: &str) -> Result<bool, LuaError> {
