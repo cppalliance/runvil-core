@@ -159,6 +159,20 @@ fn plugin_crate_may_depend_only_on_runvil_plugin_and_runvil_types() {
 }
 
 #[test]
+fn plugin_crate_may_dev_depend_on_runvil_facade() {
+    let root = tempfile::TempDir::new().expect("tempdir");
+    write_crate_at(root.path(), "crates-harness/runvil", "runvil", "");
+    write_crate(
+        root.path(),
+        "plugin-lexical",
+        "plugin-lexical",
+        "[dev-dependencies]\nrunvil = { path = \"../../crates-harness/runvil\" }\n",
+    );
+    let violations = product_boundary_violations(root.path());
+    assert!(violations.is_empty(), "{violations:?}");
+}
+
+#[test]
 fn shared_runvil_types_must_not_depend_on_workspace_crates() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate_at(root.path(), "crates-engine/runvil-vfs", "runvil-vfs", "");

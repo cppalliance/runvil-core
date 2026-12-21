@@ -1341,6 +1341,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-lexical"
+version = "0.3.0"
+dependencies = [
+ "runvil",
+ "runvil-plugin-sdk",
+ "tokio",
+]
+
+[[package]]
 name = "plugin-mcp"
 version = "0.3.0"
 dependencies = [
@@ -1769,6 +1778,16 @@ dependencies = [
  "runvil-engine-types",
  "runvil-lua",
  "runvil-vfs",
+ "serde_json",
+]
+
+[[package]]
+name = "runvil-plugin-sdk"
+version = "0.10.0"
+source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=626bd548706a1ab05b4eea5d218a5ad3723642ed#626bd548706a1ab05b4eea5d218a5ad3723642ed"
+dependencies = [
+ "runvil-plugin-sys",
+ "serde",
  "serde_json",
 ]
 

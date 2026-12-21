@@ -18,9 +18,9 @@
 //!   `runvil-types`, `runvil`, and `runvil-engine` (in `[dev-dependencies]`).
 //! - `crates/runvil-types` is the shared leaf vocabulary and may depend on no
 //!   workspace crate.
-//! - `plugin-*` crates may depend only on `runvil-plugin`, `runvil-types`, and
-//!   outside libraries; Engine and Harness crates must not depend on
-//!   `plugin-*` crates.
+//! - `plugin-*` crates may depend only on `runvil-plugin`, `runvil-types`,
+//!   `runvil` (in `[dev-dependencies]` only), and outside libraries; Engine
+//!   and Harness crates must not depend on `plugin-*` crates.
 //! - `build-*` crates are meta tooling bound by the public entry points.
 
 use std::fs;
@@ -140,7 +140,7 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         );
     }
 
-    if let Some(reason) = plugin_breach(from, to, dep) {
+    if let Some(reason) = plugin_breach(from, to, dep, is_dev) {
         return Some(reason.to_owned());
     }
 
@@ -197,11 +197,12 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
     None
 }
 
-fn plugin_breach(from: Family, to: Family, dep: &CrateInfo) -> Option<&'static str> {
-    let allowed = matches!(dep.package.as_str(), PLUGIN_CONTRACT | "runvil-types");
+fn plugin_breach(from: Family, to: Family, dep: &CrateInfo, is_dev: bool) -> Option<&'static str> {
+    let allowed = matches!(dep.package.as_str(), PLUGIN_CONTRACT | "runvil-types")
+        || (is_dev && dep.package == HARNESS_FACADE);
     match (from, to) {
         (Family::Plugin, _) if !allowed => Some(
-            "plugin crates may depend only on runvil-plugin, runvil-types, and outside libraries",
+            "plugin crates may depend only on runvil-plugin, runvil-types, runvil (dev-only), and outside libraries",
         ),
         (Family::Engine | Family::Harness, Family::Plugin) => {
             Some("Engine and Harness crates must not depend on plugin crates")

@@ -16,7 +16,7 @@ The workspace is grouped into four flat top-level directories with directory-sco
 | `crates-engine/` (`runvil-engine`, `runvil-plugin`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-vfs`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine` and `runvil-plugin`. |
 | `crates-harness/` (`runvil`, `harness-runner`, `harness-plugin-loader`, `harness-test-plugin`) | Runtime-agnostic Harness crates (zero normal `tokio`). Outside crates import only `runvil`, the single facade crate a Host depends on. |
 | `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | Direct cloud inference (`DirectClient` / `DirectBroker` for Anthropic, Google Gemini, and OpenAI-compatible endpoints), optional Runvil Gateway transport (`GatewayClient` / `GatewayBroker`), and `TokioTimer`. |
-| `crates/` (`runvil-types`, `plugin-mcp`, `build-xtask`) | Shared universal `Error` / model / broker vocabulary (`runvil-types`), the built-in MCP client Plugin (`plugin-mcp`), and workspace structural checks (`build-xtask`). |
+| `crates/` (`runvil-types`, `runvil-journal`, `plugin-mcp`, `plugin-lexical`, `build-xtask`) | Shared universal `Error` / model / broker vocabulary (`runvil-types`), the SQLite run journal (`runvil-journal`), the built-in MCP client Plugin (`plugin-mcp`), the `lexical` native-prelude Plugin (`plugin-lexical`), and workspace structural checks (`build-xtask`). |
 
 ## Using it from a Host
 

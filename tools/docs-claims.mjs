@@ -161,6 +161,7 @@ const PLUGIN_DOC_DIRS = [
   "crates-harness",
   "crates-client/harness-client",
   "crates/plugin-mcp",
+  "crates/plugin-lexical",
 ];
 
 test("the root AGENTS.md and the Pack-facing crates' comments never describe Pack activation", async () => {
