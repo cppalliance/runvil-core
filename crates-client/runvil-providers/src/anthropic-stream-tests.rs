@@ -278,6 +278,38 @@ fn s16_17_the_usage_chunk_only_when_asked() {
         out[1]["usage"],
         json!({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
     );
+
+    let cached_events = [
+        named(
+            "message_start",
+            json!({
+                "message": {
+                    "id": "m_cache",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [],
+                    "usage": {
+                        "input_tokens": 15,
+                        "cache_creation_input_tokens": 85,
+                        "cache_read_input_tokens": 1900,
+                        "output_tokens": 1,
+                    }
+                }
+            }),
+        ),
+        message_delta("end_turn", 24),
+        named("message_stop", json!({})),
+    ];
+    let out = translate(&cached_events, true);
+    assert_eq!(
+        out[2]["usage"],
+        json!({
+            "prompt_tokens": 2000,
+            "completion_tokens": 24,
+            "total_tokens": 2024,
+            "prompt_tokens_details": {"cached_tokens": 1900},
+        })
+    );
 }
 
 #[test]

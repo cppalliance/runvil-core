@@ -565,7 +565,7 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
         .expect("local-qwen call unblocked");
     assert!(local_start.elapsed() < Duration::from_millis(50));
 
-    // A clone calling `cloud-fast` honors the shared 300ms proactive reset window.
+    // A clone calling `cloud-fast` honors the shared proactive reset window and 1s min_gap.
     client
         .clone()
         .complete(
@@ -576,6 +576,97 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
         )
         .await
         .expect("second cloud-fast call paced");
-    assert!(t0.elapsed() >= Duration::from_millis(300));
+    assert!(t0.elapsed() >= Duration::from_secs(1));
     assert_eq!(fast_calls.load(Ordering::SeqCst), 2);
+
+    // Concurrent cold-start probes and 1s pacers on two distinct models never block each other.
+    let slow_model_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let slow_cb = std::sync::Arc::clone(&slow_model_calls);
+    let fast_model_times = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u128>::new()));
+    let fast_times_cb = std::sync::Arc::clone(&fast_model_times);
+    let iso_t0 = tokio::time::Instant::now();
+    let iso_app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let slow = std::sync::Arc::clone(&slow_cb);
+            let fast_times = std::sync::Arc::clone(&fast_times_cb);
+            async move {
+                let model = body["model"].as_str().unwrap_or_default().to_owned();
+                if model == "provider-a/slow-probe" {
+                    if slow.fetch_add(1, Ordering::SeqCst) == 0 {
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                    }
+                } else if model == "provider-b/fast-model" {
+                    fast_times
+                        .lock()
+                        .expect("lock")
+                        .push(iso_t0.elapsed().as_millis());
+                }
+                ([(header::CONTENT_TYPE, "text/event-stream")], ok_stream()).into_response()
+            }
+        }),
+    );
+    let iso_client = client_for(iso_app).await;
+    let c_slow1 = iso_client.clone();
+    let s1 = tokio::spawn(async move {
+        c_slow1
+            .complete(
+                &[Message::text(Role::User, "s1")],
+                None,
+                &CompletionOptions::new("provider-a/slow-probe"),
+                |_| {},
+            )
+            .await
+            .expect("s1");
+        iso_t0.elapsed().as_millis()
+    });
+    let c_slow2 = iso_client.clone();
+    let s2 = tokio::spawn(async move {
+        c_slow2
+            .complete(
+                &[Message::text(Role::User, "s2")],
+                None,
+                &CompletionOptions::new("provider-a/slow-probe"),
+                |_| {},
+            )
+            .await
+            .expect("s2");
+        iso_t0.elapsed().as_millis()
+    });
+    let c_fast1 = iso_client.clone();
+    let f1 = tokio::spawn(async move {
+        c_fast1
+            .complete(
+                &[Message::text(Role::User, "f1")],
+                None,
+                &CompletionOptions::new("provider-b/fast-model"),
+                |_| {},
+            )
+            .await
+            .expect("f1");
+    });
+    let c_fast2 = iso_client.clone();
+    let f2 = tokio::spawn(async move {
+        c_fast2
+            .complete(
+                &[Message::text(Role::User, "f2")],
+                None,
+                &CompletionOptions::new("provider-b/fast-model"),
+                |_| {},
+            )
+            .await
+            .expect("f2");
+    });
+
+    let (s1_res, s2_res, f1_res, f2_res) = tokio::join!(s1, s2, f1, f2);
+    f1_res.expect("f1");
+    f2_res.expect("f2");
+    let (s1_ms, s2_ms) = (s1_res.expect("s1"), s2_res.expect("s2"));
+    let mut b_times = fast_model_times.lock().expect("lock").clone();
+    b_times.sort_unstable();
+    assert!(
+        b_times[0] < 50 && (950..=1_100).contains(&b_times[1]),
+        "provider-b/fast-model ran at ~0ms and ~1s without waiting on provider-a's 4s probe: {b_times:?}"
+    );
+    assert!((3_950..=4_150).contains(&s1_ms) && (3_950..=4_150).contains(&s2_ms));
 }
