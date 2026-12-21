@@ -13,7 +13,9 @@ use tokio::sync::Mutex;
 
 use crate::db::{Db, Stored, utf8};
 use crate::error::JournalError;
-use crate::inspect::{MaterializedFiles, RunInfo, materialize_records};
+use crate::inspect::{
+    MaterializedFiles, RunInfo, RunUsageReport, StoredRecord, materialize_records, summarize_usage,
+};
 use crate::session::{DbLock, Holder, LockFile, Resumed, Session, own};
 
 /// Cutoff point in a prior run where a forked replay switches to live execution.
@@ -179,6 +181,38 @@ impl Journal {
             .into_iter()
             .map(|stored| stored.record)
             .collect::<Vec<_>>())
+    }
+
+    /// Returns all records stored for `run` together with their persisted sidecar
+    /// answer payloads (including model completion metrics and raw exchanges).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if `run` is unknown or reading records fails.
+    pub async fn stored_records(&self, run: RunId) -> Result<Vec<StoredRecord>, JournalError> {
+        let mut db = self.reader().await;
+        db.run(run.get())?;
+        db.records(run.get())
+    }
+
+    /// Computes a token, tool-call, and latency usage summary for `run`, optionally
+    /// truncated to `0..up_to_seq` and filtered to `task_filter`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if `run` is unknown or reading records fails.
+    pub async fn usage_report(
+        &self,
+        run: RunId,
+        up_to_seq: Option<usize>,
+        task_filter: Option<&str>,
+    ) -> Result<RunUsageReport, JournalError> {
+        let mut db = self.reader().await;
+        let info = db.run_info(run.get())?;
+        let records = db.records(run.get())?;
+        drop(db);
+        Ok(summarize_usage(&records, up_to_seq, task_filter)
+            .with_replayed_records(info.replayed_records))
     }
 
     /// Returns the payload of the first matching event for `run`, `task_id`, and `kind`.

@@ -43,10 +43,7 @@ impl RunRow {
     }
 }
 
-pub(crate) struct Stored {
-    pub(crate) record: Record,
-    pub(crate) answer: Option<Value>,
-}
+pub(crate) type Stored = crate::inspect::StoredRecord;
 
 impl Db {
     pub(crate) fn open(path: &Path) -> Result<Db, JournalError> {

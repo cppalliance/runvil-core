@@ -1,4 +1,4 @@
-//! Run inspection, section timelines, and store/VFS materialization from recorded logs.
+//! Run inspection, section timelines, token usage summaries, and store/VFS materialization from recorded logs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -7,7 +7,9 @@ use std::path::{Component, Path, PathBuf};
 
 use runvil::Timestamp;
 use runvil::harness::{Record, RecordKind, RunId};
+use runvil::metrics::CallMetrics;
 use runvil::vfs::{Access, FileType, Origin, VfsOp, VfsOutcome, VfsRef};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::JournalError;
@@ -96,6 +98,202 @@ pub struct SectionSpan {
     pub tool_calls: usize,
     /// Number of mutating store `Vfs` effects issued during this section.
     pub store_writes: usize,
+}
+
+/// One journal record together with its persisted sidecar answer payload, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRecord {
+    /// Recorded event, effect, or answer entry.
+    pub record: Record,
+    /// Full serialized effect answer (such as model completion metrics, reasoning
+    /// content, and raw exchange) when stored alongside a [`RecordKind::Answer`].
+    pub answer: Option<Value>,
+}
+
+impl StoredRecord {
+    /// Extracts typed [`CallMetrics`] when this record is a completed `Chat` answer
+    /// carrying persisted metrics.
+    #[must_use]
+    pub fn metrics(&self) -> Option<CallMetrics> {
+        let raw = self.raw_chat_metrics()?;
+        serde_json::from_value::<CallMetrics>(raw.clone()).ok()
+    }
+
+    /// Returns the raw non-empty `metrics` JSON object when this record is a completed
+    /// `Chat` answer with recorded metrics.
+    #[must_use]
+    pub fn metrics_json(&self) -> Option<&Value> {
+        self.raw_chat_metrics()
+    }
+
+    fn raw_chat_metrics(&self) -> Option<&Value> {
+        if self.record.kind != RecordKind::Answer || self.record.payload.get("Chat").is_none() {
+            return None;
+        }
+        let is_non_empty_object = |val: &&Value| val.as_object().is_some_and(|map| !map.is_empty());
+        self.answer
+            .as_ref()
+            .and_then(|ans| ans.pointer("/Ok/metrics"))
+            .filter(is_non_empty_object)
+            .or_else(|| {
+                self.record
+                    .payload
+                    .pointer("/Chat/Ok/metrics")
+                    .filter(is_non_empty_object)
+            })
+    }
+}
+
+/// Aggregated model call counts, token counts, and client-side wall latencies.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TokenTotals {
+    /// Number of completed `Chat` answers (`Ok`).
+    pub calls: u64,
+    /// Number of failed `Chat` answers (`Err`).
+    pub failed_calls: u64,
+    /// Total prompt tokens across completed calls (including cached tokens).
+    pub prompt_tokens: u64,
+    /// Prompt tokens served from prefix cache across completed calls.
+    pub cached_tokens: u64,
+    /// Uncached prompt tokens (`prompt_tokens.saturating_sub(cached_tokens)` summed per call).
+    pub uncached_prompt_tokens: u64,
+    /// Generated completion tokens across completed calls.
+    pub completion_tokens: u64,
+    /// Reasoning tokens reported across completed calls.
+    pub reasoning_tokens: u64,
+    /// Total tokens reported across completed calls (`usage.total_tokens`).
+    pub total_tokens: u64,
+    /// Sum of client end-to-end latencies in milliseconds (`client.e2e_ms`) across calls.
+    pub model_ms: f64,
+    /// Maximum single-call client end-to-end latency in milliseconds (`client.e2e_ms`).
+    pub max_call_ms: f64,
+}
+
+impl TokenTotals {
+    /// Returns cached prompt tokens as a percentage (`0.0..=100.0`) of `prompt_tokens`.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token totals fit comfortably within f64 mantissa for percentage display"
+    )]
+    pub fn cache_hit_pct(&self) -> f64 {
+        if self.prompt_tokens == 0 {
+            0.0
+        } else {
+            let cached = self.cached_tokens.min(self.prompt_tokens);
+            (cached as f64 / self.prompt_tokens as f64) * 100.0
+        }
+    }
+
+    fn record_call(&mut self, call: &CallUsage) {
+        self.calls += 1;
+        self.prompt_tokens += u64::from(call.prompt_tokens);
+        self.cached_tokens += u64::from(call.cached_tokens);
+        self.uncached_prompt_tokens += u64::from(call.uncached_prompt_tokens);
+        self.completion_tokens += u64::from(call.completion_tokens);
+        self.reasoning_tokens += u64::from(call.reasoning_tokens);
+        self.total_tokens += u64::from(call.total_tokens);
+        if let Some(ms) = call.e2e_ms {
+            self.model_ms += ms;
+            if ms > self.max_call_ms {
+                self.max_call_ms = ms;
+            }
+        }
+    }
+}
+
+/// Token accounting and client timing for one completed `Chat` answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CallUsage {
+    /// Record index (`seq`) of the `Chat` [`RecordKind::Answer`].
+    pub seq: usize,
+    /// Effect identifier linking this answer to its [`RecordKind::Effect`], if present.
+    pub effect_id: Option<u64>,
+    /// Task identifier (for example `"0"` or `"0.1"`).
+    pub task_id: String,
+    /// Active section heading when the `Chat` effect ran (empty for the preamble).
+    pub section: String,
+    /// Model identifier reported on the completion, if present.
+    pub model: Option<String>,
+    /// Prompt tokens (including cached tokens).
+    pub prompt_tokens: u32,
+    /// Prompt tokens served from prefix cache.
+    pub cached_tokens: u32,
+    /// Uncached prompt tokens (`prompt_tokens.saturating_sub(cached_tokens)`).
+    pub uncached_prompt_tokens: u32,
+    /// Generated completion tokens.
+    pub completion_tokens: u32,
+    /// Reasoning tokens reported by the backend.
+    pub reasoning_tokens: u32,
+    /// Total tokens reported by the backend (`usage.total_tokens`).
+    pub total_tokens: u32,
+    /// End-to-end client latency in milliseconds (`client.e2e_ms`).
+    pub e2e_ms: Option<f64>,
+    /// Time-to-first-token client latency in milliseconds (`client.ttft_ms`).
+    pub ttft_ms: Option<f64>,
+}
+
+/// Aggregated token, tool-call, and latency usage for one section heading across tasks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectionUsage {
+    /// Section heading text (empty string `""` for the preamble).
+    pub section: String,
+    /// Number of distinct `task_id`s that entered or executed effects in this section.
+    pub tasks: usize,
+    /// Number of `section_started` events recorded for this section.
+    pub spans: usize,
+    /// Total `ToolCall` effects issued in this section across matching tasks.
+    pub tool_calls: usize,
+    /// Aggregated model call and token metrics for this section.
+    pub usage: TokenTotals,
+}
+
+impl SectionUsage {
+    /// Returns the section heading, or `"(preamble)"` when `section` is empty.
+    #[must_use]
+    pub fn display_name(&self) -> &str {
+        if self.section.is_empty() {
+            "(preamble)"
+        } else {
+            &self.section
+        }
+    }
+}
+
+/// Token, tool-call, and latency usage breakdown for a run or record prefix.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunUsageReport {
+    /// Number of distinct matching `task_id`s observed in the inspected slice.
+    pub tasks: usize,
+    /// Grand totals across all matching sections and tasks.
+    pub totals: TokenTotals,
+    /// Total `ToolCall` effects issued across matching tasks.
+    pub tool_calls: usize,
+    /// Completed `Chat` answers replayed from a parent prefix (`seq < replayed_records`).
+    pub replayed_calls: u64,
+    /// Completed `Chat` answers executed live in this run (`seq >= replayed_records`).
+    pub live_calls: u64,
+    /// Per-section usage aggregated in first-seen section execution order.
+    pub sections: Vec<SectionUsage>,
+    /// Individual completed `Chat` calls ordered by ascending answer `seq`.
+    pub calls: Vec<CallUsage>,
+}
+
+impl RunUsageReport {
+    /// Splits `totals.calls` into `replayed_calls` and `live_calls` using `replayed_records`
+    /// from [`RunInfo`].
+    #[must_use]
+    pub fn with_replayed_records(mut self, replayed_records: u64) -> Self {
+        let replayed = self
+            .calls
+            .iter()
+            .filter(|call| u64::try_from(call.seq).is_ok_and(|seq| seq < replayed_records))
+            .count();
+        let replayed_u64 = u64::try_from(replayed).unwrap_or(u64::MAX);
+        self.replayed_calls = replayed_u64;
+        self.live_calls = self.totals.calls.saturating_sub(replayed_u64);
+        self
+    }
 }
 
 /// Reconstructed snapshot of every prompt store and virtual tool filesystem at a
@@ -275,6 +473,241 @@ pub fn section_timeline(records: &[Record]) -> Vec<SectionSpan> {
     spans
 }
 
+struct SectionAccum {
+    section: String,
+    task_set: HashSet<String>,
+    spans: usize,
+    tool_calls: usize,
+    usage: TokenTotals,
+}
+
+fn ensure_section_accum<'a>(
+    section: &str,
+    task_id: &str,
+    indices: &mut HashMap<String, usize>,
+    builders: &'a mut Vec<SectionAccum>,
+) -> &'a mut SectionAccum {
+    let idx = if let Some(&existing) = indices.get(section) {
+        existing
+    } else {
+        let next = builders.len();
+        indices.insert(section.to_owned(), next);
+        builders.push(SectionAccum {
+            section: section.to_owned(),
+            task_set: HashSet::new(),
+            spans: 0,
+            tool_calls: 0,
+            usage: TokenTotals::default(),
+        });
+        next
+    };
+    builders[idx].task_set.insert(task_id.to_owned());
+    &mut builders[idx]
+}
+
+/// Summarizes model token counts, cache hit rates, reasoning tokens, tool calls,
+/// and per-call client latencies across `records` up to `up_to_seq` (exclusive
+/// record count, or all records when `None`), optionally restricted to `task_filter`.
+#[must_use]
+pub fn summarize_usage(
+    records: &[StoredRecord],
+    up_to_seq: Option<usize>,
+    task_filter: Option<&str>,
+) -> RunUsageReport {
+    let limit = up_to_seq.map_or(records.len(), |n| n.min(records.len()));
+    let slice = &records[..limit];
+
+    let mut active = HashMap::<String, Vec<String>>::new();
+    let mut chat_by_effect_id = HashMap::<(String, u64), String>::new();
+    let mut chat_by_task_seq = HashMap::<(String, u32), String>::new();
+    let mut section_indices = HashMap::<String, usize>::new();
+    let mut section_builders = Vec::<SectionAccum>::new();
+    let mut run_tasks = HashSet::<String>::new();
+
+    let mut totals = TokenTotals::default();
+    let mut total_tool_calls = 0usize;
+    let mut calls = Vec::<CallUsage>::new();
+
+    for (seq, stored) in slice.iter().enumerate() {
+        let record = &stored.record;
+        if task_filter.is_some_and(|expected| record.task_id != expected) {
+            continue;
+        }
+        run_tasks.insert(record.task_id.clone());
+
+        match record.kind {
+            RecordKind::Event => {
+                let kind = record.payload.get("kind").and_then(Value::as_str);
+                let section = record
+                    .payload
+                    .get("section")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match kind {
+                    Some("section_started") => {
+                        active
+                            .entry(record.task_id.clone())
+                            .or_default()
+                            .push(section.to_owned());
+                        let acc = ensure_section_accum(
+                            section,
+                            &record.task_id,
+                            &mut section_indices,
+                            &mut section_builders,
+                        );
+                        acc.spans += 1;
+                    }
+                    Some("section_finished") => {
+                        if let Some(stack) = active.get_mut(&record.task_id) {
+                            stack.pop();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            RecordKind::Effect => {
+                let cur_section = active
+                    .get(&record.task_id)
+                    .and_then(|stack| stack.last())
+                    .map_or("", String::as_str)
+                    .to_owned();
+                if record.payload.get("Chat").is_some() {
+                    ensure_section_accum(
+                        &cur_section,
+                        &record.task_id,
+                        &mut section_indices,
+                        &mut section_builders,
+                    );
+                    if let Some(eid) = record.effect_id {
+                        chat_by_effect_id
+                            .insert((record.task_id.clone(), eid), cur_section.clone());
+                    }
+                    chat_by_task_seq.insert((record.task_id.clone(), record.task_seq), cur_section);
+                } else if record.payload.get("ToolCall").is_some() {
+                    total_tool_calls += 1;
+                    let acc = ensure_section_accum(
+                        &cur_section,
+                        &record.task_id,
+                        &mut section_indices,
+                        &mut section_builders,
+                    );
+                    acc.tool_calls += 1;
+                }
+            }
+            RecordKind::Answer => {
+                let Some(chat_payload) = record.payload.get("Chat") else {
+                    continue;
+                };
+                let section = record
+                    .effect_id
+                    .and_then(|eid| {
+                        chat_by_effect_id
+                            .get(&(record.task_id.clone(), eid))
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        chat_by_task_seq
+                            .get(&(record.task_id.clone(), record.task_seq))
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        active
+                            .get(&record.task_id)
+                            .and_then(|stack| stack.last())
+                            .cloned()
+                    })
+                    .unwrap_or_default();
+
+                let is_err = chat_payload.get("Err").is_some()
+                    || (chat_payload.get("Ok").is_none()
+                        && stored
+                            .answer
+                            .as_ref()
+                            .and_then(|ans| ans.get("Err"))
+                            .is_some());
+                if is_err {
+                    totals.failed_calls += 1;
+                    let acc = ensure_section_accum(
+                        &section,
+                        &record.task_id,
+                        &mut section_indices,
+                        &mut section_builders,
+                    );
+                    acc.usage.failed_calls += 1;
+                    continue;
+                }
+
+                let model = stored
+                    .answer
+                    .as_ref()
+                    .and_then(|ans| ans.pointer("/Ok/model"))
+                    .and_then(Value::as_str)
+                    .or_else(|| chat_payload.pointer("/Ok/model").and_then(Value::as_str))
+                    .map(str::to_owned);
+                let metrics = stored.metrics();
+                let usage = metrics.as_ref().and_then(|m| m.usage.as_ref());
+                let prompt_tokens = usage.map_or(0, |u| u.prompt_tokens);
+                let cached_tokens = usage.and_then(|u| u.cached_tokens).unwrap_or(0);
+                let uncached_prompt_tokens = prompt_tokens.saturating_sub(cached_tokens);
+                let completion_tokens = usage.map_or(0, |u| u.completion_tokens);
+                let reasoning_tokens = usage.and_then(|u| u.reasoning_tokens).unwrap_or(0);
+                let total_tokens = usage.map_or(0, |u| u.total_tokens);
+                let client = metrics.as_ref().and_then(|m| m.client.as_ref());
+                let e2e_ms = client.map(|c| c.e2e_ms).filter(|v| v.is_finite());
+                let ttft_ms = client.and_then(|c| c.ttft_ms).filter(|v| v.is_finite());
+
+                let call = CallUsage {
+                    seq,
+                    effect_id: record.effect_id,
+                    task_id: record.task_id.clone(),
+                    section: section.clone(),
+                    model,
+                    prompt_tokens,
+                    cached_tokens,
+                    uncached_prompt_tokens,
+                    completion_tokens,
+                    reasoning_tokens,
+                    total_tokens,
+                    e2e_ms,
+                    ttft_ms,
+                };
+
+                totals.record_call(&call);
+                let acc = ensure_section_accum(
+                    &section,
+                    &record.task_id,
+                    &mut section_indices,
+                    &mut section_builders,
+                );
+                acc.usage.record_call(&call);
+                calls.push(call);
+            }
+        }
+    }
+
+    let sections = section_builders
+        .into_iter()
+        .map(|acc| SectionUsage {
+            section: acc.section,
+            tasks: acc.task_set.len(),
+            spans: acc.spans,
+            tool_calls: acc.tool_calls,
+            usage: acc.usage,
+        })
+        .collect();
+
+    let live_calls = totals.calls;
+    RunUsageReport {
+        tasks: run_tasks.len(),
+        totals,
+        tool_calls: total_tool_calls,
+        replayed_calls: 0,
+        live_calls,
+        sections,
+        calls,
+    }
+}
+
 fn apply_op(handle: &VfsRef, op: &VfsOp) {
     // lint-allow(swallowed-error): materialization replays onto a fresh in-memory VFS, so ops depending on external workdir baselines skip cleanly
     let Ok((access, scope)) = handle.acquire_scope(Origin::new("runvil-journal::materialize"))
@@ -381,7 +814,9 @@ mod tests {
     use runvil::harness::{Record, RecordKind};
     use serde_json::json;
 
-    use super::{materialize_records, section_timeline};
+    use super::{
+        StoredRecord, TokenTotals, materialize_records, section_timeline, summarize_usage,
+    };
 
     fn vfs_effect(task: &str, seq: u32, store: &str, op: &serde_json::Value) -> Record {
         Record {
@@ -496,5 +931,355 @@ mod tests {
         assert_eq!(timeline[0].end_seq, Some(3));
         assert_eq!(timeline[0].model_rounds, 1);
         assert_eq!(timeline[0].store_writes, 1);
+    }
+
+    fn stored_event(task: &str, task_seq: u32, kind: &str, section: &str) -> StoredRecord {
+        StoredRecord {
+            record: Record {
+                task_id: task.to_owned(),
+                task_seq,
+                kind: RecordKind::Event,
+                effect_id: None,
+                payload: json!({ "kind": kind, "section": section }),
+            },
+            answer: None,
+        }
+    }
+
+    fn stored_chat_effect(task: &str, task_seq: u32, effect_id: u64, round: u64) -> StoredRecord {
+        StoredRecord {
+            record: Record {
+                task_id: task.to_owned(),
+                task_seq,
+                kind: RecordKind::Effect,
+                effect_id: Some(effect_id),
+                payload: json!({ "Chat": { "round": round } }),
+            },
+            answer: None,
+        }
+    }
+
+    struct ChatFixture<'a> {
+        task: &'a str,
+        task_seq: u32,
+        effect_id: u64,
+        model: &'a str,
+        prompt_tokens: u32,
+        cached_tokens: Option<u32>,
+        completion_tokens: u32,
+        reasoning_tokens: Option<u32>,
+        e2e_ms: f64,
+        ttft_ms: Option<f64>,
+    }
+
+    fn stored_chat_ok(spec: &ChatFixture<'_>) -> StoredRecord {
+        let total = spec.prompt_tokens + spec.completion_tokens;
+        let mut usage = json!({
+            "prompt_tokens": spec.prompt_tokens,
+            "completion_tokens": spec.completion_tokens,
+            "total_tokens": total,
+        });
+        if let Some(cached) = spec.cached_tokens {
+            usage["cached_tokens"] = json!(cached);
+        }
+        if let Some(reasoning) = spec.reasoning_tokens {
+            usage["reasoning_tokens"] = json!(reasoning);
+        }
+        let mut client = json!({ "e2e_ms": spec.e2e_ms });
+        if let Some(ttft) = spec.ttft_ms {
+            client["ttft_ms"] = json!(ttft);
+        }
+        StoredRecord {
+            record: Record {
+                task_id: spec.task.to_owned(),
+                task_seq: spec.task_seq,
+                kind: RecordKind::Answer,
+                effect_id: Some(spec.effect_id),
+                payload: json!({
+                    "Chat": {
+                        "Ok": {
+                            "model": spec.model,
+                            "finish_reason": "stop",
+                            "reply": "ok",
+                            "tool_calls": [],
+                        }
+                    }
+                }),
+            },
+            answer: Some(json!({
+                "Ok": {
+                    "model": spec.model,
+                    "finish_reason": "stop",
+                    "reasoning_content": null,
+                    "reply": "ok",
+                    "tool_calls": [],
+                    "metrics": {
+                        "usage": usage,
+                        "client": client,
+                    },
+                    "metadata_diagnostics": [],
+                }
+            })),
+        }
+    }
+
+    fn stored_tool_effect(task: &str, task_seq: u32, effect_id: u64, tool: &str) -> StoredRecord {
+        StoredRecord {
+            record: Record {
+                task_id: task.to_owned(),
+                task_seq,
+                kind: RecordKind::Effect,
+                effect_id: Some(effect_id),
+                payload: json!({ "ToolCall": { "tool": tool, "args": {} } }),
+            },
+            answer: None,
+        }
+    }
+
+    fn stored_tool_ok(task: &str, task_seq: u32, effect_id: u64) -> StoredRecord {
+        StoredRecord {
+            record: Record {
+                task_id: task.to_owned(),
+                task_seq,
+                kind: RecordKind::Answer,
+                effect_id: Some(effect_id),
+                payload: json!({ "ToolCall": { "Ok": { "text": "done", "trust": "trusted" } } }),
+            },
+            answer: Some(json!({ "Ok": { "text": "done", "trust": "Trusted" } })),
+        }
+    }
+
+    #[test]
+    fn summarizes_preamble_fanout_sections_cutoffs_filters_and_replay_counts() {
+        let records = vec![
+            // Preamble on task 0 (explicit empty section heading)
+            stored_event("0", 0, "section_started", ""),
+            stored_chat_effect("0", 1, 1, 1),
+            stored_chat_ok(&ChatFixture {
+                task: "0",
+                task_seq: 1,
+                effect_id: 1,
+                model: "gemini-2.5-pro",
+                prompt_tokens: 1_000,
+                cached_tokens: None,
+                completion_tokens: 200,
+                reasoning_tokens: Some(120),
+                e2e_ms: 1_500.0,
+                ttft_ms: Some(250.0),
+            }),
+            stored_event("0", 2, "section_finished", ""),
+            // Fanout Worker across arms 0.0 and 0.1 with interleaved effects + tool call + failed + dropped
+            stored_event("0.0", 0, "section_started", "Worker"),
+            stored_event("0.1", 0, "section_started", "Worker"),
+            stored_tool_effect("0.0", 1, 2, "web/search"),
+            stored_tool_ok("0.0", 1, 2),
+            stored_chat_effect("0.0", 2, 3, 2),
+            stored_chat_effect("0.1", 1, 4, 3),
+            stored_chat_ok(&ChatFixture {
+                task: "0.1",
+                task_seq: 1,
+                effect_id: 4,
+                model: "gemini-2.5-pro",
+                prompt_tokens: 5_000,
+                cached_tokens: Some(4_000),
+                completion_tokens: 800,
+                reasoning_tokens: Some(600),
+                e2e_ms: 4_200.0,
+                ttft_ms: Some(400.0),
+            }),
+            stored_chat_ok(&ChatFixture {
+                task: "0.0",
+                task_seq: 2,
+                effect_id: 3,
+                model: "gemini-2.5-pro",
+                prompt_tokens: 4_000,
+                cached_tokens: Some(3_000),
+                completion_tokens: 500,
+                reasoning_tokens: Some(300),
+                e2e_ms: 2_800.0,
+                ttft_ms: Some(310.0),
+            }),
+            // Failed Chat answer in Worker on 0.1
+            stored_chat_effect("0.1", 2, 5, 4),
+            StoredRecord {
+                record: Record {
+                    task_id: String::from("0.1"),
+                    task_seq: 2,
+                    kind: RecordKind::Answer,
+                    effect_id: Some(5),
+                    payload: json!({ "Chat": { "Err": { "kind": "timeout", "message": "timed out" } } }),
+                },
+                answer: Some(
+                    json!({ "Err": { "code": "timeout", "message": "timed out", "prose": "timed out" } }),
+                ),
+            },
+            // Dropped answer (should be ignored)
+            stored_chat_effect("0.0", 3, 6, 5),
+            StoredRecord {
+                record: Record {
+                    task_id: String::from("0.0"),
+                    task_seq: 3,
+                    kind: RecordKind::Answer,
+                    effect_id: Some(6),
+                    payload: json!("Dropped"),
+                },
+                answer: None,
+            },
+            stored_event("0.0", 4, "section_finished", "Worker"),
+            stored_event("0.1", 3, "section_finished", "Worker"),
+            // Final Synthesis on task 0
+            stored_event("0", 3, "section_started", "Synthesis"),
+            stored_chat_effect("0", 4, 7, 6),
+            stored_chat_ok(&ChatFixture {
+                task: "0",
+                task_seq: 4,
+                effect_id: 7,
+                model: "gemini-2.5-pro",
+                prompt_tokens: 10_000,
+                cached_tokens: Some(8_000),
+                completion_tokens: 1_500,
+                reasoning_tokens: Some(1_000),
+                e2e_ms: 6_500.0,
+                ttft_ms: Some(520.0),
+            }),
+            stored_event("0", 5, "section_finished", "Synthesis"),
+        ];
+
+        assert!(records[2].metrics().is_some());
+        assert!(records[2].metrics_json().is_some());
+        // ToolCall answer has {"Ok": ...} in answer, must NOT return Chat metrics.
+        assert!(records[7].metrics().is_none());
+        assert!(records[7].metrics_json().is_none());
+
+        let report = summarize_usage(&records, None, None).with_replayed_records(18);
+        assert_eq!(report.tasks, 3);
+        assert_eq!(report.tool_calls, 1);
+        assert_eq!(report.totals.calls, 4);
+        assert_eq!(report.totals.failed_calls, 1);
+        assert_eq!(report.replayed_calls, 3);
+        assert_eq!(report.live_calls, 1);
+        assert_eq!(report.totals.prompt_tokens, 20_000);
+        assert_eq!(report.totals.cached_tokens, 15_000);
+        assert_eq!(report.totals.uncached_prompt_tokens, 5_000);
+        assert!((report.totals.cache_hit_pct() - 75.0).abs() < 1e-9);
+        assert_eq!(report.totals.completion_tokens, 3_000);
+        assert_eq!(report.totals.reasoning_tokens, 2_020);
+        assert_eq!(report.totals.total_tokens, 23_000);
+        assert!((report.totals.model_ms - 15_000.0).abs() < 1e-9);
+        assert!((report.totals.max_call_ms - 6_500.0).abs() < 1e-9);
+
+        assert_eq!(report.sections.len(), 3);
+        assert_eq!(report.sections[0].section, "");
+        assert_eq!(report.sections[0].display_name(), "(preamble)");
+        assert_eq!(report.sections[0].tasks, 1);
+        assert_eq!(report.sections[0].spans, 1);
+        assert_eq!(report.sections[0].usage.calls, 1);
+
+        assert_eq!(report.sections[1].section, "Worker");
+        assert_eq!(report.sections[1].display_name(), "Worker");
+        assert_eq!(report.sections[1].tasks, 2);
+        assert_eq!(report.sections[1].spans, 2);
+        assert_eq!(report.sections[1].tool_calls, 1);
+        assert_eq!(report.sections[1].usage.calls, 2);
+        assert_eq!(report.sections[1].usage.failed_calls, 1);
+        assert_eq!(report.sections[1].usage.uncached_prompt_tokens, 2_000);
+        assert_eq!(report.sections[1].usage.cached_tokens, 7_000);
+        assert!((report.sections[1].usage.max_call_ms - 4_200.0).abs() < 1e-9);
+
+        assert_eq!(report.sections[2].section, "Synthesis");
+        assert_eq!(report.sections[2].tasks, 1);
+        assert_eq!(report.sections[2].usage.calls, 1);
+
+        // Task filter: strictly arm 0.1
+        let arm_only = summarize_usage(&records, None, Some("0.1"));
+        assert_eq!(arm_only.tasks, 1);
+        assert_eq!(arm_only.totals.calls, 1);
+        assert_eq!(arm_only.totals.failed_calls, 1);
+        assert_eq!(arm_only.totals.uncached_prompt_tokens, 1_000);
+        assert_eq!(arm_only.sections.len(), 1);
+        assert_eq!(arm_only.sections[0].section, "Worker");
+        assert_eq!(arm_only.sections[0].tasks, 1);
+
+        // Cutoff slice: up_to_seq = 11 includes preamble answer (seq 2) and 0.1's answer (seq 10),
+        // excluding 0.0's answer at seq 11 and Synthesis.
+        let prefix = summarize_usage(&records, Some(11), None);
+        assert_eq!(prefix.totals.calls, 2);
+        assert_eq!(prefix.totals.prompt_tokens, 6_000);
+        assert_eq!(prefix.totals.cached_tokens, 4_000);
+        assert_eq!(prefix.totals.uncached_prompt_tokens, 2_000);
+
+        // Zero prompt tokens yields 0.0% cache hit without NaN, and cached > prompt clamps to 100.0%.
+        assert!(TokenTotals::default().cache_hit_pct().abs() < 1e-9);
+        let over_cached = TokenTotals {
+            prompt_tokens: 1_000,
+            cached_tokens: 1_250,
+            ..TokenTotals::default()
+        };
+        assert!((over_cached.cache_hit_pct() - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn chat_metrics_falls_back_past_null_or_empty_sidecar_and_rejects_empty_objects() {
+        let fallback_record = StoredRecord {
+            record: Record {
+                task_id: String::from("0"),
+                task_seq: 1,
+                kind: RecordKind::Answer,
+                effect_id: Some(1),
+                payload: json!({
+                    "Chat": {
+                        "Ok": {
+                            "model": "gpt-5",
+                            "metrics": {
+                                "usage": {
+                                    "prompt_tokens": 500,
+                                    "completion_tokens": 100,
+                                    "total_tokens": 600
+                                }
+                            }
+                        }
+                    }
+                }),
+            },
+            answer: Some(json!({
+                "Ok": {
+                    "model": "gpt-5",
+                    "metrics": null
+                }
+            })),
+        };
+        assert_eq!(
+            fallback_record
+                .metrics()
+                .and_then(|m| m.usage)
+                .map(|u| u.prompt_tokens),
+            Some(500)
+        );
+        assert!(fallback_record.metrics_json().is_some());
+
+        let empty_metrics = StoredRecord {
+            record: Record {
+                task_id: String::from("0"),
+                task_seq: 2,
+                kind: RecordKind::Answer,
+                effect_id: Some(2),
+                payload: json!({
+                    "Chat": {
+                        "Ok": {
+                            "model": "gpt-5",
+                            "metrics": {}
+                        }
+                    }
+                }),
+            },
+            answer: Some(json!({
+                "Ok": {
+                    "model": "gpt-5",
+                    "metrics": {}
+                }
+            })),
+        };
+        assert!(empty_metrics.metrics().is_none());
+        assert!(empty_metrics.metrics_json().is_none());
     }
 }
