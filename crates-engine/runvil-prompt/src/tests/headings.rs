@@ -10,10 +10,11 @@ fn names(sections: &[Section]) -> Vec<&str> {
 
 #[test]
 fn the_top_level_is_the_shallowest_heading_level() {
-    // Whatever level the body's shallowest headings have, each of them is a
-    // top-level section, and a heading one level deeper is a child of the
+    // Whatever level the body's shallowest section headings have (H2 through
+    // H4 here; a leading H1 is ignored as the document title), each of them is
+    // a top-level section, and a heading one level deeper is a child of the
     // section above it.
-    for top in 1..=4_u8 {
+    for top in 2..=4_u8 {
         let heading = |depth: u8, name: &str| {
             let hashes = "#".repeat(usize::from(top + depth));
             format!("{hashes} {name}")
@@ -40,18 +41,70 @@ fn the_top_level_is_the_shallowest_heading_level() {
 }
 
 #[test]
-fn several_h1_headings_are_sibling_top_level_sections() {
-    let src = PromptSource::new()
-        .prose("# A", "a")
-        .prose("## B", "b")
-        .prose("# C", "c")
-        .prose("# D", "d")
-        .build();
-    let prompt = parse_ok(&src);
-    assert_eq!(names(&prompt.sections), ["A", "C", "D"]);
+fn a_leading_h1_title_is_ignored_and_h2_sections_stay_top_level() {
+    for title in ["# The Briefer", "The Briefer\n==="] {
+        let src = format!(
+            "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n{title}\n\nIntro commentary.\n\n## A\n\na\n\n### Child\n\nc\n\n## B\n\nb\n"
+        );
+        let prompt = parse_ok(&src);
+        assert_eq!(names(&prompt.sections), ["A", "B"], "title {title:?}");
+        assert!(prompt.sections.iter().all(|section| section.level == 2));
+        assert_eq!(names(&prompt.sections[0].children), ["Child"]);
+    }
+}
+
+#[test]
+fn a_leading_h1_title_stays_out_of_preamble_prose_and_preserves_line_numbers() {
+    // Frontmatter occupies lines 1-5; line 7 is `# Greet`; line 9 is prose;
+    // line 11 opens the preamble Lua fence.
+    let src = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n# Greet\n\nSay hello.\n\n```lua\nreturn prose\n```\n\n## Next\n\nn\n";
+    let prompt = parse_ok(src);
+    assert_eq!(names(&prompt.sections), ["", "Next"]);
+    let preamble = &prompt.sections[0];
+    assert_eq!(preamble.prose(), "Say hello.");
+    assert_eq!(
+        preamble.markdown(),
+        "Say hello.\n\n```lua\nreturn prose\n```"
+    );
+    assert_eq!(preamble.markdown_line().get(), 9);
+    let Block::Prose { line, .. } = &preamble.blocks[0] else {
+        panic!("expected preamble prose block");
+    };
+    assert_eq!(line.get(), 9);
+}
+
+#[test]
+fn a_second_h1_after_a_leading_h1_title_is_rejected() {
+    for (body, expected_line, expected_msg) in [
+        (
+            "# A\n\na\n\n## B\n\nb\n\n# C\n\nc\n",
+            14,
+            "unexpected H1 heading `C`: only a single leading H1 title is allowed",
+        ),
+        (
+            "# A\n\na\n\n# B\n\nb\n",
+            10,
+            "unexpected H1 heading `B`: only a single leading H1 title is allowed",
+        ),
+    ] {
+        let error = parse_err(&format!("---\nname: x\ndescription: d\n---\n\n{body}"));
+        assert_eq!(error.code, ErrorCode::StructureInvalid, "{error}");
+        assert_eq!(error.message, expected_msg);
+        assert_eq!(
+            location(&error),
+            Some(("prompt", expected_line, 1, expected_line + 1, 1)),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn h1_headings_after_earlier_body_content_remain_top_level_sections() {
+    let src = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\nIntro.\n\n# A\n\na\n\n## B\n\nb\n\n# C\n\nc\n";
+    let prompt = parse_ok(src);
+    assert_eq!(names(&prompt.sections), ["A", "C"]);
     assert!(prompt.sections.iter().all(|section| section.level == 1));
     assert_eq!(names(&prompt.sections[0].children), ["B"]);
-    assert!(prompt.sections[1].children.is_empty());
 }
 
 #[test]
@@ -182,11 +235,11 @@ fn duplicate_sibling_section_names_are_rejected() {
         "the second `## S` heading line, through its newline: {err:?}"
     );
 
-    // Two H1 siblings named `S` are refused the same way.
+    // Two H1 siblings after earlier body content are refused the same way.
     assert_parse_error(
-        "---\nname: x\ndescription: d\n---\n\n# S\n\na\n\n# S\n\nb\n",
+        "---\nname: x\ndescription: d\n---\n\nIntro.\n\n# S\n\na\n\n# S\n\nb\n",
         ErrorCode::StructureInvalid,
-        "duplicate sibling section name `S`: first declared at line 6, again at line 10",
+        "duplicate sibling section name `S`: first declared at line 8, again at line 12",
     );
 
     // The same name under DIFFERENT parents (not siblings) is allowed.

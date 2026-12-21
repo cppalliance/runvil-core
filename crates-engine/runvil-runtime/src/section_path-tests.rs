@@ -288,7 +288,7 @@ fn a_path_from_the_top_reports_the_step_where_it_stopped() {
 
 #[test]
 fn the_top_level_is_the_shallowest_heading_level() {
-    let prompt = prompt("# Whole\n\nx\n\n## Part\n\nx\n\n# Next\n\nx\n");
+    let prompt = prompt("### Whole\n\nx\n\n#### Part\n\nx\n\n### Next\n\nx\n");
     let whole = at(&prompt, "/Whole");
     assert_eq!(whole, SectionPos::top(SectionIndex::FIRST));
     assert_eq!(run(&prompt, &whole, "Part"), found("/Whole/Part"));
@@ -297,6 +297,20 @@ fn the_top_level_is_the_shallowest_heading_level() {
         read(&prompt, &whole, "/Part"),
         failed(
             "section `/Part` not found: the top level has no section `Part`; available: `Whole`, `Next`"
+        )
+    );
+}
+
+#[test]
+fn a_leading_h1_title_is_absent_from_section_paths() {
+    let prompt = prompt("# Document Title\n\n## First\n\nx\n\n## Second\n\nx\n");
+    let first = at(&prompt, "/First");
+    assert_eq!(first, SectionPos::top(SectionIndex::FIRST));
+    assert_eq!(run(&prompt, &first, "../Second"), found("/Second"));
+    assert_eq!(
+        read(&prompt, &first, "/Document Title"),
+        failed(
+            "section `/Document Title` not found: the top level has no section `Document Title`; available: `First`, `Second`"
         )
     );
 }

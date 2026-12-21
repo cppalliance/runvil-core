@@ -1,6 +1,6 @@
 # The prompt language: design decisions
 
-This page covers the prompt file as its author writes it: front matter, sections, Lua blocks and prose, the order sections run in, `jump`, `call`, `execute`, and `require`, arguments, substitution, the Lua globals, and the limits and errors an author meets. A prompt is one Markdown file. Its front matter names the prompt and declares its arguments and requirements, and each heading in its body starts a section, which is a list of prose blocks and Lua blocks. Lua before the first heading is the preamble, which is the first section. The Engine runs the top-level sections in file order, each in a fresh Lua VM. A Lua block moves the run to another section with `jump` or `call`, runs another prompt file with `execute`, loads shared code with `require`, and sends prose to a model with a call such as `models.infer`. The Engine passes the table `var` from each section to the next.
+This page covers the prompt file as its author writes it: front matter, sections, Lua blocks and prose, the order sections run in, `jump`, `call`, `execute`, and `require`, arguments, substitution, the Lua globals, and the limits and errors an author meets. A prompt is one Markdown file. Its front matter names the prompt and declares its arguments and requirements, a non-empty leading H1 title is ignored, and each remaining heading in its body starts a section, which is a list of prose blocks and Lua blocks. Lua before the first section heading (after any ignored leading H1) is the preamble, which is the first section. The Engine runs the top-level sections in file order, each in a fresh Lua VM. A Lua block moves the run to another section with `jump` or `call`, runs another prompt file with `execute`, loads shared code with `require`, and sends prose to a model with a call such as `models.infer`. The Engine passes the table `var` from each section to the next.
 
 ## 1. The prompt file and its front matter
 
@@ -8,7 +8,7 @@ This page covers the prompt file as its author writes it: front matter, sections
 
 The file opens with YAML front matter between two lines of three dashes, and the rest of the file is the body. Headings in the body are optional. A body of one Lua block is a whole prompt, and a body of prose alone parses too and ends its run with the text `done`. A prompt's name is its front matter `name`, and the Engine reports the start and the end of a run under that name.
 
-The owner's rule: "we don't require any headings at all". An author who wants a heading above the sections writes one, and the parser reads it as a section like any other. The owner's rule: "If they want to have the H1, they can have it, but they don't need it." The name is in the front matter because every prompt already states it there. The owner's reason: "the real title for the prompt comes from the front matter".
+The owner's rule: "we don't require any headings at all". An author who opens the body with a non-empty H1 document title can write `# Title` above the sections, and the parser ignores that leading H1 so the sections below stay at the top level. The owner's rule: "If they want to have the H1, they can have it, but they don't need it." The name is in the front matter because every prompt already states it there. The owner's reason: "the real title for the prompt comes from the front matter".
 
 ### One kind of prompt covers pipelines, tool loops, and chats
 
@@ -64,13 +64,13 @@ A change to the language leaves the number at 0 and deletes the old form, which 
 
 ## 2. Sections, blocks, and prose
 
-### Every heading starts a section, and the shallowest heading level is the top level
+### A leading H1 is an ignored title, every other heading starts a section, and the shallowest level is the top level
 
-Every heading, from H1 to H6, starts a section. The top level is the shallowest heading level in the file, so in a file whose headings are H2 and H3, each H2 is a top-level section and each H3 is a child of the H2 above it. A heading is exactly one level deeper than its parent. A heading that skips a level, such as an H4 directly under an H2, fails the parse as an orphan heading. So does a first heading that is deeper than a later one: an H2 named `Run` above an H1 fails with ``section `Run` is an orphan H2 heading with no parent H1``. An empty heading fails at every level, with a message such as `an H1 section heading must not be empty`. A heading inside a block quote or a list item is prose of the section around it.
+When the first Markdown element after the front matter is a non-empty H1 heading (ATX `# Title` or setext `===`), the parser ignores it as the document title: it does not enter the section table, stays out of preamble `prose`, and leaves the headings below it at the top level. Any later H1 in a body that opened with a leading H1 fails the parse with `structure_invalid`. Every other heading, from H1 to H6, starts a section, and the top level is the shallowest section heading level in the file, so in a file whose section headings are H2 and H3, each H2 is a top-level section and each H3 is a child of the H2 above it. A heading is exactly one level deeper than its parent. A heading that skips a level, such as an H4 directly under an H2, fails the parse as an orphan heading. So does a first heading that is deeper than a later one: an H2 named `Run` above an H1 fails with ``section `Run` is an orphan H2 heading with no parent H1``. An empty heading fails at every level, with a message such as `an H1 section heading must not be empty`. A heading inside a block quote or a list item is prose of the section around it.
 
 Only headings mark sections, so XML tags remain free for the author and the model to use for emphasis, nonce delimiters, and injection defense.
 
-The top level follows the file so that a plain series of H2 sections runs in file order by fall-through. The owner's reason: "Wouldn't it be better to just let the author start with the H2? And now it's implicit, it's just a series of H2." If every prompt had an H1 as its root section, the H2 sections would be its children, and each would run only when the H1's Lua named it. The owner's reason: "every H1 that wants to chain has to have a jump, and that looks ugly".
+Ignoring a leading H1 lets an author give a Markdown prompt a normal `# Title` heading without wrapping every H2 section beneath it, forcing a `jump` to enter the first H2, or repeating the document title in `/Title/...` paths. Refusing a second H1 after a leading H1 prevents a multi-H1 document from silently turning its first section into an unnamed preamble. The top level follows the remaining headings so that a plain series of H2 sections runs in file order by fall-through. The owner's reason: "Wouldn't it be better to just let the author start with the H2? And now it's implicit, it's just a series of H2." If every prompt had an H1 as its root section, the H2 sections would be its children, and each would run only when the H1's Lua named it. The owner's reason: "every H1 that wants to chain has to have a jump, and that looks ugly".
 
 ### A section's name is its heading's text, and sibling sections have distinct names
 
@@ -118,9 +118,9 @@ A run moves to another section when the walk, the Engine's pass over the section
 
 The rule exists so that a reader of the Lua can reconstruct the whole control graph, and so that every branch is a visible Lua condition.
 
-### The code before the first heading is the preamble, and it runs first as an ordinary section
+### The code before the first section heading is the preamble, and it runs first as an ordinary section
 
-The preamble is the text between the front matter and the first heading. When it has a Lua block, it is the first top-level section: its name is the empty string, its list of children is empty, and the main walk enters it first, in a fresh VM, as it enters any section. When it is prose alone, it is commentary, and the walk starts at the first heading's section. The preamble's blocks follow the rules of every section's blocks, so the Markdown above a Lua block is that block's `prose`. A `return` in the preamble ends the run, and a preamble that runs off its end falls through to the next top-level section.
+The preamble is the text between the front matter (or an ignored leading H1 title) and the first section heading. When it has a Lua block, it is the first top-level section: its name is the empty string, its list of children is empty, and the main walk enters it first, in a fresh VM, as it enters any section. When it is prose alone, it is commentary, and the walk starts at the first section heading. The preamble's blocks follow the rules of every section's blocks, so the Markdown above a Lua block is that block's `prose` (excluding any ignored leading H1). A `return` in the preamble ends the run, and a preamble that runs off its end falls through to the next top-level section.
 
 The preamble and the sections after it are entries of one chain, the main walk. The next section therefore starts with the preamble's `var`, on the model that the preamble left current, and under the limit that the preamble set with `tasks.concurrency`, and it can wait on a task that the preamble spawned. From the preamble the top-level sections are siblings, as in `jump('../Scan')`, and a child path misses with an error that ends `` the preamble has no child `Scan` ``. The preamble reports its section start and its section finish under the empty name, and an error message labels its Lua blocks by their place, as `preamble prologue`, `preamble lua 2`, and `preamble epilog`.
 
@@ -132,7 +132,7 @@ The run starts at the first top-level section, whichever it is. The owner's reas
 
 ### Top-level sections run in file order, and a nested section runs when Lua names it
 
-The main walk enters the first top-level section, which is the preamble when the prompt has one, runs its blocks, and falls through to the next top-level section, until a block executes a `return` or the last top-level section ends. A child section runs when Lua names it with `jump`, `call`, `require`, or a task call. An H1 above a series of H2 headings makes them its children, so the walk runs the H1's blocks, and each H2 section runs only when Lua names it.
+The main walk enters the first top-level section, which is the preamble when the prompt has one, runs its blocks, and falls through to the next top-level section, until a block executes a `return` or the last top-level section ends. A child section runs when Lua names it with `jump`, `call`, `require`, or a task call. A shallower section heading above deeper headings makes them its children, so the walk runs the parent's blocks, and each child section runs only when Lua names it.
 
 A subroutine section is therefore a child of the section that calls it, or a top-level section placed after the section whose `return` ends the run.
 

@@ -1,16 +1,20 @@
 //! Loads a prompt file: its frontmatter, its Markdown structure, and its Lua.
 //!
-//! A prompt is one markdown file: YAML frontmatter, then a body. Every
-//! heading in the body starts a section, and the body's shallowest heading
-//! level is its top level. The preamble, the content before the first
-//! heading, is the first top-level section when it holds a `lua` fence, and
+//! A prompt is one markdown file: YAML frontmatter, then a body. When the
+//! first Markdown element in the body is a non-empty H1 heading, the parser
+//! ignores it as the document title (and refuses any later H1 in that body).
+//! Every remaining heading in the body starts a section, and the body's
+//! shallowest section heading level is its top level. The preamble, the
+//! content before the first section heading (after any ignored leading H1),
+//! is the first top-level section when it holds a `lua` fence, and
 //! commentary otherwise. A section's content is an alternating sequence of
 //! exact `lua` fences and prose ([`Block`]). Sections nest recursively, each
 //! heading one level deeper than its parent, through H6. A section with a
 //! prologue, prose, and an epilog is exactly `[Lua, Prose, Lua]`.
 //!
 //! Prose capture follows the pending-Markdown model: Markdown accumulates
-//! from the body's start and after each heading or ordinary `lua` fence, and each prose block is the
+//! from the preamble's start (after any ignored leading H1 title) and after
+//! each heading or ordinary `lua` fence, and each prose block is the
 //! pending buffer the following `lua` fence consumes. A `---` thematic break
 //! resets the pending buffer without becoming part of the prose; it has
 //! no control-flow meaning, so content below a break parses and runs
