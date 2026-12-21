@@ -255,6 +255,7 @@ fn an_adhoc_tool_handler_runs_inside_the_block_coroutine() {
         Answer::ToolCallResult(ToolCallOutcome::Adhoc {
             alias: "grab".to_owned(),
             args: json!({ "value": "hi" }),
+            stop: false,
         }),
     );
     match parse_request(&vm, yielded) {

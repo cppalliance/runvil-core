@@ -33,7 +33,7 @@ use crate::error::{self, Error, Result, TRACEBACK_HEADING, make_lua_error as map
 use crate::error_value::{lua_error_table, normalized, retained_error};
 use crate::hardening::{CancelHook, set_global_function};
 use crate::models::{LuaModelHandle, selection_poisoned};
-use crate::models_loop::LoopControl;
+use crate::models_loop::LoopGeneration;
 use crate::program::LuaProgram;
 use crate::var::var_snapshot;
 
@@ -228,7 +228,7 @@ pub(crate) fn install_shims(
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     adhoc_handler_depth: &Arc<AtomicU32>,
     loop_running: &Arc<AtomicBool>,
-    loop_control: &Arc<LoopControl>,
+    loop_generation: &Arc<LoopGeneration>,
     cancel_hook: &CancelHook,
 ) -> Result<()> {
     lua.load_std_libs(StdLib::COROUTINE).map_err(map_lua)?;
@@ -279,7 +279,7 @@ pub(crate) fn install_shims(
         max_tool_iterations,
         selection,
         loop_running,
-        loop_control,
+        loop_generation,
         cancel_hook,
     )?;
     let compact_begin = crate::models_loop::compact_begin(lua, selection, loop_running)?;

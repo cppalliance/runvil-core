@@ -7,9 +7,12 @@
 use std::sync::Arc;
 
 use runvil_engine_types::error::ErrorFact;
+use runvil_engine_types::tools::ToolId;
+use serde_json::json;
 
-use super::super::{LoopControl, Machine, Phase, Then, UNEXPECTED_INPUT};
+use super::super::{HandlerReturn, Machine, Phase, ReportKind, Then, UNEXPECTED_INPUT};
 use super::{echo_call, round};
+use crate::bindings::{RenderedTools, ToolBinding};
 use crate::compactors::OverflowReason;
 use crate::error;
 use crate::error_value::error_kind;
@@ -31,9 +34,10 @@ pub(super) enum Input<V> {
     Adhoc {
         handler: V,
         args: V,
+        stop: bool,
     },
     Called {
-        outcome: std::result::Result<V, V>,
+        outcome: std::result::Result<HandlerReturn<V>, V>,
         canceled: bool,
     },
     Reported(std::result::Result<String, V>),
@@ -48,8 +52,6 @@ impl<V: Clone> Machine<V> {
         handle: Option<V>,
         on_task: bool,
     ) -> (Self, Then<V>) {
-        let control = Arc::new(LoopControl::default());
-        control.enter();
         Self::begin(
             max_rounds,
             list,
@@ -57,7 +59,6 @@ impl<V: Clone> Machine<V> {
             handle,
             on_task,
             CancelHook::default(),
-            control,
         )
     }
 
@@ -90,12 +91,19 @@ impl<V: Clone> Machine<V> {
                 self.results.push(text);
                 self.next_call()
             }
-            (Phase::Calling, Input::Adhoc { handler, args }) => {
-                self.phase = Phase::Handling;
+            (
+                Phase::Calling,
+                Input::Adhoc {
+                    handler,
+                    args,
+                    stop,
+                },
+            ) => {
+                self.phase = Phase::Handling { stop };
                 Then::Handle { handler, args }
             }
-            (Phase::Handling, Input::Called { outcome, canceled }) => {
-                self.on_handled(outcome, canceled)
+            (Phase::Handling { stop }, Input::Called { outcome, canceled }) => {
+                self.on_handled(stop, outcome, canceled)
             }
             (Phase::Reporting(failed), Input::Reported(reported)) => {
                 self.on_reported(failed, reported)
@@ -121,9 +129,14 @@ fn show(then: &Then<V>) -> String {
             format!("tool_calls {}@{turn}", ids.join(","))
         }
         Then::Handle { handler, args } => format!("handle {handler} {args}"),
-        Then::Report(returned) => format!("report {}", returned.unwrap_or("raised")),
+        Then::Report(ReportKind::Returned(returned)) => {
+            format!("report {}", returned.unwrap_or("nil"))
+        }
+        Then::Report(ReportKind::Rejected(reason)) => format!("report rejected:{reason}"),
+        Then::Report(ReportKind::Raised) => "report raised".to_owned(),
         Then::Arrivals => "arrivals".to_owned(),
-        Then::Return => "return".to_owned(),
+        Then::Return(None) => "return".to_owned(),
+        Then::Return(Some(value)) => format!("return {value}"),
         Then::Raise(value) => format!("raise {value}"),
         Then::RaiseNew(raised) => {
             let kind = error_kind(raised);
@@ -196,7 +209,32 @@ fn batched(texts: &[&str]) -> Input<V> {
 
 /// A raw `pcall`'s `outcome`, under the cancel flag `canceled`.
 fn called(outcome: Result<V, V>, canceled: bool) -> Input<V> {
-    Input::Called { outcome, canceled }
+    Input::Called {
+        outcome: outcome.map(|val| HandlerReturn::Value(Some(val))),
+        canceled,
+    }
+}
+
+/// A machine waiting on an adhoc call's handler, over `list`.
+fn handling_with_stop(list: &MessageList, stop: bool) -> Machine<V> {
+    let mut machine = chatting(2, list);
+    machine.step(batch(&["c1"]));
+    assert_eq!(
+        show(&machine.step(batched(&[]))),
+        r#"tool_call c1 echo {"id":"c1"}@7"#
+    );
+    let adhoc = Input::Adhoc {
+        handler: "handler",
+        args: "args",
+        stop,
+    };
+    assert_eq!(show(&machine.step(adhoc)), "handle handler args");
+    machine
+}
+
+/// A machine waiting on an adhoc call's handler (`stop = false`), over `list`.
+fn handling(list: &MessageList) -> Machine<V> {
+    handling_with_stop(list, false)
 }
 
 /// The messages taken from the chain's inbox, oldest first.
@@ -421,22 +459,6 @@ fn a_failed_answer_raises_its_value_unchanged() {
     );
 }
 
-/// A machine waiting on an adhoc call's handler, over `list`.
-fn handling(list: &MessageList) -> Machine<V> {
-    let mut machine = chatting(2, list);
-    machine.step(batch(&["c1"]));
-    assert_eq!(
-        show(&machine.step(batched(&[]))),
-        r#"tool_call c1 echo {"id":"c1"}@7"#
-    );
-    let adhoc = Input::Adhoc {
-        handler: "handler",
-        args: "args",
-    };
-    assert_eq!(show(&machine.step(adhoc)), "handle handler args");
-    machine
-}
-
 #[test]
 fn an_adhoc_call_reports_its_outcome_then_raises_the_handlers_value_first() {
     let list = MessageList::default();
@@ -637,90 +659,136 @@ fn a_tool_call_id_repeated_across_rounds_is_disambiguated_on_storage() {
         .expect("disambiguated ids project cleanly across rounds");
 }
 
+fn attach_stop_tools(list: &MessageList, names: &[&str]) {
+    let static_set = names
+        .iter()
+        .map(|name| {
+            let id = ToolId::parse(&format!("adhoc/{}", name.to_ascii_lowercase())).unwrap();
+            let info = id
+                .clone()
+                .into_tool_info("stop tool", json!({ "type": "object" }))
+                .with_wire_name(*name);
+            ToolBinding::new(*name, id, Arc::new(info)).with_stop(true)
+        })
+        .collect();
+    let _ = list.attach_rendered_tools(RenderedTools {
+        static_set,
+        dynamic_set: Vec::new(),
+    });
+}
+
 #[test]
-fn models_stop_finishes_the_batch_commits_and_returns_without_inbox_check_or_next_round() {
+fn stop_adhoc_tool_accepts_or_rejects_and_returns_accepted_value_after_batch_commits() {
+    // Accepting with a value returns that value immediately without inbox check or next round.
     let list = MessageList::default();
-    let control = Arc::new(LoopControl::default());
-    control.enter();
-    let (mut machine, first) = Machine::begin(
-        1,
-        list.clone(),
-        "list",
-        None,
-        false,
-        CancelHook::default(),
-        Arc::clone(&control),
-    );
-    assert_eq!(show(&first), "chat list -");
+    let mut machine = chatting(1, &list);
     assert_eq!(
         show(&machine.step(batch(&["c1", "c2"]))),
         "tool_calls c1,c2@7"
     );
     assert_eq!(
-        show(&machine.step(batched(&[]))),
-        r#"tool_call c1 echo {"id":"c1"}@7"#
+        show(&machine.step(batched(&["sibling"]))),
+        r#"tool_call c2 echo {"id":"c2"}@7"#
     );
     assert_eq!(
         show(&machine.step(Input::Adhoc {
             handler: "finish",
-            args: "a1",
+            args: "a2",
+            stop: true,
         })),
-        "handle finish a1"
+        "handle finish a2"
     );
-    assert!(control.request_stop(), "active loop accepts stop");
-    assert!(control.request_stop(), "repeated stop is idempotent");
     assert_eq!(
         show(&machine.step(called(Ok("done"), false))),
         "report done"
     );
     assert_eq!(
-        show(&machine.step(Input::Reported(Ok("recorded".to_owned())))),
-        "tool_calls c2@7",
-        "remaining sibling calls in the same turn still execute"
-    );
-    assert_eq!(
-        show(&machine.step(batched(&["sibling"]))),
-        "return",
-        "once the batch commits, the loop returns immediately even at cap 1"
+        show(&machine.step(Input::Reported(Ok("done".to_owned())))),
+        "return done",
+        "once the batch commits, the loop returns the stop tool's value even at cap 1"
     );
     assert!(matches!(machine.phase(), Phase::Done));
     assert_eq!(
         records(&list),
-        ["assistant |c1,c2|", "tool recorded||c1", "tool sibling||c2",]
+        ["assistant |c1,c2|", "tool sibling||c1", "tool done||c2"]
     );
+
+    // Accepting with no value (`None`) returns `nil` (`return`).
+    let bare_list = MessageList::default();
+    let mut bare = handling_with_stop(&bare_list, true);
+    assert_eq!(
+        show(&bare.step(Input::Called {
+            outcome: Ok(HandlerReturn::Value(None)),
+            canceled: false,
+        })),
+        "report nil"
+    );
+    assert_eq!(
+        show(&bare.step(Input::Reported(Ok(String::new())))),
+        "return"
+    );
+
+    // Rejecting via `HandlerReturn::Rejected` sends the reason and continues looping.
+    let reject_list = MessageList::default();
+    let mut rej = handling_with_stop(&reject_list, true);
+    assert_eq!(
+        show(&rej.step(Input::Called {
+            outcome: Ok(HandlerReturn::Rejected("need 3")),
+            canceled: false,
+        })),
+        "report rejected:need 3"
+    );
+    assert_eq!(
+        show(&rej.step(Input::Reported(Ok("need 3".to_owned())))),
+        "chat list -",
+        "rejected stop tool continues to the next round"
+    );
+    assert_eq!(records(&reject_list), ["assistant |c1|", "tool need 3||c1"]);
 }
 
 #[test]
-fn retry_wins_suppresses_models_stop_when_a_sibling_failed_argument_validation() {
+fn plain_text_replies_nudge_and_continue_when_stop_tools_are_offered() {
+    // Single stop tool nudges with its name and exhausts at max_rounds without dangling nudge.
     let list = MessageList::default();
-    let control = Arc::new(LoopControl::default());
-    control.enter();
-    let (mut machine, _) = Machine::begin(
-        3,
-        list.clone(),
-        "list",
-        None,
-        false,
-        CancelHook::default(),
-        Arc::clone(&control),
-    );
+    attach_stop_tools(&list, &["finish"]);
+    let mut machine = chatting(2, &list);
     assert_eq!(
-        show(&machine.step(batch(&["c1", "c2"]))),
-        "tool_calls c1,c2@7"
-    );
-    control.note_invalid_args();
-    assert!(control.request_stop());
-    assert_eq!(
-        show(&machine.step(batched(&["invalid args", "ok"]))),
+        show(&machine.step(reply("draft prose"))),
         "chat list -",
-        "invalid arguments in the same turn suppress stop and continue to next round"
+        "plain text cannot exit when stop_tools is non-empty"
     );
-    // Next turn has no stop request and no invalid args: must continue, not leak the suppressed stop.
-    assert_eq!(show(&machine.step(batch(&["c3"]))), "tool_calls c3@7");
     assert_eq!(
-        show(&machine.step(batched(&["fixed"]))),
-        "chat list -",
-        "suppressed stop was cleared and never leaks into the next turn"
+        records(&list),
+        [
+            "assistant draft prose||",
+            "user You must call finish to finish.||",
+        ]
     );
-    assert_eq!(show(&machine.step(reply("done"))), "return");
+    assert_eq!(
+        show(&machine.step(reply("still prose"))),
+        "new tool_loop_exhausted|tool-call loop did not converge"
+    );
+    assert_eq!(
+        records(&list),
+        [
+            "assistant draft prose||",
+            "user You must call finish to finish.||",
+            "assistant still prose||",
+        ]
+    );
+
+    // Multiple stop tools list all names in Static Set order, and post-tool empty stop also nudges.
+    let multi_list = MessageList::default();
+    attach_stop_tools(&multi_list, &["pass_test", "flag_finding"]);
+    let mut multi = chatting(3, &multi_list);
+    multi.step(batch(&["c1"]));
+    assert_eq!(show(&multi.step(batched(&["searched"]))), "chat list -");
+    assert_eq!(show(&multi.step(stop())), "chat list -");
+    assert_eq!(
+        records(&multi_list)[2..],
+        [
+            "assistant ||",
+            "user You must call one of: pass_test, flag_finding to finish.||",
+        ]
+    );
 }

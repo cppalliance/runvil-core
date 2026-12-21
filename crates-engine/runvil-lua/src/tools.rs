@@ -138,13 +138,14 @@ pub(crate) fn install_tools(
                     extra.type_name()
                 )));
             }
-            let (name, id, info) = adhoc_info(lua, &attrs, &adhoc)?;
+            let (name, id, info, stop) = adhoc_info(lua, &attrs, &adhoc)?;
             let info = Arc::new(info);
-            let binding = ToolBinding::new(&name, id, Arc::clone(&info));
+            let binding = ToolBinding::new(&name, id, Arc::clone(&info)).with_stop(stop);
             let handlers: Table = lua.named_registry_value(ADHOC_HANDLERS_REGISTRY)?;
             handlers.raw_set(name.as_str(), handler)?;
             let objects: Table = lua.named_registry_value(TOOL_OBJECTS_REGISTRY)?;
-            let object = lua.create_userdata(LuaToolHandle::new(binding.id().clone(), info))?;
+            let object =
+                lua.create_userdata(LuaToolHandle::new(binding.id().clone(), info, stop))?;
             let id = binding.id().to_string();
             objects.raw_set(id.as_str(), object.clone())?;
             if let Err(error) = adhoc.register(binding) {
@@ -178,18 +179,19 @@ pub(crate) fn install_tools(
         .map_err(error::make_lua_error)
 }
 
-/// Reads `tools.adhoc`'s attrs as the tool's wire name, id, and info.
+/// Reads `tools.adhoc`'s attrs as the tool's wire name, id, info, and `stop`
+/// flag.
 fn adhoc_info(
     lua: &Lua,
     attrs: &Table,
     adhoc: &AdhocTools,
-) -> mlua::Result<(String, ToolId, ToolInfo)> {
+) -> mlua::Result<(String, ToolId, ToolInfo, bool)> {
     let attrs = &view_data(lua, attrs)?;
     let mut unknown = FirstRefusal::default();
     for pair in attrs.pairs::<Value, Value>() {
         let (key, _) = pair?;
         let known = matches!(&key, Value::String(text)
-            if text == "name" || text == "description" || text == "parameters");
+            if text == "name" || text == "description" || text == "parameters" || text == "stop");
         if !known {
             let shown = match &key {
                 Value::String(text) => quoted(&text.as_bytes()),
@@ -201,7 +203,7 @@ fn adhoc_info(
     // lint-allow(flattened-error): FirstRefusal::into_result returns a String key description
     unknown.into_result().map_err(|key| {
         mlua::Error::external(format!(
-            "tools.adhoc: unknown key {key:?}; accepted keys are name, description, parameters"
+            "tools.adhoc: unknown key {key:?}; accepted keys are name, description, parameters, stop"
         ))
     })?;
     let attr_text = |key: &str| -> mlua::Result<LuaString> {
@@ -256,6 +258,16 @@ fn adhoc_info(
             holder.alias()
         )));
     }
+    let stop = match attrs.raw_get::<Value>("stop")? {
+        Value::Nil => false,
+        Value::Boolean(stop) => stop,
+        other => {
+            return Err(mlua::Error::external(format!(
+                "tools.adhoc: \"stop\" must be a boolean, got {}",
+                other.type_name()
+            )));
+        }
+    };
     let parameters = match attrs.raw_get::<Value>("parameters")? {
         Value::Nil => json!({ "type": "object", "properties": {}, "required": [] }),
         Value::Table(parameters) => {
@@ -281,22 +293,24 @@ fn adhoc_info(
         .clone()
         .into_tool_info(description, parameters)
         .with_wire_name(&name);
-    Ok((name, id, info))
+    Ok((name, id, info, stop))
 }
 
-/// One tool as Lua sees it: `id`, `description`, `parameters`, `pack`, and
-/// `model_only_call`, all read-only.
+/// One tool as Lua sees it: `id`, `description`, `parameters`, `pack`,
+/// `model_only_call`, and `stop`, all read-only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LuaToolHandle {
     id: ToolId,
     info: Arc<ToolInfo>,
+    stop: bool,
 }
 
 impl LuaToolHandle {
-    /// Builds the object for a tool from its canonical id and shared info.
+    /// Builds the object for a tool from its canonical id, shared info, and
+    /// `stop` flag.
     #[must_use]
-    pub(crate) fn new(id: ToolId, info: Arc<ToolInfo>) -> Self {
-        Self { id, info }
+    pub(crate) fn new(id: ToolId, info: Arc<ToolInfo>, stop: bool) -> Self {
+        Self { id, info, stop }
     }
 
     /// Returns the tool's canonical id, which the object stands for.
@@ -314,6 +328,7 @@ impl UserData for LuaToolHandle {
             lua.to_value(&this.info.input_schema)
         });
         fields.add_field_method_get("model_only_call", |_, this| Ok(this.info.model_only_call));
+        fields.add_field_method_get("stop", |_, this| Ok(this.stop));
         fields.add_field_method_get("pack", |lua, this| {
             pack_object(lua, &this.id.pack().to_string())
         });
@@ -335,7 +350,7 @@ fn install_tool_objects(lua: &Lua, set: &ToolSet) -> Result<()> {
     let objects = lua.create_table().map_err(error::make_lua_error)?;
     for (id, info) in set.catalog().tools() {
         let object = lua
-            .create_userdata(LuaToolHandle::new(id.clone(), Arc::clone(info)))
+            .create_userdata(LuaToolHandle::new(id.clone(), Arc::clone(info), false))
             .map_err(error::make_lua_error)?;
         objects
             .raw_set(id.to_string(), object)

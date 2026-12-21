@@ -191,6 +191,12 @@ impl InvalidArgTracker {
         self.turn_seen.entry(tool.clone()).or_default().had_valid = true;
     }
 
+    fn turn_has_invalid(&self, generation: u64, turn: u32) -> bool {
+        self.generation == Some(generation)
+            && self.current_turn == Some(turn)
+            && self.turn_seen.values().any(|status| status.had_invalid)
+    }
+
     fn record_invalid(
         &mut self,
         generation: u64,
@@ -495,6 +501,12 @@ impl SectionContext {
             .record_valid(generation, turn, tool);
     }
 
+    /// Whether an earlier tool call in `turn` of `models.loop` `generation`
+    /// failed argument validation.
+    pub(super) fn turn_has_invalid_arguments(&self, generation: u64, turn: u32) -> bool {
+        self.invalid_arg_retries.turn_has_invalid(generation, turn)
+    }
+
     /// Records an invalid-argument failure for `tool` (wire name `alias`) in
     /// `turn` of `models.loop` `generation`.
     ///
@@ -510,9 +522,7 @@ impl SectionContext {
         latest: &str,
     ) -> Result<()> {
         self.invalid_arg_retries
-            .record_invalid(generation, turn, tool, alias, latest)?;
-        self.vm().note_loop_invalid_args();
-        Ok(())
+            .record_invalid(generation, turn, tool, alias, latest)
     }
 }
 

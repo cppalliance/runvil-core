@@ -49,7 +49,7 @@ fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
     vm.assert_values(&[
         ("type(models.use)", r#""function""#),
         ("type(models.get)", r#""function""#),
-        ("type(models.stop)", r#""function""#),
+        ("models.stop", "nil"),
         ("models.infer", "nil"),
         ("models.get('default').name", r#""default""#),
         (
@@ -66,29 +66,6 @@ fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
             "a handle has no `{method}`: {error}"
         );
     }
-}
-
-#[test]
-fn models_stop_rejects_arguments_and_calls_outside_a_loop() {
-    let vm = models_vm();
-    vm.assert_raises(&[
-        (
-            "models.stop()",
-            "models.stop is only available while models.loop is running",
-        ),
-        (
-            "models.stop(1)",
-            "models.stop takes no arguments, got integer",
-        ),
-        (
-            "models.stop(nil)",
-            "models.stop takes no arguments, got nil",
-        ),
-        (
-            "models.stop('now')",
-            "models.stop takes no arguments, got string",
-        ),
-    ]);
 }
 
 #[test]

@@ -98,7 +98,15 @@ fn each_refusal_raises_on_the_defining_line() {
         ),
         (
             "tools.adhoc({ name = 'x', description = 'y', run = 1 }, function() end)",
-            "tools.adhoc: unknown key \"run\"; accepted keys are name, description, parameters",
+            "tools.adhoc: unknown key \"run\"; accepted keys are name, description, parameters, stop",
+        ),
+        (
+            "tools.adhoc({ name = 'x', description = 'y', stop = 'yes' }, function() end)",
+            "tools.adhoc: \"stop\" must be a boolean, got string",
+        ),
+        (
+            "tools.adhoc({ name = 'x', description = 'y', stop = 1 }, function() end)",
+            "tools.adhoc: \"stop\" must be a boolean, got integer",
         ),
         (
             "tools.adhoc({ description = 'y' }, function() end)",
@@ -149,7 +157,7 @@ fn each_refusal_raises_on_the_defining_line() {
     for_each_vm_seed(16, |vm| {
         vm.assert_raises(&[(
             unknown,
-            "tools.adhoc: unknown key \"boolean\"; accepted keys are name, description, parameters",
+            "tools.adhoc: unknown key \"boolean\"; accepted keys are name, description, parameters, stop",
         )]);
     });
     let ids: Vec<String> = vm
@@ -204,7 +212,7 @@ fn a_refusal_quotes_the_start_of_a_long_text_and_its_length() {
                function() end)",
             format!(
                 "tools.adhoc: unknown key \"{start}... (1000 bytes)\"; accepted keys are name, \
-                 description, parameters"
+                 description, parameters, stop"
             ),
         ),
         (
@@ -475,7 +483,7 @@ fn a_view_passed_as_the_attributes_defines_the_tool_it_stands_for() {
     let vm = TestVm::new().tools(offer_set()).build();
     vm.exec(
         "var.tool = { name = 'fromview', description = 'Defined from a view', \
-           parameters = { query = 'string' } }\n\
+           parameters = { query = 'string' }, stop = true }\n\
          tools.adhoc(var.tool, function() end)",
     );
     let schema = adhoc_schema(&vm, "fromview");
@@ -484,6 +492,57 @@ fn a_view_passed_as_the_attributes_defines_the_tool_it_stands_for() {
         json!(["query"]),
         "the view's parameters reach the tool"
     );
-    let description: String = vm.eval("tools.get('adhoc/fromview').description");
+    let (description, stop): (String, bool) = vm.eval(
+        "local t = tools.get('adhoc/fromview')\n\
+         return t.description, t.stop",
+    );
     assert_eq!(description, "Defined from a view");
+    assert!(stop, "the view's stop flag reaches the tool");
+}
+
+#[test]
+fn stop_defaults_to_false_and_exposes_a_read_only_boolean_on_the_tool_object_and_binding() {
+    let vm = lua_over(offer_set());
+    let (default_stop, nil_stop, explicit_false, explicit_true, catalog_stop, assign_err): (
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        String,
+    ) = vm.eval(
+        "local d = tools.adhoc({ name = 'def', description = 'Default' }, function() end)\n\
+         local n = tools.adhoc({ name = 'nilstop', description = 'Nil', stop = nil }, function() end)\n\
+         local f = tools.adhoc({ name = 'fstop', description = 'False', stop = false }, function() end)\n\
+         local t = tools.adhoc({ name = 'tstop', description = 'True', stop = true }, function() end)\n\
+         local c = tools.get('web/search')\n\
+         local ok, err = pcall(function() t.stop = false end)\n\
+         assert(not ok, 'assigning stop must raise')\n\
+         return d.stop, n.stop, f.stop, t.stop, c.stop, tostring(err)",
+    );
+    assert_eq!(
+        (
+            default_stop,
+            nil_stop,
+            explicit_false,
+            explicit_true,
+            catalog_stop
+        ),
+        (false, false, false, true, false)
+    );
+    assert!(
+        assign_err.contains("Tool objects are frozen: cannot assign field \"stop\""),
+        "{assign_err}"
+    );
+    let binding = |name: &str| {
+        vm.adhoc_tools()
+            .by_wire_name(name)
+            .expect("the adhoc tools read")
+            .unwrap_or_else(|| panic!("{name} is defined"))
+            .stop()
+    };
+    assert!(!binding("def"));
+    assert!(!binding("nilstop"));
+    assert!(!binding("fstop"));
+    assert!(binding("tstop"));
 }

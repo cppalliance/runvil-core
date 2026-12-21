@@ -202,36 +202,61 @@ local function execute(name, args)
   return result
 end
 
+-- Packs a raw_pcall outcome into `(ok, first, argc, second)` without
+-- allocating a table, so `stop = true` handlers can distinguish a bare
+-- `return` / `return nil` from `(nil, reason)` and `(false, reason)`.
+local function pack_call(ok, ...)
+  local first, second = ...
+  return ok, first, select("#", ...), second
+end
+
+local function call_handler(handler, args)
+  enter_adhoc_handler()
+  local ok, value, argc, reason = pack_call(raw_pcall(handler, args))
+  leave_adhoc_handler()
+  return ok, value, argc, reason
+end
+
 -- Runs an adhoc tool's handler inside this block coroutine, so every
 -- suspending call the handler makes is an ordinary yield of the chain.
 -- `jump` refuses while the handler runs; the raw pcall catches every
 -- failure, so the leave always follows the enter, and it keeps a Rust
 -- callback's failure in mlua's own form.
--- The `adhoc_tool_done` yield carries the handler's first return value
--- (only when it returned) for the driver to report; afterward the
--- handler's own failure is raised again unchanged, a rejected return
--- raises the driver's error, and a returned value resumes as its text.
+-- The `adhoc_tool_done` yield carries the handler's return value (or, on a
+-- `stop = true` rejection returning `(nil, reason)` or `(false, reason)`,
+-- `rejected = true` and `reason`) for the driver to report; afterward the
+-- handler's own failure is raised again unchanged, a rejected return shape
+-- raises the driver's error, and a returned value resumes as its text (or
+-- `(nil|false, text)` on a script-called `stop = true` rejection).
 -- A failure under cancellation is raised at once, with no yield.
-local function run_adhoc_tool(handler, args)
-  enter_adhoc_handler()
-  local ok, value = raw_pcall(handler, args)
-  leave_adhoc_handler()
+local function run_adhoc_tool(handler, args, stop, is_model)
+  local ok, value, argc, reason = call_handler(handler, args)
   if not ok and cancel_requested() then error(value, 0) end
+  local rejected = ok and stop and (value == false or (value == nil and argc >= 2))
   local done = { op = "adhoc_tool_done", ok = ok }
-  if ok then done.value = value end
+  if ok then
+    if rejected then
+      done.rejected = true
+      done.value = reason
+    else
+      done.value = value
+    end
+  end
   local answered, result = yield(done)
   if not ok then error(value, 0) end
   if not answered then fail(result) end
+  if rejected and not is_model then return value, result end
   return result
 end
 
 -- One `tool_call` yield and its resume. A bound tool resumes as
--- `(ok, result)`; an adhoc tool resumes as `(true, nil, handler, args)`,
+-- `(ok, result)`; an adhoc tool resumes as `(true, nil, handler, args, stop)`,
 -- and the handler runs here.
 local function dispatch_tool(request)
-  local ok, result, handler, args = yield(request)
+  local is_model = request.call_id ~= nil
+  local ok, result, handler, args, stop = yield(request)
   if not ok then fail(result) end
-  if handler ~= nil then return run_adhoc_tool(handler, args) end
+  if handler ~= nil then return run_adhoc_tool(handler, args, stop, is_model) end
   return result
 end
 
@@ -271,23 +296,21 @@ end
 -- call a Lua function that may yield, so the step hands back what to do
 -- next instead of doing it: yield a request and pass every resume value
 -- back; run an adhoc tool's handler between the depth captures under the
--- raw pcall and pass `ok` and the first result back; raise a value at
--- level 0; or return nil. The raw pcall keeps a Rust callback's failure in
--- mlua's own form for the step to judge.
+-- raw pcall and pass `(ok, first, argc, second)` back; raise a value at
+-- level 0; or return `a` (`nil`, or the accepted value of a `stop = true`
+-- adhoc tool). The raw pcall keeps a Rust callback's failure in mlua's own
+-- form for the step to judge.
 local function drive(guard, step, action, a, b)
   local _ <close> = guard
   while true do
     if action == "yield" then
       action, a, b = step(yield(a))
     elseif action == "handler" then
-      enter_adhoc_handler()
-      local ok, value = raw_pcall(a, b)
-      leave_adhoc_handler()
-      action, a, b = step(ok, value)
+      action, a, b = step(call_handler(a, b))
     elseif action == "raise" then
       error(a, 0)
     else
-      return nil
+      return a
     end
   end
 end

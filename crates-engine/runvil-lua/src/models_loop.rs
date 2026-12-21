@@ -1,5 +1,5 @@
-//! The rules of `models.loop`, `models.compact`, and `models.stop`, run in
-//! Rust behind the loop shim.
+//! The rules of `models.loop` and `models.compact`, run in Rust behind the
+//! loop shim.
 //!
 //! `models.loop` is a one-line entry over a Lua trampoline in
 //! `__impl_coro.lua` over `loop_begin`, which this module builds, and the
@@ -8,20 +8,22 @@
 //! round on that handle's frozen binding. `models.compact` is a second
 //! entry over the same trampoline and `compact_begin`, running one
 //! compaction pass over the section's `messages` list on the given model
-//! handle or the section's current model. `models.stop` is a synchronous
-//! callback that marks the active `models.loop` turn to return cleanly once
-//! the current tool-call batch finishes and commits, unless a sibling call
-//! in that same turn failed argument validation. A Rust function called from
-//! Lua cannot yield, and cannot call a Lua function that may yield, so each
-//! step returns to the trampoline with one action, named by its tag:
-//! `"yield"` a request and pass every resume value back; call a `"handler"`
-//! between `enter_adhoc_handler()` and `leave_adhoc_handler()` under the
-//! raw `pcall` and pass `ok` and the first result back; `"raise"` a value
-//! with `error(value, 0)`; or `"return"` nil. This adapter reads the values
-//! the trampoline passes into the machine's typed input, steps the machine,
-//! and turns its next step into that action.
+//! handle or the section's current model. Adhoc tools declared with
+//! `stop = true` end `models.loop` cleanly once their turn commits and
+//! return their accepted scalar value (or `nil` on a bare `return`), while
+//! `(nil, reason)` or `(false, reason)` sends `reason` back to the model and
+//! keeps looping. A Rust function called from Lua cannot yield, and cannot
+//! call a Lua function that may yield, so each step returns to the
+//! trampoline with one action, named by its tag: `"yield"` a request and
+//! pass every resume value back; call a `"handler"` between
+//! `enter_adhoc_handler()` and `leave_adhoc_handler()` under the raw `pcall`
+//! and pass `(ok, first, argc, second)` back; `"raise"` a value with
+//! `error(value, 0)`; or `"return"` a value (`nil` or the accepted stop
+//! result). This adapter reads the values the trampoline passes into the
+//! machine's typed input, steps the machine, and turns its next step into
+//! that action.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{
@@ -53,122 +55,60 @@ const MAIN_ARRIVAL: &str = "This message arrived while you were working:";
 /// The line a message appended on a task starts with: its owner sent it.
 const TASK_ARRIVAL: &str = "The task that started you sent this message while you were working:";
 
-/// Idle: no `models.loop` call is running on this section VM.
-const LOOP_IDLE: u8 = 0;
-
-/// Active: a `models.loop` call is running with no stop requested.
-const LOOP_ACTIVE: u8 = 1;
-
-/// Stop requested: `models.stop()` was called during the active `models.loop`.
-const LOOP_STOP_REQUESTED: u8 = 2;
-
-/// Shared per-VM control state for the active `models.loop` call.
-///
-/// Separate from `loop_running` (which is also set during `models.compact`),
-/// so `models.stop()` is refused outside `models.loop`, including during
-/// `models.compact`. Tracks the active loop's monotonic generation, stop
-/// requests from Lua (`models.stop()`), and per-turn invalid-argument notices
-/// from the scheduler so the retry-wins safeguard suppresses a stop when a
-/// sibling tool call in the same model turn failed argument validation.
+/// Tracks the active `models.loop` call's monotonic generation on one
+/// section VM, separate from `loop_running` (which `models.compact` also
+/// holds), so per-loop invalid-argument retry counters reset on each new
+/// loop and stay inactive during `models.compact`.
 #[derive(Debug, Default)]
-pub(crate) struct LoopControl {
-    state: AtomicU8,
+pub(crate) struct LoopGeneration {
+    active: AtomicBool,
     generation: AtomicU64,
-    turn_invalid_args: AtomicBool,
 }
 
-impl LoopControl {
-    /// Marks a new `models.loop` call as running with a fresh generation and
-    /// clean per-turn flags.
+impl LoopGeneration {
+    /// Marks a new `models.loop` call as running with a fresh generation.
     pub(crate) fn enter(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
-        self.turn_invalid_args.store(false, Ordering::Relaxed);
-        self.state.store(LOOP_ACTIVE, Ordering::Relaxed);
+        self.active.store(true, Ordering::Relaxed);
     }
 
-    /// Resets control state when `models.loop` ends, normally or via error.
+    /// Clears the active flag when `models.loop` ends, normally or via error.
     pub(crate) fn leave(&self) {
-        self.state.store(LOOP_IDLE, Ordering::Relaxed);
-        self.turn_invalid_args.store(false, Ordering::Relaxed);
+        self.active.store(false, Ordering::Relaxed);
     }
 
     /// Whether a `models.loop` call (not `models.compact`) is currently
     /// running on this section VM.
+    #[cfg(test)]
     pub(crate) fn is_active(&self) -> bool {
-        self.state.load(Ordering::Relaxed) != LOOP_IDLE
+        self.active.load(Ordering::Relaxed)
     }
 
     /// Returns the active `models.loop` call's generation while a loop is
     /// running, or `None` outside `models.loop` (including during
     /// `models.compact`).
     pub(crate) fn active_generation(&self) -> Option<u64> {
-        self.is_active()
+        self.active
+            .load(Ordering::Relaxed)
             .then(|| self.generation.load(Ordering::Relaxed))
-    }
-
-    /// Clears per-turn state at the start of a tool-call turn inside
-    /// `models.loop`.
-    pub(crate) fn begin_turn(&self) {
-        self.turn_invalid_args.store(false, Ordering::Relaxed);
-        if self.state.load(Ordering::Relaxed) == LOOP_STOP_REQUESTED {
-            self.state.store(LOOP_ACTIVE, Ordering::Relaxed);
-        }
-    }
-
-    /// Records a `models.stop()` call from Lua.
-    ///
-    /// Returns `true` when `models.loop` is running (idempotent across
-    /// repeated calls in the same turn) and `false` outside `models.loop`.
-    pub(crate) fn request_stop(&self) -> bool {
-        match self.state.load(Ordering::Relaxed) {
-            LOOP_ACTIVE | LOOP_STOP_REQUESTED => {
-                self.state.store(LOOP_STOP_REQUESTED, Ordering::Relaxed);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Marks the current `models.loop` turn as having an invalid-argument
-    /// tool failure, suppressing any `models.stop()` in this turn so the
-    /// model can retry the broken sibling call.
-    pub(crate) fn note_invalid_args(&self) {
-        if self.is_active() {
-            self.turn_invalid_args.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Consumes the current turn's stop and invalid-argument flags once the
-    /// turn's tool batch has finished and committed.
-    ///
-    /// Returns `true` when `models.stop()` was called and no sibling call in
-    /// the same turn failed argument validation. Always clears both per-turn
-    /// flags so a suppressed stop never leaks into the next turn.
-    pub(crate) fn take_turn_stop(&self) -> bool {
-        let had_invalid = self.turn_invalid_args.swap(false, Ordering::Relaxed);
-        let stopped = self.state.load(Ordering::Relaxed) == LOOP_STOP_REQUESTED;
-        if stopped {
-            self.state.store(LOOP_ACTIVE, Ordering::Relaxed);
-        }
-        stopped && !had_invalid
     }
 }
 
 /// To-be-closed guard returned by `loop_begin` and `compact_begin` ahead of
-/// the step closure. Clears `loop_running` (and `control` for `models.loop`)
-/// when `drive` exits via return, Lua error, or C-boundary yield error (such
-/// as inside `string.gsub`), and also on Rust `Drop`.
+/// the step closure. Clears `loop_running` (and `generation` for
+/// `models.loop`) when `drive` exits via return, Lua error, or C-boundary
+/// yield error (such as inside `string.gsub`), and also on Rust `Drop`.
 struct LoopGuard {
     running: Arc<AtomicBool>,
-    control: Option<Arc<LoopControl>>,
+    generation: Option<Arc<LoopGeneration>>,
     active: AtomicBool,
 }
 
 impl LoopGuard {
     fn clear(&self) {
         if self.active.swap(false, Ordering::Relaxed) {
-            if let Some(control) = &self.control {
-                control.leave();
+            if let Some(generation) = &self.generation {
+                generation.leave();
             }
             self.running.store(false, Ordering::Relaxed);
         }
@@ -206,40 +146,18 @@ const COMPACT_ARITY: &str = "models.compact takes () or (model)";
 const COMPACT_RUNNING: &str =
     "models.compact cannot start while a loop or a compaction is already running in this section";
 
-/// `models.stop` called outside an active `models.loop` call.
-pub(crate) const STOP_OUTSIDE_LOOP: &str =
-    "models.stop is only available while models.loop is running";
-
-/// Builds the synchronous `models.stop()` Lua function bound to `control`.
-pub(crate) fn stop_function(lua: &Lua, control: &Arc<LoopControl>) -> Result<Function> {
-    let control = Arc::clone(control);
-    lua.create_function(move |_, args: MultiValue| -> mlua::Result<Value> {
-        if let Some(first) = args.front() {
-            return Err(mlua::Error::external(format!(
-                "models.stop takes no arguments, got {}",
-                engine_type_name(first)
-            )));
-        }
-        if !control.request_stop() {
-            return Err(mlua::Error::external(STOP_OUTSIDE_LOOP));
-        }
-        Ok(Value::Nil)
-    })
-    .map_err(error::make_lua_error)
-}
-
 /// Builds `loop_begin`, the shim chunk's argument before `compact_begin`.
 pub(crate) fn loop_begin(
     lua: &Lua,
     max_tool_iterations: usize,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     loop_running: &Arc<AtomicBool>,
-    loop_control: &Arc<LoopControl>,
+    loop_generation: &Arc<LoopGeneration>,
     hook: &CancelHook,
 ) -> Result<Function> {
     let selection = Arc::clone(selection);
     let running = Arc::clone(loop_running);
-    let control = Arc::clone(loop_control);
+    let generation = Arc::clone(loop_generation);
     let hook = hook.clone();
     lua.create_function(move |lua, args: MultiValue| {
         begin(
@@ -248,7 +166,7 @@ pub(crate) fn loop_begin(
             max_tool_iterations,
             &selection,
             &running,
-            &control,
+            &generation,
             &hook,
         )
     })
@@ -295,7 +213,7 @@ fn begin(
     max_rounds: usize,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     running: &Arc<AtomicBool>,
-    control: &Arc<LoopControl>,
+    generation: &Arc<LoopGeneration>,
     hook: &CancelHook,
 ) -> mlua::Result<MultiValue> {
     let handle = match parse_optional_handle(args, LOOP_ARITY) {
@@ -314,21 +232,14 @@ fn begin(
         .and_then(|sys| sys.get::<String>("taskid"))
         .is_ok_and(|task| task != "0");
     let messages = Value::UserData(messages);
-    let (mut machine, first) = Machine::begin(
-        max_rounds,
-        list,
-        messages,
-        handle,
-        on_task,
-        hook.clone(),
-        Arc::clone(control),
-    );
+    let (mut machine, first) =
+        Machine::begin(max_rounds, list, messages, handle, on_task, hook.clone());
     machine.budget = budget;
     let started = !matches!(machine.phase, Phase::Done);
     let guard = if started {
         let guard = lua.create_userdata(LoopGuard {
             running: Arc::clone(running),
-            control: Some(Arc::clone(&machine.control)),
+            generation: Some(Arc::clone(generation)),
             active: AtomicBool::new(true),
         })?;
         Value::UserData(guard)
@@ -336,15 +247,16 @@ fn begin(
         Value::Nil
     };
     let step_running = Arc::clone(running);
+    let step_generation = Arc::clone(generation);
     let step = lua.create_function_mut(move |lua, values: MultiValue| {
         let then = machine.step_values(lua, values);
         if matches!(machine.phase, Phase::Done) {
-            machine.control.leave();
+            step_generation.leave();
             step_running.store(false, Ordering::Relaxed);
         }
         let action = then.and_then(|then| act(lua, then));
         if action.is_err() {
-            machine.control.leave();
+            step_generation.leave();
             step_running.store(false, Ordering::Relaxed);
         }
         action
@@ -354,7 +266,7 @@ fn begin(
     action.push_front(guard);
     if started {
         running.store(true, Ordering::Relaxed);
-        control.enter();
+        generation.enter();
     }
     Ok(action)
 }
@@ -391,14 +303,14 @@ fn compact(
     let snapshot = list.snapshot();
     match plan_compaction_with_budget(&list.records_shared(), budget) {
         CompactionPlan::Unchanged => {
-            let mut action = act(lua, Then::Return)?;
+            let mut action = act(lua, Then::Return(None))?;
             action.push_front(Value::Nil);
             action.push_front(Value::Nil);
             Ok(action)
         }
         CompactionPlan::Rewrite(records) => {
             list.set_records(records);
-            let mut action = act(lua, Then::Return)?;
+            let mut action = act(lua, Then::Return(None))?;
             action.push_front(Value::Nil);
             action.push_front(Value::Nil);
             Ok(action)
@@ -419,7 +331,7 @@ fn compact(
                         if let Some(compacted) = plan.try_into_records(&summary) {
                             list.set_records(compacted);
                             match check(&list, &snapshot, None) {
-                                Ok(()) => Then::Return,
+                                Ok(()) => Then::Return(None),
                                 Err(refused) => {
                                     list.restore(snapshot);
                                     Then::RaiseNew(refused)
@@ -439,7 +351,7 @@ fn compact(
             })?;
             let guard = lua.create_userdata(LoopGuard {
                 running: Arc::clone(running),
-                control: None,
+                generation: None,
                 active: AtomicBool::new(true),
             })?;
             let mut action = act(lua, Then::Infer { prompt, handle })?;
@@ -516,13 +428,28 @@ fn act(lua: &Lua, then: Then<Value>) -> mlua::Result<MultiValue> {
             ("yield", vec![request(lua, "tool_call", fields)?])
         }
         Then::Handle { handler, args } => ("handler", vec![handler, args]),
-        Then::Report(returned) => {
-            let ok = Value::Boolean(returned.is_some());
-            let fields = [("ok", ok), ("value", returned.unwrap_or(Value::Nil))];
+        Then::Report(report) => {
+            let (ok, rejected, value) = match report {
+                ReportKind::Returned(returned) => (true, false, returned.unwrap_or(Value::Nil)),
+                ReportKind::Rejected(reason) => (true, true, reason),
+                ReportKind::Raised => (false, false, Value::Nil),
+            };
+            let fields = [
+                ("ok", Value::Boolean(ok)),
+                (
+                    "rejected",
+                    if rejected {
+                        Value::Boolean(true)
+                    } else {
+                        Value::Nil
+                    },
+                ),
+                ("value", value),
+            ];
             ("yield", vec![request(lua, "adhoc_tool_done", fields)?])
         }
         Then::Arrivals => ("yield", vec![request(lua, "arrivals", [])?]),
-        Then::Return => ("return", Vec::new()),
+        Then::Return(returned) => ("return", returned.into_iter().collect()),
         Then::Raise(value) => ("raise", vec![value]),
         Then::RaiseNew(failure) => {
             let table = error_table(lua, &authored(lua, failure))?;
@@ -620,6 +547,14 @@ fn engine_type_name(value: &Value) -> &'static str {
     }
 }
 
+/// Whether the active tool turn accepted a `stop = true` adhoc call.
+#[derive(Debug, Default)]
+enum StopState<V> {
+    #[default]
+    Continue,
+    Stop(Option<V>),
+}
+
 /// One loop call: its rules' state and the values it passes along.
 #[derive(Debug)]
 pub(super) struct Machine<V> {
@@ -633,10 +568,27 @@ pub(super) struct Machine<V> {
     turn: u32,
     calls: Vec<ToolCallRecord>,
     results: Vec<String>,
+    stop_state: StopState<V>,
     arrival: &'static str,
     hook: CancelHook,
-    control: Arc<LoopControl>,
     phase: Phase<V>,
+}
+
+/// How an adhoc handler returned without raising.
+#[derive(Debug)]
+pub(super) enum HandlerReturn<V> {
+    /// Accepted return: `None` for no value or `nil`, `Some(v)` for a value.
+    Value(Option<V>),
+    /// Rejected `stop = true` return (`(nil, reason)` or `(false, reason)`).
+    Rejected(V),
+}
+
+/// How an adhoc handler ended, as `Then::Report` yields `adhoc_tool_done`.
+#[derive(Debug)]
+pub(super) enum ReportKind<V> {
+    Returned(Option<V>),
+    Rejected(V),
+    Raised,
 }
 
 /// What the machine waits on, which names the values the adapter reads
@@ -651,7 +603,9 @@ pub(super) enum Phase<V> {
     },
     Batching,
     Calling,
-    Handling,
+    Handling {
+        stop: bool,
+    },
     Reporting(Option<V>),
     Checking,
     Done,
@@ -680,9 +634,9 @@ pub(super) enum Then<V> {
         handler: V,
         args: V,
     },
-    Report(Option<V>),
+    Report(ReportKind<V>),
     Arrivals,
-    Return,
+    Return(Option<V>),
     Raise(V),
     RaiseNew(Error),
 }
@@ -727,11 +681,10 @@ impl Machine<Value> {
             Phase::Calling => {
                 let handler = next();
                 if ok && !handler.is_nil() {
-                    self.phase = Phase::Handling;
-                    return Ok(Then::Handle {
-                        handler,
-                        args: next(),
-                    });
+                    let args = next();
+                    let stop = truthy(&next());
+                    self.phase = Phase::Handling { stop };
+                    return Ok(Then::Handle { handler, args });
                 }
                 Ok(match answer(lua, ok, value, text)? {
                     Ok(text) => {
@@ -741,9 +694,26 @@ impl Machine<Value> {
                     Err(failure) => Then::Raise(failure),
                 })
             }
-            Phase::Handling => {
-                let outcome = if ok { Ok(value) } else { Err(value) };
-                Ok(self.on_handled(outcome, self.hook.is_canceled()))
+            Phase::Handling { stop } => {
+                let outcome = if ok {
+                    let argc = match next() {
+                        Value::Integer(n) => usize::try_from(n).unwrap_or(0),
+                        _ => usize::from(!value.is_nil()),
+                    };
+                    let reason = next();
+                    if stop
+                        && (matches!(value, Value::Boolean(false)) || (value.is_nil() && argc >= 2))
+                    {
+                        Ok(HandlerReturn::Rejected(reason))
+                    } else if value.is_nil() {
+                        Ok(HandlerReturn::Value(None))
+                    } else {
+                        Ok(HandlerReturn::Value(Some(value)))
+                    }
+                } else {
+                    Err(value)
+                };
+                Ok(self.on_handled(stop, outcome, self.hook.is_canceled()))
             }
             Phase::Reporting(failed) => Ok(self.on_reported(failed, answer(lua, ok, value, text)?)),
             Phase::Done => Err(malformed("the models.loop step ran after its loop ended")),
@@ -761,7 +731,6 @@ impl<V: Clone> Machine<V> {
         handle: Option<V>,
         on_task: bool,
         hook: CancelHook,
-        control: Arc<LoopControl>,
     ) -> (Self, Then<V>) {
         let mut machine = Machine {
             max_rounds,
@@ -774,9 +743,9 @@ impl<V: Clone> Machine<V> {
             turn: 0,
             calls: Vec::new(),
             results: Vec::new(),
+            stop_state: StopState::Continue,
             arrival: if on_task { TASK_ARRIVAL } else { MAIN_ARRIVAL },
             hook,
-            control,
             phase: Phase::Done,
         };
         let first = machine.next_round();
@@ -794,7 +763,7 @@ impl<V: Clone> Machine<V> {
 
     fn on_checked(&mut self, texts: Vec<String>) -> Then<V> {
         if texts.is_empty() {
-            Then::Return
+            Then::Return(None)
         } else {
             let records = self.arrivals(texts);
             self.push(records, Self::next_round)
@@ -829,16 +798,28 @@ impl<V: Clone> Machine<V> {
         }
     }
 
-    fn on_handled(&mut self, outcome: std::result::Result<V, V>, canceled: bool) -> Then<V> {
+    fn on_handled(
+        &mut self,
+        stop: bool,
+        outcome: std::result::Result<HandlerReturn<V>, V>,
+        canceled: bool,
+    ) -> Then<V> {
         match outcome {
             Err(failure) if canceled => Then::Raise(failure),
-            Ok(value) => {
+            Ok(HandlerReturn::Rejected(reason)) => {
                 self.phase = Phase::Reporting(None);
-                Then::Report(Some(value))
+                Then::Report(ReportKind::Rejected(reason))
+            }
+            Ok(HandlerReturn::Value(returned)) => {
+                if stop {
+                    self.stop_state = StopState::Stop(returned.clone());
+                }
+                self.phase = Phase::Reporting(None);
+                Then::Report(ReportKind::Returned(returned))
             }
             Err(failure) => {
                 self.phase = Phase::Reporting(Some(failure));
-                Then::Report(None)
+                Then::Report(ReportKind::Raised)
             }
         }
     }
@@ -849,7 +830,10 @@ impl<V: Clone> Machine<V> {
         reported: std::result::Result<String, V>,
     ) -> Then<V> {
         match (failed, reported) {
-            (Some(failure), _) | (None, Err(failure)) => Then::Raise(failure),
+            (Some(failure), _) | (None, Err(failure)) => {
+                self.stop_state = StopState::Continue;
+                Then::Raise(failure)
+            }
             (None, Ok(text)) => {
                 self.results.push(text);
                 self.next_call()
@@ -876,27 +860,56 @@ impl<V: Clone> Machine<V> {
         }
     }
 
+    /// Wire names of the `stop = true` tools in the section's frozen Static
+    /// Set, in Static Set order.
+    fn stop_tools(&self) -> Vec<String> {
+        self.list
+            .rendered_tools()
+            .map(|rendered| {
+                rendered
+                    .stop_tool_names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Completes a plain-text or post-tool empty `"stop"` reply: exits through
+    /// the final inbox check when no Static Set `stop = true` tool is offered,
+    /// or nudges the model to call a `stop = true` tool and continues to the
+    /// next round (raising `tool_loop_exhausted` once `max_rounds` is spent).
+    fn finish_reply(&mut self, reply: String) -> Then<V> {
+        let stop_tools = self.stop_tools();
+        if stop_tools.is_empty() {
+            return self.push(vec![text_record(Role::Assistant, reply)], Self::check);
+        }
+        let mut records = vec![text_record(Role::Assistant, reply)];
+        if self.rounds < self.max_rounds {
+            records.push(text_record(Role::User, stop_nudge(&stop_tools)));
+        }
+        self.push(records, Self::next_round)
+    }
+
     /// Judges a round's answer.
     fn judge(&mut self, round: ChatResult, compacted: Option<Snapshot>) -> Then<V> {
         let detail = match round.outcome {
             ChatOutcome::Overflow(reason) => return self.overflow(reason, compacted),
             ChatOutcome::ToolCalls(calls) => {
-                self.control.begin_turn();
                 self.turn = round.turn;
                 self.calls = calls;
                 self.results.clear();
+                self.stop_state = StopState::Continue;
                 return self.next_call();
             }
             ChatOutcome::Reply(reply) if !reply.trim().is_empty() => {
-                let record = text_record(Role::Assistant, reply);
-                return self.push(vec![record], Self::check);
+                return self.finish_reply(reply);
             }
             ChatOutcome::Reply(_) => None,
             ChatOutcome::Empty(detail) => detail,
         };
         if round.finish_reason.as_deref() == Some("stop") && self.answered > 0 {
-            let record = text_record(Role::Assistant, String::new());
-            return self.push(vec![record], Self::check);
+            return self.finish_reply(String::new());
         }
         let mut empty = match detail {
             Some(detail) => make_completion_error(ErrorCode::EmptyReply, detail),
@@ -911,7 +924,7 @@ impl<V: Clone> Machine<V> {
     /// Reads the chain's inbox once more after the final reply.
     fn check(&mut self) -> Then<V> {
         if self.rounds >= self.max_rounds {
-            return Then::Return;
+            return Then::Return(None);
         }
         self.phase = Phase::Checking;
         Then::Arrivals
@@ -1026,10 +1039,9 @@ impl<V: Clone> Machine<V> {
         }));
         records.extend(tool_records);
         self.push_shared(records, |machine| {
-            if machine.control.take_turn_stop() {
-                Then::Return
-            } else {
-                machine.next_round()
+            match std::mem::take(&mut machine.stop_state) {
+                StopState::Stop(stop_value) => Then::Return(stop_value),
+                StopState::Continue => machine.next_round(),
             }
         })
     }
@@ -1076,6 +1088,15 @@ fn check(
         Ok(())
     } else {
         Err(make_context_exhausted_error(reason.tag()))
+    }
+}
+
+/// A user prompt nudging the model to call one of the Static Set's `stop = true`
+/// tools after a plain-text reply.
+fn stop_nudge(stop_tools: &[String]) -> String {
+    match stop_tools {
+        [only] => format!("You must call {only} to finish."),
+        many => format!("You must call one of: {} to finish.", many.join(", ")),
     }
 }
 

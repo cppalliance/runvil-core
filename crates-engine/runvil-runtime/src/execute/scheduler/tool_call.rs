@@ -56,6 +56,16 @@ pub(super) enum ToolRoute {
     Discovery(ToolBinding),
 }
 
+impl ToolRoute {
+    fn into_binding(self) -> ToolBinding {
+        match self {
+            ToolRoute::Adhoc(binding)
+            | ToolRoute::Catalog(binding)
+            | ToolRoute::Discovery(binding) => binding,
+        }
+    }
+}
+
 /// The longest description a search result keeps whole, in characters.
 const DESCRIPTION_LIMIT: usize = 200;
 
@@ -116,6 +126,35 @@ impl Chain {
             tool,
             Arc::clone(info),
         )))
+    }
+
+    /// Returns the `stop = true` binding `call` targets when `call` is a
+    /// model-issued call to a `stop = true` adhoc tool (directly or via
+    /// `CallDynamicTool`). Unbound names resolve to `Ok(None)` so batch
+    /// ordering validation still runs across the rest of the turn.
+    fn stop_target(&self, call: &ToolCallRecord) -> Result<Option<ToolBinding>> {
+        let vm = self.frame()?.vm();
+        let Some((binding, set)) = vm.rendered_target(&call.name) else {
+            return Ok(None);
+        };
+        if set == OfferMode::Static && DiscoveryTool::of(binding.id()).is_none() {
+            let adhoc = vm.adhoc_tools().by_id(binding.id())?;
+            return Ok(adhoc.filter(ToolBinding::stop));
+        }
+        if DiscoveryTool::of(binding.id()) == Some(DiscoveryTool::Call) {
+            let Some(name) = call.arguments.get("toolName").and_then(Value::as_str) else {
+                return Ok(None);
+            };
+            let Some(frozen) = vm.messages().rendered_tools() else {
+                return Ok(None);
+            };
+            if let Some((target, OfferMode::Dynamic)) = frozen.binding(name)
+                && target.stop()
+            {
+                return Ok(Some(target.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// The turn every report of a call at `site` carries.
@@ -187,6 +226,9 @@ impl Scheduler {
         calls: Vec<ToolCallRecord>,
         turn: u32,
     ) -> Result<()> {
+        if let Some(rejected) = self.check_stop_batch(id, &calls, turn) {
+            return self.answer_inline(id, rejected.map(Answer::ToolCallsResult));
+        }
         let mut batch = Vec::with_capacity(calls.len());
         for (slot, call) in calls.into_iter().enumerate() {
             let site = CallSite::Batch {
@@ -212,6 +254,103 @@ impl Scheduler {
         }
         self.chains[id].parked = Some(Parked::Batch(batch));
         self.answer_full_batch(id)
+    }
+
+    /// Validates batch exclusivity and ordering for `stop = true` tools before
+    /// any call in the turn executes: at most one `stop = true` call may appear
+    /// in a turn, and it must be the final call. Returns `Some` when the turn
+    /// violates that rule, rejecting the whole batch with per-call error texts
+    /// (or aborting on the 4th consecutive invalid turn).
+    fn check_stop_batch(
+        &mut self,
+        id: ChainIndex,
+        calls: &[ToolCallRecord],
+        turn: u32,
+    ) -> Option<Result<Vec<String>>> {
+        let mut stop_calls: Vec<(usize, ToolBinding)> = Vec::new();
+        for (slot, call) in calls.iter().enumerate() {
+            match self.chains[id].stop_target(call) {
+                Ok(Some(binding)) => stop_calls.push((slot, binding)),
+                Ok(None) => {}
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        let valid =
+            stop_calls.is_empty() || (stop_calls.len() == 1 && stop_calls[0].0 + 1 == calls.len());
+        if valid {
+            return None;
+        }
+        let detail = if stop_calls.len() >= 2 {
+            let names: Vec<&str> = stop_calls
+                .iter()
+                .map(|(_, binding)| binding.alias())
+                .collect();
+            format!(
+                "Conflicting stop tool calls in one turn ({}); \
+                 call at most one stop tool as the final call of the turn.",
+                names.join(", ")
+            )
+        } else {
+            let stop_name = stop_calls[0].1.alias();
+            format!(
+                "Stop tool '{stop_name}' must be the final tool call of the turn; \
+                 call at most one stop tool as the final call of the turn."
+            )
+        };
+        Some((|| {
+            let routed: Vec<ToolBinding> = calls
+                .iter()
+                .enumerate()
+                .map(|(slot, call)| {
+                    let site = CallSite::Batch {
+                        call_id: call.id.clone(),
+                        turn,
+                        slot,
+                    };
+                    Ok(self.chains[id]
+                        .tool_route(&call.name, &site)?
+                        .into_binding())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let chain = &mut self.chains[id];
+            {
+                let counts = chain.section_call_counts()?;
+                for (_, stop_binding) in &stop_calls {
+                    counts.increment(&stop_binding.id().to_string())?;
+                }
+            }
+            let section = chain.section_name().to_owned();
+            chain
+                .ctx
+                .emitter()
+                .report(&section, event_lifecycle::TOOL_CALL_FAILED);
+            if let Some(generation) = chain.frame()?.vm().active_loop_generation() {
+                for (_, stop_binding) in &stop_calls {
+                    chain.frame_mut()?.record_invalid_arguments(
+                        generation,
+                        turn,
+                        stop_binding.id(),
+                        stop_binding.alias(),
+                        &detail,
+                    )?;
+                }
+            }
+            let emitter = chain.ctx.emitter();
+            let tool_set = chain.ctx.tool_set();
+            for (call, binding) in calls.iter().zip(&routed) {
+                emitter.tool_result(
+                    &section,
+                    turn,
+                    &call.id,
+                    binding.alias(),
+                    binding.id(),
+                    tool_set.vendor_for(binding.id()),
+                    &detail,
+                    OutputTrust::Trusted,
+                );
+            }
+            Ok(vec![detail; calls.len()])
+        })())
     }
 
     /// Dispatches an `adhoc_tool_done` request: closes the chain's
@@ -480,6 +619,30 @@ impl Scheduler {
                 }
             }
         }
+        if binding.stop()
+            && let CallSite::Model { call_id, .. } | CallSite::Batch { call_id, .. } = &site
+            && let Some(generation) = chain.frame()?.vm().active_loop_generation()
+            && chain.frame()?.turn_has_invalid_arguments(generation, turn)
+        {
+            let section = chain.section_name().to_owned();
+            let detail = format!(
+                "Skipped '{}' because an earlier tool call in this turn failed argument \
+                 validation; fix the failed call and call '{}' again.",
+                binding.alias(),
+                binding.alias(),
+            );
+            chain.ctx.emitter().tool_result(
+                &section,
+                turn,
+                call_id,
+                binding.alias(),
+                binding.id(),
+                None,
+                &detail,
+                OutputTrust::Trusted,
+            );
+            return Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Plain(detail))));
+        }
         let report = ScriptReport { turn };
         let call_id = match site {
             CallSite::Script => None,
@@ -502,6 +665,7 @@ impl Scheduler {
         Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Adhoc {
             alias: binding.alias().to_owned(),
             args,
+            stop: binding.stop(),
         })))
     }
 
