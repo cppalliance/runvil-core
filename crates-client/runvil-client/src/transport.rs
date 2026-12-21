@@ -12,6 +12,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use reqwest::Client;
 use runvil_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
@@ -23,6 +24,7 @@ use tokio::time;
 use tokio::time::error::Elapsed;
 
 use crate::gateway::{GatewayEndpoint, SecretString};
+use crate::pacer::{ModelPacers, estimate_prompt_tokens};
 use crate::retry::{
     MAX_RETRY_BODY_BYTES, classify_model_http_failure, is_retryable_model_failure,
     model_retry_delay,
@@ -51,6 +53,8 @@ pub struct GatewayClient {
     receive_timeout: Duration,
     /// Byte ceiling enforced on a response body before it is decoded.
     max_response_bytes: u64,
+    /// Shared per-model adaptive rate-limit pacers across clones of this client.
+    pacers: Arc<ModelPacers>,
 }
 
 /// Default longest wait for the next receive.
@@ -250,6 +254,7 @@ impl GatewayClient {
             key,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            pacers: Arc::new(ModelPacers::default()),
         }
     }
 
@@ -267,6 +272,7 @@ impl GatewayClient {
             key: None,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            pacers: Arc::new(ModelPacers::default()),
         }
     }
 
@@ -470,17 +476,30 @@ impl GatewayClient {
             return Err(Error::unavailable());
         };
         let request_body = build_request_body(messages, tools, options)?;
+        let body_bytes = Bytes::from(serde_json::to_vec(&request_body).map_err(|err| {
+            Error::specific(
+                ErrorCode::InvalidValue,
+                "failed to serialize chat request body",
+            )
+            .with_cause(&err)
+        })?);
+        let est_prompt_tokens = estimate_prompt_tokens(body_bytes.len());
+        let pacer = self.pacers.for_model(options.model());
 
         let url = format!("{}/chat/completions", self.base_url);
         let timeout = self.receive_timeout;
-        let (mut response, started) = {
+        let (mut response, started, mut permit) = {
             let mut attempt = 0;
             loop {
+                let mut permit = pacer.acquire(est_prompt_tokens).await;
                 let started = Instant::now();
                 // No reqwest `.timeout`: it caps the whole request including the
                 // body, which would cut off a long stream that is still arriving.
                 // The timeout bounds the headers here and each chunk receive below.
-                let mut request = http.post(&url).json(&request_body);
+                let mut request = http
+                    .post(&url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body_bytes.clone());
                 if let Some(key) = &self.key {
                     request = request.bearer_auth(key.expose_secret());
                 }
@@ -491,9 +510,12 @@ impl GatewayClient {
 
                 let status = response.status();
                 if status.is_success() {
-                    break (response, started);
+                    pacer.observe_headers(response.headers());
+                    permit.mark_accepted();
+                    break (response, started, permit);
                 }
 
+                permit.release();
                 let headers = response.headers().clone();
                 let content_length = response.content_length();
                 let raw_body = read_body_capped(
@@ -521,6 +543,13 @@ impl GatewayClient {
                     && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
                 {
                     attempt += 1;
+                    pacer.note_rate_limit(
+                        status.as_u16(),
+                        delay,
+                        &headers,
+                        &raw_body,
+                        est_prompt_tokens,
+                    );
                     time::sleep(delay).await;
                     continue;
                 }
@@ -539,7 +568,7 @@ impl GatewayClient {
         // turn normalizer, and the timing arithmetic all run inside the
         // shared read loop: one rule set for every transport. This client
         // contributes the chunks and the clock.
-        read_completion_stream(
+        let result = read_completion_stream(
             next_chunk,
             request_body,
             self.max_response_bytes,
@@ -547,7 +576,11 @@ impl GatewayClient {
             started,
             Instant::now,
         )
-        .await
+        .await;
+        if let Ok(completion) = &result {
+            permit.reconcile_completion(completion);
+        }
+        result
     }
 }
 

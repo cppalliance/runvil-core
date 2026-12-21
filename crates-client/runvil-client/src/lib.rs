@@ -59,6 +59,7 @@ mod direct;
 #[cfg(feature = "discovery")]
 mod discovery;
 mod gateway;
+mod pacer;
 mod retry;
 mod search;
 mod transport;
