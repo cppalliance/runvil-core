@@ -313,12 +313,6 @@ impl Scheduler {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let chain = &mut self.chains[id];
-            {
-                let counts = chain.section_call_counts()?;
-                for (_, stop_binding) in &stop_calls {
-                    counts.increment(&stop_binding.id().to_string())?;
-                }
-            }
             let section = chain.section_name().to_owned();
             chain
                 .ctx
