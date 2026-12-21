@@ -373,26 +373,23 @@ pub(crate) fn utf8(path: &Path) -> Result<&str, JournalError> {
 fn open_connection(name: &str, create_schema: bool) -> Result<Option<Connection>, JournalError> {
     let memory = name == ":memory:";
     let conn = if memory {
-        Connection::open_in_memory()?
+        let conn = Connection::open_in_memory()?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn
     } else {
         open_file_connection(name, create_schema)?
     };
-    conn.busy_timeout(BUSY_TIMEOUT)?;
     let present: i64 = conn.query_row(SELECT_TABLES, [], |row| row.get(0))?;
-    if present < TABLES {
-        if !create_schema {
-            return Ok(None);
-        }
-        if !memory {
-            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        }
+    if present < TABLES && !create_schema {
+        return Ok(None);
+    }
+    if memory {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        conn.execute_batch(SCHEMA)?;
     } else {
-        if !memory {
-            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        }
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+    }
+    if present < TABLES {
+        conn.execute_batch(SCHEMA)?;
     }
     Ok(Some(conn))
 }
@@ -407,7 +404,7 @@ fn open_file_connection(name: &str, create: bool) -> Result<Connection, JournalE
     };
     let conn = Connection::open_with_flags(name, flags)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
     Ok(conn)
 }
 
@@ -588,3 +585,7 @@ fn now_ms() -> i64 {
         .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+#[path = "db-tests.rs"]
+mod tests;
