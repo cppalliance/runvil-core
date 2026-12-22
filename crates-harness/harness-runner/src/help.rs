@@ -54,58 +54,26 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
         scopes
     };
 
-    let mut out = String::new();
-    let mut emitted_all = false;
-    let mut emitted_index = false;
-    let mut emitted_engine = false;
-    let mut emitted_packs: BTreeSet<&'static str> = BTreeSet::new();
-    let mut emitted_tools: BTreeSet<String> = BTreeSet::new();
-
+    // Resolve and validate every requested scope up front so deduplication is
+    // order-independent (e.g. `[Engine, All]` or `[Topic("demo/echo"), Topic("demo")]`
+    // never duplicate overlapping sections) and unknown topics fail cleanly.
+    let mut wants_all = false;
+    let mut requested_packs: BTreeSet<&'static str> = BTreeSet::new();
+    let mut resolved = Vec::with_capacity(effective.len());
     for &scope in effective {
         match scope {
             HelpScope::All => {
-                if emitted_all {
-                    continue;
-                }
-                emitted_all = true;
-                emitted_engine = true;
-                push_section_break(&mut out);
-                write_all(packs, &mut out);
+                wants_all = true;
+                resolved.push(ResolvedScope::All);
             }
-            HelpScope::Index => {
-                if emitted_index {
-                    continue;
-                }
-                emitted_index = true;
-                push_section_break(&mut out);
-                write_index(packs, &mut out);
-            }
-            HelpScope::Engine => {
-                if emitted_engine {
-                    continue;
-                }
-                emitted_engine = true;
-                push_section_break(&mut out);
-                out.push_str(engine_help().trim_end());
-                out.push('\n');
-            }
+            HelpScope::Index => resolved.push(ResolvedScope::Index),
+            HelpScope::Engine => resolved.push(ResolvedScope::Engine),
             HelpScope::Topic(topic) => {
                 if let Some(installed) = find_pack(packs, topic) {
-                    if emitted_all || !emitted_packs.insert(installed.info.fqn) {
-                        continue;
-                    }
-                    push_section_break(&mut out);
-                    write_pack(installed, 1, &mut out);
-                } else if let Some((installed, tool)) = find_tool(packs, topic) {
-                    let key = format!("{}/{}", installed.id, tool.name);
-                    if emitted_all
-                        || emitted_packs.contains(installed.info.fqn)
-                        || !emitted_tools.insert(key)
-                    {
-                        continue;
-                    }
-                    push_section_break(&mut out);
-                    write_tool(installed, &tool, 1, &mut out);
+                    requested_packs.insert(installed.info.fqn);
+                    resolved.push(ResolvedScope::Pack(installed));
+                } else if let Some((installed, tool)) = find_tool(packs, topic)? {
+                    resolved.push(ResolvedScope::Tool(installed, tool));
                 } else {
                     return Err(unknown_topic_error(packs, topic));
                 }
@@ -113,7 +81,71 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
         }
     }
 
+    let mut out = String::new();
+    let mut emitted_all = false;
+    let mut emitted_index = false;
+    let mut emitted_engine = false;
+    let mut emitted_packs: BTreeSet<&'static str> = BTreeSet::new();
+    let mut emitted_tools: BTreeSet<String> = BTreeSet::new();
+
+    for item in resolved {
+        match item {
+            ResolvedScope::All => {
+                if emitted_all {
+                    continue;
+                }
+                emitted_all = true;
+                push_section_break(&mut out);
+                write_all(packs, &mut out);
+            }
+            ResolvedScope::Index => {
+                if emitted_index {
+                    continue;
+                }
+                emitted_index = true;
+                push_section_break(&mut out);
+                write_index(packs, &mut out);
+            }
+            ResolvedScope::Engine => {
+                if wants_all || emitted_engine {
+                    continue;
+                }
+                emitted_engine = true;
+                push_section_break(&mut out);
+                out.push_str(engine_help().trim_end());
+                out.push('\n');
+            }
+            ResolvedScope::Pack(installed) => {
+                if wants_all || !emitted_packs.insert(installed.info.fqn) {
+                    continue;
+                }
+                push_section_break(&mut out);
+                write_pack(installed, 1, &mut out);
+            }
+            ResolvedScope::Tool(installed, tool) => {
+                let key = format!("{}/{}", installed.id, tool.name);
+                if wants_all
+                    || requested_packs.contains(installed.info.fqn)
+                    || !emitted_tools.insert(key)
+                {
+                    continue;
+                }
+                push_section_break(&mut out);
+                write_tool(installed, &tool, 1, &mut out);
+            }
+        }
+    }
+
     Ok(out)
+}
+
+/// A validated scope item ready for order-independent deduplication.
+enum ResolvedScope<'a> {
+    Index,
+    All,
+    Engine,
+    Pack(&'a Installed),
+    Tool(&'a Installed, ToolInfo),
 }
 
 /// Inserts a Markdown horizontal rule separator when `out` already holds content.
@@ -343,18 +375,39 @@ fn find_pack<'a>(packs: &'a Packs, topic: &str) -> Option<&'a Installed> {
 }
 
 /// Finds a tool by its Lua id (`"<pack_id>/<tool_name>"`).
-fn find_tool<'a>(packs: &'a Packs, topic: &str) -> Option<(&'a Installed, ToolInfo)> {
-    let (pack_id, tool_name) = topic.split_once('/')?;
-    let installed = packs.entries().find(|installed| {
+///
+/// # Errors
+/// Returns an [`Error`] naming the Pack's unavailability reason when the Pack
+/// exists on this Host but cannot supply its tool list.
+fn find_tool<'a>(
+    packs: &'a Packs,
+    topic: &str,
+) -> Result<Option<(&'a Installed, ToolInfo)>, Error> {
+    let Some((pack_id, tool_name)) = topic.split_once('/') else {
+        return Ok(None);
+    };
+    let Some(installed) = packs.entries().find(|installed| {
         installed
             .info
             .fqn
             .split_once('/')
             .is_some_and(|(_, id)| id == pack_id)
+    }) else {
+        return Ok(None);
+    };
+    let tools = pack_tools(installed).map_err(|reason| {
+        let prose = format!(
+            "cannot inspect tool `{topic}` because Pack `{}` is unavailable: {reason}",
+            installed.info.fqn
+        );
+        let mut error = Error::new(ErrorCode::ToolOther, prose.clone(), prose);
+        error.facts.insert(ErrorFact::Name, Value::from(topic));
+        error
     })?;
-    let tools = pack_tools(installed).ok()?;
-    let tool = tools.into_iter().find(|tool| tool.name == tool_name)?;
-    Some((installed, tool))
+    Ok(tools
+        .into_iter()
+        .find(|tool| tool.name == tool_name)
+        .map(|tool| (installed, tool)))
 }
 
 /// Instantiates a Pack via its non-blocking factory to read its `ToolInfo` list.
@@ -600,5 +653,58 @@ mod tests {
         assert_eq!(err.code, ErrorCode::InvalidValue);
         assert!(err.prose.contains("nonexistent"));
         assert!(err.prose.contains("demo"));
+    }
+
+    #[test]
+    fn overlapping_scopes_deduplicate_regardless_of_order() {
+        let host = host_with_demo();
+        let engine_then_all = host
+            .help(&[HelpScope::Engine, HelpScope::All])
+            .expect("engine then all");
+        assert_eq!(
+            engine_then_all
+                .matches("# Runvil Prompt Language Reference")
+                .count(),
+            1
+        );
+        assert_eq!(
+            engine_then_all
+                .matches("`acme/demo` (`uses: demo`)")
+                .count(),
+            1
+        );
+
+        let tool_then_pack = host
+            .help(&[HelpScope::from("demo/echo"), HelpScope::from("demo")])
+            .expect("tool then pack");
+        assert_eq!(
+            tool_then_pack
+                .matches("`demo/echo` (wire name: `Echo`)")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn tool_topic_on_unavailable_pack_propagates_unavailability_reason() {
+        let info = PackInfo::new("acme/down").description("Unavailable Pack");
+        let host = Host::builder(Arc::new(PromptSet::new()))
+            .with_rust_plugin(move |packs| {
+                packs.insert_unavailable(
+                    info,
+                    Error::new(
+                        ErrorCode::ToolOther,
+                        "missing API token",
+                        "missing API token",
+                    ),
+                )
+            })
+            .build();
+        let err = host
+            .help(&[HelpScope::from("down/ping")])
+            .expect_err("unavailable pack tool fails");
+        assert_eq!(err.code, ErrorCode::ToolOther);
+        assert!(err.prose.contains("missing API token"));
+        assert!(err.prose.contains("acme/down"));
     }
 }
