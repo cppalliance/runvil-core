@@ -216,8 +216,8 @@ fn write_index(packs: &Packs, out: &mut String) {
                     let _ = writeln!(out, "  - Tools: {}", ids.join(", "));
                 }
             }
-            Err(reason) => {
-                let _ = writeln!(out, "  - Unavailable: {reason}");
+            Err(err) => {
+                let _ = writeln!(out, "  - Unavailable: {}", err.prose);
             }
         }
         if has_prelude {
@@ -264,8 +264,8 @@ fn write_pack(installed: &Installed, base_level: u8, out: &mut String) {
             }
         }
         Ok(_) => {}
-        Err(reason) => {
-            let _ = writeln!(out, "Unavailable: {reason}\n");
+        Err(err) => {
+            let _ = writeln!(out, "Unavailable: {}\n", err.prose);
         }
     }
 
@@ -395,15 +395,18 @@ fn find_tool<'a>(
     }) else {
         return Ok(None);
     };
-    let tools = pack_tools(installed).map_err(|reason| {
-        let prose = format!(
-            "cannot inspect tool `{topic}` because Pack `{}` is unavailable: {reason}",
-            installed.info.fqn
-        );
-        let mut error = Error::new(ErrorCode::ToolOther, prose.clone(), prose);
-        error.facts.insert(ErrorFact::Name, Value::from(topic));
-        error
-    })?;
+    let tools = match pack_tools(installed) {
+        Ok(tools) => tools,
+        Err(cause) => {
+            let prose = format!(
+                "cannot inspect tool `{topic}` because Pack `{}` is unavailable: {}",
+                installed.info.fqn, cause.prose
+            );
+            let mut error = Error::new(cause.code, prose.clone(), prose).with_cause(&cause);
+            error.facts.insert(ErrorFact::Name, Value::from(topic));
+            return Err(error);
+        }
+    };
     Ok(tools
         .into_iter()
         .find(|tool| tool.name == tool_name)
@@ -411,19 +414,35 @@ fn find_tool<'a>(
 }
 
 /// Instantiates a Pack via its non-blocking factory to read its `ToolInfo` list.
-fn pack_tools(installed: &Installed) -> Result<Vec<ToolInfo>, String> {
+fn pack_tools(installed: &Installed) -> Result<Vec<ToolInfo>, Error> {
     let factory = match &installed.factory {
         Ok(factory) => factory,
-        Err(reason) => return Err(reason.clone()),
+        Err(reason) => {
+            return Err(Error::new(
+                ErrorCode::ToolOther,
+                reason.clone(),
+                reason.clone(),
+            ));
+        }
     };
     let pack = match catch_unwind(AssertUnwindSafe(|| factory.new_pack(&installed.id))) {
         Ok(Ok(pack)) => pack,
-        Ok(Err(err)) => return Err(err.prose),
-        Err(_) => return Err("the Pack's factory panicked".to_owned()),
+        Ok(Err(err)) => return Err(err),
+        Err(_) => {
+            return Err(Error::new(
+                ErrorCode::ToolOther,
+                "the Pack's factory panicked",
+                "the Pack's factory panicked",
+            ));
+        }
     };
     match catch_unwind(AssertUnwindSafe(|| pack.tools())) {
         Ok(tools) => Ok(tools),
-        Err(_) => Err("the Pack panicked in tools".to_owned()),
+        Err(_) => Err(Error::new(
+            ErrorCode::ToolOther,
+            "the Pack panicked in tools",
+            "the Pack panicked in tools",
+        )),
     }
 }
 
@@ -456,7 +475,7 @@ fn pack_tool_help(installed: &Installed, tool_name: &str) -> Option<Cow<'static,
 /// Estimates the rendered byte length of one Pack section for the index card.
 fn estimate_pack_bytes(
     installed: &Installed,
-    tools_result: &Result<Vec<ToolInfo>, String>,
+    tools_result: &Result<Vec<ToolInfo>, Error>,
     prelude: Option<&str>,
 ) -> usize {
     let mut bytes = installed.info.fqn.len() + installed.info.description.len() + 32;
