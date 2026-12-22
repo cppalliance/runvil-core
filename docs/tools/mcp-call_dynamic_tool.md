@@ -1,0 +1,3 @@
+- Call from Lua with `tools.call("mcp/call_dynamic_tool", { namespace = "...", toolName = "...", arguments = { ... } })`; `arguments` defaults to `{}`.
+- Lua script calls receive trusted text without an untrusted envelope; model rounds receive untrusted-envelope wrapped output.
+- Returns joined text blocks and embedded text resources; non-text resources become placeholders such as `[image omitted: image/png]` or `[resource: <uri>]`. Calls time out after 5 minutes; servers still in `loading` or `error` fail immediately.

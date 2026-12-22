@@ -1,0 +1,3 @@
+- Call from Lua with `tools.call("mcp/get_dynamic_tools", {})` to list all namespaces, server status (`ready`, `loading`, or `error`), and tool names, then pass `{ namespace = "..." }` or `{ namespace = "...", toolName = "..." }` for full input schemas.
+- Marked `describes_tools`: Lua scripts receive raw JSON text suitable for `json.decode`, while model rounds receive untrusted-envelope wrapped output.
+- Namespace and tool names must match the configured server entry and advertised tool name exactly; passing `toolName` without `namespace` fails.

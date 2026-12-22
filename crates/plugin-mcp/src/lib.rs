@@ -224,16 +224,8 @@ impl PackFactory for McpFactory {
 
     fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
         let notes = match tool {
-            "get_dynamic_tools" => {
-                "- Call from Lua with `tools.call(\"mcp/get_dynamic_tools\", {})` to list all namespaces, server status (`ready`, `loading`, or `error`), and tool names, then pass `{ namespace = \"...\" }` or `{ namespace = \"...\", toolName = \"...\" }` for full input schemas.\n\
-                 - Marked `describes_tools`: Lua scripts receive raw JSON text suitable for `json.decode`, while model rounds receive untrusted-envelope wrapped output.\n\
-                 - Namespace and tool names must match the configured server entry and advertised tool name exactly; passing `toolName` without `namespace` fails."
-            }
-            "call_dynamic_tool" => {
-                "- Call from Lua with `tools.call(\"mcp/call_dynamic_tool\", { namespace = \"...\", toolName = \"...\", arguments = { ... } })`; `arguments` defaults to `{}`.\n\
-                 - Lua script calls receive trusted text without an untrusted envelope; model rounds receive untrusted-envelope wrapped output.\n\
-                 - Returns joined text blocks and embedded text resources; non-text resources become placeholders such as `[image omitted: image/png]` or `[resource: <uri>]`. Calls time out after 5 minutes; servers still in `loading` or `error` fail immediately."
-            }
+            "get_dynamic_tools" => include_str!("../../../docs/tools/mcp-get_dynamic_tools.md"),
+            "call_dynamic_tool" => include_str!("../../../docs/tools/mcp-call_dynamic_tool.md"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(notes)))

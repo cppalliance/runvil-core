@@ -39,7 +39,7 @@ impl Plugin for Lexical {
         .description(
             "Deterministic text normalization, tokenization, fuzzy matching, chunking, BM25, and TF-IDF deduplication",
         )
-        .help(include_str!("../HELP.md"))];
+        .help(include_str!("../../../docs/plugin-lexical.md"))];
 
     fn load() -> Result<Lexical, Refusal> {
         Ok(Lexical)

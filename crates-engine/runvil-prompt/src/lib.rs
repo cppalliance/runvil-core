@@ -68,7 +68,7 @@ pub use prompt::{Block, BodyText, Prompt, PromptFinder, Section};
 /// Returns the built-in Markdown reference for the Runvil prompt language.
 #[must_use]
 pub const fn engine_help() -> &'static str {
-    include_str!("../HELP.md")
+    include_str!("../../../docs/language.md")
 }
 
 #[cfg(test)]
