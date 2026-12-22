@@ -61,6 +61,7 @@ pub use runvil_engine::PromptFinder;
 pub use runvil_engine::RunLimits;
 pub use runvil_engine::RunSeed;
 pub use runvil_engine::Timestamp;
+pub use runvil_engine::engine_global_docs;
 pub use runvil_engine::engine_help;
 
 /* Universal Error types

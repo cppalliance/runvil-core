@@ -304,6 +304,7 @@ pub const fn runvil::RunSeed::as_bytes(&self) -> &[u8; 32]
 pub const fn runvil::RunSeed::from_bytes(bytes: [u8; 32]) -> runvil::RunSeed
 pub const fn runvil::Timestamp::from_unix_millis(millis: i64) -> Self
 pub const fn runvil::Timestamp::unix_millis(self) -> i64
+pub const fn runvil::engine_global_docs() -> &'static [(&'static str, &'static str)]
 pub const fn runvil::engine_help() -> &'static str
 pub const fn runvil::harness::RecordKind::as_str(self) -> &'static str
 pub const fn runvil::harness::RunId::from_raw(raw: i64) -> Self

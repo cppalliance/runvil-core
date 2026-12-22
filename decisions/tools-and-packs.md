@@ -36,7 +36,7 @@ Under this rule each name has one meaning. If a bare name could mean a third-par
 
 An entry must name the vendor that the Host installed the Pack from. On a Host that has `acme/poop`, the entry `poop` is refused with `poop means runvil/poop, which is not installed; write acme/poop to use that Pack`, and on a Host that has `runvil/web`, the entry `acme/web` is refused with `acme/web is not installed`. The Harness leaves the installed Pack of that id out of such a run, because the run's roster lists the id as unavailable, and the run's first step refuses the run.
 
-The Engine reserves the Pack ids `adhoc` and `dynamic` for its own tools. A tool that a prompt defines in Lua gets an id under `adhoc`, and the discovery tools get ids under `dynamic`.
+The Engine reserves the Pack ids `adhoc`, `dynamic`, and `engine` for its own tools and help topics. A tool that a prompt defines in Lua gets an id under `adhoc`, the discovery tools get ids under `dynamic`, and built-in Engine help topics live under `engine`.
 
 ### A Pack is for a feature that works on something outside the run
 
