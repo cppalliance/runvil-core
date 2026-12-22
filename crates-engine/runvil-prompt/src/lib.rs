@@ -71,5 +71,37 @@ pub const fn engine_help() -> &'static str {
     include_str!("../../../docs/language.md")
 }
 
+/// Sorted `(global_name, markdown)` documentation pairs for every built-in
+/// Engine Lua global (`engine/<name>`).
+#[must_use]
+pub const fn engine_global_docs() -> &'static [(&'static str, &'static str)] {
+    ENGINE_GLOBAL_DOCS
+}
+
+const ENGINE_GLOBAL_DOCS: &[(&str, &str)] = &[
+    ("args", include_str!("../../../docs/engine/args.md")),
+    ("call", include_str!("../../../docs/engine/call.md")),
+    ("execute", include_str!("../../../docs/engine/execute.md")),
+    ("item", include_str!("../../../docs/engine/item.md")),
+    ("json", include_str!("../../../docs/engine/json.md")),
+    ("jump", include_str!("../../../docs/engine/jump.md")),
+    ("log", include_str!("../../../docs/engine/log.md")),
+    ("markdown", include_str!("../../../docs/engine/markdown.md")),
+    ("messages", include_str!("../../../docs/engine/messages.md")),
+    ("models", include_str!("../../../docs/engine/models.md")),
+    ("prompt", include_str!("../../../docs/engine/prompt.md")),
+    ("prose", include_str!("../../../docs/engine/prose.md")),
+    ("require", include_str!("../../../docs/engine/require.md")),
+    ("store", include_str!("../../../docs/engine/store.md")),
+    ("sys", include_str!("../../../docs/engine/sys.md")),
+    ("tasks", include_str!("../../../docs/engine/tasks.md")),
+    ("tools", include_str!("../../../docs/engine/tools.md")),
+    (
+        "untrusted",
+        include_str!("../../../docs/engine/untrusted.md"),
+    ),
+    ("var", include_str!("../../../docs/engine/var.md")),
+];
+
 #[cfg(test)]
 mod tests;

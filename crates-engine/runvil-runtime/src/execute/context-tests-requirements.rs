@@ -114,7 +114,7 @@ fn refusal(prompt: Prompt, ctx: RunParams) -> Option<String> {
 
 #[test]
 fn a_catalog_or_roster_naming_a_reserved_pack_id_refuses_the_run_naming_the_id_once() {
-    for reserved in ["adhoc", "dynamic"] {
+    for reserved in ["adhoc", "dynamic", "engine"] {
         let (grab, put) = (format!("{reserved}/grab"), format!("{reserved}/put"));
         let cases = [
             (

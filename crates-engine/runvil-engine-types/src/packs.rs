@@ -24,11 +24,12 @@ use crate::error::Error;
 use crate::names::{GlobalName, make_invalid_id_error};
 
 /// The Pack ids the Engine holds tools under itself, which no Pack of any
-/// vendor may take: `adhoc`, which holds a section's own tools, and
-/// `dynamic`, for the Engine's discovery tools.
+/// vendor may take: `adhoc`, which holds a section's own tools, `dynamic`,
+/// for the Engine's discovery tools, and `engine`, which names the Engine's
+/// language and built-in global help scope.
 ///
 /// They are strings because a [`PackId`] cannot be built in a const.
-pub const RESERVED_PACK_IDS: &[&str] = &["adhoc", "dynamic"];
+pub const RESERVED_PACK_IDS: &[&str] = &["adhoc", "dynamic", "engine"];
 
 /// A Pack's id: one segment, the second segment of the Pack's fully
 /// qualified name, such as `web` for `runvil/web`.
@@ -384,8 +385,8 @@ mod tests {
     }
 
     #[test]
-    fn exactly_adhoc_and_dynamic_are_reserved_and_each_is_a_valid_pack_id() {
-        assert_eq!(RESERVED_PACK_IDS, ["adhoc", "dynamic"]);
+    fn exactly_adhoc_dynamic_and_engine_are_reserved_and_each_is_a_valid_pack_id() {
+        assert_eq!(RESERVED_PACK_IDS, ["adhoc", "dynamic", "engine"]);
         for reserved in RESERVED_PACK_IDS {
             let id = PackId::parse(reserved).expect("a reserved id is a valid Pack id");
             assert!(id.is_reserved(), "{reserved}");

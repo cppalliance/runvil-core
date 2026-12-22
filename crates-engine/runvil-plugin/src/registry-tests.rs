@@ -153,6 +153,8 @@ fn add_refuses_a_pack_taking_a_reserved_pack_id_from_any_vendor() {
         ("runvil/adhoc", "adhoc"),
         ("acme/dynamic", "dynamic"),
         ("runvil/dynamic", "dynamic"),
+        ("acme/engine", "engine"),
+        ("runvil/engine", "engine"),
     ] {
         let mut packs = PackRegistry::new();
         let message = refused(packs.insert(fixture(fqn), idle), "reserved_pack_id", fqn);
@@ -274,6 +276,7 @@ fn the_registry_refusals_name_the_pack() {
         refused(insert("tests/web"), "pack_id_taken", "tests/web"),
         refused(insert("acme/adhoc"), "reserved_pack_id", "acme/adhoc"),
         refused(insert("acme/dynamic"), "reserved_pack_id", "acme/dynamic"),
+        refused(insert("acme/engine"), "reserved_pack_id", "acme/engine"),
     ];
     assert_eq!(
         messages,
@@ -287,6 +290,7 @@ fn the_registry_refusals_name_the_pack() {
             "Pack `tests/web` cannot take the Pack id web, which `acme/web` holds",
             "Pack `acme/adhoc` cannot take the Pack id adhoc, which the Engine reserves",
             "Pack `acme/dynamic` cannot take the Pack id dynamic, which the Engine reserves",
+            "Pack `acme/engine` cannot take the Pack id engine, which the Engine reserves",
         ]
     );
 }

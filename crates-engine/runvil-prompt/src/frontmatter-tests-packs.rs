@@ -142,6 +142,9 @@ fn a_reserved_pack_id_is_refused_from_any_vendor_naming_the_first_one_declared()
         ("[dynamic]", "dynamic"),
         ("[acme/dynamic]", "dynamic"),
         ("[web, runvil/dynamic]", "dynamic"),
+        ("[engine]", "engine"),
+        ("[acme/engine]", "engine"),
+        ("[web, runvil/engine]", "engine"),
         ("[dynamic, adhoc]", "dynamic"),
     ] {
         let error = parse_err(&prompt(&format!("uses: {entries}"), &[]));

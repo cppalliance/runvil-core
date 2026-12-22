@@ -493,7 +493,7 @@ The Pack wraps `rmcp`'s Streamable HTTP transport with a no-redirect `reqwest::C
 
 ### Plugins serve prelude and tool authoring help on demand via `RV_PACK_HELP`
 
-A Pack documents its Lua or native prelude in Markdown (up to 128 KiB, with headings starting at `#`) rather than repeating tool schemas, because the Harness synthesizes each tool's complete JSON schema directly from `Pack::tools`. Extra prompt-authoring notes for individual tools travel through `RV_PACK_HELP` (and `PackFactory::tool_help`) on the cold path when `Host::help` runs, keeping `RV_PLUGIN_LOAD`, `RV_PACK_NEW`, and `RV_PACK_RENDER` free of documentation overhead.
+A Pack documents its Lua or native prelude in Markdown (up to 128 KiB, with headings starting at `#`) rather than repeating tool schemas, because the Harness synthesizes each tool's complete JSON schema directly from `Pack::tools`. Extra prompt-authoring notes for individual tools travel through `RV_PACK_HELP` (and `PackFactory::tool_help`) on the cold path when `Host::help` runs, keeping `RV_PLUGIN_LOAD`, `RV_PACK_NEW`, and `RV_PACK_RENDER` free of documentation overhead. The Engine reserves the `engine` Pack id alongside `adhoc` and `dynamic` so `engine/language` and `engine/<global>` help topics never collide with any Plugin Pack.
 
 ## 10. Planned work
 

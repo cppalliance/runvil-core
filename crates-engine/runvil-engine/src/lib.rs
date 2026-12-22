@@ -33,6 +33,7 @@ pub use runvil_engine_types::seed::RunSeed;
 pub use runvil_engine_types::timestamp::Timestamp;
 pub use runvil_prompt::Prompt;
 pub use runvil_prompt::PromptFinder;
+pub use runvil_prompt::engine_global_docs;
 pub use runvil_prompt::engine_help;
 pub use runvil_runtime::Run;
 pub use runvil_runtime::RunLimits;

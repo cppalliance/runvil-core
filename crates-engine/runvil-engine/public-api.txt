@@ -273,6 +273,7 @@ pub const fn runvil_engine::RunSeed::from_bytes(bytes: [u8; 32]) -> runvil_engin
 pub const fn runvil_engine::Timestamp::from_unix_millis(millis: i64) -> Self
 pub const fn runvil_engine::Timestamp::unix_millis(self) -> i64
 pub const fn runvil_engine::effect::EffectId::get(self) -> u64
+pub const fn runvil_engine::engine_global_docs() -> &'static [(&'static str, &'static str)]
 pub const fn runvil_engine::engine_help() -> &'static str
 pub const fn runvil_engine::ids::RoundId::get(self) -> u64
 pub const fn runvil_engine::ids::RoundId::new(id: u64) -> Self

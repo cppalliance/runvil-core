@@ -381,7 +381,7 @@ The default of `record_stop` does nothing, so a recorder that only stores record
 
 ### `Host::help` synthesizes Markdown documentation on the cold path
 
-`Host::help` renders Markdown for any slice of `HelpScope` values (`Index`, `All`, `Engine`, or `Topic`), defaulting an empty slice to `Index`. The Engine supplies its static language reference through `engine_help`, each Pack supplies full tool JSON schemas through `Pack::tools`, and Plugins supply optional Lua/native prelude Markdown and per-tool authoring notes on demand through `PackFactory::help` and `PackFactory::tool_help` (`RV_PACK_HELP` across the C contract). Normal prompt runs copy no help bytes and leak no help text onto the heap, and headings inside Pack and tool Markdown shift down cleanly into the synthesized document without modifying fenced code blocks.
+`Host::help` renders Markdown for any slice of `HelpScope` values (`Index`, `All`, `Engine`, or `Topic`), defaulting an empty slice to `Index`. The Engine supplies its language overview and built-in global docs under the synthetic `engine` scope (`engine/language` and `engine/<global>`), each Pack supplies full tool JSON schemas through `Pack::tools`, and Plugins supply optional Lua/native prelude Markdown and per-tool authoring notes on demand through `PackFactory::help` and `PackFactory::tool_help` (`RV_PACK_HELP` across the C contract). Normal prompt runs copy no help bytes and leak no help text onto the heap, and headings inside Pack, Engine, and tool Markdown shift down cleanly into the synthesized document without modifying fenced code blocks.
 
 ## 7. Planned work
 

@@ -7,10 +7,16 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use runvil_engine::markdown::write_shifted;
-use runvil_engine::{Error, ErrorCode, ErrorFact, ToolInfo, engine_help};
+use runvil_engine::{Error, ErrorCode, ErrorFact, ToolInfo, engine_global_docs, engine_help};
 use serde_json::Value;
 
 use crate::packs::{Installed, Packs};
+
+/// Synthetic Pack name and FQN representing the Engine language and built-in
+/// Lua globals in help queries (`engine`, `runvil/engine`, `engine/<topic>`).
+const ENGINE_PACK_ID: &str = "engine";
+const ENGINE_PACK_FQN: &str = "runvil/engine";
+const ENGINE_LANG_TOPIC: &str = "language";
 
 /// A slice of documentation [`Host::help`](crate::Host::help) renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,9 +61,11 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
     };
 
     // Resolve and validate every requested scope up front so deduplication is
-    // order-independent (e.g. `[Engine, All]` or `[Topic("demo/echo"), Topic("demo")]`
-    // never duplicate overlapping sections) and unknown topics fail cleanly.
+    // order-independent (e.g. `[Engine, All]`, `[Topic("engine/var"), Engine]`,
+    // or `[Topic("demo/echo"), Topic("demo")]` never duplicate overlapping
+    // sections) and unknown topics fail cleanly.
     let mut wants_all = false;
+    let mut wants_engine = false;
     let mut requested_packs: BTreeSet<&'static str> = BTreeSet::new();
     let mut resolved = Vec::with_capacity(effective.len());
     for &scope in effective {
@@ -67,9 +75,17 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
                 resolved.push(ResolvedScope::All);
             }
             HelpScope::Index => resolved.push(ResolvedScope::Index),
-            HelpScope::Engine => resolved.push(ResolvedScope::Engine),
+            HelpScope::Engine => {
+                wants_engine = true;
+                resolved.push(ResolvedScope::Engine);
+            }
             HelpScope::Topic(topic) => {
-                if let Some(installed) = find_pack(packs, topic) {
+                if topic == ENGINE_PACK_FQN {
+                    wants_engine = true;
+                    resolved.push(ResolvedScope::Engine);
+                } else if let Some((name, body)) = find_engine_topic(topic) {
+                    resolved.push(ResolvedScope::EngineTopic(name, body));
+                } else if let Some(installed) = find_pack(packs, topic) {
                     requested_packs.insert(installed.info.fqn);
                     resolved.push(ResolvedScope::Pack(installed));
                 } else if let Some((installed, tool)) = find_tool(packs, topic)? {
@@ -85,6 +101,7 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
     let mut emitted_all = false;
     let mut emitted_index = false;
     let mut emitted_engine = false;
+    let mut emitted_engine_topics: BTreeSet<&'static str> = BTreeSet::new();
     let mut emitted_packs: BTreeSet<&'static str> = BTreeSet::new();
     let mut emitted_tools: BTreeSet<String> = BTreeSet::new();
 
@@ -112,8 +129,14 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
                 }
                 emitted_engine = true;
                 push_section_break(&mut out);
-                out.push_str(engine_help().trim_end());
-                out.push('\n');
+                write_engine_pack(&mut out);
+            }
+            ResolvedScope::EngineTopic(name, body) => {
+                if wants_all || wants_engine || !emitted_engine_topics.insert(name) {
+                    continue;
+                }
+                push_section_break(&mut out);
+                write_engine_topic(name, body, 1, &mut out);
             }
             ResolvedScope::Pack(installed) => {
                 if wants_all || !emitted_packs.insert(installed.info.fqn) {
@@ -144,6 +167,7 @@ enum ResolvedScope<'a> {
     Index,
     All,
     Engine,
+    EngineTopic(&'static str, &'static str),
     Pack(&'a Installed),
     Tool(&'a Installed, ToolInfo),
 }
@@ -160,7 +184,7 @@ fn push_section_break(out: &mut String) {
 
 /// Writes the compact master index card for all scopes on this Host.
 fn write_index(packs: &Packs, out: &mut String) {
-    let engine_bytes = engine_help().len();
+    let engine_bytes = estimate_engine_bytes();
     let mut pack_summaries = Vec::new();
     let mut total_pack_bytes = 0usize;
 
@@ -177,20 +201,28 @@ fn write_index(packs: &Packs, out: &mut String) {
     let _ = writeln!(out, "# Runvil Help Index\n");
     let _ = writeln!(
         out,
-        "Request one or more scopes in a single query (`index`, `all`, `engine`, `<pack>`, `<vendor>/<pack>`, or `<pack>/<tool>`).\n"
+        "Request one or more scopes in a single query (`index`, `all`, `engine`, `engine/<topic>`, `<pack>`, `<vendor>/<pack>`, or `<pack>/<tool>`).\n"
     );
     let _ = writeln!(out, "## Built-in Scopes\n");
     let _ = writeln!(
         out,
-        "- `engine` (~{}) - Prompt language syntax, frontmatter, sections, Lua fences, and built-in globals",
-        format_bytes(engine_bytes)
-    );
-    let _ = writeln!(
-        out,
-        "- `all` (~{}) - Complete manual (Engine reference plus every installed Pack, tool JSON schema, and prelude)",
+        "- `all` (~{}) - Complete manual (full `engine` reference plus every installed Pack, tool JSON schema, and prelude)",
         format_bytes(approx_all)
     );
-    let _ = writeln!(out, "- `index` - This compact scope directory\n");
+    let _ = writeln!(out, "- `index` - This compact scope directory");
+    let _ = writeln!(
+        out,
+        "- `{ENGINE_PACK_FQN}` (request `engine`, built-in - never declared in `uses:`, ~{}) - Prompt language syntax (~{}) and all {} built-in Lua globals",
+        format_bytes(engine_bytes),
+        format_bytes(engine_help().len()),
+        engine_global_docs().len()
+    );
+    let mut engine_topics = Vec::with_capacity(1 + engine_global_docs().len());
+    engine_topics.push(format!("`{ENGINE_PACK_ID}/{ENGINE_LANG_TOPIC}`"));
+    for (name, _) in engine_global_docs() {
+        engine_topics.push(format!("`{ENGINE_PACK_ID}/{name}`"));
+    }
+    let _ = writeln!(out, "  - Topics: {}\n", engine_topics.join(", "));
     let _ = writeln!(out, "## Installed Packs\n");
 
     for (installed, tools_result, has_prelude, approx) in pack_summaries {
@@ -226,17 +258,41 @@ fn write_index(packs: &Packs, out: &mut String) {
     }
 }
 
-/// Writes the complete manual: Engine language reference followed by every
+/// Writes the complete manual: synthetic `engine` Pack followed by every
 /// installed Pack.
 fn write_all(packs: &Packs, out: &mut String) {
-    out.push_str(engine_help().trim_end());
-    out.push_str("\n\n---\n\n## Installed Packs\n\n");
+    write_engine_pack(out);
+    out.push_str("\n---\n\n## Installed Packs\n\n");
     out.push_str(
         "Declare a Pack in frontmatter under `uses:` to require it and load its prelude.\n",
     );
     for installed in packs.entries() {
         out.push('\n');
         write_pack(installed, 3, out);
+    }
+}
+
+/// Writes the full synthetic `engine` Pack (`engine/language` plus every
+/// `engine/<global>` reference).
+fn write_engine_pack(out: &mut String) {
+    let _ = writeln!(
+        out,
+        "# `{ENGINE_PACK_FQN}` (built-in prompt language & Lua globals)\n"
+    );
+    write_engine_topic(ENGINE_LANG_TOPIC, engine_help(), 2, out);
+    for &(name, body) in engine_global_docs() {
+        out.push('\n');
+        write_engine_topic(name, body, 2, out);
+    }
+}
+
+/// Writes one `engine/<topic>` section starting at `heading_level` (1..=6).
+fn write_engine_topic(name: &str, body: &str, heading_level: u8, out: &mut String) {
+    write_hashes(heading_level, out);
+    let _ = writeln!(out, " `{ENGINE_PACK_ID}/{name}`\n");
+    write_shifted(body.trim_end(), heading_level, out);
+    if !out.ends_with('\n') {
+        out.push('\n');
     }
 }
 
@@ -360,6 +416,27 @@ fn tool_flags(tool: &ToolInfo) -> Vec<&'static str> {
         flags.push("model-only");
     }
     flags
+}
+
+/// Finds a synthetic `engine/<topic>` documentation page.
+fn find_engine_topic(topic: &str) -> Option<(&'static str, &'static str)> {
+    let name = topic.strip_prefix("engine/")?;
+    if name == ENGINE_LANG_TOPIC {
+        return Some((ENGINE_LANG_TOPIC, engine_help()));
+    }
+    engine_global_docs()
+        .iter()
+        .copied()
+        .find(|&(global, _)| global == name)
+}
+
+/// Estimates the rendered byte length of the synthetic `engine` section.
+fn estimate_engine_bytes() -> usize {
+    let mut bytes = engine_help().len() + 96;
+    for &(name, body) in engine_global_docs() {
+        bytes += name.len() + body.len() + 24;
+    }
+    bytes
 }
 
 /// Finds an installed Pack by exact FQN (`"runvil/web"`) or Pack id (`"web"`).
@@ -526,7 +603,7 @@ fn unknown_topic_error(packs: &Packs, topic: &str) -> Error {
         valid.push(installed.id.to_string());
     }
     let prose = format!(
-        "unknown help scope `{topic}`; valid scopes are {}, a Pack FQN (`vendor/pack`), or a tool id (`pack/tool`)",
+        "unknown help scope `{topic}`; valid scopes are {}, an Engine topic (`engine/<name>`), a Pack FQN (`vendor/pack`), or a tool id (`pack/tool`)",
         valid.join(", ")
     );
     let mut error = Error::new(ErrorCode::InvalidValue, prose.clone(), prose);
@@ -539,7 +616,9 @@ mod tests {
     use std::borrow::Cow;
     use std::sync::Arc;
 
-    use runvil_engine::{BoxFuture, Error, ErrorCode, ToolInfo, ToolOutput, engine_help};
+    use runvil_engine::{
+        BoxFuture, Error, ErrorCode, ToolInfo, ToolOutput, engine_global_docs, engine_help,
+    };
     use runvil_plugin::{Pack, PackFactory, PackId, PackInfo, ToolContext};
     use serde_json::{Value, json};
 
@@ -604,20 +683,28 @@ mod tests {
     }
 
     #[test]
-    fn empty_scopes_returns_master_index_with_pack_and_tools() {
+    fn empty_scopes_returns_master_index_with_engine_topics_pack_and_tools() {
         let host = host_with_demo();
         let index = host.help(&[]).expect("index renders");
         assert!(index.contains("# Runvil Help Index"));
+        assert!(index.contains("`runvil/engine` (request `engine`"));
+        assert!(index.contains("`engine/language`"));
+        assert!(index.contains("`engine/tools`"));
+        assert!(index.contains("`engine/var`"));
         assert!(index.contains("`acme/demo` (`uses: demo`"));
         assert!(index.contains("`demo/echo`"));
         assert!(index.contains("Prelude docs: yes"));
     }
 
     #[test]
-    fn all_includes_engine_full_schema_tool_notes_and_shifted_prelude() {
+    fn all_includes_engine_globals_full_schema_tool_notes_and_shifted_prelude() {
         let host = host_with_demo();
         let full = host.help(&[HelpScope::All]).expect("all renders");
-        assert!(full.contains(engine_help().trim_end()));
+        assert!(full.contains("# `runvil/engine` (built-in prompt language & Lua globals)"));
+        assert!(full.contains("## `engine/language`"));
+        assert!(full.contains("### Runvil Prompt Language Reference"));
+        assert!(full.contains("## `engine/tools`"));
+        assert!(full.contains("tools.offer"));
         assert!(full.contains("### `acme/demo` (`uses: demo`)"));
         assert!(full.contains("`demo/echo` (wire name: `Echo`)"));
         assert!(full.contains("\"required\": [\n    \"text\"\n  ]"));
@@ -629,8 +716,36 @@ mod tests {
     }
 
     #[test]
-    fn subset_queries_support_pack_id_fqn_tool_id_and_multi_scope_batching() {
+    fn subset_queries_support_engine_topics_pack_id_fqn_tool_id_and_multi_scope_batching() {
         let host = host_with_demo();
+        let engine_full = host.help(&[HelpScope::Engine]).expect("engine scope");
+        let engine_fqn = host
+            .help(&[HelpScope::from("runvil/engine")])
+            .expect("engine by fqn");
+        assert_eq!(engine_full, engine_fqn);
+        assert!(engine_full.contains("## `engine/language`"));
+        for &(global, _) in engine_global_docs() {
+            assert!(
+                engine_full.contains(&format!("## `engine/{global}`")),
+                "missing engine/{global}"
+            );
+        }
+
+        let lang_only = host
+            .help(&[HelpScope::from("engine/language")])
+            .expect("engine/language");
+        assert!(lang_only.starts_with("# `engine/language`"));
+        assert!(lang_only.contains("## Runvil Prompt Language Reference"));
+        assert!(!lang_only.contains("## `engine/tools`"));
+        assert!(!engine_help().is_empty());
+
+        let engine_tools = host
+            .help(&[HelpScope::from("engine/tools")])
+            .expect("engine/tools");
+        assert!(engine_tools.starts_with("# `engine/tools`"));
+        assert!(engine_tools.contains("tools.offer"));
+        assert!(!engine_tools.contains("```json\n{\n  \"properties\""));
+
         let pack_by_id = host.help(&[HelpScope::from("demo")]).expect("pack by id");
         let pack_by_fqn = host
             .help(&[HelpScope::from("acme/demo")])
@@ -639,12 +754,12 @@ mod tests {
         assert!(pack_by_id.starts_with("# `acme/demo` (`uses: demo`)"));
         assert!(pack_by_id.contains("### Demo Prelude"));
 
-        let tool_only = host
+        let echo_only = host
             .help(&[HelpScope::from("demo/echo")])
             .expect("tool by lua id");
-        assert!(tool_only.starts_with("# `demo/echo` (wire name: `Echo`)"));
-        assert!(tool_only.contains("Returns the exact input string."));
-        assert!(!tool_only.contains("Demo Prelude"));
+        assert!(echo_only.starts_with("# `demo/echo` (wire name: `Echo`)"));
+        assert!(echo_only.contains("Returns the exact input string."));
+        assert!(!echo_only.contains("Demo Prelude"));
 
         let combined = host
             .help(&[
@@ -655,7 +770,7 @@ mod tests {
             .expect("batched scopes");
         assert_eq!(
             combined
-                .matches("# Runvil Prompt Language Reference")
+                .matches("### Runvil Prompt Language Reference")
                 .count(),
             1,
             "duplicate scopes are deduplicated"
@@ -666,12 +781,15 @@ mod tests {
     #[test]
     fn unknown_scope_returns_invalid_value_listing_valid_scopes() {
         let host = host_with_demo();
-        let err = host
-            .help(&[HelpScope::from("nonexistent")])
-            .expect_err("unknown scope fails");
-        assert_eq!(err.code, ErrorCode::InvalidValue);
-        assert!(err.prose.contains("nonexistent"));
-        assert!(err.prose.contains("demo"));
+        for bad in ["nonexistent", "engine/nonexistent"] {
+            let err = host
+                .help(&[HelpScope::from(bad)])
+                .expect_err("unknown scope fails");
+            assert_eq!(err.code, ErrorCode::InvalidValue);
+            assert!(err.prose.contains(bad));
+            assert!(err.prose.contains("engine"));
+            assert!(err.prose.contains("demo"));
+        }
     }
 
     #[test]
@@ -682,7 +800,7 @@ mod tests {
             .expect("engine then all");
         assert_eq!(
             engine_then_all
-                .matches("# Runvil Prompt Language Reference")
+                .matches("### Runvil Prompt Language Reference")
                 .count(),
             1
         );
@@ -692,6 +810,17 @@ mod tests {
                 .count(),
             1
         );
+
+        let global_then_engine = host
+            .help(&[HelpScope::from("engine/var"), HelpScope::Engine])
+            .expect("global then engine");
+        assert_eq!(global_then_engine.matches("## `engine/var`").count(), 1);
+        assert!(!global_then_engine.starts_with("# `engine/var`"));
+
+        let duplicate_globals = host
+            .help(&[HelpScope::from("engine/var"), HelpScope::from("engine/var")])
+            .expect("duplicate globals");
+        assert_eq!(duplicate_globals.matches("# `engine/var`").count(), 1);
 
         let tool_then_pack = host
             .help(&[HelpScope::from("demo/echo"), HelpScope::from("demo")])
