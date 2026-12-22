@@ -71,11 +71,18 @@ use crate::performers::panic_message;
 /// a human. Neither offers tools or has a prelude. A run holds
 /// `runvil/user` only when its setup has a user.
 pub(crate) const BUILTIN: [PackInfo; 2] = [
-    PackInfo::new("runvil/subagents").description(
-        "Reserves the subagents name for the Engine's subagent tools, which are not built yet",
-    ),
+    PackInfo::new("runvil/subagents")
+        .description(
+            "Reserves the subagents name for the Engine's subagent tools, which are not built yet",
+        )
+        .help(
+            "# `runvil/subagents`\n\nReserved Pack name for future Engine subagent tools. Declaring `uses: [subagents]` succeeds, but this Pack currently offers no tools or prelude globals.\n",
+        ),
     PackInfo::new("runvil/user")
-        .description("Marks a prompt that needs a human; only a run with a user holds it"),
+        .description("Marks a prompt that needs a human; only a run with a user holds it")
+        .help(
+            "# `runvil/user`\n\nDeclare `uses: [user]` in frontmatter when a prompt expects interactive human messages delivered to the main chain via `tasks.receive()`. Runs launched without an interactive user mark `runvil/user` unavailable.\n",
+        ),
 ];
 
 /// The instance of a built-in Pack, which offers no tools; see [`BUILTIN`].
@@ -129,10 +136,10 @@ pub(crate) struct Packs {
 
 /// One installed Pack: its Pack id, its `PackInfo`, and its factory or
 /// the reason it was inserted unavailable.
-struct Installed {
-    id: PackId,
-    info: PackInfo,
-    factory: Result<Arc<dyn PackFactory>, String>,
+pub(crate) struct Installed {
+    pub(crate) id: PackId,
+    pub(crate) info: PackInfo,
+    pub(crate) factory: Result<Arc<dyn PackFactory>, String>,
 }
 
 /// One `uses:` entry a run reads, and the prompt that declares it.
@@ -216,6 +223,12 @@ impl Packs {
     /// included, in FQN order.
     pub(crate) fn list(&self) -> impl Iterator<Item = &PackInfo> {
         self.installed.values().map(|installed| &installed.info)
+    }
+
+    /// Every installed Pack entry (id, metadata, and factory/reason), in FQN
+    /// order, for cold-path help rendering.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Installed> {
+        self.installed.values()
     }
 
     /// Picks the Packs a run of `prompt` holds, makes

@@ -388,3 +388,31 @@ fn the_host_keeps_one_report_for_each_step_in_the_order_written() {
     drop(host);
     remove(&dir);
 }
+
+#[test]
+fn host_help_reads_prelude_and_tool_notes_from_library_plugin_via_rv_pack_help() {
+    let dir = scratch("host_help_reads_prelude_and_tool_notes_from_library_plugin");
+    let lib = copy_fixture(&dir, "help_plugin");
+    let host = builder().with_plugin_file(&lib).build();
+
+    let index = host.help(&[]).expect("index renders");
+    assert!(index.contains("`fixture/test` (`uses: test`"));
+    assert!(index.contains("`test/hello`"));
+    assert!(index.contains("Prelude docs: yes"));
+
+    let pack_md = host
+        .help(&[runvil::HelpScope::from("test")])
+        .expect("pack help renders");
+    assert!(pack_md.contains("### Fixture Prelude"));
+    assert!(pack_md.contains("Provides test fixture documentation."));
+    assert!(pack_md.contains("Returns a greeting from the test fixture."));
+
+    let tool_md = host
+        .help(&[runvil::HelpScope::from("test/hello")])
+        .expect("tool help renders");
+    assert!(tool_md.starts_with("# `test/hello`"));
+    assert!(tool_md.contains("Returns a greeting from the test fixture."));
+
+    drop(host);
+    remove(&dir);
+}

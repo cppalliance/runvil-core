@@ -21,13 +21,13 @@ runvil-lua = { path = "crates-engine/runvil-lua" }
 runvil-markdown = { path = "crates-engine/runvil-markdown" }
 runvil-prompt = { path = "crates-engine/runvil-prompt" }
 runvil-vfs = { path = "crates-engine/runvil-vfs" }
-# The C Plugin contract, version 0.10, from its own repository, pinned by
+# The C Plugin contract, version 0.11, from its own repository, pinned by
 # commit. `version` beside `git` keeps cargo-deny's wildcard check quiet.
 # The crate sets `links`, so Cargo refuses two commits of the contract in
 # one build: a Host that also names `runvil-plugin-sdk`, or a Plugin built
 # on it, pins this same commit.
-runvil-plugin-sys = { version = "0.10.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "626bd548706a1ab05b4eea5d218a5ad3723642ed" }
-runvil-plugin-sdk = { version = "0.10.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "626bd548706a1ab05b4eea5d218a5ad3723642ed" }
+runvil-plugin-sys = { version = "0.11.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "f962f49bb090d786df985c78e51b75c67770a9b1" }
+runvil-plugin-sdk = { version = "0.11.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "f962f49bb090d786df985c78e51b75c67770a9b1" }
 runvil = { path = "crates-harness/runvil" }
 harness-runner = { path = "crates-harness/harness-runner" }
 harness-plugin-loader = { path = "crates-harness/harness-plugin-loader" }

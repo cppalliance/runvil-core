@@ -273,6 +273,7 @@ pub const fn runvil_engine::RunSeed::from_bytes(bytes: [u8; 32]) -> runvil_engin
 pub const fn runvil_engine::Timestamp::from_unix_millis(millis: i64) -> Self
 pub const fn runvil_engine::Timestamp::unix_millis(self) -> i64
 pub const fn runvil_engine::effect::EffectId::get(self) -> u64
+pub const fn runvil_engine::engine_help() -> &'static str
 pub const fn runvil_engine::ids::RoundId::get(self) -> u64
 pub const fn runvil_engine::ids::RoundId::new(id: u64) -> Self
 pub const fn runvil_engine::model::ModelKind::as_str(self) -> &'static str
@@ -404,6 +405,7 @@ pub fn runvil_engine::ids::ChainId::entry(&self, index: u32) -> alloc::string::S
 pub fn runvil_engine::ids::ChainId::root() -> Self
 pub fn runvil_engine::ids::Provenance::new(task: runvil_engine::ids::TaskId, seq: u32) -> runvil_engine::ids::Provenance
 pub fn runvil_engine::make_tool_error(code: runvil_engine::ErrorCode, text: impl core::convert::Into<alloc::string::String>) -> runvil_engine::Error
+pub fn runvil_engine::markdown::write_shifted(text: &str, delta: u8, out: &mut alloc::string::String)
 pub fn runvil_engine::metrics::CallMetrics::new() -> runvil_engine::metrics::CallMetrics
 pub fn runvil_engine::metrics::CallMetrics::with_client(self, client: core::option::Option<runvil_engine::metrics::ClientTiming>) -> runvil_engine::metrics::CallMetrics
 pub fn runvil_engine::metrics::CallMetrics::with_llama(self, llama: core::option::Option<runvil_engine::metrics::LlamaTimings>) -> runvil_engine::metrics::CallMetrics
@@ -634,6 +636,7 @@ pub mod runvil_engine::cancel
 pub mod runvil_engine::effect
 pub mod runvil_engine::event
 pub mod runvil_engine::ids
+pub mod runvil_engine::markdown
 pub mod runvil_engine::metrics
 pub mod runvil_engine::model
 pub mod runvil_engine::packs

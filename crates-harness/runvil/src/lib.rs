@@ -46,6 +46,7 @@
 //! The crate's `run-prompt` example runs one prompt from start to end.
 
 pub use harness_runner::Harness;
+pub use harness_runner::HelpScope;
 pub use harness_runner::Host;
 pub use harness_runner::HostBuilder;
 pub use harness_runner::RunControl;
@@ -60,6 +61,7 @@ pub use runvil_engine::PromptFinder;
 pub use runvil_engine::RunLimits;
 pub use runvil_engine::RunSeed;
 pub use runvil_engine::Timestamp;
+pub use runvil_engine::engine_help;
 
 /* Universal Error types
 */

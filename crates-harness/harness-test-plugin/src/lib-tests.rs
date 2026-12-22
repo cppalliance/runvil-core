@@ -792,8 +792,9 @@ fn the_verbs_and_the_version_keep_their_numbers() {
     assert_eq!(RV_TOOL_CALL, 5);
     assert_eq!(RV_TOOL_CANCEL, 6);
     assert_eq!(RV_PACK_RENDER, 7);
+    assert_eq!(RV_PACK_HELP, 9);
     assert_eq!(RV_API_MAJOR, 0);
-    assert_eq!(RV_API_MINOR, 10);
+    assert_eq!(RV_API_MINOR, 11);
     assert_eq!(RV_CALLER_MODEL, 0);
     assert_eq!(RV_CALLER_SCRIPT, 1);
 }

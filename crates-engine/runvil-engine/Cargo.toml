@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 runvil-types.workspace = true
 runvil-lua.workspace = true
+runvil-markdown.workspace = true
 runvil-prompt.workspace = true
 runvil-runtime.workspace = true
 runvil-engine-types.workspace = true

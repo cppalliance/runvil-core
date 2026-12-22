@@ -112,10 +112,13 @@ mod dynamic;
 mod entry;
 mod server;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use runvil_plugin::{Error, ErrorCode, Pack, PackId, PackInfo, PackRegistry, make_tool_error};
+use runvil_plugin::{
+    Error, ErrorCode, Pack, PackFactory, PackId, PackInfo, PackRegistry, make_tool_error,
+};
 use serde_json::{Map, Value};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -194,11 +197,45 @@ pub fn install(packs: &mut PackRegistry, servers: Value, runtime: Handle) -> Res
         namespaces.insert(server, srv);
     }
     let namespaces = Arc::new(namespaces);
-    packs.insert(MCP, move |id: &PackId| {
+    packs.insert(
+        MCP,
+        McpFactory {
+            namespaces,
+            runtime,
+        },
+    )
+}
+
+/// [`PackFactory`] for `runvil/mcp`, serving both per-run instances and
+/// cold-path per-tool authoring notes.
+struct McpFactory {
+    namespaces: Arc<BTreeMap<String, Server>>,
+    runtime: Handle,
+}
+
+impl PackFactory for McpFactory {
+    fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
         Ok(Arc::new(Mcp::new(
             id,
-            Arc::clone(&namespaces),
-            Handle::clone(&runtime),
+            Arc::clone(&self.namespaces),
+            Handle::clone(&self.runtime),
         )?) as Arc<dyn Pack>)
-    })
+    }
+
+    fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
+        let notes = match tool {
+            "get_dynamic_tools" => {
+                "- Call from Lua with `tools.call(\"mcp/get_dynamic_tools\", {})` to list all namespaces, server status (`ready`, `loading`, or `error`), and tool names, then pass `{ namespace = \"...\" }` or `{ namespace = \"...\", toolName = \"...\" }` for full input schemas.\n\
+                 - Marked `describes_tools`: Lua scripts receive raw JSON text suitable for `json.decode`, while model rounds receive untrusted-envelope wrapped output.\n\
+                 - Namespace and tool names must match the configured server entry and advertised tool name exactly; passing `toolName` without `namespace` fails."
+            }
+            "call_dynamic_tool" => {
+                "- Call from Lua with `tools.call(\"mcp/call_dynamic_tool\", { namespace = \"...\", toolName = \"...\", arguments = { ... } })`; `arguments` defaults to `{}`.\n\
+                 - Lua script calls receive trusted text without an untrusted envelope; model rounds receive untrusted-envelope wrapped output.\n\
+                 - Returns joined text blocks and embedded text resources; non-text resources become placeholders such as `[image omitted: image/png]` or `[resource: <uri>]`. Calls time out after 5 minutes; servers still in `loading` or `error` fail immediately."
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Cow::Borrowed(notes)))
+    }
 }

@@ -10,8 +10,8 @@ use std::slice;
 
 use runvil_plugin::{Error, ToolInfo, ToolOutput, VfsOp};
 use runvil_plugin_sys::{
-    RV_ERR_MISUSE, RV_ERR_REFUSED, RV_MAX_LINE, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER,
-    RV_PLUGIN_LOAD, RvStatus, RvStr, RvVerb,
+    RV_ERR_MISUSE, RV_ERR_REFUSED, RV_MAX_LINE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN,
+    RV_PACK_RENDER, RV_PLUGIN_LOAD, RvStatus, RvStr, RvVerb,
 };
 
 #[cfg(test)]
@@ -42,6 +42,8 @@ pub(crate) struct Session {
     pub(crate) packs: Vec<(String, String, String)>,
     /// The tools an `RV_PACK_NEW` or an `RV_PACK_RENDER` added, in order.
     pub(crate) tools: Vec<ToolInfo>,
+    /// The Markdown help text an `RV_PACK_HELP` call supplied.
+    pub(crate) help: Option<String>,
     /// The result a step finished its call with.
     pub(crate) result: Option<Result<ToolOutput, Error>>,
     /// The file request a step made: the one operation a file function
@@ -58,6 +60,7 @@ impl Session {
             described: None,
             packs: Vec::new(),
             tools: Vec::new(),
+            help: None,
             result: None,
             request: None,
         }
@@ -136,6 +139,10 @@ pub(crate) fn answer(
         RV_PACK_OPEN => (
             "an open function was handed a ctx other than the open RV_PACK_OPEN call's",
             "an open function was called outside RV_PACK_OPEN",
+        ),
+        RV_PACK_HELP => (
+            "a help function was handed a ctx other than the open RV_PACK_HELP call's",
+            "a help function was called outside RV_PACK_HELP",
         ),
         _ => (
             "a tool call function was handed a ctx other than the open RV_TOOL_CALL step's",

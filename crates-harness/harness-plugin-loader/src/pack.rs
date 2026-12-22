@@ -3,6 +3,7 @@
 //! RV_PACK_RENDER's `RvPackRenderArgs` carry, and the senders of
 //! RV_PACK_NEW, RV_PACK_RENDER, and RV_PACK_DELETE.
 
+use std::borrow::Cow;
 use std::ffi::c_void;
 use std::mem;
 use std::ptr;
@@ -10,13 +11,13 @@ use std::sync::Arc;
 
 use runvil_plugin::detail::NativePrelude;
 use runvil_plugin::{
-    BoxFuture, Error, ErrorCode, ModelInfo, Pack, PackId, RenderContext, ThinkingMode, ToolContext,
-    ToolId, ToolInfo, ToolOutput, make_tool_error,
+    BoxFuture, Error, ErrorCode, ModelInfo, Pack, PackFactory, PackId, RenderContext, ThinkingMode,
+    ToolContext, ToolId, ToolInfo, ToolOutput, make_tool_error,
 };
 use runvil_plugin_sys::{
-    RV_ERR_UNSUPPORTED, RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK, RV_PACK_DELETE,
-    RV_PACK_NEW, RV_PACK_RENDER, RvCall, RvPackNewArgs, RvPackRenderArgs, RvStatus, RvToolInfo,
-    RvVerb,
+    RV_ERR_UNSUPPORTED, RV_MAX_HELP, RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK,
+    RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_RENDER, RvCall, RvPackHelpArgs,
+    RvPackNewArgs, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo, RvVerb,
 };
 use serde_json::{Value, json};
 
@@ -30,6 +31,34 @@ mod tests;
 
 const TOOL_INFO: Shape = shape!("add_tool", "info", "RvToolInfo");
 const TOOL_JSON: Field = field!("the tool's JSON", 262_144, RV_MAX_TOOL_JSON);
+const HELP_TEXT: Field = field!("the help text", 131_072, RV_MAX_HELP);
+
+/// A [`PackFactory`] backed by a loaded C-contract [`Plugin`] for one Pack
+/// FQN, forwarding both `RV_PACK_NEW` and cold-path `RV_PACK_HELP`.
+pub(crate) struct EntryPackFactory {
+    plugin: Arc<Plugin>,
+    fqn: &'static str,
+}
+
+impl EntryPackFactory {
+    pub(crate) fn new(plugin: Arc<Plugin>, fqn: &'static str) -> Self {
+        Self { plugin, fqn }
+    }
+}
+
+impl PackFactory for EntryPackFactory {
+    fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
+        new_pack(&self.plugin, self.fqn, id)
+    }
+
+    fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
+        send_pack_help(&self.plugin, self.fqn, "").map(|text| text.map(Cow::Owned))
+    }
+
+    fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
+        send_pack_help(&self.plugin, self.fqn, tool).map(|text| text.map(Cow::Owned))
+    }
+}
 
 /// Sends RV_PACK_NEW for `pack` on `plugin` and makes the run's instance
 /// from the tools the Plugin added.
@@ -441,4 +470,60 @@ fn send_pack_new(plugin: &Plugin, pack: &str) -> Result<(*mut c_void, Vec<ToolIn
         )));
     }
     Ok((call.pack_run, mem::take(&mut session.tools)))
+}
+
+/// Records the Markdown help text a Plugin passes to `set_help` during
+/// `RV_PACK_HELP`, once and validated against `RV_MAX_HELP`.
+unsafe extern "C" fn set_help(ctx: *mut c_void, help: RvStr) -> RvStatus {
+    answer(ctx, RV_PACK_HELP, |session| {
+        if session.help.is_some() {
+            return Err("set_help was called twice");
+        }
+        // SAFETY: the contract makes `help` valid for its length during this call.
+        session.help = Some(unsafe { HELP_TEXT.read(help) }?);
+        Ok(RV_OK)
+    })
+}
+
+/// Sends `RV_PACK_HELP` for `(pack, tool)` on `plugin` without making a Pack
+/// instance. Returns `Ok(None)` when the Plugin answers `RV_ERR_UNSUPPORTED`
+/// or supplies empty help text.
+fn send_pack_help(plugin: &Plugin, pack: &str, tool: &str) -> Result<Option<String>, Error> {
+    let mut call = new_call(RV_PACK_HELP, plugin.instance.plugin);
+    let (status, mut session) = session::open(RV_PACK_HELP, |ctx| {
+        let args = RvPackHelpArgs {
+            size: size_field::<RvPackHelpArgs>(),
+            reserved: 0,
+            ctx,
+            pack: rv_str(pack),
+            tool: rv_str(tool),
+            refuse: session::refuse::<RV_PACK_HELP>,
+            set_help,
+        };
+        call.args = (&raw const args).cast();
+        // SAFETY: inserting the Plugin required its entry point to follow
+        // the contract and not unwind, `call` is a live `RvCall` that
+        // nothing else uses, and its `args` is live for the call.
+        unsafe { (plugin.instance.entry)(&raw mut call) }
+    });
+    if status == RV_ERR_UNSUPPORTED && session.refusal.is_none() && session.misuse.is_none() {
+        return Ok(None);
+    }
+    let failed = |message: String| make_tool_error(ErrorCode::ToolOther, message);
+    if let Some(reason) = session.refusal.take() {
+        return Err(failed(reason));
+    }
+    if let Some(misuse) = session.misuse.take() {
+        return Err(failed(format!(
+            "the Plugin {} misused the help functions: {misuse}",
+            plugin.name()
+        )));
+    }
+    if status != RV_OK {
+        return Err(failed(format!(
+            "the Plugin {} answered RV_PACK_HELP with status {status}",
+            plugin.name()
+        )));
+    }
+    Ok(session.help.take().filter(|text| !text.is_empty()))
 }

@@ -737,7 +737,7 @@ impl PluginReport {
                 info = info.prelude(String::leak(lua_prelude));
             }
             let owner = Arc::clone(&plugin);
-            let factory = move |id: &PackId| crate::pack::new_pack(&owner, fqn, id);
+            let factory = crate::pack::EntryPackFactory::new(owner, fqn);
             if let Err(refusal) = packs.insert(info, factory) {
                 let mut error = make_load_error(
                     "pack",

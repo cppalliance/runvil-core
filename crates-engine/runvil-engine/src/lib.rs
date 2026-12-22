@@ -33,6 +33,7 @@ pub use runvil_engine_types::seed::RunSeed;
 pub use runvil_engine_types::timestamp::Timestamp;
 pub use runvil_prompt::Prompt;
 pub use runvil_prompt::PromptFinder;
+pub use runvil_prompt::engine_help;
 pub use runvil_runtime::Run;
 pub use runvil_runtime::RunLimits;
 pub use runvil_runtime::RunParams;
@@ -201,4 +202,10 @@ pub mod metrics {
     pub use runvil_engine_types::metrics::ToolCallEvent;
     pub use runvil_engine_types::metrics::Usage;
     pub use runvil_engine_types::metrics::VllmMetrics;
+}
+
+pub mod markdown {
+    //! Markdown helpers shared with the Harness.
+
+    pub use runvil_markdown::write_shifted;
 }

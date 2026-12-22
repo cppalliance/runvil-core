@@ -33,6 +33,126 @@ fn source_bytes(blocks: &[Block]) -> usize {
         .sum()
 }
 
+/// Writes Markdown `text` directly into `out`, shifting every top-level
+/// heading down by `delta` levels (clamped at level 6) while leaving fenced
+/// code blocks and all other Markdown intact.
+pub fn write_shifted(text: &str, delta: u8, out: &mut String) {
+    if text.is_empty() {
+        return;
+    }
+    if delta == 0 {
+        out.push_str(text);
+        return;
+    }
+    let blocks = crate::parse_body(text, 1);
+    write_shifted_blocks(&blocks, delta, out);
+}
+
+/// Recursively writes `blocks` into `out` with headings shifted by `delta`.
+fn write_shifted_blocks(blocks: &[Block], delta: u8, out: &mut String) {
+    for block in blocks {
+        match block {
+            Block::Section {
+                source,
+                level,
+                title,
+                blocks,
+                ..
+            } => {
+                let new_level = level.saturating_add(delta).min(6);
+                write_shifted_heading(source, new_level, title, out);
+                write_shifted_blocks(blocks, delta, out);
+            }
+            _ => out.push_str(block.source()),
+        }
+    }
+}
+
+/// Writes one heading's `source` at `new_level` (1..=6), preserving leading
+/// and trailing blank lines and inline heading Markdown.
+fn write_shifted_heading(source: &str, new_level: u8, title: &str, out: &mut String) {
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let first = lines
+        .iter()
+        .position(|line| !is_blank(Some(line)))
+        .unwrap_or(lines.len());
+    for line in &lines[..first] {
+        out.push_str(line);
+    }
+    let rest = &lines[first..];
+    let last_non_blank = rest
+        .iter()
+        .rposition(|line| !is_blank(Some(line)))
+        .map_or(0, |idx| idx + 1);
+    let heading_lines = &rest[..last_non_blank];
+    let trailing_blanks = &rest[last_non_blank..];
+
+    let had_newline = heading_lines
+        .last()
+        .is_some_and(|line| line.ends_with('\n'));
+    let content = extract_heading_text(heading_lines, title);
+    for _ in 0..new_level {
+        out.push('#');
+    }
+    if !content.is_empty() {
+        out.push(' ');
+        out.push_str(&content);
+    }
+    if had_newline || !trailing_blanks.is_empty() {
+        out.push('\n');
+    }
+    for line in trailing_blanks {
+        out.push_str(line);
+    }
+}
+
+/// Extracts the inline Markdown text of an ATX or setext heading's lines,
+/// falling back to `title` if empty.
+fn extract_heading_text(heading_lines: &[&str], title: &str) -> String {
+    let Some(first_raw) = heading_lines.first() else {
+        return title.to_owned();
+    };
+    let trimmed = first_raw.trim_end_matches(['\r', '\n']);
+    let after_indent = trimmed.trim_start_matches(' ');
+    if heading_lines.len() == 1 && after_indent.starts_with('#') {
+        let rest = after_indent.trim_start_matches('#');
+        let rest = rest.trim_start_matches([' ', '\t']);
+        // Strip optional CommonMark closing `#` sequence preceded by whitespace.
+        let without_trailing_ws = rest.trim_end_matches([' ', '\t']);
+        let stripped = without_trailing_ws.trim_end_matches('#');
+        let body = if stripped.len() < without_trailing_ws.len()
+            && (stripped.is_empty() || stripped.ends_with([' ', '\t']))
+        {
+            stripped.trim_end_matches([' ', '\t'])
+        } else {
+            without_trailing_ws
+        };
+        return body.to_owned();
+    }
+    // Setext heading: all lines except the final underline (`===` or `---`).
+    let text_lines = if heading_lines.len() >= 2 {
+        &heading_lines[..heading_lines.len() - 1]
+    } else {
+        heading_lines
+    };
+    let mut joined = String::new();
+    for line in text_lines {
+        let part = line.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        joined.push_str(part);
+    }
+    if joined.is_empty() {
+        title.to_owned()
+    } else {
+        joined
+    }
+}
+
 /// Writes `blocks` and the blocks under them to `writer`.
 fn write_blocks(writer: &mut Writer, blocks: &[Block]) {
     for block in blocks {

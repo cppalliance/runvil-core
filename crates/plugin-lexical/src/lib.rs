@@ -35,9 +35,11 @@ pub struct Lexical;
 impl Plugin for Lexical {
     const NAME: &'static str = "lexical";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
-    const PACKS: &'static [PackInfo] = &[PackInfo::new("runvil/lexical").description(
-        "Deterministic text normalization, tokenization, fuzzy matching, chunking, BM25, and TF-IDF deduplication",
-    )];
+    const PACKS: &'static [PackInfo] = &[PackInfo::new("runvil/lexical")
+        .description(
+            "Deterministic text normalization, tokenization, fuzzy matching, chunking, BM25, and TF-IDF deduplication",
+        )
+        .help(include_str!("../HELP.md"))];
 
     fn load() -> Result<Lexical, Refusal> {
         Ok(Lexical)
@@ -116,5 +118,19 @@ mod tests {
         let loaded = testing::load::<Lexical>().expect("plugin loads");
         let pack = loaded.new_pack("runvil/lexical").expect("pack constructs");
         assert_eq!(pack.tools(), []);
+    }
+
+    #[test]
+    fn pack_help_embeds_prelude_reference() {
+        let loaded = testing::load::<Lexical>().expect("plugin loads");
+        let help = loaded.pack_help("runvil/lexical").expect("pack help");
+        assert!(help.starts_with("# `lexical` Native Lua Prelude"));
+        assert!(help.contains("lexical.bm25"));
+        assert_eq!(
+            loaded
+                .tool_help("runvil/lexical", "bm25")
+                .expect("tool help"),
+            ""
+        );
     }
 }

@@ -107,6 +107,7 @@
 
 mod effect_loop;
 mod harness;
+mod help;
 mod host;
 mod packs;
 pub mod performers;
@@ -116,5 +117,6 @@ mod tool_files;
 
 pub use effect_loop::RunControl;
 pub use harness::{Harness, HostSink, IntoShared, RunReport, RunSetup};
+pub use help::HelpScope;
 pub use host::{Host, HostBuilder};
 pub use prompt_finders::{FindFilePrompt, FindTextPrompt, PromptSet};

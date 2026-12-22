@@ -32,7 +32,7 @@
 //! - The entry point never unwinds: it has no `unwrap`, `expect`,
 //!   indexing, or arithmetic that can panic.
 //! - `RV_PLUGIN_LOAD` loads only when the `RvHost` table reports exactly
-//!   version 0.10, and checks that before it reads `args`.
+//!   version 0.11, and checks that before it reads `args`.
 //! - `RV_PLUGIN_LOAD` describes the Plugin exactly once, as `test-plugin`
 //!   at `0.1.0`, inserts its one Pack, and sets the instance pointer only
 //!   when both succeed. A failing load frees what it made, and so does a
@@ -112,6 +112,8 @@ const RV_TOOL_CANCEL: RvVerb = 6;
 /// List the tools a model is shown, given the tools a section offered
 /// from a Pack instance.
 const RV_PACK_RENDER: RvVerb = 7;
+/// Query the Plugin for a Pack's prelude help or a tool's authoring notes.
+const RV_PACK_HELP: RvVerb = 9;
 
 /// How a tool call ended.
 type RvResultKind = u32;
@@ -142,7 +144,7 @@ const RV_CALLER_SCRIPT: RvCaller = 1;
 /// The contract's major version, which the `RvHost` table must report.
 const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which the `RvHost` table must report.
-const RV_API_MINOR: u32 = 10;
+const RV_API_MINOR: u32 = 11;
 
 /// The name this Plugin gives `describe_plugin`.
 const NAME: &str = "test-plugin";
@@ -434,6 +436,27 @@ struct RvPackRenderArgs {
     refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
     /// Lists one tool the model is shown.
     add_tool: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvToolInfo) -> RvStatus,
+}
+
+/// The arguments of `RV_PACK_HELP`: the Pack name, optional tool name, and
+/// callbacks to refuse or return Markdown help text.
+#[repr(C)]
+#[derive(Debug)]
+struct RvPackHelpArgs {
+    /// `sizeof(RvPackHelpArgs)`.
+    size: u32,
+    /// Zero.
+    reserved: u32,
+    /// The loader's context for this call.
+    ctx: *mut c_void,
+    /// The Pack's name.
+    pack: RvStr,
+    /// The tool's name, or empty for Pack prelude help.
+    tool: RvStr,
+    /// Declines the help query.
+    refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
+    /// Supplies the UTF-8 Markdown help text.
+    set_help: unsafe extern "C" fn(ctx: *mut c_void, help: RvStr) -> RvStatus,
 }
 
 /// The file functions of an `RvToolCallArgs` that read, in the
@@ -820,6 +843,7 @@ pub unsafe extern "C" fn runvil_plugin(call: *mut RvCall) -> RvStatus {
             RV_PACK_NEW => pack_new(call),
             RV_PACK_DELETE => pack_delete(call),
             RV_PACK_RENDER => pack_render(call),
+            RV_PACK_HELP => pack_help(call),
             RV_TOOL_CALL => tool_call(call),
             RV_TOOL_CANCEL => tool_cancel(call),
             _ => RV_ERR_UNSUPPORTED,
@@ -1045,6 +1069,39 @@ fn model_name(model: &str) -> &str {
         .split_once("\"name\":\"")
         .and_then(|(_, rest)| rest.split_once('"'))
         .map_or("", |(name, _)| name)
+}
+
+/// Handles `RV_PACK_HELP`: supplies fixture Markdown help for `fixture/test`
+/// and its `hello` tool.
+///
+/// # Safety
+/// `call` points to a valid `RvCall` whose `plugin` is NULL or the pointer
+/// `RV_PLUGIN_LOAD` set, and whose `args` is NULL or an `RvPackHelpArgs`.
+#[expect(unsafe_code, reason = "reads and writes C ABI pointers")]
+unsafe fn pack_help(call: *mut RvCall) -> RvStatus {
+    // SAFETY: the caller guarantees `call` is valid.
+    if unsafe { (*call).plugin }.is_null() {
+        return RV_ERR_MISUSE;
+    }
+    // SAFETY: for this verb `args` is NULL or an `RvPackHelpArgs`.
+    let args = match unsafe { args::<RvPackHelpArgs>(call) } {
+        Ok(args) => args,
+        Err(status) => return status,
+    };
+    // SAFETY: the loader keeps both strings valid for the call.
+    let pack = unsafe { text(args.pack) };
+    // SAFETY: as above.
+    let tool = unsafe { text(args.tool) };
+    if pack != PACK {
+        return RV_OK;
+    }
+    let text = match tool {
+        "" => "# Fixture Prelude\n\nProvides test fixture documentation.\n",
+        "hello" => "Returns a greeting from the test fixture.\n",
+        _ => return RV_OK,
+    };
+    // SAFETY: `args` belongs to the open `RV_PACK_HELP` call.
+    unsafe { (args.set_help)(args.ctx, rv_str(text)) }
 }
 
 /// Handles `RV_PACK_RENDER`: lists the tools the model is shown, chosen

@@ -1,6 +1,7 @@
 //! The [`Pack`] trait, the [`PackFactory`] that makes a Pack's instances,
 //! and the [`PackInfo`] a Plugin crate exports.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -176,6 +177,35 @@ pub trait PackFactory: Send + Sync {
     /// the factory cannot make the instance. The Pack is then unavailable
     /// to this run, with the error's message as the reason.
     fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error>;
+
+    /// Returns optional UTF-8 Markdown documenting the Pack's Lua or native
+    /// prelude (with headings starting at `#`), or `Ok(None)` when unset.
+    ///
+    /// Called on the cold path when a Host builds documentation, without
+    /// instantiating a Pack run.
+    ///
+    /// # Errors
+    /// Returns an [`Error`] when a C Plugin refuses or violates the
+    /// `RV_PACK_HELP` contract.
+    fn help(&self, id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
+        let _ = id;
+        Ok(None)
+    }
+
+    /// Returns optional UTF-8 Markdown prompt-authoring notes for the tool
+    /// named `tool` within `id` (with headings starting at `#`), or `Ok(None)`
+    /// when unset.
+    ///
+    /// Called on the cold path when a Host builds documentation, without
+    /// instantiating a Pack run.
+    ///
+    /// # Errors
+    /// Returns an [`Error`] when a C Plugin refuses or violates the
+    /// `RV_PACK_HELP` contract.
+    fn tool_help(&self, id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
+        let _ = (id, tool);
+        Ok(None)
+    }
 }
 
 /// A plain function or closure with `new_pack`'s parameters and return
@@ -226,17 +256,22 @@ pub struct PackInfo {
     /// One line saying what the Pack offers, for a Host listing the
     /// Packs its registry holds; empty unless the Plugin crate sets it.
     pub description: &'static str,
+    /// Optional UTF-8 Markdown documenting the Pack's Lua or native prelude
+    /// (with headings starting at `#`); `None` when the Pack has no prelude
+    /// help or serves it through [`PackFactory::help`].
+    pub help: Option<&'static str>,
 }
 
 impl PackInfo {
-    /// Names the Pack `fqn`, with an empty description and no prelude;
-    /// the builders add the rest.
+    /// Names the Pack `fqn`, with an empty description, no prelude, and no
+    /// prelude help; the builders add the rest.
     #[must_use]
     pub const fn new(fqn: &'static str) -> PackInfo {
         PackInfo {
             fqn,
             prelude: None,
             description: "",
+            help: None,
         }
     }
 
@@ -257,15 +292,25 @@ impl PackInfo {
             ..self
         }
     }
+
+    /// Sets the UTF-8 Markdown documenting the Pack's Lua or native prelude.
+    #[must_use]
+    pub const fn help(self, help: &'static str) -> PackInfo {
+        PackInfo {
+            help: Some(help),
+            ..self
+        }
+    }
 }
 
 impl fmt::Debug for PackInfo {
-    /// Shows the FQN, the description, and whether a prelude exists.
+    /// Shows the FQN, the description, and whether a prelude or help exists.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PackInfo")
             .field("fqn", &self.fqn)
             .field("description", &self.description)
             .field("prelude", &self.prelude.is_some())
+            .field("help", &self.help.is_some())
             .finish_non_exhaustive()
     }
 }

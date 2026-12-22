@@ -279,3 +279,22 @@ fn a_tilde_fence_whose_label_starts_with_a_tilde_keeps_the_blocks_after_it() {
     assert_eq!(written, text);
     assert_eq!(parse(&written), blocks);
 }
+
+#[test]
+fn write_shifted_demotes_atx_and_setext_headings_clamps_at_six_and_skips_fences() {
+    let input = "# Top `code`\n\nIntro\n\n```bash\n# not a heading\n## also code\n```\n\nSub\n---\n\n##### Deep\n\n###### Max\n";
+    let mut out = String::new();
+    crate::write_shifted(input, 2, &mut out);
+    assert_eq!(
+        out,
+        "### Top `code`\n\nIntro\n\n```bash\n# not a heading\n## also code\n```\n\n#### Sub\n\n###### Deep\n\n###### Max\n"
+    );
+}
+
+#[test]
+fn write_shifted_zero_delta_copies_verbatim() {
+    let input = "# Title\n\nBody\n";
+    let mut out = String::new();
+    crate::write_shifted(input, 0, &mut out);
+    assert_eq!(out, input);
+}

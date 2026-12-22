@@ -379,6 +379,10 @@ The default of `record_stop` does nothing, so a recorder that only stores record
 
 `CancelHandle::child()` returns a handle that its parent also cancels. A caller of the Engine can give each of several runs a child of one parent, so that one cancel of the parent ends them all. The Harness creates one handle for each run. Every task of a run shares the run's handle, so the handle cancels the run as a whole, and the owner of a single task stops it with `tasks.cancel`.
 
+### `Host::help` synthesizes Markdown documentation on the cold path
+
+`Host::help` renders Markdown for any slice of `HelpScope` values (`Index`, `All`, `Engine`, or `Topic`), defaulting an empty slice to `Index`. The Engine supplies its static language reference through `engine_help`, each Pack supplies full tool JSON schemas through `Pack::tools`, and Plugins supply optional Lua/native prelude Markdown and per-tool authoring notes on demand through `PackFactory::help` and `PackFactory::tool_help` (`RV_PACK_HELP` across the C contract). Normal prompt runs copy no help bytes and leak no help text onto the heap, and headings inside Pack and tool Markdown shift down cleanly into the synthesized document without modifying fenced code blocks.
+
 ## 7. Planned work
 
 Each of these items is still to be built.

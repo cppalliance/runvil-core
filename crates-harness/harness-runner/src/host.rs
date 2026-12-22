@@ -18,6 +18,7 @@ use runvil_plugin::{PackInfo, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
 use serde_json::Value;
 
+use crate::help::{self, HelpScope};
 use crate::packs::Packs;
 
 /// What every run of one Host shares: its installed Packs, how it finds
@@ -95,6 +96,20 @@ impl Host {
     /// the two built-in Packs, `runvil/subagents` and `runvil/user`.
     pub fn packs(&self) -> impl Iterator<Item = &PackInfo> {
         self.packs.list()
+    }
+
+    /// Renders Markdown documentation for `scopes` into one `String`,
+    /// combining the Engine prompt language reference with each installed
+    /// Pack's full tool JSON schemas, per-tool authoring notes, and
+    /// heading-shifted prelude documentation. Passing `&[]` renders
+    /// [`HelpScope::Index`].
+    ///
+    /// # Errors
+    /// Returns [`InvalidValue`](runvil_engine::ErrorCode::InvalidValue) when
+    /// a [`HelpScope::Topic`] names no installed Pack or tool, listing valid
+    /// scopes in `prose`.
+    pub fn help(&self, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
+        help::render(&self.packs, scopes)
     }
 
     /// One report for each step of the builder that named a Plugin, in

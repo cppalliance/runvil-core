@@ -65,5 +65,11 @@ use error::Result;
 pub use frontmatter::{Frontmatter, MAX_TOOL_ITERATIONS, RoleRequirements};
 pub use prompt::{Block, BodyText, Prompt, PromptFinder, Section};
 
+/// Returns the built-in Markdown reference for the Runvil prompt language.
+#[must_use]
+pub const fn engine_help() -> &'static str {
+    include_str!("../HELP.md")
+}
+
 #[cfg(test)]
 mod tests;
