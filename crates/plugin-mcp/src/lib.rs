@@ -224,8 +224,12 @@ impl PackFactory for McpFactory {
 
     fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
         let notes = match tool {
-            "get_dynamic_tools" => include_str!("../../../docs/tools/mcp-get_dynamic_tools.md"),
-            "call_dynamic_tool" => include_str!("../../../docs/tools/mcp-call_dynamic_tool.md"),
+            "get_dynamic_tools" => {
+                include_str!("../../../docs/tools/mcp-get_dynamic_tools.md").trim_end()
+            }
+            "call_dynamic_tool" => {
+                include_str!("../../../docs/tools/mcp-call_dynamic_tool.md").trim_end()
+            }
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(notes)))
