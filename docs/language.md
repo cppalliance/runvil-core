@@ -17,7 +17,8 @@ A Runvil prompt is a single Markdown file with YAML frontmatter (`---` ... `---`
 ## Sections, Prose, and Lua Fences
 
 - An optional leading H1 heading after frontmatter is ignored as the document title; any later H1 fails `structure_invalid`.
-- Top-level sections run sequentially in file order (fall-through). Parent walks never descend into child subsections; enter children with `jump`, `call`, `tasks.spawn`, or `tasks.fanout` (an entered child falls through to following sibling subsections unless it `return`s).
+- Top-level sections (`##`) run in file order, skipping their children. Enter a child (`###`) with `jump`, `call`, `tasks.spawn`, or `tasks.fanout`. It falls through to following siblings unless it returns or transfers control.
+- These four operations require relative paths. Use `"Child"` for a child and `"../Sibling"` for a sibling. Only `require`, `prompt.section`, and `prompt.section_or` accept paths starting with `/`.
 - Text before the first section heading is the preamble (`""`), included only if it contains at least one `lua` fence.
 - Each section entry runs in a fresh Lua 5.5 VM; pass state across sections via `var` (JSON) or `store` (in-memory files).
 - Exact column-0 ```` ```lua ```` opener and ```` ``` ```` closer fences are required; non-`lua` fences are prose. Thematic breaks (`---`, `***`, `___`) clear pending prose above them (put a blank line before `---` or CommonMark parses a setext H2).

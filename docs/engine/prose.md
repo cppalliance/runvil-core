@@ -11,15 +11,15 @@ Read-only global holding the trimmed Markdown immediately above the current `lua
   - `{{ item }}` / `{{ item.k }}` (raises `NilItem` if `item` is `nil`)
   - `{{ var.k }}` (bare `{{ var }}` raises `BadPath`)
   - `{{ sys.k }}` (bare `{{ sys }}` raises `BadPath`)
-  - Bare global `{{ name }}` / `{{ name.k }}` (reads `_G[name]`; dotted paths walk object keys and JSON-convert only the leaf, so `{{ math.pi }}` works; `{{ prose }}` raises `Serialize`)
+  - `{{ name }}` reads `_G[name]`. Lua locals are invisible to substitution. For a computed value, assign `var.name` and use `{{ var.name }}`. Dotted paths walk object keys and JSON-convert only the leaf, so `{{ math.pi }}` works. `{{ prose }}` raises `Serialize`.
 - Rendering: strings verbatim, booleans `"true"`/`"false"`, numbers decimal, arrays/objects compact sorted JSON. JSON `null` renders `"null"` only for bare `{{ item }}` (`NullValue` elsewhere).
 
 ## Example
 
-```markdown
+````markdown
 Summarize {{ args.topic }} using {{ var.count }} sources:
 
 ```lua
 messages:user(prose)
 ```
-```
+````
