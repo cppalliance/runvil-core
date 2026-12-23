@@ -221,6 +221,8 @@ fn download(
         let client = reqwest::Client::builder()
             .user_agent(concat!("runvil-speech-assets/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(30))
+            // reqwest starts this timer while awaiting response headers,
+            // then resets it for each body read. Large models can take minutes.
             .read_timeout(read_timeout)
             .build()?;
         let mut body = client.get(&pin.url).send().await?.error_for_status()?;

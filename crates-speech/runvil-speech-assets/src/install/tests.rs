@@ -92,7 +92,10 @@ fn a_streaming_download_can_outlast_the_read_timeout() {
 }
 
 // Keep the connection open until the client cancels or times out.
-fn stalled_response(stop: Option<CancellationToken>) -> (Pin<'static>, thread::JoinHandle<()>) {
+fn stalled_response(
+    prefix: &'static [u8],
+    stop: Option<CancellationToken>,
+) -> (Pin<'static>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
     let url = format!(
         "http://{}/model.bin",
@@ -105,12 +108,9 @@ fn stalled_response(stop: Option<CancellationToken>) -> (Pin<'static>, thread::J
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("set deadline");
+        stream.write_all(prefix).expect("partial response");
         if let Some(cancel) = stop {
             cancel.cancel();
-        } else {
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\na")
-                .expect("partial body");
         }
         if let Err(error) = stream.read_to_end(&mut Vec::new()) {
             assert_eq!(error.kind(), io::ErrorKind::ConnectionReset, "{error}");
@@ -131,7 +131,7 @@ fn stalled_response(stop: Option<CancellationToken>) -> (Pin<'static>, thread::J
 fn cancellation_interrupts_a_stalled_response_and_removes_the_stage() {
     let directory = tempfile::tempdir().expect("cache");
     let cancel = CancellationToken::new();
-    let (pin, server) = stalled_response(Some(cancel.clone()));
+    let (pin, server) = stalled_response(b"", Some(cancel.clone()));
     let error = acquire(directory.path(), "v1", &pin, None, None, &cancel)
         .expect_err("cancelled before headers");
     server.join().expect("client disconnected");
@@ -140,9 +140,18 @@ fn cancellation_interrupts_a_stalled_response_and_removes_the_stage() {
 }
 
 #[test]
+fn stalled_headers_are_reported_as_a_download_timeout() {
+    assert_download_timeout(b"");
+}
+
+#[test]
 fn stalled_body_is_reported_as_a_download_timeout() {
+    assert_download_timeout(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\na");
+}
+
+fn assert_download_timeout(prefix: &'static [u8]) {
     let directory = tempfile::tempdir().expect("cache");
-    let (pin, server) = stalled_response(None);
+    let (pin, server) = stalled_response(prefix, None);
     let path = directory.path().join(&pin.filename);
     let error = download(
         &path,
@@ -151,7 +160,7 @@ fn stalled_body_is_reported_as_a_download_timeout() {
         &CancellationToken::new(),
         Duration::from_secs(1),
     )
-    .expect_err("response stalled after headers");
+    .expect_err("stalled response");
     server.join().expect("client disconnected");
     assert_eq!(crate::Error::from(error).code, crate::ErrorCode::Timeout);
 }
