@@ -185,9 +185,9 @@ The Xeon host supports AVX-512F. Disabling it in the same binary exercised
 AVX2 on the same hardware. A separate 5 ms gprofng profile verified the
 active kernel in each process, with 4.435 CPU-seconds in
 `runvil_tile_avx512` under automatic selection and 6.035 seconds in
-`runvil_tile_avx2` with the override. The AVX2 path uses two 2×2 blocks to
-cover the same outputs as one 4×2 AVX-512 block. Each implementation reuses
-converted FP16 inputs and preserves the baseline FP32 accumulation order.
+`runvil_tile_avx2` with the override. That revision used two 2×2 AVX2 blocks
+to cover the same outputs as one 4×2 AVX-512 block. Both implementations
+reused converted inputs and preserved the baseline FP32 accumulation order.
 
 The [six rounds](managed-cpu.csv) cover every ordering of the three cases.
 These are medians of process CPU seconds, wall seconds and per-process
@@ -248,6 +248,139 @@ and use the same probe for each of the three library settings. Repeat the
 managed runs set `RUNVIL_WHISPER_LIBRARY` to the installed library and
 use separate processes with `RUNVIL_WHISPER_DISABLE_AVX512` unset and
 set to `1`. Check each log against the original with `compare.py`.
+
+## Linux x86-64 register use
+
+The [managed library](../../crates-speech/runvil-speech-assets/native/linux-x86_64/README.md)
+at `252575f` and the replacement built from `a5bbbcb` use the same GCC
+13.3 toolchain and b4938 sources. The Windows and Apple kernels are unchanged.
+
+### What GCC emitted
+
+* **AVX2.** Each old 2×2 loop kept 13 of its 16 vector sums in registers.
+  Three memory-source FMAs read 32 bytes apiece from the stack and stored
+  the results back for every 32 input elements. Across both halves of a
+  4×2 tile that cost 384 bytes of stack traffic per group. The new loop
+  processes one of four independent vectors per pass. It keeps eight sums
+  in registers, reuses each column across four rows and reduces the number
+  of FP16 conversions per group from 32 to 24. It saves partial sums between
+  passes in 1 KiB of scratch. There are no stack accesses in the inner loop.
+  A full pass at width 3,072 would revisit 36 KiB of inputs on a core with
+  32 KiB of L1 data cache. Blocking at 768 limits this to 9 KiB per worker and
+  preserves each FMA chain across block boundaries. An intermediate
+  1,536-element block improved single-thread measurements at short widths
+  but cost 4.0% more CPU in a [four-round Realtime comparison](linux-avx2-block1536.csv)
+  at `42ca922`. Two such blocks exceed the 32 KiB shared by sibling threads.
+* **AVX-512F.** The old loop already held all 16 sums in ZMM registers.
+  GCC cleared a 1 KiB array before the loop, then wrote all 16 sums to it
+  and read them back for reduction. Four separate columns with explicit
+  row indices eliminate the clear and all vector stack traffic. Both paths
+  now reduce four rows together in six horizontal adds per tile, down from
+  16. Each output still combines vectors in the order (0 + 2) + (1 + 3)
+  before folding the halves and adjacent pairs.
+
+Inspect the actual libraries after rebuilding. Different compiler versions
+can produce different register allocations.
+
+```sh
+cpu=crates-speech/runvil-speech-assets/native/linux-x86_64/libggml-cpu.so.0
+for isa in avx2 avx512; do
+    objdump -d -Mintel --disassemble=runvil_tile_$isa "$cpu"
+done
+```
+
+### Matrix and Realtime measurements
+
+Measured on the same Xeon W-2125 under WSL2 (three cores, six logical
+CPUs). AVX2 was selected with `RUNVIL_WHISPER_DISABLE_AVX512=1` on the
+AVX-512F host. Results may differ on an AVX2-only CPU.
+
+The [matrix results](linux-matrix.csv) are medians of eight runs in
+CPU nanoseconds per output. The single-thread benchmark times only the
+warmed FP16 graph (384 rows, 32 columns, three slices). The checker
+compares every output byte for byte against the b4938 dot product
+outside the timed region.
+
+| Width | AVX2 before | After | Change | AVX-512 before | After | Change |
+|---:|---:|---:|---:|---:|---:|---:|
+| 384 | 16.42 | 14.70 | -10.5% | 12.55 | 9.23 | -26.5% |
+| 512 | 20.88 | 18.36 | -12.0% | 14.47 | 11.20 | -22.6% |
+| 768 | 29.64 | 26.46 | -10.7% | 19.14 | 15.53 | -18.9% |
+| 1,536 | 56.03 | 54.13 | -3.4% | 37.30 | 33.94 | -9.0% |
+| 3,072 | 110.31 | 109.56 | -0.7% | 73.62 | 70.41 | -4.4% |
+
+The [Realtime results](linux-dispatch.csv) use the same `7a140d5`
+probe in each fresh process for eight balanced rounds. Process times
+include startup, one warm-up and three measured tiny.en JFK recordings.
+Warm latency is the median of per-process medians. All 128 final transcripts
+matched.
+
+| Path | CPU (s) | Change | Wall (s) | Warm (ms) | Change |
+|---|---:|---:|---:|---:|---:|
+| AVX2 | 17.271 → 16.780 | -2.8% | 4.933 → 4.816 | 1,018.3 → 967.5 | -5.0% |
+| AVX-512F | 15.280 → 14.306 | -6.4% | 4.386 → 4.169 | 897.3 → 863.9 | -3.7% |
+
+AVX-512 used less CPU in all eight rounds and improved warm latency
+in seven. AVX2 improved each metric in six rounds. Treat the smaller
+differences, especially the 0.7% change at width 3,072, as sensitive
+to run-to-run variation. These percentages compare revisions on each
+path separately. The baseline already included the first generation
+of managed CPU optimizations.
+
+Each kernel matched 26 decoder outputs from both the unmodified release
+and the previous managed library. The check covers tiny.en interim,
+final and simultaneous JFK decodes, base.en interim and small.en final
+on JFK and six LibriSpeech recordings. It compares exact text and all
+reported word ends. This measures parity on these recordings.
+To repeat the checks, use the [fixture loop](#reproduction)
+with two repeats for tiny.en and the pair, plus the two corpus commands.
+Use the same repeat counts on each version and compare with `compare.py`.
+
+### Reproduce the Linux kernel comparison
+
+Set `RUNVIL_SPEECH_CACHE` to the same absolute directory in both checkouts.
+In the standalone runvil-speech checkout at `252575f`, run its original
+`cargo xtask native managed` command. In Core, run `cargo xtask speech managed`
+as in the [managed comparison](#reproduce-the-managed-comparison).
+Run the commands below from Core with the same tiny.en Realtime probe and
+fixture variables as above. On an AVX2-only CPU both selections run AVX2.
+
+```bash
+root="$RUNVIL_SPEECH_CACHE/whisper.cpp/b4938/linux-x86_64"
+before=$(find "$root" -path '*-10048cc945c03f48*/lib/libwhisper.so' -print -quit)
+after=$(find "$root" -path '*-22aadf1cf054c784*/lib/libwhisper.so' -print -quit)
+test -f "$before" && test -f "$after" || exit 1
+probe=target/bench-audit/7a140d5347d1-time
+python3 scripts/bench/cpu.py "$probe" "$probe" --compare-dispatch --rounds 8 \
+    --before-lib "$before" --after-lib "$after"
+```
+
+For the matrix runs, use the verified source archive cached by
+`cargo xtask speech cpu build`. Compile one checker and reuse it with
+both installations. Each round rotates the starting position. Every
+four rounds cover every adjacent ordered pair once within a round.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+tar -xzf target/native-fixtures/whisper-b4938.tar.gz -C "$work"
+check="$work/check"
+gcc -O2 -DRUNVIL_BENCH_PROCESS_CPU -Wall -Wextra -Werror -I"$work/whisper.cpp-b4938/ggml/include" \
+    crates/build-xtask/native/check.c -L"$(dirname "$before")" -lggml-cpu -lggml-base -o "$check"
+echo 'round,case,width,ns_per_output'
+for round in {1..8}; do
+    for offset in 0 1 3 2; do
+        case $(((round - 1 + offset) % 4)) in
+            0) label=before;      library=$before; cap=0 ;;
+            1) label=after;       library=$after;  cap=0 ;;
+            2) label=before-avx2; library=$before; cap=1 ;;
+            3) label=after-avx2;  library=$after;  cap=1 ;;
+        esac
+        LD_LIBRARY_PATH="$(dirname "$library")" RUNVIL_WHISPER_DISABLE_AVX512="$cap" \
+            "$check" --bench | sed "1d;s/^/$round,$label,/"
+    done
+done
+```
 
 ## Windows x86-64
 

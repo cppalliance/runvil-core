@@ -35,5 +35,5 @@ backend.
 
 When updating, compare the dependencies and required symbol versions
 with the published runtime. Keep this file, its license and the digest in
-[pins.rs](../../src/pins.rs) together. Repeat the [native comparisons](../../../../scripts/bench/native.md)
+[pins.rs](../../src/pins.rs) together. Repeat the [Linux kernel comparisons](../../../../scripts/bench/native.md#linux-x86-64-register-use)
 on both dispatch paths before shipping.
