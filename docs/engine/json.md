@@ -1,19 +1,22 @@
 # `json`
 
-Built-in deterministic JSON encoding, decoding, and array/null helpers.
-
-- **`json.encode(value [, opts]) -> string`:** Compact sorted-key JSON. Whole floats in `[-2^63, 2^63)` encode as integers. Optional `{ debug = true }` substitutes readable placeholders for cycles, depth overflows, non-finite numbers, and unreadable views while still enforcing option and budget checks.
-- **`json.encode_lines(list [, opts]) -> string`:** Encodes a marked/contiguous list as `\n`-terminated JSON Lines (`""` if empty).
-- **`json.decode(text) -> value`:** Parses UTF-8 JSON (up to 8,388,608 bytes and depth 127). Arrays come back marked as lists; JSON `null` decodes to `json.null`.
-- **`json.decode_lines(text) -> list`:** Parses whitespace-separated JSON values (including JSONL) into a marked list.
-- **`json.array([table]) -> table`:** Creates a new marked empty list (encoding as `[]` rather than `{}`), or marks `table` in place (refuses tables with another metatable).
-- **`json.null`:** Truthy lightuserdata representing JSON `null` (`v == json.null` is true; `type(json.null)` is `"userdata"`).
-
-## Example
+Use string keys for objects or consecutive integer keys starting at 1 for lists. `json.encode` rejects holes and mixed keys. To preserve a missing value use `json.null`, which is truthy. Test it with `v == json.null`.
 
 ```lua
-local payload = json.decode(raw_text)
-local items = json.array()
-items[1] = payload.title or json.null
-var.out = json.encode({ items = items })
+var.rows = json.array()
+var.slots = {"A", json.null, "B"}
+-- In this or a later section
+return json.encode({rows = var.rows, slots = var.slots})
+-- {"rows":[],"slots":["A",null,"B"]}
 ```
+
+## Encode and decode
+
+- `json.array()` creates an empty list (`[]`). An ordinary empty table encodes as `{}`. `json.array(t)` marks a table in place unless it has another metatable.
+- `json.encode(value [, opts])` produces compact JSON with sorted keys. Whole floats in `[-2^63, 2^63)` encode as integers. For diagnostics, `{debug = true}` substitutes placeholders for cycles, depth overflow, non-finite numbers and unreadable views. Option and budget checks still apply.
+- `json.decode(text)` accepts UTF-8 JSON up to 8,388,608 bytes and depth 127. Arrays become marked lists and null becomes `json.null` (a userdata value).
+
+## JSON Lines
+
+- `json.encode_lines(list [, opts])` ends each encoded item with `\n`. An empty list gives `""`.
+- `json.decode_lines(text)` accepts any whitespace between values. Even `"1 2"` gives a marked list of two numbers.
