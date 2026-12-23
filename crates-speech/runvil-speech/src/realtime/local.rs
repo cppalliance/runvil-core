@@ -2,6 +2,7 @@ use super::route::Incoming;
 use super::wire::{ClientEvent, parse_client_value};
 use std::borrow::Cow;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::{Error, ErrorCode, ErrorFact};
 
@@ -43,13 +44,23 @@ pub struct RealtimeSession {
     events: mpsc::Receiver<serde_json::Value>,
 }
 
+impl Drop for RealtimeSession {
+    fn drop(&mut self) {
+        // The route may still own the queue during a blocking append.
+        self.input.closed.cancel();
+    }
+}
+
 impl RealtimeSession {
     pub(super) fn new(
         commands: mpsc::Sender<Incoming>,
         events: mpsc::Receiver<serde_json::Value>,
     ) -> Self {
         Self {
-            input: RealtimeInput { commands },
+            input: RealtimeInput {
+                commands,
+                closed: CancellationToken::new(),
+            },
             events,
         }
     }
@@ -113,9 +124,18 @@ impl RealtimeSession {
 #[derive(Clone, Debug)]
 pub struct RealtimeInput {
     commands: mpsc::Sender<Incoming>,
+    closed: CancellationToken,
 }
 
 impl RealtimeInput {
+    async fn reserve(&self) -> Result<mpsc::Permit<'_, Incoming>, Error> {
+        tokio::select! {
+            biased;
+            () = self.closed.cancelled() => Err(closed()),
+            permit = self.commands.reserve() => permit.map_err(|_| closed()),
+        }
+    }
+
     /// Submits a Realtime client event such as `input_audio_buffer.append`.
     /// Audio is base64-encoded little-endian PCM16 at 24 kHz, mono.
     /// Each serialized local event is limited to 2 MiB.
@@ -125,7 +145,7 @@ impl RealtimeInput {
     pub async fn send(&self, event: serde_json::Value) -> Result<(), Error> {
         // Room for 30 seconds of Base64 PCM plus the event envelope.
         const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
-        let permit = self.commands.reserve().await.map_err(|_| closed())?;
+        let permit = self.reserve().await?;
         if serde_json::to_writer(RemainingBytes(MAX_EVENT_BYTES), &event).is_err() {
             let mut error = Error::new(
                 ErrorCode::InvalidValue,
@@ -167,7 +187,7 @@ impl RealtimeInput {
             error.facts.insert(ErrorFact::Limit, max_samples.into());
             return Err(error);
         }
-        let permit = self.commands.reserve().await.map_err(|_| closed())?;
+        let permit = self.reserve().await?;
         let mut samples = samples.into_owned();
         if samples.capacity() > max_samples {
             samples.shrink_to_fit();
@@ -181,10 +201,10 @@ impl RealtimeInput {
     /// # Errors
     /// Returns an error if the session has ended.
     pub async fn commit(&self) -> Result<(), Error> {
-        self.commands
-            .send(Incoming::Event(Ok(ClientEvent::Commit { event_id: None })))
-            .await
-            .map_err(|_| closed())
+        self.reserve()
+            .await?
+            .send(Incoming::Event(Ok(ClientEvent::Commit { event_id: None })));
+        Ok(())
     }
 
     /// Discards the current uncommitted take.
@@ -192,10 +212,10 @@ impl RealtimeInput {
     /// # Errors
     /// Returns an error if the session has ended.
     pub async fn clear(&self) -> Result<(), Error> {
-        self.commands
-            .send(Incoming::Event(Ok(ClientEvent::Clear { event_id: None })))
-            .await
-            .map_err(|_| closed())
+        self.reserve()
+            .await?
+            .send(Incoming::Event(Ok(ClientEvent::Clear { event_id: None })));
+        Ok(())
     }
 }
 
@@ -229,9 +249,43 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn dropping_a_session_closes_its_inputs_before_the_route_runs_again() {
+        let (commands, mut queue) = mpsc::channel(1);
+        let (_outgoing, events) = mpsc::channel(1);
+        let session = RealtimeSession::new(commands, events);
+        let input = session.input();
+        input.commit().await.expect("fill queue");
+        let blocked = input.clear();
+        tokio::pin!(blocked);
+        assert!(futures_util::poll!(&mut blocked).is_pending());
+
+        drop(session);
+        // The route still owns the queue and may be busy in a blocking append.
+        let result = futures_util::poll!(&mut blocked);
+        assert!(
+            matches!(result, std::task::Poll::Ready(Err(error)) if error.code == ErrorCode::ScopeEnded)
+        );
+        queue.try_recv().expect("original commit");
+        let assert_closed = |result: Result<(), Error>| {
+            assert_eq!(
+                result.expect_err("session dropped").code,
+                ErrorCode::ScopeEnded
+            );
+        };
+        assert_closed(input.append_pcm16(&[1]).await);
+        assert_closed(input.send(serde_json::Value::Null).await);
+        assert_closed(input.commit().await);
+        assert_closed(input.clear().await);
+        assert!(queue.is_empty());
+    }
+
+    #[tokio::test]
     async fn owned_pcm_moves_through_the_queue_and_limits_apply_before_enqueue() {
         let (commands, mut queue) = mpsc::channel(1);
-        let input = RealtimeInput { commands };
+        let input = RealtimeInput {
+            commands,
+            closed: CancellationToken::new(),
+        };
         let samples = vec![17; 2400];
         let ptr = samples.as_ptr();
         input.append_pcm16_owned(samples).await.expect("send");
