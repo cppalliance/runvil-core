@@ -201,7 +201,7 @@ fn write_index(packs: &Packs, out: &mut String) {
     let _ = writeln!(out, "# Runvil Help Index\n");
     let _ = writeln!(
         out,
-        "Request one or more scopes in a single query (`index`, `all`, `engine`, `engine/<topic>`, `<pack>`, `<vendor>/<pack>`, or `<pack>/<tool>`).\n"
+        "Combine scopes in one request. Use `engine/<topic>` for Lua globals, a Pack name or `vendor/pack` for a whole Pack, and `pack/tool` for one tool.\n"
     );
     let _ = writeln!(out, "## Built-in Scopes\n");
     let _ = writeln!(
@@ -253,7 +253,7 @@ fn write_index(packs: &Packs, out: &mut String) {
             }
         }
         if has_prelude {
-            let _ = writeln!(out, "  - Prelude docs: yes (request `{}`)", installed.id);
+            let _ = writeln!(out, "  - Request `{}`", installed.id);
         }
     }
 }
@@ -602,11 +602,20 @@ fn unknown_topic_error(packs: &Packs, topic: &str) -> Error {
     for installed in packs.entries() {
         valid.push(installed.id.to_string());
     }
+    let (prefix, name) = topic.split_once('/').unwrap_or((topic, topic));
+    let suggestion = if let Some(pack) = find_pack(packs, name) {
+        format!("Request the Pack as `{}`.", pack.id)
+    } else if let Some((global, _)) = find_engine_topic(&format!("engine/{prefix}")) {
+        format!("Request `engine/{global}` for this Lua API.")
+    } else {
+        String::from("Use `engine/<topic>`, `vendor/pack` or `pack/tool`.")
+    };
+    let message = format!("unknown help scope `{topic}`");
     let prose = format!(
-        "unknown help scope `{topic}`; valid scopes are {}, an Engine topic (`engine/<name>`), a Pack FQN (`vendor/pack`), or a tool id (`pack/tool`)",
+        "{suggestion} Valid alternatives to `{topic}` include {}.",
         valid.join(", ")
     );
-    let mut error = Error::new(ErrorCode::InvalidValue, prose.clone(), prose);
+    let mut error = Error::new(ErrorCode::InvalidValue, message, prose);
     error.facts.insert(ErrorFact::Name, Value::from(topic));
     error
 }
@@ -693,7 +702,7 @@ mod tests {
         assert!(index.contains("`engine/var`"));
         assert!(index.contains("`acme/demo` (`uses: demo`"));
         assert!(index.contains("`demo/echo`"));
-        assert!(index.contains("Prelude docs: yes"));
+        assert!(index.contains("Request `demo`"));
     }
 
     #[test]
@@ -789,6 +798,19 @@ mod tests {
             assert!(err.prose.contains(bad));
             assert!(err.prose.contains("engine"));
             assert!(err.prose.contains("demo"));
+        }
+    }
+
+    #[test]
+    fn misplaced_pack_and_global_names_suggest_their_actual_scopes() {
+        let host = host_with_demo();
+        for (bad, scope) in [
+            ("other/demo", "`demo`"),
+            ("models", "`engine/models`"),
+            ("tasks/fanout", "`engine/tasks`"),
+        ] {
+            let err = host.help(&[HelpScope::from(bad)]).unwrap_err();
+            assert!(err.prose.contains(scope), "{}", err.prose);
         }
     }
 

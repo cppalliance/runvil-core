@@ -398,7 +398,7 @@ fn host_help_reads_prelude_and_tool_notes_from_library_plugin_via_rv_pack_help()
     let index = host.help(&[]).expect("index renders");
     assert!(index.contains("`fixture/test` (`uses: test`"));
     assert!(index.contains("`test/hello`"));
-    assert!(index.contains("Prelude docs: yes"));
+    assert!(index.contains("Request `test`"));
 
     let pack_md = host
         .help(&[runvil::HelpScope::from("test")])
