@@ -32,7 +32,7 @@ Open a Lua block with three backticks followed by lowercase `lua`. Close it with
 - Runvil rejects any other label beginning with `lua` in any letter case. For example, `Lua` and `lua extra` both raise `fence_invalid`.
 - Fences with unrelated labels such as `json` stay in the Markdown the next Lua block reads as `prose`.
 
-To keep a note out of `prose`, follow it with a blank line and a thematic break (`---`, `***` or `___`). Without the blank line, `---` can turn the note into a heading.
+To keep a note out of `prose`, follow it with a blank line and a thematic break (`---`, `***` or `___`). Without the blank line, `---` can turn the note into a heading. See `engine/prose` for a computed placeholder example.
 
 A top-level `return` ends the chain. Only the first value counts. Strings, numbers and booleans become text. Tables, functions and userdata raise errors.
 
@@ -40,8 +40,15 @@ A bare `return` or `return nil` gives `done` on the main run. In a chain started
 
 ## Lua 5.5 Sandbox
 
-- Standard libraries loaded: `string`, `table`, `math`, `utf8` (no `io`, `os`, `package`, or `debug`).
-- Deterministic stdlib replacements: `pairs`/`next` walk keys in fixed sorted order; `math.random` seeds from run seed + `sys.id`; `table.sort` is a stable merge sort; `tostring` and `string.format` strip pointer addresses (`%p` raises); `setmetatable` refuses `__gc` and `__mode`.
+Runvil loads `string`, `table`, `math` and `utf8`. The sandbox omits `io`, `os`, `package`, `debug` and `coroutine`.
+
+To keep replay deterministic, Runvil changes these Lua functions.
+
+- By default, `pairs` and `next` visit positive integer keys first in ascending order, then booleans, other numbers and strings. A custom `__pairs` overrides the order for `pairs`.
+- `table.sort` uses a stable merge sort. Equal elements keep their input order.
+- `math.random` starts from the run seed and section entry ID (`sys.id`).
+- `tostring` and `string.format` omit memory addresses. The `%p` format raises an error.
+- `setmetatable` rejects `__gc` and `__mode`.
 
 ## Built-in Globals (`engine/<name>`)
 
