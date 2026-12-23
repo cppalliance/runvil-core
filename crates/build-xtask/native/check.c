@@ -3,6 +3,22 @@
 #include "ggml-cpu.h"
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+
+// On a busy host, process CPU time excludes scheduling delays. Keep
+// the default build on the same wall clock across platforms.
+static int64_t benchmark_us(void) {
+#ifdef RUNVIL_BENCH_PROCESS_CPU
+    struct timespec ts;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) {
+        perror("clock_gettime");
+        return -1;
+    }
+    return ts.tv_sec * INT64_C(1000000) + ts.tv_nsec / 1000;
+#else
+    return ggml_time_us();
+#endif
+}
 
 static void fill(struct ggml_tensor *t, uint32_t seed) {
     ggml_fp16_t *p = t->data;
@@ -36,13 +52,20 @@ static int measure(int n, int rows, int cols, int threads, int repeats, bool pad
 
     // Time only warmed graph execution. Keep the reference check outside it.
     if (repeats) {
-        const int64_t start = ggml_time_us();
+        const int64_t start = benchmark_us();
+        if (start < 0) {
+            return 1;
+        }
         for (int i = 0; i < repeats; ++i) {
             if (ggml_graph_compute_with_ctx(ctx, graph, threads) != GGML_STATUS_SUCCESS) {
                 return 1;
             }
         }
-        const int64_t elapsed = ggml_time_us() - start;
+        const int64_t end = benchmark_us();
+        if (end < start) {
+            return 1;
+        }
+        const int64_t elapsed = end - start;
         printf("%d,%.3f\n", n, 1000.0 * elapsed / (repeats * ggml_nelements(out)));
     }
 
