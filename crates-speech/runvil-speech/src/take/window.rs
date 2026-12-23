@@ -150,16 +150,11 @@ impl WholeWindowState {
             .take(MAX_REPEATED_RUN_WORDS)
             .collect::<Vec<_>>();
         before.reverse();
-        let seen = if active_start == Some(window_start) {
-            let words = token_spans(hypothesis)
-                .into_iter()
-                .map(|(token, _, _)| normalized_token(token))
-                .collect::<Vec<_>>();
-            self.agreement.first_seen(&words)
-        } else {
-            Vec::new()
-        };
-        let end = echo::spoken_end(hypothesis, &before, &seen, window_start, speech);
+        let (seen, since) = active_start
+            .filter(|&start| start == window_start)
+            .and_then(|_| self.agreement.first_seen(hypothesis))
+            .unwrap_or((0, window_start));
+        let end = echo::spoken_end(hypothesis, &before, seen, since, speech);
         Spoken::new(hypothesis, end)
     }
 
@@ -365,8 +360,8 @@ impl WholeWindowState {
 }
 
 fn rebase_sliding_window(previous: &str, current: &str) -> Option<String> {
-    let previous_tokens = token_spans(previous);
-    let current_tokens = token_spans(current);
+    let previous_tokens: Vec<_> = token_spans(previous).collect();
+    let current_tokens: Vec<_> = token_spans(current).collect();
     for overlap in (1..=previous_tokens.len().min(current_tokens.len())).rev() {
         let previous_start = previous_tokens.len() - overlap;
         if previous_tokens[previous_start..]
@@ -423,10 +418,7 @@ fn rederives(suffix: &str, hypothesis: &str) -> bool {
 }
 
 fn normalized_tokens(text: &str) -> Vec<String> {
-    token_spans(text)
-        .into_iter()
-        .map(|(token, _, _)| normalized_token(token))
-        .collect()
+    text.split_whitespace().map(normalized_token).collect()
 }
 
 /// The snapshot of `live_prefix`, the `pending` hypotheses, and `active`,

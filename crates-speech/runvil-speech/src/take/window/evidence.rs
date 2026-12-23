@@ -11,8 +11,10 @@ use std::collections::VecDeque;
 
 use runvil_speech_engine::EnginePolicy;
 
-use super::Spoken;
-use crate::take::agreement::{matching_token_prefix_end, normalized_token, token_spans};
+use super::{Spoken, normalized_tokens};
+use crate::take::agreement::{
+    append_normalized, matches_normalized, matching_token_prefix_end, normalized_token, token_spans,
+};
 
 /// Hypotheses that must carry a token at the same position before it is agreed.
 const MIN_AGREEMENT_OBSERVATIONS: usize = 2;
@@ -65,17 +67,17 @@ pub(super) struct Agreement {
     tokens: Vec<TokenEvidence>,
     agreed: usize,
     agreed_end: usize,
-    recent: VecDeque<Vec<String>>,
-    held: Option<Vec<String>>,
+    recent: VecDeque<String>,
+    held: Option<String>,
 }
 
 impl Agreement {
     /// Agreement over `active` whose first `agreed_end` bytes stay agreed, as
     /// words carried across a natural final that were agreed before it.
     pub(super) fn seeded(active: &str, agreed_end: usize) -> Self {
-        let tokens = token_spans(&active[..agreed_end])
-            .into_iter()
-            .map(|(token, _, _)| TokenEvidence::new(normalized_token(token), 0, false))
+        let tokens = active[..agreed_end]
+            .split_whitespace()
+            .map(|token| TokenEvidence::new(normalized_token(token), 0, false))
             .collect::<Vec<_>>();
         Self {
             agreed: tokens.len(),
@@ -89,15 +91,16 @@ impl Agreement {
         self.agreed_end
     }
 
-    /// For each leading word of `words` that earlier hypotheses decoded at
-    /// the same position, the window end of the first one that did.
-    pub(super) fn first_seen(&self, words: &[String]) -> Vec<u64> {
+    /// Length of the prefix heard at the same positions before, and the
+    /// end of the first window that contained the last word of that prefix.
+    pub(super) fn first_seen(&self, hypothesis: &str) -> Option<(usize, u64)> {
         self.tokens
             .iter()
-            .zip(words)
-            .take_while(|(token, word)| token.normalized == **word)
-            .map(|(token, _)| token.first_end)
-            .collect()
+            .zip(hypothesis.split_whitespace())
+            .take_while(|(token, word)| matches_normalized(word, &token.normalized))
+            .enumerate()
+            .map(|(index, (token, _))| (index + 1, token.first_end))
+            .last()
     }
 
     /// Revises `active`, whose agreed prefix this agreement tracks, with
@@ -117,7 +120,7 @@ impl Agreement {
         audio_end: u64,
     ) -> Option<String> {
         let agreed_text = &active[..self.agreed_end];
-        let spans = token_spans(replacement);
+        let spans: Vec<_> = token_spans(replacement).collect();
         let prefix_end = matching_token_prefix_end(agreed_text, replacement);
         let extends = spans
             .iter()
@@ -140,18 +143,16 @@ impl Agreement {
         }
         self.remember(similarity);
 
-        let normalized = spans
-            .iter()
-            .map(|(token, _, _)| normalized_token(token))
-            .collect::<Vec<_>>();
         let cut = if extends {
             self.agreed
         } else {
+            let normalized = normalized_tokens(replacement);
             aligned_cut(&self.tokens[..self.agreed], &normalized)
         };
         let rest_start = cut.checked_sub(1).map_or(0, |last| spans[last].2);
         let rest = &replacement[rest_start..];
-        let mut text = agreed_text.to_owned();
+        let mut text = String::with_capacity(agreed_text.len() + rest.len() + 1);
+        text.push_str(agreed_text);
         if !text.is_empty() && !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
             text.push(' ');
         }
@@ -160,12 +161,7 @@ impl Agreement {
         let punctuated_end = spans.last().is_some_and(|(token, _, _)| {
             token.ends_with(|character: char| !character.is_alphanumeric())
         });
-        self.observe(
-            &normalized[cut..],
-            punctuated_end,
-            hypothesis.cut(),
-            audio_end,
-        );
+        self.observe(&spans[cut..], punctuated_end, hypothesis.cut(), audio_end);
         let first = self.agreed;
         while self
             .tokens
@@ -186,7 +182,7 @@ impl Agreement {
     /// past it.
     fn observe(
         &mut self,
-        tentative: &[String],
+        tentative: &[(&str, usize, usize)],
         punctuated_end: bool,
         continued: bool,
         audio_end: u64,
@@ -194,21 +190,24 @@ impl Agreement {
         let agreed = self.agreed;
         let end = agreed + tentative.len();
         self.tokens.truncate(end);
-        for (position, normalized) in (agreed..).zip(tentative) {
+        for (position, (word, _, _)) in (agreed..).zip(tentative) {
             let waits = position + 1 == end && !continued;
             match self.tokens.get_mut(position) {
-                Some(token) if token.normalized == *normalized => {
+                Some(token) if matches_normalized(word, &token.normalized) => {
                     token.observations = token.observations.saturating_add(1);
                     token.latest_end = token.latest_end.max(audio_end);
                     token.awaits_continuation =
                         waits && (punctuated_end || token.awaits_continuation);
                 }
                 Some(token) => {
-                    *token =
-                        TokenEvidence::new(normalized.clone(), audio_end, waits && punctuated_end);
+                    *token = TokenEvidence::new(
+                        normalized_token(word),
+                        audio_end,
+                        waits && punctuated_end,
+                    );
                 }
                 None => self.tokens.push(TokenEvidence::new(
-                    normalized.clone(),
+                    normalized_token(word),
                     audio_end,
                     waits && punctuated_end,
                 )),
@@ -216,7 +215,7 @@ impl Agreement {
         }
     }
 
-    fn remember(&mut self, tokens: Vec<String>) {
+    fn remember(&mut self, tokens: String) {
         if self.recent.len() == OUTLIER_HISTORY {
             self.recent.pop_front();
         }
@@ -224,12 +223,17 @@ impl Agreement {
     }
 }
 
-fn similarity_tokens(hypothesis: &str) -> Vec<String> {
-    token_spans(hypothesis)
-        .into_iter()
-        .take(MAX_SIMILARITY_TOKENS)
-        .map(|(token, _, _)| normalized_token(token))
-        .collect()
+/// Keep one string per hypothesis. Normalization never inserts whitespace
+/// or removes a whole token, so spaces preserve the exact token boundaries.
+fn similarity_tokens(hypothesis: &str) -> String {
+    let mut tokens = String::with_capacity(hypothesis.len().min(MAX_SIMILARITY_TOKENS * 8));
+    for word in hypothesis.split_whitespace().take(MAX_SIMILARITY_TOKENS) {
+        if !tokens.is_empty() {
+            tokens.push(' ');
+        }
+        append_normalized(&mut tokens, word);
+    }
+    tokens
 }
 
 /// Whether twice the longest common token subsequence reaches
@@ -238,25 +242,24 @@ fn similarity_tokens(hypothesis: &str) -> Vec<String> {
     clippy::cast_precision_loss,
     reason = "similarity reads at most MAX_SIMILARITY_TOKENS tokens per hypothesis"
 )]
-fn similar(left: &[String], right: &[String]) -> bool {
-    let total = left.len() + right.len();
-    total == 0 || (2 * common_subsequence(left, right)) as f64 >= OUTLIER_SIMILARITY * total as f64
-}
-
-fn common_subsequence(left: &[String], right: &[String]) -> usize {
-    let mut previous = vec![0; right.len() + 1];
-    let mut current = vec![0; right.len() + 1];
-    for left_token in left {
-        for (index, right_token) in right.iter().enumerate() {
-            current[index + 1] = if left_token == right_token {
-                previous[index] + 1
+fn similar(left: &str, right: &str) -> bool {
+    let right: Vec<_> = right.split_ascii_whitespace().collect();
+    let mut total = right.len();
+    let mut row = [0_u16; MAX_SIMILARITY_TOKENS + 1];
+    for word in left.split_ascii_whitespace() {
+        total += 1;
+        let mut diagonal = 0;
+        for (index, &other) in right.iter().enumerate() {
+            let above = row[index + 1];
+            row[index + 1] = if word == other {
+                diagonal + 1
             } else {
-                previous[index + 1].max(current[index])
+                above.max(row[index])
             };
+            diagonal = above;
         }
-        std::mem::swap(&mut previous, &mut current);
     }
-    previous[right.len()]
+    2.0 * f64::from(row[right.len()]) >= OUTLIER_SIMILARITY * total as f64
 }
 
 /// Length of the hypothesis prefix that disputed agreed text covers, or the
@@ -311,4 +314,31 @@ pub(super) fn covering_prefix(reference: &[&str], hypothesis: &[String]) -> Opti
             prefix(reference.len(), offset).map(|length| (previous[offset], length))
         })
         .min_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_SIMILARITY_TOKENS, similar, similarity_tokens};
+    use crate::take::agreement::normalized_token;
+
+    #[test]
+    fn history_preserves_normalized_tokens_through_the_limit() {
+        let hypothesis = "İ!  👋  …  てすと。\nA-B\u{2003}x  ".repeat(30);
+        let history = similarity_tokens(&hypothesis);
+        assert!(
+            history.split_ascii_whitespace().eq(hypothesis
+                .split_whitespace()
+                .take(MAX_SIMILARITY_TOKENS)
+                .map(normalized_token))
+        );
+        assert!(similar(&history, &history));
+        assert!(similar("", ""));
+        assert!(!similar("", &history));
+    }
+
+    #[test]
+    fn repeated_words_count_only_when_matched_in_order() {
+        assert!(similar("a a c d e", "a b a f g"));
+        assert!(!similar("a a c d e", "c a b f g"));
+    }
 }

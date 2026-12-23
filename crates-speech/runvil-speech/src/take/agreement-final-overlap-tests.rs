@@ -223,3 +223,30 @@ fn two_equally_good_repeated_choruses_fail_with_the_ambiguous_reason() {
         AlignmentReason::AmbiguousCandidates
     );
 }
+
+#[test]
+fn anchored_alignment_can_use_the_entire_band_past_a_full_final_window() {
+    let final_text = (0..MAX_ALIGNMENT_TOKENS)
+        .map(|index| format!("word{index}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let displayed = format!("{}{final_text}", "extra ".repeat(ALIGNMENT_TOKEN_BAND));
+    assert_eq!(
+        anchored_final_end(&final_text, &displayed, 2),
+        Some(displayed.len())
+    );
+}
+
+#[test]
+fn candidate_ends_share_one_distance_row_per_start() {
+    let words = (0..96)
+        .map(|index| format!("token{index}"))
+        .collect::<Vec<_>>();
+    let previous = words[..64].join(" ");
+    let current = words[32..].join(" ");
+    let (alignment, metrics) =
+        range_guided_suffix_prefix_start_with_metrics(&previous, 0..64, &current, 32..96, 32..64);
+    assert_eq!(alignment.ok(), previous.find("token32"));
+    let longest = 32 + ALIGNMENT_TOKEN_BAND;
+    assert!(metrics.dp_cells <= (ALIGNMENT_TOKEN_BAND * 2 + 1) * longest * longest);
+}

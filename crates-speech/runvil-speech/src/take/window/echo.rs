@@ -53,36 +53,37 @@ impl<'text> From<&'text str> for Spoken<'text> {
 /// Byte end of `hypothesis` once a tail that no speech produced is cut.
 ///
 /// `before` holds the words shown before the hypothesis, its last
-/// `MAX_REPEATED_RUN_WORDS` at the most. `seen[i]` is the end of the window in
-/// which an earlier hypothesis first decoded the hypothesis's word `i` at the
-/// same place, for its leading such words; words past them were decoded from
-/// the window that starts at `window_start`. A tail starts past those words,
-/// which an earlier pass already heard, and one word repeats only the word
-/// right before it, since a lone word often recurs in real speech. Shorter
-/// cuts are tried after longer ones, so a whole repeated run leaves together.
+/// `MAX_REPEATED_RUN_WORDS` at the most. Earlier passes already decoded
+/// the first `seen` words at these positions. Only speech after `since`
+/// can account for the remaining words. A single word must repeat its
+/// immediate predecessor, since a lone word often recurs in real speech.
+/// Try longer cuts first so a whole repeated run leaves together.
 pub(super) fn spoken_end(
     hypothesis: &str,
     before: &[&str],
-    seen: &[u64],
-    window_start: u64,
+    seen: usize,
+    since: u64,
     speech: SpeechBefore,
 ) -> usize {
-    let spans = token_spans(hypothesis);
+    let spans: Vec<_> = token_spans(hypothesis).collect();
+    // The number of unseen words is the same at every possible cut.
+    let unseen = u64::try_from(spans.len().saturating_sub(seen)).unwrap_or(u64::MAX);
+    if speech.after(since) >= unseen.saturating_mul(MIN_WORD_SAMPLES) {
+        return hypothesis.len();
+    }
     let words = before
         .iter()
         .copied()
         .chain(spans.iter().map(|(token, _, _)| *token))
         .collect::<Vec<_>>();
-    let since = seen.last().copied().unwrap_or(window_start);
-    for split in seen.len()..spans.len() {
+    for split in seen..spans.len() {
         let tail = spans.len() - split;
         let at = before.len() + split;
         let longest_run = if tail == 1 { 1 } else { MAX_REPEATED_RUN_WORDS };
         let repeats = (tail..=at.min(longest_run)).any(|run| {
             (0..tail).all(|index| equivalent_token(words[at - run + index], words[at + index]))
         });
-        let unseen = u64::try_from(split - seen.len() + tail).unwrap_or(u64::MAX);
-        if repeats && speech.after(since) < unseen.saturating_mul(MIN_WORD_SAMPLES) {
+        if repeats {
             return split.checked_sub(1).map_or(0, |last| spans[last].2);
         }
     }
@@ -106,8 +107,8 @@ mod tests {
         &hypothesis[..spoken_end(
             hypothesis,
             before,
-            seen,
-            WINDOW_START,
+            seen.len(),
+            seen.last().copied().unwrap_or(WINDOW_START),
             SpeechBefore::for_test(speech_end),
         )]
     }

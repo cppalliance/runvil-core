@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::ops::{Range, RangeInclusive};
 
-use super::{AlignmentFailure, AlignmentMetrics, AlignmentReason};
+use super::{AlignmentFailure, AlignmentMetrics, AlignmentReason, token_spans};
 
 const ALIGNMENT_TOKEN_BAND: usize = 8;
 const MAX_ALIGNMENT_TOKENS: usize = 96;
@@ -14,10 +14,10 @@ const MAX_NORMALIZATION_WORK: usize = MAX_ALIGNMENT_TOKENS * 2 * MAX_NORMALIZED_
 const MAX_EDIT_RATIO_DENOMINATOR: usize = 5;
 const MIN_COVERAGE_NUMERATOR: usize = 2;
 const MIN_COVERAGE_DENOMINATOR: usize = 3;
-const MAX_ALIGNMENT_DP_CELLS: usize = (ALIGNMENT_TOKEN_BAND * 2 + 1)
-    * (ALIGNMENT_TOKEN_BAND * 2 + 1)
-    * MAX_ALIGNMENT_TOKENS
-    * MAX_ALIGNMENT_TOKENS;
+// A displayed transcript can extend past the final by one token band.
+const MAX_PREFIX_TOKENS: usize = MAX_ALIGNMENT_TOKENS + ALIGNMENT_TOKEN_BAND;
+const MAX_ALIGNMENT_DP_CELLS: usize =
+    (ALIGNMENT_TOKEN_BAND * 2 + 1) * MAX_ALIGNMENT_TOKENS * MAX_PREFIX_TOKENS;
 
 #[derive(Debug)]
 struct AlignmentToken {
@@ -139,23 +139,10 @@ fn range_guided_suffix_prefix_start_with_metrics(
         projected_previous: previous_shape.tokens.saturating_sub(previous_estimate),
         projected_current: current_estimate,
     };
-    let mut candidates = search.candidates(&mut metrics);
-    candidates.sort_by(|left, right| compare_alignment(*left, *right));
-    let Some(best) = candidates.first().copied() else {
-        return (Err(AlignmentReason::NoCandidate), metrics);
-    };
-    if candidates
-        .iter()
-        .skip(1)
-        .copied()
-        .any(|candidate| similarly_scored_distinct(best, candidate))
-    {
-        return (Err(AlignmentReason::AmbiguousCandidates), metrics);
-    }
-    (
-        Ok(search.previous_tokens[best.previous_start - search.previous_first].start),
-        metrics,
-    )
+    let alignment = search
+        .best(&mut metrics)
+        .map(|best| search.previous_tokens[best.previous_start - search.previous_first].start);
+    (alignment, metrics)
 }
 
 /// Byte end in `displayed` of the token that the last token of `final_text`
@@ -187,20 +174,15 @@ pub(in crate::take) fn anchored_final_end(
     }
     let final_tokens = collect_tokens(final_text, first..final_count, &mut metrics)?;
     let displayed_tokens = collect_tokens(displayed, first..*ends.end(), &mut metrics)?;
+    let distances = prefix_distances(&final_tokens, &displayed_tokens, &mut metrics);
     let mut best: Option<(usize, usize, usize)> = None;
     for end in ends {
-        let Some(span) = displayed_tokens.get(..end - first) else {
-            continue;
-        };
-        let aligned = span.len().max(final_tokens.len());
-        let max_edits = aligned / MAX_EDIT_RATIO_DENOMINATOR;
-        if span.len().abs_diff(final_tokens.len()) > max_edits {
+        let length = end - first;
+        let aligned = length.max(final_tokens.len());
+        let edits = distances[length];
+        if edits > aligned / MAX_EDIT_RATIO_DENOMINATOR {
             continue;
         }
-        let Some(edits) = bounded_edit_distance(&final_tokens, span, max_edits, &mut metrics)
-        else {
-            continue;
-        };
         if best.is_none_or(|(best_end, best_edits, best_aligned)| {
             (edits * best_aligned)
                 .cmp(&(best_edits * aligned))
@@ -229,10 +211,11 @@ pub(in crate::take) fn anchored_final_end(
 }
 
 impl AlignmentSearch<'_> {
-    fn candidates(&self, metrics: &mut AlignmentMetrics) -> Vec<Alignment> {
+    fn best(&self, metrics: &mut AlignmentMetrics) -> Result<Alignment, AlignmentReason> {
         let previous_tolerance = boundary_tolerance(self.projected_previous);
         let current_tolerance = boundary_tolerance(self.projected_current);
-        let mut candidates = Vec::with_capacity((ALIGNMENT_TOKEN_BAND * 2 + 1).pow(2));
+        let mut best = None;
+        let mut ambiguous = false;
         for previous_start in self.previous_candidates.clone() {
             if previous_start < self.previous_first
                 || previous_start.abs_diff(self.previous_estimate) > previous_tolerance
@@ -240,6 +223,7 @@ impl AlignmentSearch<'_> {
                 continue;
             }
             let previous_suffix = &self.previous_tokens[previous_start - self.previous_first..];
+            let mut distances = None;
             for current_end in self.current_candidates.clone() {
                 if current_end > self.current_tokens.len()
                     || current_end.abs_diff(self.current_estimate) > current_tolerance
@@ -263,11 +247,12 @@ impl AlignmentSearch<'_> {
                 ) {
                     continue;
                 }
-                let Some(edits) =
-                    bounded_edit_distance(previous_suffix, current_prefix, max_edits, metrics)
-                else {
+                let edits = distances.get_or_insert_with(|| {
+                    prefix_distances(previous_suffix, self.current_tokens, metrics)
+                })[current_end];
+                if edits > max_edits {
                     continue;
-                };
+                }
                 let evidence_tokens = aligned_tokens.saturating_sub(edits);
                 if !covers_projected_overlap(
                     evidence_tokens,
@@ -276,7 +261,7 @@ impl AlignmentSearch<'_> {
                 ) {
                     continue;
                 }
-                candidates.push(Alignment {
+                let candidate = Alignment {
                     previous_start,
                     current_end,
                     edits,
@@ -284,42 +269,35 @@ impl AlignmentSearch<'_> {
                     evidence_tokens,
                     proximity: previous_start.abs_diff(self.previous_estimate)
                         + current_end.abs_diff(self.current_estimate),
-                });
+                };
+                // Edit ratio and proximity are the first two sort keys.
+                // When a new best wins, the old best is its closest rival.
+                match best {
+                    None => best = Some(candidate),
+                    Some(old) if compare_alignment(candidate, old).is_lt() => {
+                        ambiguous = similarly_scored_distinct(candidate, old);
+                        best = Some(candidate);
+                    }
+                    Some(old) => ambiguous |= similarly_scored_distinct(old, candidate),
+                }
             }
         }
-        candidates
+        if ambiguous {
+            Err(AlignmentReason::AmbiguousCandidates)
+        } else {
+            best.ok_or(AlignmentReason::NoCandidate)
+        }
     }
 }
 
 fn scan_transcript(text: &str, metrics: &mut AlignmentMetrics) -> Option<TranscriptShape> {
     let mut tokens = 0;
-    let mut start = None;
-    let mut has_alphanumeric = false;
-    for (index, character) in text
-        .char_indices()
-        .chain(std::iter::once((text.len(), ' ')))
-    {
-        match (start, character.is_whitespace()) {
-            (None, false) => {
-                start = Some(index);
-                has_alphanumeric = character.is_alphanumeric();
-            }
-            (Some(_), false) => has_alphanumeric |= character.is_alphanumeric(),
-            (Some(begin), true) => {
-                metrics.tokens += usize::from(has_alphanumeric);
-                if index.saturating_sub(begin) > MAX_NORMALIZED_TOKEN_BYTES {
-                    return None;
-                }
-                if has_alphanumeric {
-                    tokens += 1;
-                    if tokens > MAX_CONSIDERED_TOKENS {
-                        return None;
-                    }
-                }
-                start = None;
-                has_alphanumeric = false;
-            }
-            _ => {}
+    for word in text.split_whitespace() {
+        let spoken = usize::from(word.chars().any(char::is_alphanumeric));
+        metrics.tokens += spoken;
+        tokens += spoken;
+        if word.len() > MAX_NORMALIZED_TOKEN_BYTES || tokens > MAX_CONSIDERED_TOKENS {
+            return None;
         }
     }
     Some(TranscriptShape { tokens })
@@ -330,40 +308,17 @@ fn collect_tokens(
     selected: Range<usize>,
     metrics: &mut AlignmentMetrics,
 ) -> Option<Vec<AlignmentToken>> {
-    let mut tokens = Vec::with_capacity(selected.len().min(MAX_ALIGNMENT_TOKENS));
-    let mut token_index = 0;
-    let mut start = None;
-    let mut has_alphanumeric = false;
-    for (index, character) in text
-        .char_indices()
-        .chain(std::iter::once((text.len(), ' ')))
+    let mut tokens = Vec::with_capacity(selected.len());
+    for (word, start, end) in token_spans(text)
+        .filter(|(word, _, _)| word.chars().any(char::is_alphanumeric))
+        .skip(selected.start)
+        .take(selected.len())
     {
-        match (start, character.is_whitespace()) {
-            (None, false) => {
-                start = Some(index);
-                has_alphanumeric = character.is_alphanumeric();
-            }
-            (Some(_), false) => has_alphanumeric |= character.is_alphanumeric(),
-            (Some(begin), true) => {
-                if has_alphanumeric && selected.contains(&token_index) {
-                    let normalized = normalize_token(&text[begin..index], metrics)?;
-                    tokens.push(AlignmentToken {
-                        normalized,
-                        start: begin,
-                        end: index,
-                    });
-                }
-                if has_alphanumeric {
-                    token_index += 1;
-                }
-                start = None;
-                has_alphanumeric = false;
-                if token_index >= selected.end {
-                    break;
-                }
-            }
-            _ => {}
-        }
+        tokens.push(AlignmentToken {
+            normalized: normalize_token(word, metrics)?,
+            start,
+            end,
+        });
     }
     Some(tokens)
 }
@@ -441,29 +396,28 @@ fn similarly_scored_distinct(left: Alignment, right: Alignment) -> bool {
         && (left.previous_start != right.previous_start || left.current_end != right.current_end)
 }
 
-fn bounded_edit_distance(
+/// The last Levenshtein row gives the distance to every prefix of
+/// `right`. Reuse it for all candidate ends with the same left suffix.
+fn prefix_distances(
     left: &[AlignmentToken],
     right: &[AlignmentToken],
-    max_edits: usize,
     metrics: &mut AlignmentMetrics,
-) -> Option<usize> {
-    let mut previous = (0..=right.len()).collect::<Vec<_>>();
-    let mut current = vec![0; right.len() + 1];
-    for (left_index, left_token) in left.iter().enumerate() {
-        current[0] = left_index + 1;
-        for (right_index, right_token) in right.iter().enumerate() {
-            if metrics.dp_cells >= MAX_ALIGNMENT_DP_CELLS {
-                return None;
-            }
-            metrics.dp_cells = metrics.dp_cells.saturating_add(1);
+) -> [usize; MAX_PREFIX_TOKENS + 1] {
+    debug_assert!(left.len() <= MAX_ALIGNMENT_TOKENS && right.len() <= MAX_PREFIX_TOKENS);
+    metrics.dp_cells += left.len() * right.len();
+    debug_assert!(metrics.dp_cells <= MAX_ALIGNMENT_DP_CELLS);
+    let mut row = std::array::from_fn(|index| index);
+    for left_token in left {
+        let mut diagonal = row[0];
+        row[0] += 1;
+        let mut previous = row[0];
+        for (cell, right_token) in row[1..].iter_mut().zip(right) {
             let substitution = usize::from(left_token.normalized != right_token.normalized);
-            current[right_index + 1] = (previous[right_index + 1] + 1)
-                .min(current[right_index] + 1)
-                .min(previous[right_index] + substitution);
+            previous = (previous.min(*cell) + 1).min(diagonal + substitution);
+            diagonal = std::mem::replace(cell, previous);
         }
-        std::mem::swap(&mut previous, &mut current);
     }
-    (previous[right.len()] <= max_edits).then_some(previous[right.len()])
+    row
 }
 
 #[cfg(test)]

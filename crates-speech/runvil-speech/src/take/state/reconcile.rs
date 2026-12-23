@@ -136,9 +136,8 @@ pub(super) fn rewrite_natural(
 /// often decodes from trailing silence, rather than speech after the final.
 fn repeats_final(final_text: &str, suffix: &str) -> bool {
     let words = |text: &str| {
-        token_spans(text)
-            .into_iter()
-            .map(|(token, _, _)| normalized_token(token))
+        text.split_whitespace()
+            .map(normalized_token)
             .collect::<Vec<_>>()
     };
     let echoed = words(suffix);
@@ -153,10 +152,7 @@ fn repeats_final(final_text: &str, suffix: &str) -> bool {
 fn anchored_suffix(displayed: &str, end: usize, agreed_end: usize) -> Option<AnchoredSuffix> {
     let mut text = String::new();
     let mut agreed = 0;
-    for (word, _, word_end) in token_spans(&displayed[end..])
-        .into_iter()
-        .take(MAX_ANCHORED_SUFFIX_WORDS)
-    {
+    for (word, _, word_end) in token_spans(&displayed[end..]).take(MAX_ANCHORED_SUFFIX_WORDS) {
         append_transcript(&mut text, word);
         if end + word_end <= agreed_end {
             agreed = text.len();

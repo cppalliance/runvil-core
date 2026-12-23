@@ -60,13 +60,11 @@ pub(super) struct AlignmentFailure {
 }
 
 pub(super) fn matching_token_prefix_end(previous: &str, current: &str) -> usize {
-    let previous = token_spans(previous);
-    let current = token_spans(current);
     previous
-        .iter()
-        .zip(&current)
-        .take_while(|((left, _, _), (right, _, _))| left == right || equivalent_token(left, right))
-        .map(|(_, (_, _, end))| *end)
+        .split_whitespace()
+        .zip(token_spans(current))
+        .take_while(|(left, (right, _, _))| left == right || equivalent_token(left, right))
+        .map(|(_, (_, _, end))| end)
         .last()
         .unwrap_or(0)
 }
@@ -75,31 +73,45 @@ pub(super) fn matching_token_prefix_end(previous: &str, current: &str) -> usize 
 /// two forms are equal exactly when `matching_token_prefix_end` matches the
 /// tokens.
 pub(super) fn normalized_token(token: &str) -> String {
+    let mut normalized = String::with_capacity(token.len());
+    append_normalized(&mut normalized, token);
+    normalized
+}
+
+pub(super) fn append_normalized(out: &mut String, token: &str) {
+    let start = out.len();
+    out.extend(folded(token));
+    if out.len() == start {
+        out.push_str(token);
+    }
+}
+
+/// Compare with a previously normalized token without allocating another
+/// string. A Unicode lowercase expansion can include non-alphanumeric
+/// characters, so the stored form must not be folded a second time.
+pub(super) fn matches_normalized(token: &str, normalized: &str) -> bool {
     if token.chars().any(char::is_alphanumeric) {
-        folded(token).collect()
+        folded(token).eq(normalized.chars())
     } else {
-        token.to_owned()
+        token == normalized
     }
 }
 
 /// Whitespace-separated tokens of `text` with their byte start and end.
-pub(crate) fn token_spans(text: &str) -> Vec<(&str, usize, usize)> {
-    let mut tokens = Vec::new();
+pub(super) fn token_spans(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
     let mut start = None;
-    for (index, character) in text
-        .char_indices()
+    text.char_indices()
         .chain(std::iter::once((text.len(), ' ')))
-    {
-        match (start, character.is_whitespace()) {
-            (None, false) => start = Some(index),
-            (Some(begin), true) => {
-                tokens.push((&text[begin..index], begin, index));
-                start = None;
+        .filter_map(move |(index, character)| {
+            if character.is_whitespace() {
+                start
+                    .take()
+                    .map(|begin| (&text[begin..index], begin, index))
+            } else {
+                start.get_or_insert(index);
+                None
             }
-            _ => {}
-        }
-    }
-    tokens
+        })
 }
 
 pub(super) fn equivalent_token(left: &str, right: &str) -> bool {
@@ -126,6 +138,9 @@ mod tests {
     fn normalized_forms_are_equal_exactly_when_the_tokens_match() {
         for (left, right) in [
             ("Ask", "ask"),
+            ("İ", "i"),
+            ("İ", "İ!"),
+            ("ひらがな", "ひらがな。"),
             ("not,", "not"),
             ("now", "not"),
             ("...", "..."),
@@ -133,6 +148,11 @@ mod tests {
             ("way?", "?"),
             ("?", "way?"),
         ] {
+            assert_eq!(
+                super::matches_normalized(right, &normalized_token(left)),
+                normalized_token(left) == normalized_token(right),
+                "{left:?} against {right:?}"
+            );
             assert_eq!(
                 normalized_token(left) == normalized_token(right),
                 matching_token_prefix_end(left, right) > 0,
