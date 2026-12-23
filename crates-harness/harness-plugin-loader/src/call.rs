@@ -14,7 +14,7 @@ use std::{mem, panic, ptr};
 
 use runvil_plugin::{
     BoxFuture, Error, ErrorCode, ToolCaller, ToolContext, ToolFiles, ToolOutput, VfsError,
-    VfsOutcome, make_tool_error,
+    VfsOutcome,
 };
 use runvil_plugin_sys::{
     RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_MAX_RESULT, RV_OK, RV_PENDING, RV_RESULT_BACKEND,
@@ -385,7 +385,7 @@ impl Future for Steps<'_> {
         let this = self.get_mut();
         let answer = match &mut this.phase {
             Phase::Ended => {
-                return Poll::Ready(Err(make_tool_error(
+                return Poll::Ready(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "the tool call was polled after it ended",
                 )));
@@ -451,24 +451,24 @@ impl Future for Steps<'_> {
         let pending = status == RV_PENDING;
         let request = session.request.take();
         let ended = if let Some(misuse) = session.misuse.take() {
-            Some(Err(make_tool_error(
+            Some(Err(Error::from_text(
                 ErrorCode::ToolOther,
                 format!("the tool's Plugin misused the tool call: {misuse}"),
             )))
         } else {
             match (status, session.result.take()) {
                 (RV_PENDING, None) => None,
-                (RV_PENDING, Some(_)) => Some(Err(make_tool_error(
+                (RV_PENDING, Some(_)) => Some(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "the tool's Plugin misused the tool call: a step called finish and then \
                      returned RV_PENDING",
                 ))),
                 (RV_OK, Some(result)) => Some(result),
-                (RV_OK, None) => Some(Err(make_tool_error(
+                (RV_OK, None) => Some(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "the tool's Plugin answered RV_TOOL_CALL with RV_OK without finishing the call",
                 ))),
-                (status, _) => Some(Err(make_tool_error(
+                (status, _) => Some(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     format!("the tool's Plugin answered RV_TOOL_CALL with status {status}"),
                 ))),
@@ -543,7 +543,7 @@ pub(crate) unsafe extern "C" fn finish(ctx: *mut c_void, result: *const RvToolRe
         // SAFETY: the contract makes the text valid for its length.
         let text = unsafe { TEXT.read(result.text) }?;
         session.result = Some(match code {
-            Some(code) => Err(make_tool_error(code, text)),
+            Some(code) => Err(Error::from_text(code, text)),
             None if result.kind == RV_RESULT_TRUSTED => Ok(ToolOutput::trusted(text)),
             None => Ok(ToolOutput::untrusted(text)),
         });

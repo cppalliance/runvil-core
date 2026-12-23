@@ -58,7 +58,7 @@ use runvil_engine::effect::{PackToolSets, ToolCallOrigin};
 use runvil_engine::model::ModelInfo;
 use runvil_engine::packs::{PackRef, Prelude, RosterEntry};
 use runvil_engine::{BoxFuture, Error, ErrorCode};
-use runvil_engine::{ToolCatalog, ToolId, ToolInfo, ToolOutput, make_tool_error};
+use runvil_engine::{ToolCatalog, ToolId, ToolInfo, ToolOutput};
 use runvil_plugin::{
     Pack, PackFactory, PackId, PackInfo, PackRegistry, RenderContext, ToolContext, ToolFiles,
 };
@@ -102,7 +102,7 @@ impl Pack for Builtin {
             "{} belongs to a built-in Pack, whose calls the Engine answers",
             cx.tool()
         );
-        Box::pin(async move { Err(make_tool_error(ErrorCode::ToolOther, message)) })
+        Box::pin(async move { Err(Error::from_text(ErrorCode::ToolOther, message)) })
     }
 }
 
@@ -466,7 +466,7 @@ pub(crate) async fn wait_ready(made: &mut [Made<'_>], cancel: &CancelHandle) -> 
                         panic = panic_message(&*panic),
                         "Pack panicked in ready; the Pack is unavailable to this run"
                     );
-                    Err(make_tool_error(ErrorCode::ToolOther, READY_PANICKED))
+                    Err(Error::from_text(ErrorCode::ToolOther, READY_PANICKED))
                 }
             };
             if let Err(error) = result {
@@ -666,7 +666,7 @@ impl RunPacks {
                             .render(RenderContext::new(&entry, &model), tools)
                             .await
                             .map_err(|error| {
-                                make_tool_error(
+                                Error::from_text(
                                     ErrorCode::ToolOther,
                                     format!("the {pack_id} Pack could not render its tools"),
                                 )

@@ -7,7 +7,7 @@ use std::time::Duration;
 use runvil_engine::effect::Round;
 use runvil_engine::model::{
     Completion, CompletionOptions, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo,
-    ThinkingMode, make_completion_error, phrase,
+    ThinkingMode, phrase,
 };
 use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp, ToolInfo};
 use serde_json::json;
@@ -111,7 +111,7 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
     // 2. Failed catalog fetch preserves broker's error code and prose
     let failing = ModelsBroker(|| {
         let code = ErrorCode::Transport;
-        async move { Err(make_completion_error(code, phrase(code))) }
+        async move { Err(Error::phrased(code)) }
     });
     let error = current_model(None, &failing)
         .await

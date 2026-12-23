@@ -2,7 +2,7 @@
 //! cross by exchanging effects and events as values, plus the effect
 //! vocabulary ([`Effect`], [`EffectAnswer`], [`EffectId`], [`Round`],
 //! [`PackToolSets`], [`VfsAsker`], [`VfsReceipt`], [`ToolCallOrigin`],
-//! [`ToolCaller`]) and [`perform_vfs_op`].
+//! [`ToolCaller`]).
 
 use std::borrow::Cow;
 use std::fmt;
@@ -28,33 +28,6 @@ use serde_json::{Value, json};
 use super::context::ChainState;
 use super::params::RunParams;
 use super::scheduler::Scheduler;
-
-/// Performs the operation of an [`Effect::Vfs`] and returns its outcome.
-///
-/// `access` is the access the effect carries: for a `store` call, a view
-/// of the calling chain's store under the chain's identity, made when the
-/// effect is dispatched, and for a tool's request, the tool call's own
-/// access.
-/// The function runs `op` with [`Access::perform`] on that access, so the
-/// caller answers a `Vfs` effect exactly as the Engine's own test drivers
-/// do. Line bounds arrive as `i64` and convert to `usize`. A read that
-/// gives an `end` and omits `start` is refused as an invalid range.
-///
-/// The function is synchronous because every file operation is: the
-/// storage underneath is synchronous by nature. The caller runs it
-/// inline, on the thread that runs its effect loop, and the run waits
-/// for it.
-///
-/// # Errors
-/// Returns the [`VfsError`] that [`Access::perform`] returns for the
-/// operation.
-/// When the caller resumes the run with that answer to a `store` call,
-/// the Engine raises the failure at the prompt author's call site,
-/// except a conflict, which ends the run with a determinism error that
-/// no `pcall` catches.
-pub fn perform_vfs_op(access: &Access, op: &VfsOp) -> std::result::Result<VfsOutcome, VfsError> {
-    access.perform(op)
-}
 
 /// The outcome of one call to [`Run::step`]: the run either continues or
 /// is over.
@@ -432,7 +405,7 @@ pub enum Effect {
         survives_stop: bool,
     },
     /// One file operation, which the caller performs with
-    /// `Access::perform` on `access`. `asker` says who asked for it, and
+    /// [`Access::perform`] on `access`. `asker` says who asked for it, and
     /// with that which files it works on and which answer it takes.
     Vfs {
         /// Who asked for the operation.

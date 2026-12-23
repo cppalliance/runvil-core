@@ -134,7 +134,7 @@ use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::{Event, ReplyOrigin};
 use runvil_engine::ids::{ChainId, Provenance, TaskId};
-use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome, perform_vfs_op};
+use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact};
 use runvil_engine::{Run, Step};
 use runvil_plugin::ToolFiles;
@@ -1000,7 +1000,7 @@ impl Driver<'_> {
             Effect::Vfs { asker, access, op } => {
                 let call = match asker {
                     VfsAsker::Lua { .. } => {
-                        let answer = EffectAnswer::Vfs(perform_vfs_op(&access, &op));
+                        let answer = EffectAnswer::Vfs(access.perform(&op));
                         self.answer(id, provenance, answer).await?;
                         return Ok(true);
                     }

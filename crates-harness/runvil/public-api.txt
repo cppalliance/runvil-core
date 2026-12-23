@@ -101,7 +101,6 @@ auto runvil::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindS
 auto runvil::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
-auto runvil::prompt::ArgsSchema: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::prompt::Frontmatter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::prompt::RoleRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::vfs::Access: !Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -206,7 +205,6 @@ derives runvil::plugin::PackInfo: Clone, Copy, Debug
 derives runvil::plugin::PackRegistry: Debug, Default
 derives runvil::plugin::RenderContext: Debug
 derives runvil::plugin::ToolContext: Debug
-derives runvil::prompt::ArgsSchema: Clone, Debug, Default, Deserialize, Eq, PartialEq
 derives runvil::prompt::Frontmatter: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil::prompt::RoleRequirements: Clone, Copy, Debug, Deserialize, Eq, PartialEq
 derives runvil::vfs::Access: Debug
@@ -340,6 +338,7 @@ pub enum runvil::vfs::VfsOp
 pub enum runvil::vfs::VfsOutcome
 pub fn runvil::Error::canceled() -> runvil::Error
 pub fn runvil::Error::empty_reply(reasoning_present: bool) -> runvil::Error
+pub fn runvil::Error::from_text(code: runvil::ErrorCode, text: impl core::convert::Into<alloc::string::String>) -> runvil::Error
 pub fn runvil::Error::invalid_request(specific: impl core::fmt::Display) -> runvil::Error
 pub fn runvil::Error::is_canceled(&self) -> bool
 pub fn runvil::Error::located_message(&self) -> alloc::string::String
@@ -478,7 +477,6 @@ pub fn runvil::ids::ChainId::child(&self, index: u32) -> Self
 pub fn runvil::ids::ChainId::entry(&self, index: u32) -> alloc::string::String
 pub fn runvil::ids::ChainId::root() -> Self
 pub fn runvil::ids::Provenance::new(task: runvil::ids::TaskId, seq: u32) -> runvil::ids::Provenance
-pub fn runvil::make_tool_error(code: runvil::ErrorCode, text: impl core::convert::Into<alloc::string::String>) -> runvil::Error
 pub fn runvil::metrics::CallMetrics::new() -> runvil::metrics::CallMetrics
 pub fn runvil::metrics::CallMetrics::with_client(self, client: core::option::Option<runvil::metrics::ClientTiming>) -> runvil::metrics::CallMetrics
 pub fn runvil::metrics::CallMetrics::with_llama(self, llama: core::option::Option<runvil::metrics::LlamaTimings>) -> runvil::metrics::CallMetrics
@@ -602,9 +600,7 @@ pub fn runvil::model::ToolCall::id(&self) -> &str
 pub fn runvil::model::ToolCall::name(&self) -> &str
 pub fn runvil::model::ToolCall::thought_signature(&self) -> core::option::Option<&str>
 pub fn runvil::model::ToolCall::with_thought_signature(self, thought_signature: impl core::convert::Into<alloc::string::String>) -> runvil::model::ToolCall
-pub fn runvil::model::make_completion_error(code: runvil::ErrorCode, message: impl core::convert::Into<alloc::string::String>) -> runvil::Error
 pub fn runvil::model::make_context_overflow_error(prompt_tokens: core::option::Option<u32>, window: core::option::Option<u32>, message: impl core::convert::Into<alloc::string::String>) -> runvil::Error
-pub fn runvil::model::make_empty_reply_error(reasoning_present: bool) -> runvil::Error
 pub fn runvil::model::phrase(code: runvil::ErrorCode) -> &'static str
 pub fn runvil::packs::GlobalName::parse(s: &str) -> core::result::Result<runvil::packs::GlobalName, runvil::Error>
 pub fn runvil::packs::PackId::contains(&self, tool: &runvil::ToolId) -> bool
@@ -633,8 +629,6 @@ pub fn runvil::plugin::ToolContext::origin(&self) -> &'a runvil::effect::ToolCal
 pub fn runvil::plugin::ToolContext::tool(&self) -> &'a runvil::ToolId
 pub fn runvil::plugin::ToolContext::with_model(self, model: &'a runvil::model::ModelInfo) -> Self
 pub fn runvil::plugin::ToolFiles::request(&self, op: runvil::vfs::VfsOp) -> runvil::BoxFuture<'_, core::result::Result<runvil::vfs::VfsOutcome, runvil::vfs::VfsError>>
-pub fn runvil::prompt::ArgsSchema::as_json(&self) -> &serde_json::value::Value
-pub fn runvil::prompt::Frontmatter::args(&self) -> &runvil::prompt::ArgsSchema
 pub fn runvil::prompt::Frontmatter::description(&self) -> &str
 pub fn runvil::prompt::Frontmatter::max_tool_iterations(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil::prompt::Frontmatter::name(&self) -> &str
@@ -1416,7 +1410,6 @@ pub struct runvil::packs::GlobalName { /* private fields */ }
 pub struct runvil::packs::PackRef { /* private fields */ }
 pub struct runvil::plugin::PackRegistry { /* private fields */ }
 pub struct runvil::plugin::ToolContext<'a> { /* private fields */ }
-pub struct runvil::prompt::ArgsSchema { /* private fields */ }
 pub struct runvil::prompt::Frontmatter { /* private fields */ }
 pub struct runvil::prompt::RoleRequirements { /* private fields */ }
 pub struct runvil::vfs::Access { /* private fields */ }

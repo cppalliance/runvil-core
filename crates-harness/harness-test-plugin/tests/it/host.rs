@@ -16,10 +16,7 @@ use libloading::Library;
 use runvil::harness::{HostResources, PluginSource, PromptSet};
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil::{
-    BoxFuture, Error, ErrorCode, ErrorFact, Host, HostBuilder, ToolInfo, ToolOutput,
-    make_tool_error,
-};
+use runvil::{BoxFuture, Error, ErrorCode, ErrorFact, Host, HostBuilder, ToolInfo, ToolOutput};
 use serde_json::Value;
 
 use crate::support::{
@@ -89,7 +86,7 @@ impl Pack for Idle {
         _args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         Box::pin(async {
-            Err(make_tool_error(
+            Err(Error::from_text(
                 ErrorCode::ToolOther,
                 "idle answers no call",
             ))

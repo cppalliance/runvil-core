@@ -14,9 +14,7 @@ use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
 use runvil::vfs::{
     MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsOp, VfsOutcome, VfsPath, VfsRef,
 };
-use runvil::{
-    BoxFuture, Error, ErrorCode, RunSetup, ToolId, ToolInfo, ToolOutput, make_tool_error,
-};
+use runvil::{BoxFuture, Error, ErrorCode, RunSetup, ToolId, ToolInfo, ToolOutput};
 use serde_json::{Value, json};
 
 use crate::support::{launch, launch_with};
@@ -69,7 +67,7 @@ impl Pack for Desk {
             };
             let failed = |why: String| {
                 let text = format!("{} cannot read /notes.md: {why}", cx.tool());
-                make_tool_error(ErrorCode::ToolOther, text)
+                Error::from_text(ErrorCode::ToolOther, text)
             };
             // The notes are the Host's own text, so the script reads them
             // as trusted output, verbatim.

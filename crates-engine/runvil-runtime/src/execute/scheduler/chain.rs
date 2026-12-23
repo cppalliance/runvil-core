@@ -734,7 +734,7 @@ impl ChainArena {
             ));
         }
         let id = ChainIndex(u32::try_from(self.chains.len()).map_err(|cause| {
-            error::make_internal_with_cause_error("a run's chain count cannot exceed u32", &cause)
+            error::make_internal_error("a run's chain count cannot exceed u32").with_cause(&cause)
         })?);
         self.chains.push(chain);
         Ok(id)

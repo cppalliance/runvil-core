@@ -30,7 +30,7 @@ use mlua::{
     AnyUserData, Function, Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value,
 };
 use runvil_engine_types::error::{ErrorCode, ErrorFact};
-use runvil_types::{ModelBinding, Role, make_completion_error, make_empty_reply_error};
+use runvil_types::{ModelBinding, Role};
 
 use crate::compactors::{
     CompactionBudget, CompactionPlan, OverflowReason, SummaryPlan, estimate_tokens,
@@ -339,7 +339,7 @@ fn compact(
                             }
                         } else {
                             list.restore(snapshot);
-                            Then::RaiseNew(make_empty_reply_error(true))
+                            Then::RaiseNew(Error::empty_reply(true))
                         }
                     }
                     Err(failure) => {
@@ -912,8 +912,8 @@ impl<V: Clone> Machine<V> {
             return self.finish_reply(String::new());
         }
         let mut empty = match detail {
-            Some(detail) => make_completion_error(ErrorCode::EmptyReply, detail),
-            None => make_empty_reply_error(false),
+            Some(detail) => Error::from_text(ErrorCode::EmptyReply, detail),
+            None => Error::empty_reply(false),
         };
         if let Some(reason) = round.finish_reason {
             empty.facts.insert(ErrorFact::FinishReason, reason.into());

@@ -17,7 +17,7 @@ use runvil::harness::{
 use runvil::metrics::{CallMetrics, ClientTiming};
 use runvil::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode, ToolCall, make_completion_error, phrase,
+    ModelInfo, ThinkingMode, ToolCall,
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
@@ -547,7 +547,7 @@ impl InferenceBroker for Script {
         let listing = self.listing;
         Box::pin(async move {
             sleep(listing).await;
-            catalog.ok_or_else(unavailable)
+            catalog.ok_or_else(Error::unavailable)
         })
     }
 
@@ -618,7 +618,7 @@ impl InferenceBroker for Script {
                 Some(Reply::Scan) => scan(&tool, &["call-1"], SCAN),
                 Some(Reply::ScanAt(at)) => scan(&tool, &["call-1"], at),
                 Some(Reply::ScanTwiceAt(at)) => scan(&tool, &["call-1", "call-2"], at),
-                Some(Reply::Fail) | None => Err(unavailable()),
+                Some(Reply::Fail) | None => Err(Error::unavailable()),
             }
         })
     }
@@ -907,11 +907,6 @@ fn scan(tool: &str, ids: &[&str], at: usize) -> Result<Box<Completion>, Error> {
         .map(|id| ToolCall::from_parts(*id, tool, args.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
-}
-
-fn unavailable() -> Error {
-    let code = ErrorCode::Unavailable;
-    make_completion_error(code, phrase(code))
 }
 
 fn outcome(tee: &Tee, script: &Script, reads: &AtomicUsize) -> Outcome {

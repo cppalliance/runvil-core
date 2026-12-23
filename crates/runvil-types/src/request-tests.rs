@@ -7,10 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::error::{
-    make_completion_error, make_context_overflow_error, make_empty_reply_error,
-    make_invalid_parts_error, phrase,
-};
+use crate::error::{make_context_overflow_error, make_invalid_parts_error, phrase};
 
 const MODEL_CODES: &[(ErrorCode, &str, &str)] = &[
     (
@@ -339,7 +336,7 @@ fn each_model_code_has_its_tag_fixed_phrase_and_phrased_failure() {
     for &(code, tag, text) in MODEL_CODES {
         assert_eq!(code.tag(), tag, "tag of {code:?}");
         assert_eq!(phrase(code), text, "phrase of {code:?}");
-        let error = make_completion_error(code, phrase(code));
+        let error = Error::phrased(code);
         assert_eq!(error.code, code);
         assert_eq!(error.message, text);
         assert_eq!(error.prose, text);
@@ -385,7 +382,7 @@ fn completion_error_builders_set_phrases_specifics_causes_and_facts() {
         (ErrorCode::Transport, "connection refused"),
     ] {
         let base = phrase(code);
-        let err = make_completion_error(code, base).with_cause(&std::io::Error::other(cause_text));
+        let err = Error::from_text(code, base).with_cause(&std::io::Error::other(cause_text));
         assert_eq!(err.code, code);
         assert_eq!(err.message, format!("{base}: {cause_text}"));
         assert_eq!(err.prose, base);
@@ -398,13 +395,13 @@ fn completion_error_builders_set_phrases_specifics_causes_and_facts() {
         "the completion was built from invalid parts: tool call id was blank"
     );
 
-    let plain = make_empty_reply_error(false);
+    let plain = Error::empty_reply(false);
     assert_eq!(plain.code, ErrorCode::EmptyReply);
     assert_eq!(plain.to_string(), phrase(ErrorCode::EmptyReply));
     assert_eq!(plain.prose, phrase(ErrorCode::EmptyReply));
     assert!(plain.facts.is_empty());
 
-    let reasoned = make_empty_reply_error(true);
+    let reasoned = Error::empty_reply(true);
     let expected = format!(
         "{}: reasoning content was present but ignored",
         phrase(ErrorCode::EmptyReply)

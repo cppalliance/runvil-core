@@ -14,7 +14,7 @@ use harness_runner::performers::{Delta, InferenceBroker, PieceSink, Timer};
 use runvil_engine::effect::Round;
 use runvil_engine::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode, ToolCall, make_completion_error, phrase,
+    ModelInfo, ThinkingMode, ToolCall,
 };
 use runvil_engine::{Error, ErrorCode};
 use runvil_plugin::{
@@ -116,9 +116,7 @@ impl InferenceBroker for ScriptedBroker {
         match self.listing {
             Listing::Lists => Box::pin(async { Ok(catalog()) }),
             Listing::ListsAfter(first) => Box::pin(async move { Ok(catalog_after(first)) }),
-            Listing::Fails(code) => {
-                Box::pin(async move { Err(make_completion_error(code, phrase(code))) })
-            }
+            Listing::Fails(code) => Box::pin(async move { Err(Error::phrased(code)) }),
             Listing::Holds => Box::pin(std::future::pending()),
             Listing::PanicsSync => panic!("models panicked synchronously"),
             Listing::PanicsAsync => Box::pin(async { panic!("models panicked while polled") }),

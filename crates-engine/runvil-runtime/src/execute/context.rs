@@ -20,13 +20,12 @@ use std::sync::{Arc, LazyLock};
 
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::emitter::{Emitter, EventSink};
-use runvil_engine_types::error::place;
+use runvil_engine_types::error::{ErrorCode, place};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, TaskId};
 use runvil_engine_types::models::{ModelCatalog, ModelInfo, ModelRole, ThinkingMode};
 use runvil_engine_types::packs::{PackId, Prelude};
 use runvil_engine_types::seed::LuaRandom;
-use runvil_engine_types::tools::ToolCatalog;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{RosterEntry, ToolSet};
 use runvil_prompt::{Prompt, RoleRequirements};
@@ -34,7 +33,7 @@ use runvil_types::{ModelBinding, ModelInvocation, ModelSet};
 use runvil_vfs::{Store, VfsRef};
 
 use super::params::{RunLimits, RunParams};
-use crate::{Error, error};
+use crate::Error;
 
 /// A task's reporting handles: its task-scoped event emitter and its
 /// model-turn counter.
@@ -78,14 +77,9 @@ struct SharedState {
     /// hold, the flag the caller supplies with `RunParams::with_cancel` and
     /// keeps its own clone of.
     cancel: CancelHandle,
-    /// The refusal the run's first step fails with: what the run's
-    /// prompts require that the params lack, or `None` when they lack
-    /// nothing.
+    /// The first failure after version checks. Invalid arguments take
+    /// precedence over missing requirements.
     refusal: Option<Error>,
-    /// The failure the run's first step fails with when the caller's
-    /// arguments are not a JSON object or do not match the `args`
-    /// declaration of the run's own prompt, or `None` when they match.
-    args_refusal: Option<Error>,
     /// The run's `started_at` rendered as RFC 3339, stamped into every
     /// section's `sys.when`.
     when: Arc<str>,
@@ -135,25 +129,29 @@ impl PromptState {
     fn build(
         prompt: Arc<Prompt>,
         linked: bool,
-        models: &BTreeMap<ModelRole, ModelInfo>,
-        tools: &ToolCatalog,
-        roster: Option<&BTreeMap<PackId, RosterEntry>>,
-        preludes: &[Prelude],
+        params: &RunParams,
         requirements: &mut Requirements,
     ) -> Self {
-        let by = linked.then(|| prompt.file());
-        let model_set = fill_model_set(&prompt, by, models, requirements);
-        requirements.check_packs(&prompt, by, roster);
+        // The first gap determines the location, with uses before models
+        // in each prompt, even when the notice groups the lines differently.
+        let prefix = if linked {
+            format!("{}: ", prompt.file())
+        } else {
+            String::new()
+        };
+        requirements.check_packs(&prompt, &prefix, params.packs.as_ref());
+        let model_set = requirements.fill_model_set(&prompt, &prefix, &params.models);
         let uses = prompt.frontmatter().uses();
         let tool_set = ToolSet::new(
             uses.iter().map(|entry| entry.id().clone()).collect(),
-            roster.cloned().unwrap_or_default(),
-            tools.clone(),
+            params.packs.clone().unwrap_or_default(),
+            params.tools.clone(),
         );
         let preludes = uses
             .iter()
             .flat_map(|entry| {
-                preludes
+                params
+                    .preludes
                     .iter()
                     .filter(move |prelude| prelude.pack() == entry.id())
             })
@@ -165,24 +163,6 @@ impl PromptState {
             model_set: Arc::new(model_set),
             preludes,
         }
-    }
-
-    /// The resolved tool-loop cap per `models.loop` call in the prompt's
-    /// sections: its frontmatter's `max_tool_iterations` over the default
-    /// of `limits`, held to their ceiling.
-    fn max_tool_iterations(&self, limits: &RunLimits) -> usize {
-        let cap = self
-            .prompt
-            .frontmatter()
-            .max_tool_iterations()
-            .unwrap_or(limits.max_tool_iterations);
-        cap.min(limits.tool_iterations_ceiling).get() as usize
-    }
-
-    /// The prompt's top-level section count, the preamble included, which
-    /// its sections read as `sys.section_count`.
-    fn section_count(&self) -> usize {
-        runvil_prompt::detail::sections(&self.prompt).len()
     }
 }
 
@@ -254,72 +234,42 @@ impl ChainState {
     /// run of `prompt` over `params`, which it consumes.
     #[must_use]
     pub(super) fn root(prompt: Arc<Prompt>, args: &str, params: RunParams) -> Self {
-        let RunParams {
-            seed,
-            started_at,
-            report_debug,
-            cancel,
-            limits,
-            vfs,
-            models,
-            catalog,
-            tools,
-            packs,
-            preludes,
-        } = params;
         let mut requirements = Requirements::default();
-        requirements.check_run(&models, &tools, packs.as_ref());
-        // The run's own prompt first, then each prompt it links in the
-        // order of their names: the order the refusal notice lists their
-        // gaps in.
+        // Check the main prompt first, then linked prompts in name order.
         let own = Arc::new(PromptState::build(
             prompt,
             false,
-            &models,
-            &tools,
-            packs.as_ref(),
-            &preludes,
+            &params,
             &mut requirements,
         ));
         let mut prompts = BTreeMap::from([(own.prompt.file().to_owned(), Arc::clone(&own))]);
         for linked in own.prompt.linked() {
-            let state = PromptState::build(
-                Arc::clone(linked),
-                true,
-                &models,
-                &tools,
-                packs.as_ref(),
-                &preludes,
-                &mut requirements,
-            );
+            let state = PromptState::build(Arc::clone(linked), true, &params, &mut requirements);
             prompts.insert(linked.file().to_owned(), Arc::new(state));
         }
-        let prompt = &own.prompt;
-        let refusal = requirements.refusal(prompt);
+        let (args, refusal) = match runvil_prompt::detail::accept_args(&own.prompt, args) {
+            Ok(args) => (Arc::new(args), requirements.refusal(&params)),
+            Err(error) => (empty_args(), Some(error)),
+        };
         let events = EventSink::default();
         // The root chain - the main walk - is task `0`.
         let emitter = Arc::new(Emitter::new(
             events.clone(),
             TaskId::from(ChainId::root()),
-            report_debug,
+            params.report_debug,
         ));
-        let (args, args_refusal) = match runvil_prompt::detail::accept_args(prompt, args) {
-            Ok(args) => (Arc::new(args), None),
-            Err(refusal) => (empty_args(), Some(refusal)),
-        };
         Self {
             shared: Arc::new(SharedState {
                 prompts,
-                nonce: GuardNonce::from_seed(&seed),
-                lua_random: LuaRandom::from_seed(&seed),
-                vfs,
-                limits,
+                nonce: GuardNonce::from_seed(&params.seed),
+                lua_random: LuaRandom::from_seed(&params.seed),
+                vfs: params.vfs,
+                limits: params.limits,
                 events,
-                cancel,
+                cancel: params.cancel,
                 refusal,
-                args_refusal,
-                when: Arc::from(started_at.to_rfc3339()),
-                catalog: Arc::new(catalog),
+                when: Arc::from(params.started_at.to_rfc3339()),
+                catalog: Arc::new(params.catalog),
                 #[cfg(test)]
                 raw_shims: false,
             }),
@@ -409,12 +359,18 @@ impl ChainState {
     /// The resolved tool-loop cap per `models.loop` call in this prompt's
     /// sections.
     pub(super) fn max_tool_iterations(&self) -> usize {
-        self.prompt.max_tool_iterations(&self.shared.limits)
+        let limits = &self.shared.limits;
+        self.prompt()
+            .frontmatter()
+            .max_tool_iterations()
+            .unwrap_or(limits.max_tool_iterations)
+            .min(limits.tool_iterations_ceiling)
+            .get() as usize
     }
 
     /// The top-level section count of this chain's prompt.
     pub(super) fn section_count(&self) -> usize {
-        self.prompt.section_count()
+        runvil_prompt::detail::sections(self.prompt()).len()
     }
 
     /// Test-only: whether raw shims are enabled for this run.
@@ -511,17 +467,9 @@ impl ChainState {
         &self.shared.catalog
     }
 
-    /// The refusal the run's first step fails with, or `None` when the
-    /// params lack nothing the run's prompts require.
+    /// The first argument or requirements failure, if any.
     pub(super) fn refusal(&self) -> Option<&Error> {
         self.shared.refusal.as_ref()
-    }
-
-    /// The failure the run's first step fails with, or `None` when the
-    /// `args` declaration of the run's own prompt accepts the caller's
-    /// arguments.
-    pub(super) fn args_refusal(&self) -> Option<&Error> {
-        self.shared.args_refusal.as_ref()
     }
 
     /// The context a contained chain runs under when a `call` or a
@@ -626,7 +574,6 @@ impl fmt::Debug for SharedState {
             .field("events", &self.events)
             .field("cancel", &self.cancel)
             .field("refusal", &self.refusal)
-            .field("args_refusal", &self.args_refusal)
             .field("when", &self.when)
             .field("catalog", &self.catalog)
             .finish()
@@ -647,61 +594,6 @@ impl fmt::Debug for PromptState {
     }
 }
 
-/// Builds the model set of `prompt` from the caller's role map and checks
-/// what the prompt declares against the models that fill the roles. `by`
-/// is the name of `prompt` when it is a linked prompt, and `None` for the
-/// run's own.
-fn fill_model_set(
-    prompt: &Prompt,
-    by: Option<&str>,
-    models: &BTreeMap<ModelRole, ModelInfo>,
-    requirements: &mut Requirements,
-) -> ModelSet {
-    let mut set = ModelSet::default();
-    let Some(default) = models.get(&ModelRole::Default) else {
-        return set;
-    };
-    for role in ModelRole::ALL {
-        let info = models.get(&role).unwrap_or(default).clone();
-        let declared = prompt.frontmatter().role_requirements(role);
-        let minimum = declared.and_then(RoleRequirements::min_context);
-        let thinking = declared.and_then(RoleRequirements::thinking);
-        if let Some(minimum) = minimum
-            && info.context().is_none_or(|ctx| ctx < minimum)
-        {
-            requirements.push_model(UnmetRequirement {
-                by: by.map(str::to_owned),
-                role,
-                check: RequirementCheck::ContextMinimum,
-                required: minimum.to_string(),
-                actual: info
-                    .context()
-                    .map_or_else(|| "none".to_owned(), |ctx| ctx.to_string()),
-            });
-        }
-        if let Some((required, actual)) = failed_thinking(thinking, &info) {
-            requirements.push_model(UnmetRequirement {
-                by: by.map(str::to_owned),
-                role,
-                check: RequirementCheck::Thinking,
-                required: required.to_owned(),
-                actual: actual.to_owned(),
-            });
-        }
-        let binding = ModelBinding::new(
-            role.as_str(),
-            info.description(),
-            info.id().clone(),
-            ModelInvocation::new().with_thinking(thinking),
-            info.context(),
-        )
-        .with_max_output(info.max_output())
-        .with_catalog_info(info);
-        set.push(binding);
-    }
-    set
-}
-
 /// The thinking requirement `info`'s thinking mode fails, as what the
 /// prompt required and what the model provides, or `None` when the mode
 /// meets it: `thinking: true` needs a model that can think, and
@@ -719,238 +611,146 @@ fn failed_thinking(
     }
 }
 
-/// The first line of every refusal notice.
-const NOTICE_HEADER: &str = "the environment cannot satisfy this prompt:";
-
-/// What the run's params lack for the run's prompts, its own and every
-/// prompt that one links, gathered when the run is built. The run's first
-/// step fails with its notice unless it is empty.
-#[derive(Debug, Default)]
+/// Collects the refusal notice in display order while the prompts are
+/// visited in location order. Only the first declaration sets the location.
+#[derive(Default)]
 struct Requirements {
-    /// The model requirements that the models filling the roles fall short
-    /// of, and the `default` role a non-empty role map leaves unfilled.
-    unmet_models: Vec<UnmetRequirement>,
-    /// The declared Packs the roster lacks or lists as unable to serve,
-    /// each prompt's in declaration order. A Pack two prompts declare is
-    /// here once, for the first of them.
-    unmet_packs: Vec<UnmetPack>,
-    /// The reserved Pack ids, such as `adhoc`, that the run's tool catalog
-    /// or Pack roster names. The Engine holds the tools under a reserved
-    /// Pack id itself, so no Pack may take one.
-    reserved: BTreeSet<PackId>,
+    first: Option<(Arc<Prompt>, &'static str)>,
+    reported: BTreeSet<PackId>,
+    missing: String,
+    unavailable: String,
+    models: String,
 }
 
 impl Requirements {
-    /// Checks what the params give every prompt of the run alike: records
-    /// each reserved Pack id that a tool of `catalog` or a Pack of
-    /// `roster`, usable or not, has, and the `default` role when `models`
-    /// holds entries but none for it.
-    fn check_run(
-        &mut self,
-        models: &BTreeMap<ModelRole, ModelInfo>,
-        catalog: &ToolCatalog,
-        roster: Option<&BTreeMap<PackId, RosterEntry>>,
-    ) {
-        self.reserved = catalog
-            .tools()
-            .iter()
-            .map(|(id, _)| id.pack())
-            .chain(roster.into_iter().flat_map(BTreeMap::keys).cloned())
-            .filter(PackId::is_reserved)
-            .collect();
-        if !models.is_empty() && !models.contains_key(&ModelRole::Default) {
-            self.unmet_models.push(UnmetRequirement {
-                by: None,
-                role: ModelRole::Default,
-                check: RequirementCheck::Unbound,
-                required: "a model".to_owned(),
-                actual: "none".to_owned(),
-            });
-        }
-    }
-
-    /// Checks each Pack `prompt` declares against `roster`, when the run
-    /// has one. `by` is the name of `prompt` when it is a linked prompt,
-    /// and `None` for the run's own. A Pack that an earlier prompt's check
-    /// already recorded is not recorded again.
     fn check_packs(
         &mut self,
-        prompt: &Prompt,
-        by: Option<&str>,
+        prompt: &Arc<Prompt>,
+        prefix: &str,
         roster: Option<&BTreeMap<PackId, RosterEntry>>,
     ) {
-        let Some(roster) = roster else {
-            return;
-        };
+        let Some(roster) = roster else { return };
         for entry in prompt.frontmatter().uses() {
             let id = entry.id();
             let reason = match roster.get(id) {
-                None => None,
-                Some(RosterEntry::Unavailable { reason }) => Some(reason.clone()),
                 Some(RosterEntry::Usable { .. }) => continue,
+                Some(RosterEntry::Unavailable { reason }) => Some(reason),
+                None => None,
             };
-            if self.unmet_packs.iter().all(|unmet| unmet.id != *id) {
-                self.unmet_packs.push(UnmetPack {
-                    by: by.map(str::to_owned),
-                    id: id.clone(),
-                    reason,
-                });
+            if !self.reported.insert(id.clone()) {
+                continue;
+            }
+            self.first
+                .get_or_insert_with(|| (Arc::clone(prompt), "uses"));
+            if let Some(reason) = reason {
+                let _ = write!(
+                    self.unavailable,
+                    "\n- {prefix}{id} is unavailable: {reason}"
+                );
+            } else {
+                let _ = write!(self.missing, "\n- {prefix}missing required Pack: {id}");
             }
         }
     }
 
-    /// Records a model requirement that the model filling a role falls
-    /// short of.
-    fn push_model(&mut self, unmet: UnmetRequirement) {
-        self.unmet_models.push(unmet);
-    }
-
-    /// Returns the `RequirementsUnmet` failure the run's first step ends
-    /// with, whose message and prose are the refusal notice, or `None` when
-    /// nothing blocks the run. `prompt` is the run's own prompt.
-    fn refusal(&self, prompt: &Prompt) -> Option<Error> {
-        let notice = self.notice()?;
-        let error = error::make_requirements_unmet_error(notice);
-        let own = std::iter::once((prompt, None));
-        let linked = prompt
-            .linked()
-            .map(|linked| (&**linked, Some(linked.file())));
-        let placed = own.chain(linked).find_map(|(prompt, by)| {
-            let key = self.gap_key(by)?;
-            Some((prompt, runvil_prompt::detail::key_line(prompt, key)))
-        });
-        Some(match placed {
-            Some((prompt, line)) => place(error, prompt.file(), line),
-            None => error,
-        })
-    }
-
-    /// The frontmatter key of the first gap in the notice that the prompt
-    /// `by` names caused, or `None` when it caused none.
-    fn gap_key(&self, by: Option<&str>) -> Option<&'static str> {
-        if self
-            .unmet_packs
-            .iter()
-            .any(|unmet| unmet.by.as_deref() == by)
-        {
-            return Some("uses");
+    /// Binds every role to its own model or the default and checks the
+    /// requirements of this prompt against the model that fills each role.
+    fn fill_model_set(
+        &mut self,
+        prompt: &Arc<Prompt>,
+        prefix: &str,
+        models: &BTreeMap<ModelRole, ModelInfo>,
+    ) -> ModelSet {
+        let mut set = ModelSet::default();
+        let Some(default) = models.get(&ModelRole::Default) else {
+            return set;
+        };
+        for role in ModelRole::ALL {
+            let info = models.get(&role).unwrap_or(default).clone();
+            let declared = prompt.frontmatter().role_requirements(role);
+            let minimum = declared.and_then(RoleRequirements::min_context);
+            let thinking = declared.and_then(RoleRequirements::thinking);
+            let mut gap = |reason: fmt::Arguments<'_>| {
+                self.first
+                    .get_or_insert_with(|| (Arc::clone(prompt), "models"));
+                let _ = write!(
+                    self.models,
+                    "\n- {prefix}role '{}': {reason}",
+                    role.as_str()
+                );
+            };
+            if let Some(minimum) = minimum
+                && info.context().is_none_or(|ctx| ctx < minimum)
+            {
+                let actual = info
+                    .context()
+                    .map_or_else(|| "none".to_owned(), |ctx| ctx.to_string());
+                gap(format_args!(
+                    "requires a context of at least {minimum} tokens; \
+                    the model filling it provides {actual}"
+                ));
+            }
+            if let Some((required, actual)) = failed_thinking(thinking, &info) {
+                gap(format_args!(
+                    "requires '{required}'; \
+                    the thinking capability of the model filling it is {actual}"
+                ));
+            }
+            let binding = ModelBinding::new(
+                role.as_str(),
+                info.description(),
+                info.id().clone(),
+                ModelInvocation::new().with_thinking(thinking),
+                info.context(),
+            )
+            .with_max_output(info.max_output())
+            .with_catalog_info(info);
+            set.push(binding);
         }
-        self.unmet_models
-            .iter()
-            .any(|unmet| {
-                unmet.by.as_deref() == by
-                    && matches!(
-                        unmet.check,
-                        RequirementCheck::ContextMinimum | RequirementCheck::Thinking
-                    )
-            })
-            .then_some("models")
+        set
     }
 
-    /// Returns the refusal notice, which explains what blocks the run, or
-    /// `None` when nothing does.
-    fn notice(&self) -> Option<String> {
-        if self.unmet_models.is_empty() && self.unmet_packs.is_empty() && self.reserved.is_empty() {
+    /// Run-wide gaps have no prompt location and appear once, regardless
+    /// of how many prompts share the catalog, roster and role map.
+    fn refusal(self, params: &RunParams) -> Option<Error> {
+        let reserved: BTreeSet<_> = params
+            .tools
+            .tools()
+            .iter()
+            .map(|(id, _)| id.pack())
+            .chain(params.packs.iter().flat_map(BTreeMap::keys).cloned())
+            .filter(PackId::is_reserved)
+            .collect();
+        let unbound = !params.models.is_empty() && !params.models.contains_key(&ModelRole::Default);
+        if self.first.is_none() && reserved.is_empty() && !unbound {
             return None;
         }
-        let write_prefix = |out: &mut String, by: Option<&str>| {
-            if let Some(linked) = by {
-                let _ = write!(out, "{linked}: ");
-            }
-        };
-        let mut notice = String::from(NOTICE_HEADER);
-        for UnmetPack { by, id, reason } in &self.unmet_packs {
-            if reason.is_none() {
-                notice.push_str("\n- ");
-                write_prefix(&mut notice, by.as_deref());
-                let _ = write!(notice, "missing required Pack: {id}");
-            }
-        }
-        for UnmetPack { by, id, reason } in &self.unmet_packs {
-            if let Some(reason) = reason {
-                notice.push_str("\n- ");
-                write_prefix(&mut notice, by.as_deref());
-                let _ = write!(notice, "{id} is unavailable: {reason}");
-            }
-        }
-        for id in &self.reserved {
+        let mut notice = String::from("the environment cannot satisfy this prompt:");
+        notice.push_str(&self.missing);
+        notice.push_str(&self.unavailable);
+        for id in reserved {
             let _ = write!(
                 notice,
                 "\n- the run's tool catalog or Pack roster names the Pack id {id}, \
                  which the Engine reserves"
             );
         }
-        for unmet in &self.unmet_models {
-            let role = unmet.role.as_str();
-            notice.push_str("\n- ");
-            write_prefix(&mut notice, unmet.by.as_deref());
-            let _ = match unmet.check {
-                RequirementCheck::ContextMinimum => write!(
-                    notice,
-                    "role '{role}': requires a context of at least {} tokens; \
-                     the model filling it provides {}",
-                    unmet.required, unmet.actual
-                ),
-                RequirementCheck::Thinking => write!(
-                    notice,
-                    "role '{role}': requires '{}'; \
-                     the thinking capability of the model filling it is {}",
-                    unmet.required, unmet.actual
-                ),
-                RequirementCheck::Unbound => write!(
-                    notice,
-                    "role '{role}': requires {}; \
-                     the caller's role map has no '{role}' entry",
-                    unmet.required
-                ),
-            };
+        if unbound {
+            notice.push_str(
+                "\n- role 'default': requires a model; the caller's role map has no 'default' entry",
+            );
         }
-        Some(notice)
+        notice.push_str(&self.models);
+        let error = Error::from_text(ErrorCode::RequirementsUnmet, notice);
+        Some(match self.first {
+            Some((prompt, key)) => place(
+                error,
+                prompt.file(),
+                runvil_prompt::detail::key_line(&prompt, key),
+            ),
+            None => error,
+        })
     }
-}
-
-/// A declared Pack the roster cannot give the run.
-#[derive(Debug)]
-struct UnmetPack {
-    /// The name of the linked prompt that declares the Pack, or `None`
-    /// when the run's own prompt declares it.
-    by: Option<String>,
-    /// The Pack's id.
-    id: PackId,
-    /// Why the roster lists the Pack as unable to serve, or `None` for a
-    /// Pack the roster lacks.
-    reason: Option<String>,
-}
-
-/// A model requirement that the model filling a role falls short of, or a
-/// role the caller left without a model.
-#[derive(Debug)]
-struct UnmetRequirement {
-    /// The name of the linked prompt that declares the requirement, or
-    /// `None` when the run's own prompt declares it or no prompt does.
-    by: Option<String>,
-    /// The role whose requirement failed.
-    role: ModelRole,
-    /// Which requirement check failed.
-    check: RequirementCheck,
-    /// What the prompt required.
-    required: String,
-    /// What the filling model provides.
-    actual: String,
-}
-
-/// Which model requirement check failed.
-#[derive(Debug, Clone, Copy)]
-enum RequirementCheck {
-    /// The role's context minimum exceeds the context of the model that
-    /// fills the role.
-    ContextMinimum,
-    /// The role's thinking requirement is one the filling model's info
-    /// fails to satisfy.
-    Thinking,
-    /// The caller's role map holds entries but none for the `default`
-    /// role.
-    Unbound,
 }
 
 #[cfg(test)]

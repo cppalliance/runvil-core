@@ -18,7 +18,7 @@ const FILES: &str = "test/tools/files";
 #[track_caller]
 fn files_tool() -> FnTool {
     FnTool::new(FILES, json!({ "type": "object" }), |_| {
-        Err(make_tool_error(
+        Err(Error::from_text(
             ErrorCode::ToolOther,
             "the suite's driver performs this tool",
         ))
@@ -64,7 +64,7 @@ fn call_answer(outcome: &std::result::Result<VfsOutcome, VfsError>) -> EffectAns
         Ok(VfsOutcome::Text(text)) => Ok(ToolOutput::trusted(text.clone())),
         Ok(VfsOutcome::Paths(paths)) => Ok(ToolOutput::trusted(format!("[{}]", paths.join(",")))),
         Ok(_) => Ok(ToolOutput::trusted("written")),
-        Err(error) => Err(make_tool_error(ErrorCode::ToolOther, error.to_string())),
+        Err(error) => Err(Error::from_text(ErrorCode::ToolOther, error.to_string())),
     })
 }
 

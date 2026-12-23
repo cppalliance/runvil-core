@@ -13,7 +13,7 @@ use std::collections::hash_map::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::error::{Error, make_empty_reply_error, make_invalid_parts_error};
+use crate::error::{Error, make_invalid_parts_error};
 use crate::metrics::CallMetrics;
 
 #[cfg(test)]
@@ -283,7 +283,7 @@ impl Completion {
     fn from_result_inner(result: CompletionResult, model: String) -> Result<Completion, Error> {
         if let CompletionResult::ToolCalls(calls) = &result {
             if calls.is_empty() {
-                return Err(make_empty_reply_error(false));
+                return Err(Error::empty_reply(false));
             }
             if calls.len() > 1 {
                 let mut seen = HashMap::with_capacity(calls.len());

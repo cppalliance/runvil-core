@@ -9,7 +9,7 @@ use serde_json::Value;
 
 pub(crate) fn of_chat(result: &Result<Box<Completion>, Error>) -> Option<Value> {
     let stored = match result {
-        Ok(completion) => Ok(StoredCompletion::of(completion)?),
+        Ok(completion) => Ok(StoredCompletion::of(completion)),
         Err(error) => Err(StoredError::of(error)),
     };
     serde_json::to_value(stored).ok()
@@ -124,18 +124,14 @@ struct StoredLoc {
 }
 
 impl StoredCompletion {
-    fn of(completion: &Completion) -> Option<StoredCompletion> {
+    fn of(completion: &Completion) -> StoredCompletion {
         let (reply, tool_calls) = match completion.result() {
             CompletionResult::Text(text) => (Some(text.clone()), Vec::new()),
-            CompletionResult::ToolCalls(calls) => (
-                None,
-                calls
-                    .iter()
-                    .map(StoredCall::of)
-                    .collect::<Option<Vec<_>>>()?,
-            ),
+            CompletionResult::ToolCalls(calls) => {
+                (None, calls.iter().map(StoredCall::of).collect())
+            }
         };
-        Some(StoredCompletion {
+        StoredCompletion {
             model: completion.model().to_owned(),
             finish_reason: completion.finish_reason().map(str::to_owned),
             reasoning_content: completion.reasoning_content().map(str::to_owned),
@@ -147,7 +143,7 @@ impl StoredCompletion {
                 request: raw.request().clone(),
                 response: raw.response().clone(),
             }),
-        })
+        }
     }
 
     fn rebuild(self) -> Result<Completion, Error> {
@@ -185,13 +181,13 @@ impl StoredCompletion {
 }
 
 impl StoredCall {
-    fn of(call: &ToolCall) -> Option<StoredCall> {
-        Some(StoredCall {
+    fn of(call: &ToolCall) -> StoredCall {
+        StoredCall {
             id: call.id().to_owned(),
             name: call.name().to_owned(),
-            arguments: serde_json::from_str::<Value>(&call.arguments().to_json_string()).ok()?,
+            arguments: Value::Object(call.arguments.clone()),
             thought_signature: call.thought_signature().map(str::to_owned),
-        })
+        }
     }
 }
 
@@ -362,9 +358,13 @@ mod tests {
 
     #[test]
     fn chat_answer_round_trips_tool_call_thought_signature_and_omits_when_none() {
-        let first = ToolCall::from_parts("c1", "find", json!({ "q": "x" }))
-            .expect("call 1")
-            .with_thought_signature("sig_first");
+        let first = ToolCall::from_parts(
+            "c1",
+            "find",
+            json!({ "q": "x", "filters": [true, null, {"score": 0.12}] }),
+        )
+        .expect("call 1")
+        .with_thought_signature("sig_first");
         let second = ToolCall::from_parts("c2", "bare", json!({})).expect("call 2");
         let original = Completion::from_result(
             CompletionResult::ToolCalls(vec![first, second]),

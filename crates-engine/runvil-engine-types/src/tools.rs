@@ -7,8 +7,7 @@
 //!
 //! This module holds vocabulary only: the implementation-free
 //! [`ToolInfo`] and the caller-supplied [`ToolCatalog`] of `ToolInfo` values,
-//! trusted output ([`ToolOutput`], [`OutputTrust`]), [`make_tool_error`],
-//! which builds the `Error` a failed call returns, and a call's
+//! trusted output ([`ToolOutput`], [`OutputTrust`]), and a call's
 //! [`ToolCallOrigin`]. The implementation
 //! trait behind a tool info (`Pack`) is the Plugin contract's, in
 //! `runvil-plugin`, which the `plugin-*` crates implement; the prompt
@@ -23,7 +22,7 @@ pub use runvil_types::ToolInfo;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::{Error, ErrorCode};
+use crate::error::Error;
 use crate::names::{GlobalName, make_invalid_id_error};
 use crate::packs::PackId;
 
@@ -307,17 +306,6 @@ impl ToolOutput {
     pub fn trust(&self) -> OutputTrust {
         self.trust
     }
-}
-
-/// Builds a tool call's failure: `code` is one of the tool codes, such as
-/// [`ToolInvalidArguments`](ErrorCode::ToolInvalidArguments), and `text` is
-/// both the message and the prose the model reads, so it must be safe to
-/// show the model. A cause goes in the message only, through
-/// [`Error::with_cause`].
-#[must_use]
-pub fn make_tool_error(code: ErrorCode, text: impl Into<String>) -> Error {
-    let text = text.into();
-    Error::new(code, text.clone(), text)
 }
 
 /// Records who made one tool call and where.

@@ -6,7 +6,6 @@
 use std::sync::Arc;
 
 use harness_runner::recorder::MemoryRecorder;
-use runvil_engine::make_tool_error;
 use runvil_engine::vfs::{Origin, VfsRef};
 use runvil_engine::{Error, ErrorCode};
 use runvil_plugin::{
@@ -68,8 +67,9 @@ impl Pack for Record {
         _args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         Box::pin(async move {
-            let refused =
-                |error: VfsError| make_tool_error(ErrorCode::ToolOther, format!("record: {error}"));
+            let refused = |error: VfsError| {
+                Error::from_text(ErrorCode::ToolOther, format!("record: {error}"))
+            };
             let files = cx.files();
             let write = VfsOp::Write {
                 path: "/from-tool.md".to_owned(),

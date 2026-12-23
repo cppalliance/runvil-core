@@ -13,7 +13,7 @@
 //!   role map for the five model roles, and [`RunLimits`]; installing
 //!   Packs and taking each run's catalog from them is the Harness's job.
 //! - `run` - the boundary with the caller: the `Run` state machine with its
-//!   `step` and `resume`, the `Step` it returns, [`perform_vfs_op`], and the
+//!   `step` and `resume`, the `Step` it returns, and the
 //!   effect vocabulary (the `Effect` a leaf arm issues, its JSON record, and
 //!   the `EffectAnswer` the caller returns).
 //! - `scheduler` - the chain scheduler driving the coroutine protocol:
@@ -37,7 +37,7 @@ pub(crate) mod section_context;
 pub use params::{RunLimits, RunParams};
 pub use run::{
     Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Round, Run, Step, ToolCallOrigin,
-    ToolCaller, VfsAsker, VfsReceipt, perform_vfs_op,
+    ToolCaller, VfsAsker, VfsReceipt,
 };
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use reqwest::header::{HeaderName, HeaderValue};
-use runvil_plugin::{Error, ErrorCode, make_tool_error};
+use runvil_plugin::{Error, ErrorCode};
 use serde_json::{Map, Value};
 
 /// The reason every local entry is refused with, until local servers
@@ -42,7 +42,7 @@ pub(crate) struct Vars<'a> {
 }
 
 fn make_refuse_error(text: impl Into<String>) -> Error {
-    make_tool_error(ErrorCode::ToolOther, text)
+    Error::from_text(ErrorCode::ToolOther, text)
 }
 
 /// Parses `config` into a remote entry.

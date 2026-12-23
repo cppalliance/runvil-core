@@ -22,7 +22,7 @@ use rmcp::transport::streamable_http_client::{
     StreamableHttpPostResponse,
 };
 use rmcp::{ServiceError, ServiceExt};
-use runvil_plugin::{Error, ErrorCode, ToolInfo, make_tool_error};
+use runvil_plugin::{Error, ErrorCode, ToolInfo};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -588,14 +588,14 @@ fn make_service_error(error: &ServiceError) -> Error {
         ServiceError::McpError(e) => format!("the MCP server refused the call: {}", e.message),
         other => format!("the MCP call failed: {}", service_cause(other)),
     };
-    make_tool_error(code, text)
+    Error::from_text(code, text)
 }
 
 /// Maps the answer to a `tools/call` request to its text.
 fn output(response: Result<ServerResult, ServiceError>) -> Result<String, Error> {
     match response.map_err(|e| make_service_error(&e))? {
         ServerResult::CallToolResult(result) => render(&result),
-        _ => Err(make_tool_error(
+        _ => Err(Error::from_text(
             ErrorCode::ToolBackend,
             "the MCP server answered a tool call with something other than a tool result",
         )),
@@ -651,7 +651,7 @@ fn render(result: &CallToolResult) -> Result<String, Error> {
         } else {
             text
         };
-        return Err(make_tool_error(ErrorCode::ToolBackend, message));
+        return Err(Error::from_text(ErrorCode::ToolBackend, message));
     }
     Ok(text)
 }
@@ -733,7 +733,7 @@ pub(crate) async fn call(
         AbortOnDrop(runtime.spawn(send(peer, name, arguments, runtime.clone(), CALL_DEADLINE)));
     match (&mut task.0).await {
         Ok(outcome) => outcome,
-        Err(join) => Err(make_tool_error(
+        Err(join) => Err(Error::from_text(
             ErrorCode::ToolTransport,
             "the MCP call task did not finish",
         )

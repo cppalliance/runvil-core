@@ -2,8 +2,8 @@
 //! `prepare_dispatch` and `prepare_model_dispatch` over fixture tools as
 //! data and canned outputs, reported to a recorder.
 
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::tools::{OutputTrust, ToolId, ToolInfo, ToolOutput, make_tool_error};
+use runvil_engine_types::error::{Error, ErrorCode};
+use runvil_engine_types::tools::{OutputTrust, ToolId, ToolInfo, ToolOutput};
 
 use super::*;
 use crate::test_vm::{TEST_SECTION, echo_tool, test_nonce, tool_at};
@@ -68,13 +68,55 @@ fn prepare_dispatch_wraps_a_canned_untrusted_output_and_reports_it() {
 }
 
 #[test]
+fn script_dispatch_classifies_by_the_declared_output_kind() {
+    let plain = binding("echo", &echo_tool());
+    let form = binding("form", &tool_at("tools/form").with_structured_output(true));
+    let dispatch = |tool: &ToolBinding, text: &str| {
+        prepare_dispatch(
+            tool,
+            None,
+            Ok(ToolOutput::trusted(text)),
+            &test_nonce(),
+            Recorder::default().emitter(),
+            TEST_SECTION,
+            ScriptReport { turn: 1 },
+        )
+        .map(ToolDispatch::into_outcome)
+    };
+    assert_eq!(
+        dispatch(&plain, "raw"),
+        Ok(ToolCallOutcome::Plain("raw".to_owned()))
+    );
+    assert_eq!(
+        dispatch(&form, r#"{"text":"hi"}"#),
+        Ok(ToolCallOutcome::Structured(
+            serde_json::json!({ "text": "hi" })
+        ))
+    );
+    // A reserved serde_json marker in the text is an ordinary key.
+    assert_eq!(
+        dispatch(&form, r#"{"$serde_json::private::RawValue":"[1,2]"}"#),
+        Ok(ToolCallOutcome::Structured(
+            serde_json::json!({ "$serde_json::private::RawValue": "[1,2]" })
+        ))
+    );
+
+    let error = dispatch(&form, "not json").expect_err("structured output must be JSON");
+    let detail = serde_json::from_str::<serde_json::Value>("not json").expect_err("invalid JSON");
+    let text = format!("structured tool \"form\" returned invalid JSON: {detail}");
+    assert_eq!(error.code, ErrorCode::ToolOther);
+    assert_eq!(error.message, format!("tool call failure: {text}"));
+    assert_eq!(error.prose, text);
+}
+
+#[test]
 fn prepare_dispatch_turns_a_canned_tool_error_into_the_typed_error() {
     let recorder = Recorder::default();
     let failing = binding("failing", &tool_at("tools/failing"));
     let error = dispatch_body(
         &failing,
         None,
-        Err(make_tool_error(ErrorCode::ToolBackend, "canned failure")),
+        Err(Error::from_text(ErrorCode::ToolBackend, "canned failure")),
         &test_nonce(),
         recorder.emitter(),
         TEST_SECTION,
@@ -83,7 +125,7 @@ fn prepare_dispatch_turns_a_canned_tool_error_into_the_typed_error() {
     .expect_err("a canned failure fails the preparation");
     assert_eq!(
         error,
-        tool(make_tool_error(ErrorCode::ToolBackend, "canned failure")),
+        tool(Error::from_text(ErrorCode::ToolBackend, "canned failure")),
         "the canned failure is the typed tool error"
     );
     assert_eq!(
@@ -108,7 +150,7 @@ fn a_model_issued_tool_failure_becomes_untrusted_failure_text_under_its_call_id(
     let outcome = prepare_model_dispatch(
         &failing,
         None,
-        Err(make_tool_error(
+        Err(Error::from_text(
             ErrorCode::ToolBackend,
             "the tool's own backend failed",
         )),
@@ -223,7 +265,7 @@ fn the_listing_rule_needs_the_flag_and_untrusted_output() {
     let failed = prepare_dispatch(
         &binding("tool", &listing_tool()),
         None,
-        Err(make_tool_error(
+        Err(Error::from_text(
             ErrorCode::ToolOther,
             "the servers are down",
         )),
@@ -234,7 +276,7 @@ fn the_listing_rule_needs_the_flag_and_untrusted_output() {
     );
     assert_eq!(
         failed,
-        Err(tool(make_tool_error(
+        Err(tool(Error::from_text(
             ErrorCode::ToolOther,
             "the servers are down"
         ))),

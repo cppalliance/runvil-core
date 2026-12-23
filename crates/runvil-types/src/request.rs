@@ -80,7 +80,7 @@ impl FromStr for Role {
         }
         let text =
             format!("invalid role `{name}`: required one of `system`, `user`, `assistant`, `tool`");
-        let mut error = Error::new(ErrorCode::InvalidValue, text.clone(), text);
+        let mut error = Error::from_text(ErrorCode::InvalidValue, text);
         error.facts.insert(ErrorFact::Name, Value::from(name));
         Err(error)
     }

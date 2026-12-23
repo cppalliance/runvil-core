@@ -9,19 +9,16 @@
 
 use runvil_engine_types::error::ErrorCode;
 use runvil_prompt::Prompt;
-use runvil_types::{make_completion_error, phrase, validate_tool_schema};
+use runvil_types::validate_tool_schema;
 use runvil_vfs::VfsError;
 
 use super::*;
 
 #[test]
 fn an_internal_failure_built_with_a_cause_shows_its_text_once() {
-    // The call does not fit beside `let error`, so rustfmt puts the
-    // function name on the following line, and that line is the one
-    // `track_caller` records.
-    let expected_line = line!() + 2;
-    let error =
-        make_internal_with_cause_error("a test invariant", &std::io::Error::other("the cause"));
+    let cause = std::io::Error::other("the cause");
+    let expected_line = line!() + 1;
+    let error = make_internal_error("a test invariant").with_cause(&cause);
     assert_eq!(error.code, ErrorCode::Internal);
     assert_eq!(
         error.message,
@@ -71,8 +68,7 @@ fn a_schema_build_failure_names_the_alias_and_ends_with_the_refusal() {
 
 #[test]
 fn a_model_failure_holds_its_cause_in_the_run_message_and_not_in_its_table() {
-    let transport = ErrorCode::Transport;
-    let error = make_completion_error(transport, phrase(transport))
+    let error = Error::phrased(ErrorCode::Transport)
         .with_cause(&std::io::Error::other("connection reset by peer"));
     assert_eq!(
         failed(&error),
@@ -100,8 +96,7 @@ fn the_lua_crates_failures_end_a_run_with_their_own_code_and_text() {
         NonZeroU32::new(7).expect("7 is non-zero"),
     )
     .expect_err("the block must not compile");
-    let tool =
-        runvil_engine_types::tools::make_tool_error(ErrorCode::ToolBackend, "the backend refused");
+    let tool = Error::from_text(ErrorCode::ToolBackend, "the backend refused");
     let id = runvil_engine_types::tools::ToolId::parse("tools/echo").expect("a valid tool id");
     let info = id
         .clone()

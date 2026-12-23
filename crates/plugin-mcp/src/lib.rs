@@ -116,9 +116,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use runvil_plugin::{
-    Error, ErrorCode, Pack, PackFactory, PackId, PackInfo, PackRegistry, make_tool_error,
-};
+use runvil_plugin::{Error, ErrorCode, Pack, PackFactory, PackId, PackInfo, PackRegistry};
 use serde_json::{Map, Value};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -151,7 +149,7 @@ pub fn install(packs: &mut PackRegistry, servers: Value, runtime: Handle) -> Res
         .list()
         .any(|info| info.fqn.split_once('/').is_some_and(|(_, id)| id == "mcp"))
     {
-        return packs.insert_unavailable(MCP, make_tool_error(ErrorCode::ToolOther, ""));
+        return packs.insert_unavailable(MCP, Error::from_text(ErrorCode::ToolOther, ""));
     }
     let entries = match servers {
         Value::Null => Map::new(),
@@ -159,7 +157,7 @@ pub fn install(packs: &mut PackRegistry, servers: Value, runtime: Handle) -> Res
         _ => {
             return packs.insert_unavailable(
                 MCP,
-                make_tool_error(
+                Error::from_text(
                     ErrorCode::ToolOther,
                     "the MCP configuration must be a JSON object of servers by name, as the \
                      `mcpServers` object of an mcp.json file is",

@@ -27,11 +27,11 @@ use runvil_engine_types::ids::TaskId;
 use runvil_engine_types::models::{ModelId, ModelInfo, ModelRole, ThinkingMode};
 use runvil_engine_types::seed::RunSeed;
 use runvil_engine_types::timestamp::Timestamp;
-use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo, make_tool_error};
+use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
 use runvil_lua::{ToolBinding, ToolOutputKind};
 use runvil_prompt::Prompt;
 use runvil_prompt::test_support::{PromptSource, one_section, prompt};
-use runvil_types::{ModelBinding, ModelInvocation, ModelSet, make_completion_error};
+use runvil_types::{ModelBinding, ModelInvocation, ModelSet};
 use runvil_vfs::{Access, Origin, Store, VfsError, VfsRef};
 
 use super::recording::{
@@ -168,7 +168,7 @@ impl Answers {
                     EffectAnswer::Chat(answer.map(Box::new))
                 }
                 Some(Chat::Closure(answer)) => answer(effect),
-                None => EffectAnswer::Chat(Err(make_completion_error(
+                None => EffectAnswer::Chat(Err(Error::from_text(
                     ErrorCode::Unavailable,
                     "model access is turned off or not configured",
                 ))),
@@ -176,7 +176,7 @@ impl Answers {
             Effect::Render { offered, .. } => EffectAnswer::Render(offered.clone()),
             Effect::ToolCall { tool, args, .. } => match self.tools.get(tool) {
                 Some(tool) => EffectAnswer::ToolCall(tool.call_now(args.clone())),
-                None => EffectAnswer::ToolCall(Err(make_tool_error(
+                None => EffectAnswer::ToolCall(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "the tool the call names has no implementation in the test driver's tool table",
                 ))),

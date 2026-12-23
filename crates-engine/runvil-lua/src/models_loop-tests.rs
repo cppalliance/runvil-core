@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, MultiValue, Value};
 use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_types::{ModelBinding, ModelId, ModelInvocation, make_completion_error};
+use runvil_types::{ModelBinding, ModelId, ModelInvocation};
 use serde_json::json;
 
 use super::{
@@ -520,7 +520,7 @@ fn act_names_each_call_return_and_raise_with_its_values() {
         action(&lua, Then::Raise(value("x"))),
         tagged("raise", vec![value("x")])
     );
-    let mut new = make_completion_error(ErrorCode::EmptyReply, "empty");
+    let mut new = Error::from_text(ErrorCode::EmptyReply, "empty");
     new.facts.insert(ErrorFact::FinishReason, "stop".into());
     let raised = [
         (

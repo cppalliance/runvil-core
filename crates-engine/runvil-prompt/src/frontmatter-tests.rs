@@ -64,7 +64,7 @@ fn the_full_contract_declaration_parses_and_round_trips() {
     assert_eq!(packs[1].id().to_string(), "mcp");
 
     assert_eq!(
-        fm.args().as_json()["properties"]["use_mcp"],
+        fm.tool_info().input_schema()["properties"]["use_mcp"],
         json!({
             "type": "boolean",
             "default": true,
@@ -85,7 +85,7 @@ fn the_full_contract_declaration_parses_and_round_trips() {
 
     assert_eq!(fm.tool_info().read_only_hint(), Some(true));
     assert_eq!(fm.tool_info().destructive_hint(), None);
-    assert_eq!(prompt.tool_info(), fm.tool_info());
+    assert!(std::sync::Arc::ptr_eq(prompt.tool_info(), fm.tool_info()));
 }
 
 #[test]
@@ -102,7 +102,13 @@ fn prompt_tool_info_mirrors_name_title_description_args_and_hints() {
     assert_eq!(info.name(), prompt.frontmatter().name());
     assert_eq!(info.title(), Some("Greeter Prompt"));
     assert_eq!(info.description(), prompt.frontmatter().description());
-    assert_eq!(info.input_schema(), prompt.frontmatter().args().as_json());
+    assert_eq!(
+        info.input_schema(),
+        &json!({
+            "type": "object", "properties": { "who": { "type": "string" } },
+            "required": ["who"], "additionalProperties": false
+        })
+    );
     assert_eq!(info.pack(), None);
     assert_eq!(info.wire_name(), None);
     assert_eq!(info.output_schema(), None);

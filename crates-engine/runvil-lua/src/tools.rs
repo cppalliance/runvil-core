@@ -3,7 +3,7 @@
 //! One Lua table holds every tool operation, mirroring the `models.*`
 //! namespacing of model operations. The shared [`ToolSet`] holds the run
 //! catalog, every catalog tool's `ToolInfo` by id. The model sees only
-//! wire names, as `wire_name_of` gives them, such as `web_fetch`. Lua
+//! wire names, as `ToolInfo::effective_wire_name` gives them, such as `web_fetch`. Lua
 //! names a tool by its id (`web/fetch`) or by its tool object, and a Pack
 //! by its id (`web`) or its Pack object, never by a global. `adhoc`
 //! defines a prompt-author Lua function as a tool of the adhoc Pack,
@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, LuaString, MultiValue, Table, UserData,
@@ -34,7 +34,7 @@ use serde_json::{Value as Json, json};
 
 use crate::bindings::{
     AdhocTools, DiscoveryTool, OFFERS_POISONED, OfferMode, OfferTarget, Offers, RosterEntry,
-    ToolBinding, ToolCallCounts, ToolSet, wire_name_of,
+    ToolBinding, ToolCallCounts, ToolSet,
 };
 use crate::error::{self, Result};
 use crate::json::to_json;
@@ -86,7 +86,7 @@ pub(crate) fn install_tools(
     lua: &Lua,
     globals: &Table,
     set: &Arc<ToolSet>,
-    offers: &Arc<Mutex<Offers>>,
+    offers: &Offers,
     adhoc_tools: &AdhocTools,
     list: &MessageList,
 ) -> Result<()> {
@@ -161,7 +161,6 @@ pub(crate) fn install_tools(
                     .map_err(|_| {
                         mlua::Error::external(error::make_internal_error(OFFERS_POISONED))
                     })?
-                    .offers
                     .iter()
                     .any(|(target, _)| matches!(target, OfferTarget::Pack(pack) if is_adhoc(pack)));
                 if adhoc_offered {
@@ -534,7 +533,7 @@ const TOOL_LIST_FIXED: &str = "the section's tool list is fixed at its first mod
 #[derive(Clone)]
 struct Offering {
     set: Arc<ToolSet>,
-    offers: Arc<Mutex<Offers>>,
+    offers: Offers,
     adhoc: AdhocTools,
     list: MessageList,
 }
@@ -586,9 +585,9 @@ fn install_offer(
                 .lock()
                 .map_err(|_| mlua::Error::external(error::make_internal_error(OFFERS_POISONED)))?;
             for target in targets {
-                match target {
-                    OfferTarget::Tool(id) => offers.add_tool(id, mode),
-                    OfferTarget::Pack(pack) => offers.add_pack(pack, mode),
+                let entry = (target, mode);
+                if !offers.contains(&entry) {
+                    offers.push(entry);
                 }
             }
             Ok(())
@@ -706,7 +705,7 @@ impl Offering {
             .catalog()
             .tools()
             .iter()
-            .find(|(_, info)| wire_name_of(info) == name)
+            .find(|(_, info)| info.effective_wire_name() == name)
         {
             return Ok(Some(id.clone()));
         }

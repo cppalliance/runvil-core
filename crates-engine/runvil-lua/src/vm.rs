@@ -113,7 +113,7 @@ pub struct SectionVm<S = Injected> {
     pub(crate) tool_set: Arc<ToolSet>,
     pub(crate) bound_models: Arc<ModelSet>,
     pub(crate) model_catalog: Arc<ModelCatalog>,
-    offers: Arc<Mutex<Offers>>,
+    offers: Offers,
     jump_slot: Arc<Mutex<Option<Jump>>>,
     adhoc_handler_depth: Arc<AtomicU32>,
     loop_running: Arc<AtomicBool>,
@@ -148,7 +148,7 @@ impl SectionVm<Uninjected> {
             tool_set: Arc::new(ToolSet::default()),
             bound_models: Arc::new(ModelSet::default()),
             model_catalog: Arc::new(ModelCatalog::empty()),
-            offers: Arc::new(Mutex::new(Offers::default())),
+            offers: Offers::default(),
             jump_slot: Arc::new(Mutex::new(None)),
             adhoc_handler_depth: Arc::new(AtomicU32::new(0)),
             loop_running,
@@ -343,8 +343,8 @@ impl<S> SectionVm<S> {
 
     /// The section's offers: what `tools.offer` and `tools.offer_dynamic`
     /// recorded.
-    #[must_use]
-    pub fn offers(&self) -> &Arc<Mutex<Offers>> {
+    #[cfg(test)]
+    pub(crate) fn offers(&self) -> &Offers {
         &self.offers
     }
 
@@ -802,7 +802,13 @@ impl SectionVm {
     /// Returns an `Internal` failure if the offers' mutex or the adhoc
     /// tools are poisoned, or an offered id names no tool.
     pub fn current_static_set(&self) -> Result<Vec<OfferedTool>> {
-        current_static_set(&self.tool_set, &self.offers, &self.adhoc_tools)
+        let mut tools: Vec<OfferedTool> = Vec::new();
+        for tool in self.expanded(OfferMode::Static)? {
+            if !tools.iter().any(|held| held.id() == tool.id()) {
+                tools.push(tool);
+            }
+        }
+        Ok(tools)
     }
 
     /// Reads the tools the section's dynamic offers name without mutating
@@ -812,22 +818,123 @@ impl SectionVm {
     /// Returns an `Internal` failure if the offers' mutex or the adhoc
     /// tools are poisoned, or an offered id names no tool.
     pub fn current_dynamic_set(&self, static_tools: &[OfferedTool]) -> Result<Vec<OfferedTool>> {
-        current_dynamic_set(
-            &self.tool_set,
-            &self.offers,
-            &self.adhoc_tools,
-            static_tools,
-        )
+        let mut tools: Vec<OfferedTool> = Vec::new();
+        for tool in self.expanded(OfferMode::Dynamic)? {
+            let held = static_tools
+                .iter()
+                .chain(&tools)
+                .any(|held| held.id() == tool.id());
+            if !held {
+                tools.push(tool);
+            }
+        }
+        Ok(tools)
     }
 
     /// Reads the catalog Packs the section's offers name without mutating
-    /// the offers.
+    /// the offers: each Pack once, in the order the section first
+    /// offered one of its tools, into either set, without cloning `ToolInfo`
+    /// schemas or `AdhocTools` bindings.
     ///
     /// # Errors
     /// Returns an `Internal` failure if the offers' mutex or the adhoc
     /// tools are poisoned, or an offered id names no tool.
     pub fn current_catalog_packs(&self) -> Result<Vec<PackId>> {
-        current_catalog_packs(&self.tool_set, &self.offers, &self.adhoc_tools)
+        let offers = self
+            .offers
+            .lock()
+            .map_err(|_| error::make_internal_error(OFFERS_POISONED))?;
+        let mut packs: Vec<PackId> = Vec::new();
+        for (target, _) in offers.iter() {
+            match target {
+                OfferTarget::Tool(id) => {
+                    if is_adhoc(&id.pack()) {
+                        if !self.adhoc_tools.contains_id(id)? {
+                            return Err(error::make_internal_error(format!(
+                                "offered tool {id} names no tool"
+                            )));
+                        }
+                    } else {
+                        if self.tool_set.catalog().get(id).is_none() {
+                            return Err(error::make_internal_error(format!(
+                                "offered tool {id} names no tool"
+                            )));
+                        }
+                        let pack = id.pack();
+                        if !packs.contains(&pack) {
+                            packs.push(pack);
+                        }
+                    }
+                }
+                OfferTarget::Pack(pack) if is_adhoc(pack) => {
+                    self.adhoc_tools.check_live()?;
+                }
+                OfferTarget::Pack(pack) => {
+                    if self
+                        .tool_set
+                        .catalog()
+                        .tools()
+                        .iter()
+                        .any(|(id, _)| id.pack() == *pack)
+                        && !packs.contains(pack)
+                    {
+                        packs.push(pack.clone());
+                    }
+                }
+            }
+        }
+        Ok(packs)
+    }
+
+    /// Every tool offered in this mode, in call order, with repeats.
+    fn expanded(&self, mode: OfferMode) -> Result<Vec<OfferedTool>> {
+        let offers = self
+            .offers
+            .lock()
+            .map_err(|_| error::make_internal_error(OFFERS_POISONED))?;
+        let mut tools = Vec::with_capacity(offers.len());
+        let held = offers.iter().filter(|(_, offer_mode)| *offer_mode == mode);
+        for (target, _) in held {
+            match target {
+                OfferTarget::Tool(id) => {
+                    let tool = if is_adhoc(&id.pack()) {
+                        self.adhoc_tools.by_id(id)?.map(OfferedTool::Adhoc)
+                    } else {
+                        self.tool_set
+                            .catalog()
+                            .get(id)
+                            .map(|info| OfferedTool::Catalog(id.clone(), Arc::clone(info)))
+                    };
+                    tools.push(tool.ok_or_else(|| {
+                        error::make_internal_error(format!("offered tool {id} names no tool"))
+                    })?);
+                }
+                OfferTarget::Pack(pack) if is_adhoc(pack) => {
+                    tools.extend(
+                        self.adhoc_tools
+                            .bindings()?
+                            .into_iter()
+                            .map(OfferedTool::Adhoc),
+                    );
+                }
+                OfferTarget::Pack(pack) => {
+                    let mut entries: Vec<&(ToolId, Arc<ToolInfo>)> = self
+                        .tool_set
+                        .catalog()
+                        .tools()
+                        .iter()
+                        .filter(|(id, _)| id.pack() == *pack)
+                        .collect();
+                    entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+                    tools.extend(
+                        entries
+                            .into_iter()
+                            .map(|(id, info)| OfferedTool::Catalog(id.clone(), Arc::clone(info))),
+                    );
+                }
+            }
+        }
+        Ok(tools)
     }
 }
 
@@ -862,160 +969,6 @@ fn placed_like(error: Error, mapped: &Error) -> Error {
         }
         _ => error,
     }
-}
-
-/// Reads the tools the section's static offers name without mutating the
-/// offers.
-///
-/// # Errors
-/// Returns an `Internal` failure if the offers' mutex or the adhoc
-/// tools are poisoned, or an offered id names no tool.
-pub fn current_static_set(
-    set: &ToolSet,
-    offers: &Mutex<Offers>,
-    adhoc: &AdhocTools,
-) -> Result<Vec<OfferedTool>> {
-    let mut tools: Vec<OfferedTool> = Vec::new();
-    for tool in expanded(set, offers, adhoc, Some(OfferMode::Static))? {
-        if !tools.iter().any(|held| held.id() == tool.id()) {
-            tools.push(tool);
-        }
-    }
-    Ok(tools)
-}
-
-/// Reads the tools the section's dynamic offers name without mutating
-/// the offers.
-///
-/// # Errors
-/// Returns an `Internal` failure if the offers' mutex or the adhoc
-/// tools are poisoned, or an offered id names no tool.
-pub fn current_dynamic_set(
-    set: &ToolSet,
-    offers: &Mutex<Offers>,
-    adhoc: &AdhocTools,
-    static_tools: &[OfferedTool],
-) -> Result<Vec<OfferedTool>> {
-    let mut tools: Vec<OfferedTool> = Vec::new();
-    for tool in expanded(set, offers, adhoc, Some(OfferMode::Dynamic))? {
-        let held = static_tools
-            .iter()
-            .chain(&tools)
-            .any(|held| held.id() == tool.id());
-        if !held {
-            tools.push(tool);
-        }
-    }
-    Ok(tools)
-}
-
-/// Reads the catalog Packs the section's offers name without mutating
-/// the offers: each Pack once, in the order the section first
-/// offered one of its tools, into either set, without cloning `ToolInfo`
-/// schemas or `AdhocTools` bindings.
-///
-/// # Errors
-/// Returns an `Internal` failure if the offers' mutex or the adhoc
-/// tools are poisoned, or an offered id names no tool.
-pub fn current_catalog_packs(
-    set: &ToolSet,
-    offers: &Mutex<Offers>,
-    adhoc: &AdhocTools,
-) -> Result<Vec<PackId>> {
-    let offers = offers
-        .lock()
-        .map_err(|_| error::make_internal_error(OFFERS_POISONED))?;
-    let mut packs: Vec<PackId> = Vec::new();
-    for (target, _) in &offers.offers {
-        match target {
-            OfferTarget::Tool(id) => {
-                if is_adhoc(&id.pack()) {
-                    if !adhoc.contains_id(id)? {
-                        return Err(error::make_internal_error(format!(
-                            "offered tool {id} names no tool"
-                        )));
-                    }
-                } else {
-                    if set.catalog().get(id).is_none() {
-                        return Err(error::make_internal_error(format!(
-                            "offered tool {id} names no tool"
-                        )));
-                    }
-                    let pack = id.pack();
-                    if !packs.contains(&pack) {
-                        packs.push(pack);
-                    }
-                }
-            }
-            OfferTarget::Pack(pack) if is_adhoc(pack) => {
-                adhoc.check_live()?;
-            }
-            OfferTarget::Pack(pack) => {
-                if set
-                    .catalog()
-                    .tools()
-                    .iter()
-                    .any(|(id, _)| id.pack() == *pack)
-                    && !packs.contains(pack)
-                {
-                    packs.push(pack.clone());
-                }
-            }
-        }
-    }
-    Ok(packs)
-}
-
-/// Every tool the offers of `mode` name, or every offer's tools when
-/// `mode` is `None`, in call order, with repeats.
-fn expanded(
-    set: &ToolSet,
-    offers: &Mutex<Offers>,
-    adhoc: &AdhocTools,
-    mode: Option<OfferMode>,
-) -> Result<Vec<OfferedTool>> {
-    let offers = offers
-        .lock()
-        .map_err(|_| error::make_internal_error(OFFERS_POISONED))?;
-    let mut tools = Vec::with_capacity(offers.offers.len());
-    let held = offers
-        .offers
-        .iter()
-        .filter(|(_, offer_mode)| mode.is_none_or(|wanted| *offer_mode == wanted));
-    for (target, _) in held {
-        match target {
-            OfferTarget::Tool(id) => {
-                let tool = if is_adhoc(&id.pack()) {
-                    adhoc.by_id(id)?.map(OfferedTool::Adhoc)
-                } else {
-                    set.catalog()
-                        .get(id)
-                        .map(|info| OfferedTool::Catalog(id.clone(), Arc::clone(info)))
-                };
-                tools.push(tool.ok_or_else(|| {
-                    error::make_internal_error(format!("offered tool {id} names no tool"))
-                })?);
-            }
-            OfferTarget::Pack(pack) if is_adhoc(pack) => {
-                tools.extend(adhoc.bindings()?.into_iter().map(OfferedTool::Adhoc));
-            }
-            OfferTarget::Pack(pack) => {
-                let mut entries: Vec<&(ToolId, Arc<ToolInfo>)> = set
-                    .catalog()
-                    .tools()
-                    .iter()
-                    .filter(|(id, _)| id.pack() == *pack)
-                    .collect();
-                entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-                tools.extend(
-                    entries
-                        .into_iter()
-                        .map(|(id, info)| OfferedTool::Catalog(id.clone(), Arc::clone(info))),
-                );
-            }
-        }
-    }
-    Ok(tools)
 }
 
 #[cfg(test)]

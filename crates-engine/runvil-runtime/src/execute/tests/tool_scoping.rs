@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use runvil_engine_types::tools::ToolCatalog;
-use runvil_lua::{AdhocTools, OfferMode, OfferedTool, ToolSet};
+use runvil_lua::ToolSet;
 use runvil_prompt::test_support::one_section;
 use runvil_types::ToolInfo;
 
@@ -15,26 +15,40 @@ use crate::execute::scope::{
 };
 use crate::test_support::scenario::TEST_SEED;
 
-/// The tool set whose catalog holds `tool` under the wire name `alias`,
-/// described as `description`, for a test that reads the offers without a
-/// run.
-fn offering_of(alias: &str, description: &str, tool: &FnTool) -> ToolSet {
+/// The schemas a section advertises after running its offer statements.
+fn advertised(alias: &str, description: &str, tool: &FnTool, source: &str) -> Vec<Arc<ToolInfo>> {
     let info = tool
         .clone()
         .description(description)
         .wire_name(alias)
         .info();
-    ToolSet::new(
+    let tools = Arc::new(ToolSet::new(
         Vec::new(),
         BTreeMap::new(),
         ToolCatalog::new([info]).expect("one tool"),
+    ));
+    let vm = SectionVm::new_for_section(
+        &GuardNonce::from_seed(&TEST_SEED),
+        &tools,
+        &Arc::new(ModelSet::default()),
+        &null_emitter(),
+        "Only",
     )
-}
+    .expect("the section VM builds")
+    .inject_test_values(&json!({}), &json!({}))
+    .expect("values must inject");
 
-/// The tools a round advertises when the static offers name `offered`
-/// from `tools`.
-fn advertised(tools: &ToolSet, offered: &[OfferedTool]) -> Vec<Arc<ToolInfo>> {
-    let offers = SectionOffers::static_first(offered, &[]);
+    let offer = LuaProgram::compile(
+        source,
+        "prompt",
+        "prologue",
+        NonZeroU32::new(1).expect("compile source line is non-zero"),
+    )
+    .expect("the offer chunk must compile");
+    vm.run_chunk(&offer, &null_emitter(), "Only")
+        .expect("tools.offer must succeed");
+    let offers = SectionOffers::read(&vm).expect("the section offers resolve");
+    vm.teardown(&null_emitter(), "Only");
     let frozen =
         merge_tool_sets(&offers, offered_packs(&offers), tools.catalog()).expect("the sets merge");
     frozen
@@ -47,17 +61,11 @@ fn advertised(tools: &ToolSet, offered: &[OfferedTool]) -> Vec<Arc<ToolInfo>> {
         .collect()
 }
 
-/// An offered tool stays out of the model-visible scope until
-/// `tools.offer` names it: the scope snapshot over untouched offers is
-/// empty. (The advertised-set half of this rule is the loop's schema
-/// build, pinned by the offer tests below.)
+/// The catalog alone exposes no tools to the model.
 #[test]
 fn offered_tools_are_not_injected_without_an_offer() {
     let (tool, _) = scoped_tool("concrete", "Concrete description.");
-    let tools = offering_of("tools_concrete", "capability", &tool);
-    let offers = Mutex::new(runvil_lua::Offers::default());
-    let effective = current_static_set(&tools, &offers, &AdhocTools::default())
-        .expect("the scope must snapshot");
+    let effective = advertised("tools_concrete", "capability", &tool, "");
     assert!(
         effective.is_empty(),
         "an offering must not expose a tool without an explicit offer"
@@ -71,15 +79,12 @@ fn an_offered_tool_advertises_its_concrete_schema_under_its_wire_name_and_dispat
         text("aliased final"),
     ]);
     let (tool, called) = scoped_tool("concrete", "Concrete description.");
-    let tools = offering_of("tools_concrete", "Concrete description.", &tool);
-    let mut offers = runvil_lua::Offers::default();
-    offers.add_tool(
-        ToolId::parse("tools/concrete").expect("a fixture tool id"),
-        OfferMode::Static,
+    let schemas = advertised(
+        "tools_concrete",
+        "Concrete description.",
+        &tool,
+        "tools.offer('tools/concrete')",
     );
-    let effective = current_static_set(&tools, &Mutex::new(offers), &AdhocTools::default())
-        .expect("the offered scope snapshots");
-    let schemas = advertised(&tools, &effective);
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].effective_wire_name(), "tools_concrete");
     assert_eq!(schemas[0].description(), "Concrete description.");
@@ -113,36 +118,14 @@ fn a_section_offer_by_id_scopes_the_tool_and_dispatches_it() {
         text("aliased final"),
     ]);
     let (tool, called) = scoped_tool("section", "Section concrete.");
-    let tools = offering_of("tools_section", "capability", &tool);
-    let vm = SectionVm::new_for_section(
-        &GuardNonce::from_seed(&TEST_SEED),
-        &Arc::new(tools),
-        &Arc::new(ModelSet::default()),
-        &null_emitter(),
-        "Only",
-    )
-    .expect("the section VM builds")
-    .inject_test_values(&json!({}), &json!({}))
-    .expect("values must inject");
-
-    // The section's `tools.offer` lands in its offers; the scope
-    // snapshot over it includes the offered tool's wire name.
-    let offer = LuaProgram::compile(
+    let schemas = advertised(
+        "tools_section",
+        "capability",
+        &tool,
         "tools.offer('tools/section')",
-        "prompt",
-        "prologue",
-        NonZeroU32::new(1).expect("compile source line is non-zero"),
-    )
-    .expect("the offer chunk must compile");
-    vm.run_chunk(&offer, &null_emitter(), "Only")
-        .expect("tools.offer must succeed");
-    let (tool_set, offers) = vm.tool_set_and_offers();
-    let scope =
-        current_static_set(&tool_set, &offers, vm.adhoc_tools()).expect("tool scope must snapshot");
-    let schemas = advertised(&tool_set, &scope);
+    );
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].effective_wire_name(), "tools_section");
-    vm.teardown(&null_emitter(), "Only");
 
     // The same `tools.offer` inside a section scopes the tool for the
     // loop's rounds: the round advertises it and dispatches the concrete

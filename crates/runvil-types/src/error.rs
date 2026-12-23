@@ -126,6 +126,15 @@ impl Error {
         }
     }
 
+    /// Uses the same text for the diagnostic and the prose a model reads.
+    /// Only pass text safe to show the model. Add diagnostic details with
+    /// [`Error::with_cause`] or [`Error::with_detail`].
+    #[must_use]
+    pub fn from_text(code: ErrorCode, text: impl Into<String>) -> Error {
+        let text = text.into();
+        Error::new(code, text.clone(), text)
+    }
+
     /// The failure of a canceled run, of a call whose effect the caller
     /// dropped, or of a block that re-raised a caught `canceled` error value
     /// with no `task` after another suspending call.
@@ -149,14 +158,14 @@ impl Error {
     /// both its message and its prose.
     #[must_use]
     pub fn phrased(code: ErrorCode) -> Error {
-        make_completion_error(code, phrase(code))
+        Error::from_text(code, phrase(code))
     }
 
     /// Builds a failure with the code's fixed [`phrase`], then `: ` and
     /// `specific`, which this crate's or the caller's own code wrote.
     #[must_use]
     pub fn specific(code: ErrorCode, specific: impl fmt::Display) -> Error {
-        make_completion_error(code, format!("{}: {specific}", phrase(code)))
+        Error::from_text(code, format!("{}: {specific}", phrase(code)))
     }
 
     /// Builds a [`ErrorCode::MalformedResponse`] failure with `specific`
@@ -170,7 +179,7 @@ impl Error {
     /// not be written as chat messages, with `specific` appended after `: `.
     #[must_use]
     pub fn invalid_request(specific: impl fmt::Display) -> Error {
-        make_completion_error(
+        Error::from_text(
             ErrorCode::InvalidValue,
             format!("{INVALID_REQUEST_PHRASE}: {specific}"),
         )
@@ -186,14 +195,18 @@ impl Error {
     /// `reasoning_present` indicates a reasoning side channel was ignored.
     #[must_use]
     pub fn empty_reply(reasoning_present: bool) -> Error {
-        make_empty_reply_error(reasoning_present)
+        if reasoning_present {
+            Error::specific(ErrorCode::EmptyReply, REASONING_IGNORED)
+        } else {
+            Error::phrased(ErrorCode::EmptyReply)
+        }
     }
 
     /// Builds an [`ErrorCode::InvalidValue`] setup failure with `reason`
     /// stored under [`ErrorFact::Reason`].
     #[must_use]
     pub fn setup(reason: &'static str, message: impl Into<String>) -> Error {
-        let mut error = make_completion_error(ErrorCode::InvalidValue, message);
+        let mut error = Error::from_text(ErrorCode::InvalidValue, message);
         error.facts.insert(ErrorFact::Reason, Value::from(reason));
         error
     }
@@ -430,37 +443,6 @@ pub fn phrase(code: ErrorCode) -> &'static str {
     }
 }
 
-/// Builds the failure of a model round or a catalog fetch, with `message` as
-/// both its message and its prose.
-///
-/// `code` is one of the model codes. The prose a model reads is the code's own
-/// phrase from [`ErrorCode::prose`], extended with `message` when the failure
-/// carries a specific fact, such as the provider's text or the field that was
-/// refused.
-#[must_use]
-pub fn make_completion_error(code: ErrorCode, message: impl Into<String>) -> Error {
-    let message = message.into();
-    Error::new(code, message.clone(), message)
-}
-
-/// Builds an `EmptyReply` failure for a turn that carried no text and no tool
-/// calls. Its text is the phrase, extended with `: reasoning content was
-/// present but ignored` when `reasoning_present` says the turn's reasoning
-/// side channel was dropped rather than used as answer text. A caller that
-/// knows the backend's finish reason adds it as the `FinishReason` fact.
-#[must_use]
-pub fn make_empty_reply_error(reasoning_present: bool) -> Error {
-    let base = phrase(ErrorCode::EmptyReply);
-    if reasoning_present {
-        make_completion_error(
-            ErrorCode::EmptyReply,
-            format!("{base}: {REASONING_IGNORED}"),
-        )
-    } else {
-        make_completion_error(ErrorCode::EmptyReply, base)
-    }
-}
-
 /// Builds a `ContextOverflow` failure with the token counts the provider
 /// stated: the prompt tokens as the `Count` fact and the window as the
 /// `Limit` fact. A count the provider omitted is absent.
@@ -470,7 +452,7 @@ pub fn make_context_overflow_error(
     window: Option<u32>,
     message: impl Into<String>,
 ) -> Error {
-    let mut error = make_completion_error(ErrorCode::ContextOverflow, message);
+    let mut error = Error::from_text(ErrorCode::ContextOverflow, message);
     if let Some(tokens) = prompt_tokens {
         error.facts.insert(ErrorFact::Count, Value::from(tokens));
     }
@@ -483,10 +465,7 @@ pub fn make_context_overflow_error(
 /// Builds an `InvalidParts` failure naming which part was refused.
 #[must_use]
 pub fn make_invalid_parts_error(part: impl fmt::Display) -> Error {
-    make_completion_error(
-        ErrorCode::InvalidParts,
-        format!("{}: {part}", phrase(ErrorCode::InvalidParts)),
-    )
+    Error::specific(ErrorCode::InvalidParts, part)
 }
 
 /// Truncates a backend response body and escapes its control characters so it
@@ -757,7 +736,7 @@ pub fn make_classify_stream_error(body: &str) -> Error {
 
 /// Builds an HTTP failure: `phrase` with the status appended.
 fn make_http_error(code: ErrorCode, phrase: &str, status: u16) -> Error {
-    make_completion_error(code, format!("{phrase} (status {status})"))
+    Error::from_text(code, format!("{phrase} (status {status})"))
 }
 
 fn names_any(lower: &str, words: &[&str]) -> bool {

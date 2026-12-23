@@ -42,7 +42,7 @@ A re-export made for a test grows a public surface that is hard to shrink later,
 
 ### The Engine facade's suite answers each effect by a fixed rule and fails a test that would wait forever
 
-The suite has its own support code: a scenario, a driver that steps a run, and a trace. The driver performs a `Vfs` effect with `perform_vfs_op` and answers a `Chat` effect with the next scripted reply. It fails the test when the script runs out, when replies are left over at the end, and when the run waits only on postponed effects.
+The suite has its own support code: a scenario, a driver that steps a run, and a trace. The driver performs a `Vfs` effect with `Access::perform` and answers a `Chat` effect with the next scripted reply. It fails the test when the script runs out, when replies are left over at the end, and when the run waits only on postponed effects.
 
 The support code exists to reduce the number of lines of code in the suite.
 

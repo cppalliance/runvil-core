@@ -43,7 +43,7 @@ fn trusted_listing_tool() -> FnTool {
 /// `tools/failing_listing`, which describes tools and always fails.
 fn failing_listing_tool() -> FnTool {
     FnTool::new("tools/failing_listing", no_arguments(), |_| {
-        Err(make_tool_error(
+        Err(Error::from_text(
             ErrorCode::ToolOther,
             "the servers are down",
         ))

@@ -138,7 +138,7 @@ pub use runvil_engine_types::future::BoxFuture;
 pub use runvil_engine_types::models::{ModelId, ModelInfo, ModelKind, ThinkingMode};
 pub use runvil_engine_types::packs::PackId;
 pub use runvil_engine_types::tools::{
-    OutputTrust, ToolCallOrigin, ToolCaller, ToolId, ToolInfo, ToolOutput, make_tool_error,
+    OutputTrust, ToolCallOrigin, ToolCaller, ToolId, ToolInfo, ToolOutput,
 };
 pub use runvil_vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOp, VfsOutcome};
 

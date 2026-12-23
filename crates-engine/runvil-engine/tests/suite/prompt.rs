@@ -41,7 +41,7 @@ fn the_frontmatter_lists_every_declaration_and_gives_its_arguments_as_json_schem
     assert_eq!(roles, [(ModelRole::Fast, None)]);
 
     assert_eq!(
-        frontmatter.args().as_json(),
+        frontmatter.tool_info().input_schema(),
         &json!({
             "type": "object",
             "properties": {

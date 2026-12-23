@@ -13,11 +13,9 @@ use runvil_engine_types::metrics::{CallMetrics, ToolCallEvent};
 use runvil_engine_types::tools::ToolInfo;
 use runvil_lua::{
     Answer, ChatOutcome, ChatResult, MessageList, OverflowReason, RenderedTools, ToolCallRecord,
-    binding_output_reserve, near_limit, precheck, project_messages, reply_message, wire_name_of,
+    binding_output_reserve, near_limit, precheck, project_messages, reply_message,
 };
-use runvil_types::{
-    Completion, CompletionResult, Message, ModelBinding, RawExchange, make_completion_error, phrase,
-};
+use runvil_types::{Completion, CompletionResult, Message, ModelBinding, RawExchange};
 use serde_json::{Value, json};
 
 use super::chain::Chain;
@@ -204,13 +202,9 @@ pub(super) fn accept_infer(
         completion,
         ReplyOrigin::Infer,
     );
-    let malformed = |specific: &str| {
-        let code = ErrorCode::MalformedResponse;
-        make_completion_error(code, format!("{}: {specific}", phrase(code)))
-    };
     match outcome {
         CompletionResult::Text(text) => Ok(text),
-        CompletionResult::ToolCalls(_) => Err(malformed(
+        CompletionResult::ToolCalls(_) => Err(Error::malformed(
             "the round sent tool calls, but no tools were advertised",
         )),
     }
@@ -236,7 +230,7 @@ impl Chain {
         let vm = frame.vm();
         let tool_set = self.ctx.tool_set();
         let frozen = freeze_tool_sets(
-            &SectionOffers::read(tool_set, vm)?,
+            &SectionOffers::read(vm)?,
             rendered,
             tool_set.catalog(),
             frame.reporting_handles().emitter.as_ref(),
@@ -339,7 +333,7 @@ impl Scheduler {
             rendered
         } else {
             let tool_set = chain.ctx.tool_set();
-            let offers = SectionOffers::read(tool_set, vm)?;
+            let offers = SectionOffers::read(vm)?;
             let offered = offered_packs(&offers);
             if !offered.is_empty() {
                 let effect = Effect::Render {
@@ -547,7 +541,7 @@ impl Scheduler {
                             .catalog()
                             .tools()
                             .iter()
-                            .any(|(_, info)| wire_name_of(info) == rogue.name());
+                            .any(|(_, info)| info.effective_wire_name() == rogue.name());
                         Err(error::make_out_of_scope_tool_error(
                             rogue.name(),
                             global_exists,

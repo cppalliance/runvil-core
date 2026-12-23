@@ -6,7 +6,7 @@
 use runvil_engine_types::error::{ErrorCode, ErrorFact};
 use runvil_engine_types::ids::TaskId;
 use runvil_lua::{CoroStep, LuaBlockResult};
-use runvil_types::{ModelSet, make_completion_error};
+use runvil_types::ModelSet;
 
 use super::super::{TEST_FILE, compile_block, scheduler_vm};
 
@@ -100,7 +100,7 @@ fn an_engine_failure_answered_through_the_envelope_is_the_table_its_code_names()
         ),
         "a store answer keeps its remedy prose"
     );
-    let mut empty = make_completion_error(
+    let mut empty = crate::Error::from_text(
         ErrorCode::EmptyReply,
         "the model replied with no text and no tool calls",
     )

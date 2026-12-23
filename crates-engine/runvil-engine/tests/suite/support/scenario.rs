@@ -1,7 +1,7 @@
 //! Scenarios: a facade test's setup as data, the [`Driver`] that steps its
 //! run, and the [`Trace`] a finished run leaves.
 //!
-//! The driver answers a file effect with what `perform_vfs_op` returns,
+//! The driver answers a file effect with what `Access::perform` returns,
 //! as the whole outcome for a `store` call and as its receipt for a tool
 //! call's request, and a timer as fired at once. It answers a chat effect
 //! with the next scripted reply served under the bound model's name, and
@@ -23,7 +23,6 @@ use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsk
 use runvil_engine::event::Event;
 use runvil_engine::ids::Provenance;
 use runvil_engine::model::{Completion, ModelInfo, ModelRole};
-use runvil_engine::vfs::perform_vfs_op;
 use runvil_engine::{Error, ErrorCode};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
 use serde_json::{Value, json};
@@ -360,7 +359,7 @@ impl Driver {
     fn answer(&mut self, effect: Effect) -> TestResult<EffectAnswer> {
         Ok(match effect {
             Effect::Vfs { asker, access, op } => {
-                let outcome = perform_vfs_op(&access, &op);
+                let outcome = access.perform(&op);
                 match asker {
                     VfsAsker::Tool { .. } => {
                         EffectAnswer::VfsReceipt(outcome.map(|outcome| VfsReceipt::of(&outcome)))

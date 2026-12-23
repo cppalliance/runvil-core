@@ -178,7 +178,7 @@ impl fmt::Debug for PackRegistry {
 /// broken rule as its reason. Its prose is its message, which names the Pack
 /// and the rule.
 fn make_refusal_error(reason: &'static str, message: String, fqn: &str) -> Error {
-    let mut error = Error::new(ErrorCode::InvalidValue, message.clone(), message);
+    let mut error = Error::from_text(ErrorCode::InvalidValue, message);
     error.facts.insert(ErrorFact::Name, Value::from(fqn));
     error.facts.insert(ErrorFact::Reason, Value::from(reason));
     error

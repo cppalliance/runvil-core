@@ -26,12 +26,11 @@
 //! it. [`error`] is the universal [`Error`](error::Error) record that can
 //! describe any Engine failure. [`future`] holds
 //! [`BoxFuture`](future::BoxFuture), the one alias for a boxed future,
-//! written over std alone. This crate depends on no other runvil crate,
-//! so every runvil crate may depend on it, and it declares no async runtime.
+//! written over std alone. This crate declares no async runtime.
 //!
 //! ## Invariants
 //!
-//! - May depend on: no workspace crate. `cargo test -p build-xtask`
+//! - May depend on: `runvil-types`. `cargo test -p build-xtask`
 //!   enforces the product and container boundaries.
 //! - [`untrusted`] neutralizes chat-template control delimiters in
 //!   untrusted tool and Lua text, and is never applied to assistant

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use runvil_plugin::detail::NativePrelude;
 use runvil_plugin::{
     BoxFuture, Error, ErrorCode, ModelInfo, Pack, PackFactory, PackId, RenderContext, ThinkingMode,
-    ToolContext, ToolId, ToolInfo, ToolOutput, make_tool_error,
+    ToolContext, ToolId, ToolInfo, ToolOutput,
 };
 use runvil_plugin_sys::{
     RV_ERR_UNSUPPORTED, RV_MAX_HELP, RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK,
@@ -94,7 +94,7 @@ pub(crate) fn new_pack(
 fn tool_info(id: &PackId, tool: ToolInfo) -> Result<ToolInfo, Error> {
     let stamped = tool.with_pack(id.to_string());
     ToolId::from_tool_info(&stamped).map_err(|error| {
-        make_tool_error(
+        Error::from_text(
             ErrorCode::ToolOther,
             format!(
                 "the tool {} of the Pack {id} could not be named",
@@ -254,7 +254,7 @@ impl EntryPack {
         cx: &RenderContext<'_>,
         offered: Vec<ToolInfo>,
     ) -> Result<Vec<ToolInfo>, Error> {
-        let failed = |message: String| make_tool_error(ErrorCode::ToolOther, message);
+        let failed = |message: String| Error::from_text(ErrorCode::ToolOther, message);
         let model = model_text(cx.model);
         let mut jsons = Vec::with_capacity(offered.len());
         for tool in &offered {
@@ -453,7 +453,7 @@ fn send_pack_new(plugin: &Plugin, pack: &str) -> Result<(*mut c_void, Vec<ToolIn
         // nothing else uses, and its `args` is live for the call.
         unsafe { (plugin.instance.entry)(&raw mut call) }
     });
-    let unavailable = |message: String| make_tool_error(ErrorCode::ToolOther, message);
+    let unavailable = |message: String| Error::from_text(ErrorCode::ToolOther, message);
     if let Some(reason) = session.refusal.take() {
         return Err(unavailable(reason));
     }
@@ -509,7 +509,7 @@ fn send_pack_help(plugin: &Plugin, pack: &str, tool: &str) -> Result<Option<Stri
     if status == RV_ERR_UNSUPPORTED && session.refusal.is_none() && session.misuse.is_none() {
         return Ok(None);
     }
-    let failed = |message: String| make_tool_error(ErrorCode::ToolOther, message);
+    let failed = |message: String| Error::from_text(ErrorCode::ToolOther, message);
     if let Some(reason) = session.refusal.take() {
         return Err(failed(reason));
     }

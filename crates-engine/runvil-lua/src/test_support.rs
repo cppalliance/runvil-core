@@ -12,7 +12,7 @@ use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::packs::PackId;
 use runvil_engine_types::tools::{ToolId, ToolInfo};
 
-use crate::bindings::{Offers, RosterEntry, ToolBinding, ToolSet};
+use crate::bindings::{RosterEntry, ToolBinding, ToolSet};
 use crate::coro::MODEL_TOOL_CALL_REGISTRY;
 use crate::error::{self, Error, Result, UNNAMED_FILE};
 use crate::program::{LuaProgram, ran_off_marker};
@@ -223,11 +223,5 @@ impl SectionVm {
         }
         let returned = result.map_err(|error| self.map_chunk_failure(program, &error))?;
         block_result(returned)
-    }
-
-    /// Returns the shared tool set and the live section offers.
-    #[must_use]
-    pub fn tool_set_and_offers(&self) -> (Arc<ToolSet>, Arc<Mutex<Offers>>) {
-        (Arc::clone(&self.tool_set), Arc::clone(self.offers()))
     }
 }

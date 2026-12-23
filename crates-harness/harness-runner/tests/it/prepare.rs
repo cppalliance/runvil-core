@@ -26,7 +26,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use harness_runner::performers::Timer;
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
 use harness_runner::{Harness, Host, RunReport, RunSetup};
-use runvil_engine::make_tool_error;
 use runvil_engine::model::{Completion, CompletionResult, ToolCall};
 use runvil_engine::vfs::{Origin, VfsRef};
 use runvil_engine::{Error, ErrorCode, ErrorFact, RunLimits, RunSeed, Timestamp};
@@ -163,7 +162,7 @@ impl Pack for Echo {
             let value = args
                 .get("value")
                 .and_then(Value::as_str)
-                .ok_or_else(|| make_tool_error(ErrorCode::ToolOther, "echo: missing `value`"))?;
+                .ok_or_else(|| Error::from_text(ErrorCode::ToolOther, "echo: missing `value`"))?;
             Ok(ToolOutput::trusted(value.to_owned()))
         })
     }

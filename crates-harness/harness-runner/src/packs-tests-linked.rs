@@ -24,7 +24,7 @@ fn vendors() -> Packs {
     registry
         .insert_unavailable(
             info("acme/offline"),
-            make_tool_error(ErrorCode::ToolOther, "offline takes no configuration"),
+            Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
         )
         .unwrap();
     Packs::new(registry)

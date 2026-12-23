@@ -1,5 +1,5 @@
 //! Guarding and watching the files a run's tool calls work in through
-//! `Run::request_file` and `perform_vfs_op`.
+//! `Run::request_file` and `Access::perform`.
 
 use std::sync::{Arc, Mutex};
 

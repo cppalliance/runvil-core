@@ -103,6 +103,10 @@ fn refusal(prompt: Prompt, ctx: RunParams) -> Option<String> {
         Err(error) => {
             let message = error.located_message();
             assert_eq!(error.code, ErrorCode::RequirementsUnmet, "{message}");
+            assert_eq!(
+                error.prose, error.message,
+                "the model sees the whole notice"
+            );
             assert!(
                 events.is_empty(),
                 "a refused run reports no run events: {events:?}"

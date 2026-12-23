@@ -77,7 +77,6 @@ pub use runvil_engine::OutputTrust;
 pub use runvil_engine::ToolId;
 pub use runvil_engine::ToolInfo;
 pub use runvil_engine::ToolOutput;
-pub use runvil_engine::make_tool_error;
 
 /* The boxed future that the inference broker, the timer, the recorder,
    and a Pack return.
@@ -213,9 +212,7 @@ pub mod model {
     pub use runvil_engine::model::ThinkingMode;
     pub use runvil_engine::model::ToolArguments;
     pub use runvil_engine::model::ToolCall;
-    pub use runvil_engine::model::make_completion_error;
     pub use runvil_engine::model::make_context_overflow_error;
-    pub use runvil_engine::model::make_empty_reply_error;
     pub use runvil_engine::model::phrase;
 }
 
@@ -234,7 +231,6 @@ pub mod prompt {
     //! as a tool, and the prompts it lists, which its Lua may run with
     //! `execute`.
 
-    pub use runvil_engine::prompt::ArgsSchema;
     pub use runvil_engine::prompt::Frontmatter;
     pub use runvil_engine::prompt::RoleRequirements;
 }

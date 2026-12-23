@@ -174,7 +174,7 @@ impl Kind {
 
     /// The kind `name` names, or `None` for any other text.
     #[must_use]
-    pub fn from_name(name: &str) -> Option<Kind> {
+    pub(crate) fn from_name(name: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|kind| kind.name() == name)
     }
 }

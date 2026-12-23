@@ -50,9 +50,8 @@ pub use runvil_types::{
     ModelSet, OfflineBroker, PieceSink, RawExchange, ReplyOrigin, Role, Round, RoundId, SourceLoc,
     Temperature, ThinkingMode, ToolArguments, ToolCall, ToolInfo, Usage, VllmMetrics,
     build_request_body, classify_http_failure, coordinates, escape_controls, is_alias,
-    make_classify_http_failure_error, make_classify_stream_error, make_completion_error,
-    make_context_overflow_error, make_empty_reply_error, make_failure_error,
-    make_invalid_parts_error, phrase, place, validate_tool_schema, with_fact,
+    make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
+    make_failure_error, make_invalid_parts_error, phrase, place, validate_tool_schema, with_fact,
 };
 
 mod direct;

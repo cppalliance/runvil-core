@@ -130,7 +130,7 @@ fn check_declared_reports_uninstalled_and_inserted_unavailable_packs_only() {
     registry
         .insert_unavailable(
             info("acme/offline"),
-            make_tool_error(ErrorCode::ToolOther, "offline takes no configuration"),
+            Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
         )
         .unwrap();
     let host = Packs::new(registry);

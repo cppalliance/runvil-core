@@ -15,7 +15,6 @@ use runvil_plugin::testing::TestCall;
 use runvil_plugin::{
     BoxFuture, Error, ErrorCode, ModelId, ModelInfo, OutputTrust, Pack, PackFactory, PackId,
     PackInfo, PackRegistry, RenderContext, ThinkingMode, ToolContext, ToolId, ToolInfo, ToolOutput,
-    make_tool_error,
 };
 use serde_json::{Value, json};
 
@@ -36,11 +35,11 @@ fn install(packs: &mut PackRegistry, config: &Value) -> Result<(), Error> {
 fn greeting(config: &Value) -> Result<Arc<str>, Error> {
     match &config["greeting"] {
         Value::String(greeting) => Ok(Arc::from(greeting.as_str())),
-        Value::Null => Err(make_tool_error(
+        Value::Null => Err(Error::from_text(
             ErrorCode::ToolOther,
             "greeter needs a greeting, and its configuration sets none",
         )),
-        _ => Err(make_tool_error(
+        _ => Err(Error::from_text(
             ErrorCode::ToolOther,
             "greeter's greeting must be a string",
         )),
@@ -62,7 +61,7 @@ impl PackFactory for Greetings {
 /// An instance under the Pack id `id` that greets with `greeting`.
 fn new_greeter(id: &PackId, greeting: Arc<str>) -> Result<Arc<dyn Pack>, Error> {
     let tool = ToolId::parse(&format!("{id}/greet")).map_err(|e| {
-        make_tool_error(ErrorCode::ToolBackend, "greeter could not name its tool").with_cause(&e)
+        Error::from_text(ErrorCode::ToolBackend, "greeter could not name its tool").with_cause(&e)
     })?;
     let tools = vec![tool.into_tool_info(
         "Greets whoever runs the prompt.",
@@ -99,7 +98,7 @@ impl Pack for Greeter {
                     let mark = args.get("mark").and_then(Value::as_str).unwrap_or(".");
                     Ok(ToolOutput::untrusted(format!("{}{mark}", self.greeting)))
                 }
-                other => Err(make_tool_error(
+                other => Err(Error::from_text(
                     ErrorCode::ToolOther,
                     format!("greeter has no tool named {other}"),
                 )),
