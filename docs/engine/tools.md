@@ -4,7 +4,7 @@ Use `tools.call` to run a tool from Lua. Use `tools.offer` to let the model deci
 
 ## Direct calls
 
-`tools.call(id_or_tool [, args_table])` invokes a catalog or section-local tool without an offer. Arguments default to `{}`. Catalog calls return text or decoded JSON for `structured_output = true`. Tool failures raise an error with `err.kind = "tool"`.
+`tools.call(id_or_tool [, args_table])` invokes a catalog or section-local tool without an offer. Arguments default to `{}`. Catalog calls return text or decoded JSON for `structured_output = true`. A tool error raises with `err.kind = "tool"`. Check the tool's output format too. For example, `web/fetch` can return an HTTP error as ordinary text.
 
 ```lua
 local page = tools.call("std/read", { path = "/notes.md" })
