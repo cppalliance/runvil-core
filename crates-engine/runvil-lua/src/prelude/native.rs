@@ -1017,7 +1017,8 @@ impl<'lua> LuaHost<'lua> {
         self.get(object, key)
     }
 
-    /// `RvLua::raw_get`: `table[key]` without metamethods.
+    /// `RvLua::raw_get`: `table[key]` without metamethods. Read the same
+    /// backing table as raw length and iteration for Engine views.
     ///
     /// # Errors
     /// Returns [`LuaStatus`] if `table` is not a table.
@@ -1031,7 +1032,10 @@ impl<'lua> LuaHost<'lua> {
         if matches!(k, Value::Nil) {
             return Ok(LuaValue::nil());
         }
-        let out = t.raw_get::<Value>(k).map_err(|err| self.lua_error(err))?;
+        let data = view_data(self.lua, &t).map_err(|err| self.lua_error(err))?;
+        let out = data
+            .raw_get::<Value>(k)
+            .map_err(|err| self.lua_error(err))?;
         self.push_value(out).map_err(|err| self.lua_error(err))
     }
 

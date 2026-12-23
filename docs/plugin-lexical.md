@@ -4,11 +4,10 @@ Declare `uses: [lexical]` or `uses: [runvil/lexical]`. The read-only global work
 
 Use `fuzzy_match` to find a short label, `bm25` to rank documents and `excerpt` to assemble context. To keep the original document numbers through deduplication, map each hit back through the retained indices.
 
-Declare `docs` as an array of strings and `query` as a string. Copy lists from `args` or `var` into ordinary Lua tables first. Passing a nonempty list directly can raise `expected string for docs element, got nil` even when every element is a string.
+Declare `docs` as an array of strings and `query` as a string. Pass lists from `args` or `var` directly.
 
 ```lua
-local docs = {}
-for i, doc in ipairs(args.docs) do docs[i] = doc end
+local docs = args.docs
 local kept = lexical.dedup(docs, {return_indices = true})
 local unique = {}
 for i, index in ipairs(kept) do unique[i] = docs[index] end

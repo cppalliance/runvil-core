@@ -18,6 +18,10 @@ impl Timer for InstantTimer {
 }
 
 async fn run_prompt(source: &str) -> String {
+    run_with_args(source, "{}").await
+}
+
+async fn run_with_args(source: &str, args: &str) -> String {
     let host = Host::builder(FindTextPrompt::new("prompt.md", source))
         .with_plugin(runvil_plugin_sdk::entry::<Lexical>)
         .build();
@@ -32,7 +36,8 @@ async fn run_prompt(source: &str) -> String {
         Ok(prompt) => prompt,
         Err(err) => panic!("prompt parses: {err}"),
     };
-    let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), OfflineBroker, InstantTimer);
+    let setup =
+        RunSetup::new(Arc::new(MemoryRecorder::new()), OfflineBroker, InstantTimer).args(args);
     let report = match Harness::new(Arc::clone(&host), prompt, setup).run().await {
         Ok(report) => report,
         Err(err) => panic!("run finishes: {err}"),
@@ -41,6 +46,44 @@ async fn run_prompt(source: &str) -> String {
         Ok(text) => text,
         Err(err) => panic!("run succeeds: {err}"),
     }
+}
+
+#[tokio::test]
+async fn native_lists_accept_args_and_var_without_copying() {
+    let source = r#"---
+name: lists
+description: Compare native access to string sequences
+runvil: 0
+uses: [lexical]
+args:
+  type: object
+  properties:
+    docs: {type: array, items: {type: string}}
+  required: [docs]
+---
+
+## Run
+
+```lua
+var.docs = args.docs
+local docs = {"green", "blue"}
+for _, list in ipairs({args.docs, var.docs}) do
+  for _, name in ipairs({"bm25", "fuzzy_match", "excerpt"}) do
+    local f = lexical[name]
+    assert(json.encode(f("green", list)) == json.encode(f("green", docs)), name)
+  end
+  for _, name in ipairs({"dedup", "similar_pairs", "cluster", "keywords"}) do
+    local f = lexical[name]
+    assert(json.encode(f(list)) == json.encode(f(docs)), name)
+  end
+end
+return "ok"
+```
+"#;
+    assert_eq!(
+        run_with_args(source, r#"{"docs":["green","blue"]}"#).await,
+        "ok"
+    );
 }
 
 #[tokio::test]
