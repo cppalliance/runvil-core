@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use serde_json::Value as Json;
 
 use super::*;
-use crate::ArgsSchema;
 use crate::detail::TEXT_FIELD;
 
 /// The keywords a node takes, as the refusal of any other keyword lists
@@ -27,8 +26,8 @@ const NEEDS_TYPE: &str =
 fn published(front: &str) -> Json {
     parse_ok(&block_prompt(front))
         .frontmatter()
-        .args()
-        .as_json()
+        .tool_info()
+        .input_schema()
         .clone()
 }
 
@@ -781,8 +780,8 @@ fn the_published_json_is_sorted_and_says_whether_each_object_is_closed() {
               additionalProperties: true
         ",
     ));
-    let json =
-        serde_json::to_string(prompt.frontmatter().args().as_json()).expect("a schema serializes");
+    let json = serde_json::to_string(prompt.frontmatter().tool_info().input_schema())
+        .expect("a schema serializes");
     // Keys are in name order at every depth. A closed object says
     // `"additionalProperties":false` and an open one `true`, every object
     // lists its `properties`, and `required` is on the root alone, the one
@@ -806,8 +805,8 @@ fn the_published_json_is_sorted_and_says_whether_each_object_is_closed() {
 #[test]
 fn a_prompt_with_no_args_key_declares_one_optional_string_named_text() {
     let prompt = parse_ok(&prompt("", &[]));
-    let json =
-        serde_json::to_string(prompt.frontmatter().args().as_json()).expect("a schema serializes");
+    let json = serde_json::to_string(prompt.frontmatter().tool_info().input_schema())
+        .expect("a schema serializes");
     assert_eq!(
         json,
         concat!(
@@ -821,8 +820,8 @@ fn a_prompt_with_no_args_key_declares_one_optional_string_named_text() {
 #[test]
 fn the_default_declaration_equals_a_written_copy_of_it() {
     let implied = parse_ok(&prompt("", &[]));
-    let implied = implied.frontmatter().args();
-    assert_eq!(*implied, ArgsSchema::default());
+    let implied = &implied.frontmatter().args;
+    assert_eq!(*implied, crate::args::default_root());
 
     for front in [
         "args: { type: object, properties: { text: { type: string, description: Freeform text \
@@ -834,7 +833,7 @@ fn the_default_declaration_equals_a_written_copy_of_it() {
          Freeform text for this prompt, type: string } }, type: object }",
     ] {
         let written = parse_ok(&prompt(front, &[]));
-        assert_eq!(written.frontmatter().args(), implied, "{front}");
+        assert_eq!(&written.frontmatter().args, implied, "{front}");
     }
 
     let other = parse_ok(&prompt(
@@ -842,7 +841,7 @@ fn the_default_declaration_equals_a_written_copy_of_it() {
         &[],
     ));
     assert_ne!(
-        other.frontmatter().args(),
+        &other.frontmatter().args,
         implied,
         "a copy with no description is another declaration"
     );

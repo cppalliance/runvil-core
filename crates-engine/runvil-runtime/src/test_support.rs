@@ -28,7 +28,6 @@
 
 use runvil_engine_types::error::{Error, ErrorCode};
 use runvil_engine_types::event::Event;
-use runvil_engine_types::tools::make_tool_error;
 use runvil_vfs::{Access, VfsOp};
 
 use crate::execute::{
@@ -118,7 +117,7 @@ pub fn perform_locally(
     match effect {
         Effect::Chat { .. } => chat(effect),
         Effect::Render { offered, .. } => EffectAnswer::Render(offered.clone()),
-        Effect::ToolCall { alias, .. } => EffectAnswer::ToolCall(Err(make_tool_error(
+        Effect::ToolCall { alias, .. } => EffectAnswer::ToolCall(Err(Error::from_text(
             ErrorCode::ToolOther,
             format!("no tool is bound as {alias} in this test"),
         ))),

@@ -26,7 +26,7 @@ pub const TEXT_FIELD: &str = crate::args::TEXT_FIELD;
 /// `enum`, or `undeclared`, and for the last four its `Name` fact is the
 /// path of the refused argument.
 pub fn accept_args(prompt: &Prompt, text: &str) -> Result<serde_json::Value, Error> {
-    crate::args::accept(prompt.frontmatter().args(), text)
+    crate::args::accept(&prompt.frontmatter().args, text)
 }
 
 /// Checks `args`, the arguments a chain passes when it executes `prompt`,
@@ -43,7 +43,7 @@ pub fn accept_args_value(
     prompt: &Prompt,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, Error> {
-    crate::args::accept_value(prompt.frontmatter().args(), args)
+    crate::args::accept_value(&prompt.frontmatter().args, args)
 }
 
 /// Gives a parse failure the Engine raises about a parsed prompt the

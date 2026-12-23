@@ -73,7 +73,7 @@ impl Pack for Rendering {
         });
         if self.fails {
             return Box::pin(async {
-                Err(make_tool_error(
+                Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "no tools for this model",
                 ))

@@ -166,7 +166,7 @@ impl StopCondition {
                     task_id: record.task_id.clone(),
                     section: None,
                     reason: format!(
-                        "stepped {label} effect on task {} (at record {})",
+                        "stepped {label} on task {} (at record {})",
                         record.task_id,
                         seq.saturating_add(1)
                     ),
@@ -194,13 +194,13 @@ fn task_matches(filter: Option<&str>, actual: &str) -> bool {
 
 fn effect_answer_label(payload: &serde_json::Value) -> &'static str {
     if payload.get("Chat").is_some() {
-        "chat"
+        "chat effect"
     } else if payload.get("ToolCall").is_some() {
-        "tool_call"
-    } else if payload.get("VfsReceipt").is_some() {
-        "vfs"
+        "tool_call effect"
+    } else if payload.get("Vfs").is_some() || payload.get("VfsReceipt").is_some() {
+        "vfs effect"
     } else if payload == "Timer" {
-        "timer"
+        "timer effect"
     } else {
         "effect"
     }

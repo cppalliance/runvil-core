@@ -1,19 +1,30 @@
 # `store`
 
-Isolated per-prompt in-memory virtual filesystem shared across fall-through, `jump`, `call`, `tasks.spawn`, and `tasks.fanout` (`execute` allocates a fresh empty `store`). Separate from tool VFS (`--workdir`, `std/*`, `bash/shell`).
+An in-memory filesystem shared by sections, calls and tasks in one prompt. Each `execute` starts with an empty store. Tools such as `std/read` use a separate filesystem. All eight store operations suspend.
 
-## Functions (All 8 Suspend)
+Use relative UTF-8 paths up to 1,024 bytes with `/` separators. Avoid leading slashes, `.` or `..` segments, backslashes, control characters and Windows device names.
 
-- `store.write(path, contents) -> nil` - Creates or overwrites UTF-8 file and missing parent directories.
-- `store.append(path, contents) -> nil` - Appends UTF-8 text, creating file and missing parent directories if absent.
-- `store.read(path [, start [, end]]) -> string` - Reads full file (preserving internal `\r\n`, stripping only one trailing newline) or inclusive 1-based line range `start..=end`.
-- `store.read_numbered(path [, start [, end]]) -> string` - Formats 1-based line range as right-aligned `N| text` lines.
-- `store.str_replace(path, old, new) -> nil` - Replaces non-empty `old` occurring **exactly once** (non-overlapping), else fails `anchor`.
-- `store.delete(path) -> nil` - Removes a file or empty directory (no-op if absent; non-empty dir fails `directory_not_empty`).
-- `store.exists(path) -> bool` - `true` when `path` is an existing file or directory.
-- `store.glob(pattern) -> string[]` - Sorted list of matching relative paths (`*` segment and `**` whole-segment wildcards only; trailing `/` matches directories only).
+## Read and edit
 
-## Paths & Parallel Determinism
+- `store.write(path, text)` overwrites. `store.append(path, text)` adds UTF-8 text at the end. Both create missing files and parents.
+- `store.read(path)` preserves all line endings, including the last. `store.read(path, start [, end])` selects 1-based inclusive lines, keeping internal separators and dropping the final line terminator. Starting past the end returns `""`.
+- `store.read_numbered(path [, start [, end]])` prefixes lines with right-aligned numbers like `2| text`.
+- `store.str_replace(path, old, new)` requires one non-overlapping match for nonempty `old` or raises `anchor`.
+- `store.delete(path)` removes a file or empty directory. Missing paths are harmless. A nonempty directory raises `directory_not_empty`.
+- `store.exists(path)` tests for a file or directory.
 
-- Relative UTF-8 `/` paths `<= 1,024` bytes (no leading `/`, `.`, `..`, `\`, control chars, or Windows device names).
-- Concurrent `tasks.spawn` / `tasks.fanout` arms must write disjoint paths (`out/{{ sys.index }}.md`) and never read/glob overlapping paths written by unordered sibling arms, or the Engine aborts immediately with an uncatchable `determinism` error.
+## Find files
+
+`store.glob(pattern)` returns paths in lexical order. Use `*` within a segment or `**` as a whole segment for zero or more levels. A trailing slash selects only directories and is omitted from results. Other patterns select only files.
+
+## Parallel writes
+
+Give each fanout worker a distinct path. Lua strings use concatenation or formatting for variables.
+
+```lua
+local path = "out/" .. sys.index .. ".md"
+store.write(path, item)
+return path
+```
+
+For string items, collect these paths from `r.text` in fanout result order. A glob would put `10.md` before `2.md`. Reading, listing or writing a sibling's path while its writes are unordered causes an uncatchable `determinism` error.

@@ -153,7 +153,7 @@ fn root_holds_the_object_the_declaration_accepts() {
     );
     let ctx = ChainState::root(Arc::new(prompt), r#"{"text":"papers"}"#, params);
     assert_eq!(**ctx.args(), json!({ "text": "papers" }));
-    assert_eq!(ctx.args_refusal(), None, "the declaration accepts them");
+    assert_eq!(ctx.refusal(), None, "the declaration accepts them");
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn root_keeps_the_refusal_of_arguments_the_declaration_refuses() {
         runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
     );
     let ctx = ChainState::root(Arc::new(prompt), r#"{"query":"papers"}"#, params);
-    let refusal = ctx.args_refusal().expect("the declaration refuses them");
+    let refusal = ctx.refusal().expect("the declaration refuses them");
     assert_eq!(
         refusal.code,
         runvil_engine_types::error::ErrorCode::ArgsInvalid

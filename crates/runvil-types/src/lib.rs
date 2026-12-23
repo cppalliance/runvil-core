@@ -45,9 +45,8 @@ pub use crate::broker::{
 pub use crate::catalog::{ModelCatalog, ModelId, ModelInfo, ModelKind, ModelRole, ThinkingMode};
 pub use crate::error::{
     Error, ErrorCode, ErrorFact, SourceLoc, classify_http_failure, coordinates, escape_controls,
-    make_classify_http_failure_error, make_classify_stream_error, make_completion_error,
-    make_context_overflow_error, make_empty_reply_error, make_failure_error,
-    make_invalid_parts_error, phrase, place, with_fact,
+    make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
+    make_failure_error, make_invalid_parts_error, phrase, place, with_fact,
 };
 pub use crate::metrics::{CallMetrics, ClientTiming, LlamaTimings, Usage, VllmMetrics};
 pub use crate::reply::{

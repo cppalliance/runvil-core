@@ -1,13 +1,13 @@
 //! Unit tests for section execution, tool scoping, and the tool-call loop.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::tools::{ToolId, ToolOutput, make_tool_error};
+use runvil_engine_types::error::{Error, ErrorCode};
+use runvil_engine_types::tools::{ToolId, ToolOutput};
 use runvil_engine_types::untrusted::GuardNonce;
-use runvil_lua::{LuaProgram, SectionVm, current_static_set};
+use runvil_lua::{LuaProgram, SectionVm};
 use runvil_prompt::Prompt;
 use runvil_types::{Message, ModelSet, Role, Temperature};
 use runvil_vfs::{Access, VfsError, VfsOp, VfsOutcome};

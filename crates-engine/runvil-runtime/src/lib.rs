@@ -39,5 +39,5 @@ use crate::error::{Error, Result};
 // `runvil_runtime::X`, not a module path.
 pub use crate::execute::{
     Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Round, Run, RunLimits, RunParams,
-    Step, ToolCallOrigin, ToolCaller, VfsAsker, VfsReceipt, perform_vfs_op,
+    Step, ToolCallOrigin, ToolCaller, VfsAsker, VfsReceipt,
 };

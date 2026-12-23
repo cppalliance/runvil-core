@@ -1,5 +1,5 @@
 //! The Pack identity vocabulary: [`PackId`], the
-//! [`RESERVED_PACK_IDS`] no Pack may take, [`PackRef`], one entry of a
+//! reserved ids ([`PackId::is_reserved`]), [`PackRef`], one entry of a
 //! prompt's `uses:` list, and [`Prelude`], the Lua source a declared Pack
 //! hands the Engine.
 //!
@@ -29,7 +29,7 @@ use crate::names::{GlobalName, make_invalid_id_error};
 /// language and built-in global help scope.
 ///
 /// They are strings because a [`PackId`] cannot be built in a const.
-pub const RESERVED_PACK_IDS: &[&str] = &["adhoc", "dynamic", "engine"];
+const RESERVED_PACK_IDS: &[&str] = &["adhoc", "dynamic", "engine"];
 
 /// A Pack's id: one segment, the second segment of the Pack's fully
 /// qualified name, such as `web` for `runvil/web`.

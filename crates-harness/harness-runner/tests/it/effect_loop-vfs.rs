@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, RunId};
-use runvil_engine::vfs::{Origin, VfsOp, VfsRef, perform_vfs_op};
+use runvil_engine::vfs::{Origin, VfsOp, VfsRef};
 use serde_json::json;
 
 use super::{FIRST_RUN, answers, assert_one_answer_per_effect, kinds};
@@ -365,7 +365,8 @@ async fn a_runs_vfs_records_rebuild_its_store() {
         if answer.payload["Vfs"].get("Ok").is_none() {
             continue;
         }
-        perform_vfs_op(&files, &recorded_op(&vfs["op"]))
+        files
+            .perform(&recorded_op(&vfs["op"]))
             .expect("an operation the store performed applies again");
         applied += 1;
     }

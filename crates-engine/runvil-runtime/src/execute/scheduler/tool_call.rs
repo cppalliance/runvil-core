@@ -13,8 +13,8 @@ use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::tools::{OutputTrust, ToolId, ToolOutput};
 use runvil_lua::{
     AdhocToolOutcome, Answer, DiscoveryTool, ModelCall, OfferMode, RenderedTools, ScriptReport,
-    ToolBinding, ToolCallCounts, ToolCallOutcome, ToolCallRecord, ToolSet, current_dynamic_set,
-    current_static_set, prepare_dispatch, prepare_model_dispatch,
+    ToolBinding, ToolCallCounts, ToolCallOutcome, ToolCallRecord, ToolSet, prepare_dispatch,
+    prepare_model_dispatch,
 };
 use runvil_prompt::Section;
 use serde::Serialize;
@@ -184,9 +184,8 @@ impl Chain {
                 }
                 (ids, true)
             } else {
-                let (offers, adhoc) = (vm.offers(), vm.adhoc_tools());
-                let static_tools = current_static_set(tool_set, offers, adhoc)?;
-                let dynamic_tools = current_dynamic_set(tool_set, offers, adhoc, &static_tools)?;
+                let static_tools = vm.current_static_set()?;
+                let dynamic_tools = vm.current_dynamic_set(&static_tools)?;
                 let ids = static_tools
                     .iter()
                     .chain(&dynamic_tools)

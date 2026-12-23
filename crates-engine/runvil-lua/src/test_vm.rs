@@ -285,7 +285,6 @@ pub(crate) fn offers(vm: &SectionVm) -> Vec<String> {
     vm.offers()
         .lock()
         .expect("the offers mutex is not poisoned")
-        .offers
         .iter()
         .map(|(target, mode)| {
             let mode = match mode {
@@ -319,12 +318,11 @@ pub(crate) fn for_each_vm_seed(count: usize, mut check: impl FnMut(BuiltVm)) {
 /// catalog tool's wire name and an adhoc tool's name.
 #[track_caller]
 pub(crate) fn scoped(vm: &SectionVm) -> Vec<String> {
-    let (tool_set, offers) = vm.tool_set_and_offers();
-    crate::current_static_set(&tool_set, &offers, vm.adhoc_tools())
+    vm.current_static_set()
         .expect("the scope resolves")
         .iter()
         .map(|tool| match tool {
-            OfferedTool::Catalog(_, info) => crate::wire_name_of(info).into_owned(),
+            OfferedTool::Catalog(_, info) => info.effective_wire_name().into_owned(),
             OfferedTool::Adhoc(binding) => binding.alias().to_owned(),
         })
         .collect()
@@ -333,10 +331,8 @@ pub(crate) fn scoped(vm: &SectionVm) -> Vec<String> {
 /// The ids of the tools `vm`'s dynamic offers name, in order.
 #[track_caller]
 pub(crate) fn dynamic(vm: &SectionVm) -> Vec<String> {
-    let (tool_set, offers) = vm.tool_set_and_offers();
-    let adhoc = vm.adhoc_tools();
-    let bound = crate::current_static_set(&tool_set, &offers, adhoc).expect("the scope resolves");
-    crate::current_dynamic_set(&tool_set, &offers, adhoc, &bound)
+    let bound = vm.current_static_set().expect("the scope resolves");
+    vm.current_dynamic_set(&bound)
         .expect("the dynamic set resolves")
         .iter()
         .map(|tool| tool.id().to_string())
@@ -355,6 +351,7 @@ pub(crate) type LibraryEntry = (&'static str, crate::Library);
 pub(crate) struct TestVm<'a> {
     tools: ToolSet,
     models: ModelSet,
+    catalog: runvil_engine_types::models::ModelCatalog,
     access: Option<ScopedAccess>,
     emitter: Emitter,
     section: &'a str,
@@ -380,6 +377,7 @@ impl<'a> TestVm<'a> {
         Self {
             tools: ToolSet::default(),
             models: ModelSet::default(),
+            catalog: runvil_engine_types::models::ModelCatalog::empty(),
             access: None,
             emitter: null_emitter(),
             section: TEST_SECTION,
@@ -404,6 +402,13 @@ impl<'a> TestVm<'a> {
     #[track_caller]
     pub(crate) fn models(mut self, models: ModelSet) -> Self {
         self.models = models;
+        self
+    }
+
+    /// The caller's model catalog exposed through `models.available`.
+    #[track_caller]
+    pub(crate) fn catalog(mut self, catalog: runvil_engine_types::models::ModelCatalog) -> Self {
+        self.catalog = catalog;
         self
     }
 
@@ -585,11 +590,13 @@ impl<'a> TestVm<'a> {
     fn run_injection(&mut self) -> (SectionVm, Selection, ScopedAccess) {
         let tools = Arc::new(std::mem::take(&mut self.tools));
         let set = Arc::new(std::mem::take(&mut self.models));
+        let catalog = Arc::new(std::mem::take(&mut self.catalog));
         let selection = Arc::new(Mutex::new(set.binding("default").cloned()));
         let access = self.access.take().unwrap_or_else(fresh_access);
         let fresh =
             SectionVm::new_for_section(&test_nonce(), &tools, &set, &self.emitter, self.section)
-                .expect("the test VM builds");
+                .expect("the test VM builds")
+                .with_catalog(&catalog);
         if let Some(memory_bytes) = self.limits {
             fresh
                 .apply_lua_limits(memory_bytes)

@@ -54,7 +54,6 @@ pub use runvil_engine_types::tools::OutputTrust;
 pub use runvil_engine_types::tools::ToolCatalog;
 pub use runvil_engine_types::tools::ToolId;
 pub use runvil_engine_types::tools::ToolOutput;
-pub use runvil_engine_types::tools::make_tool_error;
 pub use runvil_types::ToolInfo;
 
 /* The boxed future a trait method returns where the trait is used as a
@@ -118,9 +117,7 @@ pub mod model {
     pub use runvil_types::Temperature;
     pub use runvil_types::ToolArguments;
     pub use runvil_types::ToolCall;
-    pub use runvil_types::make_completion_error;
     pub use runvil_types::make_context_overflow_error;
-    pub use runvil_types::make_empty_reply_error;
     pub use runvil_types::phrase;
 }
 
@@ -141,7 +138,6 @@ pub mod prompt {
     //! arguments, model roles, behavior hints for publishing it as a tool,
     //! and the prompts it lists, which its Lua may run with `execute`.
 
-    pub use runvil_prompt::ArgsSchema;
     pub use runvil_prompt::Frontmatter;
     pub use runvil_prompt::RoleRequirements;
 }
@@ -155,7 +151,6 @@ pub mod vfs {
     //! reaches only through the view of a store effect.
 
     pub use runvil_lua::make_store_error;
-    pub use runvil_runtime::perform_vfs_op;
     pub use runvil_vfs::Access;
     pub use runvil_vfs::AcquireContext;
     pub use runvil_vfs::AllowAll;

@@ -133,8 +133,8 @@ mod tests;
 
 // The executor-facing surface: every item `runvil-runtime` names crosses here.
 pub use crate::bindings::{
-    AdhocTools, DiscoveryTool, OfferMode, OfferedTool, Offers, RenderedTools, RosterEntry,
-    ToolBinding, ToolCallCounts, ToolOutputKind, ToolSet, wire_name_of,
+    AdhocTools, DiscoveryTool, OfferMode, OfferedTool, RenderedTools, RosterEntry, ToolBinding,
+    ToolCallCounts, ToolOutputKind, ToolSet,
 };
 pub use crate::collection::render_item;
 pub use crate::compactors::{
@@ -171,7 +171,4 @@ pub use crate::protocol::{
 pub use crate::section::{
     Library, LibraryBlock, LibraryKey, LuaBlockResult, SectionRead, SectionText,
 };
-pub use crate::vm::{
-    CoroStep, InjectFailure, Injected, SectionVm, Uninjected, current_catalog_packs,
-    current_dynamic_set, current_static_set,
-};
+pub use crate::vm::{CoroStep, InjectFailure, Injected, SectionVm, Uninjected};

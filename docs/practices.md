@@ -1,0 +1,85 @@
+# Best practices for Runvil prompts
+
+## Design around the next edit
+
+Suppose a prompt summarizes documents and publishes a digest. Put the expensive work in `## Summarize` and the layout in `## Format`. A journal can then replay the summaries while you revise the layout. Keep file writes in the last stage so you can inspect the draft first.
+
+Give each stage an explicit result. A top-level `return` ends the chain, so save intermediate values and fall through. A helper called with `call` should return explicitly to avoid running its next sibling.
+
+| What needs the value? | Where to put it |
+|---|---|
+| Code in the same Lua block | A local variable |
+| Later sections in the chain | `var` for JSON values. A child sees a copy. |
+| Other tasks or calls in this prompt | `store` for in-memory text files. Give concurrent writers distinct paths. |
+| A tool or a linked prompt | The tool filesystem. In the CLI, mount a directory with `--workdir` to persist files on disk. |
+
+## Choose the smallest unit of work
+
+- Use `require("/Main/Helpers")` for reusable Lua functions in the current VM. Nest the library under a section so ordinary execution skips it.
+- Use `call("Review")` for a child section that returns to its caller. Use `jump("../Retry")` to branch within the current chain.
+- Use `execute("worker.md", input)` for a separate prompt with its own input schema, empty `var` and fresh `store`. List the file in `prompts:`. Encode structured results with `json.encode` before returning.
+
+## Spend model calls on judgment
+
+Use Lua for filtering, ordering and formatting. For independent summaries, call `models.infer` once per document and collect results in input order. Save this example as `digest.md`.
+
+````markdown
+---
+name: digest
+description: Summarize documents in order
+runvil: 0
+args:
+  type: object
+  properties:
+    docs: { type: array, items: { type: string } }
+  required: [docs]
+---
+
+## Summarize
+
+```lua
+var.summaries = json.array()
+if #args.docs > 0 then
+  local results = tasks.fanout("Worker", args.docs)
+  for i, result in ipairs(results) do
+    assert(result.ok, "Incomplete summary " .. i)
+    var.summaries[i] = result.text
+  end
+end
+```
+
+### Worker
+
+```lua
+return models.infer("Summarize this document in one sentence.\n" .. untrusted(item))
+```
+
+## Format
+
+```lua
+return table.concat(var.summaries, "\n\n")
+```
+````
+
+Use `tasks.spawn` when a worker needs more than one exchange. Join before reading its files. A join timeout ends the wait and leaves the worker running.
+
+## Decide what counts as finished
+
+Call a known operation directly with `tools.call`. When the model needs to investigate, offer only the tools it needs before the first `models.loop()` round. A new section gives you fresh messages and tool offers.
+
+For an ordinary answer, read `messages[#messages].content` after the loop. For a validated answer, offer a stop tool and save the loop's return value. Reject invalid submissions with a reason the model can act on. A plain reply then triggers a reminder. See `engine/tools` for a complete handler.
+
+## Test the boundary
+
+Check the prompt, then run it. A static check can pass even when a later section reads a missing value. Try an empty collection and a single item before a large batch.
+
+With Runvil Agent, put `{"docs":["A short document."]}` in `input.json` and configure a model. Replace `1` with the run ID printed at the pause.
+
+```sh
+runvil digest.md --input-file input.json --check
+runvil digest.md --input-file input.json --stop-after Summarize
+# Edit Format, then reuse the recorded responses.
+runvil replay 1 --until-before Format
+```
+
+Keep the original model configuration available. Replay can check the model catalog even when every inference result comes from the journal.

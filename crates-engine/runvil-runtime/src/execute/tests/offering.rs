@@ -18,7 +18,7 @@ fn tool_at(id: &str, schema: Value) -> FnTool {
     let label = id.to_owned();
     let tool = FnTool::new(id, schema, move |args| {
         let value = args["value"].as_str().ok_or_else(|| {
-            make_tool_error(ErrorCode::ToolOther, "the value argument is required")
+            Error::from_text(ErrorCode::ToolOther, "the value argument is required")
         })?;
         Ok(ToolOutput::trusted(format!("{label}: {value}")))
     });

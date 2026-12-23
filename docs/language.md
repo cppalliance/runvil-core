@@ -14,19 +14,41 @@ A Runvil prompt is a single Markdown file with YAML frontmatter (`---` ... `---`
 - `max_tool_iterations`: integer `1..=1000` (default `24`)
 - `title`, `annotations`: optional display title and MCP behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
 
-## Sections, Prose, and Lua Fences
+## Sections
 
-- An optional leading H1 heading after frontmatter is ignored as the document title; any later H1 fails `structure_invalid`.
-- Top-level sections run sequentially in file order (fall-through). Parent walks never descend into child subsections; enter children with `jump`, `call`, `tasks.spawn`, or `tasks.fanout` (an entered child falls through to following sibling subsections unless it `return`s).
-- Text before the first section heading is the preamble (`""`), included only if it contains at least one `lua` fence.
-- Each section entry runs in a fresh Lua 5.5 VM; pass state across sections via `var` (JSON) or `store` (in-memory files).
-- Exact column-0 ```` ```lua ```` opener and ```` ``` ```` closer fences are required; non-`lua` fences are prose. Thematic breaks (`---`, `***`, `___`) clear pending prose above them (put a blank line before `---` or CommonMark parses a setext H2).
-- `return value` ends the current chain immediately using its first value (`string`, `integer`, `number`, `boolean` coerce to string; `nil` or no value ends with no text; tables/functions/userdata raise).
+If the body starts with an H1 (`# Title`), Runvil ignores it as a title and rejects any further H1 with `structure_invalid`. The preamble (`""`) before the first section runs only if it contains a Lua block.
+
+Top-level sections use the shallowest section headings and run in file order, skipping children. Each child is exactly one level deeper (`###` under `##`). Once entered, a child continues to the next sibling unless it returns or transfers control.
+
+- Use `jump`, `call`, `tasks.spawn` or `tasks.fanout` with a relative path such as `"Child"` or `"../Sibling"`.
+- Only `require`, `prompt.section` and `prompt.section_or` accept paths starting with `/`.
+
+Each section entry starts a fresh Lua 5.5 VM. Use `var` (JSON) within a chain and `store` (in-memory files) across calls.
+
+## Lua Fences and Prose
+
+Open a Lua block with three backticks followed by lowercase `lua`. Close it with three backticks. Both lines must start in the first column and contain nothing else.
+
+- Runvil rejects any other label beginning with `lua` in any letter case. For example, `Lua` and `lua extra` both raise `fence_invalid`.
+- Fences with unrelated labels such as `json` stay in the Markdown the next Lua block reads as `prose`.
+
+To keep a note out of `prose`, follow it with a blank line and a thematic break (`---`, `***` or `___`). Without the blank line, `---` can turn the note into a heading. See `engine/prose` for a computed placeholder example.
+
+A top-level `return` ends the chain. Only the first value counts. Strings, numbers and booleans become text. Tables, functions and userdata raise errors.
+
+A bare `return` or `return nil` gives `done` on the main run. In a chain started by `call` or `execute`, the caller gets `nil`. Use `return ""` for empty text.
 
 ## Lua 5.5 Sandbox
 
-- Standard libraries loaded: `string`, `table`, `math`, `utf8` (no `io`, `os`, `package`, or `debug`).
-- Deterministic stdlib replacements: `pairs`/`next` walk keys in fixed sorted order; `math.random` seeds from run seed + `sys.id`; `table.sort` is a stable merge sort; `tostring` and `string.format` strip pointer addresses (`%p` raises); `setmetatable` refuses `__gc` and `__mode`.
+Runvil loads `string`, `table`, `math` and `utf8`. The sandbox omits `io`, `os`, `package`, `debug` and `coroutine`.
+
+To keep replay deterministic, Runvil changes these Lua functions.
+
+- By default, `pairs` and `next` visit positive integer keys first in ascending order, then booleans, other numbers and strings. A custom `__pairs` overrides the order for `pairs`.
+- `table.sort` uses a stable merge sort. Equal elements keep their input order.
+- `math.random` starts from the run seed and section entry ID (`sys.id`).
+- `tostring` and `string.format` omit memory addresses. The `%p` format raises an error.
+- `setmetatable` rejects `__gc` and `__mode`.
 
 ## Built-in Globals (`engine/<name>`)
 

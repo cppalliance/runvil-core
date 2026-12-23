@@ -67,7 +67,7 @@ fn require_string_arg<'a>(
     key: &str,
 ) -> std::result::Result<&'a str, runvil_engine_types::error::Error> {
     args.get(key).and_then(Value::as_str).ok_or_else(|| {
-        make_tool_error(
+        Error::from_text(
             ErrorCode::ToolInvalidArguments,
             format!("fixture tool requires a string `{key}` argument"),
         )
@@ -103,7 +103,7 @@ pub(super) fn failing_tool() -> FnTool {
         // prose, which stays the tool's own text.
         let cause = std::io::Error::other("upstream socket reset");
         Err(
-            make_tool_error(ErrorCode::ToolBackend, "the tool's own backend failed")
+            Error::from_text(ErrorCode::ToolBackend, "the tool's own backend failed")
                 .with_cause(&cause),
         )
     })

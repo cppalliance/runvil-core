@@ -1,25 +1,36 @@
 # `prose`
 
-Read-only global holding the trimmed Markdown immediately above the current `lua` block (`""` if none). Text after the last `lua` block in a section is commentary, and thematic breaks (`---`, `***`, `___`) clear pending prose above them.
+Each Lua block gets the trimmed Markdown immediately above it as the read-only global `prose` (`""` if empty). A thematic break (`---`, `***` or `___`) clears earlier text. Text after the last Lua block in a section is commentary.
 
-## Substitution (`{{ ... }}`)
+## When placeholders are filled
 
-- Evaluated lazily on first read of `prose` against live `var`, `sys`, `args`, `item`, and `_G` globals (memoized on success; unread `prose` never evaluates).
-- Escapes outside placeholders: `\\` -> `\`, `\{` -> `{`, `\}` -> `}` (single pass, never rescanned).
-- Supported roots:
-  - `{{ args }}` / `{{ args.k }}`
-  - `{{ item }}` / `{{ item.k }}` (raises `NilItem` if `item` is `nil`)
-  - `{{ var.k }}` (bare `{{ var }}` raises `BadPath`)
-  - `{{ sys.k }}` (bare `{{ sys }}` raises `BadPath`)
-  - Bare global `{{ name }}` / `{{ name.k }}` (reads `_G[name]`; dotted paths walk object keys and JSON-convert only the leaf, so `{{ math.pi }}` works; `{{ prose }}` raises `Serialize`)
-- Rendering: strings verbatim, booleans `"true"`/`"false"`, numbers decimal, arrays/objects compact sorted JSON. JSON `null` renders `"null"` only for bare `{{ item }}` (`NullValue` elsewhere).
+The first read of `prose` uses the current values. After a successful read, later reads in that block return the same text even if `var` changes. Unread placeholders never evaluate.
 
-## Example
+Lua locals are invisible to placeholders. Copy a computed value to `var` before reading `prose`. This block returns `Guests: Ada, Lin`.
 
-```markdown
-Summarize {{ args.topic }} using {{ var.count }} sources:
+````markdown
+Guests: {{ var.names }}
 
 ```lua
-messages:user(prose)
+local guests = {"Ada", "Lin"}
+var.names = table.concat(guests, ", ")
+return prose
 ```
-```
+````
+
+To add the rendered text to the conversation, use `messages:user(prose)`.
+
+## Placeholder paths
+
+- `{{ args }}` and `{{ item }}` read the whole value. Use `{{ args.k }}` or `{{ item.k }}` for a field. A missing `item` raises `NilItem`.
+- `{{ var.k }}` and `{{ sys.k }}` require a field. Bare `{{ var }}` or `{{ sys }}` raises `BadPath`.
+- `{{ name }}` reads the Lua global `_G[name]`. Dotted paths follow object keys and convert only the final value to JSON, so `{{ math.pi }}` works.
+- `{{ prose }}` raises `Serialize` because it refers to itself.
+
+## Rendering
+
+Strings appear verbatim, booleans as `true` or `false`, numbers as decimal text and arrays or objects as compact JSON with sorted keys. Arrays and objects keep any nulls inside them.
+
+A missing field raises `MissingKey`. A placeholder that resolves to JSON null raises `NullValue`, except for bare `{{ item }}`, which renders a null item as `null`. For example, if `args` contains `{"k":null}`, the error for `{{ args.k }}` begins with `{{ args.k }} resolves to JSON null`.
+
+Outside placeholders, `\\`, `\{` and `\}` become `\`, `{` and `}` in one pass.

@@ -13,7 +13,7 @@ use runvil_engine_types::tools::ToolInfo;
 use serde::Deserialize;
 
 use crate::args::{check_alias, deserialize_contract_map};
-use crate::{ArgsSchema, Result, error};
+use crate::{Result, args, error};
 
 /// The frontmatter key that lists a prompt's prompts.
 pub(crate) const PROMPTS_KEY: &str = "prompts";
@@ -104,8 +104,11 @@ struct RawFrontmatter {
     max_tool_iterations: Option<NonZeroU32>,
     #[serde(default)]
     uses: Vec<PackRef>,
-    #[serde(default)]
-    args: ArgsSchema,
+    #[serde(
+        default = "args::default_root",
+        deserialize_with = "args::deserialize_root"
+    )]
+    args: args::Node,
     #[serde(default, deserialize_with = "deserialize_models")]
     models: BTreeMap<ModelRole, RoleRequirements>,
     #[serde(default)]
@@ -140,9 +143,8 @@ pub struct Frontmatter {
     /// declaration order: each is required, and its prelude runs in every
     /// section.
     uses: Vec<PackRef>,
-    /// The arguments the prompt declares; an absent `args:` key yields
-    /// the default [`ArgsSchema`].
-    args: ArgsSchema,
+    /// The validation tree. The published JSON Schema lives in `tool`.
+    pub(crate) args: args::Node,
     /// The requirements declared per model role.
     models: BTreeMap<ModelRole, RoleRequirements>,
     /// The prompts the prompt lists, which are the ones its Lua may run
@@ -154,7 +156,7 @@ pub struct Frontmatter {
 
 impl From<RawFrontmatter> for Frontmatter {
     fn from(raw: RawFrontmatter) -> Self {
-        let mut tool = ToolInfo::new(raw.name, raw.description, raw.args.as_json().clone())
+        let mut tool = ToolInfo::new(raw.name, raw.description, raw.args.to_json())
             .with_read_only_hint(raw.annotations.read_only)
             .with_destructive_hint(raw.annotations.destructive)
             .with_idempotent_hint(raw.annotations.idempotent)
@@ -355,15 +357,6 @@ impl Frontmatter {
         &self.uses
     }
 
-    /// Returns the arguments the prompt declares.
-    ///
-    /// A prompt that omits the `args:` key yields the default
-    /// [`ArgsSchema`].
-    #[must_use]
-    pub fn args(&self) -> &ArgsSchema {
-        &self.args
-    }
-
     /// Returns the requirements the prompt declares for `role`, or `None`
     /// when it does not name the role.
     #[must_use]
@@ -384,6 +377,8 @@ impl Frontmatter {
 
     /// Returns the unified [`ToolInfo`] built from the prompt's `name`,
     /// `title`, `description`, `args`, and `annotations` declarations.
+    /// [`ToolInfo::input_schema`] gives the argument declaration as JSON
+    /// Schema. A prompt without `args` accepts one optional string named `text`.
     #[must_use]
     pub fn tool_info(&self) -> &Arc<ToolInfo> {
         &self.tool

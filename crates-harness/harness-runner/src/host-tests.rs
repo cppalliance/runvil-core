@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, SourceLoc, make_tool_error};
+use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, SourceLoc};
 use runvil_plugin::{BoxFuture, Pack, PackId, PackInfo, ToolContext, ToolInfo, ToolOutput};
 use serde_json::Value;
 
@@ -24,7 +24,7 @@ impl Pack for Idle {
         _args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         Box::pin(async {
-            Err(make_tool_error(
+            Err(Error::from_text(
                 ErrorCode::ToolOther,
                 "idle answers no call",
             ))
@@ -41,7 +41,7 @@ fn builds(_id: &PackId) -> Result<Arc<dyn Pack>, Error> {
 }
 
 fn fails(_id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    Err(make_tool_error(
+    Err(Error::from_text(
         ErrorCode::ToolOther,
         "the broken backend is down",
     ))
@@ -65,7 +65,7 @@ fn host(sources: &[(&str, String)]) -> Arc<Host> {
             packs
                 .insert_unavailable(
                     PackInfo::new("acme/offline"),
-                    make_tool_error(ErrorCode::ToolOther, "offline takes no configuration"),
+                    Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
                 )
                 .unwrap();
             Ok(())
@@ -228,7 +228,7 @@ fn host_builder_runs_plugins_in_order_and_records_plugin_reports() {
         "Pack `runvil/web` cannot take the Pack id web, which `acme/web` holds"
     );
 
-    let failure = make_tool_error(ErrorCode::ToolOther, "the kit's second Pack has no backend");
+    let failure = Error::from_text(ErrorCode::ToolOther, "the kit's second Pack has no backend");
     let returned = failure.clone();
     let partial = builder()
         .with_rust_plugin(move |packs| {

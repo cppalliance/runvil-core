@@ -16,8 +16,8 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, Value};
-use runvil_engine_types::models::ModelRole;
-use runvil_types::{ModelBinding, ModelSet, Temperature};
+use runvil_engine_types::models::{ModelCatalog, ModelInfo, ModelKind, ModelRole, ThinkingMode};
+use runvil_types::{ModelBinding, ModelInvocation, ModelSet, Temperature};
 
 use crate::error::{self, Result};
 use crate::order::FirstRefusal;
@@ -67,6 +67,21 @@ impl UserData for LuaModelHandle {
                 .provider()
                 .map(|p| lua.create_string(p))
                 .transpose()
+        });
+        fields.add_field_method_get("kind", |lua, this| {
+            let info = this.binding.render_info();
+            info.kind
+                .map(|kind| lua.create_string(kind.as_str()))
+                .transpose()
+        });
+        fields.add_field_method_get("images", |_, this| Ok(this.binding.render_info().images));
+        fields.add_field_method_get("voices", |lua, this| {
+            let info = this.binding.render_info();
+            let out = lua.create_table_with_capacity(info.voices.len(), 0)?;
+            for (idx, voice) in info.voices.iter().enumerate() {
+                out.raw_set(idx + 1, lua.create_string(voice)?)?;
+            }
+            Ok(out)
         });
         fields.add_field_method_get("thinking", |_, this| Ok(this.binding.invocation().thinking));
         fields.add_field_method_get("temperature", |_, this| {
@@ -132,12 +147,64 @@ fn invalid_option(option: &str, required: &str, actual: impl std::fmt::Display) 
     ))
 }
 
+/// Builds a catalog model handle from one [`ModelInfo`] entry.
+fn catalog_binding(info: &ModelInfo) -> ModelBinding {
+    let thinking = match info.thinking() {
+        Some(ThinkingMode::Always) => Some(true),
+        Some(ThinkingMode::Never | ThinkingMode::Switchable) | None => None,
+    };
+    let alias = format!("{}/{}", info.id().server(), info.id().name());
+    let mut binding = ModelBinding::new(
+        alias,
+        info.description(),
+        info.id().clone(),
+        ModelInvocation::new().with_thinking(thinking),
+        info.context(),
+    )
+    .with_max_output(info.max_output())
+    .with_catalog_info(info.clone());
+    if let Some(provider) = info.provider() {
+        binding = binding.with_provider(provider.to_owned());
+    }
+    binding
+}
+
+/// Parses an optional `models.available([kind])` filter argument.
+fn parse_kind_filter(
+    lua: &Lua,
+    filter: Value,
+    rest: &MultiValue,
+) -> mlua::Result<Option<ModelKind>> {
+    if !rest.is_empty() {
+        return Err(mlua::Error::external(format!(
+            "models.available takes at most 1 argument, got {}",
+            rest.len() + 1
+        )));
+    }
+    match filter {
+        Value::Nil => Ok(None),
+        other => {
+            let name = error::text_argument(lua, other, "models.available kind")?;
+            ModelKind::ALL
+                .into_iter()
+                .find(|kind| kind.as_str() == name)
+                .map(Some)
+                .ok_or_else(|| {
+                    mlua::Error::external(format!(
+                        "models.available kind {name:?} is unknown: expected chat, embedding, classifier, speech, transcription, image or video"
+                    ))
+                })
+        }
+    }
+}
+
 /// Installs the `models` table the module doc describes into one section VM;
 /// every section installs it through this one path.
 pub(crate) fn install_models(
     lua: &Lua,
     globals: &Table,
     set: &Arc<ModelSet>,
+    catalog: &Arc<ModelCatalog>,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     sys_live: &Arc<Mutex<serde_json::Value>>,
 ) -> Result<()> {
@@ -310,6 +377,30 @@ pub(crate) fn install_models(
         .map_err(error::make_lua_error)?;
     models
         .set("current", current_fn)
+        .map_err(error::make_lua_error)?;
+
+    let catalog = Arc::clone(catalog);
+    let available_fn = lua
+        .create_function(
+            move |lua, (kind, rest): (Value, MultiValue)| -> mlua::Result<Table> {
+                let wanted = parse_kind_filter(lua, kind, &rest)?;
+                let entries = catalog.models();
+                let out = lua.create_table_with_capacity(entries.len(), 0)?;
+                let mut idx = 1usize;
+                for info in entries {
+                    if wanted.is_some_and(|expected| info.kind != Some(expected)) {
+                        continue;
+                    }
+                    let handle = LuaModelHandle::from_binding(catalog_binding(info));
+                    out.raw_set(idx, handle)?;
+                    idx += 1;
+                }
+                Ok(out)
+            },
+        )
+        .map_err(error::make_lua_error)?;
+    models
+        .set("available", available_fn)
         .map_err(error::make_lua_error)?;
 
     globals

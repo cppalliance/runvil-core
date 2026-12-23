@@ -26,11 +26,9 @@ A role's `min_context` fails on a model with a smaller context window. `thinking
 
 A `Switchable` model passes `thinking: false` because it can honor the requirement: the role's binding asks for thinking off.
 
-### The Harness passes one model for a run, as the `default` entry
+### The Harness resolves the run's role map and catalog from `broker.models()`
 
-The Harness asks the Host's broker for its model list ([The Harness and the Host API](harness-and-host.md)) and takes the model that `RunSetup.selected_model` names, or the first one listed. The Harness passes that model as the `default` entry, so one model fills every role. A model id has a namespace and a name, as in `gateway/fast`, and a request names the model by the name part.
-
-The Harness passes only `default` because `RunSetup` selects a model for the whole run, not for each role. A model for each role is planned work.
+The Harness asks the Host's broker for its model list ([The Harness and the Host API](harness-and-host.md)), resolves every `(role, model_id)` in `RunSetup.role_models`, and fills `default` when `role_models` omits it from `RunSetup.selected_model` (or the first listed model when `selected_model` is `None`). The Harness passes both the resolved role map and the fetched `ModelCatalog` to `RunParams`, so prompts can route roles to distinct models and inspect `models.available()`. A model id has a namespace and a name, as in `gateway/fast`, and a request names the model by the name part.
 
 ## 2. Choosing a model in Lua
 
@@ -54,7 +52,7 @@ The options are arguments of `models.use` because a prompt needs to set `max_tok
 
 ### A model handle is a value with fields only, and a `models` function takes it as its first argument
 
-`models.use`, `models.get`, and `models.current` return a handle, a userdata over a frozen `ModelBinding`. Lua reads `name`, `label`, `model_id`, `description`, `context`, `max_output`, `provider`, `thinking`, `temperature`, and `max_tokens`. `provider` and `max_output` are the provider id and the maximum output token limit that the Host's catalog names, or nil. A prompt writes a call on a handle as `models.infer(model, prompt)`, `models.loop(model)`, or `models.compact(model)`.
+`models.use`, `models.get`, `models.current`, and `models.available` return model handles, userdata values over frozen `ModelBinding`s. Lua reads `name`, `label`, `model_id`, `description`, `context`, `max_output`, `provider`, `kind`, `images`, `voices`, `thinking`, `temperature`, and `max_tokens`. `provider`, `max_output`, and `kind` are the provider id, maximum output token limit, and workload kind that the Host's catalog names, or nil; `images` is a boolean and `voices` is an array table of voice names. A prompt writes a call on a handle as `models.infer(model, prompt)`, `models.loop(model)`, or `models.compact(model)`.
 
 A handle has only its fields, so the `models` functions are the one way to run a model. The owner's reason: "Simpler implementation. Simpler mental model for authors. This is best for AI because only one way to do things."
 

@@ -21,8 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
 use runvil_engine_types::metrics::CallMetrics;
 use runvil_types::{
-    Completion, CompletionOptions, CompletionResult, Message, Role, ToolCall, ToolInfo,
-    make_completion_error, make_empty_reply_error, phrase,
+    Completion, CompletionOptions, CompletionResult, Message, Role, ToolCall, ToolInfo, phrase,
 };
 use serde_json::Value;
 
@@ -144,7 +143,7 @@ impl ScriptedReply {
             } => {
                 let reasoning = reasoning.as_deref().filter(|text| !text.trim().is_empty());
                 if content.trim().is_empty() {
-                    let mut error = make_empty_reply_error(reasoning.is_some());
+                    let mut error = Error::empty_reply(reasoning.is_some());
                     if let Some(reason) = finish_reason {
                         error
                             .facts
@@ -177,7 +176,7 @@ impl ScriptedReply {
                 message,
                 detail,
             } => {
-                let mut error = make_completion_error(*code, message);
+                let mut error = Error::from_text(*code, message);
                 if let Some(detail) = detail {
                     error.message.push_str(": ");
                     error.message.push_str(detail);

@@ -14,7 +14,7 @@ use std::{mem, panic, ptr};
 
 use runvil_plugin::{
     BoxFuture, Error, ErrorCode, ToolCaller, ToolContext, ToolFiles, ToolOutput, VfsError,
-    VfsOutcome, make_tool_error,
+    VfsOutcome,
 };
 use runvil_plugin_sys::{
     RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_MAX_RESULT, RV_OK, RV_PENDING, RV_RESULT_BACKEND,
@@ -27,7 +27,7 @@ use serde_json::Value;
 use crate::file::{
     Answer, FINISH_AFTER_REQUEST, Wanted, file_bytes, file_flag, file_pair, file_path, file_read,
 };
-use crate::pack::{EntryPack, model_text};
+use crate::pack::{PackHandle, model_text};
 use crate::session::{self, Field, Shape, answer, field, rv_str, shape, size_field};
 
 #[cfg(test)]
@@ -59,7 +59,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// method clones one before it takes the lock, moves plain data under
 /// the lock, and lets go of the lock before it wakes or drops one.
 #[derive(Default)]
-pub(crate) struct Parked {
+struct Parked {
     state: Mutex<State>,
 }
 
@@ -81,7 +81,7 @@ impl Parked {
     /// The contract's waker over this slot, the same one each time. Its
     /// `ctx` points at the slot, so it is valid for as long as the
     /// [`Slots`] that made the slot live.
-    pub(crate) fn waker(self: &Arc<Self>) -> RvWaker {
+    fn waker(self: &Arc<Self>) -> RvWaker {
         RvWaker {
             ctx: Arc::as_ptr(self).cast_mut().cast(),
             wake,
@@ -92,7 +92,7 @@ impl Parked {
     /// step that begins calls it before the entry point is called: that
     /// step is the one the wakes so far asked for, and a wake from here
     /// on asks for the step after it.
-    pub(crate) fn clear(&self) {
+    fn clear(&self) {
         let before = {
             let mut state = lock(&self.state);
             mem::take(&mut *state)
@@ -109,7 +109,7 @@ impl Parked {
     /// wake that lands between a step's return and this call is not
     /// lost: it came first and is reported here, or it comes after and
     /// wakes `task`.
-    pub(crate) fn park(&self, task: &Waker) -> bool {
+    fn park(&self, task: &Waker) -> bool {
         let fresh = State::Waiting(task.clone());
         let (woken, spare) = {
             let mut state = lock(&self.state);
@@ -151,7 +151,7 @@ impl Parked {
 /// # Safety
 /// `ctx` is NULL, or the `ctx` of an `RvWaker` that [`Parked::waker`]
 /// made for a Plugin whose RV_PLUGIN_UNLOAD has not returned.
-pub(crate) unsafe extern "C" fn wake(ctx: *mut c_void) {
+unsafe extern "C" fn wake(ctx: *mut c_void) {
     // SAFETY: the caller passes NULL or the `ctx` of a waker that
     // `Parked::waker` made, which points at a slot inside an `Arc` that
     // the `Slots` of the waker's Plugin hold. The `Plugin` frees its
@@ -196,7 +196,7 @@ impl Slots {
     /// A slot for a call that starts: one that no call holds, or a new
     /// one when every slot is held. It starts clean, whatever wake came
     /// for the call that held it last.
-    pub(crate) fn take(&self) -> Arc<Parked> {
+    fn take(&self) -> Arc<Parked> {
         let slot = {
             let mut pool = lock(&self.pool);
             if let Some(free) = pool.free.pop() {
@@ -216,7 +216,7 @@ impl Slots {
     /// [`take`](Slots::take), when that call has ended. The task of that
     /// call is forgotten, so a late wake wakes no task of a call that
     /// ended.
-    pub(crate) fn give_back(&self, slot: &Arc<Parked>) {
+    fn give_back(&self, slot: &Arc<Parked>) {
         slot.clear();
         let free = Arc::clone(slot);
         lock(&self.pool).free.push(free);
@@ -224,7 +224,7 @@ impl Slots {
 
     /// How many slots were made so far, held or free.
     #[cfg(test)]
-    pub(crate) fn made(&self) -> usize {
+    fn made(&self) -> usize {
         lock(&self.pool).made.len()
     }
 }
@@ -268,7 +268,7 @@ enum Phase<'a> {
 /// It borrows the Pack instance, so the instance is deleted only after
 /// every one of its calls has ended.
 pub(crate) struct Steps<'a> {
-    pack: &'a EntryPack,
+    pack: &'a PackHandle,
     /// The call's files, which each request of a step is asked of.
     files: &'a dyn ToolFiles,
     /// Who asked for the call: `RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`.
@@ -308,15 +308,15 @@ unsafe impl Send for Steps<'_> {}
 
 const _: () = {
     const fn is_send<T: Send>() {}
-    is_send::<(&EntryPack, &dyn ToolFiles, &str, Arc<Parked>, Phase<'_>)>();
+    is_send::<(&PackHandle, &dyn ToolFiles, &str, Arc<Parked>, Phase<'_>)>();
 };
 
 impl<'a> Steps<'a> {
     /// A call on `pack` with `cx` and `arguments`. The call starts here:
     /// the Host's resources are read once, as they are now, and the call
     /// takes a slot for its waker. Nothing is sent until the first poll.
-    pub(crate) fn new(pack: &'a EntryPack, cx: &ToolContext<'a>, arguments: &Value) -> Steps<'a> {
-        let plugin = pack.plugin();
+    pub(crate) fn new(pack: &'a PackHandle, cx: &ToolContext<'a>, arguments: &Value) -> Steps<'a> {
+        let plugin = &pack.plugin;
         // The text is built before the slot is taken. Reading a resource
         // runs the Host's code, which may panic, and a call that never
         // comes to be gives no slot back.
@@ -374,7 +374,7 @@ impl<'a> Steps<'a> {
             // it.
             let _status = session::closed(|| unsafe { self.pack.send(&mut call) });
         }
-        self.pack.plugin().slots.give_back(&self.parked);
+        self.pack.plugin.slots.give_back(&self.parked);
     }
 }
 
@@ -385,7 +385,7 @@ impl Future for Steps<'_> {
         let this = self.get_mut();
         let answer = match &mut this.phase {
             Phase::Ended => {
-                return Poll::Ready(Err(make_tool_error(
+                return Poll::Ready(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "the tool call was polled after it ended",
                 )));
@@ -451,24 +451,24 @@ impl Future for Steps<'_> {
         let pending = status == RV_PENDING;
         let request = session.request.take();
         let ended = if let Some(misuse) = session.misuse.take() {
-            Some(Err(make_tool_error(
+            Some(Err(Error::from_text(
                 ErrorCode::ToolOther,
                 format!("the tool's Plugin misused the tool call: {misuse}"),
             )))
         } else {
             match (status, session.result.take()) {
                 (RV_PENDING, None) => None,
-                (RV_PENDING, Some(_)) => Some(Err(make_tool_error(
+                (RV_PENDING, Some(_)) => Some(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "the tool's Plugin misused the tool call: a step called finish and then \
                      returned RV_PENDING",
                 ))),
                 (RV_OK, Some(result)) => Some(result),
-                (RV_OK, None) => Some(Err(make_tool_error(
+                (RV_OK, None) => Some(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "the tool's Plugin answered RV_TOOL_CALL with RV_OK without finishing the call",
                 ))),
-                (status, _) => Some(Err(make_tool_error(
+                (status, _) => Some(Err(Error::from_text(
                     ErrorCode::ToolOther,
                     format!("the tool's Plugin answered RV_TOOL_CALL with status {status}"),
                 ))),
@@ -543,7 +543,7 @@ pub(crate) unsafe extern "C" fn finish(ctx: *mut c_void, result: *const RvToolRe
         // SAFETY: the contract makes the text valid for its length.
         let text = unsafe { TEXT.read(result.text) }?;
         session.result = Some(match code {
-            Some(code) => Err(make_tool_error(code, text)),
+            Some(code) => Err(Error::from_text(code, text)),
             None if result.kind == RV_RESULT_TRUSTED => Ok(ToolOutput::trusted(text)),
             None => Ok(ToolOutput::untrusted(text)),
         });

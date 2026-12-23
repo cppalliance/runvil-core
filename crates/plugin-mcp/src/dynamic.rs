@@ -9,7 +9,7 @@ use rmcp::model::JsonObject;
 use rmcp::service::{Peer, RoleClient};
 use runvil_plugin::{
     BoxFuture, Error, ErrorCode, Pack, PackId, ToolCaller, ToolContext, ToolId, ToolInfo,
-    ToolOutput, make_tool_error,
+    ToolOutput,
 };
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
@@ -44,7 +44,7 @@ pub(crate) struct Mcp {
 }
 
 fn make_invalid_error(text: impl Into<String>) -> Error {
-    make_tool_error(ErrorCode::ToolInvalidArguments, text)
+    Error::from_text(ErrorCode::ToolInvalidArguments, text)
 }
 
 /// The members of a tool's arguments, which must be a JSON object or
@@ -89,7 +89,7 @@ impl Mcp {
     ) -> Result<Mcp, Error> {
         let id = |tool: &str| {
             ToolId::parse(&format!("{name}/{tool}")).map_err(|e| {
-                make_tool_error(ErrorCode::ToolBackend, "MCP could not name its tools")
+                Error::from_text(ErrorCode::ToolBackend, "MCP could not name its tools")
                     .with_cause(&e)
             })
         };
@@ -216,14 +216,14 @@ impl Mcp {
                 .get(tool)
                 .map(|info| (ready.peer.clone(), info.name.clone()))
                 .ok_or_else(|| self.make_unknown_tool_error(namespace, tool)),
-            State::Starting => Err(make_tool_error(
+            State::Starting => Err(Error::from_text(
                 ErrorCode::ToolOther,
                 format!(
                     "the MCP server `{namespace}` is still loading; call {} later to see when it is ready",
                     self.get_id
                 ),
             )),
-            State::Failed(reason) => Err(make_tool_error(
+            State::Failed(reason) => Err(Error::from_text(
                 ErrorCode::ToolOther,
                 format!("the MCP server `{namespace}` is unavailable: {reason}"),
             )),
@@ -282,7 +282,7 @@ impl Pack for Mcp {
                     _ => ToolOutput::untrusted(text),
                 })
             } else {
-                Err(make_tool_error(
+                Err(Error::from_text(
                     ErrorCode::ToolOther,
                     format!("MCP has no tool {tool}"),
                 ))

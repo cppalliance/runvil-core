@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_engine_types::tools::{ToolInfo, ToolOutput, make_tool_error};
+use runvil_engine_types::tools::{ToolInfo, ToolOutput};
 use serde_json::Value;
 
 use super::PackRegistry;
@@ -61,7 +61,7 @@ impl Pack for Idle {
         _args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         Box::pin(async {
-            Err(make_tool_error(
+            Err(Error::from_text(
                 ErrorCode::ToolOther,
                 "idle answers no call",
             ))
@@ -194,7 +194,7 @@ fn add_refuses_a_pack_whose_id_another_vendor_holds_naming_the_holder() {
 
 #[test]
 fn a_pack_inserted_unavailable_holds_its_pack_id() {
-    let reason = || make_tool_error(ErrorCode::ToolOther, "kit takes no configuration");
+    let reason = || Error::from_text(ErrorCode::ToolOther, "kit takes no configuration");
     let mut packs = PackRegistry::new();
     packs
         .insert_unavailable(fixture("acme/kit"), reason())
@@ -224,7 +224,7 @@ fn the_registry_hands_each_packs_factory_on_with_its_pack_id() {
         .insert(
             fixture("acme/kit"),
             move |id: &PackId| -> Result<Arc<dyn Pack>, Error> {
-                Err(make_tool_error(
+                Err(Error::from_text(
                     ErrorCode::ToolOther,
                     format!("{id} refuses at depth {depth}"),
                 ))
@@ -297,7 +297,7 @@ fn the_registry_refusals_name_the_pack() {
 
 #[test]
 fn insert_unavailable_refuses_a_bad_fqn_and_a_duplicate_and_hands_on_its_reason() {
-    let reason = || make_tool_error(ErrorCode::ToolOther, "kit takes no configuration");
+    let reason = || Error::from_text(ErrorCode::ToolOther, "kit takes no configuration");
     let mut packs = PackRegistry::new();
     refused(
         packs.insert_unavailable(PackInfo::new("kit"), reason()),

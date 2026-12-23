@@ -81,8 +81,8 @@ fn offers_that_share_a_wire_name_all_reach_the_merge_and_only_an_id_dedupes() {
          tools.offer(tools.adhoc({ name = 'web_search', description = 'Mine' }, function() end))\n\
          tools.offer_dynamic('web')",
     );
-    let (tool_set, offers) = vm.tool_set_and_offers();
-    let ids: Vec<String> = crate::current_static_set(&tool_set, &offers, vm.adhoc_tools())
+    let ids: Vec<String> = vm
+        .current_static_set()
         .expect("the static offers resolve")
         .iter()
         .map(|tool| tool.id().to_string())
@@ -141,8 +141,8 @@ fn each_catalog_pack_comes_once_where_one_of_its_tools_was_first_offered_into_ei
          tools.offer('gh/search')\n\
          tools.offer_dynamic('web/fetch')",
     );
-    let (tool_set, offers) = vm.tool_set_and_offers();
-    let packs: Vec<String> = crate::current_catalog_packs(&tool_set, &offers, vm.adhoc_tools())
+    let packs: Vec<String> = vm
+        .current_catalog_packs()
         .expect("the offers resolve")
         .iter()
         .map(ToString::to_string)
@@ -170,10 +170,7 @@ fn dynamic_offers_leave_the_static_bindings_unchanged() {
          tools.offer({ 'web/search', 'gh' })\n\
          tools.offer_dynamic(tools.packs)",
     );
-    let bindings = |vm: &crate::SectionVm| {
-        let (tool_set, offers) = vm.tool_set_and_offers();
-        crate::current_static_set(&tool_set, &offers, vm.adhoc_tools()).expect("the scope resolves")
-    };
+    let bindings = |vm: &crate::SectionVm| vm.current_static_set().expect("the scope resolves");
     assert_eq!(bindings(&plain), bindings(&with_dynamic));
 }
 

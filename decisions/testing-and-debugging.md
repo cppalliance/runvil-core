@@ -42,7 +42,7 @@ A re-export made for a test grows a public surface that is hard to shrink later,
 
 ### The Engine facade's suite answers each effect by a fixed rule and fails a test that would wait forever
 
-The suite has its own support code: a scenario, a driver that steps a run, and a trace. The driver performs a `Vfs` effect with `perform_vfs_op` and answers a `Chat` effect with the next scripted reply. It fails the test when the script runs out, when replies are left over at the end, and when the run waits only on postponed effects.
+The suite has its own support code: a scenario, a driver that steps a run, and a trace. The driver performs a `Vfs` effect with `Access::perform` and answers a `Chat` effect with the next scripted reply. It fails the test when the script runs out, when replies are left over at the end, and when the run waits only on postponed effects.
 
 The support code exists to reduce the number of lines of code in the suite.
 
@@ -102,7 +102,9 @@ The loader's end-to-end tests load `harness-test-plugin`, a dynamic library with
 
 The Harness calls `RunRecorder::append` for each effect and answer and `RunRecorder::append_event` for each event, in the order of its effect loop (see [The Harness and the Host API](harness-and-host.md)). Workshop's recorder writes them to a database in its state directory, and a developer who debugs a run reads that database. Workshop runs prompts, and each facade has an example program.
 
-Stored JSON reads back as the identical value, so that a replay can compare the results of a second run against the stored ones. The replay is still to be built.
+Stored JSON reads back as the identical value, so that a replay can compare the results of a second run against the stored ones.
+
+The journal gives a replay the original run's logical start so the prompt sees the same time. Inspection uses the wall-clock start and end of each separate execution so time spent editing between runs is excluded.
 
 ### A prompt writes a trace line with `log`, and raw model bodies are opt-in events
 

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::ids::RoundId;
 use runvil_prompt::test_support::one_section;
-use runvil_types::{make_completion_error, make_context_overflow_error};
+use runvil_types::make_context_overflow_error;
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
@@ -226,7 +226,7 @@ fn an_add_then_a_remove_between_two_sends_adds_nothing_to_the_log() {
 
 #[test]
 fn a_resend_with_no_changes_logs_no_messages_and_keeps_the_whole_request() {
-    let failure = make_completion_error(ErrorCode::MalformedResponse, "garbled reply");
+    let failure = Error::from_text(ErrorCode::MalformedResponse, "garbled reply");
     let (scenario, log) = echo_rounds(
         "messages:user('one')\n\
          assert(not pcall(models.loop), 'the first round fails')\n\

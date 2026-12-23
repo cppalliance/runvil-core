@@ -7,13 +7,12 @@ use runvil_vfs::VfsOutcome;
 
 use super::record::ToolCallRecord;
 
-use crate::bindings::ToolOutputKind;
 use crate::compactors::OverflowReason;
 use crate::error::{Error, Result};
 use crate::json::json_of_text;
 
 /// One dispatched `tools.call`'s successful answer: a bound tool's output,
-/// classified by the binding's declared [`ToolOutputKind`] so the envelope
+/// classified by the binding's declared [`crate::ToolOutputKind`] so the envelope
 /// resumes the right Lua shape (plain text as a Lua string, structured
 /// JSON as a Lua table, the Engine performing the one conversion), or an
 /// adhoc tool's handler for the shim to run.
@@ -40,26 +39,6 @@ pub enum ToolCallOutcome {
 }
 
 impl ToolCallOutcome {
-    /// Classifies one dispatched tool's output text by the binding's
-    /// declared output kind.
-    ///
-    /// Plain output passes through untouched. Structured output must parse
-    /// as JSON - the untrusted nonce wrap is a string mechanism, so a
-    /// structured binding whose output was wrapped fails here too, keeping
-    /// structured output effectively restricted to trusted tools.
-    ///
-    /// # Errors
-    /// Returns a `ToolOther` tool failure when a structured binding's
-    /// output is not valid JSON, whose prose names the parse failure.
-    pub fn from_dispatch(kind: ToolOutputKind, alias: &str, text: String) -> Result<Self> {
-        match kind {
-            ToolOutputKind::Plain => Ok(ToolCallOutcome::Plain(text)),
-            ToolOutputKind::Structured => {
-                Self::parse_structured(alias, &text).map(ToolCallOutcome::Structured)
-            }
-        }
-    }
-
     /// Parses a structured tool's output text as JSON without taking ownership
     /// of the text buffer.
     ///

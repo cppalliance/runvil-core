@@ -63,7 +63,8 @@ pub struct RunInfo {
     pub id: RunId,
     /// Launch parameters (prompt, args, bound model).
     pub launch: Launch,
-    /// Run start timestamp.
+    /// Wall-clock start of this execution. Older journals fall back to
+    /// the logical start shared with the parent during replay.
     pub started_at: Timestamp,
     /// Run completion timestamp, if ended.
     pub ended_at: Option<Timestamp>,

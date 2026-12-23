@@ -111,13 +111,13 @@ impl Pack for Starting {
                 .wait_for(|phase| !matches!(phase, Phase::Starting))
                 .await
                 .map_err(|_closed| {
-                    make_tool_error(
+                    Error::from_text(
                         ErrorCode::ToolOther,
                         "the test dropped the fixture's startup",
                     )
                 })?;
             match settled {
-                Phase::Failed(reason) => Err(make_tool_error(ErrorCode::ToolOther, reason)),
+                Phase::Failed(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason)),
                 Phase::Starting | Phase::Ready => Ok(()),
             }
         })

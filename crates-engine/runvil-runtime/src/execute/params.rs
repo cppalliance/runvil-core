@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::{NonZero, NonZeroU32, NonZeroUsize};
 
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_engine_types::models::{ModelInfo, ModelRole};
+use runvil_engine_types::models::{ModelCatalog, ModelInfo, ModelRole};
 use runvil_engine_types::packs::{PackId, Prelude};
 use runvil_engine_types::seed::RunSeed;
 use runvil_engine_types::timestamp::Timestamp;
@@ -50,6 +50,9 @@ pub struct RunParams {
     /// The caller's role map, which fills the run's five roles; set by
     /// `with_models`.
     pub(super) models: BTreeMap<ModelRole, ModelInfo>,
+    /// The caller's model catalog exposed to `models.available`; set by
+    /// `with_catalog`.
+    pub(super) catalog: ModelCatalog,
     /// The run's tool catalog; set by `with_tools`.
     pub(super) tools: ToolCatalog,
     /// Each roster Pack by name, with its vendor when it can serve and the
@@ -82,6 +85,7 @@ impl RunParams {
             limits: RunLimits::default(),
             vfs: VfsRef::default(),
             models: BTreeMap::new(),
+            catalog: ModelCatalog::empty(),
             tools: ToolCatalog::default(),
             packs: None,
             preludes: Vec::new(),
@@ -240,6 +244,14 @@ impl RunParams {
         self.models = models;
         self
     }
+
+    /// Sets the catalog of models `models.available` exposes to Lua during
+    /// the run.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: ModelCatalog) -> RunParams {
+        self.catalog = catalog;
+        self
+    }
 }
 
 impl fmt::Debug for RunParams {
@@ -252,6 +264,7 @@ impl fmt::Debug for RunParams {
             .field("limits", &self.limits)
             .field("vfs", &self.vfs)
             .field("models", &self.models)
+            .field("catalog", &self.catalog)
             .field("tools", &self.tools)
             .field("packs", &self.packs)
             .field(

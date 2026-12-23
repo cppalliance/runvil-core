@@ -1,33 +1,62 @@
 # `tasks`
 
-Structured concurrency, parallel fanout, inbox steering, and admission control. Child tasks share `store` and copy `var` (discarded on exit) and current model (3-arg `tasks.fanout` overrides it for arms).
+Use `fanout` to collect one result per item. Use `spawn` for individual tasks or an ongoing exchange. Both take relative section paths. Children share `store` and inherit the current model and a copy of `var`. Their changes to `var` stay local.
 
 ## Fanout
 
-- **`tasks.fanout(worker, col)` / `tasks.fanout(handle, worker, col) -> results[]`:** Spawns one task per item of non-empty table `col` on relative section `worker`, giving each arm `item` and 1-based `sys.index`. Returns a mutable list of read-only results `{ ok, text, item, exhausted }` (`tostring(r) == r.text`). Arms that hit `max_tool_iterations` yield `ok = false, exhausted = true`; other arm failures cancel siblings and re-raise.
-
-## Task Management (Task Args Accept `{ task = id }` or Bare `id`)
-
-- `tasks.spawn(target [, { args?, item?, index? }]) -> { task = id }` - Spawns async relative chain (`MAX_CALL_DEPTH = 8`).
-- `tasks.join(set [, { timeout? }]) -> results, timed_out` - Waits for all distinct tasks; returns marked array `{ task, ok, result }` (`nil` entry when unfinished at timeout) + `timed_out` bool.
-- `tasks.join_any(set [, { timeout? }]) -> handle, ok, result` - Delivers first ready task in `set` order, or `nil` on timeout.
-- `tasks.cancel(task) -> nil` - Owner-only idempotent cancellation.
-- `tasks.status(task) -> table` - `{ target, state, section, blocked, ok, turns, tasks, depth, note }`.
-- `tasks.ready(task) -> bool` - `true` when ended/canceled or holding an undelivered `tasks.reply`.
-- `tasks.note(text) -> nil` - Sets enclosing task's `status.note`.
-- `tasks.pending() -> { { task = id }, ... }` - Live owned tasks in spawn order.
-- `tasks.send(task, text) -> bool` - Queues message into `task`'s inbox (wakes `receive`/`reply` or steers in-flight `models.loop`).
-- `tasks.receive() -> string` - Pops oldest inbox message or parks (reads operator messages on main chain, owner `tasks.send` on child tasks; rejects arguments).
-- `tasks.reply([value]) -> string` - Task-only: publishes scalar reply (snapshot `store` clock), then waits for next inbox message or idles.
-- `tasks.concurrency([limit]) -> integer` - Reads or sets max concurrent admissions clamped to enclosing chain limit (default `8`).
-
-## Example
+`tasks.fanout([handle,] worker, collection)` runs a worker per item in a nonempty table. Each worker gets `item` and a 1-based `sys.index`. An optional model handle overrides the inherited model.
 
 ```lua
-local results = tasks.fanout("../Worker", args.urls)
+local results = tasks.fanout("Worker", args.urls)
 for _, r in ipairs(results) do
-  if not r.exhausted then
-    log(r.text)
-  end
+  if r.ok then log(r.text) end
 end
 ```
+
+The mutable list holds read-only results in collection order. Each has `ok`, `text`, `item`, and `exhausted`. `tostring(r)` returns `r.text`. A worker's first reply or return finishes its work. Hitting the tool round limit gives `ok = false, exhausted = true`. Other failures cancel the remaining workers and raise.
+
+## Starting and joining tasks
+
+`tasks.spawn(target [, { args?, item?, index? }])` starts a child and returns a handle `{ task = id }` (maximum call depth 8). Task arguments accept handles or ID strings.
+
+Both waits take a nonempty list of owned tasks. Optional `timeout` is in **seconds** (finite, nonnegative, fractions allowed). A timeout leaves unfinished tasks running. Wait again for those tasks only.
+
+- `tasks.join(list [, opts]) -> results, timed_out` collects a reply or final result per distinct task. Each input position gets `{ task, ok, result }`, including duplicates. One timeout covers the whole wait. If it expires, `timed_out` is true and unfinished positions are `nil`.
+- `tasks.join_any(list [, opts]) -> handle, ok, result` delivers one ready task, breaking ties in list order. A timeout returns `nil`.
+- A failed child delivers `ok = false` and its error as `result`. Joining makes the child's preceding store writes visible. Joining a consumed final result raises `task_consumed`.
+
+## Exchanging messages
+
+`tasks.reply(value)` gives the owner an intermediate result and waits for a message. The owner can join again for the next reply or final return.
+
+````markdown
+## Parent
+
+```lua
+local child = tasks.spawn("Worker")
+local ready, ok, status = tasks.join_any({ child }, { timeout = 0.5 })
+assert(ready and ok and status == "ready")
+tasks.send(child, "hello")
+local results = tasks.join({ child })
+assert(results[1].ok)
+return results[1].result
+```
+
+### Worker
+
+```lua
+local message = tasks.reply("ready")
+return message:upper()
+```
+````
+
+- `tasks.send(task, text) -> bool` queues text, wakes a waiting child, or steers a running model loop.
+- `tasks.receive() -> string` takes the oldest message or waits. The main chain receives operator messages. Pass no arguments.
+- `tasks.reply([value]) -> string` publishes a scalar (omitted or nil becomes empty text) and returns the next message. Only child tasks can reply.
+
+## Managing work
+
+- `tasks.concurrency([limit]) -> integer` reads or sets the admission limit (default 8). A positive integer is capped by the enclosing limit and affects future admissions.
+- `tasks.pending()` lists live owned handles in spawn order. `tasks.cancel(task)` is owner-only and idempotent.
+- `tasks.ready(task) -> bool` reports completion, cancellation or an undelivered reply.
+- `tasks.note(text)` sets the current task's progress note. `tasks.status(task)` returns `{ target, state, section, blocked, ok, turns, tasks, depth, note }`.

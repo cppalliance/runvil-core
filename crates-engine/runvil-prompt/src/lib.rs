@@ -26,14 +26,14 @@
 //! partway through a run.
 //!
 //! The frontmatter's `args` key declares the one JSON object a caller
-//! passes the prompt, as a subset of JSON Schema ([`ArgsSchema`]). For the
+//! passes the prompt, as a subset of JSON Schema. For the
 //! executor, [`detail::accept_args`] checks the arguments of a run against
 //! it, and [`detail::accept_args_value`] the arguments a chain passes when
 //! it executes the prompt.
 //!
 //! The frontmatter's `name`, `title`, `description`, `args`, and
 //! `annotations` keys build the prompt's [`ToolInfo`](runvil_engine_types::tools::ToolInfo)
-//! for publishing it as a tool ([`Prompt::tool_info`]). The Engine never
+//! for publishing it as a tool ([`Frontmatter::tool_info`]). The Engine never
 //! reads `title` or `annotations`.
 //!
 //! The frontmatter's `prompts` key lists the prompts the prompt's Lua may
@@ -60,7 +60,6 @@ mod sections;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
-pub use args::ArgsSchema;
 use error::Result;
 pub use frontmatter::{Frontmatter, MAX_TOOL_ITERATIONS, RoleRequirements};
 pub use prompt::{Block, BodyText, Prompt, PromptFinder, Section};

@@ -360,8 +360,8 @@ fn a_wrapper_of_a_catalog_tool_takes_its_description_and_schema_unchanged() {
          tools.adhoc({ name = 'search', description = t.description, parameters = t.parameters }, \
            function(args) return tools.call(t, args) end)",
     );
-    let (tool_set, _) = vm.tool_set_and_offers();
-    let catalog = tool_set
+    let catalog = vm
+        .tool_set
         .catalog()
         .get(&runvil_engine_types::tools::ToolId::parse("web/search").expect("a valid id"))
         .expect("the catalog holds the tool");
@@ -418,8 +418,8 @@ fn an_offered_adhoc_tool_counts_from_zero_and_an_unoffered_one_from_its_first_ca
          tools.adhoc({{ name = 'other', description = 'Other' }}, function() end)\n\
          tools.offer(grab)"
     ));
-    let (tool_set, offers) = vm.tool_set_and_offers();
-    let ids: Vec<_> = crate::current_static_set(&tool_set, &offers, vm.adhoc_tools())
+    let ids: Vec<_> = vm
+        .current_static_set()
         .expect("the scope resolves")
         .iter()
         .map(|tool| tool.id().clone())

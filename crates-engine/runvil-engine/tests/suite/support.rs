@@ -8,11 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use runvil_engine::ErrorCode;
-use runvil_engine::model::{
-    CompletionResult, ModelId, ModelInfo, ThinkingMode, ToolCall, make_completion_error, phrase,
-};
+use runvil_engine::model::{CompletionResult, ModelId, ModelInfo, ThinkingMode, ToolCall};
 use runvil_engine::vfs::VfsOp;
-use runvil_engine::{ToolId, ToolInfo, ToolOutput, make_tool_error};
+use runvil_engine::{ToolId, ToolInfo, ToolOutput};
 use serde_json::Value;
 
 mod scenario;
@@ -126,7 +124,7 @@ pub(super) fn calls(name: &str, args: Value) -> TestResult<Reply> {
 }
 
 pub(super) fn fail(code: ErrorCode) -> Reply {
-    Reply::Failure(make_completion_error(code, phrase(code)))
+    Reply::Failure(runvil_engine::Error::phrased(code))
 }
 
 pub(super) fn shout() -> Tool {
@@ -135,7 +133,7 @@ pub(super) fn shout() -> Tool {
         ops: Vec::new(),
         handler: Box::new(|args| match args.get("text").and_then(Value::as_str) {
             Some(text) => Ok(ToolOutput::trusted(text.to_uppercase())),
-            None => Err(make_tool_error(
+            None => Err(runvil_engine::Error::from_text(
                 ErrorCode::ToolOther,
                 format!("shout needs a string `text` argument; got {args}"),
             )),

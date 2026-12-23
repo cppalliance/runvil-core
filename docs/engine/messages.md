@@ -1,8 +1,10 @@
 # `messages`
 
-Per-section-entry conversation list passed to `models.loop` and `models.compact`. Empty on every section entry; cannot be reassigned (`messages = ...`) or indexed for mutation (`messages[i] = ...`).
+Each section entry starts with an empty conversation for `models.loop` and `models.compact`. Use the methods below to change it. Assigning to `messages` or `messages[i]` raises.
 
-## Builders (return `messages` for chaining)
+## Build a conversation
+
+These methods return `messages` for chaining.
 
 - `messages:system(content [, meta])`
 - `messages:user(content [, meta])`
@@ -10,24 +12,27 @@ Per-section-entry conversation list passed to `models.loop` and `models.compact`
 - `messages:tool(content, tool_call_id [, meta])`
 - `messages:append(record)`
 
-`content` is a string or non-empty list of `{ type = "text", text = "..." }` / `{ type = "image_url", image_url = { url = "..." } }`. `meta` is an optional JSON object up to 8,192 compact bytes (`meta.compact` may be `"pin"` or `"discard"`).
+Pass a string or a nonempty list of parts such as `{type="text", text="..."}` or `{type="image_url", image_url={url="..."}}`. Optional `meta` is a JSON object up to 8,192 compact bytes.
 
-## Inspection & Editing
+## Inspect and edit local history
 
-- `#messages`, `messages[i]`, `pairs(messages)`, `ipairs(messages)` return read-only `RecordView` objects (`role`, `content`, `tool_calls`, `tool_call_id`, `meta`).
-- `messages:replace(first, last, ...)` replaces slice `first..=last` atomically (forbidden inside `models.loop` / `models.compact`).
-- `messages:prune()` drops `meta.compact = "discard"` units (including leading `"discard"` `system` records; `"pin"` protects a tool batch).
-- `messages:clear()` empties messages while preserving frozen tool sets.
+`#messages` counts local records. Indexing and iteration with `pairs` or `ipairs` expose read-only records with `role`, `content`, `tool_calls`, `tool_call_id` and `meta`.
 
-## Validation Rules
+- `messages:replace(first, last, ...)` replaces an inclusive range atomically. Omit replacement records to delete. Forbidden during a loop or compaction.
+- `messages:prune()` drops units marked `meta.compact = "discard"`, including leading system records. `"pin"` protects a tool batch.
+- `messages:clear()` empties the conversation and leaves frozen tool sets intact.
 
-- All `system` records must appear at the start; consecutive `user` records merge with `"\n\n"`; every assistant `tool_calls` batch must be immediately followed by matching `tool` records once each.
+## What the model sees
 
-## Example
+The Engine combines leading system records, joins consecutive user texts with `"\n\n"`, concatenates adjacent text-only assistant replies and omits metadata when sending a request. These changes leave local indices intact.
 
 ```lua
-messages:system("Answer strictly from sources.", { compact = "pin" })
-messages:user(prose)
+messages:user("Summarize the report.")
+messages:user("Use two lines.")
+messages:replace(2, 2, {role = "user", content = "Use one line."})
+-- Two local records become one user message in the request.
 models.loop()
 return messages[#messages].content
 ```
+
+Put system records first. Each assistant tool batch must be followed immediately by one tool result per call. Call IDs must be unique across the conversation.

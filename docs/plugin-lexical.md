@@ -1,125 +1,54 @@
 # `lexical` Native Lua Prelude
 
-Declare `uses: [lexical]` (or `uses: [runvil/lexical]`) in frontmatter to install the read-only global `lexical` table in every section VM.
+Declare `uses: [lexical]` or `uses: [runvil/lexical]`. The read-only global works on UTF-8 strings and contiguous 1-based lists of strings. All functions are synchronous and deterministic. Options go in a final table. Unknown keys and wrong types raise.
 
-All 11 functions are pure, synchronous, deterministic, and stateless over UTF-8 strings and 1-based contiguous Lua string sequences. Unknown option keys or wrong types raise a Lua error.
+Use `fuzzy_match` to find a short label, `bm25` to rank documents and `excerpt` to assemble context. To keep the original document numbers through deduplication, map each hit back through the retained indices.
 
-## Shared IR Tokenization Options
-
-The corpus functions (`bm25`, `excerpt`, `similar_pairs`, `cluster`, `dedup`, `keywords`) accept these shared tokenization options (IR defaults: `stopwords = true`, `ascii_fold = true`, `min_len = 2`, `stem = false`):
-
-- `stopwords` (bool): drop common English stopwords.
-- `ascii_fold` (bool): fold Latin diacritics to ASCII base letters.
-- `min_len` (integer >= 1): minimum token length in Unicode scalar values.
-- `stem` (bool): apply Porter English stemming.
-
-## Functions
-
-### `lexical.normalize(text [, opts]) -> string`
-
-Normalizes Unicode text.
-
-- `opts.ascii_punct` (bool, default `true`): convert Unicode dashes, curly quotes, ellipsis, NBSP, and zero-width characters to plain ASCII.
-- `opts.ascii_fold` (bool, default `false`): fold Latin diacritics to ASCII base letters.
-- `opts.collapse_ws` (bool, default `true`): collapse whitespace runs into a single ASCII space and trim outer whitespace.
-- `opts.lowercase` (bool, default `false`): Unicode case-fold to lowercase.
-
-### `lexical.tokenize(text [, opts]) -> string[]`
-
-Splits `text` into word tokens.
-
-- `opts.lowercase` (bool, default `true`)
-- `opts.ascii_fold` (bool, default `true`)
-- `opts.stopwords` (bool, default `false`)
-- `opts.min_len` (integer >= 1, default `1`)
-- `opts.stem` (bool, default `false`)
-
-### `lexical.similarity(a, b [, opts]) -> number`
-
-Returns a similarity score in `[0.0, 1.0]`.
-
-- `opts.method` (string, default `"token_dice"`): `"token_dice"`, `"jaccard"`, `"jaro_winkler"`, `"levenshtein"`, or `"char_dice"`.
-- Also accepts `ascii_fold`, `stopwords`, `min_len`, `stem`.
-- Note: `"levenshtein"` caps inputs at 4,096 Unicode scalar values.
-
-### `lexical.fuzzy_match(query, candidates [, opts]) -> { { index, score }, ... }`
-
-Ranks `candidates` (string[]) against `query` in descending score order (1-based `index`, tie-broken by lower `index`).
-
-- `opts.method` (string, default `"hybrid"`): `"hybrid"` (max of Jaro-Winkler and token-set ratio), `"jaro_winkler"`, `"levenshtein"`, `"token_dice"`, or `"token_set"`.
-- `opts.threshold` (number in `[0.0, 1.0]`, default `0.0`): drop hits below threshold.
-- `opts.top_k` (integer >= 1, optional): keep at most `top_k` hits.
-- `opts.ascii_fold` (bool, default `true`).
-
-### `lexical.chunk(text [, opts]) -> string[]`
-
-Splits `text` into chunks with optional overlap.
-
-- `opts.max_chars` (integer >= 1, default `1200` when neither cap is given): character-budget chunking.
-- `opts.max_words` (integer >= 1): word-budget chunking (mutually exclusive with `max_chars`).
-- `opts.overlap` (integer >= 0, default `0`, must be `<` chunk limit): overlap in the same unit as the limit.
-
-### `lexical.bm25(query, docs [, opts]) -> { { index, score }, ... }`
-
-Ranks `docs` (string[]) using Okapi BM25 in descending score order (1-based `index`).
-
-- `opts.k1` (number >= 0.0, default `1.5`)
-- `opts.b` (number in `[0.0, 1.0]`, default `0.75`)
-- `opts.top_k` (integer >= 1, optional)
-- `opts.min_score` (number >= 0.0, default `0.0`)
-- Plus shared IR tokenization options.
-
-### `lexical.excerpt(query, text_or_docs [, opts]) -> string`
-
-Extracts query-focused excerpts ranked by BM25 and joined in original document order up to `max_chars`. `text_or_docs` may be a single string or a string[].
-
-- `opts.max_chars` (integer >= 1, default `4000`)
-- `opts.chunk_chars` (integer >= 1, default `600`)
-- `opts.overlap` (integer >= 0, default `0`, must be `< chunk_chars`)
-- `opts.separator` (string, default `"\n\n...\n\n"`)
-- Plus `k1`, `b`, `min_score`, and shared IR tokenization options.
-
-### `lexical.similar_pairs(docs [, opts]) -> { { i, j, score }, ... }`
-
-Computes unit-normalized TF-IDF cosine similarity for all pairs `i < j` (1-based) meeting `threshold`, sorted by descending `score`.
-
-- `opts.threshold` (number in `[0.0, 1.0]`, default `0.25`)
-- `opts.top_k` (integer >= 1, optional)
-- Plus shared IR tokenization options.
-
-### `lexical.cluster(docs [, opts]) -> integer[][]`
-
-Agglomeratively clusters `docs` by TF-IDF cosine similarity, returning groups of 1-based document indices.
-
-- `opts.threshold` (number in `[0.0, 1.0]`, default `0.28`)
-- `opts.linkage` (string, default `"complete"`): `"complete"`, `"average"`, or `"single"`.
-- `opts.include_singletons` (bool, default `false`): include 1-element clusters.
-- Plus shared IR tokenization options.
-
-### `lexical.dedup(docs [, opts]) -> string[] | integer[]`
-
-Greedily removes near-duplicate documents whose TF-IDF cosine similarity with an earlier kept document meets `threshold`.
-
-- `opts.threshold` (number in `[0.0, 1.0]`, default `0.85`)
-- `opts.return_indices` (bool, default `false`): return 1-based kept indices instead of document strings.
-- Plus shared IR tokenization options.
-
-### `lexical.keywords(input [, opts]) -> { { term, score }, ... }`
-
-Extracts top-scoring keywords from a single string or string[].
-
-- `opts.top_k` (integer >= 1, default `10`)
-- `opts.bigrams` (bool, default `false`): include two-word bigrams.
-- Plus shared IR tokenization options.
-
-## Example
+Declare `docs` as an array of strings and `query` as a string. Pass lists from `args` or `var` directly.
 
 ```lua
-local chunks = lexical.chunk(var.document, { max_chars = 800, overlap = 100 })
-local hits = lexical.bm25(args.query, chunks, { top_k = 3, stem = true })
-local top = {}
-for _, hit in ipairs(hits) do
-  top[#top + 1] = chunks[hit.index]
-end
-var.context = table.concat(top, "\n\n---\n\n")
+local docs = args.docs
+local kept = lexical.dedup(docs, {return_indices = true})
+local unique = {}
+for i, index in ipairs(kept) do unique[i] = docs[index] end
+local hits = lexical.bm25(args.query, unique, {top_k = 3})
+local ids = json.array()
+for i, hit in ipairs(hits) do ids[i] = kept[hit.index] end
+return json.encode(ids)
 ```
+
+## Prepare text
+
+- `lexical.normalize(text [, opts])` returns a string. By default `ascii_punct = true` simplifies Unicode punctuation and special spaces and `collapse_ws = true` trims and collapses whitespace. Set `ascii_fold = true` to fold Latin accents or `lowercase = true` for Unicode lowercase.
+- `lexical.tokenize(text [, opts])` returns words. Defaults are `lowercase = true`, `ascii_fold = true`, `stopwords = false`, `min_len = 1` and `stem = false`. Length counts Unicode scalar values. Set `stem = true` for English Porter stemming.
+- `lexical.chunk(text [, opts])` returns a list of strings. Set one positive integer limit, `max_chars` (default 1200) or `max_words`. Integer `overlap` uses the same unit, starts at zero and must be smaller than the limit.
+
+## Compare short strings
+
+`lexical.similarity(a, b [, opts])` returns a score from 0 to 1. Choose `method` from `"token_dice"` (default), `"jaccard"`, `"jaro_winkler"`, `"levenshtein"` (4,096 character limit) and `"char_dice"`. Also accepts `ascii_fold`, `stopwords`, `min_len` and `stem`.
+
+`lexical.fuzzy_match(query, candidates [, opts])` returns hits with `index` and `score`, highest score first, lower index first on ties. The default `"hybrid"` takes the greater of Jaro-Winkler and token-set ratio. Other methods are `"jaro_winkler"`, `"levenshtein"`, `"token_dice"` and `"token_set"`. Defaults are `ascii_fold = true` and `threshold = 0`. Optional `top_k` limits the hits.
+
+## Rank and group documents
+
+The following six functions lowercase tokens and accept `ascii_fold` (true), `stem` (false), `stopwords` (true) and `min_len` (2). Unlike standalone tokenization, these defaults drop common English words such as "the" and single letters. For short codes use `{min_len = 1, stopwords = false}`. Thresholds range from 0 to 1 inclusive. Counts and minimum lengths must be positive integers.
+
+### `lexical.bm25(query, docs [, opts])`
+
+Returns hits with `index` and `score` in descending score order, lower index first on ties. Only scores **above** `min_score` (default 0) qualify. No matching tokens means an empty list. Set `top_k` to cap results. BM25 tuning options are `k1` (nonnegative, default 1.5) and `b` (0 to 1, default 0.75).
+
+### `lexical.excerpt(query, text_or_docs [, opts])`
+
+Splits a string into passages (`chunk_chars = 600`, `overlap = 0`) or uses each list item as one passage. Ranks with BM25 (`k1`, `b`, `min_score`), fits passages into `max_chars` (4000), and joins them in source order. Adjacent passages use `"\n\n"`. Gaps use `separator` (default `"\n\n...\n\n"`). No hits gives `""`.
+
+### Similarity across a collection
+
+These three functions compare TF-IDF vectors by cosine similarity. A document with no surviving tokens scores zero even against an identical copy. At the default thresholds both copies survive deduplication.
+
+- `lexical.similar_pairs(docs [, opts])` returns pairs with `i < j` and `score` at least `threshold` (0.25), highest first. Optional `top_k` limits the list.
+- `lexical.cluster(docs [, opts])` returns groups of indices. Defaults are `threshold = 0.28`, `linkage = "complete"` (also `"average"` or `"single"`) and `include_singletons = false`.
+- `lexical.dedup(docs [, opts])` keeps each string unless it scores at least `threshold` (0.85) against a previously kept string. Set `return_indices = true` to get original positions.
+
+### `lexical.keywords(input [, opts])`
+
+Returns entries with `term` and `score` for a string or list of strings. Defaults are `top_k = 10` and `bigrams = false`. Enable bigrams for two-word phrases.

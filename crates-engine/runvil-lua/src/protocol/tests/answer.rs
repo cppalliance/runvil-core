@@ -79,10 +79,7 @@ fn a_failed_tool_answer_keeps_the_tools_prose_and_names_coordinates_only_when_lo
     let lua = Lua::new();
     crate::error::set_prompt_file(&lua, "agents/a.md");
     let prose = "the backend refused; try another source";
-    let failure = crate::error::tool(runvil_engine_types::tools::make_tool_error(
-        ErrorCode::ToolBackend,
-        prose,
-    ));
+    let failure = crate::error::tool(Error::from_text(ErrorCode::ToolBackend, prose));
     let (envelope, retained) =
         answer_envelope(&lua, Err(failure.clone())).expect("the envelope renders");
     assert_eq!(
@@ -219,7 +216,7 @@ fn lua_with_adhoc_grab() -> Lua {
         &lua,
         &lua.globals(),
         &std::sync::Arc::new(crate::ToolSet::default()),
-        &std::sync::Arc::new(std::sync::Mutex::new(crate::Offers::default())),
+        &crate::bindings::Offers::default(),
         &crate::bindings::AdhocTools::default(),
         &crate::MessageList::default(),
     )
@@ -304,53 +301,6 @@ fn a_canceled_answer_round_trips_as_the_canceled_kind_and_retains_the_typed_erro
         ErrorCode::Canceled.prose(),
         "a cancel keeps its default prose"
     );
-}
-
-#[test]
-fn from_dispatch_classifies_by_the_declared_output_kind() {
-    use crate::ToolOutputKind;
-
-    // Plain output passes through untouched.
-    match ToolCallOutcome::from_dispatch(ToolOutputKind::Plain, "echo", "raw".to_owned()) {
-        Ok(ToolCallOutcome::Plain(text)) => assert_eq!(text, "raw"),
-        other => panic!("expected the plain passthrough, got {other:?}"),
-    }
-    // Structured output parses as JSON.
-    match ToolCallOutcome::from_dispatch(
-        ToolOutputKind::Structured,
-        "form",
-        "{\"text\":\"hi\"}".to_owned(),
-    ) {
-        Ok(ToolCallOutcome::Structured(json)) => assert_eq!(json, json!({ "text": "hi" })),
-        other => panic!("expected the structured parse, got {other:?}"),
-    }
-    // A key that `serde_json` keeps for itself is a name.
-    let reserved = r#"{"$serde_json::private::RawValue":"[1,2]"}"#;
-    match ToolCallOutcome::from_dispatch(ToolOutputKind::Structured, "form", reserved.to_owned()) {
-        Ok(ToolCallOutcome::Structured(json)) => {
-            assert_eq!(json, json!({ "$serde_json::private::RawValue": "[1,2]" }));
-        }
-        other => panic!("expected the structured parse, got {other:?}"),
-    }
-    // Invalid JSON from a structured binding is the tool's error.
-    match ToolCallOutcome::from_dispatch(ToolOutputKind::Structured, "form", "not json".to_owned())
-    {
-        Err(error) => {
-            let detail = serde_json::from_str::<serde_json::Value>("not json")
-                .expect_err("the output is not JSON");
-            let text = format!("structured tool \"form\" returned invalid JSON: {detail}");
-            assert_eq!(
-                (error.code, &error.message, &error.prose),
-                (
-                    ErrorCode::ToolOther,
-                    &format!("tool call failure: {text}"),
-                    &text
-                ),
-                "the prose names the parse failure, under a message that names the call"
-            );
-        }
-        other => panic!("expected the typed tool error, got {other:?}"),
-    }
 }
 
 #[test]

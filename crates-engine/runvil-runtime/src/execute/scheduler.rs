@@ -418,9 +418,6 @@ impl Scheduler {
         for prompt in std::iter::once(prompt).chain(prompt.linked()) {
             check_version(prompt)?;
         }
-        if let Some(refusal) = self.ctx.args_refusal() {
-            return Err(refusal.clone());
-        }
         if let Some(refusal) = self.ctx.refusal() {
             return Err(refusal.clone());
         }

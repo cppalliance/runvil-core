@@ -7,7 +7,7 @@ use std::time::Duration;
 use runvil_engine::effect::Round;
 use runvil_engine::model::{
     Completion, CompletionOptions, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo,
-    ThinkingMode, make_completion_error, phrase,
+    ThinkingMode, phrase,
 };
 use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp, ToolInfo};
 use serde_json::json;
@@ -15,6 +15,15 @@ use serde_json::json;
 use super::*;
 use crate::performers::{OfflineBroker, PieceSink};
 use crate::recorder::MemoryRecorder;
+
+async fn current_model(
+    selected: Option<&ModelId>,
+    broker: &dyn InferenceBroker,
+) -> Result<Option<ModelInfo>, Error> {
+    let empty = BTreeMap::new();
+    let (mut map, _) = resolve_run_models(selected, &empty, broker).await?;
+    Ok(map.remove(&ModelRole::Default))
+}
 
 const INSTANT: Timestamp = Timestamp::from_unix_millis(1_700_000_000_000);
 
@@ -111,7 +120,7 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
     // 2. Failed catalog fetch preserves broker's error code and prose
     let failing = ModelsBroker(|| {
         let code = ErrorCode::Transport;
-        async move { Err(make_completion_error(code, phrase(code))) }
+        async move { Err(Error::phrased(code)) }
     });
     let error = current_model(None, &failing)
         .await
@@ -179,6 +188,21 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
             Some(&json!("model_absent"))
         );
     }
+
+    // 4b. Absent role_models binding names the role in the error message
+    let mut roles = std::collections::BTreeMap::new();
+    roles.insert(
+        runvil_types::ModelRole::Strong,
+        ModelId::gateway("absent-strong").expect("valid"),
+    );
+    let role_err = super::resolve_run_models(None, &roles, &gw_broker)
+        .await
+        .expect_err("absent role model fails");
+    assert_eq!(role_err.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(
+        role_err.message,
+        "the model `gateway/absent-strong` requested for role `strong` is absent from the fetched catalog"
+    );
 
     // 5. Synchronous and in-future panics inside `models()` become `Internal` errors
     for in_future in [false, true] {

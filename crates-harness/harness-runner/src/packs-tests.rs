@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use futures_util::FutureExt as _;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{ToolCallOrigin, ToolCaller};
-use runvil_engine::make_tool_error;
 use runvil_engine::packs::RosterEntry;
 use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{Error, ErrorCode, ErrorFact};
@@ -55,7 +54,7 @@ impl Pack for Listed {
         match self.mode.as_deref() {
             Some("fails") => {
                 let reason = format!("{} will not be ready", self.name);
-                Box::pin(async move { Err(make_tool_error(ErrorCode::ToolOther, reason)) })
+                Box::pin(async move { Err(Error::from_text(ErrorCode::ToolOther, reason)) })
             }
             Some("pends") => Box::pin(std::future::pending()),
             Some("panic-polled") => Box::pin(async { panic!("the ready future breaks") }),
@@ -120,7 +119,7 @@ fn listed_tool(id: &str) -> ToolInfo {
 fn backed(backend: Option<&'static str>) -> Factory {
     Box::new(move |name: &PackId| -> Result<Arc<dyn Pack>, Error> {
         if backend.is_none() {
-            return Err(make_tool_error(
+            return Err(Error::from_text(
                 ErrorCode::ToolOther,
                 "backed needs a backend, and it was handed none",
             ));
@@ -194,7 +193,7 @@ fn linking(own: &str, linked: &[(&str, &str)]) -> Prompt {
 fn begin(host: &Packs, mut failures: BTreeMap<&'static str, String>, prompt: &Prompt) -> RunPacks {
     let (mut made, unresolved) = host.make(prompt, false);
     for item in &mut made {
-        if let Some(reason) = failures.remove(item.fqn) {
+        if let Some(reason) = failures.remove(item.info.fqn) {
             item.pack = Err(reason);
         }
     }
@@ -369,7 +368,7 @@ fn factory_refusals_and_panics_in_factory_tools_or_ready_contain_per_run_without
             info("acme/flaky"),
             move |id: &PackId| -> Result<Arc<dyn Pack>, Error> {
                 if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-                    return Err(make_tool_error(
+                    return Err(Error::from_text(
                         ErrorCode::ToolOther,
                         "flaky is down for its first run",
                     ));
@@ -410,7 +409,7 @@ fn factory_refusals_and_panics_in_factory_tools_or_ready_contain_per_run_without
         info("acme/pending"),
         move |id: &PackId| -> Result<Arc<dyn Pack>, Error> {
             if p_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Err(make_tool_error(ErrorCode::ToolOther, "down"));
+                return Err(Error::from_text(ErrorCode::ToolOther, "down"));
             }
             Ok(Arc::new(Listed {
                 name: id.clone(),

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::ModelCatalog;
-use crate::error::{Error, ErrorCode, make_completion_error, phrase};
+use crate::error::Error;
 use crate::reply::{Completion, Delta};
 use crate::request::{CompletionOptions, Message, ModelBinding};
 use crate::tool::ToolInfo;
@@ -152,14 +152,14 @@ pub trait InferenceBroker: Send + Sync {
 /// It lists an empty catalog. A run over it whose setup selects no model
 /// therefore binds none: a prompt that asks no model runs to its end, and
 /// a `models.infer` or `models.loop` fails as
-/// [`ModelRequired`](ErrorCode::ModelRequired) before a round reaches the
+/// [`ModelRequired`](crate::ErrorCode::ModelRequired) before a round reaches the
 /// broker. A run whose setup selects a valid model id ends as
-/// [`RequirementsUnmet`](ErrorCode::RequirementsUnmet), because the list
+/// [`RequirementsUnmet`](crate::ErrorCode::RequirementsUnmet), because the list
 /// lacks the selection.
 ///
 /// A round that reaches it all the same, from a broker that hands its
 /// rounds on or from code outside the Harness, fails as
-/// [`Unavailable`](ErrorCode::Unavailable) with that code's fixed phrase.
+/// [`Unavailable`](crate::ErrorCode::Unavailable) with that code's fixed phrase.
 ///
 /// It streams nothing: it answers `false` to
 /// [`supports_streaming`](InferenceBroker::supports_streaming) and leaves
@@ -187,8 +187,7 @@ impl InferenceBroker for OfflineBroker {
         _round: Round,
         _on_piece: Option<PieceSink>,
     ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        let code = ErrorCode::Unavailable;
-        Box::pin(async move { Err(make_completion_error(code, phrase(code))) })
+        Box::pin(async { Err(Error::unavailable()) })
     }
 }
 
@@ -203,6 +202,7 @@ mod tests {
 
     use super::*;
     use crate::catalog::ModelId;
+    use crate::error::ErrorCode;
     use crate::request::ModelInvocation;
 
     fn poll_ready<T>(mut future: BoxFuture<'static, T>) -> T {
@@ -241,7 +241,7 @@ mod tests {
         ))
         .expect_err("the offline broker refuses every round");
         assert_eq!(error.code, ErrorCode::Unavailable);
-        assert_eq!(error.prose, phrase(ErrorCode::Unavailable));
+        assert_eq!(error.prose, crate::error::phrase(ErrorCode::Unavailable));
     }
 
     #[test]

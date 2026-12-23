@@ -14,7 +14,6 @@
 //! model-facing text of its own. A cause's text joins the message through
 //! [`Error::with_cause`].
 
-use std::borrow::Cow;
 use std::fmt::Write as _;
 
 pub(crate) use runvil_engine_types::error::Error;
@@ -34,17 +33,6 @@ mod tests;
 /// Crate-internal result alias over [`Error`].
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
-/// An internal invariant failure that names the failure which broke the
-/// invariant after its own text, capturing the call site as [`make_internal_error`]
-/// does.
-#[track_caller]
-pub(crate) fn make_internal_with_cause_error(
-    message: impl Into<Cow<'static, str>>,
-    cause: &(dyn std::error::Error + 'static),
-) -> Error {
-    make_internal_error(message).with_cause(cause)
-}
-
 /// A prompt that declares the `runvil:` major `version`, which this build
 /// does not support, so it is refused rather than run under mismatched
 /// rules. Major 0 is the only supported major.
@@ -53,12 +41,6 @@ pub(crate) fn make_unsupported_version_error(version: u32) -> Error {
         ErrorCode::UnsupportedVersion,
         format!("unsupported runvil version: {version} (this build supports major 0)"),
     )
-}
-
-/// The environment's refusal of the prompt: `notice`, the model-readable
-/// refusal with one line per gap, is both the message and the prose.
-pub(crate) fn make_requirements_unmet_error(notice: String) -> Error {
-    Error::new(ErrorCode::RequirementsUnmet, notice.clone(), notice)
 }
 
 /// A `models.infer` or `models.loop` round that found no current model,
@@ -198,7 +180,7 @@ pub(crate) fn make_determinism_error(detail: &str) -> Error {
 /// A failure with `code` whose text, `text`, is written for the model, so
 /// it is both the message and the prose, about the tool name `name`.
 fn make_refusal_error(code: ErrorCode, text: String, name: &str) -> Error {
-    with_fact(Error::new(code, text.clone(), text), ErrorFact::Name, name)
+    with_fact(Error::from_text(code, text), ErrorFact::Name, name)
 }
 
 /// A model-facing schema that did not build for the bound tool `alias`:
@@ -335,7 +317,7 @@ pub(crate) fn make_tool_invalid_arguments_exhausted_error(
     );
     with_fact(
         with_fact(
-            Error::new(ErrorCode::ToolInvalidArguments, text.clone(), text),
+            Error::from_text(ErrorCode::ToolInvalidArguments, text),
             ErrorFact::Name,
             alias,
         ),

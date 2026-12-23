@@ -113,6 +113,22 @@ pub trait Vfs: Send {
     }
 }
 
+/// Copy a range from borrowed storage without cloning the entire file.
+pub(crate) fn copy_range(data: &[u8], offset: u64, len: u64) -> Result<Vec<u8>, VfsError> {
+    let Ok(start) = usize::try_from(offset) else {
+        return Err(VfsError::Backend {
+            message: format!("read_range offset {offset} exceeds the addressable size"),
+        });
+    };
+    let Ok(length) = usize::try_from(len) else {
+        return Err(VfsError::Backend {
+            message: format!("read_range length {len} exceeds the addressable size"),
+        });
+    };
+    let end = data.len().min(start.saturating_add(length));
+    Ok(data.get(start..end).unwrap_or_default().to_vec())
+}
+
 /// One identity's session with a backend, through which every
 /// filesystem operation runs.
 ///
@@ -139,22 +155,7 @@ pub trait VfsAccess: Send {
     /// Returns an error when the underlying read fails or the range
     /// exceeds the addressable size.
     fn read_range(&self, path: &VfsPath, offset: u64, len: u64) -> Result<Vec<u8>, VfsError> {
-        let data = self.read(path)?;
-        let Ok(start) = usize::try_from(offset) else {
-            return Err(VfsError::Backend {
-                message: format!("read_range offset {offset} exceeds the addressable size"),
-            });
-        };
-        let Ok(length) = usize::try_from(len) else {
-            return Err(VfsError::Backend {
-                message: format!("read_range length {len} exceeds the addressable size"),
-            });
-        };
-        if start >= data.len() {
-            return Ok(Vec::new());
-        }
-        let end = data.len().min(start.saturating_add(length));
-        Ok(data[start..end].to_vec())
+        copy_range(&self.read(path)?, offset, len)
     }
 
     /// Creates or overwrites the file at `path`.

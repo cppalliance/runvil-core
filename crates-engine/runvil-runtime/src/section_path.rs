@@ -538,7 +538,7 @@ pub(crate) fn library_position(key: &LibraryKey) -> Result<SectionPos> {
         .map(str::parse)
         .collect::<std::result::Result<Vec<usize>, _>>()
         .map_err(|cause| {
-            error::make_internal_with_cause_error("a library key names no section position", &cause)
+            error::make_internal_error("a library key names no section position").with_cause(&cause)
         })?;
     let index = indices
         .pop()

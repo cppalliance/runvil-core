@@ -16,7 +16,6 @@ use std::sync::Arc;
 use mlua::{Function, Lua};
 use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, SourceLoc, place};
 use runvil_engine_types::ids::TaskId;
-use runvil_engine_types::tools::make_tool_error;
 use runvil_vfs::VfsError;
 use serde_json::Value;
 
@@ -70,7 +69,7 @@ fn a_refusal_crosses_the_mlua_boundary_as_its_typed_failure() {
 
 #[test]
 fn a_tool_failure_keeps_the_tools_error_under_a_message_that_names_the_call() {
-    let mut failure = make_tool_error(ErrorCode::ToolBackend, "the backend refused");
+    let mut failure = Error::from_text(ErrorCode::ToolBackend, "the backend refused");
     failure.facts.insert(ErrorFact::Path, Value::from("a.md"));
     let error = tool(failure.clone());
     assert_eq!(error.code, ErrorCode::ToolBackend);
@@ -96,7 +95,7 @@ fn a_tool_failure_outside_the_tool_codes_is_tool_other() {
 fn tool_preserves_causes_and_passes_canceled_and_internal_through_untouched() {
     let io_err = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "connection reset");
     let with_cause =
-        make_tool_error(ErrorCode::ToolBackend, "the backend refused").with_cause(&io_err);
+        Error::from_text(ErrorCode::ToolBackend, "the backend refused").with_cause(&io_err);
     let wrapped = tool(with_cause);
     assert_eq!(wrapped.code, ErrorCode::ToolBackend);
     assert_eq!(wrapped.prose, "the backend refused");

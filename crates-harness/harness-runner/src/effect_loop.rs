@@ -134,7 +134,7 @@ use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::{Event, ReplyOrigin};
 use runvil_engine::ids::{ChainId, Provenance, TaskId};
-use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome, perform_vfs_op};
+use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact};
 use runvil_engine::{Run, Step};
 use runvil_plugin::ToolFiles;
@@ -171,7 +171,7 @@ const STALLED: &str = "the effect loop has nothing to await for a pending run";
 #[derive(Clone)]
 pub struct RunControl {
     pub(crate) cancel: CancelHandle,
-    pub(crate) stop: Arc<StopSignal>,
+    stop: Arc<StopSignal>,
     pub(crate) sends: Arc<SendQueue>,
 }
 
@@ -299,14 +299,14 @@ impl SendQueue {
     }
 
     /// Takes every queued message, oldest first, without waiting.
-    pub(crate) fn take(&self) -> Vec<String> {
+    fn take(&self) -> Vec<String> {
         std::mem::take(&mut self.lock().queued)
     }
 
     /// Ready with every queued message, oldest first, or registers `cx` to
     /// be woken by the next send. The queue is read after the
     /// registration, so a message sent between the two is never lost.
-    pub(crate) fn poll_sent(&self, cx: &mut Context<'_>) -> Poll<Vec<String>> {
+    fn poll_sent(&self, cx: &mut Context<'_>) -> Poll<Vec<String>> {
         self.waker.register(cx.waker());
         let sent = self.take();
         if sent.is_empty() {
@@ -351,7 +351,7 @@ impl fmt::Debug for SendQueue {
 /// it acts on it, before it notes the stop and drops what the stop
 /// reached.
 #[derive(Default)]
-pub(crate) struct StopSignal {
+struct StopSignal {
     raised: AtomicBool,
     waker: AtomicWaker,
 }
@@ -364,14 +364,14 @@ impl StopSignal {
     }
 
     /// Whether a stop is raised.
-    pub(crate) fn is_raised(&self) -> bool {
+    fn is_raised(&self) -> bool {
         self.raised.load(Ordering::SeqCst)
     }
 
     /// Ready while a stop is raised, or registers `cx` to be woken by the
     /// next one. The flag is checked again after the registration, so a
     /// stop raised between the two is never lost.
-    pub(crate) fn poll_raised(&self, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll_raised(&self, cx: &mut Context<'_>) -> Poll<()> {
         if self.is_raised() {
             return Poll::Ready(());
         }
@@ -384,7 +384,7 @@ impl StopSignal {
     }
 
     /// Lowers the stop.
-    pub(crate) fn lower(&self) {
+    fn lower(&self) {
         self.raised.store(false, Ordering::SeqCst);
     }
 }
@@ -1000,7 +1000,7 @@ impl Driver<'_> {
             Effect::Vfs { asker, access, op } => {
                 let call = match asker {
                     VfsAsker::Lua { .. } => {
-                        let answer = EffectAnswer::Vfs(perform_vfs_op(&access, &op));
+                        let answer = EffectAnswer::Vfs(access.perform(&op));
                         self.answer(id, provenance, answer).await?;
                         return Ok(true);
                     }

@@ -88,7 +88,6 @@ auto runvil_engine::packs::PackId: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unw
 auto runvil_engine::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::Prelude: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::RosterEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_engine::prompt::ArgsSchema: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::prompt::Frontmatter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::prompt::RoleRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::vfs::Access: !Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -180,7 +179,6 @@ derives runvil_engine::packs::PackId: Clone, Debug, Deserialize, Eq, Hash, Ord, 
 derives runvil_engine::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::packs::Prelude: Clone, Debug, Eq, PartialEq
 derives runvil_engine::packs::RosterEntry: Clone, Debug, Eq, PartialEq
-derives runvil_engine::prompt::ArgsSchema: Clone, Debug, Default, Deserialize, Eq, PartialEq
 derives runvil_engine::prompt::Frontmatter: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::prompt::RoleRequirements: Clone, Copy, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::vfs::Access: Debug
@@ -303,6 +301,7 @@ pub enum runvil_engine::vfs::VfsOp
 pub enum runvil_engine::vfs::VfsOutcome
 pub fn runvil_engine::Error::canceled() -> runvil_engine::Error
 pub fn runvil_engine::Error::empty_reply(reasoning_present: bool) -> runvil_engine::Error
+pub fn runvil_engine::Error::from_text(code: runvil_engine::ErrorCode, text: impl core::convert::Into<alloc::string::String>) -> runvil_engine::Error
 pub fn runvil_engine::Error::invalid_request(specific: impl core::fmt::Display) -> runvil_engine::Error
 pub fn runvil_engine::Error::is_canceled(&self) -> bool
 pub fn runvil_engine::Error::located_message(&self) -> alloc::string::String
@@ -329,6 +328,7 @@ pub fn runvil_engine::Run::resume(&mut self, id: runvil_engine::effect::EffectId
 pub fn runvil_engine::Run::step(&mut self) -> runvil_engine::Step
 pub fn runvil_engine::RunParams::new(seed: runvil_engine::RunSeed, started_at: runvil_engine::Timestamp) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_cancel(self, handle: runvil_engine::cancel::CancelHandle) -> runvil_engine::RunParams
+pub fn runvil_engine::RunParams::with_catalog(self, catalog: runvil_engine::model::ModelCatalog) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_limits(self, limits: runvil_engine::RunLimits) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_models(self, models: alloc::collections::btree::map::BTreeMap<runvil_engine::model::ModelRole, runvil_engine::model::ModelInfo>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_packs(self, roster: impl core::iter::traits::collect::IntoIterator<Item = (runvil_engine::packs::PackId, runvil_engine::packs::RosterEntry)>) -> runvil_engine::RunParams
@@ -405,7 +405,6 @@ pub fn runvil_engine::ids::ChainId::child(&self, index: u32) -> Self
 pub fn runvil_engine::ids::ChainId::entry(&self, index: u32) -> alloc::string::String
 pub fn runvil_engine::ids::ChainId::root() -> Self
 pub fn runvil_engine::ids::Provenance::new(task: runvil_engine::ids::TaskId, seq: u32) -> runvil_engine::ids::Provenance
-pub fn runvil_engine::make_tool_error(code: runvil_engine::ErrorCode, text: impl core::convert::Into<alloc::string::String>) -> runvil_engine::Error
 pub fn runvil_engine::markdown::write_shifted(text: &str, delta: u8, out: &mut alloc::string::String)
 pub fn runvil_engine::metrics::CallMetrics::new() -> runvil_engine::metrics::CallMetrics
 pub fn runvil_engine::metrics::CallMetrics::with_client(self, client: core::option::Option<runvil_engine::metrics::ClientTiming>) -> runvil_engine::metrics::CallMetrics
@@ -530,9 +529,7 @@ pub fn runvil_engine::model::ToolCall::id(&self) -> &str
 pub fn runvil_engine::model::ToolCall::name(&self) -> &str
 pub fn runvil_engine::model::ToolCall::thought_signature(&self) -> core::option::Option<&str>
 pub fn runvil_engine::model::ToolCall::with_thought_signature(self, thought_signature: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::ToolCall
-pub fn runvil_engine::model::make_completion_error(code: runvil_engine::ErrorCode, message: impl core::convert::Into<alloc::string::String>) -> runvil_engine::Error
 pub fn runvil_engine::model::make_context_overflow_error(prompt_tokens: core::option::Option<u32>, window: core::option::Option<u32>, message: impl core::convert::Into<alloc::string::String>) -> runvil_engine::Error
-pub fn runvil_engine::model::make_empty_reply_error(reasoning_present: bool) -> runvil_engine::Error
 pub fn runvil_engine::model::phrase(code: runvil_engine::ErrorCode) -> &'static str
 pub fn runvil_engine::packs::GlobalName::parse(s: &str) -> core::result::Result<runvil_engine::packs::GlobalName, runvil_engine::Error>
 pub fn runvil_engine::packs::PackId::contains(&self, tool: &runvil_engine::ToolId) -> bool
@@ -543,8 +540,6 @@ pub fn runvil_engine::packs::PackRef::vendor(&self) -> &str
 pub fn runvil_engine::packs::Prelude::new(pack: runvil_engine::packs::PackId, source: impl core::convert::Into<alloc::string::String>) -> runvil_engine::packs::Prelude
 pub fn runvil_engine::packs::Prelude::pack(&self) -> &runvil_engine::packs::PackId
 pub fn runvil_engine::packs::Prelude::source(&self) -> &str
-pub fn runvil_engine::prompt::ArgsSchema::as_json(&self) -> &serde_json::value::Value
-pub fn runvil_engine::prompt::Frontmatter::args(&self) -> &runvil_engine::prompt::ArgsSchema
 pub fn runvil_engine::prompt::Frontmatter::description(&self) -> &str
 pub fn runvil_engine::prompt::Frontmatter::max_tool_iterations(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_engine::prompt::Frontmatter::name(&self) -> &str
@@ -632,7 +627,6 @@ pub fn runvil_engine::vfs::VfsRefBuilder::mount(self, prefix: &str, backend: imp
 pub fn runvil_engine::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::function::Fn(runvil_engine::vfs::OpEvent<'_>) + core::marker::Send + core::marker::Sync + 'static) -> runvil_engine::vfs::VfsRefBuilder
 pub fn runvil_engine::vfs::VfsRefBuilder::policy(self, policy: impl runvil_engine::vfs::Policy + core::marker::Sync + 'static) -> runvil_engine::vfs::VfsRefBuilder
 pub fn runvil_engine::vfs::make_store_error(error: &runvil_engine::vfs::VfsError) -> runvil_engine::Error
-pub fn runvil_engine::vfs::perform_vfs_op(access: &runvil_engine::vfs::Access, op: &runvil_engine::vfs::VfsOp) -> core::result::Result<runvil_engine::vfs::VfsOutcome, runvil_engine::vfs::VfsError>
 pub mod runvil_engine::cancel
 pub mod runvil_engine::effect
 pub mod runvil_engine::event
@@ -1330,7 +1324,6 @@ pub struct runvil_engine::model::ToolCall { .. }
 pub struct runvil_engine::packs::GlobalName { /* private fields */ }
 pub struct runvil_engine::packs::PackRef { /* private fields */ }
 pub struct runvil_engine::packs::Prelude { /* private fields */ }
-pub struct runvil_engine::prompt::ArgsSchema { /* private fields */ }
 pub struct runvil_engine::prompt::Frontmatter { /* private fields */ }
 pub struct runvil_engine::prompt::RoleRequirements { /* private fields */ }
 pub struct runvil_engine::vfs::Access { /* private fields */ }

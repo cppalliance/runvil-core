@@ -16,10 +16,7 @@ use libloading::Library;
 use runvil::harness::{HostResources, PluginSource, PromptSet};
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil::{
-    BoxFuture, Error, ErrorCode, ErrorFact, Host, HostBuilder, ToolInfo, ToolOutput,
-    make_tool_error,
-};
+use runvil::{BoxFuture, Error, ErrorCode, ErrorFact, Host, HostBuilder, ToolInfo, ToolOutput};
 use serde_json::Value;
 
 use crate::support::{
@@ -89,7 +86,7 @@ impl Pack for Idle {
         _args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         Box::pin(async {
-            Err(make_tool_error(
+            Err(Error::from_text(
                 ErrorCode::ToolOther,
                 "idle answers no call",
             ))
@@ -396,9 +393,9 @@ fn host_help_reads_prelude_and_tool_notes_from_library_plugin_via_rv_pack_help()
     let host = builder().with_plugin_file(&lib).build();
 
     let index = host.help(&[]).expect("index renders");
-    assert!(index.contains("`fixture/test` (`uses: test`"));
+    assert!(index.contains("`fixture/test` (`uses: [fixture/test]`"));
     assert!(index.contains("`test/hello`"));
-    assert!(index.contains("Prelude docs: yes"));
+    assert!(index.contains("Request `test`"));
 
     let pack_md = host
         .help(&[runvil::HelpScope::from("test")])

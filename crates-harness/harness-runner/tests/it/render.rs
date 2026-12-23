@@ -15,7 +15,7 @@ use runvil_engine::Error;
 use runvil_engine::model::{Completion, CompletionResult, ToolCall};
 use runvil_plugin::{
     BoxFuture, ErrorCode, ModelInfo, Pack, PackFactory, PackId, PackInfo, PackRegistry,
-    RenderContext, ToolContext, ToolId, ToolInfo, ToolOutput, make_tool_error,
+    RenderContext, ToolContext, ToolId, ToolInfo, ToolOutput,
 };
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -237,7 +237,7 @@ impl Pack for RenderPack {
         });
         if self.fails {
             return Box::pin(async {
-                Err(make_tool_error(
+                Err(Error::from_text(
                     ErrorCode::ToolOther,
                     "no tools for this model",
                 ))

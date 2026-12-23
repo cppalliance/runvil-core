@@ -165,74 +165,35 @@ where
     }
 }
 
-/// The arguments a prompt declares: the shape of the one JSON object its
-/// caller passes it.
-///
-/// Every prompt has a declaration. A prompt whose frontmatter omits the
-/// `args` key gets the default one, an object with one optional string
-/// named `text`, and a written copy of the default equals it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArgsSchema {
-    /// The root node, whose kind is an object.
-    root: Node,
-    /// The declaration as plain JSON Schema, built once from the root.
-    json: Json,
-}
-
-impl ArgsSchema {
-    /// Returns the declaration as plain JSON Schema, ready to publish as a
-    /// tool's input schema.
-    ///
-    /// The root is `type: object`. Every object lists its `properties`,
-    /// lists `required` when it requires a field, and says
-    /// `additionalProperties: false` unless it takes fields it does not
-    /// declare.
-    #[must_use]
-    pub fn as_json(&self) -> &serde_json::Value {
-        &self.json
-    }
-
-    /// The declaration whose root is `root`.
-    fn from_root(root: Node) -> ArgsSchema {
-        let json = root.to_json();
-        ArgsSchema { root, json }
+/// A prompt without an `args` key accepts one optional string named `text`.
+pub(crate) fn default_root() -> Node {
+    let text = Node {
+        kind: Kind::String { choices: None },
+        description: Some(TEXT_DESCRIPTION.to_owned()),
+        default: None,
+    };
+    Node {
+        kind: Kind::Object(ObjectNode {
+            fields: BTreeMap::from([(TEXT_FIELD.to_owned(), text)]),
+            required: BTreeSet::new(),
+            open: false,
+        }),
+        description: None,
+        default: None,
     }
 }
 
-impl Default for ArgsSchema {
-    fn default() -> Self {
-        let text = Node {
-            kind: Kind::String { choices: None },
-            description: Some(TEXT_DESCRIPTION.to_owned()),
-            default: None,
-        };
-        ArgsSchema::from_root(Node {
-            kind: Kind::Object(ObjectNode {
-                fields: BTreeMap::from([(TEXT_FIELD.to_owned(), text)]),
-                required: BTreeSet::new(),
-                open: false,
-            }),
-            description: None,
-            default: None,
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for ArgsSchema {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        NodeSeed(Place::Root)
-            .deserialize(deserializer)
-            .map(ArgsSchema::from_root)
-    }
+/// A root must be an object. The ordinary Node deserializer reads a field.
+pub(crate) fn deserialize_root<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Node, D::Error> {
+    NodeSeed(Place::Root).deserialize(deserializer)
 }
 
 /// One node of a declaration: its type with what that type declares, its
 /// description, and its default.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Node {
+pub(crate) struct Node {
     /// The node's type and the keywords that belong to it.
     kind: Kind,
     /// The human-readable description.
@@ -310,7 +271,7 @@ struct ObjectNode {
 
 impl Node {
     /// The node as plain JSON Schema.
-    fn to_json(&self) -> Json {
+    pub(crate) fn to_json(&self) -> Json {
         let mut schema = Map::new();
         schema.insert("type".to_owned(), self.kind.word().into());
         if let Some(description) = &self.description {
@@ -839,7 +800,7 @@ impl Mismatch {
 /// Returns an `ArgsInvalid` failure with no location, whose `Reason` fact
 /// is `not_json` for text that is not JSON, and otherwise the failure of
 /// [`accept_value`].
-pub(crate) fn accept(schema: &ArgsSchema, text: &str) -> Result<Json, Error> {
+pub(crate) fn accept(schema: &Node, text: &str) -> Result<Json, Error> {
     let args: Json = serde_json::from_str(text).map_err(|cause| {
         make_args_error("not_json", None, "the arguments are not valid JSON").with_cause(&cause)
     })?;
@@ -855,7 +816,7 @@ pub(crate) fn accept(schema: &ArgsSchema, text: &str) -> Result<Json, Error> {
 /// is `not_an_object` for any JSON but an object, and `required`, `type`,
 /// `enum`, or `undeclared` for the first value that does not match, whose
 /// path is the `Name` fact.
-pub(crate) fn accept_value(schema: &ArgsSchema, mut args: Json) -> Result<Json, Error> {
+pub(crate) fn accept_value(schema: &Node, mut args: Json) -> Result<Json, Error> {
     if !args.is_object() {
         return Err(make_args_error(
             "not_an_object",
@@ -867,7 +828,7 @@ pub(crate) fn accept_value(schema: &ArgsSchema, mut args: Json) -> Result<Json, 
         ));
     }
     let mut path = String::new();
-    check(&schema.root, &mut args, &mut path, Checked::Arguments).map_err(Mismatch::into_error)?;
+    check(schema, &mut args, &mut path, Checked::Arguments).map_err(Mismatch::into_error)?;
     Ok(args)
 }
 

@@ -16,9 +16,8 @@ use super::ErrorCode::{
 };
 use super::{
     Error, ErrorCode, ErrorFact, SourceLoc, classify_http_failure, coordinates, escape_controls,
-    make_classify_http_failure_error, make_classify_stream_error, make_completion_error,
-    make_context_overflow_error, make_empty_reply_error, make_failure_error,
-    make_invalid_parts_error, phrase, place, with_fact,
+    make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
+    make_failure_error, make_invalid_parts_error, phrase, place, with_fact,
 };
 
 /// A cause with an optional cause of its own.
@@ -564,9 +563,9 @@ fn convenience_constructors_set_the_fixed_phrase_and_facts() {
         Some(&Value::from("stop"))
     );
 
-    let _ = make_completion_error(ErrorCode::Timeout, phrase(ErrorCode::Timeout));
+    let _ = Error::from_text(ErrorCode::Timeout, phrase(ErrorCode::Timeout));
     let _ = make_context_overflow_error(Some(10), Some(8), "too big");
-    let _ = make_empty_reply_error(true);
+    let _ = Error::empty_reply(true);
     let _ = make_invalid_parts_error("tool call id was blank");
 }
 

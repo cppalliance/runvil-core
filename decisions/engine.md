@@ -140,7 +140,7 @@ A `Round` holds only the id and the origin, because a caller needs only a round'
 
 ### `Effect::Vfs` is one file operation, and it says who asked
 
-The Engine issues a `Vfs` effect for each `store.*` call, and for each file request of an open tool call that the caller reports with `Run::request_file`. Its fields are `asker`, `access`, and `op`, a `VfsOp` with the operation's arguments. `asker` is a `VfsAsker`: `Lua` for a `store` call, with the id of the store that the call works on, and `Tool` for a tool's request, with the effect id of the tool call. The asker settles the files. A `store` call works on its chain's store, and `access` is the calling chain's view of that store. A tool's request works on the file system the caller gave the run, and `access` is the call's own file access. A caller performs the operation with `Access::perform`, or with `perform_vfs_op(&access, &op)`, a synchronous function that calls it ([Files and the VFS](files-and-the-vfs.md)).
+The Engine issues a `Vfs` effect for each `store.*` call, and for each file request of an open tool call that the caller reports with `Run::request_file`. Its fields are `asker`, `access`, and `op`, a `VfsOp` with the operation's arguments. `asker` is a `VfsAsker`: `Lua` for a `store` call, with the id of the store that the call works on, and `Tool` for a tool's request, with the effect id of the tool call. The asker settles the files. A `store` call works on its chain's store, and `access` is the calling chain's view of that store. A tool's request works on the file system the caller gave the run, and `access` is the call's own file access. A caller performs the operation synchronously with `access.perform(&op)` ([Files and the VFS](files-and-the-vfs.md)).
 
 A caller answers a `store` call with `EffectAnswer::Vfs`, the whole `VfsOutcome`, and the `store` call resumes with it. It answers a tool's request with `EffectAnswer::VfsReceipt`, once it has handed the whole outcome to the tool. A `VfsReceipt` is a stat, a bool, a count of entries or paths, a count of bytes, or done, and `VfsReceipt::of` makes one from an outcome. The Engine gets the receipt alone, so the bytes of a read stay with the caller and the tool. The chain goes on waiting through the answer to a tool's request, and a failure in it goes to the tool and leaves the run alone, because the chain waits on the tool call and the tool decides what a failed operation means. The view of a tool's file operation is its effect record and its answer record alone. A `store` call keeps its events.
 
@@ -263,7 +263,7 @@ Today `call_depth_exceeded` is 204, in the Lua family. The grouping and the numb
 
 `message` is the full diagnostic for logs and people, and `Display` prints it. `Error::with_cause` appends the text of each cause and skips text the message contains. The owner's rule: "Keep the full self-contained message in Display".
 
-`prose` is a second text for a model: what failed and what to do next. Each `ErrorCode` has a default prose. The field exists because a model may read any string that the system produces.
+`prose` is a second text for a model: what failed and what to do next. Each `ErrorCode` has a default prose. When one text serves both audiences, `Error::from_text(code, text)` sets both fields. A caller can then add a diagnostic cause with `Error::with_cause` without changing what the model reads. The field exists because a model may read any string that the system produces.
 
 ### One location shape describes a place in a prompt or in Rust source
 
@@ -307,7 +307,7 @@ The operations are free functions because a free function in a module outside th
 
 Code outside the Engine's private crates imports them through `runvil-engine` and `runvil-plugin`. The crates are:
 
-- `runvil-types` defines ids, events, metrics, the cancel flag, and the untrusted envelope, and re-exports `Error`, models, and futures from `gateway-types`.
+- `runvil-engine-types` defines ids, events, metrics, the cancel flag, and the untrusted envelope, and re-exports `Error`, models, and futures from `runvil-types`.
 - `runvil-vfs` is the virtual file system.
 - `runvil-markdown` reads Markdown text into blocks, writes blocks back as text, and defines the grammars that name a section and a block.
 - `runvil-lua` runs the Lua sandbox and defines the Engine globals and the request protocol.

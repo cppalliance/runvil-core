@@ -112,6 +112,7 @@ impl Db {
                 started_at.unix_millis(),
                 parent_run_id,
                 signed(replayed_records),
+                now_ms(),
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -369,7 +370,7 @@ pub(crate) fn utf8(path: &Path) -> Result<&str, JournalError> {
 
 fn open_connection(name: &str, create_schema: bool) -> Result<Option<Connection>, JournalError> {
     let memory = name == ":memory:";
-    let conn = if memory {
+    let mut conn = if memory {
         let conn = Connection::open_in_memory()?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn
@@ -388,7 +389,24 @@ fn open_connection(name: &str, create_schema: bool) -> Result<Option<Connection>
     if present < TABLES {
         conn.execute_batch(SCHEMA)?;
     }
+    ensure_wall_start(&mut conn)?;
     Ok(Some(conn))
+}
+
+/// Older journals only recorded the logical start. Keep those values for
+/// replay and fall back to them for inspection of pre-existing rows.
+fn ensure_wall_start(conn: &mut Connection) -> Result<(), JournalError> {
+    const HAS_COLUMN: &str =
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'wall_started_at')";
+    if !conn.query_row(HAS_COLUMN, [], |row| row.get::<_, bool>(0))? {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Another opener may have added it while we waited for the write lock.
+        if !tx.query_row(HAS_COLUMN, [], |row| row.get::<_, bool>(0))? {
+            tx.execute_batch("ALTER TABLE runs ADD COLUMN wall_started_at INTEGER")?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 fn open_file_connection(name: &str, create: bool) -> Result<Connection, JournalError> {
@@ -413,6 +431,7 @@ CREATE TABLE IF NOT EXISTS runs (
     model            TEXT,
     seed             TEXT    NOT NULL,
     started_at       INTEGER NOT NULL,
+    wall_started_at  INTEGER,
     ended_at         INTEGER,
     status           TEXT    CHECK (status IN ('completed', 'failed', 'canceled', 'paused')),
     result           TEXT,
@@ -462,8 +481,8 @@ const COUNT_RECORDS: &str = "SELECT count(*) FROM records WHERE run_id = ?1";
 const COUNT_STOPS: &str = "SELECT count(*) FROM stops WHERE run_id = ?1";
 
 const INSERT_RUN: &str = "INSERT INTO runs \
-    (prompt, args, model, seed, started_at, parent_run_id, replayed_records) \
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+    (prompt, args, model, seed, started_at, parent_run_id, replayed_records, wall_started_at) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
 const INSERT_RECORD: &str = "INSERT INTO records \
     (run_id, seq, task_id, task_seq, kind, effect_id, payload, answer) \
@@ -485,13 +504,13 @@ const SELECT_RUN: &str = "SELECT \
     FROM runs WHERE run_id = ?1";
 
 const SELECT_ALL_RUNS_INFO: &str = "SELECT \
-    r.run_id, r.prompt, r.args, r.model, r.started_at, r.ended_at, \
+    r.run_id, r.prompt, r.args, r.model, COALESCE(r.wall_started_at, r.started_at), r.ended_at, \
     r.status, r.result, r.parent_run_id, r.replayed_records, r.paused_at_seq, \
     (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) \
     FROM runs r ORDER BY r.run_id ASC";
 
 const SELECT_ONE_RUN_INFO: &str = "SELECT \
-    r.run_id, r.prompt, r.args, r.model, r.started_at, r.ended_at, \
+    r.run_id, r.prompt, r.args, r.model, COALESCE(r.wall_started_at, r.started_at), r.ended_at, \
     r.status, r.result, r.parent_run_id, r.replayed_records, r.paused_at_seq, \
     (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) \
     FROM runs r WHERE r.run_id = ?1";

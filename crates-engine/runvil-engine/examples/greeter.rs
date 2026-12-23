@@ -16,7 +16,6 @@ use runvil_engine::event::Event;
 use runvil_engine::model::{
     Completion, CompletionResult, ModelId, ModelInfo, ModelRole, ThinkingMode,
 };
-use runvil_engine::vfs::perform_vfs_op;
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
 use runvil_engine::{ToolCatalog, ToolId, ToolOutput};
 
@@ -48,7 +47,7 @@ pub fn answer(effect: Effect) -> EffectAnswer {
         // outcome from its caller, and the run takes the receipt. The
         // shout tool asks for no file, so no effect here takes that arm.
         Effect::Vfs { asker, access, op } => {
-            let outcome = perform_vfs_op(&access, &op);
+            let outcome = access.perform(&op);
             match asker {
                 VfsAsker::Tool { .. } => {
                     EffectAnswer::VfsReceipt(outcome.map(|outcome| VfsReceipt::of(&outcome)))

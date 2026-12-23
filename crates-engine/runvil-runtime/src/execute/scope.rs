@@ -14,10 +14,7 @@ use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::packs::PackId;
 use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
-use runvil_lua::{
-    DiscoveryTool, OfferMode, OfferedTool, RenderedTools, SectionVm, ToolBinding, ToolSet,
-    current_catalog_packs, current_dynamic_set, current_static_set, wire_name_of,
-};
+use runvil_lua::{DiscoveryTool, OfferMode, OfferedTool, RenderedTools, SectionVm, ToolBinding};
 use runvil_types::validate_tool_schema;
 use serde_json::json;
 
@@ -54,15 +51,11 @@ pub(super) struct SectionOffers {
 }
 
 impl SectionOffers {
-    /// Reads the offers `vm`'s section has made, expanded against `tool_set`.
-    ///
-    /// # Errors
-    /// Returns the expansion's error.
-    pub(super) fn read(tool_set: &ToolSet, vm: &SectionVm) -> Result<Self> {
-        let (offers, adhoc) = (vm.offers(), vm.adhoc_tools());
-        let static_tools = current_static_set(tool_set, offers, adhoc)?;
-        let dynamic_tools = current_dynamic_set(tool_set, offers, adhoc, &static_tools)?;
-        let packs = current_catalog_packs(tool_set, offers, adhoc)?;
+    /// Expands the live offers before the section freezes its tools.
+    pub(super) fn read(vm: &SectionVm) -> Result<Self> {
+        let static_tools = vm.current_static_set()?;
+        let dynamic_tools = vm.current_dynamic_set(&static_tools)?;
+        let packs = vm.current_catalog_packs()?;
         Ok(Self {
             static_tools,
             dynamic_tools,
@@ -389,7 +382,7 @@ fn bind(id: ToolId, mut tool: ToolInfo, catalog: &ToolCatalog) -> ToolBinding {
         tool.survives_stop = known.survives_stop;
         tool.changes_files = known.changes_files;
     }
-    let alias = wire_name_of(&tool).into_owned();
+    let alias = tool.effective_wire_name().into_owned();
     tool.wire_name = Some(alias.clone());
     ToolBinding::new(alias, id, Arc::new(tool))
 }

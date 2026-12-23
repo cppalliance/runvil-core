@@ -315,7 +315,7 @@ fn render(value: &Value, path: &str, offset: usize) -> SubstResult<String> {
         return Err(make_failure_error(
             "null_value",
             offset,
-            format!("missing {{{{ {} }}}}", path_preview(path)),
+            format!("{{{{ {} }}}} resolves to JSON null", path_preview(path)),
         ));
     }
     Ok(render_item(value))

@@ -2,7 +2,6 @@
 //! and shared tool set, the Engine's discovery tools, the wire name a
 //! model calls a tool by, adhoc tools, call counts, and section offers.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -64,7 +63,7 @@ impl ToolBinding {
 
     /// Sets whether an adhoc tool ends `models.loop` once its batch commits.
     #[must_use]
-    pub fn with_stop(mut self, stop: bool) -> Self {
+    pub(crate) fn with_stop(mut self, stop: bool) -> Self {
         self.stop = stop;
         self
     }
@@ -140,14 +139,6 @@ impl ToolBinding {
     pub fn changes_files(&self) -> bool {
         self.info.changes_files
     }
-}
-
-/// The name the model calls the tool `info` describes by: its `wire_name`
-/// when set, else its id with `/` and `.` turned into `_` (`web/fetch`
-/// gives `web_fetch`).
-#[must_use]
-pub fn wire_name_of(info: &ToolInfo) -> Cow<'_, str> {
-    info.effective_wire_name()
 }
 
 /// How one roster Pack stands in its run, which the caller decides.
@@ -346,7 +337,7 @@ impl AdhocTools {
     ///
     /// # Errors
     /// Returns an `Internal` failure if the entries lock was poisoned.
-    pub fn by_wire_name(&self, name: &str) -> Result<Option<ToolBinding>> {
+    pub(crate) fn by_wire_name(&self, name: &str) -> Result<Option<ToolBinding>> {
         Ok(self
             .lock()?
             .iter()
@@ -489,32 +480,8 @@ impl OfferedTool {
 /// The failure of a poisoned section offers lock.
 pub(crate) const OFFERS_POISONED: &str = "section offers lock was poisoned";
 
-/// The offers one section VM made, in call order.
-#[derive(Debug, Default)]
-pub struct Offers {
-    /// Every offer, in call order, each held once.
-    pub(crate) offers: Vec<(OfferTarget, OfferMode)>,
-}
-
-impl Offers {
-    /// Remembers an offer of the tool `id` under `mode`, unless an equal
-    /// offer is already held.
-    pub fn add_tool(&mut self, id: ToolId, mode: OfferMode) {
-        let entry = (OfferTarget::Tool(id), mode);
-        if !self.offers.contains(&entry) {
-            self.offers.push(entry);
-        }
-    }
-
-    /// Remembers an offer of the Pack `pack` under `mode`, unless an equal
-    /// offer is already held.
-    pub fn add_pack(&mut self, pack: PackId, mode: OfferMode) {
-        let entry = (OfferTarget::Pack(pack), mode);
-        if !self.offers.contains(&entry) {
-            self.offers.push(entry);
-        }
-    }
-}
+/// Unique (target, mode) pairs in the order the section offered them.
+pub(crate) type Offers = Arc<Mutex<Vec<(OfferTarget, OfferMode)>>>;
 
 /// The two sets a section entry froze at its first loop round
 /// (`models.loop`): the one record of what its model
@@ -548,7 +515,7 @@ impl RenderedTools {
     /// Returns the wire names of the `stop = true` tools in the Static Set, in
     /// Static Set order.
     #[must_use]
-    pub fn stop_tool_names(&self) -> Vec<&str> {
+    pub(crate) fn stop_tool_names(&self) -> Vec<&str> {
         self.static_set
             .iter()
             .filter(|binding| binding.stop())
@@ -574,10 +541,7 @@ mod tests {
     use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
     use serde_json::json;
 
-    use super::{
-        DiscoveryTool, RosterEntry, ToolBinding, ToolCallCounts, ToolOutputKind, ToolSet,
-        wire_name_of,
-    };
+    use super::{DiscoveryTool, RosterEntry, ToolBinding, ToolCallCounts, ToolOutputKind, ToolSet};
 
     #[test]
     fn increment_seeds_a_missing_id_and_counts_it() {
@@ -656,13 +620,13 @@ mod tests {
     #[test]
     fn a_catalog_tools_wire_name_is_its_own_when_set_and_its_default_otherwise() {
         let info = tool_info(false);
-        assert_eq!(wire_name_of(&info), "tools_fetch");
-        assert_eq!(wire_name_of(&info.with_wire_name("fetch")), "fetch");
+        assert_eq!(info.effective_wire_name(), "tools_fetch");
+        assert_eq!(info.with_wire_name("fetch").effective_wire_name(), "fetch");
         let dotted = ToolId::parse("gh/issues.list")
             .expect("the id is valid")
             .into_tool_info("List issues", json!({ "type": "object" }));
         assert_eq!(
-            wire_name_of(&dotted),
+            dotted.effective_wire_name(),
             "gh_issues_list",
             "both `/` and `.` turn into `_`"
         );

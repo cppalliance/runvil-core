@@ -172,9 +172,13 @@ impl MemoryAccess {
 
 impl VfsAccess for MemoryAccess {
     fn read(&self, path: &VfsPath) -> Result<Vec<u8>, VfsError> {
+        self.read_range(path, 0, usize::MAX as u64)
+    }
+
+    fn read_range(&self, path: &VfsPath, offset: u64, len: u64) -> Result<Vec<u8>, VfsError> {
         let tree = self.tree();
         if let Some(bytes) = tree.files.get(path.as_str()) {
-            return Ok(bytes.clone());
+            return crate::traits::copy_range(bytes, offset, len);
         }
         if tree.dirs.contains(path.as_str()) {
             return Err(VfsError::IsADirectory {
