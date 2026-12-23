@@ -17,6 +17,7 @@ use crate::packs::{Installed, Packs};
 const ENGINE_PACK_ID: &str = "engine";
 const ENGINE_PACK_FQN: &str = "runvil/engine";
 const ENGINE_LANG_TOPIC: &str = "language";
+const PRACTICES: &str = include_str!("../../../docs/practices.md");
 
 /// A slice of documentation [`Host::help`](crate::Host::help) renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,12 +26,12 @@ pub enum HelpScope<'a> {
     /// Compact master index card listing valid scopes, installed Packs,
     /// tool IDs, and approximate byte sizes.
     Index,
-    /// Complete manual: Engine language reference and every installed Pack.
+    /// Complete manual: Engine reference, authoring guide and every installed Pack.
     All,
     /// Engine prompt language reference only.
     Engine,
-    /// One installed Pack (`"web"` or `"runvil/web"`) or one tool Lua id
-    /// (`"web/fetch"`).
+    /// Authoring guide (`"practices"`), Engine topic (`"engine/tasks"`),
+    /// installed Pack (`"web"` or `"runvil/web"`) or tool Lua id (`"web/fetch"`).
     Topic(&'a str),
 }
 
@@ -88,6 +89,8 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
                 } else if let Some(installed) = find_pack(packs, topic) {
                     requested_packs.insert(installed.info.fqn);
                     resolved.push(ResolvedScope::Pack(installed));
+                } else if topic == "practices" {
+                    resolved.push(ResolvedScope::Practices);
                 } else if let Some((installed, tool)) = find_tool(packs, topic)? {
                     resolved.push(ResolvedScope::Tool(installed, tool));
                 } else {
@@ -100,6 +103,7 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
     let mut out = String::new();
     let mut emitted_all = false;
     let mut emitted_index = false;
+    let mut emitted_practices = false;
     let mut emitted_engine = false;
     let mut emitted_engine_topics: BTreeSet<&'static str> = BTreeSet::new();
     let mut emitted_packs: BTreeSet<&'static str> = BTreeSet::new();
@@ -122,6 +126,13 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
                 emitted_index = true;
                 push_section_break(&mut out);
                 write_index(packs, &mut out);
+            }
+            ResolvedScope::Practices => {
+                if !wants_all && !emitted_practices {
+                    emitted_practices = true;
+                    push_section_break(&mut out);
+                    out.push_str(PRACTICES);
+                }
             }
             ResolvedScope::Engine => {
                 if wants_all || emitted_engine {
@@ -166,6 +177,7 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
 enum ResolvedScope<'a> {
     Index,
     All,
+    Practices,
     Engine,
     EngineTopic(&'static str, &'static str),
     Pack(&'a Installed),
@@ -196,7 +208,7 @@ fn write_index(packs: &Packs, out: &mut String) {
         pack_summaries.push((installed, tools_result, prelude.is_some(), approx));
     }
 
-    let approx_all = engine_bytes + total_pack_bytes;
+    let approx_all = engine_bytes + total_pack_bytes + PRACTICES.len();
 
     let _ = writeln!(out, "# Runvil Help Index\n");
     let _ = writeln!(
@@ -206,10 +218,17 @@ fn write_index(packs: &Packs, out: &mut String) {
     let _ = writeln!(out, "## Built-in Scopes\n");
     let _ = writeln!(
         out,
-        "- `all` (~{}) - Complete manual (full `engine` reference plus every installed Pack, tool JSON schema, and prelude)",
+        "- `all` (~{}) - Complete manual including tool schemas and Pack preludes",
         format_bytes(approx_all)
     );
     let _ = writeln!(out, "- `index` - This compact scope directory");
+    if find_pack(packs, "practices").is_none() {
+        let _ = writeln!(
+            out,
+            "- `practices` (~{}) - Best practices for stages, state, model calls and replay",
+            format_bytes(PRACTICES.len())
+        );
+    }
     let _ = writeln!(
         out,
         "- `{ENGINE_PACK_FQN}` (request `engine`, built-in - never declared in `uses:`, ~{}) - Prompt language syntax (~{}) and all {} built-in Lua globals",
@@ -262,6 +281,8 @@ fn write_index(packs: &Packs, out: &mut String) {
 /// installed Pack.
 fn write_all(packs: &Packs, out: &mut String) {
     write_engine_pack(out);
+    push_section_break(out);
+    out.push_str(PRACTICES);
     out.push_str("\n---\n\n## Installed Packs\n\n");
     out.push_str(
         "Declare a Pack in frontmatter under `uses:` to require it and load its prelude.\n",
@@ -598,7 +619,10 @@ fn write_hashes(level: u8, out: &mut String) {
 /// Builds a model-readable `InvalidValue` error naming the unknown help topic
 /// and listing every valid scope on this Host.
 fn unknown_topic_error(packs: &Packs, topic: &str) -> Error {
-    let mut valid: Vec<String> = vec!["index".to_owned(), "all".to_owned(), "engine".to_owned()];
+    let mut valid = vec!["index".to_owned(), "all".to_owned(), "engine".to_owned()];
+    if find_pack(packs, "practices").is_none() {
+        valid.push("practices".to_owned());
+    }
     for installed in packs.entries() {
         valid.push(installed.id.to_string());
     }
@@ -811,6 +835,18 @@ mod tests {
         ] {
             let err = host.help(&[HelpScope::from(bad)]).unwrap_err();
             assert!(err.prose.contains(scope), "{}", err.prose);
+        }
+    }
+
+    #[test]
+    fn practices_is_listed_and_only_appears_once_in_combined_help() {
+        let host = host_with_demo();
+        assert!(host.help(&[]).unwrap().contains("`practices`"));
+        let guide = HelpScope::from("practices");
+        let text = host.help(&[guide, guide]).unwrap();
+        assert!(text.starts_with("# Best practices"));
+        for scopes in [[guide, HelpScope::All], [HelpScope::All, guide]] {
+            assert_eq!(host.help(&scopes).unwrap().matches(&text).count(), 1);
         }
     }
 
