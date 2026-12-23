@@ -8,6 +8,12 @@ Run from the repository root on Linux with Python 3.12+, the repository Rust too
 python3 scripts/bench/run.py HEAD worktree
 ```
 
+Use `--transport` to exercise the Realtime WebSocket and multipart transcription routes with scripted decoders. This requires permission to bind an ephemeral port on the loopback interface.
+
+```sh
+python3 scripts/bench/run.py --transport 312230d95 c3187e865
+```
+
 For native CPU measurements, set `RUNVIL_WHISPER_LIBRARY`, `RUNVIL_WHISPER_MODEL`, `RUNVIL_SILERO_MODEL` and `RUNVIL_WHISPER_AUDIO` to the local fixture paths described in [the pipeline guide](../../crates-speech/PIPELINE.md#testing). Use the same files on each revision.
 
 ```sh
@@ -17,12 +23,32 @@ python3 scripts/bench/run.py --native --repeats 7 HEAD worktree
 ## Measurement boundaries
 
 - One warm-up per workload precedes 31 measured iterations for scripted runs or seven for native runs. A current-thread Tokio runtime drives the local session. Setup, model loading, input generation and teardown are outside the measurement. The interim timer is set to ten minutes.
-- The first six cases enqueue ten seconds of 24 kHz mono PCM as fast as the bounded queue accepts it. Timing ends on the clear acknowledgement. These measure throughput with queued audio. Live, paced capture can have fewer adjacent chunks available for batching.
+- The first six local scripted cases enqueue ten seconds of 24 kHz mono PCM as fast as the bounded queue accepts it. Timing ends on the clear acknowledgement. These measure throughput with queued audio. Live, paced capture can have fewer adjacent chunks available for batching.
 - Borrowed PCM includes the copy needed to queue the samples. Owned input starts with prebuilt vectors and uses the borrowed API on revisions without the ownership-taking API. JSON starts with prebuilt Base64 events. Scripted runs use the loudness detector. The one-second commit includes ingestion, a scripted final decode and receipt of the expected transcript.
+- WebSocket cases send ten seconds of Base64 audio on an established connection, in 20 ms, 100 ms or single 10 s messages. The timer includes the loopback client, the server and the clear acknowledgement. Short-message timings depend heavily on scheduling.
+- Multipart cases pass a contiguous request body through the router in process. Each contains one or 100 seconds of 16 kHz mono PCM16 WAV audio. Timing includes form parsing, PCM conversion, a scripted decode and response creation. The probe checks the JSON transcript after timing. A fragmented upload still requires a buffer to assemble the file.
 - Native runs use the 11-second JFK recording converted from 16 to 24 kHz, 100 ms chunks, CPU whisper.cpp b4938, tiny.en for both roles and Silero 6.2.0. The probe checks the final transcript for “country”.
 - Separate executables measure elapsed time and process-wide Rust allocator activity. Allocation calls include zeroed allocations. Reallocations are counted separately. Bytes sum allocation sizes and positive growth on reallocation. They measure allocation traffic and exclude native C++ allocations. Peak resident memory and live heap size require separate measurements.
 
-## Results
+## Core transport results
+
+The comparison isolates the speech optimizations between `312230d95` and `c3187e865` on Linux x86-64 with six logical CPUs on a Xeon W-2125 and rustc 1.99.1. Allocator columns show medians across 31 iterations. For timings, run the two `<revision>-transport-time` binaries with argument `17` six times each, reversing their order each round. The table reports the median of the six round medians without CPU pinning.
+
+| Workload | Time (ms) | Allocation calls | Allocated bytes |
+|---|---:|---:|---:|
+| WebSocket, 20 ms | 33.24 → 33.03 | 5,021 → 1,025 | 2,164,036 → 851,748 |
+| WebSocket, 100 ms | 8.42 → 8.25 | 1,021 → 225 | 1,475,876 → 701,988 |
+| WebSocket, single block | 2.37 → 2.27 | 31 → 27 | 1,770,222 → 1,129,588 |
+| PCM16 WAV, 1 s | 0.351 → 0.174 | 63 → 62 | 198,871 → 166,835 |
+| PCM16 WAV, 100 s | 22.68 → 2.50 | 63 → 62 | 19,206,871 → 16,006,835 |
+
+The WebSocket parser shares unescaped Base64 with its frame. Blocking appends now move a pointer to the take, keeping the resampler state in one allocation. The 20 ms and 100 ms workloads allocated 61% and 52% fewer bytes. Their small timing differences varied with scheduling. A contiguous multipart upload saves one file-sized copy, and the PCM16 converter reads validated sample pairs in bulk. Native inference is outside these timings.
+
+For a separate quality check, both revisions streamed the six long-speech recordings with Silero, base.en and small.en. At live speed both passed the five-word omission check. Their transcripts varied with the timing of caption requests. In a controlled comparison using 100 ms appends, requesting a caption every two seconds of audio and waiting for pending finals between appends, the PCM samples for all 99 decoder requests were byte-identical. The decoder outputs, displayed captions and six completed transcripts matched exactly.
+
+The native JFK case with tiny.en in both roles took about 938 ms on each revision in one seven-iteration run. Timings varied across runs. GNU time measured 297,396–297,508 KiB peak resident memory across two more runs per revision in alternating order. The reduction in Rust allocations had little effect on the memory needed for the models and native decoder.
+
+## Standalone repository results
 
 Linux x86-64, Intel Xeon W-2125, six logical CPUs available, rustc 1.99.1. The revision IDs below refer to the standalone speech repository. Each table cell lists medians for the original revision `43860bd`, the initial audit fixes `7d18e15` and the optimized revision `ac21360`, in that order. The [summary CSV](results.csv) also records p95 elapsed times and reallocation counts.
 
