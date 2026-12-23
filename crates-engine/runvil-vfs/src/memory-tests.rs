@@ -31,6 +31,26 @@ fn read_returns_the_exact_bytes_stored() -> Result<(), VfsError> {
 }
 
 #[test]
+fn read_range_copies_the_requested_slice_and_preserves_read_errors() -> Result<(), VfsError> {
+    let access = seeded_session(&[("/range-only", "abcdef"), ("/dir/file", "x")])?;
+    let file = path("/range-only")?;
+    assert_eq!(access.read_range(&file, 1, 3)?, b"bcd");
+    assert_eq!(access.read_range(&file, 5, usize::MAX as u64)?, b"f");
+    assert!(access.read_range(&file, 2, 0)?.is_empty());
+    assert!(access.read_range(&file, 6, 1)?.is_empty());
+    assert!(access.read_range(&file, 7, 1)?.is_empty());
+    assert!(matches!(
+        access.read_range(&path("/dir")?, 0, 1),
+        Err(VfsError::IsADirectory { .. })
+    ));
+    assert!(matches!(
+        access.read_range(&path("/missing")?, 0, 1),
+        Err(VfsError::NotFound { .. })
+    ));
+    Ok(())
+}
+
+#[test]
 fn read_of_an_absent_path_or_directory_is_an_error() -> Result<(), VfsError> {
     let access = seeded_session(&[("/dir/f.txt", "x")])?;
     assert!(matches!(
