@@ -60,7 +60,7 @@ impl Runtime {
                     "libggml-cpu.so.0.20.2",
                 ],
                 bytes: include_bytes!("../native/linux-x86_64/libggml-cpu.so.0"),
-                digest: "f1e9183c2692a257fc2a98cdbe005ccc6c38cc129c4f3226cd171488d8240f7b",
+                digest: "22aadf1cf054c784355312f2adc2a4a8c7e16756721249b5d3f30e1ae8567ea1",
             });
         }
         None

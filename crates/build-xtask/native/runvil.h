@@ -105,11 +105,12 @@ static inline __m128 runvil_rows(__m128 a, __m128 b, __m128 c, __m128 d) {
 
 // Eight independent sums leave room for all six inputs in the 16 YMM
 // registers. Each pass visits one quarter of each 32-element group.
-// Limit the six input streams to 18 KiB so later passes can reuse them.
+// Limit the six input streams to 9 KiB to leave L1 space for a
+// second worker on the same physical core.
 static void runvil_tile_avx2(const char *x, size_t dx, const char *y, size_t dy,
                              float *out, size_t dz, size_t n) {
     __m256 sums[4][4][2];
-    const size_t block = 1536 * sizeof(ggml_fp16_t);
+    const size_t block = 768 * sizeof(ggml_fp16_t);
     for (size_t start = 0; start < n * 2; start += block) {
         const size_t end = MIN(start + block, n * 2);
         for (int i = 0; i < 4; ++i) {

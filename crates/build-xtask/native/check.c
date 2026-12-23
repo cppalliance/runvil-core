@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
            check(512, 32, 16, 1) || check(512, 33, 31, 4) || check(768, 32, 16, 4) ||
            // Check both sides of the AVX2 block boundary, including a
            // final block with just one group and a single leftover column.
-           check(1504, 8, 5, 2) || check(1536, 16, 16, 1) || check(1568, 8, 5, 2) ||
+           check(736, 8, 5, 2) || check(800, 8, 5, 2) || check(1536, 16, 16, 1) ||
            check(3072, 16, 8, 2) || check(5120, 8, 4, 1) ||
            check(65, 17, 3, 1);
 }
