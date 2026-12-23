@@ -125,6 +125,14 @@ The public client, service, and asset manager return the same `runvil_types::Err
 
 `SpeechService<Ready>::routes` and `SpeechEndpoint::routes` provide `POST /v1/audio/transcriptions` and `GET /v1/realtime?intent=transcription`. The embedding application supplies any authentication and network access policy.
 
+### Serve dictation on an application route
+
+An application such as Workshop can serve its browser directly. Keep the existing authentication, Origin and subprotocol checks in the Axum handler. After those checks, return `speech.upgrade_realtime(ws)` where `ws` is the extracted `WebSocketUpgrade`. The handler selects transcription, so the browser needs no query string. This mounts only the socket and requires no Gateway connection. The standard `routes()` handler still validates `?intent=transcription`.
+
+Use a clone of `SpeechEndpoint::new()` as handler state while loading in the background. On a blocking thread, call `load_initial` once with a closure that returns `SpeechConfig::pinned(&store, Runtime::for_host()?, None, &cancel).map(Some)`. The endpoint returns HTTP 503 until both models are ready. Its sockets and in-process sessions share eight slots. A full endpoint returns HTTP 429 before upgrading.
+
+Cancel the loading token when the application exits and await `shutdown_async()`. Shutdown closes active sockets with code 1001. It does not wait for outstanding HTTP handshakes or provisioning callbacks. Join the loading task separately.
+
 ### Batch requests and error handling
 
 Post a multipart `file` and `model` to `/v1/audio/transcriptions`. Use a nonempty 16 kHz mono WAV with finite samples. The file limit is 25 MiB and the whole request limit is 26 MiB. Exceeding either returns HTTP 413. Two uploads can be active per service. Retry HTTP 429 after a delay if the upload slots or decoder queue are full.
@@ -137,7 +145,11 @@ For Realtime connections, `RealtimeClient::connect` exposes HTTP refusals throug
 
 The manager selects a published whisper.cpp **b4938** runtime for the platform, and pins Whisper **base.en**, Whisper **small.en**, and Silero VAD **6.2.0**. Linux and Windows x86-64 have separate CUDA builds. A caller can request one with `Runtime::cuda_for_host()` on a compatible machine.
 
-Pass an application-owned cache directory to `AssetStore`. It stages files in that directory, verifies SHA-256, and publishes complete installations by renaming the staged directory. Runtime cache hits verify extracted libraries against their pins. On Linux x86-64, Windows x86-64 and Apple Silicon, the standard runtime combines the released Whisper archive with a [bundled ggml CPU library](runvil-speech-assets/native/README.md). Its cache key includes both digests. CPU library upgrades can reuse a verified archive offline and leave previous installations intact. Gateway can seed the installation from its previous cache after verifying those bytes against the same pins.
+Pass an application-owned cache directory to `AssetStore`. To reuse the dictation and doctor cache, pass the path from `AssetStore::default_root()` to `AssetStore::new`. An empty `RUNVIL_SPEECH_CACHE` or a missing home directory without an override returns `ErrorCode::InvalidPath`.
+
+A download can run for longer than a minute while data arrives. A 60-second read timeout stops a stalled transfer. Cancelling the token interrupts a pending HTTP request or body read and discards the staged installation.
+
+The asset manager stages files in the cache, verifies SHA-256, and publishes complete installations by renaming the staged directory. Runtime cache hits verify extracted libraries against their pins. On Linux x86-64, Windows x86-64 and Apple Silicon, the standard runtime combines the released Whisper archive with a [bundled ggml CPU library](runvil-speech-assets/native/README.md). Its cache key includes both digests. CPU library upgrades can reuse a verified archive offline and leave previous installations intact. Gateway can seed the installation from its previous cache after verifying those bytes against the same pins.
 
 ## Development checks
 

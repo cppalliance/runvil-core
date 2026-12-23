@@ -14,7 +14,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use futures_util::StreamExt as _;
+use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::sync::mpsc;
 
 use super::Session;
@@ -22,7 +22,7 @@ use super::Session;
 use super::item::FinalizationError;
 use super::local::{OpenSessionError, RealtimeSession};
 use super::query;
-use super::registry::{RegisterError, SessionRegistry};
+use super::registry::{RegisterError, SessionRegistration, SessionRegistry};
 use super::result_mailbox::MailboxError;
 use super::session::SessionError;
 use super::wire::{ClientError, ClientEvent, ServerEvent, parse_client_event};
@@ -31,13 +31,6 @@ use crate::generation::{GenerationLease, GenerationState};
 use crate::take::TakeFailure;
 
 const SEND_DEADLINE: Duration = Duration::from_millis(500);
-
-#[derive(Clone, Debug)]
-struct RouteState {
-    generation: GenerationState,
-    sessions: SessionRegistry,
-    policy: RoutePolicy,
-}
 
 #[cfg(feature = "test-fixtures")]
 #[derive(Clone, Copy, Debug)]
@@ -123,30 +116,34 @@ impl RoutePolicy {
     }
 }
 
-pub(crate) fn routes(
-    generation: GenerationState,
-    sessions: SessionRegistry,
-    policy: RoutePolicy,
-) -> Router {
+pub(crate) fn routes(endpoint: crate::SpeechEndpoint) -> Router {
     Router::new()
         .route("/v1/realtime", get(upgrade))
-        .with_state(RouteState {
-            generation,
-            sessions,
-            policy,
-        })
+        .with_state(endpoint)
 }
 
 async fn upgrade(
-    State(state): State<RouteState>,
+    State(endpoint): State<crate::SpeechEndpoint>,
     uri: Uri,
     websocket: WebSocketUpgrade,
 ) -> Response {
     if query::validate(uri.query()).is_err() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let (session, generation) = match admit(&state.generation, &state.sessions) {
-        Ok(admitted) => admitted,
+    endpoint.upgrade_realtime(websocket)
+}
+
+pub(crate) fn upgrade_realtime(
+    state: &GenerationState,
+    registry: &SessionRegistry,
+    policy: RoutePolicy,
+    websocket: WebSocketUpgrade,
+) -> Response {
+    // Reserve capacity before returning 101, but never keep the runtime alive
+    // waiting for the HTTP server to complete an upgrade. Shutdown can run
+    // while middleware still holds the response. Publication is one-shot.
+    let registration = match admit(state, registry) {
+        Ok((registration, _)) => registration,
         Err(OpenSessionError::Unavailable) => {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -155,23 +152,21 @@ async fn upgrade(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let policy = state.policy.clone();
-    websocket
-        .on_upgrade(move |socket| {
-            run_session(
-                Transport::Socket(Box::new(socket)),
-                session,
-                generation,
-                policy,
-            )
-        })
-        .into_response()
+    let state = state.clone();
+    websocket.on_upgrade(move |socket| async move {
+        let mut transport = Transport::Socket(Box::new(socket));
+        if let Some(generation) = state.active() {
+            run_session(transport, registration, generation, policy).await;
+        } else {
+            transport.shutdown(&policy).await;
+        }
+    })
 }
 
 fn admit(
     state: &GenerationState,
     registry: &SessionRegistry,
-) -> Result<(Session, GenerationLease), OpenSessionError> {
+) -> Result<(SessionRegistration, GenerationLease), OpenSessionError> {
     let generation = state
         .active()
         .filter(GenerationLease::has_final_pass)
@@ -179,10 +174,7 @@ fn admit(
     let registration = registry
         .register()
         .map_err(|RegisterError::AtCapacity| OpenSessionError::AtCapacity)?;
-    Ok((
-        Session::new(registration, Some(generation.clone())),
-        generation,
-    ))
+    Ok((registration, generation))
 }
 
 pub(crate) fn open_local(
@@ -191,7 +183,7 @@ pub(crate) fn open_local(
     policy: RoutePolicy,
 ) -> Result<RealtimeSession, OpenSessionError> {
     let runtime = tokio::runtime::Handle::try_current().map_err(OpenSessionError::NoRuntime)?;
-    let (session, generation) = admit(state, registry)?;
+    let (registration, generation) = admit(state, registry)?;
     let (commands, incoming) = mpsc::channel(8);
     let (outgoing, events) = mpsc::channel(8);
     runtime.spawn(run_session(
@@ -200,7 +192,7 @@ pub(crate) fn open_local(
             outgoing,
             pending: VecDeque::new(),
         },
-        session,
+        registration,
         generation,
         policy,
     ));
@@ -234,6 +226,14 @@ enum Transport {
 }
 
 impl Transport {
+    async fn shutdown(&mut self, policy: &RoutePolicy) {
+        let close = CloseFrame {
+            code: close_code::AWAY,
+            reason: "speech service shutting down".into(),
+        };
+        send_message(self, Message::Close(Some(close)), policy).await;
+    }
+
     async fn recv(&mut self) -> Option<Incoming> {
         match self {
             Self::Socket(socket) => socket.next().await?.ok().map(Incoming::Wire),
@@ -293,10 +293,11 @@ impl Transport {
 
 async fn run_session(
     mut socket: Transport,
-    mut session: Session,
+    registration: SessionRegistration,
     generation: GenerationLease,
     policy: RoutePolicy,
 ) {
+    let mut session = Session::new(registration, Some(generation.clone()));
     if !send_event(&mut socket, &session.created_event(), &policy).await {
         return;
     }
@@ -315,8 +316,7 @@ async fn run_session(
         tokio::select! {
             biased;
             () = generation.cancelled() => {
-                // The one runtime is shutting down; the server drain closes
-                // the socket.
+                socket.shutdown(&policy).await;
                 return;
             }
             _ = completions.tick(), if session.needs_completion_tick() => {
@@ -371,7 +371,7 @@ async fn run_session(
     }
 }
 
-/// Ends a session the gateway cannot continue. The client gets a
+/// Ends a session the speech service cannot continue. The client gets a
 /// `server_error` event naming the cause and then a close frame with code
 /// 1011, and the end is logged once at error level.
 async fn end_session(
@@ -385,7 +385,7 @@ async fn end_session(
     if send_client_error(socket, session, client_error, policy).await {
         let close = CloseFrame {
             code: close_code::ERROR,
-            reason: "the gateway ended the session".into(),
+            reason: "speech session ended".into(),
         };
         send_message(socket, Message::Close(Some(close)), policy).await;
     }
@@ -422,9 +422,16 @@ async fn handle_message(
             )
             .await
         }
-        Message::Ping(payload) => send_message(socket, Message::Pong(payload), policy).await,
+        Message::Ping(_) | Message::Close(_) => {
+            // Tungstenite queues the automatic reply on read. Flush it before
+            // dropping a closing socket or waiting for the next client event.
+            let Transport::Socket(socket) = socket else {
+                unreachable!("control frames only arrive over WebSockets")
+            };
+            let flushed = send_bounded(async { socket.flush().await.is_ok() }, policy).await;
+            flushed && matches!(message, Message::Ping(_))
+        }
         Message::Pong(_) => true,
-        Message::Close(_) => false,
     }
 }
 

@@ -95,7 +95,16 @@ impl SpeechService<Ready> {
     /// Returns an error if the final model or Tokio runtime is unavailable
     /// or if the session limit has been reached.
     pub fn open_session(&self) -> Result<RealtimeSession, Error> {
-        self.endpoint.open_local_session()
+        self.endpoint.open_session()
+    }
+
+    /// Accepts a transcription WebSocket after the application checks the request.
+    /// See [`SpeechEndpoint::upgrade_realtime`] for admission and request policy.
+    pub fn upgrade_realtime(
+        &self,
+        websocket: axum::extract::ws::WebSocketUpgrade,
+    ) -> axum::response::Response {
+        self.endpoint.upgrade_realtime(websocket)
     }
 
     /// Returns the transcription and Realtime routes.

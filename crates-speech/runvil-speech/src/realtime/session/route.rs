@@ -29,9 +29,8 @@ impl Session {
         self.ids.event()
     }
 
-    /// Logs once, at error level, that the gateway ended this session. The
-    /// fields are ids, the error code and sample ranges; the line carries
-    /// no transcript text and no audio.
+    /// Logs once, at error level, that the speech service ended this session.
+    /// Keep transcript text and audio out of the log.
     pub(crate) fn log_end(&self, code: &str, error: &SessionError) {
         let retained = self
             .input
@@ -45,7 +44,7 @@ impl Session {
             retained_start = retained.as_ref().map(|range| range.start),
             retained_end = retained.as_ref().map(|range| range.end),
             last_interim_end = self.last_interim_end,
-            "the gateway ended a realtime session"
+            "speech service ended a realtime session"
         );
     }
 

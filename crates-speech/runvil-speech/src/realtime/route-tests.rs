@@ -41,8 +41,9 @@ async fn a_ready_interim_error_does_not_reject_the_commit() {
     interim.push_error("caption failed");
     let factory = ScriptedModelFactory::new(interim).with_final(ScriptedDecoder::new());
     let service = scripted_service(factory, 15, 500).expect("start service");
-    let (mut session, _lease) =
+    let (registration, lease) =
         admit(&service.state, &SessionRegistry::default()).expect("session");
+    let mut session = super::Session::new(registration, Some(lease));
     let (_, incoming) = mpsc::channel(1);
     let (outgoing, mut events) = mpsc::channel(8);
     let mut socket = Transport::Local {

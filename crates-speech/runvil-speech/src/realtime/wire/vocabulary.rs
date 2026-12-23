@@ -139,11 +139,10 @@ impl ClientError {
     }
 
     /// Turns this error into the `server_error` that tells a client the
-    /// gateway ended its session, replacing the message with one naming
-    /// `cause`.
+    /// speech service ended its session and names the cause.
     pub(in crate::realtime) fn into_session_end(mut self, cause: &str) -> Self {
         self.kind = "server_error";
-        self.message = format!("The gateway ended the session: {cause}");
+        self.message = format!("Speech session ended. {cause}");
         self
     }
 }

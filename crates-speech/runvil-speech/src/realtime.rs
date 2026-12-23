@@ -19,5 +19,5 @@ pub(crate) use registry::{MAX_ACTIVE_REALTIME_SESSIONS, SessionRegistry};
 pub(crate) use result_mailbox::ItemResult;
 #[cfg(feature = "test-fixtures")]
 pub(crate) use route::ForcedPrecommitFailure;
-pub(crate) use route::{RoutePolicy, open_local, routes};
+pub(crate) use route::{RoutePolicy, open_local, routes, upgrade_realtime};
 pub(crate) use session::Session;

@@ -200,7 +200,7 @@ impl SpeechEndpoint {
     }
 
     /// Makes the Realtime completion pass fail as soon as a session holds a
-    /// committed item, for tests of gateway-ended sessions.
+    /// committed item, to test how a session ends on failure.
     #[cfg(feature = "test-fixtures")]
     pub fn fail_realtime_finish_ready(&mut self) {
         self.realtime_policy.force_finish_ready_failure();
@@ -220,26 +220,39 @@ impl SpeechEndpoint {
     /// # Errors
     /// Returns an error when the model pair is unavailable, the session
     /// limit has been reached, or the caller is outside a Tokio runtime.
-    #[cfg(feature = "test-fixtures")]
     pub fn open_session(&self) -> Result<crate::RealtimeSession, Error> {
-        self.open_local_session()
-    }
-
-    pub(crate) fn open_local_session(&self) -> Result<crate::RealtimeSession, Error> {
         crate::realtime::open_local(&self.state, &self.sessions, self.realtime_policy.clone())
             .map_err(Into::into)
     }
 
-    /// Returns the batch and Realtime Gateway routes.
+    /// Accepts an Axum WebSocket upgrade for transcription on an application route.
+    ///
+    /// The caller checks authentication, Origin, subprotocols and any query
+    /// parameters first. The route itself selects transcription. No
+    /// `intent` parameter is required here. The standard [`Self::routes`]
+    /// handler still requires `?intent=transcription`.
+    ///
+    /// Returns HTTP 503 while the model pair is unavailable or HTTP 429
+    /// when all session slots are occupied. Accepted sockets share the same
+    /// session limit and shutdown as [`Self::open_session`].
+    pub fn upgrade_realtime(
+        &self,
+        websocket: axum::extract::ws::WebSocketUpgrade,
+    ) -> axum::response::Response {
+        crate::realtime::upgrade_realtime(
+            &self.state,
+            &self.sessions,
+            self.realtime_policy.clone(),
+            websocket,
+        )
+    }
+
+    /// Returns the batch and Realtime routes.
     ///
     /// Each endpoint admits two batch uploads at a time through worker
     /// retirement. Additional batch requests receive HTTP 429.
     pub fn routes(&self) -> axum::Router {
-        crate::batch::routes(self.state.clone()).merge(crate::realtime::routes(
-            self.state.clone(),
-            self.sessions.clone(),
-            self.realtime_policy.clone(),
-        ))
+        crate::batch::routes(self.state.clone()).merge(crate::realtime::routes(self.clone()))
     }
 }
 

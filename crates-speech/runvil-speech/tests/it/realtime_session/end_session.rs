@@ -1,10 +1,16 @@
-//! A Realtime session the gateway must end is reported to the client and
-//! logged once, without transcript text.
+//! WebSocket admission, transcription and session termination.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::Router;
+use axum::extract::State;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::http::StatusCode;
+use axum::routing::get;
 use futures_util::{SinkExt as _, StreamExt as _};
 use runvil_speech::test_fixtures::{ScriptedDecoder, ScriptedModelFactory, scripted_service};
+use runvil_speech::{ErrorCode, SpeechEndpoint};
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -61,8 +67,21 @@ async fn next_of_type(socket: &mut Socket, expected: &str) -> Value {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the loopback server must bind before making requests"
+)]
+async fn serve(routes: Router) -> (SocketAddr, tokio::task::JoinHandle<std::io::Result<()>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test server binds");
+    let address = listener.local_addr().expect("the server has an address");
+    let server = tokio::spawn(axum::serve(listener, routes).into_future());
+    (address, server)
+}
+
 #[tokio::test]
-async fn a_gateway_ended_session_logs_one_error_line_without_transcript_text() {
+async fn a_failed_session_logs_one_error_line_without_transcript_text() {
     let (logs, _logs_guard) = capture_debug_logs();
     let interim = ScriptedDecoder::new();
     interim.push_text(CAPTION_WORDS);
@@ -75,11 +94,7 @@ async fn a_gateway_ended_session_logs_one_error_line_without_transcript_text() {
     )
     .expect("scripted generation starts");
     service.fail_realtime_finish_ready();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the test server binds");
-    let address = listener.local_addr().expect("the server has an address");
-    let server = tokio::spawn(axum::serve(listener, service.routes()).into_future());
+    let (address, server) = serve(service.routes()).await;
     let (mut socket, _) = tokio_tungstenite::connect_async(format!(
         "ws://{address}/v1/realtime?intent=transcription"
     ))
@@ -118,10 +133,17 @@ async fn a_gateway_ended_session_logs_one_error_line_without_transcript_text() {
 
     let error = next_of_type(&mut socket, "error").await;
     assert_eq!(error["error"]["type"], "server_error", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Speech session ended.")),
+        "{error}"
+    );
     let Message::Close(Some(frame)) = next_frame(&mut socket).await else {
         panic!("the error event is followed by a close frame with a code");
     };
     assert_eq!(u16::from(frame.code), 1011, "{frame:?}");
+    assert_eq!(frame.reason.as_str(), "speech session ended");
 
     let lines = logs.lines_containing("ERROR");
     let [line] = lines.as_slice() else {
@@ -138,4 +160,137 @@ async fn a_gateway_ended_session_logs_one_error_line_without_transcript_text() {
     );
     server.abort();
     service.shutdown();
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "a refused upgrade must report its HTTP status"
+)]
+async fn refused(address: SocketAddr, route: &str, expected: StatusCode) {
+    let error = tokio_tungstenite::connect_async(format!("ws://{address}{route}"))
+        .await
+        .expect_err("upgrade refused");
+    let tokio_tungstenite::tungstenite::Error::Http(response) = error else {
+        panic!("expected an HTTP response, got {error}");
+    };
+    assert_eq!(response.status(), expected);
+}
+
+#[tokio::test]
+async fn application_upgrade_shares_admission_and_transcribes_without_a_gateway() {
+    let decoder = ScriptedDecoder::new();
+    decoder.push_text("Local dictation");
+    let service = scripted_service(
+        ScriptedModelFactory::new(ScriptedDecoder::new()).with_final(decoder),
+        15,
+        600_000,
+    )
+    .expect("start scripted service");
+    let app = Router::new()
+        .route(
+            "/dictate",
+            get(
+                |State(speech): State<SpeechEndpoint>, ws: WebSocketUpgrade| async move {
+                    speech.upgrade_realtime(ws)
+                },
+            ),
+        )
+        .with_state(service.clone())
+        .merge(service.routes());
+    let (address, server) = serve(app).await;
+    refused(address, "/v1/realtime", StatusCode::BAD_REQUEST).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/dictate"))
+        .await
+        .expect("application selects transcription");
+    assert_eq!(next_event(&mut socket).await["type"], "session.created");
+
+    let sessions: Vec<_> = (1..super::SESSION_CAPACITY)
+        .map(|_| service.open_session().expect("remaining session slot"))
+        .collect();
+    assert_eq!(
+        service.open_session().expect_err("full").code,
+        ErrorCode::Overloaded
+    );
+    for route in ["/dictate", "/v1/realtime?intent=transcription"] {
+        refused(address, route, StatusCode::TOO_MANY_REQUESTS).await;
+    }
+    drop(sessions);
+
+    send(
+        &mut socket,
+        serde_json::from_str(&update("", true)).expect("session update"),
+    )
+    .await;
+    assert_eq!(next_event(&mut socket).await["type"], "session.updated");
+    send(
+        &mut socket,
+        serde_json::json!({
+            "type": "input_audio_buffer.append", "audio": encoded(&vec![16_384; 24_000])
+        }),
+    )
+    .await;
+    send(
+        &mut socket,
+        serde_json::json!({"type": "input_audio_buffer.commit"}),
+    )
+    .await;
+    let receipt = next_event(&mut socket).await;
+    assert_eq!(receipt["type"], "input_audio_buffer.committed");
+    let completion = next_of_type(
+        &mut socket,
+        "conversation.item.input_audio_transcription.completed",
+    )
+    .await;
+    assert_eq!(completion["item_id"], receipt["item_id"]);
+    assert_eq!(completion["transcript"], "Local dictation");
+
+    socket
+        .send(Message::Ping(b"live".to_vec().into()))
+        .await
+        .expect("send ping");
+    assert_eq!(
+        next_frame(&mut socket).await,
+        Message::Pong(b"live".to_vec().into())
+    );
+    socket.close(None).await.expect("send close");
+    assert!(matches!(next_frame(&mut socket).await, Message::Close(_)));
+    service.shutdown_async().await.expect("stop service");
+    refused(address, "/dictate", StatusCode::SERVICE_UNAVAILABLE).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn shutdown_does_not_wait_for_an_unpublished_upgrade_response() {
+    let service = scripted_service(
+        ScriptedModelFactory::new(ScriptedDecoder::new()).with_final(ScriptedDecoder::new()),
+        15,
+        500,
+    )
+    .expect("start scripted service");
+    let app = Router::new()
+        .route(
+            "/dictate",
+            get(
+                |State(speech): State<SpeechEndpoint>, ws: WebSocketUpgrade| async move {
+                    let response = speech.upgrade_realtime(ws);
+                    // Until this handler returns, Axum cannot finish the upgrade.
+                    tokio::time::timeout(FRAME_DEADLINE, speech.shutdown_async())
+                        .await
+                        .expect("shutdown does not depend on the handshake")
+                        .expect("workers stop");
+                    response
+                },
+            ),
+        )
+        .with_state(service.clone());
+    let (address, server) = serve(app).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/dictate"))
+        .await
+        .expect("upgrade response released after shutdown");
+    assert!(!service.status().ready());
+    let Message::Close(Some(frame)) = next_frame(&mut socket).await else {
+        panic!("the service closes the socket without starting a session");
+    };
+    assert_eq!(u16::from(frame.code), 1001);
+    server.abort();
 }
