@@ -4,10 +4,12 @@ use super::*;
 use crate::test_fixtures::{SCRIPTED_SILERO_MODEL, ScriptedSilero};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use futures_util::StreamExt as _;
 use runvil_speech_engine::DecodeMode;
 use runvil_speech_engine::test_fixtures::{
     ScriptedDecoder, ScriptedDetector, ScriptedModelFactory,
 };
+use std::io::Cursor;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
@@ -360,4 +362,74 @@ async fn a_large_rejected_field_has_a_bounded_diagnostic() {
     let message = body["error"]["message"].as_str().expect("diagnostic");
     assert!(message.starts_with("unknown model é"));
     assert!(message.len() < 1024);
+}
+
+#[test]
+fn pcm16_normalization_matches_every_sample_and_stops_at_the_data_boundary() {
+    let pcm: Vec<_> = (i16::MIN..=i16::MAX).collect();
+    let mut bytes = wav(&pcm);
+    bytes.extend_from_slice(b"JUNK\x04\0\0\0tail");
+    let (decoded, _) = decode_wav(&bytes).unwrap();
+    assert_eq!(decoded.len(), pcm.len());
+    for (sample, value) in pcm.into_iter().zip(decoded) {
+        assert_eq!(value.to_bits(), (f32::from(sample) / 32_768.0).to_bits());
+    }
+}
+
+#[test]
+fn pcm16_checks_header_and_data_before_allocating_the_full_clip() {
+    assert!(matches!(
+        decode_wav(&wav(&[])),
+        Err(SpeechError::EmptyAudio)
+    ));
+    let mut bytes = wav(&[1, 2]);
+    bytes.pop();
+    assert!(matches!(
+        decode_wav(&bytes),
+        Err(SpeechError::InvalidAudio(_))
+    ));
+
+    let mut padded = wav(&[1, 2]);
+    padded[28..32].copy_from_slice(&64_000_u32.to_le_bytes());
+    padded[32..34].copy_from_slice(&4_u16.to_le_bytes());
+    assert!(matches!(
+        decode_wav(&padded),
+        Err(SpeechError::InvalidAudio(_))
+    ));
+}
+
+#[tokio::test]
+async fn multipart_chunks_can_split_the_wav_header_and_pcm_samples() {
+    let (state, decoder) = guided_generation();
+    decoder.push_text("hello");
+    let (boundary, body) = multipart_body(&wav(&[1, -2, 3, -4]), &[("model", "scripted-interim")]);
+    let chunks = body
+        .chunks(3)
+        .map(|chunk| Ok::<_, std::io::Error>(Bytes::copy_from_slice(chunk)))
+        .collect::<Vec<_>>();
+    let response = routes(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/audio/transcriptions")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from_stream(futures_util::stream::iter(chunks).then(
+                    |chunk| async move {
+                        tokio::task::yield_now().await;
+                        chunk
+                    },
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        decoder.requests()[0].samples(),
+        &[1.0, -2.0, 3.0, -4.0].map(|s| s / 32_768.0)
+    );
+    state.shutdown();
 }

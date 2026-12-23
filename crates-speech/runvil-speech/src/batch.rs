@@ -1,10 +1,10 @@
 //! OpenAI-compatible multipart transcription handling.
 
-use std::io::Cursor;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-use axum::extract::multipart::MultipartRejection;
+use axum::body::Bytes;
+use axum::extract::multipart::{Field, MultipartRejection};
 use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -42,7 +42,7 @@ enum ResponseFormat {
 
 #[derive(Debug)]
 struct TranscriptionForm {
-    file: Vec<u8>,
+    file: Bytes,
     model: String,
     prompt: String,
     format: ResponseFormat,
@@ -142,22 +142,13 @@ async fn parse_form(mut multipart: Multipart) -> Result<TranscriptionForm, Speec
     let mut model = None;
     let mut prompt = String::new();
     let mut format = ResponseFormat::Json;
-    while let Some(mut field) = multipart
+    while let Some(field) = multipart
         .next_field()
         .await
         .map_err(SpeechError::Multipart)?
     {
         match field.name().unwrap_or_default() {
-            "file" => {
-                let mut bytes = Vec::new();
-                while let Some(chunk) = field.chunk().await.map_err(SpeechError::Multipart)? {
-                    if bytes.len().saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
-                        return Err(SpeechError::FileTooLarge);
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                file = Some(bytes);
-            }
+            "file" => file = Some(file_bytes(field).await?),
             "model" => model = Some(field_text(field).await?),
             "language" => {
                 let value = field_text(field).await?;
@@ -210,7 +201,31 @@ async fn parse_form(mut multipart: Multipart) -> Result<TranscriptionForm, Speec
     })
 }
 
-async fn field_text(field: axum::extract::multipart::Field<'_>) -> Result<String, SpeechError> {
+/// Keep a contiguous multipart field as-is. Only assemble a new
+/// buffer when a second chunk arrives.
+async fn file_bytes(mut field: Field<'_>) -> Result<Bytes, SpeechError> {
+    let Some(first) = field.chunk().await.map_err(SpeechError::Multipart)? else {
+        return Ok(Bytes::new());
+    };
+    if first.len() > MAX_AUDIO_BYTES {
+        return Err(SpeechError::FileTooLarge);
+    }
+    let Some(second) = field.chunk().await.map_err(SpeechError::Multipart)? else {
+        return Ok(first);
+    };
+    let mut file = Vec::from(first);
+    let mut next = Some(second);
+    while let Some(chunk) = next {
+        if file.len().saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
+            return Err(SpeechError::FileTooLarge);
+        }
+        file.extend_from_slice(&chunk);
+        next = field.chunk().await.map_err(SpeechError::Multipart)?;
+    }
+    Ok(file.into())
+}
+
+async fn field_text(field: Field<'_>) -> Result<String, SpeechError> {
     field.text().await.map_err(SpeechError::Multipart)
 }
 
@@ -220,14 +235,38 @@ async fn field_text(field: axum::extract::multipart::Field<'_>) -> Result<String
 )]
 fn decode_wav(bytes: &[u8]) -> Result<(Vec<f32>, f64), SpeechError> {
     const SAMPLE_RATE_U32: u32 = 16_000;
-    let mut reader =
-        hound::WavReader::new(Cursor::new(bytes)).map_err(SpeechError::InvalidAudio)?;
+    let mut reader = hound::WavReader::new(bytes).map_err(SpeechError::InvalidAudio)?;
     let spec = reader.spec();
     if spec.channels != 1 || spec.sample_rate != SAMPLE_RATE_U32 {
         return Err(SpeechError::UnsupportedAudio {
             sample_rate: spec.sample_rate,
             channels: spec.channels,
         });
+    }
+    if spec.sample_format == hound::SampleFormat::Int && spec.bits_per_sample == 16 {
+        // A successful first read also verifies the container width.
+        // Extensible WAV can store fewer valid bits than the block size.
+        let count = reader.len() as usize;
+        let first = reader
+            .samples::<i16>()
+            .next()
+            .ok_or(SpeechError::EmptyAudio)?
+            .map_err(SpeechError::InvalidAudio)?;
+        let (pairs, _) = reader.into_inner().as_chunks::<2>();
+        let remaining =
+            pairs
+                .get(..count - 1)
+                .ok_or(SpeechError::InvalidAudio(hound::Error::FormatError(
+                    "truncated PCM16 data",
+                )))?;
+        let mut samples = Vec::with_capacity(count);
+        samples.push(f32::from(first) / 32_768.0);
+        samples.extend(
+            remaining
+                .iter()
+                .map(|&pair| f32::from(i16::from_le_bytes(pair)) / 32_768.0),
+        );
+        return Ok((samples, count as f64 / EnginePolicy::SAMPLE_RATE as f64));
     }
     // The WAV header can advertise more samples than the upload holds.
     let width = usize::from(spec.bits_per_sample).div_ceil(8).max(1);
