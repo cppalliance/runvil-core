@@ -398,6 +398,48 @@ return tools.call('echo/say', { v = 'hi' })
 }
 
 #[tokio::test]
+async fn next_effect_identifies_a_prompt_store_write() {
+    let path = journal_path("debug_store_effect");
+    let journal = Journal::open(&path).await.unwrap();
+    let session = journal.start(Launch {
+        prompt: String::from("store.md"),
+        args: String::from("{}"),
+        model: None,
+    });
+    session.set_stop_condition(StopCondition::NextEffect { task_id: None });
+    let (broker, _) = CountingBroker::new();
+    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let source = r#"---
+name: store
+description: Step a write
+runvil: 0
+---
+
+## Write
+
+```lua
+store.write("msg", "hello")
+return "done"
+```
+"#;
+    let host = Host::builder(FindTextPrompt::new("store.md", source)).build();
+    let parsed = host.parse("store.md").unwrap();
+    let harness = Harness::new(host, parsed, setup);
+    session.bind_control(harness.control()).unwrap();
+    let report = harness.run().await.unwrap();
+    assert!(report.result.is_err());
+    let hit = session.breakpoint_hit().expect("write should pause");
+    assert!(
+        hit.reason.starts_with("stepped vfs effect "),
+        "{}",
+        hit.reason
+    );
+    drop(session);
+    drop(journal);
+    remove(&path);
+}
+
+#[tokio::test]
 async fn next_effect_breakpoint_stops_after_first_live_answer() {
     let path = journal_path("debug_next_effect");
     let journal = Journal::open(&path).await.unwrap();
