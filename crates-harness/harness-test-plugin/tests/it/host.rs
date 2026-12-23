@@ -396,7 +396,7 @@ fn host_help_reads_prelude_and_tool_notes_from_library_plugin_via_rv_pack_help()
     let host = builder().with_plugin_file(&lib).build();
 
     let index = host.help(&[]).expect("index renders");
-    assert!(index.contains("`fixture/test` (`uses: test`"));
+    assert!(index.contains("`fixture/test` (`uses: [fixture/test]`"));
     assert!(index.contains("`test/hello`"));
     assert!(index.contains("Request `test`"));
 

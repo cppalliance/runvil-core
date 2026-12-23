@@ -247,9 +247,9 @@ fn write_index(packs: &Packs, out: &mut String) {
     for (installed, tools_result, has_prelude, approx) in pack_summaries {
         let _ = write!(
             out,
-            "- `{}` (`uses: {}`, ~{})",
+            "- `{}` (`uses: [{}]`, ~{})",
             installed.info.fqn,
-            installed.id,
+            declaration_name(installed),
             format_bytes(approx)
         );
         if !installed.info.description.is_empty() {
@@ -317,13 +317,20 @@ fn write_engine_topic(name: &str, body: &str, heading_level: u8, out: &mut Strin
     }
 }
 
+/// A bare name in prompt frontmatter resolves under the runvil vendor.
+fn declaration_name(installed: &Installed) -> &'static str {
+    let fqn = installed.info.fqn;
+    fqn.strip_prefix("runvil/").unwrap_or(fqn)
+}
+
 /// Writes one Pack section starting at heading level `base_level` (1..=6).
 fn write_pack(installed: &Installed, base_level: u8, out: &mut String) {
     write_hashes(base_level, out);
     let _ = writeln!(
         out,
-        " `{}` (`uses: {}`)\n",
-        installed.info.fqn, installed.id
+        " `{}` (`uses: [{}]`)\n",
+        installed.info.fqn,
+        declaration_name(installed)
     );
     if !installed.info.description.is_empty() {
         let _ = writeln!(out, "{}\n", installed.info.description);
@@ -724,7 +731,7 @@ mod tests {
         assert!(index.contains("`engine/language`"));
         assert!(index.contains("`engine/tools`"));
         assert!(index.contains("`engine/var`"));
-        assert!(index.contains("`acme/demo` (`uses: demo`"));
+        assert!(index.contains("`acme/demo` (`uses: [acme/demo]`"));
         assert!(index.contains("`demo/echo`"));
         assert!(index.contains("Request `demo`"));
     }
@@ -738,7 +745,7 @@ mod tests {
         assert!(full.contains("### Runvil Prompt Language Reference"));
         assert!(full.contains("## `engine/tools`"));
         assert!(full.contains("tools.offer"));
-        assert!(full.contains("### `acme/demo` (`uses: demo`)"));
+        assert!(full.contains("### `acme/demo` (`uses: [acme/demo]`)"));
         assert!(full.contains("`demo/echo` (wire name: `Echo`)"));
         assert!(full.contains("\"required\": [\n    \"text\"\n  ]"));
         assert!(full.contains("Returns the exact input string."));
@@ -784,7 +791,7 @@ mod tests {
             .help(&[HelpScope::from("acme/demo")])
             .expect("pack by fqn");
         assert_eq!(pack_by_id, pack_by_fqn);
-        assert!(pack_by_id.starts_with("# `acme/demo` (`uses: demo`)"));
+        assert!(pack_by_id.starts_with("# `acme/demo` (`uses: [acme/demo]`)"));
         assert!(pack_by_id.contains("### Demo Prelude"));
 
         let echo_only = host
@@ -808,7 +815,7 @@ mod tests {
             1,
             "duplicate scopes are deduplicated"
         );
-        assert!(combined.contains("# `acme/demo` (`uses: demo`)"));
+        assert!(combined.contains("# `acme/demo` (`uses: [acme/demo]`)"));
     }
 
     #[test]
@@ -864,7 +871,7 @@ mod tests {
         );
         assert_eq!(
             engine_then_all
-                .matches("`acme/demo` (`uses: demo`)")
+                .matches("`acme/demo` (`uses: [acme/demo]`)")
                 .count(),
             1
         );
