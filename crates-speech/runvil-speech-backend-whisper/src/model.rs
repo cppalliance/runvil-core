@@ -65,10 +65,10 @@ impl WhisperModelFactory {
             CpuBudget::new(cores, config.final_model.is_some()).map(Arc::new)
         };
         Ok(Self {
-            cpu,
             config,
             library,
             gpu_available,
+            cpu,
             #[cfg(feature = "test-fixtures")]
             skip_warm_up: false,
         })
