@@ -1,22 +1,35 @@
 # `markdown`
 
-Pure CommonMark block parser, selector, and source-preserving renderer (input cap 1,048,576 bytes).
+Use `markdown` for a separate CommonMark document. To read the running prompt, see `engine/prompt`.
 
-- **`markdown.parse(text) -> blocks`:** Parses `text` (stripping leading BOM and normalizing `\r\n`/`\r` to `\n`) into a marked list of block tables. Common fields: `kind`, `line` (1-based), `source`. Kind-specific fields:
-  - `"frontmatter"`: `data` (YAML map decoded to JSON)
-  - `"section"`: `level` (`1..6`), `title`, `blocks`
-  - `"prose"`: `text`
-  - `"fence"`: `lang` (first info token or `""`), `info`, `text`
-  - `"list"`: `ordered` (bool), `items` (`string[]`)
-  - `"rule"`: common fields only
-- **`markdown.section(blocks, path [, selector [, n]])` / `markdown.section_or(...)`:** `path` starts with `/` (forbids `..`, supports `//` any depth and `[n]` nonzero indexing, negative from end). Optional `selector` checks direct child `section.blocks` (`"frontmatter"`, `"section"`, `"prose"`, `"fence"`, `"list"`, `"rule"`, or `"*"`); `n` picks the `n`th match. Ambiguous matches without `n` raise from both; misses raise from `section` and return `nil` from `section_or`.
-- **`markdown.select(blocks, selector) -> blocks`:** Collects every block matching `selector` at any depth in file order into a new marked list.
-- **`markdown.render(blocks) -> string`:** Joins each block's `source` back into Markdown text.
-
-## Example
+## Find a section or block
 
 ```lua
 local blocks = markdown.parse(var.report)
-local fences = markdown.select(blocks, "fence")
-var.code = fences[1] and fences[1].text or ""
+local guide = markdown.section_or(blocks, "//Guide[-1]")
+local body = guide and markdown.render(guide.blocks) or ""
+local last = markdown.section_or(blocks, "//Guide[-1]", "fence", -1)
+var.code = last and last.text or ""
 ```
+
+`markdown.section(blocks, path [, selector [, n]])` returns the section table. A selector instead returns a matching direct child.
+
+- Start paths with `/`. Use `/Top/Guide` for a direct child or `//Guide[-1]` for the last Guide at any depth in file order. Paths reject `..`.
+- Select by block kind or `"*"`. The separate `n` picks a child among those matches. Both indices start at 1, count backward from -1 and reject zero.
+- Missing matches raise. `markdown.section_or` returns `nil` on a miss. Both raise for ambiguous paths or selectors.
+- `markdown.select(blocks, selector)` searches recursively and returns a new marked list of the original block tables in file order.
+
+## Parse and render
+
+`markdown.parse(text)` accepts up to 1,048,576 bytes, removes a leading BOM and normalizes CRLF and CR to LF. Each block in the marked list has `kind`, 1-based `line`, `source` and any fields below.
+
+| Kind | Fields |
+|---|---|
+| `frontmatter` | `data` (decoded YAML map) |
+| `section` | `level` (1 to 6), `title`, `blocks` |
+| `prose` | `text` |
+| `fence` | `lang` (first info token or `""`), `info`, `text` |
+| `list` | `ordered` (boolean), `items` (strings) |
+| `rule` | No extra fields |
+
+`markdown.render(blocks)` joins sources recursively. A section's `source` contains its heading and following spacing. Its `blocks` hold the body including subsections. Lookups return the original tables. To change rendered output, edit `source`, preserving separators such as blank lines. Editing `title` or `text` alone leaves the output unchanged.
