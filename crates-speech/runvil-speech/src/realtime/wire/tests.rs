@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{EffectiveSession, IdGenerator, ServerEvent, parse_client_event};
+use super::client::{parse_client_event, parse_frame};
+use super::{EffectiveSession, IdGenerator, ServerEvent};
 use crate::realtime::result_mailbox::{ItemFailure, ItemResult};
 
 const WIRE_INVALID_CASES: &[&str] = &[
@@ -325,4 +326,40 @@ fn a_failed_authoritative_transcription_names_its_cause_and_a_precommit_failure_
         precommit["error"]["message"], "Accurate precommit transcription failed",
         "the precommit text stays fixed"
     );
+}
+
+#[test]
+fn websocket_audio_shares_the_frame_after_parsing() {
+    let text = r#" {"event_id":"id","audio":"YQ==","type":"input_audio_buffer.append"}"#;
+    let frame = axum::extract::ws::Utf8Bytes::from(text);
+    let start = frame.find("YQ==").unwrap();
+    let expected = frame.as_bytes()[start..].as_ptr();
+    let parsed = parse_frame(&frame);
+    assert_eq!(parsed, parse_client_event(text));
+    let Ok(super::ClientEvent::Append { audio, .. }) = parsed else {
+        panic!("expected an append");
+    };
+    assert_eq!(audio.as_ptr(), expected);
+}
+
+#[test]
+fn websocket_appends_match_the_general_parser() {
+    for text in [
+        r#"{"type":"input_audio_buffer.append","audio":"AA=="}"#,
+        r#"{"type":"input_audio_buffer.append","audio":""}"#,
+        r#"{"type":"input_audio_buffer.append","audio":"\/w==","event_id":"\u2603"}"#,
+        r#"{"type":"input_audio_buffer.append","audio":null,"audio":"AA=="}"#,
+        r#"{"type":"input_audio_buffer.append","audio":"AA==","extra":42,"event_id":"id"}"#,
+        r#"{"type":"input_audio_buffer.append","audio":"AA==","event_id":null}"#,
+        r#"{"type":"input_audio_buffer.append","audio":"AA==","event_id":""}"#,
+        r#"{"type":"input_audio_buffer.clear","audio":"AA=="}"#,
+        r#"["input_audio_buffer.append","AA==","id"]"#,
+        r#"{"type":"input_audio_buffer.append","audio":"AA=="} trailing"#,
+    ] {
+        assert_eq!(
+            parse_frame(&text.into()),
+            parse_client_event(text),
+            "{text}"
+        );
+    }
 }

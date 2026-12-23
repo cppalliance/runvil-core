@@ -25,7 +25,7 @@ use super::query;
 use super::registry::{RegisterError, SessionRegistration, SessionRegistry};
 use super::result_mailbox::MailboxError;
 use super::session::SessionError;
-use super::wire::{ClientError, ClientEvent, ServerEvent, parse_client_event};
+use super::wire::{ClientError, ClientEvent, ServerEvent, parse_frame};
 use crate::audio::{AudioChunk, AudioError};
 use crate::generation::{GenerationLease, GenerationState};
 use crate::take::TakeFailure;
@@ -405,9 +405,7 @@ async fn handle_message(
         }
     };
     match message {
-        Message::Text(text) => {
-            handle_event(socket, session, parse_client_event(text.as_str()), policy).await
-        }
+        Message::Text(text) => handle_event(socket, session, parse_frame(&text), policy).await,
         Message::Binary(_) => {
             send_client_error(
                 socket,

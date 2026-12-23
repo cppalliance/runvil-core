@@ -39,8 +39,7 @@ impl Session {
         };
         let sealed = match input.seal() {
             Ok(sealed) => sealed,
-            Err(failure) => {
-                let (input, error) = *failure;
+            Err((input, error)) => {
                 self.input = Some(input);
                 return Err(error.into());
             }

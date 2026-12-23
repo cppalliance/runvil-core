@@ -7,7 +7,7 @@ mod vocabulary;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::realtime) use client::{parse_client_event, parse_client_value};
+pub(in crate::realtime) use client::{parse_client_value, parse_frame};
 #[expect(
     unused_imports,
     reason = "no code in the realtime module reads these re-exports"

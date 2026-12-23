@@ -73,8 +73,8 @@ async fn a_ready_interim_error_does_not_reject_the_commit() {
         handle_event(
             &mut socket,
             &mut session,
-            super::parse_client_event(
-                r#"{"type":"input_audio_buffer.commit","event_id":"commit-1"}"#
+            super::parse_frame(
+                &r#"{"type":"input_audio_buffer.commit","event_id":"commit-1"}"#.into()
             ),
             &RoutePolicy::default()
         )

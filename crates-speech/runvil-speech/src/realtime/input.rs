@@ -94,7 +94,7 @@ impl UncommittedInput {
         item_id: String,
         snapshot: InputSnapshot,
         engine: Option<GenerationLease>,
-    ) -> Self {
+    ) -> Box<Self> {
         Self::from_audio(item_id, snapshot, engine, AudioBuffer::default())
             .unwrap_or_else(|_| unreachable!("an empty audio buffer owns no retained PCM"))
     }
@@ -104,7 +104,7 @@ impl UncommittedInput {
         snapshot: InputSnapshot,
         engine: Option<GenerationLease>,
         payload: AudioChunk,
-    ) -> Result<Self, AudioError> {
+    ) -> Result<Box<Self>, AudioError> {
         let mut audio = AudioBuffer::default();
         audio.append(payload)?;
         Self::from_audio(item_id, snapshot, engine, audio)
@@ -117,7 +117,7 @@ impl UncommittedInput {
         engine: Option<GenerationLease>,
         payload: &str,
         limit: usize,
-    ) -> Result<Self, AudioError> {
+    ) -> Result<Box<Self>, AudioError> {
         let mut audio = AudioBuffer::default();
         audio.append_base64(payload)?;
         let guidance = guidance(engine.as_ref(), &snapshot);
@@ -132,7 +132,7 @@ impl UncommittedInput {
         engine: Option<GenerationLease>,
         payload: &str,
         detector: Box<dyn runvil_speech_engine::SpeechDetector>,
-    ) -> Result<Self, AudioError> {
+    ) -> Result<Box<Self>, AudioError> {
         let mut audio = AudioBuffer::default();
         audio.append_base64(payload)?;
         let take = Take::with_detector(guidance(engine.as_ref(), &snapshot), engine, detector);
@@ -146,7 +146,7 @@ impl UncommittedInput {
         snapshot: InputSnapshot,
         engine: Option<GenerationLease>,
         audio: AudioBuffer,
-    ) -> Result<Self, AudioError> {
+    ) -> Result<Box<Self>, AudioError> {
         let guidance = guidance(engine.as_ref(), &snapshot);
         let take = Self::start_take(Arc::clone(&guidance), engine)
             .unwrap_or_else(|error| Take::failed(guidance, TakeFailure::Detector(error)));
@@ -175,15 +175,15 @@ impl UncommittedInput {
         snapshot: InputSnapshot,
         mut audio: AudioBuffer,
         take: Take,
-    ) -> Result<Self, AudioError> {
+    ) -> Result<Box<Self>, AudioError> {
         take.append(audio.take_resampled())?;
         take.submit_closed_segments();
-        Ok(Self {
+        Ok(Box::new(Self {
             item_id,
             snapshot,
             audio,
             take,
-        })
+        }))
     }
 
     pub(super) fn append(&mut self, payload: AudioChunk) -> Result<(), AudioError> {
@@ -227,12 +227,12 @@ impl UncommittedInput {
         self.audio.validate_commit()
     }
 
-    pub(super) fn seal(self) -> Result<SealedInput, Box<(Self, AudioError)>> {
+    pub(super) fn seal(self: Box<Self>) -> Result<SealedInput, (Box<Self>, AudioError)> {
         let mut audio = self.audio.clone();
         let committed = audio.commit_validated();
         let duration_seconds = committed.duration_seconds();
         if let Err(error) = self.take.append(committed.into_samples()) {
-            return Err(Box::new((self, error)));
+            return Err((self, error));
         }
         // The final decoder can outlive this input and overlap the next one.
         self.take.finish_capture();
@@ -270,7 +270,9 @@ mod tests {
     fn miri_input_owns_snapshot_audio_resampler_and_take_state() {
         let mut input = UncommittedInput::new("item_one".to_owned(), snapshot("first"), None);
         input
-            .append(crate::audio::AudioChunk::Base64(encoded(&vec![512; 2_400])))
+            .append(crate::audio::AudioChunk::Base64(
+                encoded(&vec![512; 2_400]).into(),
+            ))
             .expect("audio appends");
 
         assert_eq!(input.snapshot().prompt(), "first");

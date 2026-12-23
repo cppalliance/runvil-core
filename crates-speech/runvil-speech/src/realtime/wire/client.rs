@@ -1,11 +1,45 @@
 //! Parsing of client JSON events into typed realtime commands.
 
+use axum::body::Bytes;
+use axum::extract::ws::Utf8Bytes;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::vocabulary::{
     AUDIO_RATE, AUDIO_TYPE, ClientError, ClientEvent, Correlation, HYPOTHESIS_INCLUDE,
-    HypothesisInclude, MODEL, SESSION_TYPE, SessionPatch,
+    HypothesisInclude, MODEL, OptionalNullable, SESSION_TYPE, SessionPatch,
 };
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Append<'a> {
+    r#type: &'a str,
+    audio: &'a str,
+    #[serde(default)]
+    event_id: OptionalNullable<String>,
+}
+
+/// Borrow ordinary Base64 directly from the WebSocket frame. Escaped
+/// strings, duplicate keys and invalid events go through the full parser
+/// so validation, error priority and event correlation stay identical.
+pub(in crate::realtime) fn parse_frame(text: &Utf8Bytes) -> Result<ClientEvent, ClientError> {
+    // Serde also accepts positional arrays for a struct.
+    if text.trim_start().starts_with('{')
+        && let Ok(append) = serde_json::from_str::<Append<'_>>(text)
+        && append.r#type == "input_audio_buffer.append"
+    {
+        let event_id = match append.event_id {
+            OptionalNullable::Missing => None,
+            OptionalNullable::Value(id) if !id.is_empty() => Some(id),
+            _ => return parse_client_event(text),
+        };
+        return Ok(ClientEvent::Append {
+            event_id,
+            audio: Bytes::from(text.clone()).slice_ref(append.audio.as_bytes()),
+        });
+    }
+    parse_client_event(text)
+}
 
 pub(in crate::realtime) fn parse_client_event(text: &str) -> Result<ClientEvent, ClientError> {
     let value: Value = serde_json::from_str(text).map_err(|_| {
@@ -129,7 +163,7 @@ fn parse_append(
     };
     Ok(ClientEvent::Append {
         event_id: client_id(correlation),
-        audio,
+        audio: audio.into(),
     })
 }
 

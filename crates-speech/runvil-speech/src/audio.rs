@@ -75,7 +75,7 @@ pub(super) struct AudioBuffer {
 }
 
 pub(crate) enum AudioChunk {
-    Base64(String),
+    Base64(axum::body::Bytes),
     Pcm(Vec<i16>),
 }
 
@@ -122,10 +122,14 @@ impl AudioBuffer {
         }
     }
 
-    pub(super) fn append_base64(&mut self, payload: &str) -> Result<(), AudioError> {
+    pub(super) fn append_base64(
+        &mut self,
+        payload: &(impl AsRef<[u8]> + ?Sized),
+    ) -> Result<(), AudioError> {
         // Up to 100 ms of PCM fits on the blocking worker's stack. Bound
         // the decoded length before writing, including a partial quartet.
         const SHORT_BYTES: usize = INPUT_SAMPLE_RATE_USIZE / 10 * BYTES_PER_SAMPLE;
+        let payload = payload.as_ref();
         if base64::decoded_len_estimate(payload.len()) <= SHORT_BYTES {
             let mut scratch = [0; SHORT_BYTES];
             let len = base64::engine::general_purpose::STANDARD
@@ -273,8 +277,9 @@ fn buffer_too_long(retained_bytes: usize, requested_bytes: usize) -> AudioError 
     }
 }
 
-fn decode_base64(payload: &str) -> Result<Vec<u8>, AudioError> {
+fn decode_base64(payload: &(impl AsRef<[u8]> + ?Sized)) -> Result<Vec<u8>, AudioError> {
     const MAX_BASE64_CHARS: usize = MAX_APPEND_AUDIO_BYTES.div_ceil(3) * 4;
+    let payload = payload.as_ref();
     if payload.len() > MAX_BASE64_CHARS {
         return Err(AudioError::AppendTooLarge {
             max_bytes: MAX_APPEND_AUDIO_BYTES,
@@ -407,7 +412,7 @@ impl Default for Resampler24To16 {
 }
 
 impl Resampler24To16 {
-    /// Process four groups together, preserving the scalar addition order
+    /// Process 16 groups together, preserving the scalar addition order
     /// within each output. The preceding 48 samples supply the filter tail.
     fn push_block(&mut self, newest_first: &[f32; BLOCK]) {
         debug_assert_eq!(self.phase, 0);
@@ -419,25 +424,7 @@ impl Resampler24To16 {
             self.primed = true;
         }
         self.history[..BLOCK].copy_from_slice(newest_first);
-        let taps = &*TAPS;
-        // Each 12-input window yields eight outputs. Index 11 is the
-        // oldest new input. The odd phase starts one sample newer and
-        // has one fewer tap, so only the even lanes use the final tap.
-        for start in (0..BLOCK).step_by(12).rev() {
-            let inputs = &self.history[start..start + 12 + HISTORY - 1];
-            let mut output = [0.0; 8];
-            for i in 0..ODD_TAPS {
-                for group in 0..4 {
-                    let index = 11 - group * 3 + i;
-                    output[group * 2] += inputs[index] * taps.even[i];
-                    output[group * 2 + 1] += inputs[index - 1] * taps.odd[i];
-                }
-            }
-            for group in 0..4 {
-                output[group * 2] += inputs[11 - group * 3 + ODD_TAPS] * taps.even[ODD_TAPS];
-            }
-            self.output.extend_from_slice(&output);
-        }
+        self.output.extend_from_slice(&filter_block(&self.history));
         // Restore the mirrored history for a partial group or flush.
         self.cursor = 0;
         self.history.copy_within(..HISTORY, HISTORY);
@@ -476,6 +463,49 @@ impl Resampler24To16 {
         self.output
             .push(weigh(&self.history[start..start + taps.len()], taps));
     }
+}
+
+const GROUPS: usize = BLOCK / 3;
+
+fn filter_block(history: &[f32; 2 * HISTORY]) -> [f32; GROUPS * 2] {
+    // Every third input contributes to the same tap in adjacent
+    // output pairs. Lay those inputs side by side so the compiler
+    // can vectorize across pairs without reassociating any sum.
+    const _: () = assert!(BLOCK == ODD_TAPS && BLOCK.is_multiple_of(3));
+    let inputs = &history[..2 * BLOCK];
+    let mut output = [0.0; GROUPS * 2];
+    if inputs.iter().all(|&sample| sample == 0.0) {
+        return output;
+    }
+    let mut lanes = [[0.0; GROUPS * 2]; 3];
+    for (i, &[a, b, c]) in inputs.as_chunks::<3>().0.iter().enumerate() {
+        lanes[0][i] = a;
+        lanes[1][i] = b;
+        lanes[2][i] = c;
+    }
+    // Newest first, so each pair starts at input 3g + 2 for
+    // even taps and 3g + 1 for odd taps. Each three taps cycle
+    // through the lanes once. Only even has a last, 49th tap.
+    let [a, b, c] = &lanes;
+    let taps = &*TAPS;
+    let mut even = [0.0; GROUPS];
+    let mut odd = [0.0; GROUPS];
+    for j in 0..GROUPS {
+        let i = 3 * j;
+        for g in 0..GROUPS {
+            even[g] += c[j + g] * taps.even[i];
+            even[g] += a[j + g + 1] * taps.even[i + 1];
+            even[g] += b[j + g + 1] * taps.even[i + 2];
+            odd[g] += b[j + g] * taps.odd[i];
+            odd[g] += c[j + g] * taps.odd[i + 1];
+            odd[g] += a[j + g + 1] * taps.odd[i + 2];
+        }
+    }
+    for (g, pair) in output.as_chunks_mut::<2>().0.iter_mut().rev().enumerate() {
+        pair[0] = even[g] + c[GROUPS + g] * taps.even[ODD_TAPS];
+        pair[1] = odd[g];
+    }
+    output
 }
 
 /// `taps` weighed over `inputs`, both newest first.

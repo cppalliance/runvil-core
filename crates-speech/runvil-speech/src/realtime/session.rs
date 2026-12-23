@@ -37,7 +37,7 @@ impl Session {
         self.effective.apply_update_text(text)
     }
 
-    pub(super) fn restore_input(&mut self, input: Option<UncommittedInput>) {
+    pub(super) fn restore_input(&mut self, input: Option<Box<UncommittedInput>>) {
         self.input = input;
     }
 
@@ -54,7 +54,7 @@ impl Session {
     pub(super) fn append_job(
         &mut self,
         chunk: AudioChunk,
-    ) -> impl FnOnce() -> (Option<UncommittedInput>, Result<(), SessionError>) + use<> {
+    ) -> impl FnOnce() -> (Option<Box<UncommittedInput>>, Result<(), SessionError>) + use<> {
         let existing = self.input.take();
         let start = existing
             .is_none()
@@ -76,7 +76,7 @@ impl Session {
 
     #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn append_base64(&mut self, payload: &str) -> Result<(), SessionError> {
-        let (input, result) = self.append_job(AudioChunk::Base64(payload.to_owned()))();
+        let (input, result) = self.append_job(AudioChunk::Base64(payload.to_owned().into()))();
         self.input = input;
         result
     }
@@ -111,8 +111,8 @@ impl Session {
     }
 
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub(crate) const fn input(&self) -> Option<&UncommittedInput> {
-        self.input.as_ref()
+    pub(crate) fn input(&self) -> Option<&UncommittedInput> {
+        self.input.as_deref()
     }
 
     pub(crate) fn clear(&mut self) -> Result<(), SessionError> {
@@ -227,7 +227,7 @@ impl Session {
     #[cfg(feature = "test-fixtures")]
     pub(crate) fn pending_failure(&self) -> Option<String> {
         self.input
-            .as_ref()
+            .as_deref()
             .and_then(UncommittedInput::pending_failure)
             .map(|failure| failure.to_string())
     }

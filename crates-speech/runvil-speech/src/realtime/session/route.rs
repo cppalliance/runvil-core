@@ -39,7 +39,7 @@ impl Session {
         tracing::error!(
             %error,
             code,
-            item_id = self.input.as_ref().map_or("none", UncommittedInput::item_id),
+            item_id = self.input.as_deref().map_or("none", UncommittedInput::item_id),
             committed_items = ?self.committed.keys().collect::<Vec<_>>(),
             retained_start = retained.as_ref().map(|range| range.start),
             retained_end = retained.as_ref().map(|range| range.end),

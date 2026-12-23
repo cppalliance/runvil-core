@@ -511,7 +511,9 @@ fn short_chunks_reuse_storage_without_charging_the_next_chunk_or_advancing_on_er
 #[test]
 fn block_filter_matches_each_scalar_output_across_chunk_boundaries() {
     use super::AudioChunk;
-    let samples: Vec<i16> = (0_i16..401).map(|i| i.wrapping_mul(7919)).collect();
+    let mut samples: Vec<i16> = (0_i16..401).map(|i| i.wrapping_mul(7919)).collect();
+    samples.extend([0; 200]);
+    samples.extend_from_within(..401);
     let mut scalar = Resampler24To16::default();
     for sample in &samples {
         scalar.push(f32::from(*sample) / 32_768.0);

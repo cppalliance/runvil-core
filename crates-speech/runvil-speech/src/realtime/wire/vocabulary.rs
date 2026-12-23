@@ -29,7 +29,7 @@ pub(in crate::realtime) enum ClientEvent {
     },
     Append {
         event_id: Option<String>,
-        audio: String,
+        audio: axum::body::Bytes,
     },
     Commit {
         event_id: Option<String>,

@@ -62,7 +62,9 @@ pub(crate) struct Session {
     pub(super) engine: Option<GenerationLease>,
     pub(super) ids: IdGenerator,
     pub(super) effective: EffectiveSession,
-    pub(super) input: Option<UncommittedInput>,
+    // Every blocking append moves the take out and back. Keep its
+    // resampler history out of each task's allocation.
+    pub(super) input: Option<Box<UncommittedInput>>,
     pub(super) current_epoch: Option<InterimEpoch>,
     pub(super) next_epoch: u64,
     pub(super) interim_task: Option<InterimTask>,
