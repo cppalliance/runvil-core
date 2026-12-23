@@ -31,6 +31,6 @@ To add the rendered text to the conversation, use `messages:user(prose)`.
 
 Strings appear verbatim, booleans as `true` or `false`, numbers as decimal text and arrays or objects as compact JSON with sorted keys. Arrays and objects keep any nulls inside them.
 
-A missing field raises `MissingKey`. If the placeholder itself resolves to JSON null, it raises `NullValue` unless it is bare `{{ item }}`, which renders `null`.
+A missing field raises `MissingKey`. A placeholder that resolves to JSON null raises `NullValue`, except for bare `{{ item }}`, which renders a null item as `null`. For example, if `args` contains `{"k":null}`, the error for `{{ args.k }}` begins with `{{ args.k }} resolves to JSON null`.
 
 Outside placeholders, `\\`, `\{` and `\}` become `\`, `{` and `}` in one pass.

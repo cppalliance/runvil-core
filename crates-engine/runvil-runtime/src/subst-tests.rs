@@ -169,7 +169,7 @@ const SUBST_ERR: &[(&str, &str, Option<&str>)] = &[
     (
         "{{ args.none }}",
         "null_value",
-        Some("missing {{ args.none }} [NullValue at byte 0]"),
+        Some("{{ args.none }} resolves to JSON null [NullValue at byte 0]"),
     ),
     ("{{ var.n }}", "null_value", None),
     ("{{ var.nope }}", "missing_key", None),
@@ -249,6 +249,23 @@ fn a_failure_is_a_substitution_error_with_its_reason_fact_and_lua_kind() {
     assert_eq!(e.at, Some(SourceLoc::line("prompt", PROSE_LINE)));
     assert_eq!(runvil_lua::error_kind(&e), runvil_lua::ErrorKind::Lua);
     assert_eq!(runvil_lua::error_fields(&e), Vec::new());
+}
+
+#[test]
+fn a_null_value_names_the_escaped_path_in_the_message_and_prose() {
+    let key = format!("a\n{}", "x".repeat(90));
+    let var = json!({ &key: null });
+    let e = sub_stock(&format!("\u{e9} {{{{ var.{key} }}}}"), &var, &json!({})).unwrap_err();
+    let detail = format!(
+        "{{{{ var.a\\n{}... }}}} resolves to JSON null",
+        "x".repeat(74)
+    );
+    assert_eq!(reason(&e), Some("null_value"));
+    assert_eq!(e.message, format!("{detail} [NullValue at byte 3]"));
+    assert_eq!(
+        e.prose,
+        format!("{detail}. {}", ErrorCode::Substitution.prose())
+    );
 }
 
 #[test]
@@ -425,7 +442,7 @@ fn item_resolves_whole_and_dotted_paths_and_fails_on_nil_missing_or_null_fields(
             "{{ item.none }}",
             Some(&object),
             "null_value",
-            "missing {{ item.none }} [NullValue at byte 0]",
+            "{{ item.none }} resolves to JSON null [NullValue at byte 0]",
         ),
         (
             "{{ item. }}",

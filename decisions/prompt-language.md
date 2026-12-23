@@ -262,7 +262,9 @@ Apart from writes, a view behaves like the table it stands for. `#`, `pairs`, `n
 
 A placeholder is a path between double braces, such as `{{ var.greeting }}`. The first segment selects the source: `args` for the arguments, `item` for the member a task or a fanout arm runs for, `var`, or `sys`. Any other first segment reads the Lua global of that name. The segments after the first are keys, as in `{{ args.query }}` and `{{ item.name }}`. A string renders as written, a number as text, and a table as compact JSON, so `{{ args }}` renders the whole object and `{{ item }}` renders the whole item.
 
-A missing key, a null value, or a path that ends at a function raises an error at the read of `prose`, and an uncaught one ends the run with the code `substitution`. The owner's rule: "No function calls in {{ }}." Substitution is data only: a placeholder that called a function would let prose invoke tools.
+A missing key, a null value, or a path that ends at a function raises an error at the read of `prose`, and an uncaught one ends the run with the code `substitution`. The error distinguishes a missing key from a path that resolves to JSON null so the author knows whether the key exists. Arrays and objects keep the nulls inside them, and bare `{{ item }}` renders a null item as `null`.
+
+The owner's rule: "No function calls in {{ }}." Substitution is data only: a placeholder that called a function would let prose invoke tools.
 
 ## 6. The Lua environment
 
