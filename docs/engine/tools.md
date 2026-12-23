@@ -1,41 +1,57 @@
 # `tools`
 
-Offer Pack and adhoc tools to model rounds, define local adhoc tools, invoke catalog tools directly from Lua, and inspect installed Packs or usage counts.
+Use `tools.call` to run a tool from Lua. Use `tools.offer` to let the model decide when to call it.
 
-## Offering Tools to `models.loop`
+## Direct calls
 
-Tool sets **freeze at round 1 of `models.loop()`** (calling `tools.offer*` after freeze raises; `models.infer` never freezes).
-
-- **`tools.offer([target]) -> nil`:** Adds tools to the Static Set (advertised directly to every round of `models.loop()`). Accepts `"pack/tool"`, `"pack"`, a `Tool` or `Pack` handle, `tools.packs`, or a flat list of targets (up to 100,000 items; empty list or 0 args is a no-op before freeze; `nil` raises). Whole-Pack offers expand at freeze.
-- **`tools.offer_dynamic([target]) -> nil`:** Same targets and freeze rule; adds tools to the Dynamic Set, exposing `GetDynamicTools` and `CallDynamicTool` to the model.
-
-## Defining & Calling Tools
-
-- **`tools.adhoc(attrs, handler) -> Tool`:** Defines a section-local Lua tool without offering it (pass the returned handle to `tools.offer(...)`). `attrs`: `name` (`^[A-Za-z][A-Za-z0-9_-]{0,63}$`), `description`, optional `parameters` (full JSON Schema `type = "object"`, OR short map `{ k = "string" | "integer" | "number" | "boolean" }` / `{ k = { "string", "desc" } }`), and optional `stop = true` (loop-ending tool: `return` or `return val` exits `models.loop()` returning `val`; `return nil, "reason"` or `return false, "reason"` rejects and keeps looping). Engine validates arguments against `parameters` before calling `handler`.
-- **`tools.call(id_or_tool [, args_table]) -> string | value`:** Calls any catalog or section adhoc tool directly from Lua (ignores offers; `args_table` defaults to `{}`). Returns string, or decoded JSON when `structured_output = true`. Tool failures raise `err.kind = "tool"`.
-
-## Inspection
-
-- `tools.get(id) -> Tool | nil` - Returns frozen Tool handle (`id`, `description`, `parameters`, `pack`, `model_only_call`, `stop`) or `nil`.
-- `tools.packs` - Read-only sequence of Pack handles (`name`, `required`, `tools`) plus `tools.packs.get(name)` and `tools.packs.extras()`.
-- `tools.stats` - `nil` until the first dispatched tool call in the entry, then `{ packs, tools, total }` call counts.
-
-## Example
+`tools.call(id_or_tool [, args_table])` invokes a catalog or section-local tool without an offer. Arguments default to `{}`. Catalog calls return text or decoded JSON for `structured_output = true`. Tool failures raise an error with `err.kind = "tool"`.
 
 ```lua
-tools.offer("std")
-tools.offer_dynamic("web/search")
+local page = tools.call("std/read", { path = "/notes.md" })
+```
 
-local done = tools.adhoc({
+## Offering tools to a model
+
+Make all offers **before the first round of `models.loop()`**. That round freezes both sets for the section entry. Later offers raise even after `messages:clear()`. Start another section to change tools. A standalone `models.infer` leaves offers open.
+
+- `tools.offer([target])` adds tools to the Static Set shown on every round. Whole Packs expand at freeze.
+- `tools.offer_dynamic([target])` adds tools to the Dynamic Set. The model discovers and calls them through `GetDynamicTools` and `CallDynamicTool`.
+
+Both return `nil`. Pass a tool ID (`"std/read"`), Pack ID (`"std"`), Tool or Pack handle, `tools.packs`, or a flat list of up to 100,000 targets. No arguments or an empty list do nothing before freeze. Explicit `nil` raises.
+
+## Section-local tools
+
+`tools.adhoc(attrs, handler) -> Tool` defines a tool. Offer the returned handle to make it available to the model. The Engine validates arguments before calling the handler.
+
+- Supply a `name` matching `^[A-Za-z][A-Za-z0-9_-]{0,63}$` and a `description`.
+- Optional `parameters` accepts an object JSON Schema or a map like `{ count = "integer", topic = { "string", "Subject" } }`. Short types are `string`, `integer`, `number`, and `boolean`.
+
+## Requiring a result
+
+Offer a tool with `stop = true` to require an accepted call. A plain reply prompts another round. The model may call at most one stop tool per turn, as its last call. Violating either rule rejects the batch before any call runs.
+
+```lua
+local finish = tools.adhoc({
   name = "finish",
-  description = "Submit the final summary",
-  parameters = { summary = { "string", "Concise summary" } },
+  description = "Submit the summary",
+  parameters = { summary = "string" },
   stop = true,
 }, function(a)
+  if a.summary == "" then return nil, "Supply a summary" end
   return a.summary
 end)
-tools.offer(done)
 
+tools.offer(finish)
 messages:user(prose)
 return models.loop()
 ```
+
+- A scalar result ends the loop and becomes its return value. A bare `return` ends it with `nil`.
+- `return nil, reason` or `return false, reason` sends the reason to the model as a tool message and continues the loop. The reason must be a string. Returning `false` alone raises.
+- A direct `tools.call` gives the rejection pair back to Lua.
+
+## Inspection
+
+- `tools.get(id) -> Tool | nil` returns a frozen handle with `id`, `description`, `parameters`, `pack`, `model_only_call`, and `stop`.
+- `tools.packs` is a read-only sequence of Pack handles (`name`, `required`, `tools`) with `tools.packs.get(name)` and `tools.packs.extras()`.
+- `tools.stats` is `nil` until the entry's first dispatched call, then holds counts in `packs`, `tools`, and `total`.
