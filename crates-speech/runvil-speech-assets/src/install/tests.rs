@@ -32,6 +32,13 @@ fn acquire_file(
 }
 
 fn serve(body: &'static [u8]) -> (String, thread::JoinHandle<()>) {
+    serve_with_interval(body, Duration::ZERO)
+}
+
+fn serve_with_interval(
+    body: &'static [u8],
+    interval: Duration,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
     let url = format!(
         "http://{}/model.bin",
@@ -51,9 +58,37 @@ fn serve(body: &'static [u8]) -> (String, thread::JoinHandle<()>) {
             body.len()
         )
         .expect("write headers");
-        stream.write_all(body).expect("write body");
+        for byte in body.chunks(1) {
+            thread::sleep(interval);
+            stream.write_all(byte).expect("write body");
+        }
     });
     (url, server)
+}
+
+#[test]
+fn a_streaming_download_can_outlast_the_read_timeout() {
+    let directory = tempfile::tempdir().expect("cache");
+    let body = b"slow model";
+    // Ten bytes at 150 ms each exceed the one-second timeout in total.
+    let (url, server) = serve_with_interval(body, Duration::from_millis(150));
+    let pin = Pin {
+        url,
+        digest: &hex_digest(&Sha256::digest(body)),
+        filename: "model.bin".into(),
+        runtime: None,
+    };
+    let path = directory.path().join(&pin.filename);
+    download(
+        &path,
+        &pin,
+        None,
+        &CancellationToken::new(),
+        Duration::from_secs(1),
+    )
+    .expect("verify the entire slow response");
+    server.join().expect("slow response");
+    assert_eq!(fs::read(path).expect("read model"), body);
 }
 
 #[test]

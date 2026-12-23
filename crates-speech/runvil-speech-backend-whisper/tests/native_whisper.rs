@@ -33,7 +33,7 @@ const SAMPLES_PER_TENTH: usize = 1_600;
 /// Repeats of the 11 s clip in the long decode: about ten minutes, which the
 /// fastest build still takes seconds to transcribe.
 const LONG_CLIP_REPEATS: usize = 55;
-/// How far into the long decode its flag is set.
+/// How long to let the pass run once the worker installs the abort flag.
 const MID_PASS: Duration = Duration::from_millis(300);
 /// Keep the accelerated deadline, and cap calibration on slow CPU runners.
 const GPU_ABORT_BOUND: Duration = Duration::from_secs(1);
@@ -442,29 +442,32 @@ async fn a_decode_ends_when_its_cancellation_flag_is_set() {
         .take(samples.len() * LONG_CLIP_REPEATS)
         .collect();
     let flag = Arc::new(AtomicBool::new(false));
-    let decode = async {
-        let result = engine
-            .decode(
-                request(DecodeMode::Final, long, Vec::new(), "")
-                    .with_cancellation(Arc::clone(&flag)),
-            )
-            .await;
-        (result, Instant::now())
-    };
-    let cancel = async {
-        tokio::time::sleep(MID_PASS).await;
+    let request =
+        request(DecodeMode::Final, long, Vec::new(), "").with_cancellation(Arc::clone(&flag));
+    let owners_before_pass = Arc::strong_count(&flag);
+    let (error, ran_on) = {
+        let decode = engine.decode(request);
+        tokio::pin!(decode);
+        let mid_pass = async {
+            // The request moves to the worker. FullParams takes the next
+            // reference only after the pre-start cancellation check.
+            while Arc::strong_count(&flag) <= owners_before_pass {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            tokio::time::sleep(MID_PASS).await;
+        };
+        tokio::select! {
+            result = &mut decode => panic!("long decode ended before cancellation: {result:?}"),
+            () = mid_pass => {}
+            () = tokio::time::sleep(Duration::from_secs(30)) => {
+                flag.store(true, Ordering::Release);
+                panic!("worker did not install the abort flag in time");
+            }
+        }
+        let cancelled_at = Instant::now();
         flag.store(true, Ordering::Release);
-        Instant::now()
-    };
-    let ((result, finished_at), cancelled_at) = tokio::join!(decode, cancel);
-    let Some(ran_on) = finished_at.checked_duration_since(cancelled_at) else {
-        let early = cancelled_at.duration_since(finished_at);
-        panic!(
-            "the long decode ended {early:?} before its flag was set {MID_PASS:?} in: {result:?}"
-        );
-    };
-    let Err(error) = result else {
-        panic!("the long decode transcribed after its flag was set {MID_PASS:?} in");
+        let error = decode.await.expect_err("the long decode should abort");
+        (error, cancelled_at.elapsed())
     };
     assert!(
         matches!(whisper_source(&error), Some(WhisperError::Inference { .. })),

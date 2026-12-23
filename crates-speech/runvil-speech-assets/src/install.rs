@@ -68,7 +68,7 @@ impl StagedInstall {
             _ => false,
         };
         if !copied {
-            download(&downloaded, pin, progress, cancel)?;
+            download(&downloaded, pin, progress, cancel, Duration::from_secs(60))?;
         }
         if let Some(runtime) = pin.runtime {
             let files = self.0.path().join("lib");
@@ -203,6 +203,7 @@ fn download(
     pin: &Pin<'_>,
     progress: Option<&dyn Progress>,
     cancel: &CancellationToken,
+    read_timeout: Duration,
 ) -> Result<(), AssetError> {
     check_cancel(cancel)?;
     if let Some(progress) = progress {
@@ -211,7 +212,9 @@ fn download(
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("runvil-speech-assets/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(60))
+        // The blocking response starts a fresh timeout for each Read in
+        // copy_digest, so a streaming model download can take much longer.
+        .timeout(read_timeout)
         .build()?;
     let mut body = client.get(&pin.url).send()?.error_for_status()?;
     let mut file =
