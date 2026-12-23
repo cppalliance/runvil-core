@@ -369,3 +369,65 @@ fn a_poisoned_selection_raises_the_internal_failure_inside_lua() {
     );
     assert_eq!(kinds, ("internal".to_owned(), "internal".to_owned()));
 }
+
+#[test]
+fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_handles() {
+    use runvil_engine_types::models::{ModelCatalog, ModelId, ModelInfo, ModelKind, ThinkingMode};
+    use std::num::NonZeroU32;
+
+    let chat_info = ModelInfo::new(
+        ModelId::new("anthropic", "claude-sonnet-4-6").expect("id"),
+        "Claude Sonnet 4.6",
+        NonZeroU32::new(200_000),
+        Some(ThinkingMode::Switchable),
+    )
+    .with_kind(Some(ModelKind::Chat))
+    .with_provider("anthropic")
+    .with_images(true);
+
+    let tts_info = ModelInfo::new(
+        ModelId::new("elevenlabs", "eleven-v3").expect("id"),
+        "Eleven v3",
+        None,
+        Some(ThinkingMode::Never),
+    )
+    .with_kind(Some(ModelKind::Speech))
+    .with_provider("elevenlabs")
+    .with_voices(vec!["aria".to_owned(), "river".to_owned()]);
+
+    let catalog = ModelCatalog::new([chat_info, tts_info]).expect("catalog");
+    let vm = TestVm::new().catalog(catalog).build();
+
+    vm.assert_values(&[
+        ("return #models.available()", "2"),
+        ("return #models.available('chat')", "1"),
+        ("return #models.available('speech')", "1"),
+        ("return #models.available('image')", "0"),
+        (
+            "local c = models.available('chat')[1]; \
+             return { c.name, c.model_id, c.provider, c.kind, c.images, #c.voices }",
+            r#"["anthropic/claude-sonnet-4-6","claude-sonnet-4-6","anthropic","chat",true,0]"#,
+        ),
+        (
+            "local s = models.available('speech')[1]; \
+             return { s.name, s.kind, s.images, s.voices[1], s.voices[2] }",
+            r#"["elevenlabs/eleven-v3","speech",false,"aria","river"]"#,
+        ),
+        (
+            "local chosen = models.use(models.available('chat')[1], { temperature = 0.2 }); \
+             return { models.current().model_id, chosen.temperature }",
+            r#"["claude-sonnet-4-6",0.2]"#,
+        ),
+    ]);
+
+    vm.assert_raises(&[
+        (
+            "models.available('bogus')",
+            "models.available kind \"bogus\" is unknown: expected chat, embedding, classifier, speech, transcription, image or video",
+        ),
+        (
+            "models.available('chat', 'extra')",
+            "models.available takes at most 1 argument, got 2",
+        ),
+    ]);
+}

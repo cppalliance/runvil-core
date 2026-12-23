@@ -1199,3 +1199,75 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
         "ITPM ledger excludes 4,950 cached input tokens and retains 50 uncached tokens"
     );
 }
+
+#[tokio::test]
+async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_across_models() {
+    use axum::routing::get;
+
+    let anth_app = Router::new().route(
+        "/models",
+        get(|| async {
+            axum::Json(serde_json::json!({
+                "data": [
+                    { "id": "claude-opus-4-6", "display_name": "Claude Opus 4.6", "max_input_tokens": 200_000, "max_tokens": 32_768 },
+                    { "id": "claude-haiku-4-5", "display_name": "Claude Haiku 4.5", "max_input_tokens": 200_000, "max_tokens": 8_192 }
+                ]
+            }))
+        }),
+    );
+    let anth_url = spawn_mock(anth_app).await;
+    let opus = DirectClient::with_endpoint(
+        "anthropic",
+        Dialect::Anthropic,
+        &anth_url,
+        "claude-opus-4-6",
+        SecretString::new("sk-ant-same").expect("key"),
+    )
+    .expect("opus");
+    let haiku = DirectClient::with_endpoint(
+        "anthropic",
+        Dialect::Anthropic,
+        &anth_url,
+        "claude-haiku-4-5",
+        SecretString::new("sk-ant-same").expect("key"),
+    )
+    .expect("haiku")
+    .share_pacer_from(&opus);
+    assert!(std::ptr::eq(opus.pacer(), haiku.pacer()));
+
+    let anth_models = opus.fetch_models().await.expect("anthropic fetch_models");
+    assert_eq!(anth_models.len(), 2);
+    assert_eq!(anth_models[0].id().server(), "anthropic");
+    assert_eq!(anth_models[0].id().name(), "claude-opus-4-6");
+
+    let gem_app = Router::new().route(
+        "/models",
+        get(|| async {
+            axum::Json(serde_json::json!({
+                "models": [
+                    {
+                        "name": "models/gemini-2.5-pro",
+                        "displayName": "Gemini 2.5 Pro",
+                        "inputTokenLimit": 1_048_576,
+                        "outputTokenLimit": 65_536,
+                        "supportedGenerationMethods": ["generateContent"],
+                        "thinking": true
+                    }
+                ]
+            }))
+        }),
+    );
+    let gem_url = spawn_mock(gem_app).await;
+    let gem = DirectClient::with_endpoint(
+        "gemini",
+        Dialect::Gemini,
+        &gem_url,
+        "gemini-2.5-pro",
+        SecretString::new("AIza-test").expect("key"),
+    )
+    .expect("gem");
+    let gem_models = gem.fetch_models().await.expect("gemini fetch_models");
+    assert_eq!(gem_models.len(), 1);
+    assert_eq!(gem_models[0].id().name(), "gemini-2.5-pro");
+    assert_eq!(gem_models[0].thinking(), Some(ThinkingMode::Switchable));
+}

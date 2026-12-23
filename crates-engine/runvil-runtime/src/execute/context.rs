@@ -23,7 +23,7 @@ use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::error::place;
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, TaskId};
-use runvil_engine_types::models::{ModelInfo, ModelRole, ThinkingMode};
+use runvil_engine_types::models::{ModelCatalog, ModelInfo, ModelRole, ThinkingMode};
 use runvil_engine_types::packs::{PackId, Prelude};
 use runvil_engine_types::seed::LuaRandom;
 use runvil_engine_types::tools::ToolCatalog;
@@ -89,6 +89,8 @@ struct SharedState {
     /// The run's `started_at` rendered as RFC 3339, stamped into every
     /// section's `sys.when`.
     when: Arc<str>,
+    /// The caller's model catalog, shared across every section VM.
+    catalog: Arc<ModelCatalog>,
     /// Test-only: installs the raw `tools.call_as_model` shim in every
     /// section VM, so a fixture section can yield one model-issued
     /// `tool_call` at the scheduler's dispatch arm without going through a
@@ -260,6 +262,7 @@ impl ChainState {
             limits,
             vfs,
             models,
+            catalog,
             tools,
             packs,
             preludes,
@@ -316,6 +319,7 @@ impl ChainState {
                 refusal,
                 args_refusal,
                 when: Arc::from(started_at.to_rfc3339()),
+                catalog: Arc::new(catalog),
                 #[cfg(test)]
                 raw_shims: false,
             }),
@@ -502,6 +506,11 @@ impl ChainState {
         &self.prompt.model_set
     }
 
+    /// The caller's model catalog, shared with every section VM of the run.
+    pub(super) fn model_catalog(&self) -> &Arc<ModelCatalog> {
+        &self.shared.catalog
+    }
+
     /// The refusal the run's first step fails with, or `None` when the
     /// params lack nothing the run's prompts require.
     pub(super) fn refusal(&self) -> Option<&Error> {
@@ -619,6 +628,7 @@ impl fmt::Debug for SharedState {
             .field("refusal", &self.refusal)
             .field("args_refusal", &self.args_refusal)
             .field("when", &self.when)
+            .field("catalog", &self.catalog)
             .finish()
     }
 }

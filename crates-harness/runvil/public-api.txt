@@ -380,6 +380,7 @@ pub fn runvil::RunSetup::has_user(self, has_user: bool) -> runvil::RunSetup
 pub fn runvil::RunSetup::limits(self, limits: runvil::RunLimits) -> runvil::RunSetup
 pub fn runvil::RunSetup::max_tool_calls_in_flight(self, max: core::num::nonzero::NonZeroUsize) -> runvil::RunSetup
 pub fn runvil::RunSetup::new(recorder: impl runvil::harness::IntoShared<dyn runvil::harness::RunRecorder>, broker: impl runvil::harness::IntoShared<dyn runvil::harness::InferenceBroker>, timer: impl runvil::harness::IntoShared<dyn runvil::harness::Timer>) -> runvil::RunSetup
+pub fn runvil::RunSetup::role_models(self, role_models: alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelId>) -> runvil::RunSetup
 pub fn runvil::RunSetup::seed(self, seed: runvil::RunSeed) -> runvil::RunSetup
 pub fn runvil::RunSetup::selected_model(self, model: runvil::model::ModelId) -> runvil::RunSetup
 pub fn runvil::RunSetup::stops(self, stops: alloc::vec::Vec<runvil::harness::StopAt>) -> runvil::RunSetup
@@ -837,6 +838,7 @@ pub runvil::RunSetup::has_user: bool
 pub runvil::RunSetup::limits: runvil::RunLimits
 pub runvil::RunSetup::max_tool_calls_in_flight: core::num::nonzero::NonZeroUsize
 pub runvil::RunSetup::recorder: alloc::sync::Arc<dyn runvil::harness::RunRecorder>
+pub runvil::RunSetup::role_models: alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelId>
 pub runvil::RunSetup::seed: core::option::Option<runvil::RunSeed>
 pub runvil::RunSetup::selected_model: core::option::Option<runvil::model::ModelId>
 pub runvil::RunSetup::stops: alloc::vec::Vec<runvil::harness::StopAt>

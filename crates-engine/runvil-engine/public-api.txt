@@ -329,6 +329,7 @@ pub fn runvil_engine::Run::resume(&mut self, id: runvil_engine::effect::EffectId
 pub fn runvil_engine::Run::step(&mut self) -> runvil_engine::Step
 pub fn runvil_engine::RunParams::new(seed: runvil_engine::RunSeed, started_at: runvil_engine::Timestamp) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_cancel(self, handle: runvil_engine::cancel::CancelHandle) -> runvil_engine::RunParams
+pub fn runvil_engine::RunParams::with_catalog(self, catalog: runvil_engine::model::ModelCatalog) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_limits(self, limits: runvil_engine::RunLimits) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_models(self, models: alloc::collections::btree::map::BTreeMap<runvil_engine::model::ModelRole, runvil_engine::model::ModelInfo>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_packs(self, roster: impl core::iter::traits::collect::IntoIterator<Item = (runvil_engine::packs::PackId, runvil_engine::packs::RosterEntry)>) -> runvil_engine::RunParams
