@@ -10,6 +10,7 @@ use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value};
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::error::{ErrorCode, place};
 use runvil_engine_types::event_lifecycle;
+use runvil_engine_types::models::ModelCatalog;
 use runvil_engine_types::packs::PackId;
 use runvil_engine_types::tools::{ToolId, ToolInfo};
 use runvil_engine_types::untrusted::GuardNonce;
@@ -111,6 +112,7 @@ pub struct SectionVm<S = Injected> {
     lua: Lua,
     pub(crate) tool_set: Arc<ToolSet>,
     pub(crate) bound_models: Arc<ModelSet>,
+    pub(crate) model_catalog: Arc<ModelCatalog>,
     offers: Arc<Mutex<Offers>>,
     jump_slot: Arc<Mutex<Option<Jump>>>,
     adhoc_handler_depth: Arc<AtomicU32>,
@@ -145,6 +147,7 @@ impl SectionVm<Uninjected> {
             lua,
             tool_set: Arc::new(ToolSet::default()),
             bound_models: Arc::new(ModelSet::default()),
+            model_catalog: Arc::new(ModelCatalog::empty()),
             offers: Arc::new(Mutex::new(Offers::default())),
             jump_slot: Arc::new(Mutex::new(None)),
             adhoc_handler_depth: Arc::new(AtomicU32::new(0)),
@@ -188,6 +191,13 @@ impl SectionVm<Uninjected> {
         vm.tool_set = Arc::clone(tools);
         vm.bound_models = Arc::clone(models);
         Ok(vm)
+    }
+
+    /// Attaches the caller's model catalog so `models.available` can list it.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: &Arc<ModelCatalog>) -> Self {
+        self.model_catalog = Arc::clone(catalog);
+        self
     }
 
     /// Records `file`, the name of the prompt this VM's chain runs, as the
@@ -260,6 +270,7 @@ impl SectionVm<Uninjected> {
                 &self.lua,
                 &globals,
                 &self.bound_models,
+                &self.model_catalog,
                 selection,
                 &sys_live,
             )?;
@@ -275,6 +286,7 @@ impl SectionVm<Uninjected> {
             lua,
             tool_set,
             bound_models,
+            model_catalog,
             offers,
             jump_slot,
             adhoc_handler_depth,
@@ -292,6 +304,7 @@ impl SectionVm<Uninjected> {
             lua,
             tool_set,
             bound_models,
+            model_catalog,
             offers,
             jump_slot,
             adhoc_handler_depth,

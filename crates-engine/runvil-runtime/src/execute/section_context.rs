@@ -301,7 +301,8 @@ impl SectionContext {
             ctx.model_set(),
             ctx.emitter(),
             section.name(),
-        )?;
+        )?
+        .with_catalog(ctx.model_catalog());
         vm.set_cancel(ctx.cancel().clone());
         vm.seed_random(ctx.lua_random().entry_seed(&section_id))?;
         vm.apply_lua_limits(ctx.limits().lua_memory_bytes.get())?;

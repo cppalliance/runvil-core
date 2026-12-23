@@ -355,6 +355,7 @@ pub(crate) type LibraryEntry = (&'static str, crate::Library);
 pub(crate) struct TestVm<'a> {
     tools: ToolSet,
     models: ModelSet,
+    catalog: runvil_engine_types::models::ModelCatalog,
     access: Option<ScopedAccess>,
     emitter: Emitter,
     section: &'a str,
@@ -380,6 +381,7 @@ impl<'a> TestVm<'a> {
         Self {
             tools: ToolSet::default(),
             models: ModelSet::default(),
+            catalog: runvil_engine_types::models::ModelCatalog::empty(),
             access: None,
             emitter: null_emitter(),
             section: TEST_SECTION,
@@ -404,6 +406,13 @@ impl<'a> TestVm<'a> {
     #[track_caller]
     pub(crate) fn models(mut self, models: ModelSet) -> Self {
         self.models = models;
+        self
+    }
+
+    /// The caller's model catalog exposed through `models.available`.
+    #[track_caller]
+    pub(crate) fn catalog(mut self, catalog: runvil_engine_types::models::ModelCatalog) -> Self {
+        self.catalog = catalog;
         self
     }
 
@@ -585,11 +594,13 @@ impl<'a> TestVm<'a> {
     fn run_injection(&mut self) -> (SectionVm, Selection, ScopedAccess) {
         let tools = Arc::new(std::mem::take(&mut self.tools));
         let set = Arc::new(std::mem::take(&mut self.models));
+        let catalog = Arc::new(std::mem::take(&mut self.catalog));
         let selection = Arc::new(Mutex::new(set.binding("default").cloned()));
         let access = self.access.take().unwrap_or_else(fresh_access);
         let fresh =
             SectionVm::new_for_section(&test_nonce(), &tools, &set, &self.emitter, self.section)
-                .expect("the test VM builds");
+                .expect("the test VM builds")
+                .with_catalog(&catalog);
         if let Some(memory_bytes) = self.limits {
             fresh
                 .apply_lua_limits(memory_bytes)

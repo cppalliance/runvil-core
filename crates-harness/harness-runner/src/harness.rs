@@ -2,6 +2,7 @@
 //! ([`RunSetup`], [`IntoShared`], [`HostSink`]), plus model resolution
 //! and Engine `Run` preparation.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
@@ -12,7 +13,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::Round;
-use runvil_engine::model::{ModelId, ModelInfo, ModelRole};
+use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ModelRole};
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, Run, RunLimits, RunParams, RunSeed};
 
@@ -152,6 +153,9 @@ pub struct RunSetup {
     pub vfs: VfsRef,
     /// The model id the user selected, if any.
     pub selected_model: Option<ModelId>,
+    /// Per-role model overrides mapped onto [`ModelRole`]. Any role omitted
+    /// here inherits [`ModelRole::Default`].
+    pub role_models: BTreeMap<ModelRole, ModelId>,
     /// The run's arguments: the text of one JSON object, which the run's
     /// first step checks against the prompt's `args` declaration.
     pub args: String,
@@ -212,6 +216,7 @@ impl RunSetup {
             timer: timer.into_shared(),
             vfs: VfsRef::default(),
             selected_model: None,
+            role_models: BTreeMap::new(),
             args: "{}".to_owned(),
             limits: RunLimits::default(),
             max_tool_calls_in_flight: DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT,
@@ -233,6 +238,13 @@ impl RunSetup {
     #[must_use]
     pub fn selected_model(mut self, model: ModelId) -> RunSetup {
         self.selected_model = Some(model);
+        self
+    }
+
+    /// Sets per-role model overrides mapped onto [`ModelRole`].
+    #[must_use]
+    pub fn role_models(mut self, role_models: BTreeMap<ModelRole, ModelId>) -> RunSetup {
+        self.role_models = role_models;
         self
     }
 
@@ -306,6 +318,7 @@ impl fmt::Debug for RunSetup {
         f.debug_struct("RunSetup")
             .field("vfs", &self.vfs)
             .field("selected_model", &self.selected_model)
+            .field("role_models", &self.role_models)
             .field("args", &self.args)
             .field("limits", &self.limits)
             .field("max_tool_calls_in_flight", &self.max_tool_calls_in_flight)
@@ -474,13 +487,17 @@ impl Harness {
         let recorded = |refusal: DriveError| unrecorded(Some(run_id), &refusal);
 
         let selected = setup.selected_model.as_ref();
-        let resolving = pin!(current_model(selected, &*setup.broker));
-        let model = match select(control.cancel.canceled(), resolving).await {
+        let resolving = pin!(resolve_run_models(
+            selected,
+            &setup.role_models,
+            &*setup.broker
+        ));
+        let resolved_models = match select(control.cancel.canceled(), resolving).await {
             Either::Left(((), _)) => Err(Error::canceled()),
             Either::Right((resolved, _)) => resolved,
         };
-        let model = match model {
-            Ok(model) => model,
+        let (role_map, catalog) = match resolved_models {
+            Ok(pair) => pair,
             Err(error) => {
                 unreached(
                     setup.stops.first().copied(),
@@ -495,8 +512,16 @@ impl Harness {
             }
         };
 
-        let Some((run, packs)) =
-            prepare(&host, prompt, &setup, params, model, &control.cancel).await
+        let Some((run, packs)) = prepare(
+            &host,
+            prompt,
+            &setup,
+            params,
+            role_map,
+            catalog,
+            &control.cancel,
+        )
+        .await
         else {
             return finish_run(
                 &*setup.recorder,
@@ -525,17 +550,36 @@ impl Drop for EndOnDrop {
     }
 }
 
-/// The run's model from `broker`'s list: the one `selected` names, or the
-/// first listed when `selected` is `None`.
-///
-/// The model is `None` only when there is no selection and the broker
-/// lists no model; the prompt's declared roles then stay unbound. A failed
-/// listing or a selection absent from the list is a reported failure, never
-/// a fabricated fallback model info.
+#[cfg(test)]
 pub(crate) async fn current_model(
     selected: Option<&ModelId>,
     broker: &dyn InferenceBroker,
 ) -> Result<Option<ModelInfo>, Error> {
+    let empty = BTreeMap::new();
+    let (mut map, _) = resolve_run_models(selected, &empty, broker).await?;
+    Ok(map.remove(&ModelRole::Default))
+}
+
+fn lookup_catalog_model(catalog: &ModelCatalog, id: &ModelId) -> Result<ModelInfo, Error> {
+    catalog.get(id).cloned().ok_or_else(|| {
+        let label = format!("{}/{}", id.server(), id.name());
+        let code = ErrorCode::RequirementsUnmet;
+        let mut error = Error::new(
+            code,
+            format!("the selected model `{label}` is absent from the fetched catalog"),
+            code.prose(),
+        );
+        error.facts.insert(ErrorFact::Name, label.into());
+        error.facts.insert(ErrorFact::Reason, "model_absent".into());
+        error
+    })
+}
+
+async fn resolve_run_models(
+    selected: Option<&ModelId>,
+    role_models: &BTreeMap<ModelRole, ModelId>,
+    broker: &dyn InferenceBroker,
+) -> Result<(BTreeMap<ModelRole, ModelInfo>, ModelCatalog), Error> {
     let listed = AssertUnwindSafe(async { broker.models().await })
         .catch_unwind()
         .await;
@@ -556,21 +600,23 @@ pub(crate) async fn current_model(
             ));
         }
     };
-    let Some(selected) = selected else {
-        return Ok(catalog.models().first().cloned());
-    };
-    catalog.get(selected).cloned().map(Some).ok_or_else(|| {
-        let label = format!("{}/{}", selected.server(), selected.name());
-        let code = ErrorCode::RequirementsUnmet;
-        let mut error = Error::new(
-            code,
-            format!("the selected model `{label}` is absent from the fetched catalog"),
-            code.prose(),
-        );
-        error.facts.insert(ErrorFact::Name, label.into());
-        error.facts.insert(ErrorFact::Reason, "model_absent".into());
-        error
-    })
+
+    let mut resolved = BTreeMap::new();
+    for (&role, id) in role_models {
+        resolved.insert(role, lookup_catalog_model(&catalog, id)?);
+    }
+
+    if let std::collections::btree_map::Entry::Vacant(slot) = resolved.entry(ModelRole::Default) {
+        let default_info = match selected {
+            Some(sel) => Some(lookup_catalog_model(&catalog, sel)?),
+            None => catalog.models().first().cloned(),
+        };
+        if let Some(info) = default_info {
+            slot.insert(info);
+        }
+    }
+
+    Ok((resolved, catalog))
 }
 
 /// Makes the run's Packs from `host.packs` and snapshots them once each
@@ -583,7 +629,8 @@ async fn prepare(
     prompt: Arc<Prompt>,
     setup: &RunSetup,
     params: RunParams,
-    model: Option<ModelInfo>,
+    models: BTreeMap<ModelRole, ModelInfo>,
+    catalog: ModelCatalog,
     cancel: &CancelHandle,
 ) -> Option<(Run, RunPacks)> {
     let mut packs = host.packs.snapshot(&prompt, setup.has_user, cancel).await?;
@@ -594,12 +641,8 @@ async fn prepare(
         .with_tools(std::mem::take(&mut packs.catalog))
         .with_packs(std::mem::take(&mut packs.roster))
         .with_preludes(std::mem::take(&mut packs.preludes))
-        .with_models(
-            model
-                .into_iter()
-                .map(|model| (ModelRole::Default, model))
-                .collect(),
-        );
+        .with_models(models)
+        .with_catalog(catalog);
 
     let run = Run::new(prompt, &setup.args, params);
     Some((run, packs))

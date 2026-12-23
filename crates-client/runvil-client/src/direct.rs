@@ -24,19 +24,19 @@ use runvil_types::{
     ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, ThinkingMode,
     ToolInfo, build_request_body,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time;
 
 use crate::gateway::{GatewayEndpoint, SecretString};
 use crate::pacer::{TokenRatePacer, estimate_prompt_tokens};
 use crate::retry::{
-    MAX_MODEL_RETRY_DELAY, classify_model_http_failure, extract_retry_delay,
+    MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, classify_model_http_failure, extract_retry_delay,
     is_retryable_model_failure, model_retry_delay,
 };
 use crate::transport::{
-    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT, MAX_ERROR_BODY_CHARS, from_elapsed,
-    from_reqwest,
+    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT, MAX_ERROR_BODY_CHARS, ModelsListResponse,
+    apply_entry_metadata, from_elapsed, from_reqwest, malformed_detail,
 };
 use crate::wire::stream::{read_body_capped, read_completion_stream};
 
@@ -161,6 +161,101 @@ impl DirectClient {
         self.receive_timeout = receive_timeout;
         self.max_response_bytes = max_response_bytes.get();
         self
+    }
+
+    /// Shares `other`'s adaptive rate-limit pacer and HTTP connection pool so
+    /// multiple models or endpoints backed by the same API key coordinate
+    /// cooldowns, probes, and sliding token budgets together.
+    #[must_use]
+    pub fn share_pacer_from(mut self, other: &DirectClient) -> DirectClient {
+        self.pacer = Arc::clone(&other.pacer);
+        self.http = other.http.clone();
+        self
+    }
+
+    /// Fetches the available model list from this provider's `/models`
+    /// endpoint, scoped under [`Self::provider`].
+    ///
+    /// # Errors
+    /// Returns an [`Error`] classified with the same status, retry, and body
+    /// rules as [`crate::GatewayClient::fetch_models`].
+    pub async fn fetch_models(&self) -> Result<Vec<ModelInfo>, Error> {
+        let url = format!("{}/models", self.base_url);
+        let timeout = self.receive_timeout;
+        let mut response = {
+            let mut attempt = 0;
+            loop {
+                let req = match self.dialect {
+                    Dialect::OpenAi => self.http.get(&url).bearer_auth(self.key.expose_secret()),
+                    Dialect::Anthropic => self
+                        .http
+                        .get(&url)
+                        .header("x-api-key", self.key.expose_secret())
+                        .header("anthropic-version", ANTHROPIC_VERSION)
+                        .query(&[("limit", "1000")]),
+                    Dialect::Gemini => self
+                        .http
+                        .get(&url)
+                        .header("x-goog-api-key", self.key.expose_secret())
+                        .query(&[("pageSize", "1000")]),
+                };
+                let mut response = time::timeout(timeout, req.send())
+                    .await
+                    .map_err(from_elapsed)?
+                    .map_err(from_reqwest)?;
+                let status = response.status();
+                if status.is_success() {
+                    break response;
+                }
+                let headers = response.headers().clone();
+                let mut buffer = Vec::with_capacity(MAX_ERROR_BODY_CHARS);
+                while buffer.len() < MAX_RETRY_BODY_BYTES {
+                    match time::timeout(timeout, response.chunk())
+                        .await
+                        .map_err(from_elapsed)?
+                        .map_err(from_reqwest)?
+                    {
+                        Some(chunk) => {
+                            let take = (MAX_RETRY_BODY_BYTES - buffer.len()).min(chunk.len());
+                            buffer.extend_from_slice(&chunk[..take]);
+                            if take < chunk.len() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                let error = classify_model_http_failure(
+                    status.as_u16(),
+                    &headers,
+                    &buffer,
+                    MAX_ERROR_BODY_CHARS,
+                );
+                if is_retryable_model_failure(status.as_u16(), error.code)
+                    && let Some(delay) = model_retry_delay(attempt, &headers, &buffer)
+                {
+                    attempt += 1;
+                    time::sleep(delay).await;
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+
+        let content_length = response.content_length();
+        let body = read_body_capped(
+            async move || {
+                time::timeout(timeout, response.chunk())
+                    .await
+                    .map_err(from_elapsed)?
+                    .map_err(from_reqwest)
+            },
+            content_length,
+            self.max_response_bytes,
+            "model list body",
+        )
+        .await?;
+        parse_direct_models_body(self.dialect, self.provider(), &body)
     }
 
     /// The [`ModelId`] this direct client serves (`<provider>/<model>`).
@@ -470,6 +565,167 @@ fn unix_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
+}
+
+#[derive(Deserialize)]
+struct AnthropicModelWire {
+    id: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    max_input_tokens: Option<u32>,
+    #[serde(default)]
+    max_tokens: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct AnthropicModelsPage {
+    data: Vec<AnthropicModelWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiModelWire {
+    name: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    input_token_limit: Option<u32>,
+    #[serde(default)]
+    output_token_limit: Option<u32>,
+    #[serde(default)]
+    supported_generation_methods: Vec<String>,
+    #[serde(default)]
+    thinking: bool,
+}
+
+#[derive(Deserialize)]
+struct GeminiModelsPage {
+    #[serde(default)]
+    models: Vec<GeminiModelWire>,
+}
+
+fn parse_direct_models_body(
+    dialect: Dialect,
+    provider: &str,
+    body: &[u8],
+) -> Result<Vec<ModelInfo>, Error> {
+    match dialect {
+        Dialect::OpenAi => {
+            let list: ModelsListResponse = serde_json::from_slice(body).map_err(|error| {
+                Error::malformed("model list response was not valid JSON").with_cause(&error)
+            })?;
+            let mut models = Vec::with_capacity(list.data.len());
+            for entry in list.data {
+                let id = ModelId::new(provider, &entry.id).map_err(|error| {
+                    Error::malformed("model catalog entry has an invalid id").with_cause(&error)
+                })?;
+                let context = match entry.context {
+                    None => Some(DEFAULT_CONTEXT_WINDOW),
+                    Some(raw) => Some(NonZeroU32::new(raw).ok_or_else(|| {
+                        malformed_detail("a model declares a zero-token context window", id.name())
+                    })?),
+                };
+                let thinking = entry.thinking.or(Some(ThinkingMode::Never));
+                let desc = if entry.description.is_empty() {
+                    entry.id.clone()
+                } else {
+                    entry.description.clone()
+                };
+                let info =
+                    ModelInfo::new(id, desc, context, thinking).with_provider(provider.to_owned());
+                let mut enriched = apply_entry_metadata(info, entry)?;
+                if enriched.kind.is_none() {
+                    enriched = enriched.with_kind(Some(ModelKind::Chat));
+                }
+                models.push(enriched);
+            }
+            Ok(models)
+        }
+        Dialect::Anthropic => {
+            let page: AnthropicModelsPage = serde_json::from_slice(body).map_err(|error| {
+                Error::malformed("model list response was not valid JSON").with_cause(&error)
+            })?;
+            let mut models = Vec::with_capacity(page.data.len());
+            for item in page.data {
+                let id = ModelId::new(provider, &item.id).map_err(|error| {
+                    Error::malformed("model catalog entry has an invalid id").with_cause(&error)
+                })?;
+                let context = item
+                    .max_input_tokens
+                    .and_then(NonZeroU32::new)
+                    .or(Some(DEFAULT_CONTEXT_WINDOW));
+                let max_out = item.max_tokens.and_then(NonZeroU32::new);
+                let desc = item.display_name.unwrap_or_else(|| item.id.clone());
+                models.push(
+                    ModelInfo::new(id, desc, context, Some(ThinkingMode::Never))
+                        .with_kind(Some(ModelKind::Chat))
+                        .with_provider(provider.to_owned())
+                        .with_max_output(max_out)
+                        .with_parallel_tool_calls(true),
+                );
+            }
+            Ok(models)
+        }
+        Dialect::Gemini => {
+            let page: GeminiModelsPage = serde_json::from_slice(body).map_err(|error| {
+                Error::malformed("model list response was not valid JSON").with_cause(&error)
+            })?;
+            let mut models = Vec::with_capacity(page.models.len());
+            for item in page.models {
+                if !item.supported_generation_methods.is_empty()
+                    && !item
+                        .supported_generation_methods
+                        .iter()
+                        .any(|m| m == "generateContent" || m == "embedContent")
+                {
+                    continue;
+                }
+                let slug = item.name.strip_prefix("models/").unwrap_or(&item.name);
+                let id = ModelId::new(provider, slug).map_err(|error| {
+                    Error::malformed("model catalog entry has an invalid id").with_cause(&error)
+                })?;
+                let kind = if item
+                    .supported_generation_methods
+                    .iter()
+                    .any(|m| m == "embedContent")
+                    && !item
+                        .supported_generation_methods
+                        .iter()
+                        .any(|m| m == "generateContent")
+                {
+                    ModelKind::Embedding
+                } else {
+                    ModelKind::Chat
+                };
+                let context = item
+                    .input_token_limit
+                    .and_then(NonZeroU32::new)
+                    .or(Some(GEMINI_CONTEXT_WINDOW));
+                let max_out = item
+                    .output_token_limit
+                    .and_then(NonZeroU32::new)
+                    .or(Some(GEMINI_MAX_OUTPUT));
+                let thinking = if item.thinking
+                    || slug.starts_with("gemini-2.5")
+                    || slug.starts_with("gemini-3")
+                {
+                    ThinkingMode::Switchable
+                } else {
+                    ThinkingMode::Never
+                };
+                let desc = item.display_name.unwrap_or_else(|| slug.to_owned());
+                models.push(
+                    ModelInfo::new(id, desc, context, Some(thinking))
+                        .with_kind(Some(kind))
+                        .with_provider(provider.to_owned())
+                        .with_max_output(max_out)
+                        .with_parallel_tool_calls(true),
+                );
+            }
+            Ok(models)
+        }
+    }
 }
 
 impl InferenceBroker for DirectClient {

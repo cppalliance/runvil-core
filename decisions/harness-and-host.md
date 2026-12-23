@@ -182,11 +182,9 @@ When the main chain, the run's root task, waits on its inbox of sent messages, `
 
 The Host supplies inference so that the Host's broker owns the Gateway's URL, its key, and its model catalog, and `RunSetup` needs only the broker. [Model calls and conversations](models-and-conversations.md) covers the request a round sends.
 
-### The Harness picks the run's model once, and that model fills every role
+### The Harness resolves the run's role map and catalog once before starting
 
-Before it prepares the run, the Harness awaits `models()` until the broker answers or the Host cancels the run, so a broker may wait until it has a model. The Harness picks the model that `RunSetup.selected_model` names, or the first listed model when the field is `None`. A selection absent from the list ends the run with `RequirementsUnmet` and the reason `model_absent`. The Harness passes the Engine a role map that holds only `default`, so the picked model fills every role. Workshop's broker uses the wait: it answers once its catalog has a chat-capable model.
-
-The map holds only `default` because `RunSetup` selects a model for the whole run, not for each role. A model for each role is planned work.
+Before it prepares the run, the Harness awaits `models()` until the broker answers or the Host cancels the run, so a broker may wait until it has a model. The Harness resolves every `(role, model_id)` in `RunSetup.role_models`, and when `role_models` omits `default`, picks `RunSetup.selected_model` or the first listed model when `selected_model` is `None`. Any selection absent from the list ends the run with `RequirementsUnmet` and the reason `model_absent`. The Harness passes both the resolved role map and the fetched `ModelCatalog` to the Engine (`RunParams::with_models` and `RunParams::with_catalog`). Workshop's broker uses the wait: it answers once its catalog has a chat-capable model.
 
 ### `OfflineBroker` is the stock broker of a Host that runs prompts without a model
 

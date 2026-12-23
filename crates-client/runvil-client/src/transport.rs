@@ -130,13 +130,16 @@ pub(crate) fn from_elapsed(error: Elapsed) -> Error {
 /// Builds a `MalformedResponse` failure with `specific` in both message and
 /// prose, and appends bounded, control-escaped provider `detail` to the
 /// message after `: ` so provider text never reaches the model.
-fn malformed_detail(specific: &str, detail: &str) -> Error {
+pub(crate) fn malformed_detail(specific: &str, detail: &str) -> Error {
     Error::malformed(specific).with_detail(&escape_controls(detail, MAX_ERROR_BODY_CHARS))
 }
 
 /// Applies the optional catalog metadata fields from `entry` onto `info`,
 /// rejecting a zero `max_output` or an out-of-range `default_temperature`.
-fn apply_entry_metadata(mut info: ModelInfo, entry: ModelsListEntry) -> Result<ModelInfo, Error> {
+pub(crate) fn apply_entry_metadata(
+    mut info: ModelInfo,
+    entry: ModelsListEntry,
+) -> Result<ModelInfo, Error> {
     let max_output = match entry.max_output {
         None => None,
         Some(raw) => Some(NonZeroU32::new(raw).ok_or_else(|| {
