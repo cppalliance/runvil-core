@@ -550,16 +550,6 @@ impl Drop for EndOnDrop {
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn current_model(
-    selected: Option<&ModelId>,
-    broker: &dyn InferenceBroker,
-) -> Result<Option<ModelInfo>, Error> {
-    let empty = BTreeMap::new();
-    let (mut map, _) = resolve_run_models(selected, &empty, broker).await?;
-    Ok(map.remove(&ModelRole::Default))
-}
-
 fn lookup_catalog_model(
     catalog: &ModelCatalog,
     id: &ModelId,

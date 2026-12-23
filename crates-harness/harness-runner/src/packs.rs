@@ -70,7 +70,7 @@ use crate::performers::panic_message;
 /// `runvil/subagents`, and `runvil/user`, which marks a prompt that needs
 /// a human. Neither offers tools or has a prelude. A run holds
 /// `runvil/user` only when its setup has a user.
-pub(crate) const BUILTIN: [PackInfo; 2] = [
+const BUILTIN: [PackInfo; 2] = [
     PackInfo::new("runvil/subagents")
         .description(
             "Reserves the subagents name for the Engine's subagent tools, which are not built yet",
@@ -175,13 +175,12 @@ fn declared(prompt: &Prompt) -> Vec<Declared<'_>> {
         .collect()
 }
 
-/// One of a run's Packs as the run made it: its FQN, Pack id, and
+/// One of a run's Packs as the run made it: its Pack id and
 /// `PackInfo`, with the run's instance or the reason the run has none.
-pub(crate) struct Made<'a> {
-    pub(crate) fqn: &'static str,
-    pub(crate) id: &'a PackId,
-    pub(crate) info: PackInfo,
-    pub(crate) pack: Result<Arc<dyn Pack>, String>,
+struct Made<'a> {
+    id: &'a PackId,
+    info: PackInfo,
+    pack: Result<Arc<dyn Pack>, String>,
 }
 
 impl Packs {
@@ -266,7 +265,7 @@ impl Packs {
     /// its reason and is never made, and neither is [`USER`] when `has_user`
     /// is false (it is unavailable with [`NO_USER`]). A factory that refuses
     /// or panics leaves its Pack unavailable to this run with the reason.
-    pub(crate) fn make(
+    fn make(
         &self,
         prompt: &Prompt,
         has_user: bool,
@@ -302,14 +301,13 @@ impl Packs {
         let made = fqns
             .into_iter()
             .filter_map(|fqn| {
-                let (&fqn, installed) = self.installed.get_key_value(fqn)?;
+                let installed = self.installed.get(fqn)?;
                 let pack = match &installed.factory {
                     Err(reason) => Err(reason.clone()),
                     Ok(_) if fqn == USER && !has_user => Err(NO_USER.to_owned()),
                     Ok(factory) => new_pack(factory.as_ref(), installed),
                 };
                 Some(Made {
-                    fqn,
                     id: &installed.id,
                     info: installed.info,
                     pack,
@@ -445,10 +443,10 @@ fn new_pack(factory: &dyn PackFactory, installed: &Installed) -> Result<Arc<dyn 
 /// Waits until the `ready` of each instance in `made` resolves, polling
 /// them together, and updates each failed entry in place to `Err(reason)`.
 /// Returns `false` when `cancel` fires before or during the wait.
-pub(crate) async fn wait_ready(made: &mut [Made<'_>], cancel: &CancelHandle) -> bool {
+async fn wait_ready(made: &mut [Made<'_>], cancel: &CancelHandle) -> bool {
     let waits = made.iter_mut().filter_map(|made| {
         let pack = Arc::clone(made.pack.as_ref().ok()?);
-        let fqn = made.fqn;
+        let fqn = made.info.fqn;
         // A Pack's `ready` must not panic, and one that does leaves only
         // its own Pack unavailable rather than unwinding through the run's
         // setup future. The call is inside the guarded future, because
@@ -510,7 +508,7 @@ fn tools_of(pack: &dyn Pack) -> Result<Vec<ToolInfo>, String> {
 /// instances drop with it.
 #[derive(Default)]
 pub(crate) struct RunPacks {
-    pub(crate) usable: BTreeMap<PackId, Arc<dyn Pack>>,
+    usable: BTreeMap<PackId, Arc<dyn Pack>>,
     pub(crate) roster: BTreeMap<PackId, RosterEntry>,
     pub(crate) catalog: ToolCatalog,
     pub(crate) preludes: Vec<Prelude>,
@@ -524,7 +522,7 @@ impl RunPacks {
     /// Each declared Pack id the pick could not resolve that `unresolved` gives
     /// a reason for is unavailable with that reason; one with no reason stays
     /// out, so the run finds it missing.
-    pub(crate) fn snapshot(
+    fn snapshot(
         prompt: &Prompt,
         made: Vec<Made<'_>>,
         unresolved: BTreeMap<PackId, Option<String>>,

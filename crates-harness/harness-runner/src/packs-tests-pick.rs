@@ -45,7 +45,7 @@ fn pick_includes_all_installed_packs_with_declared_first_and_consistent_roster()
         ),
     ] {
         let (made, unresolved) = host.make(&prompt(uses), false);
-        let picked_fqns: Vec<&str> = made.iter().map(|m| m.fqn).collect();
+        let picked_fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
         assert_eq!(picked_fqns, fqns, "{uses:?}");
         assert!(unresolved.is_empty(), "{unresolved:?}");
     }
@@ -164,8 +164,8 @@ fn waits(host: &Packs, prompt: &Prompt) -> Option<BTreeMap<&'static str, String>
     let _ = ready;
     Some(
         made.into_iter()
-            .filter(|m| m.fqn != "runvil/user")
-            .filter_map(|m| Some((m.fqn, m.pack.err()?)))
+            .filter(|m| m.info.fqn != "runvil/user")
+            .filter_map(|m| Some((m.info.fqn, m.pack.err()?)))
             .collect(),
     )
 }

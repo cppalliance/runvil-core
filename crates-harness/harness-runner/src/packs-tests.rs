@@ -193,7 +193,7 @@ fn linking(own: &str, linked: &[(&str, &str)]) -> Prompt {
 fn begin(host: &Packs, mut failures: BTreeMap<&'static str, String>, prompt: &Prompt) -> RunPacks {
     let (mut made, unresolved) = host.make(prompt, false);
     for item in &mut made {
-        if let Some(reason) = failures.remove(item.fqn) {
+        if let Some(reason) = failures.remove(item.info.fqn) {
             item.pack = Err(reason);
         }
     }

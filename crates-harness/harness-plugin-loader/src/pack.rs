@@ -67,11 +67,7 @@ impl PackFactory for EntryPackFactory {
 /// Returns the Plugin's refusal with its reason as the message, or a
 /// failure that names how the Plugin broke the contract or the status
 /// RV_PACK_NEW returned.
-pub(crate) fn new_pack(
-    plugin: &Arc<Plugin>,
-    pack_name: &str,
-    id: &PackId,
-) -> Result<Arc<dyn Pack>, Error> {
+fn new_pack(plugin: &Arc<Plugin>, pack_name: &str, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
     let (instance, added) = send_pack_new(plugin, pack_name)?;
     // The handle owns `instance` from here, so a tool that cannot be
     // named below still gets its RV_PACK_DELETE.
@@ -157,33 +153,11 @@ unsafe impl Sync for PackHandle {}
 /// One run's instance of a Pack that a Plugin's entry point made. It
 /// holds an `Arc<PackHandle>`, so the Pack instance and its Plugin stay
 /// alive until every call and native prelude opener has dropped.
-pub(crate) struct EntryPack {
-    pub(crate) handle: Arc<PackHandle>,
+struct EntryPack {
+    handle: Arc<PackHandle>,
     /// The Pack's id, which the ids of its tools start with.
     id: PackId,
     tools: Vec<ToolInfo>,
-}
-
-impl EntryPack {
-    /// The Plugin that made this Pack instance.
-    pub(crate) fn plugin(&self) -> &Plugin {
-        &self.handle.plugin
-    }
-
-    /// An `RvCall` that sends `verb` to this instance.
-    pub(crate) fn new_call(&self, verb: u32) -> RvCall {
-        self.handle.new_call(verb)
-    }
-
-    /// Sends `call` through the Plugin's entry point.
-    ///
-    /// # Safety
-    /// `call` must follow the C contract for its verb, with this
-    /// instance's pointers, and its `args` must stay valid for the call.
-    pub(crate) unsafe fn send(&self, call: &mut RvCall) -> RvStatus {
-        // SAFETY: forwarded to `PackHandle::send`.
-        unsafe { self.handle.send(call) }
-    }
 }
 
 impl Pack for EntryPack {
@@ -196,7 +170,7 @@ impl Pack for EntryPack {
         cx: ToolContext<'a>,
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        Box::pin(Steps::new(self, &cx, &args))
+        Box::pin(Steps::new(&self.handle, &cx, &args))
     }
 
     /// Sends RV_PACK_RENDER with the offered tools and the model as JSON
@@ -283,7 +257,7 @@ impl EntryPack {
                 json: rv_str(json),
             })
             .collect();
-        let mut call = self.new_call(RV_PACK_RENDER);
+        let mut call = self.handle.new_call(RV_PACK_RENDER);
         let (status, mut session) = session::open(RV_PACK_RENDER, |ctx| {
             let args = RvPackRenderArgs {
                 size: size_field::<RvPackRenderArgs>(),
@@ -305,19 +279,19 @@ impl EntryPack {
             // follow the contract and not unwind, `call` is a live
             // `RvCall` of this instance that nothing else uses, and its
             // `args`, `infos`, and `jsons` stay live for the call.
-            unsafe { self.send(&mut call) }
+            unsafe { self.handle.send(&mut call) }
         });
         if let Some(reason) = session.refusal.take() {
             return Err(failed(format!(
                 "the Plugin {} declined to render the Pack {}: {reason}",
-                self.plugin().name(),
+                self.handle.plugin.name(),
                 self.id
             )));
         }
         if let Some(misuse) = session.misuse.take() {
             return Err(failed(format!(
                 "the Plugin {} misused the render functions for the Pack {}: {misuse}",
-                self.plugin().name(),
+                self.handle.plugin.name(),
                 self.id
             )));
         }
@@ -327,7 +301,7 @@ impl EntryPack {
             other => {
                 return Err(failed(format!(
                     "the Plugin {} answered RV_PACK_RENDER for the Pack {} with status {other}",
-                    self.plugin().name(),
+                    self.handle.plugin.name(),
                     self.id
                 )));
             }

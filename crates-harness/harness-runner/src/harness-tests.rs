@@ -16,6 +16,15 @@ use super::*;
 use crate::performers::{OfflineBroker, PieceSink};
 use crate::recorder::MemoryRecorder;
 
+async fn current_model(
+    selected: Option<&ModelId>,
+    broker: &dyn InferenceBroker,
+) -> Result<Option<ModelInfo>, Error> {
+    let empty = BTreeMap::new();
+    let (mut map, _) = resolve_run_models(selected, &empty, broker).await?;
+    Ok(map.remove(&ModelRole::Default))
+}
+
 const INSTANT: Timestamp = Timestamp::from_unix_millis(1_700_000_000_000);
 
 struct Pinned(Timestamp);

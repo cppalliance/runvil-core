@@ -43,7 +43,7 @@ fn the_pick_reads_the_prompts_entries_then_each_linked_prompts_and_a_shared_entr
         ],
     );
     let (made, unresolved) = host.make(&prompt, false);
-    let fqns: Vec<&str> = made.iter().map(|m| m.fqn).collect();
+    let fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
     assert_eq!(
         fqns,
         [
@@ -71,7 +71,7 @@ fn a_linked_prompts_entry_the_host_cannot_serve_is_on_the_roster_and_keeps_its_p
         )],
     );
     let (made, _) = host.make(&prompt, false);
-    let fqns: Vec<&str> = made.iter().map(|m| m.fqn).collect();
+    let fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
     assert_eq!(
         fqns,
         [
@@ -114,7 +114,7 @@ fn two_prompts_that_name_one_pack_id_under_two_vendors_leave_that_pack_out_of_th
         &[("review.md", "uses:\n  - acme/web\n")],
     );
     let (made, _) = host.make(&prompt, false);
-    let fqns: Vec<&str> = made.iter().map(|m| m.fqn).collect();
+    let fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
     assert!(
         !fqns.contains(&"runvil/web"),
         "the prompt's own entry resolves runvil/web, and the linked prompt's entry keeps it \
