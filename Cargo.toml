@@ -26,8 +26,8 @@ runvil-vfs = { path = "crates-engine/runvil-vfs" }
 # The crate sets `links`, so Cargo refuses two commits of the contract in
 # one build: a Host that also names `runvil-plugin-sdk`, or a Plugin built
 # on it, pins this same commit.
-runvil-plugin-sys = { version = "0.11.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "f962f49bb090d786df985c78e51b75c67770a9b1" }
-runvil-plugin-sdk = { version = "0.11.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "f962f49bb090d786df985c78e51b75c67770a9b1" }
+runvil-plugin-sys = { version = "0.11.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "651222ab5983b478bdcd775b36d76eeaee90de2b" }
+runvil-plugin-sdk = { version = "0.11.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "651222ab5983b478bdcd775b36d76eeaee90de2b" }
 runvil = { path = "crates-harness/runvil" }
 harness-runner = { path = "crates-harness/harness-runner" }
 harness-plugin-loader = { path = "crates-harness/harness-plugin-loader" }
