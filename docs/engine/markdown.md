@@ -17,7 +17,7 @@ var.code = last and last.text or ""
 - Start paths with `/`. Use `/Top/Guide` for a direct child or `//Guide[-1]` for the last Guide at any depth in file order. Paths reject `..`.
 - Select by block kind or `"*"`. The separate `n` picks a child among those matches. Both indices start at 1, count backward from -1 and reject zero.
 - Missing matches raise. `markdown.section_or` returns `nil` on a miss. Both raise for ambiguous paths or selectors.
-- `markdown.select(blocks, selector)` searches recursively and returns a new marked list of the original block tables in file order.
+- `markdown.select(blocks, selector)` searches through all sections and returns a new marked list of the original block tables in file order. Fences inside block quotes or list items stay in the prose or item text. A fence search skips them.
 
 ## Parse and render
 
