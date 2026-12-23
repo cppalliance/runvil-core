@@ -1,0 +1,269 @@
+name: Speech CI
+
+# Hosted runners exercise native CPU inference on every run. Only the
+# extended Windows CUDA suite needs the self-hosted runner.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  features:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      # Check the features used by embedders without test-fixtures unification.
+      - run: cargo clippy --locked -p runvil-speech -- -D warnings
+      - run: cargo clippy --locked -p runvil-speech --no-default-features --features client -- -D warnings
+      - run: cargo clippy --locked -p runvil-speech --no-default-features --features doctor --bin runvil-speech-doctor -- -D warnings
+      - run: cargo test --locked -p runvil-speech-engine --test feature_boundary
+
+  native-cpu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Test managed CPU inference with base.en, small.en and Silero
+        run: cargo xtask speech managed
+        env:
+          RUNVIL_SPEECH_CACHE: ${{ runner.temp }}/speech-cache
+      - name: Compare managed CPU timings, transcripts and word ends with the release
+        if: runner.os != 'Linux'
+        env:
+          RUNVIL_SPEECH_CACHE: ${{ runner.temp }}/speech-cache
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B scripts/bench/managed.py
+      - name: Test managed AVX2 transcription, concurrent startup and cancellation
+        if: runner.os == 'Linux'
+        env:
+          RUNVIL_WHISPER_DISABLE_AVX512: "1"
+        run: cargo xtask speech cpu smoke
+      - name: Replay the CPU omission with and without glossary guidance
+        if: runner.os == 'Linux'
+        run: cargo xtask speech cpu controlled
+
+  pure-stt-state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@be39649afda95dbf70f87cce95f68b8d5797b296 # nightly
+        with:
+          toolchain: nightly-2026-09-05
+          components: miri,rust-src
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Check Rust ownership, queues and shutdown schedules
+        run: cargo xtask miri
+
+  thread-sanitizer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@be39649afda95dbf70f87cce95f68b8d5797b296 # nightly
+        with:
+          toolchain: nightly-2026-09-05
+          components: rust-src
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build binutils
+      - name: Run ThreadSanitizer on Rust, whisper.cpp and ggml
+        run: cargo xtask tsan
+
+  # Enable the native lane with RUNVIL_CUDA_RUNNER=true and a registered
+  # self-hosted Windows CUDA runner. Fixtures come from their existing releases.
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check the runner variable and the native fixture releases
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUDA_RUNNER: ${{ vars.RUNVIL_CUDA_RUNNER }}
+        run: |
+          set -uo pipefail
+          missing=()
+          if [ "$CUDA_RUNNER" != "true" ]; then
+            missing+=("self-hosted runner: no runner with the self-hosted, windows, and cuda labels is registered on $GITHUB_REPOSITORY (the RUNVIL_CUDA_RUNNER repository variable is not set to true)")
+          fi
+          for spec in \
+            whisper-lib-b4938:whisper-b4938-windows-x86_64-cuda.zip \
+            stt-long-speech-1:stt-long-speech-1.zip
+          do
+            tag="${spec%%:*}"
+            asset="${spec#*:}"
+            repo=cppalliance/runvil
+            if [[ "$tag" == whisper-lib-* ]]; then repo=cppalliance/runvil-gateway; fi
+            if ! names="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' 2>&1)"; then
+              missing+=("release asset: $repo has no release $tag ($asset)")
+            elif ! grep -qxF "$asset" <<<"$names"; then
+              missing+=("release asset: release $tag on $repo has no $asset")
+            fi
+          done
+          if ((${#missing[@]} > 0)); then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "native-whisper is skipped until its prerequisites exist:"
+            for reason in "${missing[@]}"; do
+              echo "  - $reason"
+              echo "::notice title=native-whisper skipped::$reason"
+            done
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "the runner and both fixture releases are present; native-whisper runs"
+          fi
+
+  native-whisper:
+    needs: fixtures
+    # A self-hosted runner must never execute untrusted code: run this job
+    # on pushes, dispatches, and same-repository PRs only. Fork PRs still
+    # get the Miri jobs, which run on GitHub-hosted runners.
+    if: needs.fixtures.outputs.ready == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, windows, cuda]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: Provision pinned native fixtures
+        shell: powershell
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'stt-native'
+          New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+          $archive = Join-Path $fixture 'whisper.zip'
+          Invoke-WebRequest `
+            -Uri "https://github.com/cppalliance/runvil-gateway/releases/download/whisper-lib-b4938/whisper-b4938-windows-x86_64-cuda.zip" `
+            -OutFile $archive
+          $runtimeHash = (Get-FileHash $archive -Algorithm SHA256).Hash
+          if ($runtimeHash -ne 'B2683FE38FD28D80FDB42D123C3E03D480786095B4A0AFFA0542AE1CE88AC752') {
+            throw "unexpected Whisper runtime hash: $runtimeHash"
+          }
+          Expand-Archive -Path $archive -DestinationPath $fixture -Force
+          $model = Join-Path $fixture 'ggml-tiny.en.bin'
+          Invoke-WebRequest `
+            -Uri 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin' `
+            -OutFile $model
+          $modelHash = (Get-FileHash $model -Algorithm SHA256).Hash
+          if ($modelHash -ne '921E4CF8686FDD993DCD081A5DA5B6C365BFDE1162E72B08D75AC75289920B1F') {
+            throw "unexpected Whisper model hash: $modelHash"
+          }
+          $audio = Join-Path $fixture 'jfk.wav'
+          Invoke-WebRequest `
+            -Uri 'https://raw.githubusercontent.com/ggml-org/whisper.cpp/b4938/samples/jfk.wav' `
+            -OutFile $audio
+          $audioHash = (Get-FileHash $audio -Algorithm SHA256).Hash
+          if ($audioHash -ne '59DFB9A4ACB36FE2A2AFFC14BACBEE2920FF435CB13CC314A08C13F66BA7860E') {
+            throw "unexpected Whisper audio hash: $audioHash"
+          }
+          # Speech spans of jfk.wav that the Silero tests score against.
+          @'
+          [
+            { "text": "And so my fellow Americans,", "start_ms": 330, "end_ms": 2130 },
+            { "text": "ask not", "start_ms": 3270, "end_ms": 4290 },
+            { "text": "what your country can do for you,", "start_ms": 5400, "end_ms": 7530 },
+            { "text": "ask what you can do for your country.", "start_ms": 8190, "end_ms": 10200 }
+          ]
+          '@ | Set-Content -Path (Join-Path $fixture 'jfk-lines.json') -Encoding ascii
+          $silero = Join-Path $fixture 'ggml-silero-v6.2.0.bin'
+          Invoke-WebRequest `
+            -Uri 'https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin' `
+            -OutFile $silero
+          $sileroHash = (Get-FileHash $silero -Algorithm SHA256).Hash
+          if ($sileroHash -ne '2AA269B785EEB53A82983A20501DDF7C1D9C48E33AB63A41391AC6C9F7FB6987') {
+            throw "unexpected Silero model hash: $sileroHash"
+          }
+          # The long-speech test runs base.en for captions and small.en for finals.
+          $baseModel = Join-Path $fixture 'ggml-base.en.bin'
+          Invoke-WebRequest `
+            -Uri 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin' `
+            -OutFile $baseModel
+          $baseHash = (Get-FileHash $baseModel -Algorithm SHA256).Hash
+          if ($baseHash -ne 'A03779C86DF3323075F5E796CB2CE5029F00EC8869EEE3FDFB897AFE36C6D002') {
+            throw "unexpected Whisper base model hash: $baseHash"
+          }
+          $smallModel = Join-Path $fixture 'ggml-small.en.bin'
+          Invoke-WebRequest `
+            -Uri 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin' `
+            -OutFile $smallModel
+          $smallHash = (Get-FileHash $smallModel -Algorithm SHA256).Hash
+          if ($smallHash -ne 'C6138D6D58ECC8322097E0F987C32F1BE8BB0A18532A3F88F734D1BBF9C41E5D') {
+            throw "unexpected Whisper small model hash: $smallHash"
+          }
+          # Six LibriSpeech test-clean clips (CC BY 4.0) with a clips.json of their reference text.
+          $speechArchive = Join-Path $fixture 'long-speech.zip'
+          Invoke-WebRequest `
+            -Uri "https://github.com/cppalliance/runvil/releases/download/stt-long-speech-1/stt-long-speech-1.zip" `
+            -OutFile $speechArchive
+          $speechHash = (Get-FileHash $speechArchive -Algorithm SHA256).Hash
+          if ($speechHash -ne 'C8BB0618630D5FA76026F2B6CEC5EC3A0227DC12F710FB0BF01D12FDF1ED3FC7') {
+            throw "unexpected long-speech clips hash: $speechHash"
+          }
+          $speechDir = Join-Path $fixture 'long-speech'
+          Expand-Archive -Path $speechArchive -DestinationPath $speechDir -Force
+          $fixture | Add-Content $env:GITHUB_PATH
+          "RUNVIL_WHISPER_LIBRARY=$(Join-Path $fixture 'whisper.dll')" | Add-Content $env:GITHUB_ENV
+          "RUNVIL_WHISPER_MODEL=$model" | Add-Content $env:GITHUB_ENV
+          "RUNVIL_WHISPER_AUDIO=$audio" | Add-Content $env:GITHUB_ENV
+          "RUNVIL_SILERO_MODEL=$silero" | Add-Content $env:GITHUB_ENV
+          # RUNVIL_WHISPER_MODEL stays at tiny.en for the steps below. Only the
+          # long-speech step points the test at these paths, and it exports
+          # RUNVIL_LONG_SPEECH_CLIPS itself so no other ignored test sees it.
+          "RUNVIL_WHISPER_BASE_MODEL=$baseModel" | Add-Content $env:GITHUB_ENV
+          "RUNVIL_WHISPER_SMALL_MODEL=$smallModel" | Add-Content $env:GITHUB_ENV
+          "RUNVIL_LONG_SPEECH_DIR=$speechDir" | Add-Content $env:GITHUB_ENV
+
+      - name: Test safe Whisper backend integration
+        run: cargo test --locked -p runvil-speech-backend-whisper --test native_whisper -- --ignored --test-threads=1
+
+      # The noise test reads RUNVIL_NOISE_CLIPS, which this runner does not provision.
+      - name: Test native Silero speech detection
+        run: cargo test --locked -p runvil-speech-backend-whisper --test native_silero -- --ignored --test-threads=1 --skip noise_clips_hold_no_speech_decision
+
+      - name: Test native interim decode timing
+        run: cargo test --locked -p runvil-speech-backend-whisper --test native_interim_timing -- --ignored --test-threads=1
+
+      - name: Test native decoder warm-up
+        run: cargo test --locked -p runvil-speech-backend-whisper --features test-fixtures --test native_warm_up -- --ignored --test-threads=1
+
+      - name: Test native prompt budgets
+        run: 'cargo test --locked -p runvil-speech-backend-whisper --lib prompt::tests:: -- --ignored --test-threads=1'
+
+      - name: Test native Whisper FFI
+        run: cargo test --locked -p runvil-speech-whisper-ffi --lib -- --ignored --test-threads=1
+
+      - name: Test native STT units
+        run: cargo test --locked -p runvil-speech --lib -- --ignored --test-threads=1
+
+      - name: Test native STT integration
+        run: >-
+          cargo test --locked -p runvil-speech --test it -- --ignored --test-threads=1
+          --skip long_speech:: --skip local_session::native_managed_assets_transcribe_in_process
+
+      # The long-speech test needs base.en for captions and small.en for finals, so
+      # it sets its own environment here instead of using the job-wide tiny.en model.
+      - name: Test native long-speech transcription
+        shell: powershell
+        run: |
+          $env:RUNVIL_LONG_SPEECH_CLIPS = $env:RUNVIL_LONG_SPEECH_DIR
+          $env:RUNVIL_WHISPER_MODEL = $env:RUNVIL_WHISPER_BASE_MODEL
+          $env:RUNVIL_WHISPER_FINAL_MODEL = $env:RUNVIL_WHISPER_SMALL_MODEL
+          cargo test --locked -p runvil-speech --test it long_speech::realtime_long_speech -- --ignored --exact --test-threads=1 --nocapture | Tee-Object -Variable results
+          if ($LASTEXITCODE -ne 0 -or !($results -match '^test result: ok\. 1 passed')) {
+            throw "The long-speech accuracy test did not pass."
+          }

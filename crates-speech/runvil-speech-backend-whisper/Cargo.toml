@@ -1,0 +1,28 @@
+[package]
+name = "runvil-speech-backend-whisper"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+runvil-speech-engine.workspace = true
+runvil-speech-whisper-ffi.workspace = true
+runvil-speech-assets.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+runvil-speech-engine = { workspace = true, features = ["test-fixtures"] }
+hound.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[features]
+test-fixtures = ["runvil-speech-engine/test-fixtures"]
+
+[lints]
+workspace = true

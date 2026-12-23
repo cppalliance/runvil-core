@@ -1,5 +1,5 @@
 //! Directory-classified product-boundary fixtures across `crates-engine/`,
-//! `crates-harness/`, `crates-client/`, and `crates/`.
+//! `crates-harness/`, `crates-client/`, `crates-speech/`, and `crates/`.
 
 use std::path::Path;
 
@@ -184,6 +184,36 @@ fn shared_runvil_types_must_not_depend_on_workspace_crates() {
     );
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
+}
+
+#[test]
+fn speech_and_client_share_types_without_depending_on_each_other() {
+    let root = tempfile::TempDir::new().expect("tempdir");
+    write_crate(root.path(), "runvil-types", "runvil-types", "");
+    write_crate_at(
+        root.path(),
+        "crates-speech/runvil-speech",
+        "runvil-speech",
+        "[dependencies]\nrunvil-types.workspace = true\nrunvil-client.workspace = true\n",
+    );
+    write_crate_at(
+        root.path(),
+        "crates-client/runvil-client",
+        "runvil-client",
+        "[dependencies]\nrunvil-types.workspace = true\nrunvil-speech.workspace = true\n",
+    );
+    let violations = product_boundary_violations(root.path());
+    assert_eq!(violations.len(), 2, "{violations:?}");
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.starts_with("runvil-speech depends on runvil-client:"))
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.starts_with("runvil-client depends on runvil-speech:"))
+    );
 }
 
 #[test]

@@ -1,0 +1,83 @@
+[package]
+name = "runvil-speech"
+description = "Local speech-to-text and a Realtime transcription client for Runvil applications"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+runvil-types.workspace = true
+# Diagnostics and controlled finalization in test fixtures.
+anyhow = { workspace = true, optional = true }
+axum = { workspace = true, optional = true, features = ["multipart", "ws"] }
+base64 = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+hound = { workspace = true, optional = true }
+runvil-speech-assets = { workspace = true, optional = true }
+runvil-speech-backend-whisper = { workspace = true, optional = true }
+runvil-speech-engine = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = { workspace = true, optional = true, features = ["rustls-tls-native-roots"] }
+# Supply the same TLS provider used by Runvil HTTP clients.
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+anyhow.workspace = true
+reqwest.workspace = true
+runvil-speech = { path = ".", features = ["test-fixtures"] }
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
+tokio-tungstenite.workspace = true
+tower.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+default = ["local"]
+doctor = ["local", "dep:anyhow"]
+local = [
+    "dep:axum",
+    "dep:base64",
+    "dep:futures-util",
+    "dep:hound",
+    "dep:runvil-speech-backend-whisper",
+    "dep:runvil-speech-engine",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio-util",
+    "dep:tracing",
+    "dep:runvil-speech-assets",
+]
+client = ["dep:rustls", "dep:rustls-native-certs", "dep:tokio-tungstenite", "dep:url"]
+test-fixtures = [
+    "local",
+    "dep:anyhow",
+    "runvil-speech-backend-whisper/test-fixtures",
+    "runvil-speech-engine/test-fixtures",
+]
+
+[[bin]]
+name = "runvil-speech-doctor"
+required-features = ["doctor"]
+
+[[test]]
+name = "doctor"
+required-features = ["doctor"]
+
+[[example]]
+name = "dictate"
+required-features = ["local"]
+test = true
+
+[lints]
+workspace = true

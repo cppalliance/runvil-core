@@ -1,0 +1,26 @@
+--- ggml-cpu.c
++++ ggml-cpu.c
+@@ -1164,1 +1164,2 @@
++#include "runvil.h"
+ static void ggml_compute_forward_mul_mat_one_chunk(
+@@ -1242,1 +1243,14 @@
++                // Stay within the worker's block and the same broadcast slice.
++                const int64_t end = MIN(iir0 + blck_0, ir0_end);
++                if (type == GGML_TYPE_F16 && num_rows_per_vec_dot == 1 && ne00 % 32 == 0 &&
++                    (end - iir0) % 4 == 0 && ir1 + 1 < MIN(iir1 + blck_1, ir1_end) &&
++                    i11 + 1 < ne11) {
++                    for (int64_t row = iir0; row < end; row += 4) {
++                        runvil_tile(
++                            src0_row + row*nb01, nb01, src1_col, src1_col_stride,
++                            dst_col + row, nb1, ne00);
++                    }
++                    ++ir1;
++                    continue;
++                }
+                 for (int64_t ir0 = iir0; ir0 < iir0 + blck_0 && ir0 < ir0_end; ir0 += num_rows_per_vec_dot) {
+@@ -3893,2 +3907,5 @@
+             ggml_cpu_disable_fusion = (env != NULL && atoi(env) == 1);
++#if defined(__x86_64__) || defined(_M_X64)
++            runvil_init_x86();
++#endif
+         }

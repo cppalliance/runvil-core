@@ -1,7 +1,7 @@
 //! Product-boundary check: the dependency matrix between product
-//! families, their public crates, and the four flat top-level family
-//! directories (`crates-engine/`, `crates-harness/`, `crates-client/`, and
-//! `crates/`).
+//! families, their public crates, and the flat top-level family
+//! directories (`crates-engine/`, `crates-harness/`, `crates-client/`,
+//! `crates-speech/`, and `crates/`).
 //!
 //! Every workspace crate is classified by its top-level directory (and package
 //! prefix under `crates/`) into a product family, and its dependencies are
@@ -16,6 +16,7 @@
 //!   `crates-harness/*` only through `runvil`.
 //! - Client crates (`crates-client/*`) may depend on `crates-client/*`,
 //!   `runvil-types`, `runvil`, and `runvil-engine` (in `[dev-dependencies]`).
+//! - Speech crates may depend on each other and `runvil-types`.
 //! - `crates/runvil-types` is the shared leaf vocabulary and may depend on no
 //!   workspace crate.
 //! - `plugin-*` crates may depend only on `runvil-plugin`, `runvil-types`,
@@ -26,9 +27,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The four top-level directories holding workspace crates.
-pub(crate) const WORKSPACE_CRATE_DIRS: [&str; 4] =
-    ["crates", "crates-engine", "crates-harness", "crates-client"];
+/// The top-level directories holding workspace crates.
+pub(crate) const WORKSPACE_CRATE_DIRS: [&str; 5] = [
+    "crates",
+    "crates-engine",
+    "crates-harness",
+    "crates-client",
+    "crates-speech",
+];
 
 /// Normal and build dependency tables.
 const NON_DEV_DEP_KINDS: [&str; 2] = ["dependencies", "build-dependencies"];
@@ -41,6 +47,7 @@ enum Family {
     Engine,
     Harness,
     Client,
+    Speech,
     Shared,
     Plugin,
     Build,
@@ -58,6 +65,7 @@ fn family(dir: &Path, package: &str) -> Family {
         Some("crates-engine") => Family::Engine,
         Some("crates-harness") => Family::Harness,
         Some("crates-client") => Family::Client,
+        Some("crates-speech") => Family::Speech,
         _ if package == "runvil-types" => Family::Shared,
         _ if package.starts_with("plugin-") => Family::Plugin,
         _ if package.starts_with("build-") => Family::Build,
@@ -151,7 +159,7 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         (Family::Engine, Family::Client) => {
             return Some("Engine crates must not depend on Client crates".to_owned());
         }
-        (Family::Engine, Family::Build | Family::Unaffiliated) => {
+        (Family::Engine, Family::Build | Family::Unaffiliated | Family::Speech) => {
             return Some(
                 "Engine crates may depend only on crates-engine/* and runvil-types".to_owned(),
             );
@@ -161,11 +169,19 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
                 "Harness crates may depend on harness-client only in [dev-dependencies]".to_owned(),
             );
         }
-        (Family::Harness, Family::Build | Family::Unaffiliated) => {
+        (Family::Harness, Family::Build | Family::Unaffiliated | Family::Speech) => {
             return Some(
                 "Harness crates may name only crates-harness/*, runvil-engine, runvil-plugin, and runvil-types"
                     .to_owned(),
             );
+        }
+        (Family::Speech, family) if !matches!(family, Family::Speech | Family::Shared) => {
+            return Some(
+                "Speech crates may depend only on crates-speech/* and runvil-types".to_owned(),
+            );
+        }
+        (Family::Client, Family::Speech) => {
+            return Some("Client crates must not depend on Speech crates".to_owned());
         }
         (Family::Client, Family::Build) => {
             return Some("Client crates must not depend on build-* crates".to_owned());
@@ -211,7 +227,7 @@ fn plugin_breach(from: Family, to: Family, dep: &CrateInfo, is_dev: bool) -> Opt
     }
 }
 
-/// Walks all four top-level workspace crate directories and collects every
+/// Walks all top-level workspace crate directories and collects every
 /// crate manifest.
 pub(crate) fn workspace_crates(root: &Path) -> CrateWalk {
     let mut walk = CrateWalk {

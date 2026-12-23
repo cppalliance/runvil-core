@@ -1,0 +1,254 @@
+use super::route::Incoming;
+use super::wire::{ClientEvent, parse_client_value};
+use std::borrow::Cow;
+use tokio::sync::mpsc;
+
+use crate::{Error, ErrorCode, ErrorFact};
+
+/// A failure admitting a live transcription session.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub(crate) enum OpenSessionError {
+    /// The service needs an active interim and final model pair.
+    #[error("live speech transcription is unavailable")]
+    Unavailable,
+    /// All live session slots are occupied.
+    #[error("live speech transcription is at capacity")]
+    AtCapacity,
+    /// Session scheduling needs an active Tokio runtime.
+    #[error("opening a live speech session requires a Tokio runtime")]
+    NoRuntime(#[source] tokio::runtime::TryCurrentError),
+}
+
+impl From<OpenSessionError> for Error {
+    fn from(error: OpenSessionError) -> Self {
+        let code = match error {
+            OpenSessionError::Unavailable => ErrorCode::Unavailable,
+            OpenSessionError::AtCapacity => ErrorCode::Overloaded,
+            OpenSessionError::NoRuntime(_) => ErrorCode::RequirementsUnmet,
+        };
+        let message = error.to_string();
+        Self::new(code, &message, &message).with_cause(&error)
+    }
+}
+
+/// An in-process live transcription session. Events have the same JSON
+/// representation as the Realtime WebSocket API. Read events while streaming
+/// audio, since both directions use bounded queues. Use [`Self::input`] to
+/// feed audio from a separate task. A successful send only queues a command.
+/// Read [`Self::next_event`] for validation errors and transcription results.
+#[derive(Debug)]
+pub struct RealtimeSession {
+    input: RealtimeInput,
+    events: mpsc::Receiver<serde_json::Value>,
+}
+
+impl RealtimeSession {
+    pub(super) fn new(
+        commands: mpsc::Sender<Incoming>,
+        events: mpsc::Receiver<serde_json::Value>,
+    ) -> Self {
+        Self {
+            input: RealtimeInput { commands },
+            events,
+        }
+    }
+
+    /// Returns an input handle for a producer task. Dropping the session
+    /// closes all its input handles.
+    #[must_use]
+    pub fn input(&self) -> RealtimeInput {
+        self.input.clone()
+    }
+
+    /// Queues a Realtime JSON event.
+    ///
+    /// # Errors
+    /// See [`RealtimeInput::send`].
+    pub async fn send(&self, event: serde_json::Value) -> Result<(), Error> {
+        self.input.send(event).await
+    }
+
+    /// Queues up to 30 seconds of mono 24 kHz PCM16.
+    ///
+    /// # Errors
+    /// See [`RealtimeInput::append_pcm16`].
+    pub async fn append_pcm16(&self, samples: &[i16]) -> Result<(), Error> {
+        self.input.append_pcm16(samples).await
+    }
+
+    /// Queues an owned chunk of mono 24 kHz PCM16.
+    ///
+    /// # Errors
+    /// See [`RealtimeInput::append_pcm16_owned`].
+    pub async fn append_pcm16_owned(&self, samples: Vec<i16>) -> Result<(), Error> {
+        self.input.append_pcm16_owned(samples).await
+    }
+
+    /// Queues a request to finalize the current take.
+    ///
+    /// # Errors
+    /// Returns an error if the session has ended.
+    pub async fn commit(&self) -> Result<(), Error> {
+        self.input.commit().await
+    }
+
+    /// Queues a request to discard the current uncommitted take.
+    ///
+    /// # Errors
+    /// Returns an error if the session has ended.
+    pub async fn clear(&self) -> Result<(), Error> {
+        self.input.clear().await
+    }
+
+    /// Reads the next transcript, session, or error event. Returns `None`
+    /// when the service ends the session or shuts down.
+    pub async fn next_event(&mut self) -> Option<serde_json::Value> {
+        self.events.recv().await
+    }
+}
+
+/// A cloneable input handle for a [`RealtimeSession`]. Keep reading that
+/// session's events while sending. Success means the command was queued.
+#[derive(Clone, Debug)]
+pub struct RealtimeInput {
+    commands: mpsc::Sender<Incoming>,
+}
+
+impl RealtimeInput {
+    /// Submits a Realtime client event such as `input_audio_buffer.append`.
+    /// Audio is base64-encoded little-endian PCM16 at 24 kHz, mono.
+    /// Each serialized local event is limited to 2 MiB.
+    ///
+    /// # Errors
+    /// Returns an error if the session ended or the event is too large.
+    pub async fn send(&self, event: serde_json::Value) -> Result<(), Error> {
+        // Room for 30 seconds of Base64 PCM plus the event envelope.
+        const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
+        let permit = self.commands.reserve().await.map_err(|_| closed())?;
+        if serde_json::to_writer(RemainingBytes(MAX_EVENT_BYTES), &event).is_err() {
+            let mut error = Error::new(
+                ErrorCode::InvalidValue,
+                "Live speech input event is too large",
+                "Split audio into smaller chunks.",
+            );
+            error.facts.insert(ErrorFact::Limit, MAX_EVENT_BYTES.into());
+            return Err(error);
+        }
+        permit.send(Incoming::Event(parse_client_value(event)));
+        Ok(())
+    }
+
+    /// Appends up to 30 seconds of mono 24 kHz PCM16 to the current take.
+    ///
+    /// # Errors
+    /// Returns an error when the chunk is too large or the session has ended.
+    pub async fn append_pcm16(&self, samples: &[i16]) -> Result<(), Error> {
+        self.append(Cow::Borrowed(samples)).await
+    }
+
+    /// Transfers a chunk without copying its samples into a second buffer.
+    ///
+    /// # Errors
+    /// Returns an error for more than 30 seconds of mono 24 kHz PCM16
+    /// or when the session has ended.
+    pub async fn append_pcm16_owned(&self, samples: Vec<i16>) -> Result<(), Error> {
+        self.append(Cow::Owned(samples)).await
+    }
+
+    async fn append(&self, samples: Cow<'_, [i16]>) -> Result<(), Error> {
+        let max_samples = crate::audio::MAX_BUFFERED_AUDIO_BYTES / size_of::<i16>();
+        if samples.len() > max_samples {
+            let mut error = Error::new(
+                ErrorCode::InvalidValue,
+                "Speech PCM chunk is too large",
+                "Split audio into smaller chunks.",
+            );
+            error.facts.insert(ErrorFact::Limit, max_samples.into());
+            return Err(error);
+        }
+        let permit = self.commands.reserve().await.map_err(|_| closed())?;
+        let mut samples = samples.into_owned();
+        if samples.capacity() > max_samples {
+            samples.shrink_to_fit();
+        }
+        permit.send(Incoming::Pcm(samples));
+        Ok(())
+    }
+
+    /// Requests a final transcript for the current take.
+    ///
+    /// # Errors
+    /// Returns an error if the session has ended.
+    pub async fn commit(&self) -> Result<(), Error> {
+        self.commands
+            .send(Incoming::Event(Ok(ClientEvent::Commit { event_id: None })))
+            .await
+            .map_err(|_| closed())
+    }
+
+    /// Discards the current uncommitted take.
+    ///
+    /// # Errors
+    /// Returns an error if the session has ended.
+    pub async fn clear(&self) -> Result<(), Error> {
+        self.commands
+            .send(Incoming::Event(Ok(ClientEvent::Clear { event_id: None })))
+            .await
+            .map_err(|_| closed())
+    }
+}
+
+// Measure the JSON envelope without allocating a second copy of the audio.
+struct RemainingBytes(usize);
+
+impl std::io::Write for RemainingBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(std::io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn closed() -> Error {
+    Error::new(
+        ErrorCode::ScopeEnded,
+        "Live speech session closed",
+        "Open a new speech session.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn owned_pcm_moves_through_the_queue_and_limits_apply_before_enqueue() {
+        let (commands, mut queue) = mpsc::channel(1);
+        let input = RealtimeInput { commands };
+        let samples = vec![17; 2400];
+        let ptr = samples.as_ptr();
+        input.append_pcm16_owned(samples).await.expect("send");
+        let Some(Incoming::Pcm(received)) = queue.recv().await else {
+            panic!("expected PCM");
+        };
+        assert_eq!(received.as_ptr(), ptr);
+        let error = input
+            .append_pcm16_owned(vec![0; 720_001])
+            .await
+            .expect_err("chunk limit");
+        assert_eq!(error.code, ErrorCode::InvalidValue);
+        let error = input
+            .send(serde_json::Value::String("\n".repeat(1024 * 1024)))
+            .await
+            .expect_err("escaped JSON exceeds limit");
+        assert_eq!(error.code, ErrorCode::InvalidValue);
+        assert!(queue.is_empty());
+    }
+}

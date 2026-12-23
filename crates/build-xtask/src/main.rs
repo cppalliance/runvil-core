@@ -20,6 +20,7 @@ mod harness_bans;
 mod manifest;
 mod no_doctests;
 mod product;
+mod speech;
 mod test_support_leak;
 mod tidy;
 mod tool_info_sync;
@@ -48,11 +49,23 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        Some("doctor" | "miri" | "speech" | "tsan") => speech::dispatch(root, &args[1..])
+            .unwrap_or_else(|error| {
+                eprintln!("xtask: {error:#}");
+                ExitCode::FAILURE
+            }),
+        Some("-h" | "--help") => {
+            println!("{USAGE}\n{}", speech::USAGE);
+            ExitCode::SUCCESS
+        }
         _ => usage(),
     }
 }
 
+const USAGE: &str =
+    "usage: cargo xtask tidy | cargo +<pinned nightly> xtask api [--check | --bless]";
+
 fn usage() -> ExitCode {
-    eprintln!("usage: cargo xtask tidy | cargo +<pinned nightly> xtask api [--check | --bless]");
+    eprintln!("{USAGE}\n{}", speech::USAGE);
     ExitCode::from(2)
 }

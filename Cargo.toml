@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates-engine/*", "crates-harness/*", "crates-client/*"]
+members = ["crates/*", "crates-engine/*", "crates-harness/*", "crates-client/*", "crates-speech/*"]
 
 [workspace.package]
 version = "0.3.0"
@@ -35,6 +35,21 @@ runvil-providers = { path = "crates-client/runvil-providers" }
 runvil-client = { path = "crates-client/runvil-client", default-features = false }
 harness-client = { path = "crates-client/harness-client" }
 runvil-journal = { path = "crates/runvil-journal" }
+# Speech services, Realtime transport and managed native assets.
+runvil-speech-assets = { path = "crates-speech/runvil-speech-assets" }
+runvil-speech-backend-whisper = { path = "crates-speech/runvil-speech-backend-whisper" }
+runvil-speech-engine = { path = "crates-speech/runvil-speech-engine" }
+runvil-speech-whisper-ffi = { path = "crates-speech/runvil-speech-whisper-ffi" }
+anyhow = "1"
+base64 = "0.22"
+hound = "3.5"
+rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+tokio-tungstenite = "0.29"
+tokio-util = { version = "0.7", default-features = false }
+tower = { version = "0.5", features = ["util"] }
+tracing-subscriber = "0.3"
+zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Embedded SQLite with bundled C library for the run journal.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 # Buffer type `reqwest` yields per body chunk in `runvil-client`.
@@ -64,8 +79,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream", "system-proxy"] }
 rand = "0.9"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
-# Dev-only: the mock servers that the client and mcp Plugin tests send real
-# requests to.
+# Speech routes and the mock servers used by client and Plugin tests.
 axum = "0.8"
 # Pinned to 3.9.0, which fixes RUSTSEC-2026-0457, -0461, and -0462. `plugin-mcp`
 # was written against 3.5.1 (its `ClientConfig` handler,

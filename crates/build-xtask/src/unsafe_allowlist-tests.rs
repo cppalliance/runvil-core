@@ -25,6 +25,7 @@ fn the_owned_crates_may_relax_unsafe_code_and_text_that_spells_it_passes() {
         "crates-harness/harness-plugin-loader",
         "crates-harness/harness-test-plugin",
         "crates-client/runvil-client",
+        "crates-speech/runvil-speech-whisper-ffi",
     ] {
         let dir = rel
             .split('/')
