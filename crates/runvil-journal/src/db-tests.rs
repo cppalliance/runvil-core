@@ -1,4 +1,4 @@
-//! Unit tests for file-backed SQLite connection pragmas in `db`.
+//! Unit tests for SQLite journal timing and connection pragmas.
 
 use std::env;
 use std::fs;
@@ -8,7 +8,54 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::Db;
 
+#[test]
+fn inspection_times_a_fork_separately_from_its_replay_clock() {
+    let mut db = Db::open(std::path::Path::new(":memory:")).unwrap();
+    let launch = super::Launch {
+        prompt: "clock.md".to_owned(),
+        args: "{}".to_owned(),
+        model: None,
+    };
+    let seed = super::RunSeed::from_bytes([0; 32]);
+    let logical = super::Timestamp::from_unix_millis(1_000);
+    let parent = db.begin(&launch, seed, logical, None, 0).unwrap();
+    let before = super::now_ms();
+    let child = db.begin(&launch, seed, logical, Some(parent), 1).unwrap();
+    let after = super::now_ms();
+    let wall = db.run_info(child).unwrap().started_at;
+    assert!((before..=after).contains(&wall.unix_millis()), "{wall:?}");
+    assert_eq!(db.list_runs().unwrap().last().unwrap().started_at, wall);
+    assert_eq!(db.run(child).unwrap().started_at, logical);
+    assert_eq!(db.latest().unwrap().unwrap().started_at, logical);
+}
+
 struct TempDir(PathBuf);
+
+#[test]
+fn existing_rows_keep_their_logical_start_when_wall_time_is_added() {
+    let dir = TempDir::new("wall_start");
+    let path = dir.db_path();
+    let logical = super::Timestamp::from_unix_millis(1_000);
+    let launch = super::Launch {
+        prompt: "old.md".to_owned(),
+        args: "{}".to_owned(),
+        model: None,
+    };
+    let seed = super::RunSeed::from_bytes([0; 32]);
+    let parent = {
+        let mut db = Db::open(&path).unwrap();
+        let id = db.begin(&launch, seed, logical, None, 0).unwrap();
+        db.lock_conn()
+            .execute_batch("ALTER TABLE runs DROP COLUMN wall_started_at")
+            .unwrap();
+        id
+    };
+    let mut db = Db::open_existing(&path).unwrap().unwrap();
+    assert_eq!(db.run_info(parent).unwrap().started_at, logical);
+    let child = db.begin(&launch, seed, logical, Some(parent), 1).unwrap();
+    assert_ne!(db.run_info(child).unwrap().started_at, logical);
+    assert_eq!(db.run(child).unwrap().started_at, logical);
+}
 
 impl TempDir {
     fn new(label: &str) -> Self {
