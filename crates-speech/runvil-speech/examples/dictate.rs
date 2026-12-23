@@ -2,7 +2,7 @@
 
 use std::env;
 use std::io::{self, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -78,11 +78,7 @@ fn main() -> Result<()> {
         .context("Cannot start ffmpeg. Install it and put it on PATH")?;
     ensure!(status.success(), "ffmpeg -version failed with {status}");
 
-    let cache = env::var_os("RUNVIL_SPEECH_CACHE")
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".cache/runvil-speech")))
-        .filter(|path| !path.as_os_str().is_empty())
-        .context("Set RUNVIL_SPEECH_CACHE to a writable directory")?;
+    let cache = AssetStore::default_root()?;
     eprintln!("Using speech assets in {}", cache.display());
     let runtime = tokio::runtime::Runtime::new().context("starting the Tokio runtime")?;
     let progress: Arc<dyn Progress> = Arc::new(Status);

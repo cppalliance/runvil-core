@@ -170,18 +170,12 @@ fn diagnose(out: &mut impl Write, cuda: bool, load: bool) -> io::Result<ExitCode
 }
 
 fn check_cache(out: &mut impl Write) -> io::Result<Option<AssetStore>> {
-    let Some(cache) = env::var_os("RUNVIL_SPEECH_CACHE")
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".cache/runvil-speech")))
-        .filter(|path| !path.as_os_str().is_empty())
-    else {
-        row(
-            out,
-            "fail",
-            "cache",
-            "Set RUNVIL_SPEECH_CACHE to a directory.",
-        )?;
-        return Ok(None);
+    let cache = match AssetStore::default_root() {
+        Ok(path) => path,
+        Err(error) => {
+            row(out, "fail", "cache", &error.message)?;
+            return Ok(None);
+        }
     };
     row(out, "info", "cache", &cache.to_string_lossy())?;
     match std::fs::symlink_metadata(&cache) {

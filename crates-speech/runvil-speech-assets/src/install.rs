@@ -209,18 +209,33 @@ fn download(
     if let Some(progress) = progress {
         progress.set_text(&format!("Downloading {}", pin.filename));
     }
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(concat!("runvil-speech-assets/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(30))
-        // The blocking response starts a fresh timeout for each Read in
-        // copy_digest, so a streaming model download can take much longer.
-        .timeout(read_timeout)
-        .build()?;
-    let mut body = client.get(&pin.url).send()?.error_for_status()?;
+    // This API runs on a blocking thread. Drive HTTP here so cancellation
+    // can interrupt a stalled handshake or body read as well as file copies.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|source| AssetError::io(destination, source))?;
     let mut file =
         File::create(destination).map_err(|source| AssetError::io(destination, source))?;
-    let digest = copy_digest(&mut body, &mut file, destination, cancel)?;
-    check_digest(destination, pin.digest, digest)?;
+    let transfer = async {
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("runvil-speech-assets/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(read_timeout)
+            .build()?;
+        let mut body = client.get(&pin.url).send().await?.error_for_status()?;
+        let mut hasher = Sha256::new();
+        while let Some(chunk) = body.chunk().await? {
+            check_cancel(cancel)?;
+            file.write_all(&chunk)
+                .map_err(|source| AssetError::io(destination, source))?;
+            hasher.update(&chunk);
+        }
+        check_digest(destination, pin.digest, hex_digest(&hasher.finalize()))
+    };
+    runtime
+        .block_on(cancel.run_until_cancelled(transfer))
+        .ok_or(AssetError::Cancelled)??;
     file.sync_all()
         .map_err(|source| AssetError::io(destination, source))
 }

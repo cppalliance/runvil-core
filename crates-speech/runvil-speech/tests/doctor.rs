@@ -57,6 +57,14 @@ fn help_and_invalid_options_use_separate_streams() -> std::io::Result<()> {
 }
 
 #[test]
+fn empty_override_does_not_fall_back_to_a_different_cache() -> std::io::Result<()> {
+    let output = doctor().env("RUNVIL_SPEECH_CACHE", "").output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("fail\tcache\t"));
+    Ok(())
+}
+
+#[test]
 fn invalid_cache_reports_the_folder_once() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
     let cache = dir.path().join("file");

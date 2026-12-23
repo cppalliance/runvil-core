@@ -132,6 +132,26 @@ pub struct AssetStore {
 }
 
 impl AssetStore {
+    /// Resolves the shared dictation cache without touching the filesystem.
+    ///
+    /// Uses `RUNVIL_SPEECH_CACHE` when set, otherwise `~/.cache/runvil-speech`.
+    ///
+    /// # Errors
+    /// Returns an error for an empty override or a missing home directory.
+    pub fn default_root() -> Result<PathBuf, Error> {
+        std::env::var_os("RUNVIL_SPEECH_CACHE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(".cache/runvil-speech")))
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::InvalidPath,
+                    "Set RUNVIL_SPEECH_CACHE to a writable directory.",
+                    "No speech cache directory could be determined.",
+                )
+            })
+    }
+
     /// Creates a store handle. Directories are created on first use.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {

@@ -91,6 +91,71 @@ fn a_streaming_download_can_outlast_the_read_timeout() {
     assert_eq!(fs::read(path).expect("read model"), body);
 }
 
+// Keep the connection open until the client cancels or times out.
+fn stalled_response(stop: Option<CancellationToken>) -> (Pin<'static>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let url = format!(
+        "http://{}/model.bin",
+        listener.local_addr().expect("address")
+    );
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut request = [0; 1024];
+        assert!(stream.read(&mut request).expect("read request") > 0);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set deadline");
+        if let Some(cancel) = stop {
+            cancel.cancel();
+        } else {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\na")
+                .expect("partial body");
+        }
+        if let Err(error) = stream.read_to_end(&mut Vec::new()) {
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionReset, "{error}");
+        }
+    });
+    (
+        Pin {
+            url,
+            digest: "unused",
+            filename: "model.bin".into(),
+            runtime: None,
+        },
+        server,
+    )
+}
+
+#[test]
+fn cancellation_interrupts_a_stalled_response_and_removes_the_stage() {
+    let directory = tempfile::tempdir().expect("cache");
+    let cancel = CancellationToken::new();
+    let (pin, server) = stalled_response(Some(cancel.clone()));
+    let error = acquire(directory.path(), "v1", &pin, None, None, &cancel)
+        .expect_err("cancelled before headers");
+    server.join().expect("client disconnected");
+    assert!(matches!(error, AssetError::Cancelled), "{error}");
+    assert_eq!(directory.path().read_dir().expect("list cache").count(), 0);
+}
+
+#[test]
+fn stalled_body_is_reported_as_a_download_timeout() {
+    let directory = tempfile::tempdir().expect("cache");
+    let (pin, server) = stalled_response(None);
+    let path = directory.path().join(&pin.filename);
+    let error = download(
+        &path,
+        &pin,
+        None,
+        &CancellationToken::new(),
+        Duration::from_secs(1),
+    )
+    .expect_err("response stalled after headers");
+    server.join().expect("client disconnected");
+    assert_eq!(crate::Error::from(error).code, crate::ErrorCode::Timeout);
+}
+
 #[test]
 fn verified_upgrade_preserves_the_previous_version() {
     let directory = tempfile::tempdir().expect("cache");
