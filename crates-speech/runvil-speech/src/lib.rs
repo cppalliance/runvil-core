@@ -1,6 +1,11 @@
 //! Live speech-to-text and a Realtime transcription client for Runvil applications.
 //!
-//! The `local` feature provides batch and Realtime transcription. The
+//! For local dictation, load a service with `Speech::local().load().await` and
+//! start a take with `listen`. Each interim caption replaces the last one.
+//! Call `session.finish().wait().await` to stop and get the final transcript.
+//!
+//! The default `microphone` feature adds FFmpeg capture and replay to `local`.
+//! The `local` feature provides PCM16, batch and Realtime transcription. The
 //! `client` feature provides the WebSocket client. The optional `doctor`
 //! feature enables `local` and builds the `runvil-speech-doctor` diagnostic tool.
 
@@ -22,6 +27,8 @@ mod error;
 mod generation;
 #[cfg(feature = "local")]
 mod guidance;
+#[cfg(feature = "local")]
+mod live;
 #[cfg(feature = "local")]
 mod model;
 #[cfg(feature = "local")]
@@ -45,6 +52,10 @@ pub use config::{SpeechConfig, SpeechModel, SpeechTuning};
 pub use endpoint::SpeechEndpoint;
 #[cfg(feature = "local")]
 pub(crate) use error::SpeechError;
+#[cfg(feature = "microphone")]
+pub use live::Microphone;
+#[cfg(feature = "local")]
+pub use live::{Finalizing, Listening, LocalOptions, Session, Speech, Transcript};
 #[cfg(feature = "local")]
 pub use model::{REALTIME_TRANSCRIBE_MODEL, SpeechModelInfo};
 #[cfg(feature = "local")]

@@ -239,13 +239,30 @@ pub(crate) struct DurationUsage {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WireError {
-    r#type: String,
-    code: String,
-    message: String,
+    pub(super) r#type: String,
+    pub(super) code: String,
+    pub(super) message: String,
     #[serde(default, skip_serializing_if = "OptionalNullable::is_missing")]
-    param: OptionalNullable<String>,
+    pub(super) param: OptionalNullable<String>,
     #[serde(default, skip_serializing_if = "OptionalNullable::is_missing")]
-    event_id: OptionalNullable<String>,
+    pub(super) event_id: OptionalNullable<String>,
+}
+
+impl From<WireError> for crate::Error {
+    fn from(error: WireError) -> Self {
+        use crate::{ErrorCode, ErrorFact};
+        let code = match error.code.as_str() {
+            "precommit_transcription_failed" | "transcription_failed" => ErrorCode::Backend,
+            _ => match error.r#type.as_str() {
+                "invalid_request_error" => ErrorCode::InvalidValue,
+                "overload_error" => ErrorCode::Overloaded,
+                _ => ErrorCode::ServerError,
+            },
+        };
+        let mut record = Self::new(code, &error.message, &error.message);
+        record.facts.insert(ErrorFact::Reason, error.code.into());
+        record
+    }
 }
 
 impl ServerEvent {

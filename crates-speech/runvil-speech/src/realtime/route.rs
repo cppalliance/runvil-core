@@ -221,7 +221,7 @@ enum Transport {
     Local {
         incoming: mpsc::Receiver<Incoming>,
         pending: VecDeque<Incoming>,
-        outgoing: mpsc::Sender<serde_json::Value>,
+        outgoing: mpsc::Sender<ServerEvent>,
     },
 }
 
@@ -279,16 +279,6 @@ impl Transport {
         }
         std::mem::take(pending)
     }
-
-    async fn send_json(&mut self, value: serde_json::Value) -> bool {
-        match self {
-            Self::Socket(socket) => socket
-                .send(Message::Text(value.to_string().into()))
-                .await
-                .is_ok(),
-            Self::Local { outgoing, .. } => outgoing.send(value).await.is_ok(),
-        }
-    }
 }
 
 async fn run_session(
@@ -298,7 +288,7 @@ async fn run_session(
     policy: RoutePolicy,
 ) {
     let mut session = Session::new(registration, Some(generation.clone()));
-    if !send_event(&mut socket, &session.created_event(), &policy).await {
+    if !send_event(&mut socket, session.created_event(), &policy).await {
         return;
     }
     let mut completions = tokio::time::interval(Duration::from_millis(10));
@@ -349,7 +339,7 @@ async fn run_session(
                         return;
                     }
                 };
-                if !send_events(&mut socket, &events, &policy).await {
+                if !send_events(&mut socket, events, &policy).await {
                     return;
                 }
             }
@@ -469,7 +459,7 @@ async fn handle_event(
         }
     };
     match result {
-        Ok(events) => send_events(socket, &events, policy).await,
+        Ok(events) => send_events(socket, events, policy).await,
         Err(error) => send_client_error(socket, session, error, policy).await,
     }
 }
@@ -630,12 +620,16 @@ async fn send_update(
     policy: &RoutePolicy,
 ) -> bool {
     match update {
-        Ok(Some(event)) => send_event(socket, &event, policy).await,
+        Ok(Some(event)) => send_event(socket, event, policy).await,
         Ok(None) => true,
         Err(error) => send_client_error(socket, session, session_error(&error, None), policy).await,
     }
 }
-async fn send_events(socket: &mut Transport, events: &[ServerEvent], policy: &RoutePolicy) -> bool {
+async fn send_events(
+    socket: &mut Transport,
+    events: Vec<ServerEvent>,
+    policy: &RoutePolicy,
+) -> bool {
     for event in events {
         if !send_event(socket, event, policy).await {
             return false;
@@ -649,28 +643,24 @@ async fn send_client_error(
     error: ClientError,
     policy: &RoutePolicy,
 ) -> bool {
-    send_json(
+    send_event(
         socket,
-        error.into_server_event(&session.next_event_id()),
+        error.into_server_event(session.next_event_id()),
         policy,
     )
     .await
 }
-async fn send_event(socket: &mut Transport, event: &ServerEvent, policy: &RoutePolicy) -> bool {
+
+async fn send_event(socket: &mut Transport, event: ServerEvent, policy: &RoutePolicy) -> bool {
     match socket {
-        Transport::Socket(_) => match serde_json::to_string(event) {
+        Transport::Socket(_) => match serde_json::to_string(&event) {
             Ok(text) => send_message(socket, Message::Text(text.into()), policy).await,
             Err(_) => false,
         },
-        Transport::Local { .. } => match serde_json::to_value(event) {
-            Ok(value) => send_json(socket, value, policy).await,
-            Err(_) => false,
-        },
+        Transport::Local { outgoing, .. } => {
+            send_bounded(async { outgoing.send(event).await.is_ok() }, policy).await
+        }
     }
-}
-
-async fn send_json(socket: &mut Transport, value: serde_json::Value, policy: &RoutePolicy) -> bool {
-    send_bounded(socket.send_json(value), policy).await
 }
 
 async fn send_message(socket: &mut Transport, message: Message, policy: &RoutePolicy) -> bool {

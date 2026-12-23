@@ -146,3 +146,14 @@ impl SpeechService<Ready> {
         self.endpoint.shutdown_async().await
     }
 }
+
+#[cfg(all(test, feature = "test-fixtures"))]
+impl SpeechService<Ready> {
+    pub(crate) fn scripted(endpoint: SpeechEndpoint) -> Self {
+        assert!(endpoint.status().ready());
+        Self {
+            endpoint,
+            state: PhantomData,
+        }
+    }
+}

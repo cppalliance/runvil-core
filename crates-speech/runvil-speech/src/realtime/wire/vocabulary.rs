@@ -4,8 +4,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::server::{ServerEvent, WireError};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 pub(super) const SESSION_OBJECT: &str = "realtime.transcription_session";
 pub(super) const SESSION_TYPE: &str = "transcription";
@@ -45,6 +45,15 @@ pub(in crate::realtime) struct SessionPatch {
     pub(super) include: Option<HypothesisInclude>,
 }
 
+impl SessionPatch {
+    pub(in crate::realtime) fn captions() -> Self {
+        Self {
+            prompt: None,
+            include: Some(HypothesisInclude::Snapshots),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(super) enum Correlation {
     Omitted,
@@ -77,24 +86,24 @@ impl ClientError {
         }
     }
 
-    pub(in crate::realtime) fn into_server_event(self, event_id: &str) -> Value {
-        let mut error = Map::new();
-        error.insert("type".to_owned(), Value::from(self.kind));
-        error.insert("code".to_owned(), Value::from(self.code));
-        error.insert("message".to_owned(), Value::from(self.message));
-        if let Some(param) = self.param {
-            error.insert("param".to_owned(), Value::from(param));
+    pub(in crate::realtime) fn into_server_event(self, event_id: String) -> ServerEvent {
+        let correlation = match self.correlation {
+            Correlation::Omitted => OptionalNullable::Missing,
+            Correlation::Null => OptionalNullable::Null,
+            Correlation::Client(id) => OptionalNullable::Value(id),
+        };
+        ServerEvent::Error {
+            event_id,
+            error: WireError {
+                r#type: self.kind.to_owned(),
+                code: self.code.to_owned(),
+                message: self.message,
+                param: self
+                    .param
+                    .map_or(OptionalNullable::Missing, OptionalNullable::Value),
+                event_id: correlation,
+            },
         }
-        match self.correlation {
-            Correlation::Omitted => {}
-            Correlation::Null => {
-                error.insert("event_id".to_owned(), Value::Null);
-            }
-            Correlation::Client(client_id) => {
-                error.insert("event_id".to_owned(), Value::from(client_id));
-            }
-        }
-        serde_json::json!({"event_id": event_id, "type": "error", "error": error})
     }
 
     pub(in crate::realtime) fn request(

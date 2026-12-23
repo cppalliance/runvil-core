@@ -4,7 +4,8 @@ Live speech-to-text for Runvil applications. The `runvil-speech` crate contains 
 
 | Feature | Entry point |
 | --- | --- |
-| `local` (default) | `SpeechService::open_session` for in-process streaming, or `SpeechService::routes` for HTTP and WebSocket clients |
+| `microphone` (default) | `Speech::listen` for microphone input and `Speech::replay` for recordings. Includes `local` and uses FFmpeg. |
+| `local` | `Speech::listen_pcm16` for raw audio, `SpeechService::open_session` for Realtime commands, and `SpeechService::routes` for HTTP and WebSocket clients |
 | `client` | `client::RealtimeClient` for an authenticated WebSocket connection to a transcription endpoint |
 | `doctor` | `runvil-speech-doctor` for offline diagnostics. Enables `local` |
 
@@ -26,6 +27,57 @@ Linux uses the default PulseAudio source and macOS uses the default AVFoundation
 cargo run --locked -p runvil-speech --example dictate -- --device "Microphone (USB Audio Device)"
 cargo run --locked -p runvil-speech --example dictate -- --file recording.wav > transcript.txt
 ```
+
+## Live transcription in Rust
+
+This example captures ten seconds from the default Linux or macOS microphone.
+On Windows, replace `Microphone::default_input()?` with `Microphone::named("your DirectShow device")?`.
+Use Tokio with `macros`, `rt-multi-thread`, and `time`.
+
+```rust
+use std::time::Duration;
+use runvil_speech::{Error, Microphone, Speech, Transcript};
+
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    let mic = Microphone::default_input()?;
+    let speech = Speech::local().load().await?;
+    let mut session = speech.listen(mic).await?;
+    let stop = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(stop);
+
+    loop {
+        tokio::select! {
+            _ = &mut stop => {
+                println!("{}", session.finish().wait().await?);
+                break;
+            }
+            event = session.next() => match event? {
+                Some(Transcript::Interim(text)) => eprintln!("{text}"),
+                Some(Transcript::Final(text)) => { println!("{text}"); break; }
+                None => break,
+            }
+        }
+    }
+    speech.shutdown().await
+}
+```
+
+Loading consumes `Speech<Unloaded>` and returns `Speech<Ready>`. Reuse it across
+takes. Shutdown consumes the service and joins the decoder workers. For custom
+options, use `Speech::local().load_with(LocalOptions::default().cpu_only()).await?`.
+
+Each take starts as a `Session<Listening>`. Its `finish()` method consumes the
+listening handle and returns a `Session<Finalizing>`. Calling `wait()` returns
+the final text. Dropping a session cancels the take. The [terminal example](runvil-speech/examples/dictate.rs)
+shows how to stop on Enter and shut down even after an error.
+
+For a recording, `speech.replay(path).await?` commits automatically at EOF.
+For a custom audio source, pass a Tokio `AsyncRead` to `speech.listen_pcm16(reader).await?`
+with mono 24 kHz signed little-endian PCM16. Raw PCM input works without FFmpeg.
+A take needs at least 100 ms of audio. Each interim replaces the previous
+caption. Slow readers may skip superseded captions. The final transcript can
+be empty for silence. After a final or an error, `next()` returns `Ok(None)`.
 
 ## Run on the CPU
 
@@ -111,7 +163,9 @@ Pin `runvil-speech` to the same Runvil Core commit as `runvil-client` and any ot
 runvil-speech = { version = "0.1.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>", default-features = false, features = ["client"] }
 ```
 
-For local transcription, omit `default-features` and `features` to use the default `local` feature. Enable both features if the application needs both transports.
+For microphone input, use the defaults. For local streaming without FFmpeg capture, disable the defaults and enable `local`. Add `client` to either configuration to connect to remote services too.
+
+### Lower-level Realtime API
 
 For in-process transcription, create a `SpeechService<Unloaded>` with `SpeechService::new()`. Call `load_pinned` on a blocking thread to obtain a `SpeechService<Ready>`. For files the application already manages, construct a `SpeechConfig` and call `load`. Only a ready service can open a session.
 

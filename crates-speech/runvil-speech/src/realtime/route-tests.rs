@@ -16,7 +16,7 @@ fn too_much_unfinalized_audio_names_the_retained_and_requested_durations_and_the
     );
 
     assert_eq!(
-        error.into_server_event("evt_audio_limit"),
+        serde_json::to_value(error.into_server_event("evt_audio_limit".to_owned())).unwrap(),
         serde_json::json!({
             "event_id": "evt_audio_limit",
             "type": "error",
@@ -80,15 +80,15 @@ async fn a_ready_interim_error_does_not_reject_the_commit() {
         )
         .await
     );
-    let error = events.try_recv().expect("caption error");
+    let error = serde_json::to_value(events.try_recv().expect("caption error")).unwrap();
     assert_eq!(error["type"], "error");
     assert!(error["error"].get("event_id").is_none());
     assert_eq!(
-        events.try_recv().expect("receipt")["type"],
+        serde_json::to_value(events.try_recv().expect("receipt")).unwrap()["type"],
         "input_audio_buffer.committed"
     );
     assert_eq!(
-        events.try_recv().expect("item")["type"],
+        serde_json::to_value(events.try_recv().expect("item")).unwrap()["type"],
         "conversation.item.created"
     );
 }

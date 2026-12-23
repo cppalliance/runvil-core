@@ -107,7 +107,11 @@ fn canonical_client_events_parse_and_updates_are_atomic() {
         let event_id = expected["event_id"]
             .as_str()
             .unwrap_or_else(|| panic!("{case} has server event ID"));
-        assert_eq!(error.into_server_event(event_id), *expected, "{case}");
+        assert_eq!(
+            serde_json::to_value(error.into_server_event(event_id.to_owned())).unwrap(),
+            *expected,
+            "{case}"
+        );
         assert_eq!(effective, before, "{case} must not partially update");
     }
 }
@@ -282,7 +286,7 @@ fn invalid_duration_usage_and_hypothesis_shapes_are_rejected() {
     let empty_client_id = r#"{"type":"input_audio_buffer.clear","event_id":""}"#;
     let error = parse_client_event(empty_client_id).unwrap_err();
     assert_eq!(
-        error.into_server_event("evt_empty_client_id"),
+        serde_json::to_value(error.into_server_event("evt_empty_client_id".to_owned())).unwrap(),
         serde_json::json!({
             "event_id": "evt_empty_client_id",
             "type": "error",

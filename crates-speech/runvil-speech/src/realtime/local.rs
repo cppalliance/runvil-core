@@ -1,5 +1,5 @@
 use super::route::Incoming;
-use super::wire::{ClientEvent, parse_client_value};
+use super::wire::{ClientEvent, ServerEvent, SessionPatch, parse_client_value};
 use std::borrow::Cow;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -41,7 +41,7 @@ impl From<OpenSessionError> for Error {
 #[derive(Debug)]
 pub struct RealtimeSession {
     input: RealtimeInput,
-    events: mpsc::Receiver<serde_json::Value>,
+    events: mpsc::Receiver<ServerEvent>,
 }
 
 impl Drop for RealtimeSession {
@@ -54,7 +54,7 @@ impl Drop for RealtimeSession {
 impl RealtimeSession {
     pub(super) fn new(
         commands: mpsc::Sender<Incoming>,
-        events: mpsc::Receiver<serde_json::Value>,
+        events: mpsc::Receiver<ServerEvent>,
     ) -> Self {
         Self {
             input: RealtimeInput {
@@ -115,7 +115,42 @@ impl RealtimeSession {
     /// Reads the next transcript, session, or error event. Returns `None`
     /// when the service ends the session or shuts down.
     pub async fn next_event(&mut self) -> Option<serde_json::Value> {
-        self.events.recv().await
+        serde_json::to_value(self.events.recv().await?).ok()
+    }
+
+    pub(crate) async fn enable_captions(&self) -> Result<(), Error> {
+        self.input
+            .reserve()
+            .await?
+            .send(Incoming::Event(Ok(ClientEvent::SessionUpdate {
+                event_id: None,
+                patch: SessionPatch::captions(),
+            })));
+        Ok(())
+    }
+
+    pub(crate) async fn next_transcript(&mut self) -> Result<crate::Transcript, Error> {
+        use crate::Transcript;
+        loop {
+            match self.events.recv().await.ok_or_else(closed)? {
+                ServerEvent::TranscriptionHypothesis { transcript, .. } => {
+                    return Ok(Transcript::Interim(transcript));
+                }
+                ServerEvent::TranscriptionCompleted { transcript, .. } => {
+                    return Ok(Transcript::Final(transcript));
+                }
+                ServerEvent::Error { error, .. }
+                | ServerEvent::TranscriptionFailed { error, .. } => {
+                    return Err(error.into());
+                }
+                ServerEvent::SessionCreated { .. }
+                | ServerEvent::SessionUpdated { .. }
+                | ServerEvent::InputCommitted { .. }
+                | ServerEvent::ItemCreated { .. }
+                | ServerEvent::InputCleared { .. }
+                | ServerEvent::TranscriptionDelta { .. } => {}
+            }
+        }
     }
 }
 
