@@ -180,6 +180,21 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
         );
     }
 
+    // 4b. Absent role_models binding names the role in the error message
+    let mut roles = std::collections::BTreeMap::new();
+    roles.insert(
+        runvil_types::ModelRole::Strong,
+        ModelId::gateway("absent-strong").expect("valid"),
+    );
+    let role_err = super::resolve_run_models(None, &roles, &gw_broker)
+        .await
+        .expect_err("absent role model fails");
+    assert_eq!(role_err.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(
+        role_err.message,
+        "the model `gateway/absent-strong` requested for role `strong` is absent from the fetched catalog"
+    );
+
     // 5. Synchronous and in-future panics inside `models()` become `Internal` errors
     for in_future in [false, true] {
         let panicking = ModelsBroker(move || {

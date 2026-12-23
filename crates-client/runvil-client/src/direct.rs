@@ -180,24 +180,56 @@ impl DirectClient {
     /// Returns an [`Error`] classified with the same status, retry, and body
     /// rules as [`crate::GatewayClient::fetch_models`].
     pub async fn fetch_models(&self) -> Result<Vec<ModelInfo>, Error> {
+        const MAX_PAGES: usize = 32;
+
         let url = format!("{}/models", self.base_url);
+        let mut cursor: Option<String> = None;
+        let mut all_models = Vec::new();
+        for _ in 0..MAX_PAGES {
+            let body = self.fetch_models_page(&url, cursor.as_deref()).await?;
+            let (mut page_models, next_cursor) =
+                parse_direct_models_body(self.dialect, self.provider(), &body)?;
+            all_models.append(&mut page_models);
+            match next_cursor {
+                Some(next) if !next.is_empty() && cursor.as_deref() != Some(next.as_str()) => {
+                    cursor = Some(next);
+                }
+                _ => break,
+            }
+        }
+        Ok(all_models)
+    }
+
+    async fn fetch_models_page(&self, url: &str, cursor: Option<&str>) -> Result<Vec<u8>, Error> {
         let timeout = self.receive_timeout;
         let mut response = {
             let mut attempt = 0;
             loop {
                 let req = match self.dialect {
-                    Dialect::OpenAi => self.http.get(&url).bearer_auth(self.key.expose_secret()),
-                    Dialect::Anthropic => self
-                        .http
-                        .get(&url)
-                        .header("x-api-key", self.key.expose_secret())
-                        .header("anthropic-version", ANTHROPIC_VERSION)
-                        .query(&[("limit", "1000")]),
-                    Dialect::Gemini => self
-                        .http
-                        .get(&url)
-                        .header("x-goog-api-key", self.key.expose_secret())
-                        .query(&[("pageSize", "1000")]),
+                    Dialect::OpenAi => self.http.get(url).bearer_auth(self.key.expose_secret()),
+                    Dialect::Anthropic => {
+                        let req = self
+                            .http
+                            .get(url)
+                            .header("x-api-key", self.key.expose_secret())
+                            .header("anthropic-version", ANTHROPIC_VERSION)
+                            .query(&[("limit", "1000")]);
+                        match cursor {
+                            Some(after_id) => req.query(&[("after_id", after_id)]),
+                            None => req,
+                        }
+                    }
+                    Dialect::Gemini => {
+                        let req = self
+                            .http
+                            .get(url)
+                            .header("x-goog-api-key", self.key.expose_secret())
+                            .query(&[("pageSize", "1000")]);
+                        match cursor {
+                            Some(page_token) => req.query(&[("pageToken", page_token)]),
+                            None => req,
+                        }
+                    }
                 };
                 let mut response = time::timeout(timeout, req.send())
                     .await
@@ -243,7 +275,7 @@ impl DirectClient {
         };
 
         let content_length = response.content_length();
-        let body = read_body_capped(
+        read_body_capped(
             async move || {
                 time::timeout(timeout, response.chunk())
                     .await
@@ -254,8 +286,7 @@ impl DirectClient {
             self.max_response_bytes,
             "model list body",
         )
-        .await?;
-        parse_direct_models_body(self.dialect, self.provider(), &body)
+        .await
     }
 
     /// The [`ModelId`] this direct client serves (`<provider>/<model>`).
@@ -581,6 +612,10 @@ struct AnthropicModelWire {
 #[derive(Deserialize)]
 struct AnthropicModelsPage {
     data: Vec<AnthropicModelWire>,
+    #[serde(default)]
+    has_more: bool,
+    #[serde(default)]
+    last_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -600,16 +635,19 @@ struct GeminiModelWire {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GeminiModelsPage {
     #[serde(default)]
     models: Vec<GeminiModelWire>,
+    #[serde(default)]
+    next_page_token: Option<String>,
 }
 
 fn parse_direct_models_body(
     dialect: Dialect,
     provider: &str,
     body: &[u8],
-) -> Result<Vec<ModelInfo>, Error> {
+) -> Result<(Vec<ModelInfo>, Option<String>), Error> {
     match dialect {
         Dialect::OpenAi => {
             let list: ModelsListResponse = serde_json::from_slice(body).map_err(|error| {
@@ -640,12 +678,17 @@ fn parse_direct_models_body(
                 }
                 models.push(enriched);
             }
-            Ok(models)
+            Ok((models, None))
         }
         Dialect::Anthropic => {
             let page: AnthropicModelsPage = serde_json::from_slice(body).map_err(|error| {
                 Error::malformed("model list response was not valid JSON").with_cause(&error)
             })?;
+            let next_cursor = if page.has_more {
+                page.last_id.filter(|s| !s.is_empty())
+            } else {
+                None
+            };
             let mut models = Vec::with_capacity(page.data.len());
             for item in page.data {
                 let id = ModelId::new(provider, &item.id).map_err(|error| {
@@ -665,12 +708,13 @@ fn parse_direct_models_body(
                         .with_parallel_tool_calls(true),
                 );
             }
-            Ok(models)
+            Ok((models, next_cursor))
         }
         Dialect::Gemini => {
             let page: GeminiModelsPage = serde_json::from_slice(body).map_err(|error| {
                 Error::malformed("model list response was not valid JSON").with_cause(&error)
             })?;
+            let next_cursor = page.next_page_token.filter(|s| !s.is_empty());
             let mut models = Vec::with_capacity(page.models.len());
             for item in page.models {
                 if !item.supported_generation_methods.is_empty()
@@ -723,7 +767,7 @@ fn parse_direct_models_body(
                         .with_parallel_tool_calls(true),
                 );
             }
-            Ok(models)
+            Ok((models, next_cursor))
         }
     }
 }

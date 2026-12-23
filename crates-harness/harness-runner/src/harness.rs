@@ -560,15 +560,22 @@ pub(crate) async fn current_model(
     Ok(map.remove(&ModelRole::Default))
 }
 
-fn lookup_catalog_model(catalog: &ModelCatalog, id: &ModelId) -> Result<ModelInfo, Error> {
+fn lookup_catalog_model(
+    catalog: &ModelCatalog,
+    id: &ModelId,
+    role: Option<ModelRole>,
+) -> Result<ModelInfo, Error> {
     catalog.get(id).cloned().ok_or_else(|| {
         let label = format!("{}/{}", id.server(), id.name());
         let code = ErrorCode::RequirementsUnmet;
-        let mut error = Error::new(
-            code,
-            format!("the selected model `{label}` is absent from the fetched catalog"),
-            code.prose(),
-        );
+        let msg = match role {
+            Some(r) => format!(
+                "the model `{label}` requested for role `{}` is absent from the fetched catalog",
+                r.as_str()
+            ),
+            None => format!("the selected model `{label}` is absent from the fetched catalog"),
+        };
+        let mut error = Error::new(code, msg, code.prose());
         error.facts.insert(ErrorFact::Name, label.into());
         error.facts.insert(ErrorFact::Reason, "model_absent".into());
         error
@@ -603,12 +610,12 @@ async fn resolve_run_models(
 
     let mut resolved = BTreeMap::new();
     for (&role, id) in role_models {
-        resolved.insert(role, lookup_catalog_model(&catalog, id)?);
+        resolved.insert(role, lookup_catalog_model(&catalog, id, Some(role))?);
     }
 
     if let std::collections::btree_map::Entry::Vacant(slot) = resolved.entry(ModelRole::Default) {
         let default_info = match selected {
-            Some(sel) => Some(lookup_catalog_model(&catalog, sel)?),
+            Some(sel) => Some(lookup_catalog_model(&catalog, sel, None)?),
             None => catalog.models().first().cloned(),
         };
         if let Some(info) = default_info {
