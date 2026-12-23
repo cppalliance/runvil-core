@@ -1202,17 +1202,30 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
 
 #[tokio::test]
 async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_across_models() {
+    use axum::extract::Query;
     use axum::routing::get;
+    use std::collections::HashMap;
 
     let anth_app = Router::new().route(
         "/models",
-        get(|| async {
-            axum::Json(serde_json::json!({
-                "data": [
-                    { "id": "claude-opus-4-6", "display_name": "Claude Opus 4.6", "max_input_tokens": 200_000, "max_tokens": 32_768 },
-                    { "id": "claude-haiku-4-5", "display_name": "Claude Haiku 4.5", "max_input_tokens": 200_000, "max_tokens": 8_192 }
-                ]
-            }))
+        get(|Query(q): Query<HashMap<String, String>>| async move {
+            if q.get("after_id").map(String::as_str) == Some("claude-opus-4-6") {
+                axum::Json(serde_json::json!({
+                    "data": [
+                        { "id": "claude-haiku-4-5", "display_name": "Claude Haiku 4.5", "max_input_tokens": 200_000, "max_tokens": 8_192 }
+                    ],
+                    "has_more": false,
+                    "last_id": "claude-haiku-4-5"
+                }))
+            } else {
+                axum::Json(serde_json::json!({
+                    "data": [
+                        { "id": "claude-opus-4-6", "display_name": "Claude Opus 4.6", "max_input_tokens": 200_000, "max_tokens": 32_768 }
+                    ],
+                    "has_more": true,
+                    "last_id": "claude-opus-4-6"
+                }))
+            }
         }),
     );
     let anth_url = spawn_mock(anth_app).await;
@@ -1239,22 +1252,38 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
     assert_eq!(anth_models.len(), 2);
     assert_eq!(anth_models[0].id().server(), "anthropic");
     assert_eq!(anth_models[0].id().name(), "claude-opus-4-6");
+    assert_eq!(anth_models[1].id().name(), "claude-haiku-4-5");
 
     let gem_app = Router::new().route(
         "/models",
-        get(|| async {
-            axum::Json(serde_json::json!({
-                "models": [
-                    {
-                        "name": "models/gemini-2.5-pro",
-                        "displayName": "Gemini 2.5 Pro",
-                        "inputTokenLimit": 1_048_576,
-                        "outputTokenLimit": 65_536,
-                        "supportedGenerationMethods": ["generateContent"],
-                        "thinking": true
-                    }
-                ]
-            }))
+        get(|Query(q): Query<HashMap<String, String>>| async move {
+            if q.get("pageToken").map(String::as_str) == Some("page-2") {
+                axum::Json(serde_json::json!({
+                    "models": [
+                        {
+                            "name": "models/gemini-2.5-flash",
+                            "displayName": "Gemini 2.5 Flash",
+                            "inputTokenLimit": 1_048_576,
+                            "outputTokenLimit": 65_536,
+                            "supportedGenerationMethods": ["generateContent"]
+                        }
+                    ]
+                }))
+            } else {
+                axum::Json(serde_json::json!({
+                    "models": [
+                        {
+                            "name": "models/gemini-2.5-pro",
+                            "displayName": "Gemini 2.5 Pro",
+                            "inputTokenLimit": 1_048_576,
+                            "outputTokenLimit": 65_536,
+                            "supportedGenerationMethods": ["generateContent"],
+                            "thinking": true
+                        }
+                    ],
+                    "nextPageToken": "page-2"
+                }))
+            }
         }),
     );
     let gem_url = spawn_mock(gem_app).await;
@@ -1267,7 +1296,8 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
     )
     .expect("gem");
     let gem_models = gem.fetch_models().await.expect("gemini fetch_models");
-    assert_eq!(gem_models.len(), 1);
+    assert_eq!(gem_models.len(), 2);
     assert_eq!(gem_models[0].id().name(), "gemini-2.5-pro");
     assert_eq!(gem_models[0].thinking(), Some(ThinkingMode::Switchable));
+    assert_eq!(gem_models[1].id().name(), "gemini-2.5-flash");
 }
