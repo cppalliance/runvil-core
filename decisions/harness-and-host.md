@@ -16,7 +16,7 @@ A prompt file names a model by a role, such as `strong`, and a set of tools by a
 
 ### A Host uses `runvil` to drive a run
 
-`runvil` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `PackWrapper`, `RunReport` and `RunControl` at the crate root. `runvil::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources`, the stock prompt finders and the offline broker. `runvil::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
+`runvil` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `RunReport` and `RunControl` at the crate root. `runvil::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources`, the stock prompt finders and the offline broker. `runvil::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
 
 `PluginSet::builder()` accepts a Rust installer with `with_rust_plugin`, a linked C entry point with `with_plugin`, and libraries with `with_plugin_file` or `with_plugin_dir`. To reuse a load in another set, pass `with_loaded_plugin` a handle from `PluginSet::plugins()`, `load_plugin` or `load_plugin_file`. The new set checks the same Pack descriptors in its own installation order without reopening the library or repeating the load.
 
@@ -80,9 +80,9 @@ A run that has started holds its parsed prompt and every prompt that one links, 
 
 `RunSetup::new(recorder, broker, timer)` sets the required fields.
 Every other field starts at a default: an empty in-memory file system in `vfs`, no selection in `selected_model`, the empty object `{}` in `args`, the default `RunLimits` in `limits`, 10 in `max_tool_calls_in_flight`, `false` in `has_user`, no callback in `streaming`, no seed in `seed`, so the Harness draws one, and no stops in `stops`.
-The default limits include 24 loop rounds and 8 concurrent tasks. `role_models` starts empty. Both `resources` and `pack_wrapper` default to `None`, so the run inherits the Host's resources and uses each Pack directly.
+The default limits include 24 loop rounds and 8 concurrent tasks. `role_models` starts empty. `resources` defaults to `None`, so the run inherits the Host's resources.
 
-`RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. `RunSetup::pack_wrapper` decorates each successfully created application Pack once before `ready`, leaving the built-ins alone. Journaling uses `RunSetup::history` independently of Pack decoration.
+`RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. Journaling uses `RunSetup::history`. After replay drains the recorded prefix, `LiveServices::prepare` receives a `LiveTarget::Model` or `LiveTarget::Tool` before the corresponding live operation.
 
 `RunSetup::new` takes `Arc<dyn RunRecorder>`, `Arc<dyn InferenceBroker>` and `Arc<dyn Timer>`. The Host chooses when to create a service and which runs share it. It passes `Arc::new(MemoryRecorder::new())` for a fresh recorder or `recorder.clone()` to keep a handle for reading the records after the run. A concrete `Arc` and an `Arc` of the trait both refer to the original service.
 

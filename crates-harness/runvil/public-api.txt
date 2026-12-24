@@ -431,7 +431,6 @@ pub fn runvil::RunSetup::limits(self, limits: runvil::RunLimits) -> runvil::RunS
 pub fn runvil::RunSetup::live_services(self, services: alloc::sync::Arc<dyn runvil::harness::LiveServices>) -> Self
 pub fn runvil::RunSetup::max_tool_calls_in_flight(self, max: core::num::nonzero::NonZeroUsize) -> runvil::RunSetup
 pub fn runvil::RunSetup::new(recorder: alloc::sync::Arc<dyn runvil::harness::RunRecorder>, broker: alloc::sync::Arc<dyn runvil::harness::InferenceBroker>, timer: alloc::sync::Arc<dyn runvil::harness::Timer>) -> runvil::RunSetup
-pub fn runvil::RunSetup::pack_wrapper(self, wrapper: runvil::PackWrapper) -> Self
 pub fn runvil::RunSetup::resources(self, resources: runvil::harness::HostResources) -> Self
 pub fn runvil::RunSetup::role_models(self, role_models: alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelId>) -> runvil::RunSetup
 pub fn runvil::RunSetup::seed(self, seed: runvil::RunSeed) -> runvil::RunSetup
@@ -920,7 +919,6 @@ pub runvil::RunSetup::history: core::option::Option<alloc::sync::Arc<dyn runvil:
 pub runvil::RunSetup::limits: runvil::RunLimits
 pub runvil::RunSetup::live_services: core::option::Option<alloc::sync::Arc<dyn runvil::harness::LiveServices>>
 pub runvil::RunSetup::max_tool_calls_in_flight: core::num::nonzero::NonZeroUsize
-pub runvil::RunSetup::pack_wrapper: core::option::Option<runvil::PackWrapper>
 pub runvil::RunSetup::recorder: alloc::sync::Arc<dyn runvil::harness::RunRecorder>
 pub runvil::RunSetup::resources: core::option::Option<runvil::harness::HostResources>
 pub runvil::RunSetup::role_models: alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelId>
@@ -1595,7 +1593,6 @@ pub trait runvil::vfs::Policy: core::marker::Send
 pub trait runvil::vfs::Vfs: core::marker::Send
 pub trait runvil::vfs::VfsAccess: core::marker::Send
 pub type runvil::BoxFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = T> + core::marker::Send + 'a>>
-pub type runvil::PackWrapper = alloc::sync::Arc<dyn core::ops::function::Fn(&runvil::packs::PackId, alloc::sync::Arc<dyn runvil::plugin::Pack>) -> alloc::sync::Arc<dyn runvil::plugin::Pack> + core::marker::Send + core::marker::Sync>
 pub type runvil::harness::HostSink = alloc::sync::Arc<dyn core::ops::function::Fn(runvil::effect::Round, runvil::harness::Delta) + core::marker::Send + core::marker::Sync>
 pub type runvil::harness::PieceSink = alloc::sync::Arc<dyn core::ops::function::Fn(runvil::harness::Delta) + core::marker::Send + core::marker::Sync>
 pub type runvil::harness::RunModels = (alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelInfo>, runvil::model::ModelCatalog)

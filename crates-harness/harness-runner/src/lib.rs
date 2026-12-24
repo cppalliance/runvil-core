@@ -94,8 +94,7 @@
 //! - A Host attaches once to each loaded Plugin, even one offering zero
 //!   Packs. A run begins each Plugin at its first eligible Pack, sharing
 //!   the result across that Plugin's Packs for this execution only.
-//!   [`RunSetup::resources`] replaces the Host defaults, and
-//!   [`RunSetup::pack_wrapper`] decorates application Packs before readiness.
+//!   [`RunSetup::resources`] replaces the Host defaults for that execution.
 //! - A factory that refuses or panics leaves its Pack unavailable to that
 //!   run alone: a refusal is logged at debug and a panic at error, and the
 //!   next run calls the factory again.
@@ -118,7 +117,7 @@ pub mod recorder;
 mod tool_files;
 
 pub use effect_loop::RunControl;
-pub use harness::{Harness, HostSink, PackWrapper, RunReport, RunSetup};
+pub use harness::{Harness, HostSink, RunReport, RunSetup};
 pub use harness_plugin_loader::{HostResources, Plugin, PluginInfo, PluginReport, PluginSource};
 pub use help::HelpScope;
 pub use history::{LiveServices, LiveTarget, Replay, RunHistory, RunModels};

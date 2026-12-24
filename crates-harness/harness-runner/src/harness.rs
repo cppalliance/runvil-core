@@ -17,7 +17,6 @@ use runvil_engine::effect::Round;
 use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ModelRole};
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, Run, RunLimits, RunParams, RunSeed};
-use runvil_plugin::{Pack, PackId};
 
 use crate::RunModels;
 use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
@@ -56,10 +55,6 @@ const DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturat
 /// the round `Dropped`.
 pub type HostSink = Arc<dyn Fn(Round, Delta) + Send + Sync>;
 
-/// Decorates each successfully created application Pack once, before
-/// readiness. The Harness makes its built-ins directly.
-pub type PackWrapper = Arc<dyn Fn(&PackId, Arc<dyn Pack>) -> Arc<dyn Pack> + Send + Sync>;
-
 /// Everything one run gets on top of its Host. The launcher builds one
 /// per run, and the Harness reads each field once and keeps it for the
 /// run.
@@ -81,8 +76,6 @@ pub struct RunSetup {
     pub vfs: VfsRef,
     /// Per-execution replacement for the Host's resource defaults.
     pub resources: Option<HostResources>,
-    /// Per-execution decorator for application Packs.
-    pub pack_wrapper: Option<PackWrapper>,
     /// The model id the user selected, if any.
     pub selected_model: Option<ModelId>,
     /// Per-role model overrides mapped onto [`ModelRole`]. Any role omitted
@@ -148,7 +141,6 @@ impl RunSetup {
             timer,
             vfs: VfsRef::default(),
             resources: None,
-            pack_wrapper: None,
             selected_model: None,
             role_models: BTreeMap::new(),
             args: "{}".to_owned(),
@@ -182,13 +174,6 @@ impl RunSetup {
     #[must_use]
     pub fn resources(mut self, resources: HostResources) -> Self {
         self.resources = Some(resources);
-        self
-    }
-
-    /// Sets the decorator for this execution's application Packs.
-    #[must_use]
-    pub fn pack_wrapper(mut self, wrapper: PackWrapper) -> Self {
-        self.pack_wrapper = Some(wrapper);
         self
     }
 
@@ -285,7 +270,6 @@ impl fmt::Debug for RunSetup {
             .field("live_services", &self.live_services.is_some())
             .field("vfs", &self.vfs)
             .field("resources", &self.resources)
-            .field("pack_wrapper", &self.pack_wrapper.is_some())
             .field("selected_model", &self.selected_model)
             .field("role_models", &self.role_models)
             .field("args", &self.args)
@@ -620,7 +604,6 @@ async fn prepare(
             cancel,
             &host.attachments,
             setup.resources.as_ref().unwrap_or(&host.resources),
-            setup.pack_wrapper.as_ref(),
         )
         .await
     else {

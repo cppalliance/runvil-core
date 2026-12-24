@@ -392,7 +392,6 @@ async fn run_probe(
             &control.cancel,
             &HostAttachments::default(),
             &HostResources::new(),
-            None,
         )
         .await
         .unwrap();

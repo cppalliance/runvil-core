@@ -27,7 +27,7 @@ struct Counts {
     loads: usize,
     attaches: usize,
     begins: usize,
-    packs: usize,
+    packs: Vec<(String, String)>,
     renders: usize,
     deletes: usize,
     ends: usize,
@@ -123,7 +123,7 @@ impl sdk::PluginRun for Execution {
         if counts.refuse == pack {
             return Err(sdk::Refusal::new("Pack denied"));
         }
-        counts.packs += 1;
+        counts.packs.push((self.1.clone(), pack.to_owned()));
         Ok(Box::new(Instance(Arc::clone(&self.0), self.1.clone())))
     }
 }
@@ -226,15 +226,7 @@ async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_
     let b = host(&set);
     assert!(a.plugin_reports().is_empty());
     let prompt = a.parse("check.md").unwrap();
-    let wrapped = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&wrapped);
-    let first = setup()
-        .resources(resources("first"))
-        .has_user(true)
-        .pack_wrapper(Arc::new(move |id, pack| {
-            seen.lock().unwrap().push(id.to_string());
-            pack
-        }));
+    let first = setup().resources(resources("first")).has_user(true);
     {
         let gate = Arc::new(Notify::new());
         t.lock().unwrap().gate = Some(Arc::clone(&gate));
@@ -248,14 +240,13 @@ async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_
         assert!(futures_util::poll!(&mut two).is_pending());
         {
             let mut c = t.lock().unwrap();
-            assert_eq!((c.begins, c.packs, c.ends), (2, 4, 0));
+            assert_eq!((c.begins, c.packs.len(), c.ends), (2, 4, 0));
             c.gate = None;
         }
         gate.notify_waiters();
         assert_eq!(one.await.unwrap(), r#"1:1:{"tests/value":"first"}"#);
         assert_eq!(two.await.unwrap(), "1:2:{}");
     }
-    assert_eq!(*wrapped.lock().unwrap(), ["left", "right"]);
     assert_eq!(
         execute(&b, &prompt, setup()).await.unwrap(),
         r#"2:3:{"tests/value":"default"}"#
@@ -270,7 +261,17 @@ async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_
     assert_eq!(t.lock().unwrap().unloads, 0);
     drop(a);
     let c = t.lock().unwrap();
-    assert_eq!((c.loads, c.attaches, c.begins, c.packs), (1, 2, 4, 8));
+    assert_eq!((c.loads, c.attaches, c.begins, c.packs.len()), (1, 2, 4, 8));
+    for run in ["1:1", "1:2", "2:3", "2:4"] {
+        let mut names: Vec<_> = c
+            .packs
+            .iter()
+            .filter(|(id, _)| id == run)
+            .map(|(_, name)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["acme/left", "acme/right"], "{run}");
+    }
     assert_eq!((c.deletes, c.ends, c.detaches, c.unloads), (8, 4, 2, 1));
 }
 
@@ -288,7 +289,10 @@ fn help_uses_the_load_even_when_packs_would_refuse_and_reports_do_not_delay_unlo
     assert!(tool.contains("Each execution gets its own id.") && tool.contains("Input schema:"));
     drop(set);
     let c = t.lock().unwrap();
-    assert_eq!((c.attaches, c.begins, c.packs, c.renders), (0, 0, 0, 0));
+    assert_eq!(
+        (c.attaches, c.begins, c.packs.len(), c.renders),
+        (0, 0, 0, 0)
+    );
     assert_eq!(c.unloads, 1);
     assert_eq!(reports[0].plugins()[0].name(), "pair");
 }
@@ -351,7 +355,7 @@ async fn zero_pack_load_survives_a_gap_and_reused_load_resolves_at_a_different_s
     drop(h);
     drop(set);
     let c = t.lock().unwrap();
-    assert_eq!((c.loads, c.attaches, c.begins, c.packs), (2, 4, 1, 2));
+    assert_eq!((c.loads, c.attaches, c.begins, c.packs.len()), (2, 4, 1, 2));
     assert_eq!((c.deletes, c.ends, c.detaches, c.unloads), (2, 1, 4, 2));
 }
 
@@ -380,7 +384,7 @@ async fn refusals_are_local_to_one_host_one_execution_or_one_pack() {
     drop(h);
     drop(denied);
     let c = t.lock().unwrap();
-    assert_eq!((c.attaches, c.begins, c.packs), (2, 3, 3));
+    assert_eq!((c.attaches, c.begins, c.packs.len()), (2, 3, 3));
     assert_eq!((c.deletes, c.ends, c.detaches), (3, 2, 1));
 }
 
@@ -417,9 +421,16 @@ async fn registry_decorators_cannot_read_host_defaults_after_an_empty_override()
     assert_eq!(reads.load(Ordering::Relaxed), 0);
     let error = result.unwrap_err();
     assert_eq!(error.code, ErrorCode::RequirementsUnmet);
-    assert_eq!(error.message.matches("RunSetup::pack_wrapper").count(), 2);
+    assert_eq!(
+        error
+            .message
+            .matches("requires a scoped Plugin run")
+            .count(),
+        2
+    );
+    assert!(!error.message.contains("decorate"));
     let c = t.lock().unwrap();
-    assert_eq!((c.attaches, c.begins, c.packs), (1, 0, 0));
+    assert_eq!((c.attaches, c.begins, c.packs.len()), (1, 0, 0));
 }
 
 #[tokio::test]
@@ -438,7 +449,7 @@ async fn registration_uses_the_winning_factory_not_its_name() {
     let prompt = h.parse("check.md").unwrap();
     let error = execute(&h, &prompt, setup()).await.unwrap_err();
     assert!(error.message.contains("native winner"));
-    assert_eq!(t.lock().unwrap().packs, 1);
+    assert_eq!(t.lock().unwrap().packs.len(), 1);
 
     let (linked, reports) = PluginSet::builder()
         .with_loaded_plugin(Arc::clone(&set.plugins()[0]))
@@ -449,7 +460,7 @@ async fn registration_uses_the_winning_factory_not_its_name() {
         "duplicate_pack"
     );
     assert!(execute(&host(&linked), &prompt, setup()).await.is_ok());
-    assert_eq!(t.lock().unwrap().packs, 3);
+    assert_eq!(t.lock().unwrap().packs.len(), 3);
 
     let (replaced, _) = PluginSet::builder()
         .with_loaded_plugin(Arc::clone(&set.plugins()[0]))
@@ -475,5 +486,5 @@ async fn registration_uses_the_winning_factory_not_its_name() {
         .unwrap();
     assert_eq!(execute(&h, &plain, setup()).await.unwrap(), "ok");
     let c = t.lock().unwrap();
-    assert_eq!((c.loads, c.begins, c.packs), (1, 2, 3));
+    assert_eq!((c.loads, c.begins, c.packs.len()), (1, 2, 3));
 }

@@ -63,7 +63,6 @@ use runvil_plugin_sys::{RV_API_MAJOR, RV_API_MINOR};
 use serde_json::{Value, json};
 
 use crate::PluginSet;
-use crate::harness::PackWrapper;
 use crate::performers::panic_message;
 use crate::recorder::make_recorder_error;
 
@@ -154,7 +153,6 @@ struct PluginRuns(Vec<Option<Result<Arc<RunHandle>, Error>>>);
 struct Creation<'a> {
     attachments: &'a HostAttachments,
     resources: &'a HostResources,
-    wrapper: Option<&'a PackWrapper>,
     runs: PluginRuns,
 }
 
@@ -165,22 +163,18 @@ impl Creation<'_> {
         installed: &Installed,
     ) -> Result<Arc<dyn Pack>, Error> {
         let id = &installed.id;
-        let pack = match binding {
-            PackBinding::Builtin => return Ok(Arc::new(Builtin)),
-            PackBinding::Rust(factory) => factory.new_pack(id)?,
+        match binding {
+            PackBinding::Builtin => Ok(Arc::new(Builtin)),
+            PackBinding::Rust(factory) => factory.new_pack(id),
             PackBinding::Plugin(PluginSlot(index)) => {
                 let host = self.attachments.0[*index].as_ref().map_err(Clone::clone)?;
                 let run = self.runs.0[*index]
                     .get_or_insert_with(|| host.begin_run(self.resources.clone()))
                     .as_ref()
                     .map_err(Clone::clone)?;
-                run.new_pack(installed.info.fqn, id)?
+                run.new_pack(installed.info.fqn, id)
             }
-        };
-        Ok(match self.wrapper {
-            Some(wrap) => wrap(id, pack),
-            None => pack,
-        })
+        }
     }
 }
 
@@ -335,7 +329,6 @@ impl PackSet {
         cancel: &CancelHandle,
         attachments: &HostAttachments,
         resources: &HostResources,
-        wrapper: Option<&PackWrapper>,
     ) -> Option<RunPacks> {
         if cancel.is_canceled() {
             return None;
@@ -343,7 +336,6 @@ impl PackSet {
         let mut creation = Creation {
             attachments,
             resources,
-            wrapper,
             runs: PluginRuns(vec![None; attachments.0.len()]),
         };
         let (mut made, unresolved) = self.make(prompt, has_user, &mut creation);
@@ -517,8 +509,7 @@ impl fmt::Debug for PackSet {
     }
 }
 
-/// Creates and decorates the run's instance of the Pack `installed` names,
-/// and returns the instance or the reason the run has none. A refusal is
+/// Creates the Pack instance or returns its refusal reason. A refusal is
 /// logged at debug, and a panic is caught and logged at error.
 fn new_pack(
     creation: &mut Creation<'_>,
@@ -1036,7 +1027,6 @@ mod manifest_tests {
                 &CancelHandle::new(),
                 &HostAttachments::new(set.plugins()),
                 &resources,
-                None,
             )
             .await
             .unwrap();

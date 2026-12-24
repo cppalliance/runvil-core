@@ -207,8 +207,8 @@ impl HostBuilder {
     /// need as further arguments, so a Host passes a closure that
     /// supplies them, as in
     /// `.with_rust_plugin(move |packs| plugin_mcp::install(packs, servers, runtime))`.
-    /// Use [`crate::RunSetup::pack_wrapper`] to decorate linked or library
-    /// Packs. Their registry entries refuse direct creation.
+    /// Leave linked and library entries intact. The Harness creates those
+    /// Packs through the Plugin run that supplies this execution's resources.
     #[must_use]
     pub fn with_rust_plugin(
         mut self,

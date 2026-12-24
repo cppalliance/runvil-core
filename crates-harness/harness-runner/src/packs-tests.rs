@@ -203,7 +203,6 @@ fn make<'a>(
         &mut Creation {
             attachments: &HostAttachments::default(),
             resources: &HostResources::new(),
-            wrapper: None,
             runs: PluginRuns::default(),
         },
     )
@@ -230,7 +229,6 @@ fn snapshot(host: &PackSet, prompt: &Prompt) -> Option<RunPacks> {
         &CancelHandle::new(),
         &HostAttachments::default(),
         &HostResources::new(),
-        None,
     )
     .now_or_never()
     .flatten()

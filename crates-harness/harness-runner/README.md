@@ -6,7 +6,7 @@
 
 `Host::parse` uses the default finder. `Host::parse_with` uses one request's finder for the root prompt and all its links. Both check required Packs against installation and attachment results.
 
-Each `Harness` drives one execution. The first eligible Pack begins a Plugin run shared by its siblings for that execution. `RunSetup` supplies the recorder, broker, timer and file system. `RunSetup::resources` replaces the Host defaults even when empty. `RunSetup::pack_wrapper` wraps each application Pack once before readiness.
+Each `Harness` drives one execution. The first eligible Pack begins a Plugin run shared by its siblings for that execution. `RunSetup` supplies the recorder, broker, timer and file system. `RunSetup::resources` replaces the Host defaults even when empty.
 
 Clients use the public `runvil` API. The Harness itself works on any executor. Its services may require a particular runtime. Take `harness.control()` before `harness.run().await` to send messages, stop a round or cancel from outside the run.
 

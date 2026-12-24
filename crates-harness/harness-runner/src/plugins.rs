@@ -116,8 +116,8 @@ impl PluginSetBuilder {
     }
 
     /// Lends the registry to a Rust installer at this point in the build.
-    /// Linked and library Plugin entries are registration markers. Decorate
-    /// their instances with [`crate::RunSetup::pack_wrapper`] at execution time.
+    /// Leave linked and library entries intact so the Harness can bind
+    /// each Pack to the right Plugin run.
     #[must_use]
     pub fn with_rust_plugin(
         mut self,
@@ -158,9 +158,7 @@ impl PackFactory for ScopedRegistration {
     fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
         Err(Error::from_text(
             ErrorCode::ToolOther,
-            format!(
-                "Pack {id} requires a scoped Plugin run; decorate it with RunSetup::pack_wrapper"
-            ),
+            format!("Pack {id} requires a scoped Plugin run; preserve its registry entry"),
         ))
     }
 }

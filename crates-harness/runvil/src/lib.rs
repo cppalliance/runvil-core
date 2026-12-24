@@ -45,7 +45,6 @@ pub use harness_runner::Harness;
 pub use harness_runner::HelpScope;
 pub use harness_runner::Host;
 pub use harness_runner::HostBuilder;
-pub use harness_runner::PackWrapper;
 pub use harness_runner::PluginSet;
 pub use harness_runner::PluginSetBuilder;
 pub use harness_runner::RunControl;
