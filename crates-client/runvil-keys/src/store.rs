@@ -6,11 +6,14 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use runvil_providers::{Endpoint, SecretString};
 use serde::Serialize;
 
 use crate::catalog::{ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider};
 use crate::codec::{WINCRED_BLOB_CAP, decode_config, encode_config};
-use crate::endpoints::{CustomDialect, StoredConfig, build_custom_endpoint, validate_role_name};
+use crate::endpoints::{
+    CustomDialect, StoredConfig, build_custom_endpoint, parse_base_url, validate_role_name,
+};
 use crate::vault::Vault;
 use crate::{Error, keyring, validate_http_base};
 
@@ -109,30 +112,23 @@ pub struct CredentialStatus {
     pub is_custom: bool,
 }
 
-/// Direct provider outside the built-in cloud inference catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExtraDirectEndpoint {
-    /// Provider prefix of a model slug.
-    pub id: String,
-    /// Wire dialect used for model requests.
-    pub dialect: &'static str,
-    /// Effective API root.
-    pub base_url: String,
-    /// Environment variable and keyring account for this endpoint.
-    pub key_env: String,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolution {
+    ConfiguredModels,
+    Run,
 }
 
-/// Inputs for the Host's existing model and search selection policy.
+/// Inputs for the Host's model and search selection policy.
 ///
-/// Contains plaintext secrets. Use [`CredentialStatus`] for display.
+/// Contains secrets. Use [`CredentialStatus`] for display.
 #[derive(Clone, Default)]
 pub struct ResolvedSecrets {
-    /// Direct provider keys indexed by environment variable name.
-    pub provider_keys: BTreeMap<String, String>,
-    /// Model provider URL overrides indexed by provider ID.
-    pub provider_urls: BTreeMap<String, String>,
-    /// Unsloth, RunPod and custom endpoints.
-    pub extra_endpoints: Vec<ExtraDirectEndpoint>,
+    /// Valid direct model routes, including providers without keys so the Host
+    /// can diagnose a missing credential when the user selects a model.
+    pub endpoints: Vec<Endpoint>,
+    /// IDs whose URL failed validation. Reject these routes when selected,
+    /// rather than sending their keys to a fallback address.
+    pub invalid_endpoint_urls: Vec<String>,
     /// Saved role names and model slugs.
     pub role_models: BTreeMap<String, String>,
     /// Stored Brave key when the environment does not override it.
@@ -146,9 +142,7 @@ pub struct ResolvedSecrets {
 impl fmt::Debug for ResolvedSecrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResolvedSecrets")
-            .field("provider_keys_count", &self.provider_keys.len())
-            .field("provider_urls_count", &self.provider_urls.len())
-            .field("extra_endpoints_count", &self.extra_endpoints.len())
+            .field("endpoint_count", &self.endpoints.len())
             .field("role_count", &self.role_models.len())
             .field("has_brave_key", &self.brave_key.is_some())
             .field("has_gateway_key", &self.gateway_key.is_some())
@@ -454,18 +448,23 @@ impl KeyStore {
         &self,
         entry: &ProviderEntry,
     ) -> Result<Option<(String, CredentialSource)>, Error> {
-        self.resolve_key(entry, &non_empty_env)
+        self.resolve_key(entry, true, &non_empty_env)
     }
 
     fn resolve_key(
         &self,
         entry: &ProviderEntry,
+        include_store: bool,
         read_env: &impl Fn(&str) -> Option<String>,
     ) -> Result<Option<(String, CredentialSource)>, Error> {
         if let Some(value) = read_env(&entry.key_env) {
             return Ok(Some((value, CredentialSource::Env)));
         }
-        self.read_stored(&entry.key_env)
+        if include_store {
+            self.read_stored(&entry.key_env)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Returns the environment override, saved URL or catalog default, in that order.
@@ -519,7 +518,7 @@ impl KeyStore {
         cfg: &StoredConfig,
         read_env: &impl Fn(&str) -> Option<String>,
     ) -> Result<CredentialStatus, Error> {
-        let (source, hint) = match self.resolve_key(entry, read_env)? {
+        let (source, hint) = match self.resolve_key(entry, true, read_env)? {
             Some((key, source)) => (source, secret_hint(Some(&key))),
             None => (CredentialSource::Unset, None),
         };
@@ -545,13 +544,41 @@ impl KeyStore {
         })
     }
 
-    /// Resolves the inputs a Host adds to its run options. Set `include_store`
-    /// to false to skip all stored credentials, URLs, custom endpoints and roles.
-    /// Environment URL overrides still apply for models and the Gateway.
+    /// Returns configured direct model endpoints in catalog order, then custom
+    /// endpoints. A route qualifies with a key or an explicit loopback URL
+    /// (a custom endpoint or a URL override). A catalog default alone does
+    /// not establish that a local server is available. This performs no probes.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable model settings or keys, or invalid routes.
+    pub fn endpoints(&self) -> Result<Vec<Endpoint>, Error> {
+        self.endpoints_with_env(true, non_empty_env)
+    }
+
+    /// Like [`Self::endpoints`], using the Host's environment reader. Set
+    /// `include_store` to false to consult only the environment and catalog.
+    /// Return `None` for unset variables.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable model settings or keys, or invalid routes.
+    pub fn endpoints_with_env(
+        &self,
+        include_store: bool,
+        read_env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Vec<Endpoint>, Error> {
+        Ok(self
+            .resolve(Resolution::ConfiguredModels, include_store, read_env)?
+            .endpoints)
+    }
+
+    /// Resolves all direct model routes and the Host's other run inputs. Set
+    /// `include_store` to false to skip stored keys, URLs, custom endpoints
+    /// and roles. Environment model keys and URL overrides still apply.
     /// For search URL overrides, use [`Self::effective_base_url`] separately.
     ///
     /// # Errors
-    /// Returns an error if an enabled store cannot supply its settings or keys.
+    /// Returns an error for unreadable settings or keys. The Host handles
+    /// [`ResolvedSecrets::invalid_endpoint_urls`] at model selection time.
     pub fn resolve_for_run(&self, include_store: bool) -> Result<ResolvedSecrets, Error> {
         self.resolve_for_run_with_env(include_store, non_empty_env)
     }
@@ -559,16 +586,24 @@ impl KeyStore {
     /// Resolves run inputs with the Host's environment reader.
     ///
     /// Set `include_store` to false to skip persistence. Return `None` for
-    /// unset variables. For built-ins the Host already has environment keys,
-    /// so an environment key suppresses its stored counterpart. For custom
-    /// endpoints the effective key is included in the result.
-    /// Search resolution supplies the stored key only. The Host selects
-    /// the search URL separately.
+    /// unset variables. Model keys and URLs prefer the environment over
+    /// storage. Brave and Gateway keys are stored fallbacks only: the Host
+    /// handles their environment keys and selects the search URL separately.
     ///
     /// # Errors
-    /// Returns an error if an enabled store cannot supply its settings or keys.
+    /// Returns an error for unreadable settings or keys. The Host handles
+    /// [`ResolvedSecrets::invalid_endpoint_urls`] at model selection time.
     pub fn resolve_for_run_with_env(
         &self,
+        include_store: bool,
+        read_env: impl Fn(&str) -> Option<String>,
+    ) -> Result<ResolvedSecrets, Error> {
+        self.resolve(Resolution::Run, include_store, read_env)
+    }
+
+    fn resolve(
+        &self,
+        scope: Resolution,
         include_store: bool,
         read_env: impl Fn(&str) -> Option<String>,
     ) -> Result<ResolvedSecrets, Error> {
@@ -577,56 +612,64 @@ impl KeyStore {
         } else {
             StoredConfig::default()
         };
+        let read_env = |name: &str| read_env(name).filter(|value| !value.is_empty());
         let mut out = ResolvedSecrets {
             role_models: cfg.roles,
             ..ResolvedSecrets::default()
         };
-        for entry in catalog() {
+        let mut visit = |entry: &ProviderEntry, custom: bool| -> Result<(), Error> {
+            if scope == Resolution::ConfiguredModels && entry.kind != ProviderKind::Model {
+                return Ok(());
+            }
             let url = read_env(&entry.url_env).or_else(|| cfg.urls.get(&entry.id).cloned());
+            // The Host reads environment keys directly for search and Gateway.
+            let key = self
+                .resolve_key(entry, include_store, &read_env)?
+                .filter(|(_, source)| {
+                    entry.kind == ProviderKind::Model || *source != CredentialSource::Env
+                })
+                .map(|(value, _)| value);
             match entry.kind {
                 ProviderKind::Model => {
-                    if matches!(entry.id.as_str(), "unsloth" | "runpod") {
-                        out.extra_endpoints.push(ExtraDirectEndpoint {
-                            id: entry.id.clone(),
-                            dialect: "openai",
-                            base_url: url.as_ref().unwrap_or(&entry.base_url).clone(),
-                            key_env: entry.key_env.clone(),
-                        });
-                    }
-                    if let Some(url) = url {
-                        out.provider_urls.insert(entry.id.clone(), url);
+                    let route = entry.model_provider().and_then(|provider| {
+                        let base = match &url {
+                            Some(url) => parse_base_url(url)?,
+                            None => provider.base_url.clone(),
+                        };
+                        Ok((provider, base))
+                    });
+                    let (provider, base_url) = match route {
+                        Ok(route) => route,
+                        Err(_) if scope == Resolution::Run => {
+                            out.invalid_endpoint_urls.push(entry.id.clone());
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let explicit_loopback = (custom || url.is_some()) && base_url.is_loopback();
+                    if scope == Resolution::Run || key.is_some() || explicit_loopback {
+                        let key = key.map(SecretString::new).transpose()?;
+                        out.endpoints.push(Endpoint::new(
+                            entry.id.clone(),
+                            provider,
+                            base_url,
+                            key,
+                        )?);
                     }
                 }
-                ProviderKind::Gateway => out.gateway_url = url,
-                ProviderKind::Search => {}
-            }
-            if !include_store || read_env(&entry.key_env).is_some() {
-                continue;
-            }
-            let Some((secret, _)) = self.read_stored(&entry.key_env)? else {
-                continue;
-            };
-            match entry.kind {
-                ProviderKind::Model => {
-                    out.provider_keys.insert(entry.key_env.clone(), secret);
+                ProviderKind::Gateway => {
+                    out.gateway_url = url;
+                    out.gateway_key = key;
                 }
-                ProviderKind::Search => out.brave_key = Some(secret),
-                ProviderKind::Gateway => out.gateway_key = Some(secret),
+                ProviderKind::Search => out.brave_key = key,
             }
+            Ok(())
+        };
+        for entry in catalog() {
+            visit(entry, false)?;
         }
         for custom in cfg.custom {
-            let entry = custom.to_provider_entry();
-            let url = read_env(&entry.url_env).unwrap_or(custom.base_url);
-            if let Some((key, _)) = self.resolve_key(&entry, &read_env)? {
-                out.provider_keys.insert(entry.key_env.clone(), key);
-            }
-            out.provider_urls.insert(custom.id.clone(), url.clone());
-            out.extra_endpoints.push(ExtraDirectEndpoint {
-                id: custom.id,
-                dialect: custom.dialect.as_str(),
-                base_url: url,
-                key_env: entry.key_env,
-            });
+            visit(&custom.to_provider_entry(), true)?;
         }
         Ok(out)
     }
@@ -861,7 +904,7 @@ mod tests {
             "lab",
             "Lab",
             "https://old.test",
-            CustomDialect::Openai,
+            CustomDialect::OpenAi,
             Some("key"),
         )?;
         assert!(
@@ -870,7 +913,7 @@ mod tests {
                     "lab",
                     "Lab",
                     "https://new.test",
-                    CustomDialect::Openai,
+                    CustomDialect::OpenAi,
                     Some("invalid\nkey"),
                 )
                 .is_err()
@@ -890,7 +933,7 @@ mod tests {
     fn conflicting_endpoint_names_cannot_replace_another_key() -> Result<(), Error> {
         let store = KeyStore::in_memory();
         let add = |id, key| {
-            store.upsert_custom_endpoint(id, "", "https://lab.test", CustomDialect::Openai, key)
+            store.upsert_custom_endpoint(id, "", "https://lab.test", CustomDialect::OpenAi, key)
         };
         let entry = add("lab-box", Some("original"))?;
         assert!(add("lab_box", Some("replacement")).is_err());
@@ -898,7 +941,12 @@ mod tests {
         assert_eq!(store.lookup_provider(&entry.key_env)?.0, entry);
         assert_eq!(store.load_config()?.custom.len(), 1);
         let resolved = store.resolve_for_run_with_env(true, |_| None)?;
-        assert_eq!(resolved.provider_keys[&entry.key_env], "original");
+        let lab = resolved
+            .endpoints
+            .iter()
+            .find(|item| item.id() == entry.id)
+            .unwrap();
+        assert_eq!(lab.key().unwrap().expose_secret(), "original");
         add("lab-box", Some("updated"))?;
         add("runvil_custom_other_api_key", None)?;
         assert!(add("other", None).is_err());

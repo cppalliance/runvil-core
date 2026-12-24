@@ -2230,7 +2230,6 @@ dependencies = [
  "tempfile",
  "toml",
  "tracing",
- "url",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]

@@ -1,4 +1,4 @@
-//! Direct cloud inference client speaking OpenAI, Anthropic Messages, and
+//! Direct inference client speaking OpenAI, Anthropic Messages, and
 //! Google Gemini dialects without a Runvil Gateway.
 //!
 //! [`DirectClient`] translates OpenAI-shaped request bodies and upstream SSE
@@ -14,10 +14,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder};
 use runvil_providers::{
-    AnthropicStream, BaseUrl, Dialect, GeminiStream, Provider, ProviderSpec, ProviderStream,
-    SecretString, anthropic_request, gemini_address, gemini_request, resolve_model_slug,
+    AnthropicStream, BaseUrl, Dialect, Endpoint, GeminiStream, Provider, ProviderSpec,
+    ProviderStream, SecretString, anthropic_request, gemini_address, gemini_request,
+    provider_by_name, resolve_model_slug,
 };
 use runvil_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
@@ -52,16 +53,14 @@ const GEMINI_CONTEXT_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(1_048_5
 /// Default 64K-token maximum output limit advertised for direct Google Gemini models.
 const GEMINI_MAX_OUTPUT: NonZeroU32 = NonZeroU32::MIN.saturating_add(65_535);
 
-/// An inference client that talks directly to a cloud provider endpoint
+/// An inference client that talks directly to a provider endpoint
 /// (Anthropic, Google Gemini, or any OpenAI-compatible API) and implements
 /// [`InferenceBroker`].
 #[derive(Clone)]
 pub struct DirectClient {
     http: Client,
     model_id: ModelId,
-    dialect: Dialect,
-    base_url: String,
-    key: SecretString,
+    endpoint: Endpoint,
     context_window: NonZeroU32,
     receive_timeout: Duration,
     max_response_bytes: u64,
@@ -71,28 +70,28 @@ pub struct DirectClient {
 impl fmt::Debug for DirectClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirectClient")
-            .field("provider", &self.model_id.server())
-            .field("dialect", &self.dialect)
-            .field("base_url", &self.base_url)
+            .field("endpoint", &self.endpoint)
             .field("model", &self.model_id.name())
-            .field("key", &"<redacted>")
             .finish_non_exhaustive()
     }
 }
 
 impl DirectClient {
-    /// Builds a direct cloud client from a built-in [`ProviderSpec`], an
+    /// Builds a direct client from a [`ProviderSpec`], an
     /// upstream model name, and the provider's API key.
     ///
     /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] if `model` is empty or contains
-    /// control characters, or if `spec.base_url` is not a valid endpoint URL.
+    /// Returns [`ErrorCode::InvalidValue`] if `spec.name` is not a valid
+    /// endpoint ID or `model` is empty or contains control characters.
     pub fn new(
         spec: &ProviderSpec,
         model: impl Into<String>,
         key: SecretString,
     ) -> Result<DirectClient, Error> {
-        DirectClient::with_endpoint(spec.name, spec.dialect, spec.base_url, model, key)
+        Self::from_endpoint(
+            Endpoint::from_provider(Arc::new(spec.clone()), Some(key))?,
+            model,
+        )
     }
 
     /// Builds a direct cloud client from a `<provider>/<model>` slug such as
@@ -108,15 +107,15 @@ impl DirectClient {
                 format!("unknown direct provider model slug `{slug}`"),
             ));
         };
-        DirectClient::new(spec, upstream, key)
+        Self::from_endpoint(Endpoint::from_provider(spec, Some(key))?, upstream)
     }
 
-    /// Builds a direct cloud client targeting an explicit `base_url` and
+    /// Builds a direct client targeting an explicit `base_url` and
     /// [`Dialect`], useful for custom compatible endpoints and local mocks.
     ///
     /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] if `provider` or `model` cannot
-    /// form a valid [`ModelId`] or if `base_url` is not a valid HTTP(S) URL.
+    /// Returns [`ErrorCode::InvalidValue`] for an invalid endpoint ID,
+    /// model name or HTTP(S) API root.
     pub fn with_endpoint(
         provider: impl Into<String>,
         dialect: Dialect,
@@ -124,18 +123,39 @@ impl DirectClient {
         model: impl Into<String>,
         key: SecretString,
     ) -> Result<DirectClient, Error> {
-        let model_id = ModelId::new(provider, model)?;
-        let endpoint = BaseUrl::new(base_url)?;
-        let context_window = match dialect {
+        let id = provider.into();
+        let base_url = BaseUrl::new(base_url)?;
+        let spec = provider_by_name(&id)
+            .filter(|spec| spec.dialect == dialect)
+            .unwrap_or_else(|| {
+                Arc::new(ProviderSpec {
+                    name: id.clone(),
+                    display_name: id.clone(),
+                    base_url: base_url.clone(),
+                    key_env: String::new(),
+                    dialect,
+                })
+            });
+        Self::from_endpoint(Endpoint::new(id, spec, base_url, Some(key))?, model)
+    }
+
+    /// Selects an upstream model on `endpoint`. Its local [`ModelId`] uses
+    /// the endpoint ID as the server. An endpoint configured without a key
+    /// sends both model listings and chat requests without authentication.
+    ///
+    /// # Errors
+    /// Returns [`ErrorCode::InvalidValue`] if `model` is empty or contains
+    /// control characters.
+    pub fn from_endpoint(endpoint: Endpoint, model: impl Into<String>) -> Result<Self, Error> {
+        let model_id = ModelId::new(endpoint.id(), model)?;
+        let context_window = match endpoint.dialect() {
             Dialect::Gemini => GEMINI_CONTEXT_WINDOW,
             Dialect::OpenAi | Dialect::Anthropic => DEFAULT_CONTEXT_WINDOW,
         };
         Ok(DirectClient {
             http: Client::new(),
             model_id,
-            dialect,
-            base_url: endpoint.into(),
-            key,
+            endpoint,
             context_window,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
@@ -172,8 +192,7 @@ impl DirectClient {
         self
     }
 
-    /// Fetches the available model list from this provider's `/models`
-    /// endpoint, scoped under [`Self::provider`].
+    /// Fetches `/models` and scopes each model ID under this endpoint's ID.
     ///
     /// # Errors
     /// Returns an [`Error`] classified with the same status, retry, and body
@@ -181,13 +200,12 @@ impl DirectClient {
     pub async fn fetch_models(&self) -> Result<Vec<ModelInfo>, Error> {
         const MAX_PAGES: usize = 32;
 
-        let url = format!("{}/models", self.base_url);
+        let url = format!("{}/models", self.endpoint.base_url().url());
         let mut cursor: Option<String> = None;
         let mut all_models = Vec::new();
         for _ in 0..MAX_PAGES {
             let body = self.fetch_models_page(&url, cursor.as_deref()).await?;
-            let (mut page_models, next_cursor) =
-                parse_direct_models_body(self.dialect, self.provider(), &body)?;
+            let (mut page_models, next_cursor) = parse_direct_models_body(&self.endpoint, &body)?;
             all_models.append(&mut page_models);
             match next_cursor {
                 Some(next) if !next.is_empty() && cursor.as_deref() != Some(next.as_str()) => {
@@ -199,31 +217,38 @@ impl DirectClient {
         Ok(all_models)
     }
 
+    fn with_endpoint_headers(&self, request: RequestBuilder) -> RequestBuilder {
+        let request = match self.dialect() {
+            Dialect::Anthropic => request.header("anthropic-version", ANTHROPIC_VERSION),
+            Dialect::OpenAi | Dialect::Gemini => request,
+        };
+        let Some(key) = self.endpoint.key() else {
+            return request;
+        };
+        match self.dialect() {
+            Dialect::OpenAi => request.bearer_auth(key.expose_secret()),
+            Dialect::Anthropic => request.header("x-api-key", key.expose_secret()),
+            Dialect::Gemini => request.header("x-goog-api-key", key.expose_secret()),
+        }
+    }
+
     async fn fetch_models_page(&self, url: &str, cursor: Option<&str>) -> Result<Vec<u8>, Error> {
         let timeout = self.receive_timeout;
         let mut response = {
             let mut attempt = 0;
             loop {
-                let req = match self.dialect {
-                    Dialect::OpenAi => self.http.get(url).bearer_auth(self.key.expose_secret()),
+                let req = self.with_endpoint_headers(self.http.get(url));
+                let req = match self.dialect() {
+                    Dialect::OpenAi => req,
                     Dialect::Anthropic => {
-                        let req = self
-                            .http
-                            .get(url)
-                            .header("x-api-key", self.key.expose_secret())
-                            .header("anthropic-version", ANTHROPIC_VERSION)
-                            .query(&[("limit", "1000")]);
+                        let req = req.query(&[("limit", "1000")]);
                         match cursor {
                             Some(after_id) => req.query(&[("after_id", after_id)]),
                             None => req,
                         }
                     }
                     Dialect::Gemini => {
-                        let req = self
-                            .http
-                            .get(url)
-                            .header("x-goog-api-key", self.key.expose_secret())
-                            .query(&[("pageSize", "1000")]);
+                        let req = req.query(&[("pageSize", "1000")]);
                         match cursor {
                             Some(page_token) => req.query(&[("pageToken", page_token)]),
                             None => req,
@@ -288,7 +313,13 @@ impl DirectClient {
         .await
     }
 
-    /// The [`ModelId`] this direct client serves (`<provider>/<model>`).
+    /// The configured route to the provider.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// The [`ModelId`] this direct client serves (`<endpoint>/<model>`).
     #[must_use]
     pub fn model_id(&self) -> &ModelId {
         &self.model_id
@@ -297,13 +328,13 @@ impl DirectClient {
     /// The canonical provider slug this client targets.
     #[must_use]
     pub fn provider(&self) -> &str {
-        self.model_id.server()
+        &self.endpoint.provider().name
     }
 
     /// The wire dialect this client speaks.
     #[must_use]
     pub fn dialect(&self) -> Dialect {
-        self.dialect
+        self.endpoint.dialect()
     }
 
     #[cfg(test)]
@@ -311,8 +342,9 @@ impl DirectClient {
         &self.pacer
     }
 
-    /// Sends one streaming chat round to the configured cloud provider and
-    /// reassembles the reply into a [`Completion`].
+    /// Sends one streaming chat round to the configured provider and
+    /// reassembles the reply into a [`Completion`]. An empty model in
+    /// `options` selects the client's configured upstream model.
     ///
     /// # Errors
     /// Returns an [`Error`] classified with the same rules as
@@ -324,11 +356,14 @@ impl DirectClient {
         options: &CompletionOptions,
         on_delta: impl Fn(Delta),
     ) -> Result<Completion, Error> {
-        let model_name = if options.model().is_empty() {
-            self.model_id.name()
+        let defaults;
+        let options = if options.model().is_empty() {
+            defaults = options.clone().with_model(self.model_id.name());
+            &defaults
         } else {
-            options.model()
+            options
         };
+        let model_name = options.model();
         let request_body = build_request_body(messages, tools, options)?;
         let Some(chat_map) = request_body.as_object() else {
             return Err(Error::specific(
@@ -337,25 +372,23 @@ impl DirectClient {
             ));
         };
 
-        let (url, raw_json) = match self.dialect {
+        let base_url = self.endpoint.base_url().url();
+        let (url, raw_json) = match self.dialect() {
             Dialect::OpenAi => {
                 let body = strip_openai_provider_fields(&request_body);
                 (
-                    format!("{}/chat/completions", self.base_url),
+                    format!("{base_url}/chat/completions"),
                     serde_json::to_vec(body.as_ref()),
                 )
             }
             Dialect::Anthropic => {
                 let body = Value::Object(anthropic_request(chat_map, model_name));
-                (
-                    format!("{}/messages", self.base_url),
-                    serde_json::to_vec(&body),
-                )
+                (format!("{base_url}/messages"), serde_json::to_vec(&body))
             }
             Dialect::Gemini => {
                 let body = Value::Object(gemini_request(chat_map));
                 (
-                    gemini_address(&self.base_url, model_name, true)?,
+                    gemini_address(base_url, model_name, true)?,
                     serde_json::to_vec(&body),
                 )
             }
@@ -375,20 +408,10 @@ impl DirectClient {
             loop {
                 let mut permit = self.pacer.acquire(est_prompt_tokens).await;
                 let started = Instant::now();
-                let req = match self.dialect {
-                    Dialect::OpenAi => self.http.post(&url).bearer_auth(self.key.expose_secret()),
-                    Dialect::Anthropic => self
-                        .http
-                        .post(&url)
-                        .header("x-api-key", self.key.expose_secret())
-                        .header("anthropic-version", ANTHROPIC_VERSION),
-                    Dialect::Gemini => self
-                        .http
-                        .post(&url)
-                        .header("x-goog-api-key", self.key.expose_secret()),
-                }
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body_bytes.clone());
+                let req = self
+                    .with_endpoint_headers(self.http.post(&url))
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body_bytes.clone());
 
                 let response = time::timeout(timeout, req.send())
                     .await
@@ -457,7 +480,7 @@ impl DirectClient {
         };
 
         let created = unix_seconds();
-        let result = match self.dialect {
+        let result = match self.dialect() {
             Dialect::OpenAi => {
                 let mut response = response;
                 read_completion_stream(
@@ -643,18 +666,18 @@ struct GeminiModelsPage {
 }
 
 fn parse_direct_models_body(
-    dialect: Dialect,
-    provider: &str,
+    endpoint: &Endpoint,
     body: &[u8],
 ) -> Result<(Vec<ModelInfo>, Option<String>), Error> {
-    match dialect {
+    let provider = &endpoint.provider().name;
+    match endpoint.dialect() {
         Dialect::OpenAi => {
             let list: ModelsListResponse = serde_json::from_slice(body).map_err(|error| {
                 Error::malformed("model list response was not valid JSON").with_cause(&error)
             })?;
             let mut models = Vec::with_capacity(list.data.len());
             for entry in list.data {
-                let id = ModelId::new(provider, &entry.id).map_err(|error| {
+                let id = ModelId::new(endpoint.id(), &entry.id).map_err(|error| {
                     Error::malformed("model catalog entry has an invalid id").with_cause(&error)
                 })?;
                 let context = match entry.context {
@@ -669,9 +692,9 @@ fn parse_direct_models_body(
                 } else {
                     entry.description.clone()
                 };
-                let info =
-                    ModelInfo::new(id, desc, context, thinking).with_provider(provider.to_owned());
-                let mut enriched = apply_entry_metadata(info, entry)?;
+                let info = ModelInfo::new(id, desc, context, thinking);
+                let mut enriched =
+                    apply_entry_metadata(info, entry)?.with_provider(provider.clone());
                 if enriched.kind.is_none() {
                     enriched = enriched.with_kind(Some(ModelKind::Chat));
                 }
@@ -690,7 +713,7 @@ fn parse_direct_models_body(
             };
             let mut models = Vec::with_capacity(page.data.len());
             for item in page.data {
-                let id = ModelId::new(provider, &item.id).map_err(|error| {
+                let id = ModelId::new(endpoint.id(), &item.id).map_err(|error| {
                     Error::malformed("model catalog entry has an invalid id").with_cause(&error)
                 })?;
                 let context = item
@@ -702,7 +725,7 @@ fn parse_direct_models_body(
                 models.push(
                     ModelInfo::new(id, desc, context, Some(ThinkingMode::Never))
                         .with_kind(Some(ModelKind::Chat))
-                        .with_provider(provider.to_owned())
+                        .with_provider(provider.clone())
                         .with_max_output(max_out)
                         .with_parallel_tool_calls(true),
                 );
@@ -725,7 +748,7 @@ fn parse_direct_models_body(
                     continue;
                 }
                 let slug = item.name.strip_prefix("models/").unwrap_or(&item.name);
-                let id = ModelId::new(provider, slug).map_err(|error| {
+                let id = ModelId::new(endpoint.id(), slug).map_err(|error| {
                     Error::malformed("model catalog entry has an invalid id").with_cause(&error)
                 })?;
                 let kind = if item
@@ -761,7 +784,7 @@ fn parse_direct_models_body(
                 models.push(
                     ModelInfo::new(id, desc, context, Some(thinking))
                         .with_kind(Some(kind))
-                        .with_provider(provider.to_owned())
+                        .with_provider(provider.clone())
                         .with_max_output(max_out)
                         .with_parallel_tool_calls(true),
                 );
@@ -775,19 +798,16 @@ impl InferenceBroker for DirectClient {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let id = self.model_id.clone();
         let context = self.context_window;
-        let dialect = self.dialect;
+        let provider = Arc::clone(self.endpoint.provider());
         Box::pin(async move {
-            let provider = id.server().to_owned();
-            let display = runvil_providers::provider_by_name(&provider)
-                .map_or(provider.as_str(), |spec| spec.display_name);
-            let desc = format!("Direct {display} model `{}`", id.name());
-            let (thinking, max_output) = match dialect {
+            let desc = format!("Direct {} model `{}`", provider.display_name, id.name());
+            let (thinking, max_output) = match provider.dialect {
                 Dialect::Gemini => (ThinkingMode::Switchable, Some(GEMINI_MAX_OUTPUT)),
                 Dialect::OpenAi | Dialect::Anthropic => (ThinkingMode::Never, None),
             };
             let info = ModelInfo::new(id, desc, context, thinking)
                 .with_kind(Some(ModelKind::Chat))
-                .with_provider(provider)
+                .with_provider(provider.name.clone())
                 .with_max_output(max_output)
                 .with_parallel_tool_calls(true);
             ModelCatalog::new(vec![info])

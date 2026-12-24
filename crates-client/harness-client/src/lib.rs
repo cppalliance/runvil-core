@@ -1,11 +1,12 @@
 //! The standard adapter a Host uses to run model rounds and list models
-//! through the Runvil Gateway or direct cloud providers, and to offer web
+//! through the Runvil Gateway or direct provider endpoints, and to offer web
 //! search to the Plugins it loads.
 //!
 //! [`GatewayBroker`] and [`DirectBroker`] implement
 //! [`runvil::harness::InferenceBroker`] for a Host's `RunSetup::new`. This
 //! crate re-exports [`GatewayClient`], [`DirectClient`], [`GatewayEndpoint`],
-//! [`SecretString`], [`WebSearchClient`], [`WebSearchResource`], [`RateLimit`],
+//! [`Endpoint`], [`ProviderSpec`], [`Dialect`], [`BaseUrl`], [`SecretString`],
+//! [`WebSearchClient`], [`WebSearchResource`], [`RateLimit`],
 //! [`SearchRequest`], [`SearchResult`], and [`SearchResults`] from
 //! `runvil-client`.
 //!
@@ -39,10 +40,10 @@ use runvil::harness::{HostResources, InferenceBroker, PieceSink, Timer};
 use runvil::model::{Completion, CompletionOptions, Message, ModelBinding, ModelCatalog};
 use runvil::{BoxFuture, Error, ToolInfo};
 pub use runvil_client::{
-    ALL_PROVIDERS, DEFAULT_BRAVE_BASE_URL, Dialect, DirectClient, GatewayClient, GatewayEndpoint,
-    ProviderSpec, RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult,
-    SearchResults, SecretString, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource,
-    provider_by_name, resolve_model_slug,
+    ALL_PROVIDERS, BaseUrl, DEFAULT_BRAVE_BASE_URL, Dialect, DirectClient, Endpoint, GatewayClient,
+    GatewayEndpoint, ProviderSpec, RateLimit, SafeSearch, SearchFreshness, SearchRequest,
+    SearchResult, SearchResults, SecretString, WEB_SEARCH_RESOURCE, WebSearchClient,
+    WebSearchResource, provider_by_name, resolve_model_slug,
 };
 use serde_json::Value;
 
@@ -51,14 +52,15 @@ use serde_json::Value;
 /// writes this same name on its side.
 const WEB_SEARCH: &str = WEB_SEARCH_RESOURCE;
 
-/// A model broker that sends the Harness's model rounds directly to a cloud
+/// A model broker that sends the Harness's model rounds directly to a
 /// provider (Anthropic, Google Gemini, or any OpenAI-compatible API) through
 /// [`DirectClient`].
 #[derive(Clone, Debug)]
 pub struct DirectBroker(DirectClient);
 
 impl DirectBroker {
-    /// Creates a broker wrapping an already-constructed [`DirectClient`].
+    /// Wraps a [`DirectClient`]. Use [`DirectClient::from_endpoint`] to
+    /// select a model on a named or keyless endpoint.
     #[must_use]
     pub fn new(client: DirectClient) -> DirectBroker {
         DirectBroker(client)

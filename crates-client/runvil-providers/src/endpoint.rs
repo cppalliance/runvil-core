@@ -1,9 +1,94 @@
 //! Validated API roots and redacted credentials shared by clients.
 
 use std::fmt;
+use std::sync::Arc;
 
 use runvil_types::Error;
 use url::{Host, Url};
+
+use crate::{Dialect, ProviderSpec};
+
+/// One configured route to a provider. Its ID is the server part of a
+/// `ModelId`. Different accounts or installations can share a provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    id: String,
+    provider: Arc<ProviderSpec>,
+    base_url: BaseUrl,
+    key: Option<SecretString>,
+}
+
+impl Endpoint {
+    /// Configures an endpoint independently of the model selected for a request.
+    ///
+    /// # Errors
+    /// Rejects empty IDs, whitespace, control characters and the model separator.
+    pub fn new(
+        id: impl Into<String>,
+        provider: Arc<ProviderSpec>,
+        base_url: BaseUrl,
+        key: Option<SecretString>,
+    ) -> Result<Self, Error> {
+        let id = id.into();
+        if id.is_empty()
+            || id.contains(['/', '\\'])
+            || id.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(Error::setup(
+                "invalid_endpoint_id",
+                "expected a single endpoint ID",
+            ));
+        }
+        Ok(Self {
+            id,
+            provider,
+            base_url,
+            key,
+        })
+    }
+
+    /// Uses the provider's canonical name and default API root.
+    ///
+    /// # Errors
+    /// Returns an error if the name is not a valid endpoint ID.
+    pub fn from_provider(
+        provider: Arc<ProviderSpec>,
+        key: Option<SecretString>,
+    ) -> Result<Self, Error> {
+        let base_url = provider.base_url.clone();
+        Self::new(provider.name.clone(), provider, base_url, key)
+    }
+
+    /// Local routing name, independent of the upstream model name.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Shared provider defaults for this route.
+    #[must_use]
+    pub fn provider(&self) -> &Arc<ProviderSpec> {
+        &self.provider
+    }
+
+    /// Effective API root, including any port or path override.
+    #[must_use]
+    pub fn base_url(&self) -> &BaseUrl {
+        &self.base_url
+    }
+
+    /// The provider determines the wire protocol.
+    #[must_use]
+    pub fn dialect(&self) -> Dialect {
+        self.provider.dialect
+    }
+
+    /// Credential to present, if the server requires one.
+    #[must_use]
+    pub fn key(&self) -> Option<&SecretString> {
+        self.key.as_ref()
+    }
+}
 
 /// A non-empty credential whose `Debug` and `Display` output is redacted.
 #[derive(Clone, PartialEq, Eq)]
@@ -131,8 +216,42 @@ impl From<BaseUrl> for String {
 
 #[cfg(test)]
 mod tests {
-    use crate::{BaseUrl, SecretString};
+    use std::sync::Arc;
+
+    use crate::{BaseUrl, Dialect, Endpoint, ProviderSpec, SecretString};
     use runvil_types::{ErrorCode, ErrorFact};
+
+    #[test]
+    fn endpoints_share_a_dynamic_provider_but_choose_their_own_address_and_key() {
+        let provider = Arc::new(ProviderSpec {
+            name: "unsloth".into(),
+            display_name: "Unsloth".into(),
+            base_url: BaseUrl::new("http://localhost:8888/v1").unwrap(),
+            key_env: "UNSLOTH_STUDIO_AUTH_TOKEN".into(),
+            dialect: Dialect::OpenAi,
+        });
+        let default = Endpoint::from_provider(Arc::clone(&provider), None).unwrap();
+        let alternate = Endpoint::new(
+            "unsloth-work",
+            Arc::clone(&provider),
+            BaseUrl::new("http://localhost:9999/v1/").unwrap(),
+            Some(SecretString::new("test-only-secret").unwrap()),
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(default.provider(), alternate.provider()));
+        assert_eq!(default.id(), "unsloth");
+        assert_eq!(default.base_url().url(), "http://localhost:8888/v1");
+        assert!(default.key().is_none());
+        assert_eq!(alternate.id(), "unsloth-work");
+        assert_eq!(alternate.base_url().url(), "http://localhost:9999/v1");
+        assert_eq!(alternate.key().unwrap().expose_secret(), "test-only-secret");
+        assert!(!format!("{alternate:?}").contains("test-only-secret"));
+        for id in ["", " ", "bad/name", "bad\nname", "two words"] {
+            assert!(
+                Endpoint::new(id, Arc::clone(&provider), provider.base_url.clone(), None).is_err()
+            );
+        }
+    }
 
     #[test]
     fn base_url_conversion_normalizes_before_comparing() {

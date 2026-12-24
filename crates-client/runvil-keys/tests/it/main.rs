@@ -1,10 +1,27 @@
 //! Public API compatibility with the original Agent credential store.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use runvil_keys::{CustomDialect, Error, KeyBackend, KeyStore, StorageKind};
+use runvil_keys::{
+    CustomDialect, Error, KeyBackend, KeyStore, ResolvedSecrets, StorageKind, catalog,
+};
+use runvil_providers::{ALL_PROVIDERS, Dialect, Endpoint, SecretString};
+use runvil_types::ErrorFact;
+
+fn endpoint<'a>(settings: &'a ResolvedSecrets, id: &str) -> &'a Endpoint {
+    settings
+        .endpoints
+        .iter()
+        .find(|item| item.id() == id)
+        .unwrap_or_else(|| panic!("missing endpoint {id}"))
+}
+
+fn key(item: &Endpoint) -> Option<&str> {
+    item.key().map(SecretString::expose_secret)
+}
 
 #[test]
 fn in_memory_example() -> Result<(), Error> {
@@ -13,7 +30,9 @@ fn in_memory_example() -> Result<(), Error> {
     store.set_role("fast", Some("gemini/example"))?;
     let settings = store.resolve_for_run_with_env(true, |_| None)?;
     assert_eq!(settings.role_models["fast"], "gemini/example");
-    assert!(settings.provider_keys.contains_key("GEMINI_API_KEY"));
+    let gemini = endpoint(&settings, "gemini");
+    assert_eq!(gemini.provider().key_env, "GEMINI_API_KEY");
+    assert_eq!(key(gemini), Some("example-only"));
     Ok(())
 }
 
@@ -66,17 +85,19 @@ fn reads_agent_config_and_separate_custom_key() -> Result<(), Error> {
         ])
     );
     assert_eq!(
-        resolved.provider_urls["gemini"],
+        endpoint(&resolved, "gemini").base_url().url(),
         "https://models.example.test/v1beta"
     );
     let (entry, custom) = store.lookup_provider("lab-box")?;
     assert!(custom);
     assert_eq!(entry.display_name, "Lab Box");
     assert_eq!(entry.base_url, "https://lab.example.test/v1");
-    assert_eq!(resolved.provider_keys[&entry.key_env], "test-key");
-    assert!(resolved.extra_endpoints.iter().any(|item| {
-        item.id == entry.id && item.dialect == "openai" && item.base_url == entry.base_url
-    }));
+    let lab = endpoint(&resolved, &entry.id);
+    assert_eq!(lab.provider().display_name, entry.display_name);
+    assert_eq!(lab.provider().key_env, entry.key_env);
+    assert_eq!(lab.dialect(), Dialect::OpenAi);
+    assert_eq!(lab.base_url().url(), entry.base_url);
+    assert_eq!(key(lab), Some("test-key"));
     Ok(())
 }
 
@@ -118,18 +139,143 @@ impl KeyBackend for TestBackend {
 }
 
 #[test]
-fn disabling_storage_skips_every_read_but_honors_environment_urls() -> Result<(), Error> {
+fn disabling_storage_keeps_environment_credentials_and_all_model_routes() -> Result<(), Error> {
     let backend = Arc::new(TestBackend::default());
     let store = KeyStore::with_backend(backend.clone());
-    let resolved = store.resolve_for_run_with_env(false, |name| {
-        (name == "GEMINI_BASE_URL").then(|| "https://env.test/v1".into())
-    })?;
+    let read_env = |name: &str| match name {
+        "GEMINI_BASE_URL" => Some(" https://ENV.test/v1/ ".into()),
+        "GEMINI_API_KEY" => Some("env-test-only".into()),
+        "RUNPOD_BASE_URL" => Some("https://worker.test/v1".into()),
+        _ => None,
+    };
+    let resolved = store.resolve_for_run_with_env(false, read_env)?;
+    let configured = store.endpoints_with_env(false, read_env)?;
     assert_eq!(backend.reads.load(Ordering::Relaxed), 0);
-    assert_eq!(resolved.provider_urls["gemini"], "https://env.test/v1");
-    assert!(resolved.provider_keys.is_empty());
+    assert_eq!(resolved.endpoints.len(), ALL_PROVIDERS.len() + 2);
+    for provider in ALL_PROVIDERS.iter() {
+        let route = endpoint(&resolved, &provider.name);
+        assert!(Arc::ptr_eq(route.provider(), provider));
+        if route.id() != "gemini" {
+            assert!(route.key().is_none());
+            assert_eq!(route.base_url(), &provider.base_url);
+        }
+    }
+    let gemini = endpoint(&resolved, "gemini");
+    assert_eq!(configured, std::slice::from_ref(gemini));
+    assert_eq!(key(gemini), Some("env-test-only"));
+    assert_eq!(gemini.base_url().url(), "https://env.test/v1");
+    assert_ne!(gemini.base_url(), &gemini.provider().base_url);
+    for id in ["unsloth", "runpod"] {
+        let item = endpoint(&resolved, id);
+        let entry = runvil_keys::find_provider(id)?;
+        assert_eq!(item.provider().display_name, entry.display_name);
+        assert_eq!(item.provider().base_url.url(), entry.base_url);
+        assert_eq!(item.dialect(), Dialect::OpenAi);
+        assert!(item.key().is_none());
+    }
+    assert_eq!(
+        endpoint(&resolved, "runpod").base_url().url(),
+        "https://worker.test/v1"
+    );
     assert!(resolved.role_models.is_empty());
     assert!(resolved.gateway_url.is_none());
     Ok(())
+}
+
+#[test]
+fn configured_routes_require_a_key_or_an_explicit_loopback_url() -> Result<(), Error> {
+    let store = KeyStore::in_memory();
+    assert!(store.endpoints_with_env(true, |_| None)?.is_empty());
+    store.set("brave", "search-only")?;
+    store.set("gateway", "gateway-only")?;
+    store.set("runpod", "worker-only")?;
+    store.set_base_url("openai", Some("http://localhost:1234/v1"))?;
+    store.upsert_custom_endpoint("lab", "Lab", "http://[::1]/", Dialect::Gemini, None)?;
+    store.upsert_custom_endpoint(
+        "cloud",
+        "Cloud",
+        "https://cloud.test",
+        Dialect::OpenAi,
+        None,
+    )?;
+    let read_env =
+        |name: &str| (name == "UNSLOTH_BASE_URL").then(|| "http://127.0.0.1:9999/v1".into());
+    let items = store.endpoints_with_env(true, read_env)?;
+    assert_eq!(
+        items.iter().map(Endpoint::id).collect::<Vec<_>>(),
+        ["openai", "unsloth", "runpod", "lab"]
+    );
+    assert_eq!(key(&items[2]), Some("worker-only"));
+    assert_eq!(items[3].dialect(), Dialect::Gemini);
+    let resolved = store.resolve_for_run_with_env(true, read_env)?;
+    assert!(endpoint(&resolved, "cloud").key().is_none());
+    assert!(
+        resolved
+            .endpoints
+            .iter()
+            .all(|item| !matches!(item.id(), "brave" | "gateway"))
+    );
+    Ok(())
+}
+
+#[test]
+fn resolving_reads_each_input_once_and_skips_shadowed_keys() -> Result<(), Error> {
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    store.upsert_custom_endpoint(
+        "lab",
+        "My Lab",
+        "https://lab.test",
+        Dialect::Anthropic,
+        Some("stored"),
+    )?;
+    store.set_base_url("gemini", Some("https://stored.test"))?;
+    backend.reads.store(0, Ordering::Relaxed);
+    let seen = RefCell::new(BTreeSet::new());
+    let resolved = store.resolve_for_run_with_env(true, |name| {
+        assert!(
+            seen.borrow_mut().insert(name.to_owned()),
+            "duplicate {name}"
+        );
+        match name {
+            "GEMINI_API_KEY" | "RUNVIL_CUSTOM_LAB_API_KEY" => Some("env-only".into()),
+            "GEMINI_BASE_URL" | "RUNVIL_CUSTOM_LAB_BASE_URL" => {
+                Some("https://override.test".into())
+            }
+            _ => None,
+        }
+    })?;
+    // One config read, one custom provider and two shadowed credentials.
+    assert_eq!(backend.reads.load(Ordering::Relaxed), catalog().len());
+    for id in ["gemini", "lab"] {
+        let route = endpoint(&resolved, id);
+        assert_eq!(route.base_url().url(), "https://override.test");
+        assert_eq!(key(route), Some("env-only"));
+    }
+    let lab = endpoint(&resolved, "lab");
+    assert_eq!(lab.provider().display_name, "My Lab");
+    assert_eq!(lab.provider().base_url.url(), "https://lab.test");
+    assert_eq!(lab.dialect(), Dialect::Anthropic);
+    Ok(())
+}
+
+#[test]
+fn rejected_environment_urls_preserve_the_reason_and_redact_input() {
+    let store = KeyStore::in_memory();
+    let env = |name: &str| match name {
+        "OPENAI_BASE_URL" => Some("https://example.test?key=synthetic-secret".into()),
+        "GEMINI_API_KEY" => Some("other-provider".into()),
+        _ => None,
+    };
+    let error = store.endpoints_with_env(false, env).unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "invalid_url");
+    assert!(!format!("{error:?} {error}").contains("synthetic-secret"));
+
+    let run = store.resolve_for_run_with_env(false, env).unwrap();
+    assert_eq!(run.invalid_endpoint_urls, ["openai"]);
+    assert!(!run.endpoints.iter().any(|ep| ep.id() == "openai"));
+    assert_eq!(key(endpoint(&run, "gemini")), Some("other-provider"));
+    assert!(!format!("{run:?}").contains("synthetic-secret"));
 }
 
 #[test]
@@ -146,12 +292,14 @@ fn a_failed_save_can_be_cleared_and_reapplied() -> Result<(), Error> {
     assert_eq!(store.set("GEMINI_API_KEY", "new-key")?, StorageKind::Custom);
     let reopened = KeyStore::with_backend(backend);
     let resolved = reopened.resolve_for_run_with_env(true, |_| None)?;
-    assert_eq!(resolved.provider_keys["GEMINI_API_KEY"], "new-key");
-    assert_eq!(resolved.provider_urls["gemini"], "https://old.test/v1");
+    let gemini = endpoint(&resolved, "gemini");
+    assert_eq!(key(gemini), Some("new-key"));
+    assert_eq!(gemini.base_url().url(), "https://old.test/v1");
     reopened.set_base_url("google", None)?;
     let cleared = reopened.resolve_for_run_with_env(true, |_| None)?;
-    assert!(!cleared.provider_urls.contains_key("gemini"));
-    assert_eq!(cleared.provider_keys["GEMINI_API_KEY"], "new-key");
+    let gemini = endpoint(&cleared, "gemini");
+    assert_eq!(gemini.base_url(), &gemini.provider().base_url);
+    assert_eq!(key(gemini), Some("new-key"));
     Ok(())
 }
 
@@ -187,11 +335,8 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
         Some("http://127.0.0.1:8189/test")
     );
     assert_eq!(stored.role_models["strong"], "lab/example");
-    assert_eq!(stored.provider_keys["GEMINI_API_KEY"], "stored-test-only");
-    assert_eq!(
-        stored.provider_keys["RUNVIL_CUSTOM_LAB_API_KEY"],
-        "custom-test-only"
-    );
+    assert_eq!(key(endpoint(&stored, "gemini")), Some("stored-test-only"));
+    assert_eq!(key(endpoint(&stored, "lab")), Some("custom-test-only"));
     assert!(!format!("{store:?} {stored:?}").contains("test-only"));
 
     let overridden = store.resolve_for_run_with_env(true, |name| match name {
@@ -203,12 +348,13 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
         _ => None,
     })?;
     assert!(overridden.brave_key.is_none() && overridden.gateway_key.is_none());
-    assert!(!overridden.provider_keys.contains_key("GEMINI_API_KEY"));
     assert_eq!(
-        overridden.provider_keys["RUNVIL_CUSTOM_LAB_API_KEY"],
-        "environment-test-only"
+        key(endpoint(&overridden, "gemini")),
+        Some("environment-test-only")
     );
-    assert_eq!(overridden.provider_urls["lab"], "https://override.test");
+    let lab = endpoint(&overridden, "lab");
+    assert_eq!(key(lab), Some("environment-test-only"));
+    assert_eq!(lab.base_url().url(), "https://override.test");
     assert_eq!(
         overridden.gateway_url.as_deref(),
         Some("https://override.test")

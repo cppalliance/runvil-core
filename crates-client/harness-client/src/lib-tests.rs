@@ -1,4 +1,4 @@
-//! Tests for the Gateway's resources and the stock tokio timer.
+//! Tests for the direct broker, the Gateway's resources and the stock tokio timer.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -13,9 +13,37 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::{
-    DEFAULT_BRAVE_BASE_URL, GatewayEndpoint, RateLimit, SecretString, TokioTimer, WEB_SEARCH,
-    WebSearchResource, provide_gateway_resources, provide_web_search, web_search, web_search_entry,
+    BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectBroker, DirectClient, Endpoint, GatewayEndpoint,
+    InferenceBroker, RateLimit, SecretString, TokioTimer, WEB_SEARCH, WebSearchResource,
+    provide_gateway_resources, provide_web_search, provider_by_name, web_search, web_search_entry,
 };
+
+#[tokio::test]
+async fn direct_broker_lists_the_endpoint_model_with_its_provider_and_limits() {
+    let endpoint = Endpoint::new(
+        "work",
+        provider_by_name("google").expect("Gemini"),
+        BaseUrl::new("http://localhost:8888/v1beta").expect("URL"),
+        None,
+    )
+    .expect("endpoint");
+    let context = std::num::NonZeroU32::new(8192).expect("context");
+    let client = DirectClient::from_endpoint(endpoint, "gemini-2.5-pro")
+        .expect("client")
+        .with_context_window(context);
+    let id = client.model_id().clone();
+    assert_eq!(id.server(), "work");
+    let broker = DirectBroker::new(client);
+    assert!(broker.supports_streaming());
+    let catalog = broker.models().await.expect("catalog");
+    let info = catalog.get(&id).expect("configured model");
+    assert_eq!(info.provider(), Some("gemini"));
+    assert_eq!(info.context(), Some(context));
+    assert_eq!(
+        info.max_output().map(std::num::NonZeroU32::get),
+        Some(65_536)
+    );
+}
 
 /// The bearer key of every Gateway here but the one the pinned entry
 /// names.

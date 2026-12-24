@@ -155,7 +155,7 @@ mod tests {
                 id: format!("runpod-worker-{idx}"),
                 display_name: format!("RunPod vLLM Worker {idx}"),
                 base_url: format!("https://api.runpod.ai/v2/ep_worker_{idx}/openai/v1"),
-                dialect: CustomDialect::Openai,
+                dialect: CustomDialect::OpenAi,
             })
             .collect();
         let config = StoredConfig {

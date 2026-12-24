@@ -17,8 +17,11 @@
 //! the environment calls [`Gateway::find_env`]. With the `discovery` feature,
 //! which is on by default, `Gateway::find` reads the file that a Gateway on
 //! this machine writes. [`Gateway::client`] makes the [`GatewayClient`] for it.
-//! [`GatewayEndpoint`] is an alias for [`BaseUrl`]. Both [`BaseUrl`] and
-//! [`SecretString`] are shared with `runvil-providers`.
+//! [`GatewayEndpoint`] is an alias for [`BaseUrl`].
+//!
+//! [`DirectClient::from_endpoint`] selects a model on a local or cloud
+//! [`Endpoint`]. Each endpoint has an ID for routing, a shared [`ProviderSpec`]
+//! for its name and [`Dialect`], a [`BaseUrl`] and an optional [`SecretString`].
 //!
 //! A round takes its messages as any type that serde writes as a
 //! chat-completions message, so a caller with its own message type passes it
@@ -36,8 +39,10 @@
 //!   `x-subscription-token`) or through [`SecretString::expose_secret`], which
 //!   a caller uses to write the key where a program that calls the server
 //!   itself reads it.
-//! - A client sends requests without a key only when the caller builds it with
-//!   [`GatewayClient::keyless`], which does not check the endpoint's address,
+//! - A [`DirectClient`] sends requests without authentication when the
+//!   caller supplies a keyless [`Endpoint`].
+//! - A Gateway client sends requests without a key only when built with
+//!   [`GatewayClient::keyless`], which accepts any endpoint address,
 //!   or when [`Gateway::find_env`] finds no key for a loopback URL. A client
 //!   built with [`GatewayClient::disabled`] holds no key and sends no
 //!   requests.
@@ -67,7 +72,7 @@ mod transport;
 mod wire;
 
 pub use runvil_providers::{
-    ALL_PROVIDERS, BaseUrl, Dialect, ProviderSpec, provider_by_name, resolve_model_slug,
+    ALL_PROVIDERS, BaseUrl, Dialect, Endpoint, ProviderSpec, provider_by_name, resolve_model_slug,
 };
 
 pub use crate::direct::DirectClient;

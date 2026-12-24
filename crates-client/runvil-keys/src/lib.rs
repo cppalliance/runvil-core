@@ -5,7 +5,8 @@
 //!
 //! [`KeyStore::set`] accepts provider IDs and aliases. Use [`KeyStore::set_role`]
 //! to assign a model slug, then [`KeyStore::resolve_for_run_with_env`] to
-//! read the settings with a caller-supplied environment.
+//! read all direct model routes and settings with a caller-supplied environment.
+//! Use [`KeyStore::endpoints`] to list just the configured model routes.
 //!
 //! ## Invariants
 //!
@@ -27,6 +28,6 @@ pub use crate::catalog::{
 };
 pub use crate::endpoints::{CustomDialect, VALID_ROLES, validate_http_base};
 pub use crate::store::{
-    CREDENTIALS_DIR_ENV, CredentialSource, CredentialStatus, ExtraDirectEndpoint, KeyBackend,
-    KeyStore, ResolvedSecrets, StorageKind, secret_hint, validate_secret,
+    CREDENTIALS_DIR_ENV, CredentialSource, CredentialStatus, KeyBackend, KeyStore, ResolvedSecrets,
+    StorageKind, secret_hint, validate_secret,
 };

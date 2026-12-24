@@ -1,10 +1,17 @@
-//! Built-in static catalog of cloud inference providers: wire dialect, API
-//! base URL, and default API key environment variable for direct inference.
+//! Shared inference provider descriptions and built-in defaults.
+
+use std::sync::{Arc, LazyLock};
+
+use serde::{Deserialize, Serialize};
+
+use crate::BaseUrl;
 
 /// Wire dialect spoken by a provider's chat completion endpoint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Dialect {
     /// OpenAI-compatible `POST <base_url>/chat/completions` endpoint.
+    #[default]
     OpenAi,
     /// Anthropic Messages API (`POST <base_url>/messages`).
     Anthropic,
@@ -12,127 +19,150 @@ pub enum Dialect {
     Gemini,
 }
 
-/// Static descriptor for one cloud inference provider.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Dialect {
+    /// Wire name used by saved endpoint configurations.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+        }
+    }
+}
+
+/// Defaults shared by the configured endpoints of a built-in or custom provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderSpec {
     /// Canonical lowercase provider slug (for example `"anthropic"`).
-    pub name: &'static str,
+    pub name: String,
     /// Human-readable display name.
-    pub display_name: &'static str,
+    pub display_name: String,
     /// Default API root URL for chat requests.
-    pub base_url: &'static str,
+    pub base_url: BaseUrl,
     /// Environment variable holding the provider's API key.
-    pub key_env: &'static str,
+    pub key_env: String,
     /// Wire dialect spoken at [`Self::base_url`].
     pub dialect: Dialect,
 }
 
 /// Built-in cloud inference providers ordered by primary usage.
-pub const ALL_PROVIDERS: &[ProviderSpec] = &[
-    ProviderSpec {
-        name: "anthropic",
-        display_name: "Anthropic",
-        base_url: "https://api.anthropic.com/v1",
-        key_env: "ANTHROPIC_API_KEY",
-        dialect: Dialect::Anthropic,
-    },
-    ProviderSpec {
-        name: "openai",
-        display_name: "OpenAI",
-        base_url: "https://api.openai.com/v1",
-        key_env: "OPENAI_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "gemini",
-        display_name: "Google Gemini",
-        base_url: "https://generativelanguage.googleapis.com/v1beta",
-        key_env: "GEMINI_API_KEY",
-        dialect: Dialect::Gemini,
-    },
-    ProviderSpec {
-        name: "openrouter",
-        display_name: "OpenRouter",
-        base_url: "https://openrouter.ai/api/v1",
-        key_env: "OPENROUTER_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "xai",
-        display_name: "xAI",
-        base_url: "https://api.x.ai/v1",
-        key_env: "XAI_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "deepseek",
-        display_name: "DeepSeek",
-        base_url: "https://api.deepseek.com/v1",
-        key_env: "DEEPSEEK_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "groq",
-        display_name: "Groq",
-        base_url: "https://api.groq.com/openai/v1",
-        key_env: "GROQ_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "mistral",
-        display_name: "Mistral",
-        base_url: "https://api.mistral.ai/v1",
-        key_env: "MISTRAL_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "cohere",
-        display_name: "Cohere",
-        base_url: "https://api.cohere.ai/compatibility/v1",
-        key_env: "COHERE_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "qwen",
-        display_name: "Qwen",
-        base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-        key_env: "DASHSCOPE_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "moonshot",
-        display_name: "Moonshot",
-        base_url: "https://api.moonshot.ai/v1",
-        key_env: "MOONSHOT_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "minimax",
-        display_name: "MiniMax",
-        base_url: "https://api.minimax.io/v1",
-        key_env: "MINIMAX_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "nvidia",
-        display_name: "NVIDIA NIM",
-        base_url: "https://integrate.api.nvidia.com/v1",
-        key_env: "NVIDIA_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-    ProviderSpec {
-        name: "stepfun",
-        display_name: "StepFun",
-        base_url: "https://api.stepfun.ai/v1",
-        key_env: "STEPFUN_API_KEY",
-        dialect: Dialect::OpenAi,
-    },
-];
+pub static ALL_PROVIDERS: LazyLock<Vec<Arc<ProviderSpec>>> = LazyLock::new(|| {
+    use Dialect::{Anthropic, Gemini, OpenAi};
+    let builtin = |name: &str, display: &str, url: &str, key: &str, dialect| {
+        #[expect(
+            clippy::expect_used,
+            reason = "the catalog contains only literals checked by the catalog tests"
+        )]
+        let base_url = BaseUrl::new(url).expect("valid built-in provider URL");
+        Arc::new(ProviderSpec {
+            name: name.into(),
+            display_name: display.into(),
+            base_url,
+            key_env: key.into(),
+            dialect,
+        })
+    };
+    vec![
+        builtin(
+            "anthropic",
+            "Anthropic",
+            "https://api.anthropic.com/v1",
+            "ANTHROPIC_API_KEY",
+            Anthropic,
+        ),
+        builtin(
+            "openai",
+            "OpenAI",
+            "https://api.openai.com/v1",
+            "OPENAI_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "gemini",
+            "Google Gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "GEMINI_API_KEY",
+            Gemini,
+        ),
+        builtin(
+            "openrouter",
+            "OpenRouter",
+            "https://openrouter.ai/api/v1",
+            "OPENROUTER_API_KEY",
+            OpenAi,
+        ),
+        builtin("xai", "xAI", "https://api.x.ai/v1", "XAI_API_KEY", OpenAi),
+        builtin(
+            "deepseek",
+            "DeepSeek",
+            "https://api.deepseek.com/v1",
+            "DEEPSEEK_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "groq",
+            "Groq",
+            "https://api.groq.com/openai/v1",
+            "GROQ_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "mistral",
+            "Mistral",
+            "https://api.mistral.ai/v1",
+            "MISTRAL_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "cohere",
+            "Cohere",
+            "https://api.cohere.ai/compatibility/v1",
+            "COHERE_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "qwen",
+            "Qwen",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "DASHSCOPE_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "moonshot",
+            "Moonshot",
+            "https://api.moonshot.ai/v1",
+            "MOONSHOT_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "minimax",
+            "MiniMax",
+            "https://api.minimax.io/v1",
+            "MINIMAX_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "nvidia",
+            "NVIDIA NIM",
+            "https://integrate.api.nvidia.com/v1",
+            "NVIDIA_API_KEY",
+            OpenAi,
+        ),
+        builtin(
+            "stepfun",
+            "StepFun",
+            "https://api.stepfun.ai/v1",
+            "STEPFUN_API_KEY",
+            OpenAi,
+        ),
+    ]
+});
 
 /// Looks up a built-in provider by canonical slug or common alias
 /// (case-insensitive; `"google"` resolves to `"gemini"`).
 #[must_use]
-pub fn provider_by_name(name: &str) -> Option<&'static ProviderSpec> {
+pub fn provider_by_name(name: &str) -> Option<Arc<ProviderSpec>> {
     let trimmed = name.trim();
     let canonical = if trimmed.eq_ignore_ascii_case("google") {
         "gemini"
@@ -142,6 +172,7 @@ pub fn provider_by_name(name: &str) -> Option<&'static ProviderSpec> {
     ALL_PROVIDERS
         .iter()
         .find(|spec| spec.name.eq_ignore_ascii_case(canonical))
+        .cloned()
 }
 
 /// Splits a `<provider>/<model>` slug into its built-in [`ProviderSpec`] and
@@ -152,7 +183,7 @@ pub fn provider_by_name(name: &str) -> Option<&'static ProviderSpec> {
 /// when `slug` has no `/`, has an empty upstream model name, or names an
 /// unknown provider.
 #[must_use]
-pub fn resolve_model_slug(slug: &str) -> Option<(&'static ProviderSpec, &str)> {
+pub fn resolve_model_slug(slug: &str) -> Option<(Arc<ProviderSpec>, &str)> {
     let (provider_part, model_part) = slug.trim().split_once('/')?;
     let upstream = model_part.trim();
     if upstream.is_empty() {
@@ -165,6 +196,25 @@ pub fn resolve_model_slug(slug: &str) -> Option<(&'static ProviderSpec, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aliases_share_the_provider_and_dialects_keep_the_stored_spelling() {
+        let google = provider_by_name("Google").unwrap();
+        let gemini = provider_by_name("gemini").unwrap();
+        assert!(Arc::ptr_eq(&google, &gemini));
+        for (dialect, name) in [
+            (Dialect::OpenAi, "openai"),
+            (Dialect::Gemini, "gemini"),
+            (Dialect::Anthropic, "anthropic"),
+        ] {
+            assert_eq!(dialect.as_str(), name);
+            assert_eq!(serde_json::to_value(dialect).unwrap(), name);
+            assert_eq!(
+                serde_json::from_value::<Dialect>(name.into()).unwrap(),
+                dialect
+            );
+        }
+    }
 
     #[test]
     fn resolves_primary_providers_and_aliases() {

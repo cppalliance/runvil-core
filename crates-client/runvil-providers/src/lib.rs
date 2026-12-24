@@ -1,10 +1,10 @@
 //! Provider wire-dialect translators, bounded UTF-8-safe Server-Sent Events
-//! framing, and static cloud provider descriptors for `runvil-client`.
+//! framing, provider defaults and configured inference endpoints.
 //!
 //! This crate declares no async runtime and no HTTP client dependency. It
 //! translates OpenAI-shaped chat requests and streams to and from Anthropic
 //! Messages and Google Gemini dialects, resolves `<provider>/<model>` slugs to
-//! static provider endpoints and credential environment variables, and reports
+//! built-in provider defaults and credential environment variables, and reports
 //! failures as universal [`runvil_types::Error`] values.
 //!
 //! ## Invariants
@@ -31,7 +31,7 @@ pub use self::anthropic::{AnthropicStream, request as anthropic_request};
 pub use self::catalog::{
     ALL_PROVIDERS, Dialect, ProviderSpec, provider_by_name, resolve_model_slug,
 };
-pub use self::endpoint::{BaseUrl, SecretString};
+pub use self::endpoint::{BaseUrl, Endpoint, SecretString};
 pub use self::gemini::{GeminiStream, address as gemini_address, request as gemini_request};
 pub use self::sse::{
     SseEvent, SseSplitter, data as sse_data, ends_event as ends_sse_event, lines as sse_lines,

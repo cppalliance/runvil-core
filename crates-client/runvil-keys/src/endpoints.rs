@@ -1,9 +1,11 @@
 //! Endpoint and model role settings stored separately from API keys.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+pub use runvil_providers::Dialect as CustomDialect;
+use runvil_providers::{BaseUrl, ProviderSpec, provider_by_name};
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use crate::Error;
 use crate::catalog::{ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, find_provider};
@@ -11,36 +13,34 @@ use crate::catalog::{ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, f
 /// Model roles that can be assigned to model slugs.
 pub const VALID_ROLES: [&str; 5] = ["default", "strong", "small", "fast", "creative"];
 
-/// Wire dialect spoken by a custom inference endpoint.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CustomDialect {
-    /// OpenAI-compatible `POST {base_url}/chat/completions`.
-    #[default]
-    Openai,
-    /// Anthropic Messages `POST {base_url}/messages`.
-    Anthropic,
-    /// Google Gemini `generateContent` or `streamGenerateContent`.
-    Gemini,
-}
-
-impl CustomDialect {
-    /// Returns the lowercase dialect name used in stored settings.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Openai => "openai",
-            Self::Anthropic => "anthropic",
-            Self::Gemini => "gemini",
+impl ProviderEntry {
+    /// Inference defaults for this credential entry, before URL overrides.
+    /// Discovery and execution share the same dialect and provider identity.
+    ///
+    /// # Errors
+    /// Rejects non-model services and invalid custom API roots.
+    pub fn model_provider(&self) -> Result<Arc<ProviderSpec>, Error> {
+        let dialect = match self.probe {
+            ProbeKind::OpenaiModels | ProbeKind::OpenrouterKey => CustomDialect::OpenAi,
+            ProbeKind::AnthropicModels => CustomDialect::Anthropic,
+            ProbeKind::GeminiModels => CustomDialect::Gemini,
+            ProbeKind::GatewayModels | ProbeKind::BraveSearch => {
+                return Err(Error::setup(
+                    "invalid_provider",
+                    "expected a direct model provider",
+                ));
+            }
+        };
+        if let Some(provider) = provider_by_name(&self.id) {
+            return Ok(provider);
         }
-    }
-
-    pub(crate) const fn probe_kind(self) -> ProbeKind {
-        match self {
-            Self::Openai => ProbeKind::OpenaiModels,
-            Self::Anthropic => ProbeKind::AnthropicModels,
-            Self::Gemini => ProbeKind::GeminiModels,
-        }
+        Ok(Arc::new(ProviderSpec {
+            name: self.id.clone(),
+            display_name: self.display_name.clone(),
+            base_url: parse_base_url(&self.base_url)?,
+            key_env: self.key_env.clone(),
+            dialect,
+        }))
     }
 }
 
@@ -90,7 +90,11 @@ impl CustomEndpoint {
             base_url: self.base_url.clone(),
             console_url: self.base_url.clone(),
             key_prefix: String::new(),
-            probe: self.dialect.probe_kind(),
+            probe: match self.dialect {
+                CustomDialect::OpenAi => ProbeKind::OpenaiModels,
+                CustomDialect::Anthropic => ProbeKind::AnthropicModels,
+                CustomDialect::Gemini => ProbeKind::GeminiModels,
+            },
             oauth: None,
         }
     }
@@ -117,28 +121,19 @@ impl StoredConfig {
 /// surrounding whitespace and trailing slashes removed.
 ///
 /// # Errors
-/// Returns an error for an invalid URL, a scheme other than HTTP or HTTPS,
-/// or an embedded username or password.
+/// Returns `invalid_url` for an invalid URL, a scheme other than HTTP or HTTPS,
+/// embedded credentials, a query or a fragment.
 pub fn validate_http_base(raw: &str) -> Result<String, Error> {
-    let parsed = Url::parse(raw.trim()).map_err(|_| {
+    parse_base_url(raw).map(String::from)
+}
+
+pub(crate) fn parse_base_url(raw: &str) -> Result<BaseUrl, Error> {
+    BaseUrl::new(raw).map_err(|_| {
         Error::setup(
             "invalid_url",
-            "invalid endpoint URL; enter an absolute HTTP or HTTPS URL",
+            "enter an absolute HTTP or HTTPS endpoint URL without credentials, query or fragment",
         )
-    })?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(Error::setup(
-            "invalid_url",
-            "endpoint URL must use HTTP or HTTPS",
-        ));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(Error::setup(
-            "invalid_url",
-            "remove the username and password from the endpoint URL",
-        ));
-    }
-    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+    })
 }
 
 /// Resolves a role name to its canonical spelling.
@@ -228,8 +223,11 @@ mod tests {
             "synthetic-secret://example.test",
             "https://synthetic-secret@example.test",
             "https://user:synthetic-secret@example.test",
+            "https://example.test?key=synthetic-secret",
+            "https://example.test#synthetic-secret",
         ] {
             let error = validate_http_base(raw).unwrap_err();
+            assert_eq!(error.facts[&runvil_types::ErrorFact::Reason], "invalid_url");
             assert!(!format!("{error:?}").contains("synthetic-secret"));
         }
     }
@@ -252,7 +250,7 @@ mod tests {
     #[test]
     fn custom_endpoints_keep_account_names_and_dialect_probes() {
         for (dialect, name, probe) in [
-            (CustomDialect::Openai, "openai", ProbeKind::OpenaiModels),
+            (CustomDialect::OpenAi, "openai", ProbeKind::OpenaiModels),
             (
                 CustomDialect::Anthropic,
                 "anthropic",
@@ -283,6 +281,6 @@ mod tests {
         )
         .unwrap();
         assert!(!settings.is_empty());
-        assert_eq!(settings.custom[0].dialect, CustomDialect::Openai);
+        assert_eq!(settings.custom[0].dialect, CustomDialect::OpenAi);
     }
 }

@@ -5,11 +5,171 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::post;
+use axum::routing::{get, post};
 use runvil_types::{CompletionResult, Message};
 
 use super::*;
+use crate::Endpoint;
 use crate::transport::tests::spawn_mock;
+
+fn assert_endpoint_headers(headers: &HeaderMap, dialect: Dialect, keyed: bool) {
+    let (auth, value) = match dialect {
+        Dialect::OpenAi => ("authorization", "Bearer test-key"),
+        Dialect::Anthropic => ("x-api-key", "test-key"),
+        Dialect::Gemini => ("x-goog-api-key", "test-key"),
+    };
+    for header in ["authorization", "x-api-key", "x-goog-api-key"] {
+        if keyed && header == auth {
+            assert_eq!(headers[header], value);
+        } else {
+            assert!(!headers.contains_key(header), "{dialect:?} sent {header}");
+        }
+    }
+    if dialect == Dialect::Anthropic {
+        assert_eq!(headers["anthropic-version"], ANTHROPIC_VERSION);
+    }
+}
+
+#[tokio::test]
+async fn keyed_and_keyless_endpoints_scope_models_and_send_only_the_upstream_name() {
+    for (dialect, path, model, stream) in [
+        (
+            Dialect::OpenAi,
+            "/v1/chat/completions",
+            "vendor/model",
+            concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        ),
+        (
+            Dialect::Anthropic,
+            "/v1/messages",
+            "vendor/model",
+            concat!(
+                "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+                "data: {\"type\":\"message_stop\"}\n\n"
+            ),
+        ),
+        (
+            Dialect::Gemini,
+            "/v1/models/{*action}",
+            "gemini-2.5-pro",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+        ),
+    ] {
+        for keyed in [false, true] {
+            check_endpoint_requests(dialect, path, model, stream, keyed).await;
+        }
+    }
+}
+
+async fn check_endpoint_requests(
+    dialect: Dialect,
+    path: &str,
+    model: &'static str,
+    stream: &'static str,
+    keyed: bool,
+) {
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(move |headers: HeaderMap| async move {
+                assert_endpoint_headers(&headers, dialect, keyed);
+                axum::Json(match dialect {
+                    Dialect::Gemini => {
+                        serde_json::json!({"models": [{"name": format!("models/{model}")}]})
+                    }
+                    Dialect::OpenAi | Dialect::Anthropic => {
+                        serde_json::json!({"data": [{"id": model}]})
+                    }
+                })
+            }),
+        )
+        .route(
+            path,
+            post(
+                move |headers: HeaderMap,
+                      uri: axum::http::Uri,
+                      axum::Json(body): axum::Json<Value>| async move {
+                    assert_endpoint_headers(&headers, dialect, keyed);
+                    if dialect == Dialect::Gemini {
+                        assert_eq!(
+                            uri.path(),
+                            format!("/v1/models/{model}:streamGenerateContent")
+                        );
+                    } else {
+                        assert_eq!(body["model"], model);
+                    }
+                    stream
+                },
+            ),
+        );
+    let root = spawn_mock(app).await;
+    let provider = Arc::new(ProviderSpec {
+        name: "custom".into(),
+        display_name: "Custom Service".into(),
+        base_url: BaseUrl::new(&root).expect("default URL"),
+        key_env: "CUSTOM_KEY".into(),
+        dialect,
+    });
+    let endpoint = Endpoint::new(
+        "office",
+        Arc::clone(&provider),
+        BaseUrl::new(&format!("{root}/v1/")).expect("override URL"),
+        keyed.then(|| SecretString::new("test-key").expect("key")),
+    )
+    .expect("endpoint");
+    let client = DirectClient::from_endpoint(endpoint, model).expect("client");
+    assert!(Arc::ptr_eq(client.endpoint().provider(), &provider));
+    assert_eq!(client.provider(), "custom");
+    let expected = ModelId::new("office", model).expect("id");
+    assert_eq!(client.model_id(), &expected);
+    let catalog = client.models().await.expect("configured model");
+    let configured = catalog.get(&expected).expect("endpoint model");
+    assert_eq!(configured.provider(), Some("custom"));
+    assert_eq!(
+        configured.description(),
+        format!("Direct Custom Service model `{model}`")
+    );
+    let listed = client.fetch_models().await.expect("model list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id(), &expected);
+    assert_eq!(listed[0].provider(), Some("custom"));
+    let completion = client
+        .complete(
+            &[Message::user("Hi")],
+            None,
+            &CompletionOptions::new(""),
+            |_| {},
+        )
+        .await
+        .expect("completion");
+    assert_eq!(completion.result(), &CompletionResult::Text("ok".into()));
+}
+
+#[test]
+fn slug_adapter_preserves_provider_key_and_nested_model() {
+    let key = SecretString::new("test-only-secret").expect("key");
+    let client = DirectClient::from_slug("openrouter/vendor/model", key.clone()).expect("client");
+    let endpoint = client.endpoint();
+    assert_eq!(endpoint.id(), "openrouter");
+    assert_eq!(endpoint.provider().display_name, "OpenRouter");
+    assert_eq!(endpoint.base_url(), &endpoint.provider().base_url);
+    assert_eq!(endpoint.key(), Some(&key));
+    assert_eq!(client.model_id().name(), "vendor/model");
+    assert!(!format!("{client:?}").contains("test-only-secret"));
+    for model in ["", "bad\nname"] {
+        assert_eq!(
+            DirectClient::from_endpoint(endpoint.clone(), model)
+                .expect_err("invalid model")
+                .code,
+            ErrorCode::InvalidValue
+        );
+    }
+}
 
 fn format_rfc3339_utc(when: SystemTime) -> String {
     let dur = when.duration_since(UNIX_EPOCH).expect("post-epoch");
@@ -1203,7 +1363,6 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
 #[tokio::test]
 async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_across_models() {
     use axum::extract::Query;
-    use axum::routing::get;
     use std::collections::HashMap;
 
     let anth_app = Router::new().route(

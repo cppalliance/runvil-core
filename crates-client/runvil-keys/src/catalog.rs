@@ -160,12 +160,13 @@ mod tests {
             validate_http_base(&entry.console_url).expect("valid console URL");
         }
 
-        for spec in ALL_PROVIDERS {
-            let entry = find_provider(spec.name).expect("provider present in providers.toml");
+        for spec in ALL_PROVIDERS.iter() {
+            let entry = find_provider(&spec.name).expect("provider present in providers.toml");
             assert_eq!(entry.kind, ProviderKind::Model);
             assert_eq!(entry.id, spec.name);
+            assert_eq!(entry.display_name, spec.display_name);
             assert_eq!(entry.key_env, spec.key_env);
-            assert_eq!(entry.base_url, spec.base_url);
+            assert_eq!(entry.base_url, spec.base_url.url());
         }
         let unsloth = find_provider("unsloth-desktop").expect("Unsloth alias");
         assert_eq!(unsloth.id, "unsloth");
