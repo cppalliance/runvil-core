@@ -1,10 +1,11 @@
 //! Unified web search client supporting both the Runvil Gateway
 //! (`/v1/tools/web_search`) and direct Brave Web Search, with shared
-//! slot-reservation rate limiting.
+//! per-key pacing for direct searches.
 
 mod brave;
 mod resource;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -12,12 +13,14 @@ use std::time::Duration;
 use runvil_types::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 
 pub use self::brave::{canonicalize_web_url, clean_web_url};
 use self::resource::BackendKind;
 pub use self::resource::{DEFAULT_BRAVE_BASE_URL, WEB_SEARCH_RESOURCE, WebSearchResource};
 use crate::gateway::SecretString;
-use crate::retry::{MAX_RETRY_BODY_BYTES, search_retry_delay};
+use crate::retry::{MAX_RETRY_BODY_BYTES, extract_retry_delay, search_retry_delay};
 
 /// Maximum accepted `query` length in characters (Brave's documented cap).
 const MAX_QUERY_LEN: usize = 400;
@@ -321,21 +324,32 @@ enum PacingPolicy {
     Disabled,
 }
 
-#[derive(Default)]
-struct SlotState {
-    next_slot: Option<tokio::time::Instant>,
-    cooldown_until: Option<tokio::time::Instant>,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SearchScope {
+    Gateway,
+    Brave([u8; 32]),
 }
 
-/// Shared HTTP client for Gateway and direct Brave web searches, with a
-/// clone-shared slot-reservation rate limiter.
+impl SearchScope {
+    fn brave(key: &str) -> Self {
+        Self::Brave(Sha256::digest(key.as_bytes()).into())
+    }
+}
+
+/// Shared HTTP client for Gateway and direct Brave web searches.
+///
+/// Clones share connection pools and one send deadline per Brave key.
+/// Changing the API root or rate preserves any remaining wait. A new key
+/// starts independently. Gateway requests use a separate deadline.
+/// Dropping a waiting request consumes no slot. A retry competes with
+/// other requests and honors cooldowns even if the rejected call ended.
 #[derive(Clone)]
 pub struct WebSearchClient {
     gateway_http: Result<reqwest::Client, Error>,
     brave_http: Result<reqwest::Client, Error>,
     timeout: Duration,
     pacing: PacingPolicy,
-    next_slot: Arc<Mutex<SlotState>>,
+    deadlines: Arc<Mutex<HashMap<SearchScope, Instant>>>,
 }
 
 impl fmt::Debug for WebSearchClient {
@@ -369,7 +383,7 @@ impl WebSearchClient {
             brave_http: Ok(brave_http),
             timeout: DEFAULT_SEARCH_TIMEOUT,
             pacing: PacingPolicy::Default,
-            next_slot: Arc::new(Mutex::new(SlotState::default())),
+            deadlines: Arc::default(),
         })
     }
 
@@ -388,18 +402,20 @@ impl WebSearchClient {
             brave_http: build_http_client(reqwest::redirect::Policy::none(), false),
             timeout: DEFAULT_SEARCH_TIMEOUT,
             pacing: PacingPolicy::Default,
-            next_slot: Arc::new(Mutex::new(SlotState::default())),
+            deadlines: Arc::default(),
         }
     }
 
-    /// Overrides the per-search deadline (headers plus body).
+    /// Overrides the exchange deadline, including retry waits. The initial
+    /// wait for admission happens before the exchange starts.
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> WebSearchClient {
         self.timeout = timeout;
         self
     }
 
-    /// Sets a client-side [`RateLimit`] shared across all clones of this client.
+    /// Sets this handle's default [`RateLimit`]. A resource's explicit
+    /// rate takes precedence. All clones still respect the same deadlines.
     #[must_use]
     pub fn with_rate_limit(mut self, limit: RateLimit) -> WebSearchClient {
         self.pacing = PacingPolicy::Fixed(limit);
@@ -431,86 +447,98 @@ impl WebSearchClient {
         }
     }
 
-    async fn acquire_slot(&self, limit: RateLimit) {
-        loop {
-            let wait_until = {
-                let mut state = self
-                    .next_slot
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let now = tokio::time::Instant::now();
-                let floor = state
-                    .cooldown_until
-                    .filter(|&until| until > now)
-                    .unwrap_or(now);
-                let slot = match state.next_slot {
-                    Some(scheduled) if scheduled > floor => scheduled,
-                    _ => floor,
-                };
-                state.next_slot = slot.checked_add(limit.interval);
-                (slot > now).then_some(slot)
-            };
-            let Some(deadline) = wait_until else {
-                return;
-            };
-            tokio::time::sleep_until(deadline).await;
-            let cooled = {
-                let state = self
-                    .next_slot
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                state.cooldown_until.is_none_or(|until| until <= deadline)
-            };
-            if cooled {
-                return;
-            }
-        }
-    }
-
-    async fn wait_active_cooldown(&self) {
+    // Charge only the task that can send now. A sleep may be interrupted
+    // by cancellation or outlast a change to the shared cooldown.
+    async fn admit(&self, scope: SearchScope, limit: Option<RateLimit>) {
         if matches!(self.pacing, PacingPolicy::Disabled) {
             return;
         }
         loop {
             let deadline = {
-                let state = self
-                    .next_slot
+                let mut deadlines = self
+                    .deadlines
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                let now = tokio::time::Instant::now();
-                state.cooldown_until.filter(|&until| until > now)
+                let now = Instant::now();
+                deadlines.retain(|_, until| *until > now);
+                let Some(&until) = deadlines.get(&scope) else {
+                    if let Some(next) = limit.and_then(|rate| now.checked_add(rate.interval)) {
+                        deadlines.insert(scope, next);
+                    }
+                    return;
+                };
+                until
             };
-            let Some(until) = deadline else {
-                return;
-            };
-            tokio::time::sleep_until(until).await;
+            tokio::time::sleep_until(deadline).await;
         }
     }
 
-    pub(super) fn note_cooldown(&self, delay: Duration, interval: Option<Duration>) {
+    fn defer(&self, scope: SearchScope, from: Instant, delay: Duration) {
         if matches!(self.pacing, PacingPolicy::Disabled) {
             return;
         }
-        let now = tokio::time::Instant::now();
-        let Some(resume_at) = now.checked_add(delay) else {
-            return;
+        if let Some(until) = from.checked_add(delay) {
+            let mut deadlines = self
+                .deadlines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let deadline = deadlines.entry(scope).or_insert(until);
+            *deadline = (*deadline).max(until);
+        }
+    }
+
+    // A server deadline belongs to all callers, even when this request
+    // cannot retry. Publish it before the first fallible body read.
+    async fn retry(
+        &self,
+        scope: SearchScope,
+        started: Instant,
+        attempt: u32,
+        response: reqwest::Response,
+        key: Option<&str>,
+        private_path: &str,
+    ) -> Result<(), Error> {
+        let received = Instant::now();
+        let code = response.status().as_u16();
+        let busy = matches!(code, 429 | 503);
+        let headers = response.headers().clone();
+        if busy && let Some(delay) = extract_retry_delay(&headers, &[]) {
+            self.defer(scope, received, delay);
+        }
+        let raw = read_bounded_bytes(response, MAX_RETRY_BODY_BYTES).await;
+        let body = raw.as_deref().unwrap_or_default();
+        let remaining = self.timeout.saturating_sub(started.elapsed());
+        if let Some(delay) = search_retry_delay(attempt, code, &headers, body, remaining) {
+            if busy {
+                self.defer(scope, Instant::now(), delay);
+            }
+            tokio::time::sleep(delay).await;
+            return Ok(());
+        }
+        if busy && let Some(delay) = extract_retry_delay(&headers, body) {
+            self.defer(scope, received, delay);
+        }
+        let prose = format!("web_search: backend returned {code}");
+        let Some(bytes) = raw else {
+            return Err(Error::new(
+                ErrorCode::ToolBackend,
+                format!("{prose}, and its error body could not be read"),
+                prose,
+            ));
         };
-        let after_retry = interval
-            .and_then(|step| resume_at.checked_add(step))
-            .unwrap_or(resume_at);
-        let mut state = self
-            .next_slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if state.cooldown_until.is_none_or(|until| until < resume_at) {
-            state.cooldown_until = Some(resume_at);
-        }
-        if state
-            .next_slot
-            .is_none_or(|scheduled| scheduled < after_retry)
-        {
-            state.next_slot = Some(after_retry);
-        }
+        let capped = &bytes[..bytes.len().min(MAX_ERROR_BODY)];
+        let detail = if capped.is_empty() {
+            "(empty body)".to_owned()
+        } else if let Some(key) = key {
+            brave::redact_error_body(code, capped, key, private_path)
+        } else {
+            String::from_utf8_lossy(capped).into_owned()
+        };
+        Err(Error::new(
+            ErrorCode::ToolBackend,
+            format!("{prose}: {}", sanitize_diagnostic(&detail)),
+            prose,
+        ))
     }
 
     /// Executes `request` against `backend` (either a Runvil Gateway or direct
@@ -531,11 +559,6 @@ impl WebSearchClient {
         match &backend.backend {
             BackendKind::Gateway { url, api_key } => {
                 request.validate()?;
-                if let Some(limit) = limit {
-                    self.acquire_slot(limit).await;
-                } else {
-                    self.wait_active_cooldown().await;
-                }
                 self.search_gateway(
                     url,
                     api_key.as_ref().map(SecretString::expose_secret),
@@ -546,11 +569,6 @@ impl WebSearchClient {
             }
             BackendKind::Brave { base_url, api_key } => {
                 let prepared = brave::validate_brave_request(request)?;
-                if let Some(limit) = limit {
-                    self.acquire_slot(limit).await;
-                } else {
-                    self.wait_active_cooldown().await;
-                }
                 brave::execute_brave_search(
                     self,
                     base_url,
@@ -571,8 +589,9 @@ impl WebSearchClient {
         limit: Option<RateLimit>,
     ) -> Result<SearchResults, Error> {
         let gateway_http = self.gateway_http.as_ref().map_err(Clone::clone)?;
-        let started = tokio::time::Instant::now();
-        let interval = limit.map(RateLimit::interval);
+        let scope = SearchScope::Gateway;
+        self.admit(scope, limit).await;
+        let started = Instant::now();
         let exchange = async {
             let mut attempt = 0;
             loop {
@@ -588,48 +607,12 @@ impl WebSearchClient {
                     }
                 })?;
 
-                let status = response.status();
-                if !status.is_success() {
-                    let code = status.as_u16();
-                    let headers = response.headers().clone();
-                    let prose = format!("web_search: backend returned {code}");
-                    let raw_opt = read_bounded_bytes(response, MAX_RETRY_BODY_BYTES).await;
-                    let raw_slice = raw_opt.as_deref().unwrap_or(&[]);
-                    let remaining = self.timeout.saturating_sub(started.elapsed());
-                    if let Some(delay) =
-                        search_retry_delay(attempt, code, &headers, raw_slice, remaining)
-                    {
-                        attempt += 1;
-                        if matches!(code, 429 | 503) {
-                            self.note_cooldown(delay, interval);
-                        }
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    return match raw_opt {
-                        Some(raw) => {
-                            let capped = &raw[..raw.len().min(MAX_ERROR_BODY)];
-                            let rendered = if capped.is_empty() {
-                                "(empty body)".to_owned()
-                            } else if let Some(key) = api_key {
-                                sanitize_diagnostic(&brave::redact_error_body(code, capped, key))
-                            } else {
-                                sanitize_diagnostic(&String::from_utf8_lossy(capped))
-                            };
-                            Err(Error::new(
-                                ErrorCode::ToolBackend,
-                                format!("web_search: backend returned {code}: {rendered}"),
-                                prose,
-                            ))
-                        }
-                        None => Err(Error::new(
-                            ErrorCode::ToolBackend,
-                            format!(
-                                "web_search: backend returned {code}, and its error body could not be read"
-                            ),
-                            prose,
-                        )),
-                    };
+                if !response.status().is_success() {
+                    self.retry(scope, started, attempt, response, api_key, "")
+                        .await?;
+                    attempt += 1;
+                    self.admit(scope, limit).await;
+                    continue;
                 }
 
                 let body = read_capped(response, MAX_GATEWAY_RESPONSE_BYTES).await?;

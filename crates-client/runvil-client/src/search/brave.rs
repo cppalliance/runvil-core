@@ -11,11 +11,9 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use super::{
-    MAX_ERROR_BODY, RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult,
-    SearchResults, WebSearchClient, read_bounded_bytes, read_capped, sanitize_diagnostic,
-    tool_error,
+    RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult, SearchResults,
+    SearchScope, WebSearchClient, read_capped, tool_error,
 };
-use crate::retry::{MAX_RETRY_BODY_BYTES, search_retry_delay};
 
 /// Header carrying the Brave Search subscription credential.
 const SUBSCRIPTION_TOKEN_HEADER: &str = "x-subscription-token";
@@ -235,52 +233,30 @@ pub(super) async fn execute_brave_search(
     token.set_sensitive(true);
 
     let brave_http = client.brave_http.as_ref().map_err(Clone::clone)?;
-
+    let scope = SearchScope::brave(api_key);
+    let private_path = url.path().strip_suffix("/web/search").unwrap_or_default();
+    client.admit(scope, limit).await;
     let started = tokio::time::Instant::now();
-    let interval = limit.map(RateLimit::interval);
     let timeout = client.timeout;
     let exchange = async {
         let mut attempt = 0;
         loop {
             let response =
                 send_following_safe_redirects(brave_http, url.clone(), token.clone()).await?;
-            let status = response.status();
-            if !status.is_success() {
-                let code = status.as_u16();
-                let headers = response.headers().clone();
-                let prose = format!("web_search: backend returned {code}");
-                let raw_opt = read_bounded_bytes(response, MAX_RETRY_BODY_BYTES).await;
-                let raw_slice = raw_opt.as_deref().unwrap_or(&[]);
-                let remaining = timeout.saturating_sub(started.elapsed());
-                if let Some(delay) =
-                    search_retry_delay(attempt, code, &headers, raw_slice, remaining)
-                {
-                    attempt += 1;
-                    if matches!(code, 429 | 503) {
-                        client.note_cooldown(delay, interval);
-                    }
-                    tokio::time::sleep(delay).await;
-                    continue;
-                }
-                return match raw_opt {
-                    Some(raw) => {
-                        let capped = &raw[..raw.len().min(MAX_ERROR_BODY)];
-                        let redacted = redact_error_body(code, capped, api_key);
-                        let sanitized = sanitize_diagnostic(&redacted);
-                        Err(Error::new(
-                            ErrorCode::ToolBackend,
-                            format!("web_search: backend returned {code}: {sanitized}"),
-                            prose,
-                        ))
-                    }
-                    None => Err(Error::new(
-                        ErrorCode::ToolBackend,
-                        format!(
-                            "web_search: backend returned {code}, and its error body could not be read"
-                        ),
-                        prose,
-                    )),
-                };
+            if !response.status().is_success() {
+                client
+                    .retry(
+                        scope,
+                        started,
+                        attempt,
+                        response,
+                        Some(api_key),
+                        private_path,
+                    )
+                    .await?;
+                attempt += 1;
+                client.admit(scope, limit).await;
+                continue;
             }
             let body = read_capped(response, MAX_BRAVE_RESPONSE_BYTES).await?;
             let raw_hits = parse_brave_results(body.as_bytes())?;
@@ -650,7 +626,12 @@ fn resolve_entity(name: &str) -> Option<char> {
 
 /// Extracts and redacts any literal, JSON-escaped, percent-encoded, or
 /// truncated-tail occurrence of `key` in a non-2xx Brave error payload.
-pub(super) fn redact_error_body(status_code: u16, body: &[u8], key: &str) -> String {
+pub(super) fn redact_error_body(
+    status_code: u16,
+    body: &[u8],
+    key: &str,
+    private_path: &str,
+) -> String {
     let json_message = if let Ok(v) = serde_json::from_slice::<Value>(body) {
         v.get("error")
             .and_then(|e| e.get("message").or_else(|| e.get("detail")))
@@ -665,7 +646,7 @@ pub(super) fn redact_error_body(status_code: u16, body: &[u8], key: &str) -> Str
     } else {
         extracted
     };
-    redact_secret(text, key)
+    redact_secret(redact_secret(text, key), private_path.trim_matches('/'))
 }
 
 fn redact_secret(mut text: String, key: &str) -> String {

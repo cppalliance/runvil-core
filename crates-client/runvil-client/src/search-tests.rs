@@ -585,6 +585,239 @@ async fn rate_limiter_paces_concurrent_brave_calls_and_leaves_gateway_unpaced() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn terminal_brave_cooldown_follows_the_key_across_urls_rates_and_rotation() {
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new()
+        .route(
+            "/gateway",
+            post(|| async { Json(json!({"query":"q","results":[]})) }),
+        )
+        .route(
+            "/{path}/web/search",
+            get(move |headers: HeaderMap| {
+                let key = headers["x-subscription-token"].to_str().unwrap().to_owned();
+                tx.send((key.clone(), Instant::now())).unwrap();
+                async move {
+                    if key == SECRET_KEY {
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "35")],
+                            format!("rejected {key} at /private-path/web/search"),
+                        )
+                            .into_response()
+                    } else {
+                        Json(json!({"web":{"results":[]}})).into_response()
+                    }
+                }
+            }),
+        );
+    let root = spawn_mock(app).await;
+    let resource = |key, path: &str, rps| {
+        WebSearchResource::brave(secret(key))
+            .with_base_url(&format!("{root}/{path}"))
+            .unwrap()
+            .with_max_rps(rps)
+            .unwrap()
+    };
+    let client = WebSearchClient::try_new().unwrap();
+    let query = SearchRequest::new("q");
+    let first = resource(SECRET_KEY, "private-path", 1.0);
+    let error = client.search(&first, &query).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::ToolBackend);
+    let (original, start) = seen.try_recv().unwrap();
+    assert_eq!(original, SECRET_KEY);
+    let gateway = WebSearchResource::gateway_url(&format!("{root}/gateway"), None).unwrap();
+    client.search(&gateway, &query).await.unwrap();
+    let other = resource("rotated", "private-path", 1.0);
+    client.clone().search(&other, &query).await.unwrap();
+    let (rotated, second) = seen.try_recv().unwrap();
+    assert_eq!(rotated, "rotated");
+    assert!(second.duration_since(start) < Duration::from_millis(100));
+    let back = resource(SECRET_KEY, "different", 50.0);
+    client.clone().search(&back, &query).await.unwrap_err();
+    let (_, last) = seen.try_recv().unwrap();
+    assert!((35_000..35_100).contains(&last.duration_since(start).as_millis()));
+    assert!(seen.try_recv().is_err());
+    let diagnostic = format!("{client:?} {first:?} {error:?}");
+    assert!(!diagnostic.contains(SECRET_KEY) && !diagnostic.contains("private-path"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_waits_and_invalid_queries_do_not_charge_a_future_slot() {
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let root = spawn_mock(Router::new().route(
+        "/web/search",
+        get(move || {
+            tx.send(Instant::now()).unwrap();
+            async { Json(json!({"web":{"results":[]}})) }
+        }),
+    ))
+    .await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&root)
+        .unwrap();
+    let client = WebSearchClient::try_new().unwrap();
+    let query = SearchRequest::new("ordinary");
+    client.search(&backend, &query).await.unwrap();
+    let start = seen.try_recv().unwrap();
+    let invalid = SearchRequest::new("");
+    assert_eq!(
+        client.search(&backend, &invalid).await.unwrap_err().code,
+        ErrorCode::ToolInvalidArguments
+    );
+    let fast = backend.clone().with_max_rps(5.0).unwrap();
+    let abandoned = client.search(&fast, &query);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), abandoned)
+            .await
+            .is_err()
+    );
+    client.clone().search(&fast, &query).await.unwrap();
+    let second = seen.try_recv().unwrap();
+    assert!((1000..1050).contains(&second.duration_since(start).as_millis()));
+    client.search(&fast, &query).await.unwrap();
+    assert!((200..250).contains(&seen.try_recv().unwrap().duration_since(second).as_millis()));
+    assert!(seen.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn retries_compete_with_new_searches_and_last_rejection_protects_the_next_call() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let root = spawn_mock(Router::new().route(
+        "/web/search",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            tx.send(Instant::now()).unwrap();
+            let reject = params["q"] == "rejected";
+            let attempt = calls.fetch_add(usize::from(reject), Ordering::SeqCst);
+            async move {
+                if reject {
+                    let hint = if attempt == 2 { "5" } else { "0.1" };
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", hint)],
+                        "busy",
+                    )
+                        .into_response()
+                } else {
+                    Json(json!({"web":{"results":[]}})).into_response()
+                }
+            }
+        }),
+    ))
+    .await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&root)
+        .unwrap();
+    let client = WebSearchClient::try_new().unwrap();
+    let rejected = SearchRequest::new("rejected");
+    let other = SearchRequest::new("other");
+    let (failure, success) =
+        tokio::join!(biased; client.search(&backend, &rejected), client.search(&backend, &other));
+    assert_eq!(failure.unwrap_err().code, ErrorCode::ToolBackend);
+    success.unwrap();
+    client.search(&backend, &other).await.unwrap();
+    let times: Vec<_> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
+    assert_eq!(times.len(), 5);
+    assert!(
+        times
+            .windows(2)
+            .all(|pair| pair[1].duration_since(pair[0]) >= Duration::from_secs(1))
+    );
+    assert!(
+        times
+            .windows(2)
+            .any(|pair| pair[1].duration_since(pair[0]) >= Duration::from_secs(5))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_retry_preserves_only_the_active_cooldown() {
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let root = spawn_mock(Router::new().route(
+        "/web/search",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            tx.send(Instant::now()).unwrap();
+            async move {
+                if params["q"] == "busy" {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "4")],
+                        "busy",
+                    )
+                        .into_response()
+                } else {
+                    Json(json!({"web":{"results":[]}})).into_response()
+                }
+            }
+        }),
+    ))
+    .await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&root)
+        .unwrap();
+    let client = WebSearchClient::try_new().unwrap();
+    let call = SearchRequest::new("busy");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), client.search(&backend, &call))
+            .await
+            .is_err()
+    );
+    let start = seen.try_recv().unwrap();
+    let other = SearchRequest::new("ok");
+    client.search(&backend, &other).await.unwrap();
+    let elapsed = seen.try_recv().unwrap().duration_since(start);
+    assert!((4000..4350).contains(&elapsed.as_millis()));
+    assert!(seen.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let rotated = WebSearchResource::brave(secret("rotated"))
+        .with_base_url(&root)
+        .unwrap();
+    client.search(&rotated, &other).await.unwrap();
+    assert_eq!(client.deadlines.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_brave_body_keeps_the_header_deadline() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(connection.read(&mut request).await.unwrap() > 0);
+        connection
+            .write_all(b"HTTP/1.1 503 Busy\r\nRetry-After: 35\r\nContent-Length: 100\r\n\r\n")
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    });
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&root)
+        .unwrap();
+    let client = WebSearchClient::try_new().unwrap();
+    let query = SearchRequest::new("q");
+    let start = Instant::now();
+    assert_eq!(
+        client.search(&backend, &query).await.unwrap_err().code,
+        ErrorCode::Timeout
+    );
+    server.abort();
+    assert!((30_000..30_100).contains(&start.elapsed().as_millis()));
+    let next = spawn_mock(Router::new().route(
+        "/web/search",
+        get(|| async { Json(json!({"web":{"results":[]}})) }),
+    ))
+    .await;
+    client
+        .search(&backend.with_base_url(&next).unwrap(), &query)
+        .await
+        .unwrap();
+    assert!((35_000..35_100).contains(&start.elapsed().as_millis()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn brave_429_retries_pushes_next_slot_for_concurrent_arms_and_skips_monthly_exhaustion() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -634,8 +867,7 @@ async fn brave_429_retries_pushes_next_slot_for_concurrent_arms_and_skips_monthl
         .expect("brave backend");
     let client = WebSearchClient::try_new().expect("client");
 
-    // 3 concurrent fanout arms: arm 0 gets 429 (Retry-After: 4s) at t=0, pushing next_slot
-    // forward so arms 1 and 2 wait behind the 4s cooldown instead of hitting Brave at 1s and 2s.
+    // All three arms, including the retry, must respect the 4s cooldown.
     let mut handles = Vec::new();
     for i in 0..3 {
         let c = client.clone();
@@ -659,7 +891,7 @@ async fn brave_429_retries_pushes_next_slot_for_concurrent_arms_and_skips_monthl
     assert!(recorded[0].1 < 50, "initial attempt at ~0ms: {recorded:?}");
     assert!(
         (4080..4350).contains(&recorded[1].1),
-        "retry wakes after 4s Retry-After + pad: {recorded:?}"
+        "the first eligible send follows Retry-After plus padding: {recorded:?}"
     );
     assert!(
         recorded[2].1 >= recorded[1].1 + 950,
