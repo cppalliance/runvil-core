@@ -1,0 +1,229 @@
+# COMPILE-TIME PROVIDER CATALOG - NO LIVE CONFIGURATION DATA
+# URLs below are built-in defaults. Environment variable names and key prefixes
+# describe how Runvil finds or identifies credentials. To determine which
+# providers or endpoints are active, inspect the running instance.
+#
+# Embedded at compile time into `runvil-keys` (`include_str!`). Tests check
+# the cloud provider defaults against `runvil_providers::ALL_PROVIDERS`.
+
+[[provider]]
+id = "anthropic"
+display_name = "Anthropic"
+kind = "model"
+category = "frontier"
+key_env = "ANTHROPIC_API_KEY"
+url_env = "ANTHROPIC_BASE_URL"
+base_url = "https://api.anthropic.com/v1"
+console_url = "https://console.anthropic.com/settings/keys"
+key_prefix = "sk-ant-"
+probe = "anthropic_models"
+
+[[provider]]
+id = "openai"
+display_name = "OpenAI"
+kind = "model"
+category = "frontier"
+key_env = "OPENAI_API_KEY"
+url_env = "OPENAI_BASE_URL"
+base_url = "https://api.openai.com/v1"
+console_url = "https://platform.openai.com/api-keys"
+key_prefix = "sk-"
+probe = "openai_models"
+
+[[provider]]
+id = "gemini"
+aliases = ["google"]
+display_name = "Google Gemini"
+kind = "model"
+category = "frontier"
+key_env = "GEMINI_API_KEY"
+url_env = "GEMINI_BASE_URL"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+console_url = "https://aistudio.google.com/apikey"
+key_prefix = "AIza"
+probe = "gemini_models"
+
+[[provider]]
+id = "openrouter"
+display_name = "OpenRouter"
+kind = "model"
+category = "frontier"
+key_env = "OPENROUTER_API_KEY"
+url_env = "OPENROUTER_BASE_URL"
+base_url = "https://openrouter.ai/api/v1"
+console_url = "https://openrouter.ai/settings/keys"
+key_prefix = "sk-or-"
+probe = "openrouter_key"
+
+[provider.oauth]
+authorize_url = "https://openrouter.ai/auth"
+token_url = "https://openrouter.ai/api/v1/auth/keys"
+
+[[provider]]
+id = "xai"
+display_name = "xAI"
+kind = "model"
+category = "frontier"
+key_env = "XAI_API_KEY"
+url_env = "XAI_BASE_URL"
+base_url = "https://api.x.ai/v1"
+console_url = "https://console.x.ai"
+key_prefix = "xai-"
+probe = "openai_models"
+
+[[provider]]
+id = "deepseek"
+display_name = "DeepSeek"
+kind = "model"
+category = "fast"
+key_env = "DEEPSEEK_API_KEY"
+url_env = "DEEPSEEK_BASE_URL"
+base_url = "https://api.deepseek.com/v1"
+console_url = "https://platform.deepseek.com/api_keys"
+key_prefix = "sk-"
+probe = "openai_models"
+
+[[provider]]
+id = "groq"
+display_name = "Groq"
+kind = "model"
+category = "fast"
+key_env = "GROQ_API_KEY"
+url_env = "GROQ_BASE_URL"
+base_url = "https://api.groq.com/openai/v1"
+console_url = "https://console.groq.com/keys"
+key_prefix = "gsk_"
+probe = "openai_models"
+
+[[provider]]
+id = "mistral"
+display_name = "Mistral"
+kind = "model"
+category = "fast"
+key_env = "MISTRAL_API_KEY"
+url_env = "MISTRAL_BASE_URL"
+base_url = "https://api.mistral.ai/v1"
+console_url = "https://console.mistral.ai/api-keys"
+key_prefix = ""
+probe = "openai_models"
+
+[[provider]]
+id = "cohere"
+display_name = "Cohere"
+kind = "model"
+category = "fast"
+key_env = "COHERE_API_KEY"
+url_env = "COHERE_BASE_URL"
+base_url = "https://api.cohere.ai/compatibility/v1"
+console_url = "https://dashboard.cohere.com/api-keys"
+key_prefix = ""
+probe = "openai_models"
+
+[[provider]]
+id = "qwen"
+display_name = "Qwen"
+kind = "model"
+category = "fast"
+key_env = "DASHSCOPE_API_KEY"
+url_env = "DASHSCOPE_BASE_URL"
+base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+console_url = "https://modelstudio.console.alibabacloud.com"
+key_prefix = "sk-"
+probe = "openai_models"
+
+[[provider]]
+id = "moonshot"
+display_name = "Moonshot"
+kind = "model"
+category = "fast"
+key_env = "MOONSHOT_API_KEY"
+url_env = "MOONSHOT_BASE_URL"
+base_url = "https://api.moonshot.ai/v1"
+console_url = "https://platform.kimi.ai/console/api-keys"
+key_prefix = "sk-"
+probe = "openai_models"
+
+[[provider]]
+id = "minimax"
+display_name = "MiniMax"
+kind = "model"
+category = "fast"
+key_env = "MINIMAX_API_KEY"
+url_env = "MINIMAX_BASE_URL"
+base_url = "https://api.minimax.io/v1"
+console_url = "https://platform.minimax.io/user-center/basic-information/interface-key"
+key_prefix = ""
+probe = "openai_models"
+
+[[provider]]
+id = "nvidia"
+display_name = "NVIDIA NIM"
+kind = "model"
+category = "fast"
+key_env = "NVIDIA_API_KEY"
+url_env = "NVIDIA_BASE_URL"
+base_url = "https://integrate.api.nvidia.com/v1"
+console_url = "https://build.nvidia.com/settings/api-keys"
+key_prefix = "nvapi-"
+probe = "openai_models"
+
+[[provider]]
+id = "stepfun"
+display_name = "StepFun"
+kind = "model"
+category = "fast"
+key_env = "STEPFUN_API_KEY"
+url_env = "STEPFUN_BASE_URL"
+base_url = "https://api.stepfun.ai/v1"
+console_url = "https://platform.stepfun.ai/interface-key"
+key_prefix = ""
+probe = "openai_models"
+
+[[provider]]
+id = "unsloth"
+aliases = ["unsloth-studio", "unsloth-desktop"]
+display_name = "Unsloth Studio / Desktop"
+kind = "model"
+category = "local"
+key_env = "UNSLOTH_STUDIO_AUTH_TOKEN"
+url_env = "UNSLOTH_BASE_URL"
+base_url = "http://127.0.0.1:8888/v1"
+console_url = "http://127.0.0.1:8888"
+key_prefix = "sk-unsloth-"
+probe = "openai_models"
+
+[[provider]]
+id = "runpod"
+display_name = "RunPod Serverless / vLLM"
+kind = "model"
+category = "local"
+key_env = "RUNPOD_API_KEY"
+url_env = "RUNPOD_BASE_URL"
+base_url = "https://api.runpod.ai/v2"
+console_url = "https://www.runpod.io/console/user/settings"
+key_prefix = "rpa_"
+probe = "openai_models"
+
+[[provider]]
+id = "brave"
+display_name = "Brave Search"
+kind = "search"
+category = "tools"
+key_env = "BRAVE_API_KEY"
+url_env = "BRAVE_SEARCH_BASE_URL"
+base_url = "https://api.search.brave.com/res/v1"
+console_url = "https://api-dashboard.search.brave.com/app/keys"
+key_prefix = "BSA"
+probe = "brave_search"
+
+[[provider]]
+id = "gateway"
+display_name = "Runvil Gateway"
+kind = "gateway"
+category = "tools"
+key_env = "RUNVIL_GATEWAY_API_KEY"
+url_env = "RUNVIL_GATEWAY_URL"
+base_url = "http://127.0.0.1:8189/v1"
+console_url = "http://127.0.0.1:8189"
+key_prefix = "rvk_"
+probe = "gateway_models"
