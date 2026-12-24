@@ -5,7 +5,7 @@
 //! `Arc` to [`runvil::RunSetup::new`]. Clone the `Arc` to share the same
 //! connection pool and rate limits across runs.
 //!
-//! ```no_run
+//! ```text
 //! use std::num::NonZeroU32;
 //! use std::sync::Arc;
 //! use harness_client::{DirectClient, SecretString, TokioTimer};

@@ -199,6 +199,33 @@ fn pipeline(setup: RunSetup) -> Harness {
     program("pipe.md", THREE_STEP_PIPELINE, setup)
 }
 
+#[tokio::test]
+async fn fresh_session_distinguishes_gateway_names_from_direct_ids() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let (broker, _) = CountingBroker::new();
+    let setup = |model| {
+        journal
+            .start(Launch {
+                prompt: "pipe.md".into(),
+                args: "{}".into(),
+                model,
+            })
+            .setup(broker.clone(), Arc::new(FixedTimer))
+            .unwrap()
+    };
+    let gateway = setup(Some(MODEL.into()));
+    assert_eq!(
+        gateway.selected_model,
+        Some(ModelId::gateway(MODEL).unwrap())
+    );
+    let direct = setup(None);
+    assert!(direct.selected_model.is_none());
+    let id = ModelId::new("office", MODEL).unwrap();
+    let direct = direct.selected_model(id.clone());
+    assert_eq!(direct.selected_model, Some(id));
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+}
+
 async fn replay_complete(journal: &Journal, parent: RunId) -> RunId {
     let manifest = journal.manifest(parent).await.unwrap().unwrap();
     assert_eq!(manifest["ready"], true);

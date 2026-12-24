@@ -579,7 +579,7 @@ async fn recorded_and_stopped_futures_skip_live_work_and_new_work_waits_before_b
     )
     .await;
     assert!(matches!(answer, EffectAnswer::Dropped));
-    // A canceled wait must never activate a live credential or poll the client.
+    // Drop the pending wait before service preparation and client polling.
     {
         let mut canceled = dispatch(&setup, Replay::Live);
         assert!((&mut canceled).now_or_never().is_none());

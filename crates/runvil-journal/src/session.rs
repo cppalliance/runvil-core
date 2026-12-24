@@ -52,6 +52,10 @@ impl Session {
     ///
     /// Use this setup directly with [`Harness::new`]. The Harness binds
     /// control, records typed answers, and gates live work on this history.
+    /// For a fresh run, a name in [`Launch::model`] selects a Gateway model.
+    /// With a direct client, leave that field unset. To choose an endpoint
+    /// and model explicitly, pass the typed ID to [`RunSetup::selected_model`].
+    /// A recorded prefix restores its original catalog and roles.
     ///
     /// # Errors
     ///

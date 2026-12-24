@@ -21,7 +21,7 @@ For a Gateway, use `GatewayClient::new(endpoint, key)` or `GatewayClient::keyles
 
 The direct client lists one model, `broker.model_id()` in the example. The Gateway lists its catalog. To pick a Gateway model, call `setup.selected_model(ModelId::gateway(name)?)` with `runvil::model::ModelId`. An explicit `default` in `role_models` takes priority over `selected_model`. The Harness picks the first catalog entry only when both are omitted. An unknown ID fails the run.
 
-For a journaled run, pass the same handles to `session.setup(broker.clone(), timer)?`. The Harness replays recorded rounds from the saved catalog, bindings and answers. Only live rounds call the client. Check `harness.run().await?` for recording or history errors, then `report.result?` for the prompt's outcome.
+For a journaled run, pass the same handles to `session.setup(broker.clone(), timer)?`. On a fresh run `Launch.model` is a Gateway name. With a direct client, leave it unset and use the client's default or select `broker.model_id().clone()` on the setup. The Harness replays recorded rounds from the saved catalog, bindings and answers. Only live rounds call the client. Check `harness.run().await?` for recording or history errors, then `report.result?` for the prompt's outcome.
 
 ## Offer web search to Plugins
 

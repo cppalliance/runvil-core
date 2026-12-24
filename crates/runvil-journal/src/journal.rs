@@ -64,7 +64,10 @@ pub struct Launch {
     pub prompt: String,
     /// Prompt arguments string.
     pub args: String,
-    /// Optional model identifier.
+    /// For a fresh run, [`Session::setup`] treats this as a Gateway model
+    /// name. For a direct client, use `None` and select through the setup
+    /// or let the client's single catalog entry supply the default.
+    /// Replay restores the archived model identities and role bindings.
     pub model: Option<String>,
 }
 
