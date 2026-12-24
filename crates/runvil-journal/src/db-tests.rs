@@ -748,15 +748,40 @@ fn verify_copy(path: &Path, child: i64, stop: StopAt) {
     assert!(db.lock_conn().is_readonly(MAIN_DB).unwrap());
 }
 
+#[cfg(unix)]
+#[test]
+fn writer_bootstrap_excludes_inspection_without_locking_sqlites_inode() {
+    let dir = TempDir::new("writer_bootstrap");
+    let path = dir.db_path();
+    drop(Db::open(&path).unwrap());
+    let opening = super::archive::guard_writer_open(path.to_str().unwrap(), false)
+        .unwrap()
+        .unwrap();
+    let probe = fs::File::open(&path).unwrap();
+    probe.try_lock_shared().unwrap();
+    drop(probe);
+    assert!(matches!(
+        Db::open_read_only(&path),
+        Err(JournalError::InUse)
+    ));
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
+    drop(conn);
+    drop(opening);
+    assert!(Db::open_read_only(&path).unwrap().is_some());
+}
+
 #[test]
 fn standalone_guard_lasts_through_reader_clones_and_live_readers_see_new_commits() {
+    let source = TempDir::new("standalone_source");
     let dir = TempDir::new("standalone_guard");
     let path = dir.db_path();
     {
-        let mut db = Db::open(&path).unwrap();
+        let mut db = Db::open(&source.db_path()).unwrap();
         let run = start(&mut db, &manifest(), None).unwrap();
         db.end(run, "completed", "first", None).unwrap();
         assert!(db.checkpoint().unwrap());
+        fs::copy(source.db_path(), &path).unwrap();
     }
     let reader = Db::open_read_only(&path).unwrap().unwrap();
     let mut clone = reader.connect().unwrap();

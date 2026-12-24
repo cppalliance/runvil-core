@@ -448,6 +448,19 @@ fn guard_standalone(name: &str) -> Result<fs::File, JournalError> {
         source,
     })?;
     file.try_lock_shared().map_err(lock_error)?;
+    // A writer may have handed off from the database lock to the writer
+    // lock, but not yet created the WAL. Probe it without creating a file.
+    let gate = format!("{name}-lck");
+    match fs::File::open(&gate) {
+        Ok(opening) => opening.try_lock_shared().map_err(lock_error)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(JournalError::Io {
+                context: format!("check journal writer lock {gate}"),
+                source,
+            });
+        }
+    }
     Ok(file)
 }
 
@@ -456,9 +469,8 @@ pub(super) fn guard_writer_open(
     name: &str,
     memory: bool,
 ) -> Result<Option<fs::File>, JournalError> {
-    // Runvil takes the exclusive counterpart of the standalone reader lock
-    // only while bringing a file into WAL mode. Already-live databases use
-    // SQLite's own synchronization, including when recovering a pending WAL.
+    // Already-live databases use SQLite's own synchronization, including
+    // when recovering a pending WAL.
     if memory || sidecar_exists(name, "wal")? {
         return Ok(None);
     }
@@ -471,7 +483,11 @@ pub(super) fn guard_writer_open(
             source,
         })?;
     file.try_lock().map_err(lock_error)?;
-    Ok(Some(file))
+    // macOS coordinates flock and fcntl on the same inode. Keeping this
+    // exclusive lock during SQLite's first query would block SQLite itself.
+    // Take the writer lock before releasing the database to close the gap.
+    let opening = crate::session::locked(Path::new(&format!("{name}-lck")))?;
+    Ok(Some(opening))
 }
 
 #[cfg(not(windows))]

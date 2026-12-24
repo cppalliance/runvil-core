@@ -1072,7 +1072,7 @@ fn claimed() -> MutexGuard<'static, Vec<Holder>> {
     CLAIMED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn locked(path: &Path) -> Result<File, JournalError> {
+pub(crate) fn locked(path: &Path) -> Result<File, JournalError> {
     let io = |source| JournalError::Io {
         context: format!("lock {}", path.display()),
         source,
