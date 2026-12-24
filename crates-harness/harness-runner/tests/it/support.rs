@@ -337,7 +337,7 @@ impl Timer for Unused {
 }
 
 pub(crate) fn loop_setup(recorder: Arc<dyn RunRecorder>) -> RunSetup {
-    RunSetup::new(recorder, Unused, Unused)
+    RunSetup::new(recorder, Arc::new(Unused), Arc::new(Unused))
 }
 
 pub(crate) fn timed_loop_setup(recorder: Arc<dyn RunRecorder>, timer: Arc<dyn Timer>) -> RunSetup {

@@ -79,7 +79,7 @@ fn harness_over(host: &Arc<Host>, vfs: VfsRef) -> Harness {
 /// which records at `recorder`.
 fn harness_recorded(host: &Arc<Host>, vfs: VfsRef, recorder: Arc<dyn RunRecorder>) -> Harness {
     let prompt = host.parse(PROMPT).expect("the prompt parses");
-    let setup = RunSetup::new(recorder, OfflineBroker, TokioTimer).vfs(vfs);
+    let setup = RunSetup::new(recorder, Arc::new(OfflineBroker), Arc::new(TokioTimer)).vfs(vfs);
     Harness::new(Arc::clone(host), prompt, setup)
 }
 
@@ -193,7 +193,11 @@ async fn two_hosts_share_a_library_and_both_packs_share_each_execution() {
     for (host, expected) in [(first, ["0:0", "0:1"]), (second, ["1:2", "1:3"])] {
         let parsed = host.parse(PROMPT).expect("both Packs are available");
         for id in expected {
-            let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), OfflineBroker, TokioTimer);
+            let setup = RunSetup::new(
+                Arc::new(MemoryRecorder::new()),
+                Arc::new(OfflineBroker),
+                Arc::new(TokioTimer),
+            );
             let run = Harness::new(Arc::clone(&host), Arc::clone(&parsed), setup);
             assert_eq!(run_woken(run).await.result, Ok(id.to_owned()));
             assert_eq!(count("packs"), 0);

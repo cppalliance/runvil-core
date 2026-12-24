@@ -211,8 +211,8 @@ impl Rig {
                 })
             })
             .build();
-        let setup =
-            RunSetup::new(self.recorder.clone(), broker, Unused).max_tool_calls_in_flight(self.cap);
+        let setup = RunSetup::new(self.recorder.clone(), Arc::new(broker), Arc::new(Unused))
+            .max_tool_calls_in_flight(self.cap);
         let harness = Harness::new(host, prompt_of(sections), setup);
         let control = harness.control();
         let (report, ()) = tokio::time::timeout(PATIENCE, async {

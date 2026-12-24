@@ -75,7 +75,7 @@ impl Session {
             seed: self.shared.seed,
             stops: self.shared.stops.clone(),
             ..RunSetup::new(
-                JournalRecorder::new(Arc::clone(&self.shared)),
+                Arc::new(JournalRecorder::new(Arc::clone(&self.shared))),
                 broker,
                 timer,
             )
@@ -2230,7 +2230,11 @@ return models.infer('hello')
         Harness::new(
             host,
             prompt,
-            RunSetup::new(MemoryRecorder::new(), OfflineBroker, StubTimer),
+            RunSetup::new(
+                Arc::new(MemoryRecorder::new()),
+                Arc::new(OfflineBroker),
+                Arc::new(StubTimer),
+            ),
         )
         .control()
     }

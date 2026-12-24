@@ -24,6 +24,7 @@ use std::env;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use harness_client::{GatewayBroker, GatewayEndpoint, SecretString, TokioTimer};
 use runvil::harness::{FindTextPrompt, MemoryRecorder};
@@ -76,7 +77,11 @@ impl Gateway {
             fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let host = Host::builder(FindTextPrompt::new(HELLO, hello)).build();
         let prompt = host.parse(HELLO)?;
-        let mut setup = RunSetup::new(MemoryRecorder::new(), broker, TokioTimer);
+        let mut setup = RunSetup::new(
+            Arc::new(MemoryRecorder::new()),
+            Arc::new(broker),
+            Arc::new(TokioTimer),
+        );
         setup.selected_model = selected.map(runvil::model::ModelId::gateway).transpose()?;
         let report = Harness::new(host, prompt, setup).run().await?;
         Ok(report.result?)

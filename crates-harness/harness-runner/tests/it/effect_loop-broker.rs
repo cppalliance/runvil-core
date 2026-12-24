@@ -45,7 +45,7 @@ async fn broker_receives_rounds_options_and_tool_schemas_and_resumes_with_comple
     let recorder = Arc::new(MemoryRecorder::new());
     let broker = ScriptedBroker::replying();
     let asked = broker.asked();
-    let setup = RunSetup::new(recorder.clone(), broker, Unused);
+    let setup = RunSetup::new(recorder.clone(), Arc::new(broker), Arc::new(Unused));
 
     let result = drive_prompt(parsed(&infers_then_chats()), setup, Unused).await;
     assert_eq!(result, Ok("re: infer round|re: chat round".to_owned()));
@@ -85,7 +85,7 @@ async fn broker_receives_rounds_options_and_tool_schemas_and_resumes_with_comple
     let recorder = Arc::new(MemoryRecorder::new());
     let broker = ScriptedBroker::replying();
     let asked = broker.asked();
-    let setup = RunSetup::new(recorder, broker, Unused);
+    let setup = RunSetup::new(recorder, Arc::new(broker), Arc::new(Unused));
     drive_prompt(parsed(TUNED_ROUND), setup, Unused)
         .await
         .unwrap();
@@ -135,7 +135,7 @@ fn collecting() -> (
 async fn recorded(streaming: Option<HostSink>) -> Vec<(RecordKind, Value)> {
     let recorder = Arc::new(MemoryRecorder::new());
     let broker = ScriptedBroker::replying().emitting(pieces());
-    let mut setup = RunSetup::new(Arc::clone(&recorder), broker, Unused);
+    let mut setup = RunSetup::new(recorder.clone(), Arc::new(broker), Arc::new(Unused));
     setup.streaming = streaming;
 
     drive_prompt(parsed(&infers_then_chats()), setup, Unused)
@@ -157,7 +157,7 @@ async fn streaming_callbacks_receive_chat_round_pieces_only_and_leave_records_un
     let broker = ScriptedBroker::replying().emitting(pieces());
     let handed = broker.handed();
     let (sink, collected) = collecting();
-    let setup = RunSetup::new(recorder, broker, Unused).streaming(sink);
+    let setup = RunSetup::new(recorder, Arc::new(broker), Arc::new(Unused)).streaming(sink);
     drive_prompt(parsed(&prompt_str), setup, Unused)
         .await
         .unwrap();
@@ -177,7 +177,7 @@ async fn streaming_callbacks_receive_chat_round_pieces_only_and_leave_records_un
     let recorder = Arc::new(MemoryRecorder::new());
     let broker = ScriptedBroker::replying().emitting(pieces());
     let handed_off = broker.handed();
-    let setup = RunSetup::new(recorder, broker, Unused);
+    let setup = RunSetup::new(recorder, Arc::new(broker), Arc::new(Unused));
     drive_prompt(parsed(&prompt_str), setup, Unused)
         .await
         .unwrap();

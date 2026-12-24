@@ -216,7 +216,11 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
 
     // OfflineBroker binds no model and fails round with `model_required`
     let recorder = Arc::new(MemoryRecorder::new());
-    let offline_setup = RunSetup::new(recorder.clone(), OfflineBroker, PendingTimer::default());
+    let offline_setup = RunSetup::new(
+        recorder.clone(),
+        Arc::new(OfflineBroker),
+        Arc::new(PendingTimer::default()),
+    );
     let report = harness_with(&catches_round, offline_setup)
         .run()
         .await
@@ -230,8 +234,8 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
         let recorder = Arc::new(MemoryRecorder::new());
         let setup = RunSetup::new(
             recorder.clone(),
-            ScriptedBroker::replying().listing(listing),
-            PendingTimer::default(),
+            Arc::new(ScriptedBroker::replying().listing(listing)),
+            Arc::new(PendingTimer::default()),
         );
         let harness = harness_with(&plain, setup);
         let control = harness.control();
@@ -261,8 +265,8 @@ async fn early_end_run_closes_the_send_queue_before_recording_the_end() {
     });
     let setup = RunSetup::new(
         recorder,
-        ScriptedBroker::replying(),
-        PendingTimer::default(),
+        Arc::new(ScriptedBroker::replying()),
+        Arc::new(PendingTimer::default()),
     );
     let harness = harness_with(&plain, setup);
     let control = harness.control();
@@ -327,8 +331,8 @@ async fn recorder_refusals_keep_non_recorder_facts_and_strip_stray_run_on_begin(
         &stores,
         RunSetup::new(
             Arc::new(FactRecorder { fail_begin: false }),
-            ScriptedBroker::replying(),
-            PendingTimer::default(),
+            Arc::new(ScriptedBroker::replying()),
+            Arc::new(PendingTimer::default()),
         ),
     )
     .run()
@@ -345,8 +349,8 @@ async fn recorder_refusals_keep_non_recorder_facts_and_strip_stray_run_on_begin(
         &stores,
         RunSetup::new(
             Arc::new(FactRecorder { fail_begin: true }),
-            ScriptedBroker::replying(),
-            PendingTimer::default(),
+            Arc::new(ScriptedBroker::replying()),
+            Arc::new(PendingTimer::default()),
         ),
     )
     .run()
@@ -363,8 +367,8 @@ async fn recorder_refusal_with_stops_differ_reason_keeps_recorder_failed_prose()
         &stores,
         RunSetup::new(
             Arc::new(StopsDifferReasonRecorder),
-            ScriptedBroker::replying(),
-            PendingTimer::default(),
+            Arc::new(ScriptedBroker::replying()),
+            Arc::new(PendingTimer::default()),
         ),
     )
     .run()

@@ -250,7 +250,11 @@ impl Phase {
         let prompt = host.parse(PROMPT).unwrap();
         let setup = RunSetup {
             has_user: true,
-            ..RunSetup::new(tee.clone(), script.clone(), script.clock(FIRST_START))
+            ..RunSetup::new(
+                tee.clone(),
+                script.clone(),
+                Arc::new(script.clock(FIRST_START)),
+            )
         };
         let harness = Harness::new(host, prompt, setup);
         Phase {

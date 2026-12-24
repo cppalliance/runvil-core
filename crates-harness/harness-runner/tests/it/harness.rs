@@ -52,8 +52,12 @@ pub(crate) fn setup(
     recorder: Arc<dyn RunRecorder>,
     broker: impl InferenceBroker + 'static,
 ) -> RunSetup {
-    RunSetup::new(recorder, broker, PendingTimer::default())
-        .selected_model(runvil_engine::model::ModelId::gateway(MODEL).expect("valid model id"))
+    RunSetup::new(
+        recorder,
+        Arc::new(broker),
+        Arc::new(PendingTimer::default()),
+    )
+    .selected_model(runvil_engine::model::ModelId::gateway(MODEL).expect("valid model id"))
 }
 
 pub(crate) fn launch(host: Arc<Host>, source: &str, setup: RunSetup) -> Harness {
@@ -141,9 +145,9 @@ async fn model_selection_and_role_lookup_rules_hold() {
     assert_eq!(report.result, Ok(MODEL.to_owned()));
 
     let unselected_setup = RunSetup::new(
-        MemoryRecorder::new(),
-        broker_listing_two(),
-        PendingTimer::default(),
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(broker_listing_two()),
+        Arc::new(PendingTimer::default()),
     );
     let unselected = launch(bare_host(), &reads_selection, unselected_setup)
         .run()

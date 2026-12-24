@@ -134,7 +134,11 @@ async fn run_over(
     };
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     let parsed = host.parse(PROMPT).expect("the prompt parses");
-    let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), broker, TokioTimer);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(broker),
+        Arc::new(TokioTimer),
+    );
     let report = Harness::new(Arc::clone(&host), parsed, setup)
         .run()
         .await
@@ -238,7 +242,11 @@ async fn a_library_tool_call_receives_the_caller_section_entry_and_model() {
         .with_plugin_dir(&dir)
         .build();
     let parsed = host.parse(PROMPT).expect("the prompt parses");
-    let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), broker, TokioTimer);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(broker),
+        Arc::new(TokioTimer),
+    );
     let report = Harness::new(host, parsed, setup)
         .run()
         .await

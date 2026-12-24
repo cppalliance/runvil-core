@@ -100,10 +100,9 @@ pub mod harness {
     //! `RunRecorder::record_stop` as a [`StopAt`], whose [`StopCheck`]
     //! says where the loop acted, and a Host that resumes a run passes the
     //! notes back through `RunSetup::stops`.
-    //! A run's setup takes its recorder, its broker, and its timer each
-    //! in the form in which the Host holds it, the service itself, an
-    //! `Arc` of it, or an `Arc<dyn ..>` of its trait, and [`IntoShared`]
-    //! names those forms.
+    //! [`crate::RunSetup::new`] takes the recorder, broker, and timer
+    //! as `Arc` handles. A Host can pass `broker.clone()` to share one
+    //! configured broker across runs.
     //! A broker that streams hands each live piece of a reply, a
     //! [`Delta`], to the [`PieceSink`] of its round. A Host that sets
     //! `RunSetup::streaming` receives each piece of a section's own model
@@ -127,7 +126,6 @@ pub mod harness {
     pub use harness_runner::FindFilePrompt;
     pub use harness_runner::FindTextPrompt;
     pub use harness_runner::HostSink;
-    pub use harness_runner::IntoShared;
     pub use harness_runner::LiveServices;
     pub use harness_runner::PromptSet;
     pub use harness_runner::Replay;

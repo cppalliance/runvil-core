@@ -287,7 +287,11 @@ return tostring(native_kit.double(21)) .. ':' .. tostring(native_kit.box(10)) ..
         .with_plugins(plugins)
         .build();
     let prompt = host.parse("prompt.md").expect("prompt parses");
-    let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), OfflineBroker, TokioTimer);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(OfflineBroker),
+        Arc::new(TokioTimer),
+    );
     let report = Harness::new(Arc::clone(&host), prompt, setup)
         .run()
         .await

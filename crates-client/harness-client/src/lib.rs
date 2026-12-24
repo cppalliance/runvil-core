@@ -228,7 +228,7 @@ fn web_search(current: &impl Fn() -> Option<(GatewayEndpoint, SecretString)>) ->
 
 /// The timer of a Host that runs on tokio.
 ///
-/// A Host passes it as the timer of each run's `RunSetup`. Each sleep is one
+/// A Host passes `Arc::new(TokioTimer)` to `RunSetup::new`. Each sleep is one
 /// `tokio::time::sleep`. When a stop or a cancel ends a wait, the Harness
 /// drops the future, and the drop removes the sleep from tokio's timer.
 /// `now` is the trait's default, which reads the system clock.

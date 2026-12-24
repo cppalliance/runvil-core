@@ -65,7 +65,11 @@ fn stub_id() -> ModelId {
 
 fn stuck_harness(source: &str) -> (Harness, Arc<Started>) {
     let (broker, started) = SuiteBroker::stuck(stub_id());
-    let setup = RunSetup::new(MemoryRecorder::new(), broker, TokioTimer);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        broker,
+        Arc::new(TokioTimer),
+    );
     (launch(source, setup), started)
 }
 
@@ -74,7 +78,7 @@ fn streaming_setup(
     broker: Arc<SuiteBroker>,
     window: Sender<(u64, Delta)>,
 ) -> RunSetup {
-    RunSetup::new(recorder, broker, TokioTimer).streaming(move |round, piece| {
+    RunSetup::new(recorder, broker, Arc::new(TokioTimer)).streaming(move |round, piece| {
         let _ = window.send((round.id.get(), piece));
     })
 }
@@ -89,7 +93,12 @@ fn said(message: &str) -> [Delta; 2] {
 #[tokio::test]
 async fn tasks_receive_returns_the_message_the_host_sends_byte_for_byte() {
     let typed = "Hello, desk.\r\n\"quoted\" 🦀";
-    let setup = RunSetup::new(MemoryRecorder::new(), OfflineBroker, TokioTimer).has_user(true);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(OfflineBroker),
+        Arc::new(TokioTimer),
+    )
+    .has_user(true);
     let harness = launch(RECEIVES, setup);
     assert!(
         harness.control().send(typed.to_owned()),
@@ -120,7 +129,11 @@ async fn a_run_canceled_before_it_begins_is_recorded_as_canceled_before_it_start
     let recorder = Arc::new(MemoryRecorder::new());
     let harness = launch(
         PATIENT,
-        RunSetup::new(recorder.clone(), OfflineBroker, TokioTimer),
+        RunSetup::new(
+            recorder.clone(),
+            Arc::new(OfflineBroker),
+            Arc::new(TokioTimer),
+        ),
     );
     harness.control().cancel();
     let report = harness.run().await.expect("the run is reported");

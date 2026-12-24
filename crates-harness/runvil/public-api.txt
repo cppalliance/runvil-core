@@ -296,9 +296,6 @@ impl runvil::PromptFinder for runvil::harness::FindFilePrompt
 impl runvil::PromptFinder for runvil::harness::FindTextPrompt
 impl runvil::PromptFinder for runvil::harness::PromptSet
 impl runvil::harness::InferenceBroker for runvil::harness::OfflineBroker
-impl runvil::harness::IntoShared<dyn runvil::harness::InferenceBroker> for alloc::sync::Arc<dyn runvil::harness::InferenceBroker>
-impl runvil::harness::IntoShared<dyn runvil::harness::RunRecorder> for alloc::sync::Arc<dyn runvil::harness::RunRecorder>
-impl runvil::harness::IntoShared<dyn runvil::harness::Timer> for alloc::sync::Arc<dyn runvil::harness::Timer>
 impl runvil::harness::RunRecorder for runvil::harness::MemoryRecorder
 impl runvil::vfs::Policy for runvil::vfs::AllowAll
 impl runvil::vfs::Policy for runvil::vfs::ModePolicy
@@ -318,12 +315,6 @@ impl<T: core::clone::Clone> core::clone::Clone for runvil::effect::PackToolSets<
 impl<T: core::cmp::Eq> core::cmp::Eq for runvil::effect::PackToolSets<T>
 impl<T: core::cmp::PartialEq> core::cmp::PartialEq for runvil::effect::PackToolSets<T>
 impl<T: core::fmt::Debug> core::fmt::Debug for runvil::effect::PackToolSets<T>
-impl<T: runvil::harness::InferenceBroker + 'static> runvil::harness::IntoShared<dyn runvil::harness::InferenceBroker> for T
-impl<T: runvil::harness::InferenceBroker + 'static> runvil::harness::IntoShared<dyn runvil::harness::InferenceBroker> for alloc::sync::Arc<T>
-impl<T: runvil::harness::RunRecorder + 'static> runvil::harness::IntoShared<dyn runvil::harness::RunRecorder> for T
-impl<T: runvil::harness::RunRecorder + 'static> runvil::harness::IntoShared<dyn runvil::harness::RunRecorder> for alloc::sync::Arc<T>
-impl<T: runvil::harness::Timer + 'static> runvil::harness::IntoShared<dyn runvil::harness::Timer> for T
-impl<T: runvil::harness::Timer + 'static> runvil::harness::IntoShared<dyn runvil::harness::Timer> for alloc::sync::Arc<T>
 impl<T> core::marker::Freeze for runvil::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::marker::Freeze + core::marker::Freeze
 impl<T> core::marker::Send for runvil::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::marker::Send + core::marker::Send
 impl<T> core::marker::Sync for runvil::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::marker::Sync + core::marker::Sync
@@ -331,8 +322,6 @@ impl<T> core::marker::Unpin for runvil::effect::PackToolSets<T> where alloc::vec
 impl<T> core::panic::unwind_safe::RefUnwindSafe for runvil::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::panic::unwind_safe::RefUnwindSafe + core::panic::unwind_safe::RefUnwindSafe
 impl<T> core::panic::unwind_safe::UnwindSafe for runvil::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::panic::unwind_safe::UnwindSafe + core::panic::unwind_safe::UnwindSafe
 impl<T> runvil::effect::PackToolSets<T>
-impl<T> runvil::harness::IntoShared<dyn runvil::harness::InferenceBroker> for runvil::harness::OfflineBroker where T: runvil::harness::InferenceBroker + 'static
-impl<T> runvil::harness::IntoShared<dyn runvil::harness::RunRecorder> for runvil::harness::MemoryRecorder where T: runvil::harness::RunRecorder + 'static
 impl<T> serde_core::ser::Serialize for runvil::effect::PackToolSets<T> where T: serde_core::ser::Serialize
 pub async fn runvil::Harness::run(self) -> core::result::Result<runvil::RunReport, runvil::Error>
 pub const fn runvil::ErrorCode::number(self) -> u16
@@ -438,7 +427,7 @@ pub fn runvil::RunSetup::history(self, history: alloc::sync::Arc<dyn runvil::har
 pub fn runvil::RunSetup::limits(self, limits: runvil::RunLimits) -> runvil::RunSetup
 pub fn runvil::RunSetup::live_services(self, services: alloc::sync::Arc<dyn runvil::harness::LiveServices>) -> Self
 pub fn runvil::RunSetup::max_tool_calls_in_flight(self, max: core::num::nonzero::NonZeroUsize) -> runvil::RunSetup
-pub fn runvil::RunSetup::new(recorder: impl runvil::harness::IntoShared<dyn runvil::harness::RunRecorder>, broker: impl runvil::harness::IntoShared<dyn runvil::harness::InferenceBroker>, timer: impl runvil::harness::IntoShared<dyn runvil::harness::Timer>) -> runvil::RunSetup
+pub fn runvil::RunSetup::new(recorder: alloc::sync::Arc<dyn runvil::harness::RunRecorder>, broker: alloc::sync::Arc<dyn runvil::harness::InferenceBroker>, timer: alloc::sync::Arc<dyn runvil::harness::Timer>) -> runvil::RunSetup
 pub fn runvil::RunSetup::pack_wrapper(self, wrapper: runvil::PackWrapper) -> Self
 pub fn runvil::RunSetup::resources(self, resources: runvil::harness::HostResources) -> Self
 pub fn runvil::RunSetup::role_models(self, role_models: alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelId>) -> runvil::RunSetup
@@ -511,7 +500,6 @@ pub fn runvil::harness::HostResources::provide(&mut self, name: &str, read: impl
 pub fn runvil::harness::InferenceBroker::chat(&self, binding: runvil::model::ModelBinding, messages: alloc::vec::Vec<runvil::model::Message>, tools: alloc::vec::Vec<alloc::sync::Arc<runvil::ToolInfo>>, options: runvil::model::CompletionOptions, round: runvil::effect::Round, on_piece: core::option::Option<runvil::harness::PieceSink>) -> runvil::BoxFuture<'static, core::result::Result<alloc::boxed::Box<runvil::model::Completion>, runvil::Error>>
 pub fn runvil::harness::InferenceBroker::models(&self) -> runvil::BoxFuture<'static, core::result::Result<runvil::model::ModelCatalog, runvil::Error>>
 pub fn runvil::harness::InferenceBroker::supports_streaming(&self) -> bool
-pub fn runvil::harness::IntoShared::into_shared(self) -> alloc::sync::Arc<D>
 pub fn runvil::harness::LiveServices::prepare<'a>(&'a self, model: core::option::Option<&'a runvil::model::ModelId>, tool: core::option::Option<&'a runvil::ToolId>) -> runvil::BoxFuture<'a, core::result::Result<(), runvil::Error>>
 pub fn runvil::harness::LiveServices::prepare_render(&self, _packs: &[runvil::packs::PackId]) -> core::result::Result<(), runvil::Error> { .. }
 pub fn runvil::harness::MemoryRecorder::meta(&self, run: runvil::harness::RunId) -> core::option::Option<runvil::harness::RunMeta>
@@ -1589,7 +1577,6 @@ pub struct runvil::vfs::VfsRef { /* private fields */ }
 pub struct runvil::vfs::VfsRefBuilder { /* private fields */ }
 pub trait runvil::PromptFinder: core::marker::Send + core::marker::Sync
 pub trait runvil::harness::InferenceBroker: core::marker::Send + core::marker::Sync
-pub trait runvil::harness::IntoShared<D: ?core::marker::Sized>
 pub trait runvil::harness::LiveServices: core::marker::Send + core::marker::Sync
 pub trait runvil::harness::RunHistory: core::marker::Send + core::marker::Sync
 pub trait runvil::harness::RunRecorder: core::marker::Send + core::marker::Sync

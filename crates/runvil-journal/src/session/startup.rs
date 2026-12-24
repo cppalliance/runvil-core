@@ -447,7 +447,11 @@ mod tests {
     }
 
     fn setup() -> RunSetup {
-        RunSetup::new(MemoryRecorder::new(), OfflineBroker, Clock)
+        RunSetup::new(
+            Arc::new(MemoryRecorder::new()),
+            Arc::new(OfflineBroker),
+            Arc::new(Clock),
+        )
     }
 
     const FILES: &str = r"---

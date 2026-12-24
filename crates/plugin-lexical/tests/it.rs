@@ -37,8 +37,12 @@ async fn run_with_args(source: &str, args: &str) -> String {
         Ok(prompt) => prompt,
         Err(err) => panic!("prompt parses: {err}"),
     };
-    let setup =
-        RunSetup::new(Arc::new(MemoryRecorder::new()), OfflineBroker, InstantTimer).args(args);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(OfflineBroker),
+        Arc::new(InstantTimer),
+    )
+    .args(args);
     let report = match Harness::new(Arc::clone(&host), prompt, setup).run().await {
         Ok(report) => report,
         Err(err) => panic!("run finishes: {err}"),

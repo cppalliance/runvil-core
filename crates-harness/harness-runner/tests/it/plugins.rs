@@ -200,7 +200,11 @@ fn host(set: &Arc<PluginSet>) -> Arc<Host> {
 }
 
 fn setup() -> RunSetup {
-    RunSetup::new(MemoryRecorder::new(), Unused, Unused)
+    RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(Unused),
+        Arc::new(Unused),
+    )
 }
 
 async fn execute(host: &Arc<Host>, prompt: &Arc<Prompt>, setup: RunSetup) -> Result<String, Error> {

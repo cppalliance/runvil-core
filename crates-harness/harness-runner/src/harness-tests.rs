@@ -1,4 +1,4 @@
-//! Tests for [`RunSetup`], [`IntoShared`], and [`current_model`].
+//! Tests for [`RunSetup`] and [`current_model`].
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -70,36 +70,24 @@ where
 
 #[test]
 fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
-    let itself = RunSetup::new(MemoryRecorder::new(), OfflineBroker, Pinned(INSTANT));
-    let inside_an_arc = RunSetup::new(
-        Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineBroker),
-        Arc::new(Pinned(INSTANT)),
-    );
-    let recorder: Arc<dyn RunRecorder> = Arc::new(MemoryRecorder::new());
-    let broker: Arc<dyn InferenceBroker> = Arc::new(OfflineBroker);
-    let timer: Arc<dyn Timer> = Arc::new(Pinned(INSTANT));
-    let erased = RunSetup::new(recorder, broker, timer);
+    let recorder = Arc::new(MemoryRecorder::new());
+    let broker = Arc::new(OfflineBroker);
+    let timer = Arc::new(Pinned(INSTANT));
+    let concrete = RunSetup::new(recorder.clone(), broker.clone(), timer.clone());
+    assert_eq!(Arc::strong_count(&recorder), 2);
 
-    for (form, setup) in [
-        ("itself", itself),
-        ("inside an `Arc`", inside_an_arc),
-        ("as an `Arc<dyn Timer>`", erased),
-    ] {
-        assert_eq!(setup.timer.now(), INSTANT, "{form}");
+    let recorder: Arc<dyn RunRecorder> = recorder;
+    let broker: Arc<dyn InferenceBroker> = broker;
+    let timer: Arc<dyn Timer> = timer;
+    let erased = RunSetup::new(recorder.clone(), broker.clone(), timer.clone());
+    for setup in [&concrete, &erased] {
+        assert!(Arc::ptr_eq(&setup.recorder, &recorder));
+        assert!(Arc::ptr_eq(&setup.broker, &broker));
+        assert!(Arc::ptr_eq(&setup.timer, &timer));
+        assert_eq!(setup.timer.now(), INSTANT);
     }
 
-    let recorder = Arc::new(MemoryRecorder::new());
-    let setup = RunSetup::new(Arc::clone(&recorder), OfflineBroker, Pinned(INSTANT));
-    assert_eq!(Arc::strong_count(&recorder), 2);
-    assert!(std::ptr::addr_eq(
-        Arc::as_ptr(&setup.recorder),
-        Arc::as_ptr(&recorder)
-    ));
-    let erased: Arc<dyn RunRecorder> = recorder;
-    let setup = RunSetup::new(Arc::clone(&erased), OfflineBroker, Pinned(INSTANT));
-    assert!(Arc::ptr_eq(&setup.recorder, &erased));
-
+    let setup = erased;
     assert!(setup.streaming.is_none());
     assert!(format!("{setup:?}").contains("streaming: false"));
     let setup = setup.streaming(|_round, _piece| {});

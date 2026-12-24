@@ -4,6 +4,8 @@
 //! run a recorder, the stock offline broker, the stock tokio timer, and
 //! the operator's name, and prints the greeting the prompt returns.
 
+use std::sync::Arc;
+
 use harness_client::TokioTimer;
 use runvil::harness::{FindTextPrompt, MemoryRecorder, OfflineBroker};
 use runvil::{Harness, Host, RunSetup};
@@ -31,15 +33,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 2. Find the prompt by its name and parse it.
     let prompt = host.parse(GREET_NAME)?;
 
-    // 3. Give this run its recorder, its broker, its timer, and the
-    //    operator's name. The Host passes each service itself, and the
-    //    setup puts it into the `Arc` through which the run shares it.
-    //    The prompt asks no model, so the broker is the stock offline
-    //    one, which lists no model, and the stock tokio timer comes from
-    //    the Gateway client. Every other field keeps its default, such
-    //    as an empty memory filesystem for the run's tool calls.
-    let setup =
-        RunSetup::new(MemoryRecorder::new(), OfflineBroker, TokioTimer).args(r#"{"text":"desk"}"#);
+    // 3. Give this run an `Arc` for each service and the operator's name.
+    //    The prompt runs offline. To reuse a broker across runs, create
+    //    its `Arc` once and pass `broker.clone()` to each setup.
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(OfflineBroker),
+        Arc::new(TokioTimer),
+    )
+    .args(r#"{"text":"desk"}"#);
 
     // 4. Run it to its end; the Harness is spent. The first `?` is a
     //    recorder's refusal, and the second is how the run ended. A Host

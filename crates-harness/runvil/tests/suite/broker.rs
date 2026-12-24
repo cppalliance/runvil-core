@@ -2,6 +2,8 @@
 //! round reaches it with origin `Chat`, and a nested `models.infer` round
 //! with origin `Infer`, each under its run-wide round id.
 
+use std::sync::Arc;
+
 use harness_client::TokioTimer;
 use runvil::RunSetup;
 use runvil::effect::Round;
@@ -30,8 +32,12 @@ const INFERS_THEN_CHATS: &str = "---\nname: rounds\ndescription: infers then cha
 async fn a_sections_round_reaches_the_broker_as_chat_and_a_nested_infer_round_as_infer() {
     let model_id = ModelId::gateway(MODEL).expect("valid model id");
     let broker = SuiteBroker::echo(model_id.clone(), MODEL);
-    let setup =
-        RunSetup::new(MemoryRecorder::new(), broker.clone(), TokioTimer).selected_model(model_id);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        broker.clone(),
+        Arc::new(TokioTimer),
+    )
+    .selected_model(model_id);
     let report = launch(INFERS_THEN_CHATS, setup)
         .run()
         .await
@@ -55,7 +61,12 @@ async fn a_sections_round_reaches_the_broker_as_chat_and_a_nested_infer_round_as
 async fn a_non_gateway_model_id_can_be_selected_from_the_brokers_catalog() {
     let local_id = ModelId::new("local", "llama").expect("valid non-gateway model id");
     let broker = SuiteBroker::echo(local_id.clone(), MODEL);
-    let setup = RunSetup::new(MemoryRecorder::new(), broker, TokioTimer).selected_model(local_id);
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        broker,
+        Arc::new(TokioTimer),
+    )
+    .selected_model(local_id);
     let report = launch(INFERS_THEN_CHATS, setup)
         .run()
         .await

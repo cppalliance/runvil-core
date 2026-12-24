@@ -135,7 +135,7 @@ async fn a_run_left_with_nothing_to_await_ends_recorded_with_an_internal_error()
 
     let report = drive(
         lost_run(),
-        &RunSetup::new(recorder.clone(), Unused, Unused),
+        &RunSetup::new(recorder.clone(), Arc::new(Unused), Arc::new(Unused)),
         RunPacks::default(),
         run_id,
         &control,
@@ -179,7 +179,8 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
     let history = Arc::new(History::default());
     let report = drive(
         lost_run(),
-        &RunSetup::new(recorder.clone(), Unused, Unused).history(history.clone()),
+        &RunSetup::new(recorder.clone(), Arc::new(Unused), Arc::new(Unused))
+            .history(history.clone()),
         RunPacks::default(),
         run_id,
         &control,
@@ -419,7 +420,7 @@ async fn run_probe(
         })
         .await
         .unwrap();
-    let setup = RunSetup::new(history.clone(), Unused, Unused)
+    let setup = RunSetup::new(history.clone(), Arc::new(Unused), Arc::new(Unused))
         .history(history.clone())
         .live_services(history.clone());
     let report = tokio::time::timeout(
@@ -553,9 +554,13 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
 #[tokio::test]
 async fn recorded_and_stopped_futures_skip_live_work_and_new_work_waits_before_binding() {
     let history = Arc::new(History::default());
-    let mut setup = RunSetup::new(MemoryRecorder::new(), Unused, Unused)
-        .history(history.clone())
-        .live_services(history.clone());
+    let mut setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(Unused),
+        Arc::new(Unused),
+    )
+    .history(history.clone())
+    .live_services(history.clone());
     let model = ModelId::gateway("test").unwrap();
     let polled = Arc::new(AtomicBool::new(false));
     let dispatch = |setup: &RunSetup, replay| {

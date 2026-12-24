@@ -84,11 +84,11 @@ The default limits include 24 loop rounds and 8 concurrent tasks. `role_models` 
 
 `RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. `RunSetup::pack_wrapper` decorates each successfully created application Pack once before `ready`, leaving the built-ins alone. Journaling uses `RunSetup::history` independently of Pack decoration.
 
-`RunSetup::new` takes each service in the form in which the Host holds it: the service itself, an `Arc` of it, or an `Arc<dyn ..>` of its trait. A run shares each service, so the setup holds each one inside an `Arc`. `RunSetup::new` puts a service that arrives by itself into a new `Arc`, and it keeps an `Arc` that the Host hands over as it is. A Host that reads its recorder after the run therefore keeps a handle and hands over a clone of it, and the Host and the run hold the same recorder. The trait `IntoShared` names the forms, so a function of the Host takes a service in the same way.
+`RunSetup::new` takes `Arc<dyn RunRecorder>`, `Arc<dyn InferenceBroker>` and `Arc<dyn Timer>`. The Host chooses when to create a service and which runs share it. It passes `Arc::new(MemoryRecorder::new())` for a fresh recorder or `recorder.clone()` to keep a handle for reading the records after the run. A concrete `Arc` and an `Arc` of the trait both refer to the original service.
 
 The default of `args` is `{}`, which is what a caller sends when it leaves every argument out. A Host that leaves the field alone therefore starts a valid run of every prompt whose arguments are all optional.
 
-The broker and timer are required because a run can reach live work after replay. A Host that runs prompts without a model passes `OfflineBroker`. `RunSetup::live_services` lets the Host defer setup such as credential lookup until dispatch of a live model request or tool call.
+The broker and timer are required because a run can reach live work after replay. A Host that runs prompts without a model passes `Arc::new(OfflineBroker)`. `RunSetup::live_services` lets the Host defer setup such as credential lookup until dispatch of a live model request or tool call.
 
 ### A journal session uses the ordinary Harness
 
@@ -224,9 +224,9 @@ The timer is a required argument of `RunSetup::new`, so a Host that leaves it ou
 
 ### `TokioTimer` is the stock timer of a Host that runs on tokio
 
-`harness-gateway-client` has a stock timer, `TokioTimer`. Its `sleep` returns one `tokio::time::sleep`, so the future needs a tokio runtime with its timer, and its `now` is the trait's default. A Host on tokio passes `TokioTimer` to `RunSetup::new`, so the code that builds the setup still names the timer.
+`harness-client` has a stock timer, `TokioTimer`. Its `sleep` returns one `tokio::time::sleep`, so the future needs a tokio runtime with its timer, and its `now` is the trait's default. A Host on tokio passes `Arc::new(TokioTimer)` to `RunSetup::new`.
 
-The timer is in `harness-gateway-client` because `runvil` excludes tokio, and the Gateway client is the public Harness crate that depends on tokio. Each Host on tokio would otherwise write that timer itself. A Host on another runtime implements `Timer` over that runtime's sleep.
+The timer is in `harness-client` because `runvil` excludes tokio and `harness-client` already depends on it. Each Host on tokio would otherwise write that timer itself. A Host on another runtime implements `Timer` over that runtime's sleep.
 
 ### The Host hands a Rust Plugin what its Packs need as the arguments of `install`
 

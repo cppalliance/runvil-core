@@ -391,7 +391,11 @@ async fn a_cancel_that_lands_while_a_refusal_is_recorded_leaves_the_report_holdi
     let (recorder, slot) = hooked_end_recorder(&inner, |control| {
         control.cancel();
     });
-    let setup = RunSetup::new(recorder, ScriptedBroker::replying(), Unused);
+    let setup = RunSetup::new(
+        recorder,
+        Arc::new(ScriptedBroker::replying()),
+        Arc::new(Unused),
+    );
     let harness = launch(bare_host(), NEEDS_WEB, setup);
     slot.set(harness.control()).unwrap();
 

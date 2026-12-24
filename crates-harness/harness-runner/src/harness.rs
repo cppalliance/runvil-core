@@ -1,5 +1,5 @@
 //! The per-run Harness ([`Harness`], [`RunReport`]) and per-run setup
-//! ([`RunSetup`], [`IntoShared`], [`HostSink`]), plus model resolution
+//! ([`RunSetup`], [`HostSink`]), plus model resolution
 //! and Engine `Run` preparation.
 
 use std::collections::BTreeMap;
@@ -29,89 +29,6 @@ use crate::recorder::{RunId, RunMeta, RunRecorder, StopAt};
 /// The tool calls a run has in flight at once unless its setup says
 /// otherwise.
 const DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(9);
-
-/// A value that becomes a service that a run shares: the service itself,
-/// an `Arc` of it, or an `Arc<dyn ..>` of its trait.
-///
-/// `D` is the trait of the service as a trait object: `dyn RunRecorder`,
-/// `dyn InferenceBroker`, or `dyn Timer`. [`RunSetup::new`] takes each
-/// service through this trait, so a Host passes a service in the form in
-/// which it holds it:
-///
-/// - The service itself, such as `MemoryRecorder::new()`. It goes into a
-///   new `Arc`.
-/// - An `Arc` of the service, such as a clone of the handle that a Host
-///   keeps to read its recorder after the run. That `Arc` is kept as it
-///   is, so the Host and the run hold the same object.
-/// - An `Arc<dyn ..>`, such as the broker that a function of the Host
-///   picks at run time. That `Arc` is kept as it is.
-///
-/// A function of a Host takes a service in the same forms through a
-/// parameter such as `impl IntoShared<dyn RunRecorder>`.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be handed over as a shared `{D}`",
-    label = "this is not a service of that kind",
-    note = "pass a value that implements the trait of the service, an `Arc` of one, or an `Arc<dyn ..>` of that trait"
-)]
-pub trait IntoShared<D: ?Sized> {
-    /// Returns the service inside the `Arc` through which a run shares
-    /// it.
-    fn into_shared(self) -> Arc<D>;
-}
-
-impl<T: RunRecorder + 'static> IntoShared<dyn RunRecorder> for T {
-    fn into_shared(self) -> Arc<dyn RunRecorder> {
-        Arc::new(self)
-    }
-}
-
-impl<T: RunRecorder + 'static> IntoShared<dyn RunRecorder> for Arc<T> {
-    fn into_shared(self) -> Arc<dyn RunRecorder> {
-        self
-    }
-}
-
-impl IntoShared<dyn RunRecorder> for Arc<dyn RunRecorder> {
-    fn into_shared(self) -> Arc<dyn RunRecorder> {
-        self
-    }
-}
-
-impl<T: InferenceBroker + 'static> IntoShared<dyn InferenceBroker> for T {
-    fn into_shared(self) -> Arc<dyn InferenceBroker> {
-        Arc::new(self)
-    }
-}
-
-impl<T: InferenceBroker + 'static> IntoShared<dyn InferenceBroker> for Arc<T> {
-    fn into_shared(self) -> Arc<dyn InferenceBroker> {
-        self
-    }
-}
-
-impl IntoShared<dyn InferenceBroker> for Arc<dyn InferenceBroker> {
-    fn into_shared(self) -> Arc<dyn InferenceBroker> {
-        self
-    }
-}
-
-impl<T: Timer + 'static> IntoShared<dyn Timer> for T {
-    fn into_shared(self) -> Arc<dyn Timer> {
-        Arc::new(self)
-    }
-}
-
-impl<T: Timer + 'static> IntoShared<dyn Timer> for Arc<T> {
-    fn into_shared(self) -> Arc<dyn Timer> {
-        self
-    }
-}
-
-impl IntoShared<dyn Timer> for Arc<dyn Timer> {
-    fn into_shared(self) -> Arc<dyn Timer> {
-        self
-    }
-}
 
 /// A Host's callback for the live pieces of a section's own model rounds.
 ///
@@ -214,23 +131,21 @@ impl RunSetup {
     /// fields has a method of its name that sets it and returns the
     /// setup.
     ///
-    /// Each service is taken in the form in which the Host holds it, as
-    /// [`IntoShared`] lists them: the service itself, which goes into a
-    /// new `Arc`, or an `Arc` of it, which is kept as it is. So a Host
-    /// that reads its recorder after the run keeps a handle and passes a
-    /// clone of it, and the Host and the run hold the same recorder.
+    /// The setup stores each `Arc` as supplied. Pass `Arc::new(service)`
+    /// for a new service or `recorder.clone()` to keep a handle to the
+    /// same recorder after the run.
     #[must_use]
     pub fn new(
-        recorder: impl IntoShared<dyn RunRecorder>,
-        broker: impl IntoShared<dyn InferenceBroker>,
-        timer: impl IntoShared<dyn Timer>,
+        recorder: Arc<dyn RunRecorder>,
+        broker: Arc<dyn InferenceBroker>,
+        timer: Arc<dyn Timer>,
     ) -> RunSetup {
         RunSetup {
-            recorder: recorder.into_shared(),
+            recorder,
             history: None,
             live_services: None,
-            broker: broker.into_shared(),
-            timer: timer.into_shared(),
+            broker,
+            timer,
             vfs: VfsRef::default(),
             resources: None,
             pack_wrapper: None,
@@ -855,7 +770,11 @@ mod startup_tests {
                 prepared: OnceLock::new(),
                 reject,
             });
-            let setup = RunSetup::new(startup.recorder.clone(), OfflineBroker, NoClock);
+            let setup = RunSetup::new(
+                startup.recorder.clone(),
+                Arc::new(OfflineBroker),
+                Arc::new(NoClock),
+            );
             assert!(setup.history.is_none() && setup.live_services.is_none());
             let setup = setup
                 .selected_model(ModelId::new("saved", "model").unwrap())
