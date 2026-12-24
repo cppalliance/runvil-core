@@ -35,6 +35,13 @@ runvil-providers = { path = "crates-client/runvil-providers" }
 runvil-client = { path = "crates-client/runvil-client", default-features = false }
 harness-client = { path = "crates-client/harness-client" }
 runvil-journal = { path = "crates/runvil-journal" }
+# Credential storage and dictionary-compressed settings.
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+keyring-core = "1"
+windows-native-keyring-store = { version = "1", default-features = false }
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 # Embedded SQLite with bundled C library for the run journal.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 # Buffer type `reqwest` yields per body chunk in `runvil-client`.

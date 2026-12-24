@@ -1,0 +1,32 @@
+//! Provider credentials, custom endpoints and role settings for Runvil Hosts.
+//!
+//! Use [`KeyStore::open_default`] for the platform store. For an isolated
+//! store, use [`KeyStore::in_memory`] or [`KeyStore::with_backend`].
+//!
+//! [`KeyStore::set`] accepts provider IDs and aliases. Use [`KeyStore::set_role`]
+//! to assign a model slug, then [`KeyStore::resolve_for_run_with_env`] to
+//! read the settings with a caller-supplied environment.
+//!
+//! ## Invariants
+//!
+//! - Keys live in separate accounts from compressed endpoint and role settings.
+//! - [`CredentialStatus`] is for display. [`ResolvedSecrets`] is for the Host.
+//! - The Host decides which credential sources to consult and where to send requests.
+
+mod catalog;
+mod codec;
+mod endpoints;
+mod keyring;
+mod store;
+mod vault;
+
+pub use runvil_types::Error;
+
+pub use crate::catalog::{
+    OAuthPkceSpec, ProbeKind, ProviderEntry, ProviderKind, catalog, find_provider,
+};
+pub use crate::endpoints::{CustomDialect, VALID_ROLES, validate_http_base};
+pub use crate::store::{
+    CREDENTIALS_DIR_ENV, CredentialSource, CredentialStatus, ExtraDirectEndpoint, KeyBackend,
+    KeyStore, ResolvedSecrets, StorageKind, secret_hint, validate_secret,
+};

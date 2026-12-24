@@ -1,0 +1,884 @@
+//! Credential lookup, persistent settings and the Host's per-run inputs.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use serde::Serialize;
+
+use crate::catalog::{ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider};
+use crate::codec::{WINCRED_BLOB_CAP, decode_config, encode_config};
+use crate::endpoints::{CustomDialect, StoredConfig, build_custom_endpoint, validate_role_name};
+use crate::vault::Vault;
+use crate::{Error, keyring, validate_http_base};
+
+/// Selects a vault-only directory instead of the user's native keyring.
+pub const CREDENTIALS_DIR_ENV: &str = "RUNVIL_CREDENTIALS_DIR";
+pub(crate) const CONFIG_ACCOUNT: &str = "config";
+
+/// Storage selected when opening a store or writing a credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageKind {
+    /// Windows Credential Manager.
+    WindowsCredentialManager,
+    /// macOS login Keychain.
+    MacosKeychain,
+    /// Linux Secret Service over D-Bus.
+    LinuxSecretService,
+    /// Encrypted local vault.
+    EncryptedVault,
+    /// Ephemeral, shared in-memory storage.
+    Memory,
+    /// A backend supplied by the caller.
+    Custom,
+}
+
+impl StorageKind {
+    /// Returns the storage name for status displays.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WindowsCredentialManager => "Windows Credential Manager",
+            Self::MacosKeychain => "macOS Keychain",
+            Self::LinuxSecretService => "Linux Secret Service",
+            Self::EncryptedVault => "Encrypted Vault (~/.runvil)",
+            Self::Memory => "In-Memory Store",
+            Self::Custom => "Custom Store",
+        }
+    }
+
+    fn source(self) -> CredentialSource {
+        match self {
+            Self::WindowsCredentialManager | Self::MacosKeychain | Self::LinuxSecretService => {
+                CredentialSource::Keyring
+            }
+            Self::EncryptedVault => CredentialSource::Vault,
+            Self::Memory => CredentialSource::Memory,
+            Self::Custom => CredentialSource::Custom,
+        }
+    }
+}
+
+/// Origin of an effective provider credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialSource {
+    /// Process environment.
+    Env,
+    /// Native OS keyring.
+    Keyring,
+    /// Encrypted fallback vault.
+    Vault,
+    /// In-memory store.
+    Memory,
+    /// The provider has not been configured.
+    Unset,
+    /// Caller-supplied backend.
+    Custom,
+}
+
+/// Provider settings and a masked credential preview for status displays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CredentialStatus {
+    /// Canonical provider ID.
+    pub id: String,
+    /// Human-readable provider name.
+    pub display_name: String,
+    /// Environment variable holding the key.
+    pub key_env: String,
+    /// Environment variable overriding the API root.
+    pub url_env: String,
+    /// API root after environment and saved overrides.
+    pub effective_base_url: String,
+    /// Provider's key management page.
+    pub console_url: String,
+    /// Expected prefix for a new API key.
+    pub key_prefix: String,
+    /// Group in the credentials console.
+    pub category: String,
+    /// Source selected for this provider.
+    pub source: CredentialSource,
+    /// Masked preview, if configured.
+    pub hint: Option<String>,
+    /// Whether the catalog includes OAuth login endpoints.
+    pub supports_oauth: bool,
+    /// Whether the user added this endpoint.
+    pub is_custom: bool,
+}
+
+/// Direct provider outside the built-in cloud inference catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraDirectEndpoint {
+    /// Provider prefix of a model slug.
+    pub id: String,
+    /// Wire dialect used for model requests.
+    pub dialect: &'static str,
+    /// Effective API root.
+    pub base_url: String,
+    /// Environment variable and keyring account for this endpoint.
+    pub key_env: String,
+}
+
+/// Inputs for the Host's existing model and search selection policy.
+///
+/// Contains plaintext secrets. Use [`CredentialStatus`] for display.
+#[derive(Clone, Default)]
+pub struct ResolvedSecrets {
+    /// Direct provider keys indexed by environment variable name.
+    pub provider_keys: BTreeMap<String, String>,
+    /// Base URL overrides indexed by provider ID.
+    pub provider_urls: BTreeMap<String, String>,
+    /// Unsloth, RunPod and custom endpoints.
+    pub extra_endpoints: Vec<ExtraDirectEndpoint>,
+    /// Saved role names and model slugs.
+    pub role_models: BTreeMap<String, String>,
+    /// Stored Brave key when the environment does not override it.
+    pub brave_key: Option<String>,
+    /// Explicitly configured Gateway URL.
+    pub gateway_url: Option<String>,
+    /// Stored Gateway key when the environment does not override it.
+    pub gateway_key: Option<String>,
+}
+
+impl fmt::Debug for ResolvedSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedSecrets")
+            .field("provider_keys_count", &self.provider_keys.len())
+            .field("provider_urls_count", &self.provider_urls.len())
+            .field("extra_endpoints_count", &self.extra_endpoints.len())
+            .field("role_count", &self.role_models.len())
+            .field("has_brave_key", &self.brave_key.is_some())
+            .field("has_gateway_key", &self.gateway_key.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Storage for named UTF-8 credentials and the opaque binary `config` account.
+/// Implementations must keep values out of diagnostics.
+pub trait KeyBackend: Send + Sync {
+    /// Returns the value, or `None` for an absent account.
+    ///
+    /// # Errors
+    /// Returns an error when storage cannot read the account.
+    fn get_bytes(&self, account: &str) -> Result<Option<Vec<u8>>, Error>;
+
+    /// Creates or replaces an account.
+    ///
+    /// # Errors
+    /// Returns an error if the value cannot be saved.
+    fn set_bytes(&self, account: &str, value: &[u8]) -> Result<(), Error>;
+
+    /// Removes an account, returning whether it existed.
+    ///
+    /// # Errors
+    /// Returns an error if removal fails.
+    fn remove(&self, account: &str) -> Result<bool, Error>;
+}
+
+#[derive(Default)]
+struct Memory(RwLock<BTreeMap<String, Vec<u8>>>);
+
+impl KeyBackend for Memory {
+    fn get_bytes(&self, account: &str) -> Result<Option<Vec<u8>>, Error> {
+        let entries = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(entries.get(account).cloned())
+    }
+
+    fn set_bytes(&self, account: &str, value: &[u8]) -> Result<(), Error> {
+        let mut entries = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.insert(account.to_owned(), value.to_vec());
+        Ok(())
+    }
+
+    fn remove(&self, account: &str) -> Result<bool, Error> {
+        let mut entries = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(entries.remove(account).is_some())
+    }
+}
+
+/// A credential store. Clones share the same backends.
+#[derive(Clone)]
+pub struct KeyStore {
+    kind: StorageKind,
+    primary: Arc<dyn KeyBackend>,
+    fallback: Option<Arc<Vault>>,
+}
+
+impl fmt::Debug for KeyStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyStore")
+            .field("storage_kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl KeyStore {
+    /// Selects the native keyring with a vault fallback, or the isolated
+    /// vault directory given by [`CREDENTIALS_DIR_ENV`].
+    #[must_use]
+    pub fn open_default() -> Self {
+        if let Some(dir) = non_empty_env(CREDENTIALS_DIR_ENV) {
+            return Self::open_vault_only(PathBuf::from(dir));
+        }
+        let dir = default_runvil_dir();
+        let Some((kind, native)) = keyring::open() else {
+            return Self::open_vault_only(dir);
+        };
+        Self {
+            kind,
+            primary: Arc::new(native),
+            fallback: Some(Arc::new(Vault::new(dir))),
+        }
+    }
+
+    /// Uses only the encrypted files in `dir` for persistence.
+    #[must_use]
+    pub fn open_vault_only(dir: PathBuf) -> Self {
+        Self {
+            kind: StorageKind::EncryptedVault,
+            primary: Arc::new(Vault::new(dir)),
+            fallback: None,
+        }
+    }
+
+    /// Creates a fresh store whose contents live until its last clone drops.
+    #[must_use]
+    pub fn in_memory() -> Self {
+        Self {
+            kind: StorageKind::Memory,
+            primary: Arc::new(Memory::default()),
+            fallback: None,
+        }
+    }
+
+    /// Uses the caller's backend for all persistent operations.
+    #[must_use]
+    pub fn with_backend(backend: Arc<dyn KeyBackend>) -> Self {
+        Self {
+            kind: StorageKind::Custom,
+            primary: backend,
+            fallback: None,
+        }
+    }
+
+    /// Returns the primary storage kind.
+    #[must_use]
+    pub const fn storage_kind(&self) -> StorageKind {
+        self.kind
+    }
+
+    /// Finds a provider by ID, alias or key variable, and reports whether
+    /// the provider is a custom endpoint.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown provider or unreadable settings.
+    pub fn lookup_provider(&self, query: &str) -> Result<(ProviderEntry, bool), Error> {
+        match find_provider(query) {
+            Ok(entry) => Ok((entry.clone(), false)),
+            Err(unknown) => {
+                let name = query.trim();
+                self.load_config()?
+                    .custom
+                    .iter()
+                    .find(|custom| {
+                        custom.id.eq_ignore_ascii_case(name)
+                            || custom.key_env().eq_ignore_ascii_case(name)
+                    })
+                    .map(|custom| (custom.to_provider_entry(), true))
+                    .ok_or(unknown)
+            }
+        }
+    }
+
+    /// Saves a provider key and returns the backend that accepted it.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown provider, invalid key or storage failure.
+    pub fn set(&self, provider_or_env: &str, raw_secret: &str) -> Result<StorageKind, Error> {
+        let (entry, _) = self.lookup_provider(provider_or_env)?;
+        self.write(&entry.key_env, validate_secret(raw_secret)?.as_bytes())
+    }
+
+    /// Removes a key and, for a custom endpoint, its definition.
+    /// Built-in providers keep their URL overrides.
+    ///
+    /// # Errors
+    /// Returns an error if lookup, deletion or saving the settings fails.
+    pub fn remove(&self, provider_or_env: &str) -> Result<bool, Error> {
+        let (entry, custom) = self.lookup_provider(provider_or_env)?;
+        let removed = self.delete(&entry.key_env)?;
+        if custom {
+            let mut cfg = self.load_config()?;
+            cfg.custom.retain(|item| item.id != entry.id);
+            cfg.urls.remove(&entry.id);
+            self.save_config(&cfg)?;
+        }
+        Ok(removed || custom)
+    }
+
+    /// Updates a custom endpoint or overrides a built-in API root.
+    /// `None` or a blank URL clears a built-in override.
+    ///
+    /// # Errors
+    /// Returns an error on lookup, URL validation or storage failure.
+    pub fn set_base_url(&self, provider_or_env: &str, raw_url: Option<&str>) -> Result<(), Error> {
+        let (entry, custom) = self.lookup_provider(provider_or_env)?;
+        let url = raw_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(validate_http_base)
+            .transpose()?;
+        let mut cfg = self.load_config()?;
+        if custom {
+            if let Some(url) = url
+                && let Some(endpoint) = cfg.custom.iter_mut().find(|item| item.id == entry.id)
+            {
+                endpoint.base_url = url;
+            }
+        } else if let Some(url) = url.filter(|url| url != &entry.base_url) {
+            cfg.urls.insert(entry.id, url);
+        } else {
+            cfg.urls.remove(&entry.id);
+        }
+        self.save_config(&cfg)
+    }
+
+    /// Adds or updates a custom endpoint. A missing or blank key leaves
+    /// the stored credential unchanged.
+    ///
+    /// # Errors
+    /// Returns an error for invalid settings or a failed write. Settings
+    /// and keys are separate writes; a key can be reapplied with [`Self::set`].
+    pub fn upsert_custom_endpoint(
+        &self,
+        id: &str,
+        display_name: &str,
+        base_url: &str,
+        dialect: CustomDialect,
+        api_key: Option<&str>,
+    ) -> Result<ProviderEntry, Error> {
+        let endpoint = build_custom_endpoint(id, display_name, base_url, dialect)?;
+        let key = api_key
+            .filter(|value| !value.trim().is_empty())
+            .map(validate_secret)
+            .transpose()?;
+        let entry = endpoint.to_provider_entry();
+        let mut cfg = self.load_config()?;
+        if let Some(existing) = cfg.custom.iter_mut().find(|item| item.id == entry.id) {
+            *existing = endpoint;
+        } else {
+            cfg.custom.push(endpoint);
+        }
+        self.save_config(&cfg)?;
+        if let Some(key) = key {
+            self.write(&entry.key_env, key.as_bytes())?;
+        }
+        Ok(entry)
+    }
+
+    /// Returns the saved role names and model slugs.
+    ///
+    /// # Errors
+    /// Returns an error if the settings cannot be read or decoded.
+    pub fn roles(&self) -> Result<BTreeMap<String, String>, Error> {
+        Ok(self.load_config()?.roles)
+    }
+
+    /// Sets a single role. `None` or a blank slug clears the assignment.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid role, slug or storage failure.
+    pub fn set_role(&self, role: &str, model_slug: Option<&str>) -> Result<(), Error> {
+        let role = validate_role_name(role)?;
+        let mut cfg = self.load_config()?;
+        if let Some(slug) = model_slug.map(model_name).transpose()?.flatten() {
+            cfg.roles.insert(role.to_owned(), slug.to_owned());
+        } else {
+            cfg.roles.remove(role);
+        }
+        self.save_config(&cfg)
+    }
+
+    /// Replaces all role assignments, omitting entries with blank slugs.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid role, slug or storage failure.
+    pub fn replace_roles(&self, updates: &BTreeMap<String, String>) -> Result<(), Error> {
+        let mut cfg = self.load_config()?;
+        cfg.roles.clear();
+        for (role, name) in updates {
+            let role = validate_role_name(role)?;
+            if let Some(slug) = model_name(name)? {
+                cfg.roles.insert(role.to_owned(), slug.to_owned());
+            }
+        }
+        self.save_config(&cfg)
+    }
+
+    /// Resolves a key from the environment first, then persistent storage.
+    ///
+    /// # Errors
+    /// Returns an error when the stored credential cannot be read or decoded.
+    pub fn resolve_entry(
+        &self,
+        entry: &ProviderEntry,
+    ) -> Result<Option<(String, CredentialSource)>, Error> {
+        self.resolve_key(entry, &non_empty_env)
+    }
+
+    fn resolve_key(
+        &self,
+        entry: &ProviderEntry,
+        read_env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<(String, CredentialSource)>, Error> {
+        if let Some(value) = read_env(&entry.key_env) {
+            return Ok(Some((value, CredentialSource::Env)));
+        }
+        self.read_stored(&entry.key_env)
+    }
+
+    /// Returns the environment override, saved URL or catalog default, in that order.
+    ///
+    /// # Errors
+    /// Returns an error when the required settings cannot be read or decoded.
+    pub fn effective_base_url(&self, entry: &ProviderEntry) -> Result<String, Error> {
+        if let Some(url) = non_empty_env(&entry.url_env) {
+            return Ok(url);
+        }
+        Ok(saved_url(&self.load_config()?, entry))
+    }
+
+    /// Returns a masked status row. Pass the custom flag from [`Self::lookup_provider`].
+    ///
+    /// # Errors
+    /// Returns an error if the settings or key cannot be read.
+    pub fn status_for(
+        &self,
+        entry: &ProviderEntry,
+        is_custom: bool,
+    ) -> Result<CredentialStatus, Error> {
+        self.status_with_cfg(entry, is_custom, &self.load_config()?, &non_empty_env)
+    }
+
+    /// Lists built-in providers in catalog order followed by custom endpoints.
+    ///
+    /// # Errors
+    /// Returns an error if the settings or a credential cannot be read.
+    pub fn list_status(&self) -> Result<Vec<CredentialStatus>, Error> {
+        let cfg = self.load_config()?;
+        let mut rows = Vec::with_capacity(catalog().len() + cfg.custom.len());
+        for entry in catalog() {
+            rows.push(self.status_with_cfg(entry, false, &cfg, &non_empty_env)?);
+        }
+        for custom in &cfg.custom {
+            rows.push(self.status_with_cfg(
+                &custom.to_provider_entry(),
+                true,
+                &cfg,
+                &non_empty_env,
+            )?);
+        }
+        Ok(rows)
+    }
+
+    fn status_with_cfg(
+        &self,
+        entry: &ProviderEntry,
+        is_custom: bool,
+        cfg: &StoredConfig,
+        read_env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<CredentialStatus, Error> {
+        let (source, hint) = match self.resolve_key(entry, read_env)? {
+            Some((key, source)) => (source, secret_hint(Some(&key))),
+            None => (CredentialSource::Unset, None),
+        };
+        let category = match entry.category {
+            ProviderCategory::Frontier => "frontier",
+            ProviderCategory::Fast => "fast",
+            ProviderCategory::Local => "local",
+            ProviderCategory::Tools => "tools",
+        };
+        Ok(CredentialStatus {
+            id: entry.id.clone(),
+            display_name: entry.display_name.clone(),
+            key_env: entry.key_env.clone(),
+            url_env: entry.url_env.clone(),
+            effective_base_url: read_env(&entry.url_env).unwrap_or_else(|| saved_url(cfg, entry)),
+            console_url: entry.console_url.clone(),
+            key_prefix: entry.key_prefix.clone(),
+            category: category.to_owned(),
+            source,
+            hint,
+            supports_oauth: entry.oauth.is_some(),
+            is_custom,
+        })
+    }
+
+    /// Resolves the inputs a Host adds to its run options. Set `include_store`
+    /// to false to skip all stored credentials, URLs, custom endpoints and roles.
+    /// Environment URL overrides still apply.
+    ///
+    /// # Errors
+    /// Returns an error if an enabled store cannot supply its settings or keys.
+    pub fn resolve_for_run(&self, include_store: bool) -> Result<ResolvedSecrets, Error> {
+        self.resolve_for_run_with_env(include_store, non_empty_env)
+    }
+
+    /// Resolves run inputs with the Host's environment reader.
+    ///
+    /// Set `include_store` to false to skip persistence. Return `None` for
+    /// unset variables. For built-ins the Host already has environment keys,
+    /// so an environment key suppresses its stored counterpart. For custom
+    /// endpoints the effective key is included in the result.
+    ///
+    /// # Errors
+    /// Returns an error if an enabled store cannot supply its settings or keys.
+    pub fn resolve_for_run_with_env(
+        &self,
+        include_store: bool,
+        read_env: impl Fn(&str) -> Option<String>,
+    ) -> Result<ResolvedSecrets, Error> {
+        let cfg = if include_store {
+            self.load_config()?
+        } else {
+            StoredConfig::default()
+        };
+        let mut out = ResolvedSecrets {
+            role_models: cfg.roles,
+            ..ResolvedSecrets::default()
+        };
+        for entry in catalog() {
+            let url = read_env(&entry.url_env).or_else(|| cfg.urls.get(&entry.id).cloned());
+            match entry.kind {
+                ProviderKind::Model => {
+                    if matches!(entry.id.as_str(), "unsloth" | "runpod") {
+                        out.extra_endpoints.push(ExtraDirectEndpoint {
+                            id: entry.id.clone(),
+                            dialect: "openai",
+                            base_url: url.as_ref().unwrap_or(&entry.base_url).clone(),
+                            key_env: entry.key_env.clone(),
+                        });
+                    }
+                    if let Some(url) = url {
+                        out.provider_urls.insert(entry.id.clone(), url);
+                    }
+                }
+                ProviderKind::Gateway => out.gateway_url = url,
+                ProviderKind::Search => {}
+            }
+            if !include_store || read_env(&entry.key_env).is_some() {
+                continue;
+            }
+            let Some((secret, _)) = self.read_stored(&entry.key_env)? else {
+                continue;
+            };
+            match entry.kind {
+                ProviderKind::Model => {
+                    out.provider_keys.insert(entry.key_env.clone(), secret);
+                }
+                ProviderKind::Search => out.brave_key = Some(secret),
+                ProviderKind::Gateway => out.gateway_key = Some(secret),
+            }
+        }
+        for custom in cfg.custom {
+            let entry = custom.to_provider_entry();
+            let url = read_env(&entry.url_env).unwrap_or(custom.base_url);
+            if let Some((key, _)) = self.resolve_key(&entry, &read_env)? {
+                out.provider_keys.insert(entry.key_env.clone(), key);
+            }
+            out.provider_urls.insert(custom.id.clone(), url.clone());
+            out.extra_endpoints.push(ExtraDirectEndpoint {
+                id: custom.id,
+                dialect: custom.dialect.as_str(),
+                base_url: url,
+                key_env: entry.key_env,
+            });
+        }
+        Ok(out)
+    }
+
+    fn load_config(&self) -> Result<StoredConfig, Error> {
+        match self.read(CONFIG_ACCOUNT)? {
+            Some((blob, _)) => decode_config(&blob),
+            None => Ok(StoredConfig::default()),
+        }
+    }
+
+    fn save_config(&self, cfg: &StoredConfig) -> Result<(), Error> {
+        if cfg.is_empty() {
+            self.delete(CONFIG_ACCOUNT)?;
+        } else {
+            self.write(CONFIG_ACCOUNT, &encode_config(cfg)?)?;
+        }
+        Ok(())
+    }
+
+    fn read_stored(&self, account: &str) -> Result<Option<(String, CredentialSource)>, Error> {
+        let Some((bytes, source)) = self.read(account)? else {
+            return Ok(None);
+        };
+        let key = String::from_utf8(bytes).map_err(|_| {
+            Error::setup(
+                "invalid_secret",
+                "expected a UTF-8 credential; remove and reapply the key",
+            )
+        })?;
+        Ok(Some((key, source)))
+    }
+
+    fn read(&self, account: &str) -> Result<Option<(Vec<u8>, CredentialSource)>, Error> {
+        let primary = self.primary.get_bytes(account);
+        if let Some(vault) = &self.fallback
+            && !matches!(primary, Ok(Some(_)))
+        {
+            return Ok(vault
+                .get_bytes(account)?
+                .map(|value| (value, CredentialSource::Vault)));
+        }
+        Ok(primary?.map(|value| (value, self.kind.source())))
+    }
+
+    fn write(&self, account: &str, value: &[u8]) -> Result<StorageKind, Error> {
+        let Some(vault) = &self.fallback else {
+            self.primary.set_bytes(account, value)?;
+            return Ok(self.kind);
+        };
+        if (account != CONFIG_ACCOUNT || value.len() <= WINCRED_BLOB_CAP)
+            && self.primary.set_bytes(account, value).is_ok()
+        {
+            vault.remove(account)?;
+            Ok(self.kind)
+        } else {
+            vault.set_bytes(account, value)?;
+            // Native entries take priority on the next read.
+            self.primary.remove(account)?;
+            Ok(StorageKind::EncryptedVault)
+        }
+    }
+
+    fn delete(&self, account: &str) -> Result<bool, Error> {
+        let removed = self.primary.remove(account)?;
+        match &self.fallback {
+            Some(vault) => Ok(vault.remove(account)? || removed),
+            None => Ok(removed),
+        }
+    }
+}
+
+fn saved_url(cfg: &StoredConfig, entry: &ProviderEntry) -> String {
+    cfg.urls
+        .get(&entry.id)
+        .or_else(|| {
+            cfg.custom
+                .iter()
+                .find(|c| c.id == entry.id)
+                .map(|c| &c.base_url)
+        })
+        .unwrap_or(&entry.base_url)
+        .clone()
+}
+
+fn model_name(raw: &str) -> Result<Option<&str>, Error> {
+    let slug = raw.trim();
+    if slug.chars().any(char::is_control) {
+        return Err(Error::setup(
+            "invalid_role",
+            "model slug must not contain control characters",
+        ));
+    }
+    Ok((!slug.is_empty()).then_some(slug))
+}
+
+/// Returns a masked preview. Short keys are hidden completely; longer
+/// keys show three leading and four trailing characters.
+#[must_use]
+pub fn secret_hint(value: Option<&str>) -> Option<String> {
+    let text = value.filter(|s| !s.is_empty())?;
+    let count = text.chars().count();
+    if count <= 10 {
+        return Some("••••".to_owned());
+    }
+    let prefix: String = text.chars().take(3).collect();
+    let suffix: String = text.chars().skip(count - 4).collect();
+    Some(format!("{prefix}…{suffix}"))
+}
+
+/// Trims surrounding spaces, tabs and line endings from a provider key.
+///
+/// # Errors
+/// Rejects empty keys, control characters and keys longer than 2,048 characters.
+pub fn validate_secret(raw: &str) -> Result<&str, Error> {
+    let key = raw.trim_matches(['\r', '\n', ' ', '\t']);
+    if key.is_empty() {
+        return Err(Error::setup("invalid_secret", "API key must not be empty"));
+    }
+    if key.chars().count() > 2048 {
+        return Err(Error::setup(
+            "invalid_secret",
+            "API key exceeds 2048 characters",
+        ));
+    }
+    if key.chars().any(char::is_control) {
+        return Err(Error::setup(
+            "invalid_secret",
+            "API key must not contain control characters",
+        ));
+    }
+    Ok(key)
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn default_runvil_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(profile) = env::var_os("USERPROFILE").filter(|s| !s.is_empty()) {
+        return PathBuf::from(profile).join(".runvil");
+    }
+    if let Some(home) = env::var_os("HOME").filter(|s| !s.is_empty()) {
+        return PathBuf::from(home).join(".runvil");
+    }
+    env::temp_dir().join("runvil-credentials")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::{CONFIG_ACCOUNT, KeyStore, Memory, WINCRED_BLOB_CAP, secret_hint, validate_secret};
+    use crate::vault::Vault;
+    use crate::{CredentialSource, CustomDialect, Error, KeyBackend, StorageKind, find_provider};
+
+    #[test]
+    fn hints_and_validation_do_not_reveal_the_secret() {
+        assert_eq!(secret_hint(None), None);
+        assert_eq!(secret_hint(Some("")), None);
+        assert_eq!(secret_hint(Some("1234567890")).as_deref(), Some("••••"));
+        assert_eq!(
+            secret_hint(Some("éçø123456789")).as_deref(),
+            Some("éçø…6789")
+        );
+        assert_eq!(validate_secret("\t example \r\n").unwrap(), "example");
+        assert!(validate_secret(&"x".repeat(2048)).is_ok());
+        assert!(validate_secret(&"x".repeat(2049)).is_err());
+        for value in [" \n", "private\ninput", "private\0input"] {
+            let error = validate_secret(value).unwrap_err();
+            assert!(!format!("{error:?} {error}").contains("private"));
+        }
+    }
+
+    #[test]
+    fn status_masks_the_active_key_and_tracks_its_source() -> Result<(), Error> {
+        let store = KeyStore::in_memory();
+        let entry = find_provider("google")?;
+        let cfg = store.load_config()?;
+        let empty = store.status_with_cfg(entry, false, &cfg, &|_| None)?;
+        assert_eq!(empty.source, CredentialSource::Unset);
+        assert_eq!(empty.hint, None);
+
+        store.set("google", "abc-private-key-1234")?;
+        let saved = store.status_with_cfg(entry, false, &cfg, &|_| None)?;
+        assert_eq!(saved.source, CredentialSource::Memory);
+        assert_eq!(saved.hint.as_deref(), Some("abc…1234"));
+        let active = store.status_with_cfg(entry, false, &cfg, &|name| match name {
+            "GEMINI_API_KEY" => Some("env-private-key-4321".into()),
+            "GEMINI_BASE_URL" => Some("https://env.test/v1".into()),
+            _ => None,
+        })?;
+        assert_eq!(active.source, CredentialSource::Env);
+        assert_eq!(active.effective_base_url, "https://env.test/v1");
+        assert_eq!(active.hint.as_deref(), Some("env…4321"));
+        let rows = serde_json::to_string(&[saved, active]).unwrap();
+        assert!(!rows.contains("private-key"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_edits_keep_the_previous_settings() -> Result<(), Error> {
+        let store = KeyStore::in_memory();
+        store.set_role(" Default ", Some("nested/model/name"))?;
+        let before = store.roles()?;
+        assert!(
+            store
+                .set_role("default", Some(&"x".repeat(256 * 1024)))
+                .is_err()
+        );
+        assert!(
+            store
+                .replace_roles(&BTreeMap::from([("bad".into(), "other".into())]))
+                .is_err()
+        );
+        assert_eq!(store.roles()?, before);
+        let old = store.upsert_custom_endpoint(
+            "lab",
+            "Lab",
+            "https://old.test",
+            CustomDialect::Openai,
+            Some("key"),
+        )?;
+        assert!(
+            store
+                .upsert_custom_endpoint(
+                    "lab",
+                    "Lab",
+                    "https://new.test",
+                    CustomDialect::Openai,
+                    Some("invalid\nkey"),
+                )
+                .is_err()
+        );
+        assert_eq!(store.lookup_provider("lab")?.0, old);
+        store.set_base_url("lab", Some("https://new.test"))?;
+        let status = store.status_with_cfg(&old, true, &store.load_config()?, &|_| None)?;
+        assert_eq!(status.effective_base_url, "https://new.test");
+        assert!(status.is_custom);
+        assert!(store.remove("lab")?);
+        store.replace_roles(&BTreeMap::new())?;
+        assert!(store.primary.get_bytes(CONFIG_ACCOUNT)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn only_oversized_config_uses_the_fallback() -> Result<(), Error> {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("config_fallback-{}-0", std::process::id()))
+            .rand_bytes(0)
+            .tempdir()
+            .expect("isolated fallback directory");
+        let vault = Arc::new(Vault::new(dir.path().to_owned()));
+        let store = KeyStore {
+            primary: Arc::new(Memory::default()),
+            kind: StorageKind::WindowsCredentialManager,
+            fallback: Some(Arc::clone(&vault)),
+        };
+        let mut blob = vec![1; WINCRED_BLOB_CAP];
+        assert_eq!(store.write(CONFIG_ACCOUNT, &blob)?, store.kind);
+        blob.push(2);
+        assert_eq!(
+            store.write(CONFIG_ACCOUNT, &blob)?,
+            StorageKind::EncryptedVault
+        );
+        assert!(store.primary.get_bytes(CONFIG_ACCOUNT)?.is_none());
+        assert_eq!(
+            store.read(CONFIG_ACCOUNT)?,
+            Some((blob, CredentialSource::Vault))
+        );
+        store.write(CONFIG_ACCOUNT, b"small")?;
+        assert_eq!(vault.get_bytes(CONFIG_ACCOUNT)?, None);
+        Ok(())
+    }
+}
