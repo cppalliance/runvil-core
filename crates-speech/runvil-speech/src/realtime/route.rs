@@ -14,7 +14,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use tokio::sync::mpsc;
 
 use super::Session;
@@ -154,7 +154,10 @@ pub(crate) fn upgrade_realtime(
     };
     let state = state.clone();
     websocket.on_upgrade(move |socket| async move {
-        let mut transport = Transport::Socket(Box::new(socket));
+        let mut transport = Transport::Socket {
+            socket: Box::new(socket),
+            pending: VecDeque::new(),
+        };
         if let Some(generation) = state.active() {
             run_session(transport, registration, generation, policy).await;
         } else {
@@ -217,7 +220,10 @@ impl Incoming {
 }
 
 enum Transport {
-    Socket(Box<WebSocket>),
+    Socket {
+        socket: Box<WebSocket>,
+        pending: VecDeque<Incoming>,
+    },
     Local {
         incoming: mpsc::Receiver<Incoming>,
         pending: VecDeque<Incoming>,
@@ -236,7 +242,10 @@ impl Transport {
 
     async fn recv(&mut self) -> Option<Incoming> {
         match self {
-            Self::Socket(socket) => socket.next().await?.ok().map(Incoming::Wire),
+            Self::Socket { socket, pending } => match pending.pop_front() {
+                Some(command) => Some(command),
+                None => socket.next().await?.ok().map(Incoming::Wire),
+            },
             Self::Local {
                 incoming,
                 outgoing,
@@ -254,30 +263,39 @@ impl Transport {
         }
     }
 
-    /// Only take already queued, short appends. Keep the first other
-    /// command for the next turn and never wait to fill a batch.
+    fn pending(&mut self) -> &mut VecDeque<Incoming> {
+        match self {
+            Self::Socket { pending, .. } | Self::Local { pending, .. } => pending,
+        }
+    }
+
+    /// Never wait to fill a batch. Keep the first other command for the
+    /// next turn, along with any appends left over after a validation error.
     fn queued_appends(&mut self) -> VecDeque<Incoming> {
         const MAX_FOLLOWING: usize = 7;
-        let Self::Local {
-            incoming, pending, ..
-        } = self
-        else {
-            return VecDeque::new();
-        };
-        if pending.is_empty() {
-            while pending.len() < MAX_FOLLOWING {
-                // lint-allow(swallowed-error): both empty and disconnected end the batch and the main receive handles closure
-                let Ok(command) = incoming.try_recv() else {
-                    break;
-                };
-                let more = command.is_short_append();
-                pending.push_back(command);
-                if !more {
-                    break;
+        let mut queued = std::mem::take(self.pending());
+        if !queued.is_empty() {
+            return queued;
+        }
+        while queued.len() < MAX_FOLLOWING {
+            let Some(command) = self.recv().now_or_never().flatten() else {
+                break;
+            };
+            // Allow room for the JSON envelope around 100 ms of Base64
+            // audio. Defer larger frames to the regular receive loop.
+            let command = match command {
+                Incoming::Wire(Message::Text(text)) if text.len() <= 8 * 1024 => {
+                    Incoming::Event(parse_frame(&text))
                 }
+                other => other,
+            };
+            let more = command.is_short_append();
+            queued.push_back(command);
+            if !more {
+                break;
             }
         }
-        std::mem::take(pending)
+        queued
     }
 }
 
@@ -413,7 +431,7 @@ async fn handle_message(
         Message::Ping(_) | Message::Close(_) => {
             // Tungstenite queues the automatic reply on read. Flush it before
             // dropping a closing socket or waiting for the next client event.
-            let Transport::Socket(socket) = socket else {
+            let Transport::Socket { socket, .. } = socket else {
                 unreachable!("control frames only arrive over WebSockets")
             };
             let flushed = send_bounded(async { socket.flush().await.is_ok() }, policy).await;
@@ -511,9 +529,7 @@ async fn append_audio(
         }
     };
     session.restore_input(input);
-    if let Transport::Local { pending, .. } = socket {
-        *pending = remaining;
-    }
+    *socket.pending() = remaining;
     let result = result.and_then(|()| {
         if let Some(failure) = policy.precommit_failure() {
             session.record_pending_failure(failure)?;
@@ -653,7 +669,7 @@ async fn send_client_error(
 
 async fn send_event(socket: &mut Transport, event: ServerEvent, policy: &RoutePolicy) -> bool {
     match socket {
-        Transport::Socket(_) => match serde_json::to_string(&event) {
+        Transport::Socket { .. } => match serde_json::to_string(&event) {
             Ok(text) => send_message(socket, Message::Text(text.into()), policy).await,
             Err(_) => false,
         },
@@ -664,7 +680,7 @@ async fn send_event(socket: &mut Transport, event: ServerEvent, policy: &RoutePo
 }
 
 async fn send_message(socket: &mut Transport, message: Message, policy: &RoutePolicy) -> bool {
-    if let Transport::Socket(socket) = socket {
+    if let Transport::Socket { socket, .. } = socket {
         return send_bounded(async { socket.send(message).await.is_ok() }, policy).await;
     }
     true

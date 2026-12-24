@@ -142,3 +142,43 @@ async fn queued_audio_stops_on_errors_preserves_ids_and_respects_clear_and_commi
         }
     }
 }
+
+#[tokio::test]
+async fn wire_lookahead_batches_only_ready_short_appends() {
+    use super::{Incoming, Message, Transport};
+    use tokio::sync::mpsc;
+
+    // A channel makes the set of frames ready on each poll deterministic.
+    let (frames, incoming) = mpsc::channel(10);
+    let (outgoing, _events) = mpsc::channel(1);
+    let mut transport = Transport::Local {
+        incoming,
+        outgoing,
+        pending: std::collections::VecDeque::new(),
+    };
+    let append = || {
+        Incoming::Wire(Message::Text(
+            r#"{"type":"input_audio_buffer.append","audio":"AAA="}"#.into(),
+        ))
+    };
+    assert!(transport.queued_appends().is_empty());
+    for _ in 0..8 {
+        frames.try_send(append()).unwrap();
+    }
+    frames
+        .try_send(Incoming::Wire(Message::Ping(b"live".to_vec().into())))
+        .unwrap();
+    frames.try_send(append()).unwrap();
+
+    let batch = transport.queued_appends();
+    assert_eq!(batch.len(), 7);
+    assert!(batch.iter().all(Incoming::is_short_append));
+    let mut next = transport.queued_appends();
+    assert!(next.pop_front().unwrap().is_short_append());
+    assert!(matches!(
+        next.pop_front(),
+        Some(Incoming::Wire(Message::Ping(_)))
+    ));
+    assert!(next.is_empty());
+    assert_eq!(transport.queued_appends().len(), 1);
+}

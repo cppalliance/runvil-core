@@ -294,3 +294,77 @@ async fn shutdown_does_not_wait_for_an_unpublished_upgrade_response() {
     assert_eq!(u16::from(frame.code), 1001);
     server.abort();
 }
+
+#[tokio::test]
+async fn websocket_bursts_preserve_append_errors_and_command_boundaries() {
+    let decoder = ScriptedDecoder::new();
+    decoder.push_text("after clear");
+    let service = scripted_service(
+        ScriptedModelFactory::new(ScriptedDecoder::new()).with_final(decoder),
+        15,
+        600_000,
+    )
+    .expect("start service");
+    let (address, server) = serve(service.routes()).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{address}/v1/realtime?intent=transcription"
+    ))
+    .await
+    .expect("upgrade");
+    assert_eq!(next_event(&mut socket).await["type"], "session.created");
+
+    let append = serde_json::json!({
+        "type": "input_audio_buffer.append",
+        "audio": encoded(&[16_384; 480]),
+    });
+    let invalid = |id: &str| {
+        serde_json::json!({
+            "type": "input_audio_buffer.append", "audio": "!", "event_id": id
+        })
+    };
+    let mut burst = vec![
+        append.clone(),
+        invalid("first"),
+        append.clone(),
+        invalid("second"),
+        serde_json::json!({"type": "input_audio_buffer.clear"}),
+    ];
+    // One second of speech spans several batches. Only frames after the clear count.
+    burst.extend(std::iter::repeat_n(append, 50));
+    burst.push(serde_json::json!({"type": "input_audio_buffer.commit"}));
+    for event in burst {
+        socket
+            .feed(Message::Text(event.to_string().into()))
+            .await
+            .expect("queue frame");
+    }
+    socket.flush().await.expect("send burst");
+
+    for id in ["first", "second"] {
+        let error = next_event(&mut socket).await;
+        assert_eq!(error["error"]["event_id"], id);
+        assert_eq!(error["error"]["code"], "invalid_base64_audio");
+    }
+    assert_eq!(
+        next_event(&mut socket).await["type"],
+        "input_audio_buffer.cleared"
+    );
+    assert_eq!(
+        next_event(&mut socket).await["type"],
+        "input_audio_buffer.committed"
+    );
+    assert_eq!(
+        next_event(&mut socket).await["type"],
+        "conversation.item.created"
+    );
+    let final_event = next_event(&mut socket).await;
+    assert_eq!(
+        final_event["type"],
+        "conversation.item.input_audio_transcription.completed"
+    );
+    assert_eq!(final_event["transcript"], "after clear");
+    assert_eq!(final_event["usage"]["seconds"], 1.0);
+    socket.close(None).await.expect("close");
+    service.shutdown_async().await.expect("stop service");
+    server.abort();
+}

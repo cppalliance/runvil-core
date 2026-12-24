@@ -30,7 +30,23 @@ python3 scripts/bench/run.py --native --repeats 7 HEAD worktree
 - Native runs use the 11-second JFK recording converted from 16 to 24 kHz, 100 ms chunks, CPU whisper.cpp b4938, tiny.en for both roles and Silero 6.2.0. The probe checks the final transcript for “country”.
 - Separate executables measure elapsed time and process-wide Rust allocator activity. Allocation calls include zeroed allocations. Reallocations are counted separately. Bytes sum allocation sizes and positive growth on reallocation. They measure allocation traffic and exclude native C++ allocations. Peak resident memory and live heap size require separate measurements.
 
-## Core transport results
+## Short WebSocket bursts
+
+The WebSocket route used to hand each append to a separate blocking job. It now polls for up to seven more ready commands before dispatching the job, using the same limit as in-process sessions. It never waits for another frame. Each additional append is limited to 100 ms of audio. The route keeps validation and error IDs per frame and processes the first other command on the next turn.
+
+Compare the change with the preceding revision using `python3 scripts/bench/run.py --transport --repeats 15 1f75c8ba6 worktree`. The measurements below also include Gateway's `gateway-stt` at `fa2afc5`, linked separately to the same probe with shutdown adapted outside the timer. Timings are medians of four rounds of 15 samples per build, reversing the order each round. Each workload had one warm-up per round. The machine ran Linux x86-64 with six logical CPUs on a Xeon W-2125 and Rust 1.99.1.
+
+| Ten seconds of audio | Gateway | Core before | Core with batching |
+| --- | ---: | ---: | ---: |
+| 500 × 20 ms | 13.42 ms | 38.62 ms | 9.59 ms |
+| 100 × 100 ms | 10.01 ms | 9.84 ms | 4.40 ms |
+| One message | 10.42 ms | 2.26 ms | 2.93 ms |
+
+The 20 ms burst finished sooner than both baselines in every round by median time. A single message offers no opportunity to batch. These unpaced bursts measure throughput through the clear acknowledgement. They do not measure live caption latency.
+
+Across seven separate allocator runs, the median number of Rust allocation calls for the 20 ms burst fell from 1,025 to 618. Total bytes allocated rose from 851,748 to 1,798,732. Gateway used 6,522 calls and 3,800,519 bytes. These totals cover the loopback client and server and exclude native allocations.
+
+## Earlier Core transport results
 
 The comparison isolates the speech optimizations between `312230d95` and `c3187e865` on Linux x86-64 with six logical CPUs on a Xeon W-2125 and rustc 1.99.1. Allocator columns show medians across 31 iterations. For timings, run the two `<revision>-transport-time` binaries with argument `17` six times each, reversing their order each round. The table reports the median of the six round medians without CPU pinning.
 
