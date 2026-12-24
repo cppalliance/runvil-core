@@ -318,7 +318,6 @@ impl KeyStore {
         if custom {
             let mut cfg = self.load_config()?;
             cfg.custom.retain(|item| item.id != entry.id);
-            cfg.urls.remove(&entry.id);
             self.save_config(&cfg)?;
         }
         Ok(removed || custom)
@@ -621,7 +620,11 @@ impl KeyStore {
             if scope == Resolution::ConfiguredModels && entry.kind != ProviderKind::Model {
                 return Ok(());
             }
-            let url = read_env(&entry.url_env).or_else(|| cfg.urls.get(&entry.id).cloned());
+            // Only built-ins save overrides in urls. Custom definitions own their URL.
+            let mut url = read_env(&entry.url_env);
+            if !custom && url.is_none() {
+                url = cfg.urls.get(&entry.id).cloned();
+            }
             // The Host reads environment keys directly for search and Gateway.
             let key = self
                 .resolve_key(entry, include_store, &read_env)?
@@ -755,16 +758,15 @@ impl KeyStore {
 }
 
 fn saved_url(cfg: &StoredConfig, entry: &ProviderEntry) -> String {
-    cfg.urls
-        .get(&entry.id)
-        .or_else(|| {
-            cfg.custom
-                .iter()
-                .find(|c| c.id == entry.id)
-                .map(|c| &c.base_url)
-        })
-        .unwrap_or(&entry.base_url)
-        .clone()
+    let saved = if entry.is_builtin() {
+        cfg.urls.get(&entry.id)
+    } else {
+        cfg.custom
+            .iter()
+            .find(|c| c.id == entry.id)
+            .map(|c| &c.base_url)
+    };
+    saved.unwrap_or(&entry.base_url).clone()
 }
 
 fn model_name(raw: &str) -> Result<Option<&str>, Error> {
@@ -837,8 +839,12 @@ mod tests {
     use std::sync::Arc;
 
     use super::{CONFIG_ACCOUNT, KeyStore, Memory, WINCRED_BLOB_CAP, secret_hint, validate_secret};
+    use crate::endpoints::{CustomEndpoint, StoredConfig};
     use crate::vault::Vault;
-    use crate::{CredentialSource, CustomDialect, Error, KeyBackend, StorageKind, find_provider};
+    use crate::{
+        CredentialSource, CustomDialect, Error, KeyBackend, ProviderEntry, StorageKind,
+        find_provider,
+    };
 
     #[test]
     fn hints_and_validation_do_not_reveal_the_secret() {
@@ -950,6 +956,68 @@ mod tests {
         add("lab-box", Some("updated"))?;
         add("runvil_custom_other_api_key", None)?;
         assert!(add("other", None).is_err());
+        Ok(())
+    }
+
+    fn store_with_reserved_id(id: &str) -> Result<(KeyStore, ProviderEntry), Error> {
+        let store = KeyStore::in_memory();
+        let custom = CustomEndpoint {
+            id: id.into(),
+            display_name: "Lab".into(),
+            base_url: "https://lab.test/v1".into(),
+            dialect: CustomDialect::Anthropic,
+        };
+        let entry = custom.to_provider_entry();
+        // Load a saved account whose ID is now reserved by the catalog.
+        store.save_config(&StoredConfig {
+            custom: vec![custom],
+            ..StoredConfig::default()
+        })?;
+        store.set(&entry.key_env, "custom-test-only")?;
+        Ok((store, entry))
+    }
+
+    #[test]
+    fn stored_custom_routes_keep_their_defaults_for_builtin_ids_and_aliases() -> Result<(), Error> {
+        for id in ["openai", "google"] {
+            let (store, entry) = store_with_reserved_id(id)?;
+            let routes = store.endpoints_with_env(true, |_| None)?;
+            assert_eq!(routes.len(), 1);
+            let route = &routes[0];
+            assert_eq!(route.base_url().url(), entry.base_url);
+            assert_eq!(route.dialect(), CustomDialect::Anthropic);
+            assert_eq!(route.provider().name, id);
+            assert_eq!(route.provider().key_env, entry.key_env);
+            assert_eq!(route.key().unwrap().expose_secret(), "custom-test-only");
+            let run = store.resolve_for_run_with_env(true, |_| None)?;
+            assert!(run.endpoints.contains(route));
+            let builtin = find_provider(id)?;
+            let status = store.status_with_cfg(builtin, false, &store.load_config()?, &|_| None)?;
+            assert_eq!(status.effective_base_url, builtin.base_url);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn saved_builtin_url_stays_with_the_builtin_during_a_name_collision() -> Result<(), Error> {
+        let (store, entry) = store_with_reserved_id("openai")?;
+        store.set_base_url("openai", Some("https://proxy.test"))?;
+        store.set("openai", "builtin-test-only")?;
+        let routes = store.endpoints_with_env(true, |_| None)?;
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[0].base_url().url(), "https://proxy.test");
+        assert_eq!(routes[0].dialect(), CustomDialect::OpenAi);
+        assert_eq!(
+            routes[0].key().unwrap().expose_secret(),
+            "builtin-test-only"
+        );
+        assert_eq!(routes[1].base_url().url(), entry.base_url);
+        assert_eq!(routes[1].dialect(), CustomDialect::Anthropic);
+        assert_eq!(routes[1].key().unwrap().expose_secret(), "custom-test-only");
+        let status = store.status_with_cfg(&entry, true, &store.load_config()?, &|_| None)?;
+        assert_eq!(status.effective_base_url, entry.base_url);
+        store.remove(&entry.key_env)?;
+        assert_eq!(store.endpoints_with_env(true, |_| None)?, &routes[..1]);
         Ok(())
     }
 

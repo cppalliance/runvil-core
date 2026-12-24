@@ -8,12 +8,19 @@ use runvil_providers::{BaseUrl, ProviderSpec, provider_by_name};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::catalog::{ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, find_provider};
+use crate::catalog::{
+    ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider,
+};
 
 /// Model roles that can be assigned to model slugs.
 pub const VALID_ROLES: [&str; 5] = ["default", "strong", "small", "fast", "creative"];
 
 impl ProviderEntry {
+    pub(crate) fn is_builtin(&self) -> bool {
+        // A stored custom ID can predate a catalog name or alias.
+        catalog().contains(self)
+    }
+
     /// Inference defaults for this credential entry, before URL overrides.
     /// Discovery and execution share the same dialect and provider identity.
     ///
@@ -31,7 +38,9 @@ impl ProviderEntry {
                 ));
             }
         };
-        if let Some(provider) = provider_by_name(&self.id) {
+        if self.is_builtin()
+            && let Some(provider) = provider_by_name(&self.id)
+        {
             return Ok(provider);
         }
         Ok(Arc::new(ProviderSpec {
