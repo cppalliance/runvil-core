@@ -105,7 +105,7 @@ fn reject_ambiguous_aliases_and_runpod_deployments_before_dispatch() {
         Some("dummy"),
     )])
     .with_model("runpod/a/team/m");
-    let same = Broker::new(config.clone().with_role(ModelRole::Fast, "runpod/a/team/m")).unwrap();
+    let same = Broker::new(config.clone().with_role(ModelRole::Fast, "RUNPOD/a/team/m")).unwrap();
     assert_eq!(same.routes().count(), 1);
     let (selector, id, ep) = same.routes().next().unwrap();
     assert_eq!(selector, "runpod/a/team/m");

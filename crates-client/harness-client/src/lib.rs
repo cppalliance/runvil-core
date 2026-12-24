@@ -9,6 +9,25 @@
 //! connection pool and rate limits across runs.
 //!
 //! ```text
+//! use std::sync::Arc;
+//! use harness_client::{Broker, BrokerConfig, TokioTimer};
+//! use runvil::{RunSetup, model::ModelRole};
+//!
+//! let config = BrokerConfig::new(endpoints)
+//!     .with_model("gemini/gemini-2.5-pro")
+//!     .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash");
+//! let broker = Arc::new(Broker::new(config)?);
+//! let timer = Arc::new(TokioTimer);
+//! let ordinary = RunSetup::new(recorder, broker.clone(), timer.clone());
+//! let recorded = session.setup(broker.clone(), timer)?;
+//! ```
+//!
+//! For direct inference leave `Launch.model` unset. The configured catalog
+//! is local. Recorded prefixes restore their saved choices.
+//!
+//! For a single model with a custom context window:
+//!
+//! ```text
 //! use std::num::NonZeroU32;
 //! use std::sync::Arc;
 //! use harness_client::{DirectClient, SecretString, TokioTimer};

@@ -470,6 +470,10 @@ impl DirectClient {
                 }
 
                 let headers = response.headers().clone();
+                let busy = matches!(status.as_u16(), 429 | 503 | 529);
+                if busy && let Some(delay) = extract_retry_delay(&headers, &[]) {
+                    permit.note_retry_after(delay);
+                }
                 let content_length = response.content_length();
                 let mut response = response;
                 let raw_body = read_body_capped(
@@ -504,9 +508,7 @@ impl DirectClient {
                     time::sleep(delay).await;
                     continue;
                 }
-                if matches!(status.as_u16(), 429 | 503 | 529)
-                    || matches!(error.code, ErrorCode::RateLimited | ErrorCode::Overloaded)
-                {
+                if busy || matches!(error.code, ErrorCode::RateLimited | ErrorCode::Overloaded) {
                     let fallback_delay = extract_retry_delay(&headers, &raw_body)
                         .unwrap_or_else(|| Duration::from_secs(1_u64 << attempt.min(6)))
                         .min(MAX_MODEL_RETRY_DELAY);

@@ -220,8 +220,11 @@ impl Broker {
     }
 
     /// Inspect validated destinations in catalog order. Each item gives the
-    /// original selector, resolved model ID and effective endpoint. Persist
-    /// only nonsecret route identities, never credentials or private paths.
+    /// original selector, resolved model ID and effective endpoint. When
+    /// aliases select the same route, this method and credential errors use
+    /// the selected model's spelling, then the first role in `ModelRole`
+    /// order. Persist only nonsecret route identities, never credentials
+    /// or private paths.
     pub fn routes(&self) -> impl Iterator<Item = (&str, &ModelId, &Endpoint)> {
         self.routes
             .iter()

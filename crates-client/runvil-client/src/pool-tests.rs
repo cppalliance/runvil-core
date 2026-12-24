@@ -232,6 +232,81 @@ async fn terminal_429_and_quota_windows_survive_last_drop_and_eviction_pressure(
 }
 
 #[tokio::test(start_paused = true)]
+async fn oversized_429_keeps_retry_after_when_the_last_client_drops() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let root = spawn_mock(Router::new().route(
+        "/chat/completions",
+        post(move || {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n == 0 {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "35")],
+                        "too large",
+                    )
+                        .into_response()
+                } else {
+                    OK.into_response()
+                }
+            }
+        }),
+    ))
+    .await;
+    let pool = BrokerPool::default();
+    let client = |key| {
+        pool.client(endpoint("office", &root, Some(key)), "model")
+            .unwrap()
+    };
+    let limited =
+        client("original").with_request_limits(Duration::from_secs(2), std::num::NonZeroU64::MIN);
+    let error = send(&limited).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::MalformedResponse);
+    drop(limited);
+    let start = Instant::now();
+    pressure(&pool, &root);
+    send(&client("independent")).await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(1));
+    send(&client("original")).await.unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(35));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_429_keeps_the_remaining_header_delay_after_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(stream.read(&mut request).await.unwrap() > 0);
+        stream
+            .write_all(
+                b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 35\r\nContent-Length: 8\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    });
+    let pool = BrokerPool::default();
+    let route = endpoint("office", &root, Some("original"));
+    let limited = pool
+        .client(route.clone(), "model")
+        .unwrap()
+        .with_request_limits(Duration::from_secs(2), std::num::NonZeroU64::MAX);
+    let error = send(&limited).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Timeout);
+    server.abort();
+    drop(limited);
+    pressure(&pool, &root);
+    let next = pool.client(route, "other").unwrap();
+    let remaining = next.pacer().active_cooldown().expect("retry after");
+    assert!((Duration::from_secs(32)..=Duration::from_secs(33)).contains(&remaining));
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelling_the_probe_releases_the_shared_permit_under_pressure() {
     let started = Arc::new(Notify::new());
     let signal = Arc::clone(&started);

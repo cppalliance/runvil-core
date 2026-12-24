@@ -624,6 +624,18 @@ impl PacerState {
             || reservation.requests_gen.is_some()
     }
 
+    fn extend_cooldown(&mut self, now: Instant, delay: Duration) {
+        let capped_delay = delay.min(MAX_MODEL_RETRY_DELAY);
+        if !capped_delay.is_zero()
+            && let Some(resume_at) = now.checked_add(capped_delay)
+        {
+            self.cooldown_until = Some(
+                self.cooldown_until
+                    .map_or(resume_at, |prev| prev.max(resume_at)),
+            );
+        }
+    }
+
     fn note_rate_limit_locked(
         &mut self,
         status: u16,
@@ -638,16 +650,7 @@ impl PacerState {
         self.probed = true;
         self.next_probe_step_at = None;
 
-        let capped_delay = delay.min(MAX_MODEL_RETRY_DELAY);
-        if !capped_delay.is_zero()
-            && let Some(resume_at) = now.checked_add(capped_delay)
-        {
-            self.cooldown_until = Some(
-                self.cooldown_until
-                    .map_or(resume_at, |prev| prev.max(resume_at)),
-            );
-        }
-
+        self.extend_cooldown(now, delay);
         self.note_aimd_overload(status, now);
         let header_obs = self.apply_headers(headers, now, wall_now);
         if status != 429 {
@@ -1608,6 +1611,16 @@ pub(crate) struct PacerPermit<'a> {
 }
 
 impl PacerPermit<'_> {
+    /// Preserve a known delay even if reading the rejection body fails or
+    /// is canceled. Full quota accounting still runs once, on rejection.
+    pub(crate) fn note_retry_after(&self, delay: Duration) {
+        self.pacer
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_cooldown(Instant::now(), delay);
+    }
+
     /// Marks the HTTP request as accepted by the upstream server (`2xx` headers
     /// received), parses rate-limit headers immediately before SSE streaming
     /// begins, opens the cold-start probe gate, and wakes waiting siblings.
