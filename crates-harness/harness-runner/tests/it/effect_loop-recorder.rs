@@ -7,7 +7,6 @@
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
 use runvil_engine::event::Event;
@@ -16,8 +15,8 @@ use serde_json::json;
 
 use super::{FIRST_RUN, answers, await_raised};
 use crate::support::{
-    FailingRecorder, PendingTimer, TIMED_MAIN, TextTool, Unused, WAITS, drive_canceling,
-    drive_prompt, loop_setup, prompt_of, prompt_with_child, timed_loop_setup,
+    FailingRecorder, PendingTimer, TIMED_MAIN, TextTool, Unused, WAITS, cancel_when, drive_prompt,
+    loop_setup, prompt_of, prompt_with_child, timed_loop_setup,
 };
 
 /// A prompt of one store write and one read: its every effect is a Vfs
@@ -105,11 +104,11 @@ async fn a_recorder_that_refuses_an_answer_aborts_the_performers_still_out() {
     // a tool call that answers at once. A run canceled after the answer
     // lands shows which call records it: the first answer in the stream.
     let dry = Arc::new(FailingRecorder::never_failing());
-    let dry_result = drive_canceling(
+    let dry_result = cancel_when(
         prompt_with_child(TIMED_MAIN, WAITS),
         timed_loop_setup(dry.clone(), Arc::new(PendingTimer::default())),
         TextTool("hi"),
-        Duration::from_millis(50),
+        || !answers(&dry.inner().records(FIRST_RUN)).is_empty(),
     )
     .await;
     assert_ne!(

@@ -19,7 +19,7 @@ use serde_json::json;
 
 use crate::support::{
     ClosingTool, PanickingTool, PendingTimer, PendingTool, TIMED_MAIN, TextTool, Unused, WAITS,
-    assert_canceled, assert_one_answer_per_effect, drive_canceling, drive_prompt, loop_setup,
+    assert_canceled, assert_one_answer_per_effect, cancel_when, drive_prompt, loop_setup,
     prompt_of, prompt_with_child, timed_loop_setup,
 };
 
@@ -143,11 +143,18 @@ async fn a_cancel_writes_one_dropped_answer_per_outstanding_effect() {
 
     // Two effects are out when the cancel lands: the main section's
     // timeout timer and its child's tool call.
-    let result = drive_canceling(
+    let result = cancel_when(
         prompt_with_child(TIMED_MAIN, WAITS),
         timed_loop_setup(recorder.clone(), timer),
         PendingTool,
-        Duration::from_millis(50),
+        || {
+            recorder
+                .records(run_id)
+                .iter()
+                .filter(|r| r.kind == RecordKind::Effect)
+                .count()
+                >= 2
+        },
     )
     .await;
     assert_canceled(&result);
@@ -329,11 +336,16 @@ async fn a_run_waiting_for_input_with_nothing_in_flight_waits_for_a_cancel_inste
     let recorder = Arc::new(MemoryRecorder::new());
     let run_id = FIRST_RUN;
 
-    let result = drive_canceling(
+    let result = cancel_when(
         prompt_of("return tasks.receive()"),
         loop_setup(recorder.clone()),
         Unused,
-        Duration::from_millis(50),
+        || {
+            recorder
+                .records(run_id)
+                .iter()
+                .any(|r| r.payload["kind"] == "inbox_waiting")
+        },
     )
     .await;
     assert_canceled(&result);

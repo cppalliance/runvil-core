@@ -184,7 +184,9 @@ fn pack_instances_keep_plugin_loaded_delete_once_with_pointer_and_unload_last() 
 fn a_pack_the_registry_refuses_is_a_failure_and_its_plugin_stays_in_the_report() {
     let mut packs = PackRegistry::new();
     let resources = HostResources::new();
-    let _first = insert_into(&mut packs, kept::entry, &resources).expect("the first Plugin loads");
+    // Reserve the name without touching the lifetime test's unload counter.
+    let first = script_pack_new(|_| RV_ERR_UNSUPPORTED);
+    let _first = insert_into(&mut packs, first, &resources).expect("the first Plugin loads");
     let report = insert_plugin(&mut packs, good::entry, &resources);
     let [failure] = report.failures() else {
         panic!("the Pack name is taken, got {:?}", report.failures());

@@ -230,6 +230,32 @@ pub(crate) async fn drive_prompt(
         .and_then(|report| report.result)
 }
 
+/// Cancel at an observed recorder milestone, independent of machine load.
+pub(crate) async fn cancel_when(
+    prompt: Arc<Prompt>,
+    setup: RunSetup,
+    tool: impl Pack + 'static,
+    ready: impl Fn() -> bool,
+) -> Result<String, Error> {
+    let harness = harness_with(prompt, setup, tool);
+    let control = harness.control();
+    let run = harness.run();
+    tokio::pin!(run);
+    let wait = async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::select! {
+        report = &mut run => report.and_then(|report| report.result),
+        result = tokio::time::timeout(Duration::from_secs(5), wait) => {
+            result.expect("the recorder reached the cancellation point");
+            control.cancel();
+            run.await.and_then(|report| report.result)
+        }
+    }
+}
+
 pub(crate) async fn drive_canceling(
     prompt: Arc<Prompt>,
     setup: RunSetup,
