@@ -177,6 +177,16 @@ pub trait PackFactory: Send + Sync {
     /// to this run, with the error's message as the reason.
     fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error>;
 
+    /// Returns the model-independent catalog for documentation before a
+    /// Host attaches. Share schema constructors with [`Pack::tools`].
+    /// A dynamic Pack can describe its capabilities in [`Self::help`].
+    ///
+    /// # Errors
+    /// Returns an [`Error`] when the Plugin refuses the metadata query.
+    fn tool_info(&self, _id: &PackId) -> Result<Vec<ToolInfo>, Error> {
+        Ok(Vec::new())
+    }
+
     /// Returns optional UTF-8 Markdown documenting the Pack's Lua or native
     /// prelude (with headings starting at `#`), or `Ok(None)` when unset.
     ///

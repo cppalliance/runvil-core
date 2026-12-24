@@ -15,10 +15,7 @@ futures-util.workspace = true
 # Shared broker vocabulary (`InferenceBroker`, `OfflineBroker`, `PieceSink`,
 # and `Delta`).
 runvil-types.workspace = true
-# The `PluginReport` that a `Host` keeps for each Plugin its builder
-# names, the functions that load a Plugin of the C contract, the
-# `HostResources` those Plugins are offered, and the function that makes
-# the report of a Rust Plugin.
+# Shared loads, Host attachments, run handles and installation reports.
 harness-plugin-loader.workspace = true
 # The Plugin contract: the registry a Host's Plugins fill, the `PackInfo`
 # values it holds, the Pack objects they build, and the context each call
@@ -37,6 +34,8 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Linked fixture exercising the C contract through the real loader.
+runvil-plugin-sdk.workspace = true
 # The suites drive runs on tokio's test runtime, pace performers with its
 # clock, and gate them with its semaphore and channels.
 tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }

@@ -22,7 +22,9 @@ use runvil_plugin::{
 };
 use serde_json::{Value, json};
 
-use super::{BUILTIN, Builtin, Packs, RunPacks};
+use super::{
+    BUILTIN, Builtin, Creation, HostAttachments, HostResources, Made, PackSet, PluginRuns, RunPacks,
+};
 
 #[path = "packs-tests-linked.rs"]
 mod linked;
@@ -148,7 +150,7 @@ fn name(text: &str) -> PackId {
     PackId::parse(text).unwrap()
 }
 
-fn host(packs: &[(PackInfo, Value)]) -> Packs {
+fn host(packs: &[(PackInfo, Value)]) -> PackSet {
     host_with(
         packs
             .iter()
@@ -157,12 +159,12 @@ fn host(packs: &[(PackInfo, Value)]) -> Packs {
     )
 }
 
-fn host_with(packs: Vec<(PackInfo, Factory)>) -> Packs {
+fn host_with(packs: Vec<(PackInfo, Factory)>) -> PackSet {
     let mut registry = PackRegistry::new();
     for (info, factory) in packs {
         registry.insert(info, factory).unwrap();
     }
-    Packs::new(registry)
+    PackSet::new(registry, &[])
 }
 
 fn source(frontmatter: &str) -> String {
@@ -190,20 +192,48 @@ fn linking(own: &str, linked: &[(&str, &str)]) -> Prompt {
     Prompt::parse(&finder, "prompt").unwrap()
 }
 
-fn begin(host: &Packs, mut failures: BTreeMap<&'static str, String>, prompt: &Prompt) -> RunPacks {
-    let (mut made, unresolved) = host.make(prompt, false);
+fn make<'a>(
+    host: &'a PackSet,
+    prompt: &Prompt,
+    has_user: bool,
+) -> (Vec<Made<'a>>, BTreeMap<PackId, Option<String>>) {
+    host.make(
+        prompt,
+        has_user,
+        &mut Creation {
+            attachments: &HostAttachments::default(),
+            resources: &HostResources::new(),
+            wrapper: None,
+            runs: PluginRuns::default(),
+        },
+    )
+}
+
+fn begin(
+    host: &PackSet,
+    mut failures: BTreeMap<&'static str, String>,
+    prompt: &Prompt,
+) -> RunPacks {
+    let (mut made, unresolved) = make(host, prompt, false);
     for item in &mut made {
         if let Some(reason) = failures.remove(item.info.fqn) {
             item.pack = Err(reason);
         }
     }
-    RunPacks::snapshot(prompt, made, unresolved)
+    RunPacks::snapshot(prompt, made, unresolved, PluginRuns::default())
 }
 
-fn snapshot(host: &Packs, prompt: &Prompt) -> Option<RunPacks> {
-    host.snapshot(prompt, false, &CancelHandle::new())
-        .now_or_never()
-        .flatten()
+fn snapshot(host: &PackSet, prompt: &Prompt) -> Option<RunPacks> {
+    host.snapshot(
+        prompt,
+        false,
+        &CancelHandle::new(),
+        &HostAttachments::default(),
+        &HostResources::new(),
+        None,
+    )
+    .now_or_never()
+    .flatten()
 }
 
 fn snapshot_ids(run: &RunPacks) -> Vec<String> {
@@ -214,11 +244,11 @@ fn snapshot_ids(run: &RunPacks) -> Vec<String> {
         .collect()
 }
 
-fn catalog_ids(host: &Packs, prompt: &Prompt) -> Vec<String> {
+fn catalog_ids(host: &PackSet, prompt: &Prompt) -> Vec<String> {
     snapshot_ids(&begin(host, BTreeMap::new(), prompt))
 }
 
-fn usable(host: &Packs, prompt: &Prompt) -> Vec<String> {
+fn usable(host: &PackSet, prompt: &Prompt) -> Vec<String> {
     let run = begin(host, BTreeMap::new(), prompt);
     run.roster
         .into_iter()
@@ -320,14 +350,14 @@ fn snapshot_roster_instance_isolation_and_user_pack_gate_hold() {
 
     // Only a run with `has_user = true` holds `runvil/user` usable.
     for p in [prompt(""), prompt("uses:\n  - user\n")] {
-        let (made_t, unres_t) = host.make(&p, true);
-        let run_t = RunPacks::snapshot(&p, made_t, unres_t);
+        let (made_t, unres_t) = make(&host, &p, true);
+        let run_t = RunPacks::snapshot(&p, made_t, unres_t, PluginRuns::default());
         assert_eq!(
             run_t.roster.get(&name("user")),
             Some(&usable_from("runvil"))
         );
-        let (made_f, unres_f) = host.make(&p, false);
-        let run_f = RunPacks::snapshot(&p, made_f, unres_f);
+        let (made_f, unres_f) = make(&host, &p, false);
+        let run_f = RunPacks::snapshot(&p, made_f, unres_f, PluginRuns::default());
         assert_eq!(
             run_f.roster.get(&name("user")),
             Some(&unavailable_for("this run has no user"))
@@ -381,9 +411,13 @@ fn factory_refusals_and_panics_in_factory_tools_or_ready_contain_per_run_without
             },
         )
         .unwrap();
-    let flaky_host = Packs::new(registry);
+    let flaky_host = PackSet::new(registry, &[]);
     let declares = prompt("uses:\n  - acme/flaky\n");
-    assert!(flaky_host.check_declared(&declares).is_ok());
+    assert!(
+        flaky_host
+            .check_declared(&declares, &HostAttachments::default())
+            .is_ok()
+    );
     let first = snapshot(&flaky_host, &declares).unwrap();
     assert_eq!(
         first.roster.get(&name("flaky")),
@@ -419,7 +453,7 @@ fn factory_refusals_and_panics_in_factory_tools_or_ready_contain_per_run_without
         },
     )
     .unwrap();
-    let p_host = Packs::new(reg2);
+    let p_host = PackSet::new(reg2, &[]);
     let p_decl = prompt("uses:\n  - acme/pending\n");
     assert!(snapshot(&p_host, &p_decl).is_some());
     assert!(snapshot(&p_host, &p_decl).is_none());
@@ -444,7 +478,7 @@ fn factory_refusals_and_panics_in_factory_tools_or_ready_contain_per_run_without
             },
         )
         .unwrap();
-        let h = Packs::new(reg);
+        let h = PackSet::new(reg, &[]);
         let decl = prompt("uses:\n  - acme/brittle\n");
         let run = snapshot(&h, &decl).expect("snapshot catches panic");
         assert_eq!(

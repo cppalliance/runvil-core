@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness_client::TokioTimer;
 use runvil::harness::{FindTextPrompt, MemoryRecorder, OfflineBroker};
-use runvil::{Harness, Host, RunSetup};
+use runvil::{Harness, Host, PluginSet, RunSetup};
 use runvil_plugin_sys::{
-    RV_API_MAJOR, RV_API_MINOR, RV_ERR_UNSUPPORTED, RV_INTEGER, RV_OK, RV_PACK_DELETE, RV_PACK_NEW,
-    RV_PACK_OPEN, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RvCall, RvCx, RvFunctionInfo, RvLoadArgs,
-    RvLua, RvMethod, RvPackInfo, RvPackOpenArgs, RvPluginInfo, RvStatus, RvStr, RvUserdataType,
-    RvValue,
+    RV_API_MAJOR, RV_API_MINOR, RV_ERR_UNSUPPORTED, RV_HOST_ATTACH, RV_HOST_DETACH, RV_INTEGER,
+    RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_OPEN, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
+    RV_RUN_BEGIN, RV_RUN_END, RvCall, RvCx, RvFunctionInfo, RvLoadArgs, RvLua, RvMethod,
+    RvPackInfo, RvPackOpenArgs, RvPluginInfo, RvStatus, RvStr, RvUserdataType, RvValue,
 };
 
 static UD_DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -160,7 +160,8 @@ unsafe extern "C" fn native_prelude_entry(call: *mut RvCall) -> RvStatus {
             call.plugin = ptr::without_provenance_mut(0x10);
             RV_OK
         }
-        RV_PLUGIN_UNLOAD | RV_PACK_DELETE => RV_OK,
+        RV_HOST_ATTACH | RV_HOST_DETACH | RV_RUN_BEGIN | RV_RUN_END | RV_PLUGIN_UNLOAD
+        | RV_PACK_DELETE => RV_OK,
         RV_PACK_NEW => {
             call.pack_run = ptr::without_provenance_mut(0x20);
             RV_OK
@@ -274,16 +275,17 @@ assert(not ok, 'top-level native prelude table must be sealed')
 return tostring(native_kit.double(21)) .. ':' .. tostring(native_kit.box(10)) .. ':' .. native_kit.from_lua
 ```
 ";
-    let host = Host::builder(FindTextPrompt::new("prompt.md", source))
+    let (plugins, reports) = PluginSet::builder()
         .with_plugin(native_prelude_entry)
         .build();
     assert!(
-        host.plugin_reports()
-            .iter()
-            .all(|r| r.failures().is_empty()),
-        "plugin load failed: {:?}",
-        host.plugin_reports()
+        reports.iter().all(|r| r.failures().is_empty()),
+        "Plugin load failed: {reports:?}"
     );
+    drop(reports);
+    let host = Host::builder(FindTextPrompt::new("prompt.md", source))
+        .with_plugins(plugins)
+        .build();
     let prompt = host.parse("prompt.md").expect("prompt parses");
     let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), OfflineBroker, TokioTimer);
     let report = Harness::new(Arc::clone(&host), prompt, setup)

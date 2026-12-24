@@ -11,11 +11,13 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
+use harness_plugin_loader::HostResources;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::Round;
 use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ModelRole};
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, Run, RunLimits, RunParams, RunSeed};
+use runvil_plugin::{Pack, PackId};
 
 use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
 use crate::host::Host;
@@ -136,6 +138,10 @@ impl IntoShared<dyn Timer> for Arc<dyn Timer> {
 /// the round `Dropped`.
 pub type HostSink = Arc<dyn Fn(Round, Delta) + Send + Sync>;
 
+/// Decorates each successfully created application Pack once, before
+/// readiness. The Harness makes its built-ins directly.
+pub type PackWrapper = Arc<dyn Fn(&PackId, Arc<dyn Pack>) -> Arc<dyn Pack> + Send + Sync>;
+
 /// Everything one run gets on top of its Host. The launcher builds one
 /// per run, and the Harness reads each field once and keeps it for the
 /// run.
@@ -151,6 +157,10 @@ pub struct RunSetup {
     /// and one more for each prompt the run executes, which no setup fills
     /// and no report hands back.
     pub vfs: VfsRef,
+    /// Per-execution replacement for the Host's resource defaults.
+    pub resources: Option<HostResources>,
+    /// Per-execution decorator, for example a recording session.
+    pub pack_wrapper: Option<PackWrapper>,
     /// The model id the user selected, if any.
     pub selected_model: Option<ModelId>,
     /// Per-role model overrides mapped onto [`ModelRole`]. Any role omitted
@@ -215,6 +225,8 @@ impl RunSetup {
             broker: broker.into_shared(),
             timer: timer.into_shared(),
             vfs: VfsRef::default(),
+            resources: None,
+            pack_wrapper: None,
             selected_model: None,
             role_models: BTreeMap::new(),
             args: "{}".to_owned(),
@@ -225,6 +237,20 @@ impl RunSetup {
             seed: None,
             stops: Vec::new(),
         }
+    }
+
+    /// Replaces the Host's resources for this execution, even when empty.
+    #[must_use]
+    pub fn resources(mut self, resources: HostResources) -> Self {
+        self.resources = Some(resources);
+        self
+    }
+
+    /// Sets the decorator for this execution's application Packs.
+    #[must_use]
+    pub fn pack_wrapper(mut self, wrapper: PackWrapper) -> Self {
+        self.pack_wrapper = Some(wrapper);
+        self
     }
 
     /// Sets the filesystem the run's tool calls work in.
@@ -317,6 +343,8 @@ impl fmt::Debug for RunSetup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunSetup")
             .field("vfs", &self.vfs)
+            .field("resources", &self.resources)
+            .field("pack_wrapper", &self.pack_wrapper.is_some())
             .field("selected_model", &self.selected_model)
             .field("role_models", &self.role_models)
             .field("args", &self.args)
@@ -616,7 +644,7 @@ async fn resolve_run_models(
     Ok((resolved, catalog))
 }
 
-/// Makes the run's Packs from `host.packs` and snapshots them once each
+/// Makes the run's Packs from the Host's set and snapshots them once each
 /// is ready, and builds the `Run` over `params` under `setup.limits`.
 ///
 /// Returns `None` when `cancel` fires before or during the ready wait so
@@ -630,7 +658,18 @@ async fn prepare(
     catalog: ModelCatalog,
     cancel: &CancelHandle,
 ) -> Option<(Run, RunPacks)> {
-    let mut packs = host.packs.snapshot(&prompt, setup.has_user, cancel).await?;
+    let mut packs = host
+        .plugins
+        .packs
+        .snapshot(
+            &prompt,
+            setup.has_user,
+            cancel,
+            &host.attachments,
+            setup.resources.as_ref().unwrap_or(&host.resources),
+            setup.pack_wrapper.as_ref(),
+        )
+        .await?;
     let params = params
         .with_cancel(cancel.clone())
         .with_limits(setup.limits)

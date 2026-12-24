@@ -1,6 +1,6 @@
 # The Harness and the Host API: design decisions
 
-This page covers the `runvil` crate, `Host`, `RunSetup`, one Harness for each run, the effect loop, inference brokers, the timer, what a Host hands a Rust Plugin, the resources a Host offers the Plugins of the C contract, the recorder and run events, the run inbox from the Host's side, and stop and cancel. A Host is an application that runs prompts, and it depends on one crate, `runvil`. At startup it builds one `Host` through `Host::builder`, from a prompt finder and the Plugins that supply its Packs. For each run it fills a `RunSetup` with a recorder, an inference broker, a timer, a file system, and the run's settings, and creates one `Harness`. `Harness::run` is one future. It steps the Engine, performs each effect, writes every event, effect, and answer to the recorder, and returns a `RunReport`. A `RunControl` sends messages to the run, stops the work in flight, or cancels the run.
+An application can share one `PluginSet` across Hosts. Each `Host` has its own Plugin attachments, default prompt finder and resource policy. For each execution the application supplies a `RunSetup` and creates one `Harness`. `Harness::run` steps the Engine, performs each effect, records every event, effect and answer, and returns a `RunReport`. A `RunControl` sends messages to the run, stops work in flight or cancels the run.
 
 ## 1. The layers and the `runvil` crate
 
@@ -16,11 +16,11 @@ A prompt file names a model by a role, such as `strong`, and a set of tools by a
 
 ### A Host depends on one crate, `runvil`
 
-`runvil` re-exports the Harness, the Engine items a Host reads and builds, and the Rust Plugin API. `Harness`, `Host`, `HostBuilder`, `RunSetup`, `RunReport`, and `RunControl` are at the crate root, and the rest of the Harness is in `runvil::harness`, which includes the `PluginReport` of each step that loads Plugins, the `HostResources` a Host offers them, the stock prompt finders, and the stock offline broker. `runvil::plugin` has the Rust Plugin API of the crate `runvil-plugin`, such as `PackRegistry`, `Pack`, and `PackFactory`. The types of the C contract are in `runvil-plugin-sys`, outside `runvil`. Each re-export is at one path.
+`runvil` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `PackWrapper`, `RunReport` and `RunControl` at the crate root. `runvil::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources`, the stock prompt finders and the offline broker. `runvil::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
 
-A Host names its Plugins on the builder. A Rust Plugin is a function, and the Host names it with `with_rust_plugin`. The Plugin `plugin-mcp` is a Rust function named `install`, and the function that the Host names calls it with the registry, the Host's list of MCP servers, and the handle of the Host's tokio runtime. A Plugin that follows the C contract is named by where it is: `with_plugin_dir` names each library Plugin of a directory, `with_plugin_file` names the library Plugin in one file, and `with_plugin` names a Plugin that is compiled into the Host, by its entry point. `with_resources` gives the builder the Host's `HostResources`, and every tool call of a Plugin of the contract is lent them, beside the call's origin and the requesting round's model (see Inference, the clock, and what a Host hands its Plugins). The `Host` keeps a `PluginReport` for each step that names a Plugin, which holds the Plugins that loaded and each failure.
+`PluginSet::builder()` accepts a Rust installer with `with_rust_plugin`, a linked C entry point with `with_plugin`, and libraries with `with_plugin_file` or `with_plugin_dir`. To reuse a load in another set, pass `with_loaded_plugin` a handle from `PluginSet::plugins()`, `load_plugin` or `load_plugin_file`. The new set checks the same Pack descriptors in its own installation order without reopening the library or repeating the load.
 
-The facade keeps `insert_plugin_dir`, a function of the loader, which fills a `PackRegistry` and returns a `PluginReport` directly (reporting an unreadable directory as a `directory` failure and recording per-file metadata failures without stopping sibling libraries, matching `HostBuilder::with_plugin_dir`). It is for code that fills a registry apart from a `Host`, such as a tool that lists what a Plugin directory holds.
+For a standalone `PackRegistry`, `insert_plugin_dir` returns a `PluginReport` and leaves the accepted factories holding the loads. Each factory invocation gets its own attachment and Plugin run.
 
 The owner's goal: "I want the outside world to only see one runvil crate, not runvil-\*."
 
@@ -42,13 +42,13 @@ A Host's own parts may still need a runtime: the docs of `GatewayBroker` and of 
 
 ## 2. `Host`, `RunSetup`, and one Harness per run
 
-### A Host builds one `Host` at startup, through `Host::builder`, and one `RunSetup` for each run
+### Hosts can share a Plugin set and keep separate attachments
 
-`Host::builder(prompts)` takes the Host's prompt finder and returns a builder. A `with_` method of the builder names one Plugin, or sets the resources that the Host offers its Plugins, and `build()` installs the Plugins in the order written, keeps one report for each, and returns the `Host` inside an `Arc`. The fields of `Host` are private, so `build()` is the one way to get a `Host`. `RunSetup` is a struct of public fields that the Host fills for each run.
+`PluginSetBuilder::build` returns an immutable `Arc<PluginSet>` and separate installation reports. The set keeps every distinct load alive, even between Hosts and even for a Plugin that contributes zero Packs. `Host::builder(prompts).with_plugins(plugins).build()` returns an `Arc<Host>` using that set. Its `plugin_reports()` slice is empty because the application received the reports at installation.
 
-A `Host` lives inside an `Arc` because every run shares it: `Harness::new` takes the `Arc`, and `Host::parse` only reads. Its Packs are fixed when `build()` returns, so the `uses:` check of a parse and the Packs of a later run agree.
+By default `Host::builder(prompts)` builds a private set with the Harness built-ins, `runvil/subagents` and `runvil/user`. Direct installation steps on `HostBuilder` add to that private set, and `Host::plugin_reports()` returns their reports. Switching modes replaces the selection: `with_plugins` discards queued steps, and a subsequent direct installation starts a fresh private set.
 
-`Host` contains what a parse reads and what every run shares. `RunSetup` contains what one run uses, which includes the services a run waits on: the recorder, the broker, and the timer.
+Each Host attempts one attachment per distinct loaded Plugin. A refusal makes that Plugin's Packs unavailable on this Host alone. `Host::packs` and `Host::help` still describe the set, so an application can inspect what was installed separately from what this Host can run.
 
 ### `Harness::new` takes the `Host`, a parsed `Prompt`, and the `RunSetup`, and `run` consumes the Harness
 
@@ -56,9 +56,9 @@ A `Host` lives inside an `Arc` because every run shares it: `Harness::new` takes
 
 ### `Host::parse` parses the prompt before a run exists, and a parse failure returns to the caller unrecorded
 
-`Host::parse(name)` calls `Prompt::parse` with the Host's `PromptFinder`, which parses the named prompt and every prompt that the `prompts:` lists reach from it ([The Engine](engine.md)). It then checks the `uses:` list of each of those prompts against the installed Packs. It returns the parse error unchanged, or a `RequirementsUnmet` error that names each declared Pack that the Host lacks or that a Plugin inserted as unavailable. The line of a Pack that only a linked prompt declares starts with that prompt's name, as in `- review.md: web is unavailable: runvil/web is not installed`. A parse failure is unrecorded: the recorder's first call for a run is `begin_run`, inside `Harness::run`.
+`Host::parse(name)` uses the Host's default `PromptFinder`. `Host::parse_with(finder, name)` uses the request's finder for the root and every prompt its `prompts:` lists reach. Concurrent requests can resolve the same names in different directories on one Host. Both methods return finder and syntax errors unchanged. The recorder starts later, inside `Harness::run`.
 
-Only a Rust `install` inserts a Pack as unavailable. The loader drops every Pack of a contract Plugin whose load fails, so `Host::parse` reports each of them with the text `is not installed`, and the reason is in the Host's `plugin_reports()`.
+Both methods check every `uses:` list against the set and this Host's attachments. `RequirementsUnmet` lists missing Packs, entries installed as unavailable and attachment refusals. A linked prompt's name identifies its requirement, as in `- review.md: web is unavailable: runvil/web is not installed`. A failed load leaves its Packs uninstalled; the installation report gives the cause.
 
 ### `Host::parse` returns the prompt behind an `Arc`, and every run of the prompt shares it
 
@@ -68,7 +68,7 @@ A parsed prompt is shared because a run only reads it. One parse compiles every 
 
 ### A prompt that lists other prompts needs a finder that serves each listed name
 
-The Harness calls the Host's finder only inside `Host::parse`. One parse finds the named prompt and then each prompt that the `prompts:` lists reach, so the finder has to serve every one of those names. A listed name that the finder lacks fails the parse, and the failure is placed on the `prompts:` line of the prompt that lists the name.
+A missing link fails the parse at the `prompts:` line that names it. The stock finders can block on file reads, so discovery finishes before the run's future exists.
 
 `runvil::harness` has stock finders. `FindTextPrompt` serves one prompt from text, and `FindFilePrompt` serves one from a file. Each fails a find for any other name with the code `not_found` and the message `no prompt named {name}`, so the two fit a prompt that lists at most itself. `PromptSet` serves the prompts that a Host inserts as text, as files, and as directories, each file of a directory under its file name, such as `greet.md`. A Host whose prompts execute each other therefore gives its `Host` a `PromptSet`, or a finder of its own that serves each name.
 
@@ -76,13 +76,13 @@ The Harness calls the Host's finder only inside `Host::parse`. One parse finds t
 
 A run that has started holds its parsed prompt and every prompt that one links, and an `execute` runs one of those. `PromptSet::rescan` lists the set's directories again, which affects what later parses find and leaves every run in progress as it is.
 
-Every find happens in `Host::parse` because a stock finder reads a file with a blocking call, and a parse runs before the run's future exists. The rule holds for a prompt that executes others because the parse has read them all.
-
 ### `RunSetup::new` takes the recorder, the broker, and the timer, and every other field has a default
 
 `RunSetup::new(recorder, broker, timer)` sets the required fields.
 Every other field starts at a default: an empty in-memory file system in `vfs`, no selection in `selected_model`, the empty object `{}` in `args`, the default `RunLimits` in `limits`, 10 in `max_tool_calls_in_flight`, `false` in `has_user`, no callback in `streaming`, no seed in `seed`, so the Harness draws one, and no stops in `stops`.
-The default limits include 24 loop rounds and 8 concurrent tasks.
+The default limits include 24 loop rounds and 8 concurrent tasks. `role_models` starts empty. Both `resources` and `pack_wrapper` default to `None`, so the run inherits the Host's resources and uses each Pack directly.
+
+`RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. `RunSetup::pack_wrapper` wraps each successfully created application Pack once before `ready`, leaving the built-ins alone. This lets each execution use its own journal session while sharing a Host.
 
 `RunSetup::new` takes each service in the form in which the Host holds it: the service itself, an `Arc` of it, or an `Arc<dyn ..>` of its trait. A run shares each service, so the setup holds each one inside an `Arc`. `RunSetup::new` puts a service that arrives by itself into a new `Arc`, and it keeps an `Arc` that the Host hands over as it is. A Host that reads its recorder after the run therefore keeps a handle and hands over a clone of it, and the Host and the run hold the same recorder. The trait `IntoShared` names the forms, so a function of the Host takes a service in the same way.
 
@@ -128,7 +128,9 @@ A Host passes back only a seed that the Harness drew, because a seed it makes up
 
 ### The Harness waits for each Pack's `ready`, and a run that fails its start checks ends at the first step
 
-Before the first step the Harness creates the run's Pack instances and awaits every instance's `ready` together, until all resolve or the Host cancels the run. Each Pack bounds its own `ready`, because a timeout in the Harness would be a policy that belongs to each Pack. `ready` is a method of the Rust trait `Pack`, and its default resolves at once. The C contract omits a readiness call, so a Pack of a contract Plugin is ready when `RV_PACK_NEW` returns, and the Packs that ship keep the default.
+The Harness begins a Plugin run at the first eligible Pack of each attached Plugin. That Plugin's Packs share the result, including a refusal, for this execution. Concurrent executions of the same `Arc<Prompt>` each get fresh Plugin runs and Pack instances.
+
+Before the first step the Harness awaits every instance's `ready` together, until all resolve or the Host cancels the run. Each Pack bounds its own `ready`, because a timeout in the Harness would be a policy that belongs to each Pack. The Rust default resolves at once. A contract Pack is ready when `RV_PACK_NEW` returns.
 
 The run's first step checks the run's requirements. For a shortfall, such as a Pack whose factory refused this run, it ends the run with a `RequirementsUnmet` error that lists every gap. A cancel raised before or during the `ready` wait ends the run canceled before the Engine starts, dropping the Pack instances without calling `tools` and keeping any queued early messages in `unread`, the same way a cancel during model resolution does. [The Engine](engine.md) lists the checks.
 
@@ -214,33 +216,27 @@ The timer is in `harness-gateway-client` because `runvil` excludes tokio, and th
 
 ### The Host hands a Rust Plugin what its Packs need as the arguments of `install`
 
-A Rust Plugin is a function named `install` that inserts its Packs into the Host's `PackRegistry`. The signature of `install` is its own: it takes the registry and whatever else its Packs need from the Host, as plain arguments, and a Pack factory stores what its instances need. `plugin_mcp::install` takes the Host's list of MCP servers and the handle of the Host's tokio runtime. The Host names the Plugin on the builder with `with_rust_plugin`, as a function that is lent the registry and passes those arguments, as in `with_rust_plugin(move |packs| plugin_mcp::install(packs, servers, runtime))`. `build()` makes the registry and calls each such function in the order written. A function that returns an error leaves the `Host` built: the error is the one failure of that Plugin's report, and each Pack that the function inserted before the error stays. A contract Plugin is handed JSON values, the Host's resources (see the next entry), because a Rust object stays on the Host's side of the C contract. The bashkit Plugin and the web Plugin therefore each own a tokio runtime.
+A Rust Plugin's `install` takes a `PackRegistry` and whatever its Packs need as plain arguments, as in `with_rust_plugin(move |packs| plugin_mcp::install(packs, servers, runtime))`. The set's builder calls the installer once. Its factories share those arguments across the Hosts using the set.
 
 A plain argument is enough because a Rust Plugin is compiled into the Host and shares the Host's Rust types, and the compiler checks that the Host passes each argument. [Tools and Packs](tools-and-packs.md) covers a Pack's side.
 
-### The Host fills one `HostResources`, and each tool call of a contract Plugin is lent them as text
+### The Host authorizes resources for each execution
 
-`HostResources` holds what a Host offers the Plugins it loads through the C contract: JSON values under names of two segments, a vendor and a name, such as `runvil/web-search`. A Host makes one with `HostResources::new`, offers each resource with `provide(name, read)`, and passes the whole to the builder with `with_resources`. `read` is a function that returns the resource's value, or nothing when the Host has none to offer right now. `provide` refuses a name that is not a vendor and a name, and a name that is offered already, with an `InvalidValue` error that names it. A Host that loads nothing through the contract, or offers nothing, leaves `with_resources` out, and the builder then offers an empty one.
+`HostBuilder::with_resources` sets the Host's defaults for contract Plugins. The defaults start empty and belong to the Host, so Hosts sharing a load can authorize different resources. `HostResources::provide(name, read)` registers a reader for a JSON value under a vendor and name, such as `runvil/web-search`. An invalid or duplicate name returns `InvalidValue`.
 
 The Harness calls each `read` when a tool call of a contract Plugin starts, on the task that polls the run, so `read` returns at once. The call is lent the JSON text of one object that holds each value under its name, and every step of the call is lent that same text. A `read` that returns nothing leaves its resource out of that call, and a `read` that panics ends that one call as any panic in a call does. A clone of a `HostResources` shares the functions, and its `Debug` lists the names and leaves the values out, because a value can hold a key.
 
 A resource is read when a call starts so that a Host whose value changes has nothing more to do: the next call reads the new value, and no task of the Host hands changes on. `provide` takes a function alone, because a value that stays the same is a function that returns it. A resource is a JSON value because that is what crosses the contract: a Plugin in any language reads the text, where a Rust object would stay on the Host's side. [Tools and Packs](tools-and-packs.md) covers a Plugin's side.
 
-### `build()` loads every Plugin in the order written, and the `Host` keeps one report for each step
+### Each installation step returns a report independent of the load
 
-Each `with_` method of the builder stores one step, and `build()` does the work. It makes an empty registry and runs the steps in the order written, the Rust Plugins among them. The first Plugin that inserts a Pack id therefore keeps it, whatever kind of Plugin it is, and the order of the Host's source text is the order of the installs.
+`PluginSetBuilder::build` runs steps in order. The first accepted registration keeps its Pack id, including an entry installed as unavailable. A refusal leaves accepted Packs in place and later steps still run. The application decides whether to use the resulting set.
 
-Each step that names a Plugin makes exactly one `PluginReport`, and `Host::plugin_reports()` returns them in the order written, so the third report belongs to the third such step. `with_resources` names no Plugin and makes no report. It applies to every Plugin of the contract that the builder loads, wherever in the chain it stands, because the loads happen in `build()`. A second call replaces the first.
+Each `PluginReport` owns the name, version and source of each successful contract Plugin and the step's errors. A rejected Pack appears as a failure alongside its Plugin's metadata. A Rust installer reports any error it returned. Discarding reports immediately or keeping them past teardown leaves the lifetime of every Plugin unchanged.
 
-Every kind of Plugin is reported in one way. A Plugin of the contract that loaded is in the report of its step, whether it came from a directory, from a file, or from an entry point. A library that did not load, an entry point that refused, and a Pack that the registry refused are each one failure of that report, and the Plugin of a refused Pack stays in it. The report of a Rust Plugin holds no Plugin, and the error that its function returned is its one failure. A directory that cannot be read is the one failure of its step, a `PluginLoadFailed` error with the reason `directory` and the directory as its path. After a failure, `build()` continues with the next step and returns the `Host`. A Host that must not start with a failed Plugin reads the reports and decides.
-
-A path is read when `build()` runs, so a relative directory or file resolves against the working directory of that moment. Each step is one call of the loader. A Plugin name is therefore unique within one directory, and two steps may each load a Plugin of the same name. The registry then refuses the Packs of the second one, and each refusal is a failure.
-
-The `Host` holds each Plugin that it loaded, through the reports, so a Plugin that inserted no Pack stays loaded for as long as the `Host` lives. `build()` also logs each report through `tracing` as it makes it: each loaded Plugin at the info level, and each failure at the warn level. A Host with a `tracing` subscriber therefore sees a load that failed, even when it never reads the reports.
+Relative paths resolve at build time. A directory step tries libraries in file-name order, accepts the first successful load of each Plugin name and reports individual failures while continuing with the rest. An unreadable directory produces one `PluginLoadFailed` with reason `directory`. Separate steps may load the same Plugin name.
 
 `build()` runs foreign code. Opening a library runs its initialization code, and Rust cannot check that an entry point follows the C contract. A Host therefore names only libraries and entry points that it trusts.
-
-The builder is a description because a Host then states all of its Plugins in one place and in one order, and the Harness installs them in one pass. The `Host` keeps the reports because the Plugins and the failures belong to the `Host` that was built from them: an application reads them from the object it already holds, and no second value has to be kept alive beside it.
 
 ### A Host offers the Gateway to contract Plugins with `provide_gateway_resources`
 
@@ -377,9 +373,9 @@ The default of `record_stop` does nothing, so a recorder that only stores record
 
 `CancelHandle::child()` returns a handle that its parent also cancels. A caller of the Engine can give each of several runs a child of one parent, so that one cancel of the parent ends them all. The Harness creates one handle for each run. Every task of a run shares the run's handle, so the handle cancels the run as a whole, and the owner of a single task stops it with `tasks.cancel`.
 
-### `Host::help` synthesizes Markdown documentation on the cold path
+### `PluginSet::help` works before a Host attaches
 
-`Host::help` renders Markdown for any slice of `HelpScope` values (`Index`, `All`, `Engine`, or `Topic`), defaulting an empty slice to `Index`. The Engine supplies its language overview and built-in global docs under the synthetic `engine` scope (`engine/language` and `engine/<global>`), each Pack supplies full tool JSON schemas through `Pack::tools`, and Plugins supply optional Lua/native prelude Markdown and per-tool authoring notes on demand through `PackFactory::help` and `PackFactory::tool_help` (`RV_PACK_HELP` across the C contract). Normal prompt runs copy no help bytes and leak no help text onto the heap, and headings inside Pack, Engine, and tool Markdown shift down cleanly into the synthesized document without modifying fenced code blocks.
+`PluginSet::help` renders Markdown for `HelpScope::Index`, `All`, `Engine` or `Topic`. An empty request returns the index. `Host::help` delegates to the same set. Pack prose, generic tool schemas and per-tool notes come from the loaded Plugin or Rust factory. Help works even if execution would be refused because it skips attachment, run setup, Pack creation, model selection and rendering. [Tools and Packs](tools-and-packs.md) describes the metadata queries.
 
 ## 7. Planned work
 
@@ -394,4 +390,4 @@ Each of these items is still to be built.
 - **More for a Host to hand its Packs.** Secrets, a schedule, a model client for Packs, and the parent environment of a sub-run. Today a library Plugin is lent the Host's resources, such as the Gateway's web search, which a shipped Pack reads.
 - **One Plugin API.** `mcp` as a Plugin that follows the C contract, which a Host names with `with_plugin`, and with it contract functions for configuration, an unavailable Pack with its reason, and the origin of a call, and something in place of the runtime handle that the Host passes to `install`. Today the Plugin is a Rust function named `install`, compiled into the Host, which takes its list of servers and the Host's runtime handle as arguments ([Tools and Packs](tools-and-packs.md)).
 - **Approvals.** An approval as an effect of its own, with the dialog in the Host. Today the effect kinds are `Chat`, `Render`, `ToolCall`, `Vfs`, and `Timer`. When the `Policy` of `RunSetup.vfs` returns `Ask` for a file operation of a tool call, the file system refuses it with `VfsError::ApprovalRequired`, and a store operation passes the `Policy` by.
-- **Requirement gaps before a run.** A call that returns every gap as data before a run exists. Today `Host::parse` reports missing Packs, and every other gap ends a run with a `RequirementsUnmet` error.
+- **Requirement gaps before a run.** A call that returns every gap as data before a run exists. Parsing checks installation and attachment; execution checks the requirements that depend on the run.

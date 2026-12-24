@@ -92,9 +92,9 @@ The fixtures exist because the inline tests leave a gap: a complete document, wr
 
 The `test-support` feature of `runvil-plugin` exports a helper for one test call, which owns a tool id, a fresh in-memory file system, and an origin, and lends a `ToolContext`. The files of that context perform each request on that file system themselves and answer it at once, and they are a test's one way to it. The Rust Plugin `plugin-mcp` uses it. It exists because the dependency rules refuse a `plugin-*` crate that names the facade or the file-system crate.
 
-A Plugin that follows the C contract tests through the test support of the Plugin SDK, which the SDK's own `test-support` feature exports. It is a fake Host: it sends `RV_PLUGIN_LOAD` to the Plugin's entry point, sends `RV_PACK_NEW`, sends `RV_PACK_RENDER` for a Pack that shapes its tools, and runs one tool call to its end. It holds one file tree for the calls of a run, performs each file request of a call on that tree once the step that asked has returned, and lends the tree back, so a test reads what a call left there. The fake Host checks each call that the Plugin makes back the way the loader does, so a Plugin that passes there loads in the Harness. The `std` Plugin, the bashkit Plugin, and the web Plugin test their tools this way.
+A Plugin that follows the C contract can test its tools through the SDK's `test-support` feature. Its fake Host drives the Plugin through the entry point, checks callbacks and performs file requests on one file tree per run. A test can inspect the tree after a call.
 
-The loader's end-to-end tests load `harness-test-plugin`, a dynamic library with a private copy of the C types. The private copy proves that a library Plugin builds independently of every Runvil crate. The loader's unit tests load entry points that are compiled into the test binary, as a Host that names one with `with_plugin` does.
+The Harness exercises both linked entry points and a dynamic library with a private copy of the 0.12 C types. Counting loads, attachments, runs and Pack instances separately checks that Hosts share a load, sibling Packs share an execution and each successful scope ends once. Help queries and retained reports exercise the same load independently of execution.
 
 ## 5. Logs, traces, and dev tools
 
@@ -114,7 +114,7 @@ The journal gives a replay the original run's logical start so the prompt sees t
 
 ### The Harness reports operational problems through `tracing`, and Workshop discards those lines
 
-The Harness reports operational problems with `tracing` macros, such as the error `Pack factory panicked; the Pack is unavailable to this run` and the warning `Plugin failed` for a Plugin that failed to load. The build of a `Host` also logs each Plugin that it loaded, at the info level. Workshop lacks a `tracing` subscriber, so its process discards these lines.
+The Harness reports operational problems through `tracing`, such as the error `Pack factory panicked; the Pack is unavailable to this run`. Building a `PluginSet` logs each step's successful Plugin metadata at the info level and each failure as a `Plugin failed` warning. Attaching another Host to that set leaves installation logs unchanged. Workshop discards these lines because it lacks a `tracing` subscriber.
 
 ## 6. Planned work
 

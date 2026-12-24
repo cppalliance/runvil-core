@@ -1,16 +1,12 @@
-//! The Host's installed Packs: [`Packs`], which keeps the factory of
-//! every Pack a [`PackRegistry`] holds and of the two built-in Packs
+//! The installed Packs: [`PackSet`], which binds each accepted registration
+//! in a [`PackRegistry`] and adds the two built-in Packs
 //! (`runvil/subagents` and `runvil/user`), the pick of each run's Packs,
 //! the instance each run makes of each of them, and the snapshot each
 //! run takes of those instances.
 //!
-//! `HostBuilder::build` makes the registry and lends it to each of the
-//! Host's Plugins, which insert Packs into it, each with its
-//! factory or unavailable for a reason, and every run that declares a
-//! Pack inserted unavailable is refused naming that reason. The build
-//! then makes the Host's [`Packs`] from that registry, which
-//! adds the built-ins `runvil/subagents` and `runvil/user`, so
-//! every Host has both.
+//! `PluginSetBuilder::build` freezes the registry once. Each Host attaches
+//! once per loaded Plugin and each execution begins a fresh Plugin run
+//! lazily at that Plugin's first eligible Pack.
 //!
 //! A run's Packs are every Pack the Host installed, whatever each one's
 //! vendor and whatever the run's prompt declares under `uses:`. A declared
@@ -52,6 +48,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, join_all, select};
+use harness_plugin_loader::{Attachment, HostResources, Plugin, RunHandle};
 use runvil_engine::Prompt;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{PackToolSets, ToolCallOrigin};
@@ -64,6 +61,7 @@ use runvil_plugin::{
 };
 use serde_json::Value;
 
+use crate::harness::PackWrapper;
 use crate::performers::panic_message;
 
 /// The Packs every Host has beside the ones its Plugins inserted:
@@ -125,12 +123,66 @@ const USER: &str = "runvil/user";
 /// The reason [`USER`] is unavailable to a run with no user.
 const NO_USER: &str = "this run has no user";
 
-/// Every Pack a Host's Plugins inserted into its registry and the two
-/// built-in Packs, one per Pack id, each
-/// with its factory or the reason it was inserted unavailable. Built once,
-/// when the Host is built, and shared by every run of that Host; each run
-/// makes its own instance of each Pack it holds.
-pub(crate) struct Packs {
+/// A position in this set's Plugin list, attachment list and execution list.
+#[derive(Clone, Copy)]
+pub(crate) struct PluginSlot(pub(crate) usize);
+
+pub(crate) enum PackBinding {
+    Builtin,
+    Rust(Arc<dyn PackFactory>),
+    Plugin(PluginSlot),
+}
+
+/// The same slot indexes the load and its attachment, even on refusal.
+#[derive(Default)]
+pub(crate) struct HostAttachments(Vec<Result<Arc<Attachment>, Error>>);
+
+impl HostAttachments {
+    pub(crate) fn new(plugins: &[Arc<Plugin>]) -> Self {
+        Self(plugins.iter().map(Plugin::attach).collect())
+    }
+}
+
+#[derive(Default)]
+struct PluginRuns(Vec<Option<Result<Arc<RunHandle>, Error>>>);
+
+/// Borrow Host and request inputs only through creation. The snapshot
+/// keeps the resulting handles, including runs where every Pack refused.
+struct Creation<'a> {
+    attachments: &'a HostAttachments,
+    resources: &'a HostResources,
+    wrapper: Option<&'a PackWrapper>,
+    runs: PluginRuns,
+}
+
+impl Creation<'_> {
+    fn create(
+        &mut self,
+        binding: &PackBinding,
+        installed: &Installed,
+    ) -> Result<Arc<dyn Pack>, Error> {
+        let id = &installed.id;
+        let pack = match binding {
+            PackBinding::Builtin => return Ok(Arc::new(Builtin)),
+            PackBinding::Rust(factory) => factory.new_pack(id)?,
+            PackBinding::Plugin(PluginSlot(index)) => {
+                let host = self.attachments.0[*index].as_ref().map_err(Clone::clone)?;
+                let run = self.runs.0[*index]
+                    .get_or_insert_with(|| host.begin_run(self.resources.clone()))
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                run.new_pack(installed.info.fqn, id)?
+            }
+        };
+        Ok(match self.wrapper {
+            Some(wrap) => wrap(id, pack),
+            None => pack,
+        })
+    }
+}
+
+/// Frozen definitions shared by every Host using one Plugin set.
+pub(crate) struct PackSet {
     installed: BTreeMap<&'static str, Installed>,
 }
 
@@ -139,7 +191,7 @@ pub(crate) struct Packs {
 pub(crate) struct Installed {
     pub(crate) id: PackId,
     pub(crate) info: PackInfo,
-    pub(crate) factory: Result<Arc<dyn PackFactory>, String>,
+    pub(crate) binding: Result<PackBinding, String>,
 }
 
 /// One `uses:` entry a run reads, and the prompt that declares it.
@@ -183,11 +235,13 @@ struct Made<'a> {
     pack: Result<Arc<dyn Pack>, String>,
 }
 
-impl Packs {
-    /// Takes every Pack `packs` holds, keeping each factory for the runs
-    /// to call, warns once per Pack inserted unavailable, and adds the
-    /// two built-in Packs, which no registry holds.
-    pub(crate) fn new(packs: PackRegistry) -> Packs {
+impl PackSet {
+    /// A Rust installer can replace the registry. Match the actual factory,
+    /// never a name that might now refer to another implementation.
+    pub(crate) fn new(
+        packs: PackRegistry,
+        registrations: &[(Arc<dyn PackFactory>, PluginSlot)],
+    ) -> Self {
         let inserted = packs.into_entries().map(|(info, id, factory)| {
             // lint-allow(flattened-error): full error is logged via tracing::warn; String is stored for Clone
             let factory = factory.map_err(|error| {
@@ -199,21 +253,28 @@ impl Packs {
                 );
                 error.to_string()
             });
-            (info.fqn, Installed { id, info, factory })
+            let binding = factory.map(|factory| {
+                match registrations
+                    .iter()
+                    .find(|(original, _)| Arc::ptr_eq(original, &factory))
+                {
+                    Some((_, slot)) => PackBinding::Plugin(*slot),
+                    None => PackBinding::Rust(factory),
+                }
+            });
+            (info.fqn, Installed { id, info, binding })
         });
-        let builtin_factory: Arc<dyn PackFactory> =
-            Arc::new(|_: &PackId| Ok(Arc::new(Builtin) as _));
         let builtins = BUILTIN.into_iter().filter_map(|info| {
             let (_, name) = info.fqn.split_once('/')?;
             let id = PackId::parse(name).ok()?;
             let installed = Installed {
                 id,
                 info,
-                factory: Ok(Arc::clone(&builtin_factory)),
+                binding: Ok(PackBinding::Builtin),
             };
             Some((info.fqn, installed))
         });
-        Packs {
+        Self {
             installed: inserted.chain(builtins).collect(),
         }
     }
@@ -224,7 +285,7 @@ impl Packs {
         self.installed.values().map(|installed| &installed.info)
     }
 
-    /// Every installed Pack entry (id, metadata, and factory/reason), in FQN
+    /// Every installed Pack entry (id, metadata, and binding/reason), in FQN
     /// order, for cold-path help rendering.
     pub(crate) fn entries(&self) -> impl Iterator<Item = &Installed> {
         self.installed.values()
@@ -245,15 +306,24 @@ impl Packs {
         prompt: &Prompt,
         has_user: bool,
         cancel: &CancelHandle,
+        attachments: &HostAttachments,
+        resources: &HostResources,
+        wrapper: Option<&PackWrapper>,
     ) -> Option<RunPacks> {
         if cancel.is_canceled() {
             return None;
         }
-        let (mut made, unresolved) = self.make(prompt, has_user);
+        let mut creation = Creation {
+            attachments,
+            resources,
+            wrapper,
+            runs: PluginRuns(vec![None; attachments.0.len()]),
+        };
+        let (mut made, unresolved) = self.make(prompt, has_user, &mut creation);
         if !wait_ready(&mut made, cancel).await {
             return None;
         }
-        Some(RunPacks::snapshot(prompt, made, unresolved))
+        Some(RunPacks::snapshot(prompt, made, unresolved, creation.runs))
     }
 
     /// Picks the Packs a run of `prompt` holds and makes the run's instance
@@ -269,6 +339,7 @@ impl Packs {
         &self,
         prompt: &Prompt,
         has_user: bool,
+        creation: &mut Creation<'_>,
     ) -> (Vec<Made<'_>>, BTreeMap<PackId, Option<String>>) {
         let mut fqns = Vec::new();
         let mut unresolved: BTreeMap<PackId, Option<String>> = BTreeMap::new();
@@ -302,10 +373,10 @@ impl Packs {
             .into_iter()
             .filter_map(|fqn| {
                 let installed = self.installed.get(fqn)?;
-                let pack = match &installed.factory {
+                let pack = match &installed.binding {
                     Err(reason) => Err(reason.clone()),
                     Ok(_) if fqn == USER && !has_user => Err(NO_USER.to_owned()),
-                    Ok(factory) => new_pack(factory.as_ref(), installed),
+                    Ok(binding) => new_pack(creation, binding, installed),
                 };
                 Some(Made {
                     id: &installed.id,
@@ -323,16 +394,22 @@ impl Packs {
     ///
     /// Only a run makes a Pack, so a factory that would refuse a run is no
     /// refusal here.
-    pub(crate) fn check_declared(&self, prompt: &Prompt) -> Result<(), Error> {
+    pub(crate) fn check_declared(
+        &self,
+        prompt: &Prompt,
+        attachments: &HostAttachments,
+    ) -> Result<(), Error> {
         let mut notice = String::new();
         for Declared { entry, by } in declared(prompt) {
             let reason = match self.find(entry) {
-                Ok((_, installed)) => {
-                    let Some(reason) = installed.factory.as_ref().err() else {
-                        continue;
-                    };
-                    reason.clone()
-                }
+                Ok((_, installed)) => match &installed.binding {
+                    Err(reason) => reason.clone(),
+                    Ok(PackBinding::Plugin(slot)) => match &attachments.0[slot.0] {
+                        Ok(_) => continue,
+                        Err(error) => error.to_string(),
+                    },
+                    Ok(_) => continue,
+                },
                 Err(reason) => reason.unwrap_or_else(|| {
                     format!("{}/{} is not installed", entry.vendor(), entry.id())
                 }),
@@ -390,14 +467,14 @@ impl Packs {
     }
 }
 
-impl fmt::Debug for Packs {
+impl fmt::Debug for PackSet {
     /// Shows each installed Pack's FQN and Pack id, and whether it was
     /// inserted unavailable.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let installed = fmt::from_fn(|f| {
             let mut list = f.debug_list();
             for (fqn, installed) in &self.installed {
-                let state = if installed.factory.is_ok() {
+                let state = if installed.binding.is_ok() {
                     "installed"
                 } else {
                     "unavailable"
@@ -406,18 +483,22 @@ impl fmt::Debug for Packs {
             }
             list.finish()
         });
-        f.debug_struct("Packs")
+        f.debug_struct("PackSet")
             .field("installed", &installed)
             .finish()
     }
 }
 
-/// Calls `factory` for the run's instance of the Pack `installed` names,
+/// Creates and decorates the run's instance of the Pack `installed` names,
 /// and returns the instance or the reason the run has none. A refusal is
 /// logged at debug, and a panic is caught and logged at error.
-fn new_pack(factory: &dyn PackFactory, installed: &Installed) -> Result<Arc<dyn Pack>, String> {
+fn new_pack(
+    creation: &mut Creation<'_>,
+    binding: &PackBinding,
+    installed: &Installed,
+) -> Result<Arc<dyn Pack>, String> {
     let id = &installed.id;
-    match catch_unwind(AssertUnwindSafe(|| factory.new_pack(id))) {
+    match catch_unwind(AssertUnwindSafe(|| creation.create(binding, installed))) {
         Ok(Ok(pack)) => Ok(pack),
         Ok(Err(error)) => {
             tracing::debug!(
@@ -512,6 +593,9 @@ pub(crate) struct RunPacks {
     pub(crate) roster: BTreeMap<PackId, RosterEntry>,
     pub(crate) catalog: ToolCatalog,
     pub(crate) preludes: Vec<Prelude>,
+    // Drop after the usable Packs and preludes. Pending calls also retain
+    // their own parents through the loader's Pack handles.
+    _plugins: PluginRuns,
 }
 
 impl RunPacks {
@@ -526,6 +610,7 @@ impl RunPacks {
         prompt: &Prompt,
         made: Vec<Made<'_>>,
         unresolved: BTreeMap<PackId, Option<String>>,
+        plugins: PluginRuns,
     ) -> RunPacks {
         let mut seen = BTreeSet::new();
         let mut usable_tools: BTreeMap<&PackId, Vec<ToolInfo>> = BTreeMap::new();
@@ -597,6 +682,7 @@ impl RunPacks {
             roster,
             catalog,
             preludes,
+            _plugins: plugins,
         }
     }
 

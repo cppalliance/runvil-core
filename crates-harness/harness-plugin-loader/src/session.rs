@@ -10,8 +10,8 @@ use std::slice;
 
 use runvil_plugin::{Error, ToolInfo, ToolOutput, VfsOp};
 use runvil_plugin_sys::{
-    RV_ERR_MISUSE, RV_ERR_REFUSED, RV_MAX_LINE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN,
-    RV_PACK_RENDER, RV_PLUGIN_LOAD, RvStatus, RvStr, RvVerb,
+    RV_ERR_MISUSE, RV_ERR_REFUSED, RV_HOST_ATTACH, RV_MAX_LINE, RV_PACK_HELP, RV_PACK_NEW,
+    RV_PACK_OPEN, RV_PACK_RENDER, RV_PLUGIN_LOAD, RV_RUN_BEGIN, RvStatus, RvStr, RvVerb,
 };
 
 #[cfg(test)]
@@ -40,7 +40,7 @@ pub(crate) struct Session {
     /// The Packs `(name, description, lua_prelude)` a load inserted, in
     /// order.
     pub(crate) packs: Vec<(String, String, String)>,
-    /// The tools an `RV_PACK_NEW` or an `RV_PACK_RENDER` added, in order.
+    /// The tools a Pack creation, render or help query added, in order.
     pub(crate) tools: Vec<ToolInfo>,
     /// The Markdown help text an `RV_PACK_HELP` call supplied.
     pub(crate) help: Option<String>,
@@ -127,6 +127,14 @@ pub(crate) fn answer(
         RV_PLUGIN_LOAD => (
             "a load function was handed a ctx other than the open RV_PLUGIN_LOAD call's",
             "a load function was called outside RV_PLUGIN_LOAD",
+        ),
+        RV_HOST_ATTACH => (
+            "an attach function was handed a ctx other than the open RV_HOST_ATTACH call's",
+            "an attach function was called outside RV_HOST_ATTACH",
+        ),
+        RV_RUN_BEGIN => (
+            "a run function was handed a ctx other than the open RV_RUN_BEGIN call's",
+            "a run function was called outside RV_RUN_BEGIN",
         ),
         RV_PACK_NEW => (
             "a Pack function was handed a ctx other than the open RV_PACK_NEW call's",

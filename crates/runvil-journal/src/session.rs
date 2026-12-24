@@ -19,7 +19,8 @@ use runvil::harness::{
 use runvil::model::ModelId;
 use runvil::plugin::PackRegistry;
 use runvil::{
-    Error, Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp, ToolInfo,
+    Error, Harness, Host, PackWrapper, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp,
+    ToolInfo,
 };
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -53,6 +54,9 @@ impl Session {
 
     /// Builds a [`RunSetup`] wired to this session's recorder, broker, and timer.
     ///
+    /// For a shared [`Host`], add [`Session::pack_wrapper`] to the setup.
+    /// [`Session::harness`] installs it automatically.
+    ///
     /// # Errors
     ///
     /// Returns [`Error`] if the configured model identifier is invalid.
@@ -81,18 +85,28 @@ impl Session {
         })
     }
 
-    /// Builds a [`Harness`] wrapping `packs` and binding this session's run control.
+    /// Records and replays Pack calls and renders for one execution on a shared [`Host`].
+    ///
+    /// Pass `setup.pack_wrapper(session.pack_wrapper())` to [`Harness::new`],
+    /// then call [`Session::bind_control`] with the Harness's control before running it.
+    /// Use an unwrapped registry so the Host can serve other sessions.
+    #[must_use]
+    pub fn pack_wrapper(&self) -> PackWrapper {
+        packs::wrapper(Arc::clone(&self.shared))
+    }
+
+    /// Builds a standalone [`Harness`] from unwrapped `packs`, setting the
+    /// setup's Pack wrapper and binding this session's run control.
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if wrapping packs, parsing the prompt, or beginning the session fails.
+    /// Returns [`Error`] if parsing the prompt or binding the control fails.
     pub fn harness(
         &self,
         packs: PackRegistry,
         prompts: Arc<dyn PromptFinder>,
         setup: RunSetup,
     ) -> Result<Harness, Error> {
-        let packs = packs::wrap(&self.shared, packs)?;
         let host = Host::builder(prompts)
             .with_rust_plugin(move |registry| {
                 *registry = packs;
@@ -104,7 +118,7 @@ impl Session {
         if state.control.is_some() {
             return Err(make_recorder_error(JournalError::Begun));
         }
-        let harness = Harness::new(host, prompt, setup);
+        let harness = Harness::new(host, prompt, setup.pack_wrapper(self.pack_wrapper()));
         state.control = Some(harness.control());
         Ok(harness)
     }
@@ -112,16 +126,18 @@ impl Session {
     /// Wraps every Pack currently in `registry` so tool calls and renders
     /// participate in this session's journal recording and replay.
     ///
-    /// Pass this inside a final [`runvil::HostBuilder::with_rust_plugin`] step
-    /// after adding C-ABI library or linked Plugins so their Packs are wrapped
-    /// without disturbing the Host's plugin reports.
+    /// This binds the registry's factories to one session. Use it only for a
+    /// standalone registry, instead of [`Session::pack_wrapper`] or
+    /// [`Session::harness`]. For a shared [`Host`] or linked and library
+    /// Plugins installed by a Host builder, use [`Session::pack_wrapper`].
+    /// Their scoped registry entries refuse direct creation by a wrapper.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] if any wrapped Pack cannot be re-inserted into the registry.
     pub fn wrap_packs(&self, registry: &mut PackRegistry) -> Result<(), Error> {
         let existing = std::mem::replace(registry, PackRegistry::new());
-        *registry = packs::wrap(&self.shared, existing)?;
+        *registry = packs::wrap_registry(&self.pack_wrapper(), existing)?;
         Ok(())
     }
 

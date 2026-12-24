@@ -20,24 +20,26 @@ use std::time::Duration;
 pub(crate) use runvil_plugin::ToolInfo;
 use runvil_plugin::testing::TestCall;
 use runvil_plugin::{
-    BoxFuture, Error, Pack, PackRegistry, ToolContext, ToolFiles, ToolId, ToolOutput, VfsError,
-    VfsOp, VfsOutcome,
+    BoxFuture, Error, Pack, PackId, PackRegistry, ToolContext, ToolFiles, ToolId, ToolOutput,
+    VfsError, VfsOp, VfsOutcome,
 };
 pub(crate) use runvil_plugin_sys::{
     PluginEntry, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FILE, RV_ERR_MISUSE, RV_ERR_REFUSED,
     RV_ERR_UNSUPPORTED, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
     RV_FILE_ERROR_NOT_FOUND, RV_FILE_ERROR_OTHER, RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE,
-    RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_RENDER,
-    RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS,
-    RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_TOOL_CALL,
-    RV_TOOL_CANCEL, RvBytes, RvCall, RvFileAnswer, RvHost, RvLoadArgs, RvPackInfo, RvPackNewArgs,
-    RvPackRenderArgs, RvPluginInfo, RvResultKind, RvStatus, RvStr, RvToolCallArgs, RvToolInfo,
-    RvToolResult, RvVerb, RvWaker,
+    RV_HOST_ATTACH, RV_HOST_DETACH, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK, RV_PACK_DELETE,
+    RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD,
+    RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER,
+    RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END,
+    RV_TOOL_CALL, RV_TOOL_CANCEL, RvAttachArgs, RvBytes, RvCall, RvFileAnswer, RvHost, RvLoadArgs,
+    RvPackHelpArgs, RvPackInfo, RvPackNewArgs, RvPackOpenArgs, RvPackRenderArgs, RvPluginInfo,
+    RvResultKind, RvRunBeginArgs, RvStatus, RvStr, RvToolCallArgs, RvToolInfo, RvToolResult,
+    RvVerb, RvWaker,
 };
 use serde_json::Value;
 pub(crate) use serde_json::json;
 
-use crate::plugin::{self, HOST, HostResources, Plugin, insert_plugin};
+use crate::plugin::{self, HOST, HostResources, Plugin, PluginInfo, insert_plugin, load_plugin};
 
 /// A status no verb returns, for a fake that fails with its own code.
 pub(crate) const ODD_STATUS: RvStatus = 77;
@@ -97,6 +99,10 @@ pub(crate) extern "C" fn scripted_entry(call: *mut RvCall) -> RvStatus {
         v,
         RV_PLUGIN_LOAD
             | RV_PLUGIN_UNLOAD
+            | RV_HOST_ATTACH
+            | RV_HOST_DETACH
+            | RV_RUN_BEGIN
+            | RV_RUN_END
             | RV_PACK_NEW
             | RV_PACK_DELETE
             | RV_PACK_RENDER
@@ -141,7 +147,8 @@ pub(crate) extern "C" fn scripted_entry(call: *mut RvCall) -> RvStatus {
                 set_pack_run(call, instance(PACK_TAG));
                 add_tool(call, "tool")
             }
-            RV_PLUGIN_UNLOAD | RV_PACK_DELETE | RV_TOOL_CANCEL => RV_OK,
+            RV_PLUGIN_UNLOAD | RV_PACK_DELETE | RV_TOOL_CANCEL | RV_HOST_ATTACH
+            | RV_HOST_DETACH | RV_RUN_BEGIN | RV_RUN_END => RV_OK,
             _ => RV_ERR_UNSUPPORTED,
         }
     };
@@ -255,6 +262,7 @@ macro_rules! fake {
                         UNLOAD_STATUS.store(status as usize + 1, Ordering::SeqCst);
                         RV_OK
                     }
+                    RV_HOST_ATTACH | RV_HOST_DETACH | RV_RUN_BEGIN | RV_RUN_END => RV_OK,
                     _ => RV_ERR_UNSUPPORTED,
                 }
             }
@@ -314,6 +322,7 @@ macro_rules! pack_fake {
                         )?
                         RV_OK
                     }
+                    RV_HOST_ATTACH | RV_HOST_DETACH | RV_RUN_BEGIN | RV_RUN_END => RV_OK,
                     RV_PACK_NEW => {
                         let $new_call = call;
                         $new
@@ -365,32 +374,26 @@ pub(crate) fn insert_into(
     packs: &mut PackRegistry,
     entry: PluginEntry,
     resources: &HostResources,
-) -> Result<Arc<Plugin>, Error> {
+) -> Result<PluginInfo, Error> {
     let report = insert_plugin(packs, entry, resources);
     match report.failures().first() {
         Some(failure) => Err(failure.clone()),
-        None => Ok(Arc::clone(
-            report
-                .plugins()
-                .first()
-                .expect("a report with no failure holds its Plugin"),
-        )),
+        None => Ok(report
+            .plugins()
+            .first()
+            .expect("successful load metadata")
+            .clone()),
     }
 }
 
-/// Inserts the linked Plugin `entry` into a fresh Pack registry.
-pub(crate) fn insert(entry: PluginEntry) -> Result<Arc<Plugin>, Error> {
-    insert_into(&mut PackRegistry::new(), entry, &HostResources::new())
-}
-
-/// Inserts `entry`, which must load.
+/// Loads `entry`, which must succeed.
 pub(crate) fn loaded(entry: PluginEntry) -> Arc<Plugin> {
-    insert(entry).expect("the Plugin loads")
+    load_plugin(entry).expect("the Plugin loads")
 }
 
-/// Inserts `entry`, which must fail to load.
+/// Attempts a load that must fail.
 pub(crate) fn failure(entry: PluginEntry) -> Error {
-    insert(entry).expect_err("the Plugin fails to load")
+    load_plugin(entry).expect_err("the Plugin fails to load")
 }
 
 /// The `Reason` fact of a load failure.
@@ -401,8 +404,8 @@ pub(crate) fn reason(failure: &Error) -> Option<&str> {
         .as_str()
 }
 
-/// Inserts `entry` into a fresh registry, drops the registry's hold on the
-/// Plugin's `Arc`, and asks the factory of [`FAKE_PACK`] for one run's instance.
+/// Discards the load metadata, then asks the standalone factory of
+/// [`FAKE_PACK`] for one run's instance.
 pub(crate) fn new_pack(entry: PluginEntry) -> Result<Arc<dyn Pack>, Error> {
     let mut packs = PackRegistry::new();
     drop(insert_into(&mut packs, entry, &HostResources::new()).expect("the Plugin loads"));
@@ -418,20 +421,16 @@ pub(crate) fn made(entry: PluginEntry) -> Arc<dyn Pack> {
     new_pack(entry).expect("the Pack instance is made")
 }
 
-/// The Plugin `entry`, inserted with `resources`, beside one run's instance.
+/// The Plugin `entry` beside one run's instance with `resources`.
 pub(crate) fn made_with(
     entry: PluginEntry,
     resources: &HostResources,
 ) -> (Arc<Plugin>, Arc<dyn Pack>) {
-    let mut packs = PackRegistry::new();
-    let plugin = insert_into(&mut packs, entry, resources).expect("the Plugin loads");
-    let (_info, id, factory) = packs
-        .into_entries()
-        .find(|(info, _, _)| info.fqn == FAKE_PACK)
-        .expect("the Plugin inserted its Pack");
-    let pack = factory
-        .expect("the Pack is usable")
-        .new_pack(&id)
+    let plugin = loaded(entry);
+    let host = plugin.attach().expect("the Host attaches");
+    let run = host.begin_run(resources.clone()).expect("the run begins");
+    let pack = run
+        .new_pack(FAKE_PACK, &PackId::parse("fake").expect("valid Pack id"))
         .expect("the Pack instance is made");
     (plugin, pack)
 }
@@ -600,18 +599,30 @@ pub(crate) fn size_u32<T>() -> u32 {
     u32::try_from(size_of::<T>()).unwrap_or(0)
 }
 
-/// Whether `call` carries the fields the contract gives `verb` in v0.8.
+/// The common prefix only: some argument structs are shorter than RvLoadArgs.
+#[repr(C)]
+struct ArgsPrefix {
+    size: u32,
+    reserved: u32,
+    ctx: *mut c_void,
+}
+
+/// Whether `call` supplies the fields the contract gives `verb`.
 pub(crate) fn contract_holds(call: *mut RvCall, verb: RvVerb) -> bool {
     // SAFETY: `call` is the loader's live `RvCall` and `host` is the static table.
     let (call, table) = unsafe { (&*call, &*(*call).host) };
     let has_plugin = verb != RV_PLUGIN_LOAD;
     let has_pack = matches!(
         verb,
-        RV_PACK_DELETE | RV_PACK_RENDER | RV_TOOL_CALL | RV_TOOL_CANCEL
+        RV_PACK_DELETE | RV_PACK_RENDER | RV_PACK_OPEN | RV_TOOL_CALL | RV_TOOL_CANCEL
     );
     let args_size = match verb {
         RV_PLUGIN_LOAD => Some(size_u32::<RvLoadArgs>()),
+        RV_HOST_ATTACH => Some(size_u32::<RvAttachArgs>()),
+        RV_RUN_BEGIN => Some(size_u32::<RvRunBeginArgs>()),
         RV_PACK_NEW => Some(size_u32::<RvPackNewArgs>()),
+        RV_PACK_HELP => Some(size_u32::<RvPackHelpArgs>()),
+        RV_PACK_OPEN => Some(size_u32::<RvPackOpenArgs>()),
         RV_PACK_RENDER => Some(size_u32::<RvPackRenderArgs>()),
         RV_TOOL_CALL => Some(size_u32::<RvToolCallArgs>()),
         _ => None,
@@ -619,7 +630,7 @@ pub(crate) fn contract_holds(call: *mut RvCall, verb: RvVerb) -> bool {
     let args_hold = match args_size {
         Some(size) if !call.args.is_null() => {
             // SAFETY: each arguments struct begins with `(size, u32, ctx)`.
-            let args = unsafe { &*call.args.cast::<RvLoadArgs>() };
+            let args = unsafe { &*call.args.cast::<ArgsPrefix>() };
             let second_field_holds = if verb == RV_TOOL_CALL {
                 matches!(args.reserved, RV_CALLER_MODEL | RV_CALLER_SCRIPT)
             } else {
@@ -634,12 +645,19 @@ pub(crate) fn contract_holds(call: *mut RvCall, verb: RvVerb) -> bool {
         && call.verb == verb
         && ptr::eq(call.host, &raw const HOST)
         && call.plugin.is_null() != has_plugin
+        && (has_pack || matches!(verb, RV_PACK_NEW | RV_RUN_END) || call.plugin_run.is_null())
+        && (has_pack
+            || matches!(
+                verb,
+                RV_PACK_NEW | RV_RUN_BEGIN | RV_RUN_END | RV_HOST_DETACH
+            )
+            || call.plugin_host.is_null())
         && (has_pack || call.pack_run.is_null())
         && (matches!(verb, RV_TOOL_CALL | RV_TOOL_CANCEL) || call.tool_call.is_null())
         && args_hold
         && table.size == size_u32::<RvHost>()
         && table.api_major == 0
-        && table.api_minor == 11
+        && table.api_minor == 12
         && table.reserved == 0
 }
 
@@ -700,7 +718,7 @@ pub(crate) fn step_args<'call>(call: *mut RvCall) -> &'call RvToolCallArgs {
 /// The `ctx` of any call that carries an `args` struct.
 pub(crate) fn ctx(call: *mut RvCall) -> *mut c_void {
     // SAFETY: every `Rv*Args` struct starts with `(size, reserved, ctx)`.
-    unsafe { (*(*call).args.cast::<RvLoadArgs>()).ctx }
+    unsafe { (*(*call).args.cast::<ArgsPrefix>()).ctx }
 }
 
 pub(crate) fn wake_through(waker: RvWaker) {
@@ -798,13 +816,15 @@ pub(crate) fn describe_with(ctx: *mut c_void, name: &str, version: &str) -> RvSt
     unsafe { plugin::describe_plugin(ctx, &raw const info) }
 }
 
-/// Calls the open call's `refuse` callback (`RV_PLUGIN_LOAD`, `RV_PACK_NEW`,
-/// or `RV_PACK_RENDER`), handing it `as_ctx` and `reason`.
+/// Calls the open call's `refuse` callback with `as_ctx` and `reason`.
 pub(crate) fn refuse_as(call: *mut RvCall, as_ctx: *mut c_void, reason: RvStr) -> RvStatus {
     // SAFETY: `reason` outlives the call, and `refuse` validates `as_ctx` first.
     unsafe {
         match verb(call) {
             RV_PLUGIN_LOAD => ((*(*call).args.cast::<RvLoadArgs>()).refuse)(as_ctx, reason),
+            RV_HOST_ATTACH => ((*(*call).args.cast::<RvAttachArgs>()).refuse)(as_ctx, reason),
+            RV_RUN_BEGIN => ((*(*call).args.cast::<RvRunBeginArgs>()).refuse)(as_ctx, reason),
+            RV_PACK_HELP => ((*(*call).args.cast::<RvPackHelpArgs>()).refuse)(as_ctx, reason),
             RV_PACK_NEW => (pack_args(call).refuse)(as_ctx, reason),
             RV_PACK_RENDER => (render_args(call).refuse)(as_ctx, reason),
             _ => RV_ERR_MISUSE,
@@ -812,7 +832,7 @@ pub(crate) fn refuse_as(call: *mut RvCall, as_ctx: *mut c_void, reason: RvStr) -
     }
 }
 
-/// Refuses the open `RV_PLUGIN_LOAD`, `RV_PACK_NEW`, or `RV_PACK_RENDER` call.
+/// Refuses the open call.
 pub(crate) fn refuse(call: *mut RvCall, reason: &str) -> RvStatus {
     refuse_as(call, ctx(call), rv_str(reason))
 }
@@ -859,7 +879,7 @@ pub(crate) fn default_tool_json(name: &str) -> String {
     .to_string()
 }
 
-/// Calls `add_tool` on an `RV_PACK_NEW` or `RV_PACK_RENDER` call with `as_ctx`.
+/// Calls `add_tool` on a Pack creation, render or help query with `as_ctx`.
 pub(crate) fn add_tool_as(
     call: *mut RvCall,
     as_ctx: *mut c_void,
@@ -869,6 +889,7 @@ pub(crate) fn add_tool_as(
     unsafe {
         match verb(call) {
             RV_PACK_NEW => (pack_args(call).add_tool)(as_ctx, info),
+            RV_PACK_HELP => ((*(*call).args.cast::<RvPackHelpArgs>()).add_tool)(as_ctx, info),
             RV_PACK_RENDER => (render_args(call).add_tool)(as_ctx, info),
             _ => RV_ERR_MISUSE,
         }

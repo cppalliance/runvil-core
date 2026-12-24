@@ -1,6 +1,7 @@
 //! `harness-test-plugin` - a library Plugin for the loader's end-to-end
 //! tests: a dynamic library that exports `runvil_plugin` and follows the C
-//! contract. It inserts one Pack, `fixture/test`. Three of its tools show
+//! contract. It inserts `fixture/test` and, for the shared-run test, a
+//! second Pack `fixture/peer` with the same tools. Three of its tools show
 //! a call that ends in one step, one that takes three, and one that never
 //! ends. One answers with the Host's resources that its call is lent,
 //! and one is woken by a thread that it starts. Nine more make one file
@@ -21,21 +22,19 @@
 //!   `[dev-dependencies]`. The C types below are a private copy of the
 //!   contract's, not an import. Each lays its fields out as the
 //!   contract's type does.
-//! - Only `runvil_plugin` and the six counters `harness_test_plugin_loads`,
-//!   `harness_test_plugin_unloads`, `harness_test_plugin_live`,
-//!   `harness_test_plugin_packs`, `harness_test_plugin_calls`, and
-//!   `harness_test_plugin_steps` are public. The mirrored C types stay
+//! - Only `runvil_plugin`, the counters and the test switch that enables
+//!   the second Pack are public. The mirrored C types stay
 //!   private, and unit tests pin them to the same layout numbers as
 //!   `runvil-plugin-sys`.
 //! - The counters are process-global, so each copy of the library that is
 //!   opened counts on its own, from zero.
 //! - The entry point never unwinds: it has no `unwrap`, `expect`,
 //!   indexing, or arithmetic that can panic.
-//! - `RV_PLUGIN_LOAD` loads only when the `RvHost` table reports exactly
-//!   version 0.11, and checks that before it reads `args`.
+//! - The entry point checks the call size and the `RvHost` table's exact
+//!   version 0.12 before reading `args` or the new scope fields.
 //! - `RV_PLUGIN_LOAD` describes the Plugin exactly once, as `test-plugin`
-//!   at `0.1.0`, inserts its one Pack, and sets the instance pointer only
-//!   when both succeed. A failing load frees what it made, and so does a
+//!   at `0.1.0`, inserts its Packs, and sets the instance pointer only
+//!   when all succeed. A failing load frees what it made, and so does a
 //!   failing `RV_PACK_NEW`.
 //! - `RV_PACK_RENDER` keeps nothing and frees nothing: it lists each tool
 //!   through the call's `ctx` and leaves the instance as it was. It
@@ -112,8 +111,12 @@ const RV_TOOL_CANCEL: RvVerb = 6;
 /// List the tools a model is shown, given the tools a section offered
 /// from a Pack instance.
 const RV_PACK_RENDER: RvVerb = 7;
-/// Query the Plugin for a Pack's prelude help or a tool's authoring notes.
+/// Query the Plugin for generic schemas and help or a tool's authoring notes.
 const RV_PACK_HELP: RvVerb = 9;
+const RV_HOST_ATTACH: RvVerb = 10;
+const RV_HOST_DETACH: RvVerb = 11;
+const RV_RUN_BEGIN: RvVerb = 12;
+const RV_RUN_END: RvVerb = 13;
 
 /// How a tool call ended.
 type RvResultKind = u32;
@@ -144,14 +147,15 @@ const RV_CALLER_SCRIPT: RvCaller = 1;
 /// The contract's major version, which the `RvHost` table must report.
 const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which the `RvHost` table must report.
-const RV_API_MINOR: u32 = 11;
+const RV_API_MINOR: u32 = 12;
 
 /// The name this Plugin gives `describe_plugin`.
 const NAME: &str = "test-plugin";
 /// The version this Plugin gives `describe_plugin`.
 const VERSION: &str = "0.1.0";
-/// The name of the one Pack this Plugin inserts.
+/// The Pack this Plugin always inserts.
 const PACK: &str = "fixture/test";
+const PEER: &str = "fixture/peer";
 /// What the Pack says it offers.
 const PACK_DESCRIPTION: &str = "The loader's test fixture";
 /// The parameters of a tool that takes none: an object with no properties.
@@ -393,6 +397,18 @@ struct RvLoadArgs {
     insert_pack: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvPackInfo) -> RvStatus,
 }
 
+/// `RV_HOST_ATTACH` and `RV_RUN_BEGIN` have identical arguments.
+#[repr(C)]
+#[derive(Debug)]
+struct RvAttachArgs {
+    size: u32,
+    reserved: u32,
+    ctx: *mut c_void,
+    refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
+}
+
+type RvRunBeginArgs = RvAttachArgs;
+
 /// The arguments of `RV_PACK_NEW`: the Pack to make an instance of, and
 /// the functions the Plugin may call while it makes one.
 #[repr(C)]
@@ -451,12 +467,14 @@ struct RvPackHelpArgs {
     ctx: *mut c_void,
     /// The Pack's name.
     pack: RvStr,
-    /// The tool's name, or empty for Pack prelude help.
+    /// The tool's name, or empty for Pack help and generic schemas.
     tool: RvStr,
     /// Declines the help query.
     refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
     /// Supplies the UTF-8 Markdown help text.
     set_help: unsafe extern "C" fn(ctx: *mut c_void, help: RvStr) -> RvStatus,
+    /// Adds a generic tool when the name is empty.
+    add_tool: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvToolInfo) -> RvStatus,
 }
 
 /// The file functions of an `RvToolCallArgs` that read, in the
@@ -580,20 +598,26 @@ struct RvCall {
     args: *const c_void,
     /// The state of one tool call: NULL going into its first step.
     tool_call: *mut c_void,
+    plugin_host: *mut c_void,
+    plugin_run: *mut c_void,
 }
 
 /// What `RV_PLUGIN_LOAD` makes and `RV_PLUGIN_UNLOAD` frees. It is not
 /// zero-sized, so the allocation is real and a leak or a double free
 /// shows up under Miri.
 struct Instance {
-    /// Ballast that gives the instance a size.
-    _ballast: [u8; 16],
+    peer: bool,
+}
+
+/// A Host or run records its parent and a serial number for `hello`.
+struct Scope {
+    parent: *mut c_void,
+    id: u32,
 }
 
 /// What `RV_PACK_NEW` makes and `RV_PACK_DELETE` frees.
 struct PackRun {
-    /// Ballast that gives the instance a size.
-    _ballast: [u8; 16],
+    run: *mut c_void,
 }
 
 /// What a tool call that takes more than one step keeps between them.
@@ -659,6 +683,46 @@ static CALLS: AtomicU32 = AtomicU32::new(0);
 /// `RV_TOOL_CALL` steps that named a tool since this copy of the library
 /// was opened.
 static STEPPED: AtomicU32 = AtomicU32::new(0);
+static NEXT_PAIR: AtomicBool = AtomicBool::new(false);
+
+/// Enables the second Pack for the next load of this library copy.
+#[expect(unsafe_code, reason = "exports a C entry point")]
+#[unsafe(no_mangle)]
+pub extern "C" fn harness_test_plugin_enable_peer() {
+    NEXT_PAIR.store(true, Ordering::Relaxed);
+}
+
+macro_rules! counter {
+    ($count:ident, $read:ident, $doc:literal) => {
+        static $count: AtomicU32 = AtomicU32::new(0);
+        #[doc = $doc]
+        #[expect(unsafe_code, reason = "exports a C entry point")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $read() -> u32 {
+            $count.load(Ordering::Relaxed)
+        }
+    };
+}
+
+counter!(
+    ATTACHES,
+    harness_test_plugin_attaches,
+    "Successful Host attachments."
+);
+counter!(DETACHES, harness_test_plugin_detaches, "Host detachments.");
+counter!(BEGINS, harness_test_plugin_begins, "Successful run starts.");
+counter!(ENDS, harness_test_plugin_ends, "Run endings.");
+counter!(
+    CREATES,
+    harness_test_plugin_creates,
+    "Successful Pack creations."
+);
+counter!(DELETES, harness_test_plugin_deletes, "Pack deletions.");
+counter!(
+    RENDERS,
+    harness_test_plugin_renders,
+    "Pack render requests."
+);
 
 impl Instance {
     /// Makes one instance and counts it as live.
@@ -666,7 +730,9 @@ impl Instance {
         LIVE.fetch_add(1, Ordering::Relaxed);
         #[cfg(test)]
         LIVE_INSTANCES.set(LIVE_INSTANCES.get() + 1);
-        Instance { _ballast: [0; 16] }
+        Instance {
+            peer: NEXT_PAIR.swap(false, Ordering::Relaxed),
+        }
     }
 }
 
@@ -680,9 +746,9 @@ impl Drop for Instance {
 
 impl PackRun {
     /// Makes one Pack instance and counts it as live.
-    fn new() -> PackRun {
+    fn new(run: *mut c_void) -> PackRun {
         PACKS.fetch_add(1, Ordering::Relaxed);
-        PackRun { _ballast: [0; 16] }
+        PackRun { run }
     }
 }
 
@@ -818,7 +884,7 @@ unsafe fn args<'a, T>(call: *mut RvCall) -> Result<&'a T, RvStatus> {
     Ok(unsafe { &*args })
 }
 
-/// The fixture's Plugin entry point, speaking contract 0.9.
+/// The fixture's Plugin entry point, speaking contract 0.12.
 ///
 /// # Safety
 /// `call` must point to a valid `RvCall` made as the C contract requires:
@@ -832,14 +898,49 @@ unsafe fn args<'a, T>(call: *mut RvCall) -> Result<&'a T, RvStatus> {
     reason = "the C types stay private; only the entry point is exported"
 )]
 pub unsafe extern "C" fn runvil_plugin(call: *mut RvCall) -> RvStatus {
-    // SAFETY: the caller guarantees `call` points to a valid `RvCall`.
-    let verb = unsafe { (*call).verb };
+    // SAFETY: the size prefix is readable even for an earlier contract.
+    if call.is_null() || unsafe { (*call).size } < size_of_u32::<RvCall>() {
+        return RV_ERR_UNSUPPORTED;
+    }
+    // SAFETY: the call is full-sized, and the caller provides the Host table.
+    let host = unsafe { (*call).host };
+    // SAFETY: read only the size until the table is known to be long enough.
+    if host.is_null() || unsafe { (*host).size } < size_of_u32::<RvHost>() {
+        return RV_ERR_UNSUPPORTED;
+    }
+    // SAFETY: the table is long enough to hold the version.
+    if unsafe { ((*host).api_major, (*host).api_minor) } != (RV_API_MAJOR, RV_API_MINOR) {
+        return RV_ERR_UNSUPPORTED;
+    }
+    // SAFETY: the caller supplies a complete, exclusively borrowed call.
+    let request = unsafe { &mut *call };
+    let verb = request.verb;
+    if matches!(
+        verb,
+        RV_PACK_NEW | RV_PACK_DELETE | RV_PACK_RENDER | RV_TOOL_CALL | RV_TOOL_CANCEL
+    ) {
+        // SAFETY: non-null handles are the live allocations of the indicated kind.
+        let Some(run) = (unsafe { request.plugin_run.cast::<Scope>().as_ref() }) else {
+            return RV_ERR_MISUSE;
+        };
+        if run.parent != request.plugin_host {
+            return RV_ERR_MISUSE;
+        }
+        if verb != RV_PACK_NEW {
+            // SAFETY: the Pack stays live through delete.
+            let pack = unsafe { request.pack_run.cast::<PackRun>().as_ref() };
+            if pack.is_none_or(|pack| pack.run != request.plugin_run) {
+                return RV_ERR_MISUSE;
+            }
+        }
+    }
     // SAFETY: in each arm, as above, and the caller vouches for the
     // pointers the verb reads.
     unsafe {
         match verb {
             RV_PLUGIN_LOAD => load(call),
             RV_PLUGIN_UNLOAD => unload(call),
+            RV_HOST_ATTACH | RV_HOST_DETACH | RV_RUN_BEGIN | RV_RUN_END => scope(request),
             RV_PACK_NEW => pack_new(call),
             RV_PACK_DELETE => pack_delete(call),
             RV_PACK_RENDER => pack_render(call),
@@ -851,9 +952,9 @@ pub unsafe extern "C" fn runvil_plugin(call: *mut RvCall) -> RvStatus {
     }
 }
 
-/// Handles `RV_PLUGIN_LOAD`: checks the `RvHost` version, then the load
-/// arguments, makes the instance, describes the Plugin once and inserts
-/// its Pack through the load's `ctx`, and only then hands the instance to
+/// Handles `RV_PLUGIN_LOAD`: checks the load arguments, makes the instance,
+/// describes the Plugin once and inserts its Packs through the load's
+/// `ctx`, and only then hands the instance to
 /// the loader.
 ///
 /// # Safety
@@ -861,21 +962,6 @@ pub unsafe extern "C" fn runvil_plugin(call: *mut RvCall) -> RvStatus {
 /// entry point's own safety contract requires.
 #[expect(unsafe_code, reason = "reads and writes C ABI pointers")]
 unsafe fn load(call: *mut RvCall) -> RvStatus {
-    // SAFETY: the caller guarantees `call` is valid.
-    let host = unsafe { (*call).host };
-    // The version check comes first and reads only `size` until the table
-    // is known to be long enough, so a short table is never read past its
-    // end. It also runs before `args` is read and before anything is
-    // allocated, because another version's `args` has another shape.
-    // SAFETY: the caller guarantees `host` points to a valid `RvHost`.
-    if unsafe { (*host).size } < size_of_u32::<RvHost>() {
-        return RV_ERR_UNSUPPORTED;
-    }
-    // SAFETY: as above, and the table is long enough to hold the version.
-    let version = unsafe { ((*host).api_major, (*host).api_minor) };
-    if version != (RV_API_MAJOR, RV_API_MINOR) {
-        return RV_ERR_UNSUPPORTED;
-    }
     // SAFETY: for this verb `args` is NULL or an `RvLoadArgs`.
     let args = match unsafe { args::<RvLoadArgs>(call) } {
         Ok(args) => args,
@@ -896,7 +982,7 @@ unsafe fn load(call: *mut RvCall) -> RvStatus {
         // `instance` drops here, so a failing load frees what it made.
         return status;
     }
-    let pack = RvPackInfo {
+    let mut pack = RvPackInfo {
         size: size_of_u32::<RvPackInfo>(),
         reserved: 0,
         name: rv_str(PACK),
@@ -910,6 +996,14 @@ unsafe fn load(call: *mut RvCall) -> RvStatus {
     let status = unsafe { (args.insert_pack)(args.ctx, &raw const pack) };
     if status != RV_OK {
         return status;
+    }
+    if instance.peer {
+        pack.name = rv_str(PEER);
+        // SAFETY: the same load context is still active.
+        let status = unsafe { (args.insert_pack)(args.ctx, &raw const pack) };
+        if status != RV_OK {
+            return status;
+        }
     }
     // SAFETY: the caller guarantees `call` is valid, and nothing else
     // reads it meanwhile.
@@ -935,6 +1029,45 @@ unsafe fn unload(call: *mut RvCall) -> RvStatus {
     // once per load, so this is its only free.
     drop(unsafe { Box::from_raw(plugin.cast::<Instance>()) });
     UNLOADS.fetch_add(1, Ordering::Relaxed);
+    RV_OK
+}
+
+/// Creates one child of the indicated parent or frees that same child.
+///
+/// # Safety
+/// The caller supplies the live handles and arguments for a scope verb.
+#[expect(unsafe_code, reason = "reads and writes C ABI pointers")]
+unsafe fn scope(call: &mut RvCall) -> RvStatus {
+    let attaching = matches!(call.verb, RV_HOST_ATTACH | RV_HOST_DETACH);
+    let creating = matches!(call.verb, RV_HOST_ATTACH | RV_RUN_BEGIN);
+    if creating {
+        // SAFETY: the two opening verbs have the same argument layout.
+        if let Err(status) = unsafe { args::<RvRunBeginArgs>(call) } {
+            return status;
+        }
+    } else if !call.args.is_null() {
+        return RV_ERR_MISUSE;
+    }
+    let (parent, child, starts, stops) = if attaching {
+        (call.plugin, &mut call.plugin_host, &ATTACHES, &DETACHES)
+    } else {
+        (call.plugin_host, &mut call.plugin_run, &BEGINS, &ENDS)
+    };
+    if parent.is_null() || creating != child.is_null() {
+        return RV_ERR_MISUSE;
+    }
+    if creating {
+        let id = starts.fetch_add(1, Ordering::Relaxed);
+        *child = Box::into_raw(Box::new(Scope { parent, id })).cast();
+    } else {
+        // SAFETY: the matching attach or begin handed over this allocation
+        // and the loader sends exactly one teardown after all children.
+        let scope = unsafe { Box::from_raw(child.cast::<Scope>()) };
+        if scope.parent != parent {
+            return RV_ERR_MISUSE;
+        }
+        stops.fetch_add(1, Ordering::Relaxed);
+    }
     RV_OK
 }
 
@@ -1035,11 +1168,33 @@ unsafe fn pack_new(call: *mut RvCall) -> RvStatus {
         Ok(args) => args,
         Err(status) => return status,
     };
-    // SAFETY: the loader keeps the Pack's name valid for the call.
-    if unsafe { text(args.pack) } != PACK {
+    // SAFETY: the loader keeps the Plugin and Pack name live for the call.
+    let (plugin, pack) = unsafe { ((*call).plugin.cast::<Instance>().as_ref(), text(args.pack)) };
+    if !plugin.is_some_and(|p| pack == PACK || (p.peer && pack == PEER)) {
         return RV_ERR_MISUSE;
     }
-    let pack_run = Box::new(PackRun::new());
+    // SAFETY: the loader keeps the run live through Pack deletion.
+    let pack_run = Box::new(PackRun::new(unsafe { (*call).plugin_run }));
+    // SAFETY: both callback arguments belong to this open call.
+    let status = unsafe { list_tools(args.ctx, args.add_tool) };
+    if status != RV_OK {
+        return status;
+    }
+    // SAFETY: the caller guarantees exclusive access to `call`.
+    unsafe { (*call).pack_run = Box::into_raw(pack_run).cast() };
+    CREATES.fetch_add(1, Ordering::Relaxed);
+    RV_OK
+}
+
+/// Lists the same generic schemas for help and execution.
+///
+/// # Safety
+/// `ctx` and `add_tool` belong to the same open Pack query or creation.
+#[expect(unsafe_code, reason = "calls the C add_tool callback")]
+unsafe fn list_tools(
+    ctx: *mut c_void,
+    add_tool: unsafe extern "C" fn(*mut c_void, *const RvToolInfo) -> RvStatus,
+) -> RvStatus {
     for (name, description, parameters, changes_files) in TOOLS {
         let json = tool_json(name, "", description, parameters, changes_files);
         let info = RvToolInfo {
@@ -1049,15 +1204,11 @@ unsafe fn pack_new(call: *mut RvCall) -> RvStatus {
         };
         // SAFETY: `add_tool` and `ctx` are the call's own arguments, and
         // `info` and `json` outlive the call.
-        let status = unsafe { (args.add_tool)(args.ctx, &raw const info) };
+        let status = unsafe { add_tool(ctx, &raw const info) };
         if status != RV_OK {
-            // `pack_run` drops here, so a failing call frees what it made.
             return status;
         }
     }
-    // SAFETY: the caller guarantees `call` is valid, and nothing else
-    // reads it meanwhile.
-    unsafe { (*call).pack_run = Box::into_raw(pack_run).cast() };
     RV_OK
 }
 
@@ -1080,9 +1231,17 @@ fn model_name(model: &str) -> &str {
 #[expect(unsafe_code, reason = "reads and writes C ABI pointers")]
 unsafe fn pack_help(call: *mut RvCall) -> RvStatus {
     // SAFETY: the caller guarantees `call` is valid.
-    if unsafe { (*call).plugin }.is_null() {
+    let request = unsafe { &*call };
+    if !request.plugin_host.is_null()
+        || !request.plugin_run.is_null()
+        || !request.pack_run.is_null()
+    {
         return RV_ERR_MISUSE;
     }
+    // SAFETY: a non-null Plugin stays loaded through this query.
+    let Some(plugin) = (unsafe { request.plugin.cast::<Instance>().as_ref() }) else {
+        return RV_ERR_MISUSE;
+    };
     // SAFETY: for this verb `args` is NULL or an `RvPackHelpArgs`.
     let args = match unsafe { args::<RvPackHelpArgs>(call) } {
         Ok(args) => args,
@@ -1092,11 +1251,18 @@ unsafe fn pack_help(call: *mut RvCall) -> RvStatus {
     let pack = unsafe { text(args.pack) };
     // SAFETY: as above.
     let tool = unsafe { text(args.tool) };
-    if pack != PACK {
+    if pack != PACK && !(plugin.peer && pack == PEER) {
         return RV_OK;
     }
     let text = match tool {
-        "" => "# Fixture Prelude\n\nProvides test fixture documentation.\n",
+        "" => {
+            // SAFETY: both callback arguments belong to this open help query.
+            let status = unsafe { list_tools(args.ctx, args.add_tool) };
+            if status != RV_OK {
+                return status;
+            }
+            "# Fixture Prelude\n\nProvides test fixture documentation.\n"
+        }
         "hello" => "Returns a greeting from the test fixture.\n",
         _ => return RV_OK,
     };
@@ -1119,6 +1285,7 @@ unsafe fn pack_help(call: *mut RvCall) -> RvStatus {
 /// pointing at `offered_len` readable tools.
 #[expect(unsafe_code, reason = "reads and writes C ABI pointers")]
 unsafe fn pack_render(call: *mut RvCall) -> RvStatus {
+    RENDERS.fetch_add(1, Ordering::Relaxed);
     // SAFETY: for this verb `args` is NULL or an `RvPackRenderArgs`.
     let args = match unsafe { args::<RvPackRenderArgs>(call) } {
         Ok(args) => args,
@@ -1224,6 +1391,7 @@ unsafe fn pack_delete(call: *mut RvCall) -> RvStatus {
     // SAFETY: a non-NULL `pack_run` is the `Box<PackRun>` that
     // `RV_PACK_NEW` leaked, and the loader deletes each instance once.
     drop(unsafe { Box::from_raw(pack_run.cast::<PackRun>()) });
+    DELETES.fetch_add(1, Ordering::Relaxed);
     RV_OK
 }
 
@@ -1261,6 +1429,16 @@ unsafe fn tool_call(call: *mut RvCall) -> RvStatus {
     // The result the call ends with in this step, or `None` for a call
     // that goes on.
     let ended = match tool {
+        HELLO if flag_of(arguments, "scope") => {
+            // SAFETY: both scopes stay live for the entire tool call.
+            let (host, run) = unsafe {
+                (
+                    &*(*call).plugin_host.cast::<Scope>(),
+                    &*(*call).plugin_run.cast::<Scope>(),
+                )
+            };
+            Some((RV_RESULT_TRUSTED, format!("{}:{}", host.id, run.id)))
+        }
         HELLO if flag_of(arguments, "origin") => {
             let caller = match args.caller {
                 RV_CALLER_MODEL => "model",

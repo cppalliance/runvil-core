@@ -1,9 +1,9 @@
-//! harness-runner - the per-run Harness and the effect loop it drives. A
-//! Host builds one [`Host`] at startup: [`Host::builder`] takes how it
-//! finds prompts, each `with_` method of the [`HostBuilder`] names one
-//! Plugin, and [`HostBuilder::build`] installs the Plugins' Packs, keeps
-//! the report of each Plugin, and returns the `Host` inside an `Arc`.
-//! [`Host::parse`] finds a prompt
+//! harness-runner - the per-run Harness and the effect loop it drives.
+//! [`PluginSetBuilder::build`] returns shared Plugin loads and disposable
+//! reports. [`PluginSet::help`] documents Packs before a Host attaches.
+//! [`HostBuilder::with_plugins`] shares the set across Hosts, each with
+//! its own attachments, prompt finder and resource defaults.
+//! [`Host::parse`] or [`Host::parse_with`] finds a prompt
 //! by its name, parses it and every prompt it links, checks the `uses:`
 //! list of each against those Packs, and returns the parsed prompt behind
 //! an `Arc` that every run of it shares. Three stock finders serve a
@@ -76,11 +76,9 @@
 //!   from the run's own word (`Step` and the effects it withdraws), the
 //!   cancel flag, the Host's stop, the messages the Host sends, and the
 //!   stops of [`RunSetup::stops`].
-//! - A [`Host`] keeps the factory of every Pack its Plugins inserted
-//!   into the `PackRegistry` of its build and of the two built-in Packs,
-//!   `runvil/subagents` and `runvil/user`, which the Harness makes
-//!   itself, and only those. Its Packs are fixed when
-//!   [`HostBuilder::build`] returns. The registry refuses a duplicate FQN, a
+//! - A [`PluginSet`] freezes the accepted bindings from its `PackRegistry`
+//!   and adds the built-in Packs `runvil/subagents` and `runvil/user`.
+//!   The registry refuses a duplicate FQN, a
 //!   Pack id it holds already, and the Pack id of a built-in, so a Host
 //!   has one Pack per Pack id and no other Pack can take `subagents` or
 //!   `user`. A run whose [`RunSetup`] has no user holds `runvil/user`
@@ -93,14 +91,16 @@
 //!   Host did not install it from, and that run is refused. A run makes
 //!   its own instance of each of its Packs, waits on the `ready` of each
 //!   instance, and drops its instances when its future ends.
-//! - A run hands a Pack's factory the Pack id alone, and a tool call
-//!   only facts about that call. What a Pack needs from the Host, its
-//!   factory holds from the time its Plugin inserted it.
+//! - A Host attaches once to each loaded Plugin, even one offering zero
+//!   Packs. A run begins each Plugin at its first eligible Pack, sharing
+//!   the result across that Plugin's Packs for this execution only.
+//!   [`RunSetup::resources`] replaces the Host defaults, and
+//!   [`RunSetup::pack_wrapper`] decorates application Packs before readiness.
 //! - A factory that refuses or panics leaves its Pack unavailable to that
 //!   run alone: a refusal is logged at debug and a panic at error, and the
 //!   next run calls the factory again.
 //! - A stock finder reads a file only inside a find, and the Harness calls
-//!   a finder only from [`Host::parse`], before the run exists, which
+//!   a finder only from [`Host::parse_with`], before the run exists, which
 //!   finds every prompt the run holds. So no file read happens inside a
 //!   run's future: a prompt the run executes with `execute` is one that
 //!   parse linked.
@@ -111,12 +111,15 @@ mod help;
 mod host;
 mod packs;
 pub mod performers;
+mod plugins;
 mod prompt_finders;
 pub mod recorder;
 mod tool_files;
 
 pub use effect_loop::RunControl;
-pub use harness::{Harness, HostSink, IntoShared, RunReport, RunSetup};
+pub use harness::{Harness, HostSink, IntoShared, PackWrapper, RunReport, RunSetup};
+pub use harness_plugin_loader::{HostResources, Plugin, PluginInfo, PluginReport, PluginSource};
 pub use help::HelpScope;
 pub use host::{Host, HostBuilder};
+pub use plugins::{PluginSet, PluginSetBuilder};
 pub use prompt_finders::{FindFilePrompt, FindTextPrompt, PromptSet};

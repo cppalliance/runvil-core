@@ -6,19 +6,15 @@
 //! files; and the Plugin contract. Code that steps a run itself, as the
 //! Harness does, takes the Engine's stepping items from `runvil-engine`.
 //!
-//! A Host builds one [`Host`] at startup. [`Host::builder`] takes a
-//! [`PromptFinder`], the Host's own or a stock one such as
-//! [`harness::PromptSet`], and returns a [`HostBuilder`]. A `with_`
-//! method of the builder names one Plugin: every library Plugin of a
-//! directory, the library Plugin in one file, a Plugin of the C contract
-//! that is linked into the Host, or a Rust Plugin, which is a function
-//! that inserts its Packs into the [`plugin::PackRegistry`] it is lent.
-//! [`HostBuilder::build`] loads the Plugins in the order written, keeps
-//! each Pack's factory, adds the two built-in Packs that every Host has,
-//! and returns the `Host` inside an `Arc`, which is how every run shares
-//! it. The `Host` keeps a [`harness::PluginReport`] for each of those
-//! steps, with each Plugin that loaded and what failed.
-//! [`Host::parse`] finds a prompt by its name and parses it, with every
+//! [`PluginSet::builder`] installs Plugins in order and returns a shared
+//! set and disposable [`harness::PluginReport`] values. The set owns the
+//! loaded Plugins and serves [`PluginSet::help`] before a Host attaches.
+//! Each [`HostBuilder::with_plugins`] selects that set for a Host with its
+//! own attachments, default [`PromptFinder`] and resource policy. Each
+//! execution shares one Plugin run among the Packs of the same Plugin.
+//!
+//! [`Host::parse`] uses the default finder. [`Host::parse_with`] accepts
+//! a request's finder. Both parse the named prompt with every
 //! prompt its `prompts:` lists reach, which are the prompts a run of it
 //! may execute, and returns it behind an `Arc` that every run of it
 //! shares. For each run the launcher builds a [`RunSetup`] with the
@@ -49,6 +45,9 @@ pub use harness_runner::Harness;
 pub use harness_runner::HelpScope;
 pub use harness_runner::Host;
 pub use harness_runner::HostBuilder;
+pub use harness_runner::PackWrapper;
+pub use harness_runner::PluginSet;
+pub use harness_runner::PluginSetBuilder;
 pub use harness_runner::RunControl;
 pub use harness_runner::RunReport;
 pub use harness_runner::RunSetup;
@@ -87,8 +86,8 @@ pub mod harness {
     //! What a Host gives the Harness beside a run's setup, and what the
     //! Harness hands back: the inference broker and the timer a Host
     //! supplies, beside a stock broker for a Host that runs prompts
-    //! without a model, the report a `Host` keeps for each step of its
-    //! builder that named a Plugin, with each Plugin the step loaded,
+    //! without a model, the disposable reports a [`crate::PluginSet`]
+    //! builder returns for each installation step,
     //! the function that inserts the library Plugins of a directory into
     //! a Pack registry apart from a `Host`,
     //! and the recorder that receives every effect, answer, and event of
@@ -110,16 +109,21 @@ pub mod harness {
     //! `RunSetup::streaming` receives each piece of a section's own model
     //! rounds with its round, through a [`HostSink`], which returns at
     //! once and never calls into the Harness.
-    //! A Host hands its builder its [`HostResources`], the JSON values
-    //! it offers its Plugins of the C contract under `vendor/name` names,
-    //! and every tool call of such a Plugin is lent them as they are when
-    //! the call starts.
+    //! [`HostResources`] supplies JSON values under `vendor/name` names.
+    //! A run can replace the Host defaults through [`crate::RunSetup::resources`].
+    //! Each tool call reads its run's resources when the call starts.
 
+    pub use harness_plugin_loader::Attachment;
     pub use harness_plugin_loader::HostResources;
     pub use harness_plugin_loader::Plugin;
+    pub use harness_plugin_loader::PluginInfo;
     pub use harness_plugin_loader::PluginReport;
     pub use harness_plugin_loader::PluginSource;
+    pub use harness_plugin_loader::RunHandle;
     pub use harness_plugin_loader::insert_plugin_dir;
+    pub use harness_plugin_loader::load_plugin;
+    pub use harness_plugin_loader::load_plugin_dir;
+    pub use harness_plugin_loader::load_plugin_file;
     pub use harness_runner::FindFilePrompt;
     pub use harness_runner::FindTextPrompt;
     pub use harness_runner::HostSink;

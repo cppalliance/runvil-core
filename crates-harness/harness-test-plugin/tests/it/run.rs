@@ -17,12 +17,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use harness_client::TokioTimer;
+use libloading::Library;
 use runvil::harness::{
     FindTextPrompt, HostResources, MemoryRecorder, OfflineBroker, Record, RecordKind, RunId,
     RunMeta, RunRecorder,
 };
 use runvil::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsPath, VfsRef};
-use runvil::{BoxFuture, Error, Harness, Host, RunControl, RunReport, RunSetup};
+use runvil::{BoxFuture, Error, Harness, Host, PluginSet, RunControl, RunReport, RunSetup};
 use serde_json::{Value, json};
 
 use crate::support::{already_loaded, copy_fixture, counter, remove, scratch};
@@ -50,19 +51,18 @@ fn host_over(dir: &Path, source: String) -> Arc<Host> {
 }
 
 /// A Host over the library Plugins in `dir` that offers them `resources`
-/// and finds `source` by [`PROMPT`]. The resources stand after the
-/// directory in the chain, and the Plugins are offered them all the
-/// same.
+/// and finds `source` by [`PROMPT`].
 fn host_offering(dir: &Path, source: String, resources: HostResources) -> Arc<Host> {
-    let host = Host::builder(FindTextPrompt::new(PROMPT, source))
-        .with_plugin_dir(dir)
-        .with_resources(resources)
-        .build();
-    let [report] = host.plugin_reports() else {
-        panic!("one report for the directory: {:?}", host.plugin_reports());
+    let (plugins, reports) = PluginSet::builder().with_plugin_dir(dir).build();
+    let [report] = reports.as_slice() else {
+        panic!("one report for the directory: {reports:?}");
     };
     assert!(report.failures().is_empty(), "{:?}", report.failures());
-    host
+    drop(reports);
+    Host::builder(FindTextPrompt::new(PROMPT, source))
+        .with_plugins(plugins)
+        .with_resources(resources)
+        .build()
 }
 
 /// A Harness for one run of the Host's prompt.
@@ -156,6 +156,73 @@ fn asked_by_each_call(records: &[Record]) -> Vec<Vec<(Value, Value)>> {
                 .collect()
         })
         .collect()
+}
+
+#[tokio::test]
+async fn two_hosts_share_a_library_and_both_packs_share_each_execution() {
+    let dir = scratch("two_hosts_share_a_library");
+    let file = copy_fixture(&dir, "pair");
+    // SAFETY: this test owns a private copy of the fixture. The switch
+    // enables its second Pack for exactly one load of that copy.
+    let library = unsafe { Library::new(&file) }.expect("fixture library");
+    // SAFETY: the fixture exports this symbol with the given signature.
+    let enable_peer = unsafe { library.get::<extern "C" fn()>(b"harness_test_plugin_enable_peer") }
+        .expect("fixture switch");
+    enable_peer();
+    let (plugins, reports) = PluginSet::builder().with_plugin_file(&file).build();
+    assert!(reports[0].failures().is_empty(), "{reports:?}");
+    drop(reports);
+    let source = prompt(
+        "local a = tools.call('test/hello', { scope = true })\n\
+         local b = tools.call('peer/hello', { scope = true })\n\
+         assert(a == b)\nreturn a",
+    )
+    .replace("  - fixture/test", "  - fixture/test\n  - fixture/peer");
+    let host = || {
+        Host::builder(FindTextPrompt::new(PROMPT, source.clone()))
+            .with_plugins(Arc::clone(&plugins))
+            .build()
+    };
+    let first = host();
+    let second = host();
+    let count = |name| counter(&library, name);
+    assert_eq!(
+        (count("loads"), count("attaches"), count("begins")),
+        (1, 2, 0)
+    );
+    for (host, expected) in [(first, ["0:0", "0:1"]), (second, ["1:2", "1:3"])] {
+        let parsed = host.parse(PROMPT).expect("both Packs are available");
+        for id in expected {
+            let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), OfflineBroker, TokioTimer);
+            let run = Harness::new(Arc::clone(&host), Arc::clone(&parsed), setup);
+            assert_eq!(run_woken(run).await.result, Ok(id.to_owned()));
+            assert_eq!(count("packs"), 0);
+            assert_eq!(count("begins"), count("ends"));
+        }
+        drop(host);
+        assert_eq!(count("unloads"), 0);
+    }
+    assert_eq!(
+        (
+            count("loads"),
+            count("attaches"),
+            count("begins"),
+            count("creates")
+        ),
+        (1, 2, 4, 8)
+    );
+    drop(plugins);
+    assert_eq!(
+        (
+            count("deletes"),
+            count("ends"),
+            count("detaches"),
+            count("unloads")
+        ),
+        (8, 4, 2, 1)
+    );
+    drop(library);
+    remove(&dir);
 }
 
 #[tokio::test]
@@ -746,6 +813,7 @@ async fn a_canceled_run_cancels_its_parked_call_and_deletes_its_pack_instance() 
                 }
                 if !canceled && parked_turns == PARKED_TURNS {
                     assert_eq!(counter(&library, "packs"), 1, "the run holds its instance");
+                    assert_eq!(counter(&library, "ends"), 0);
                     assert_eq!(
                         counter(&library, "steps"),
                         1,
@@ -759,6 +827,8 @@ async fn a_canceled_run_cancels_its_parked_call_and_deletes_its_pack_instance() 
         }
     };
     assert!(canceled, "the call was parked when the run was canceled");
+    assert_eq!(counter(&library, "ends"), 1);
+    assert_eq!(counter(&library, "detaches"), 0);
     assert_eq!(
         counter(&library, "steps"),
         1,

@@ -1,59 +1,36 @@
-//! What every run of one Host shares: [`Host`], its installed Packs, how
-//! it finds prompts, and the report of each of its Plugins;
-//! [`HostBuilder`], which names the Host's Plugins, of the C contract and
-//! in Rust, loads them in the order written, and builds the Host;
-//! and [`Host::parse`], which finds a prompt by its name, parses it and
-//! every prompt it links, and checks the `uses:` list of each against
-//! the Host's Packs.
+//! A Host's attachments, default prompt finder and authorized resources.
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use harness_plugin_loader::{
-    HostResources, PluginReport, insert_plugin, insert_plugin_dir, insert_plugin_file, make_report,
-};
-use runvil_engine::{Error, ErrorFact, Prompt, PromptFinder};
+use harness_plugin_loader::{HostResources, PluginReport};
+use runvil_engine::{Error, Prompt, PromptFinder};
 use runvil_plugin::{PackInfo, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
-use serde_json::Value;
 
-use crate::help::{self, HelpScope};
-use crate::packs::Packs;
+use crate::help::HelpScope;
+use crate::packs::HostAttachments;
+use crate::plugins::{PluginSet, PluginSetBuilder};
 
-/// What every run of one Host shares: its installed Packs, how it finds
-/// prompts, and the report of each of its Plugins.
-///
-/// [`Host::builder`] starts one, and [`HostBuilder::build`] returns it
-/// inside an `Arc`, which is how every run shares it. Its Packs are fixed
-/// from then on. It keeps each Plugin of the C contract that its build
-/// loaded, so such a Plugin stays loaded for as long as the Host lives.
+/// Default prompt finder, resource policy and one attachment per loaded
+/// Plugin. Multiple Hosts can share the same [`PluginSet`].
 pub struct Host {
-    /// Every Pack the Host's Plugins inserted and the two built-in
-    /// Packs, whose factories make each run's instances. The run's
-    /// preparation reads them.
-    pub(crate) packs: Packs,
-    /// Finds each prompt's source by its name: the prompt a parse is
-    /// asked for, and each prompt the `prompts:` lists reach from it,
-    /// which a run of it may execute.
+    pub(crate) attachments: HostAttachments,
+    pub(crate) plugins: Arc<PluginSet>,
+    pub(crate) resources: HostResources,
     prompts: Arc<dyn PromptFinder>,
-    /// One report for each step of the builder that named a Plugin, in
-    /// the order written. They hold each Plugin of the C contract that
-    /// the build loaded.
     reports: Vec<PluginReport>,
 }
 
 impl Host {
-    /// Starts the description of a Host that finds its prompts through
-    /// `prompts`. Each `with_` method of the builder but
-    /// [`HostBuilder::with_resources`] names one Plugin, and
-    /// [`HostBuilder::build`] installs them and returns the Host.
+    /// Starts a Host with the default finder `prompts` and the built-in Packs.
     #[must_use]
     pub fn builder(prompts: Arc<dyn PromptFinder>) -> HostBuilder {
         HostBuilder {
             prompts,
             resources: HostResources::new(),
-            steps: Vec::new(),
+            plugins: Selection::Private(PluginSet::builder()),
         }
     }
 
@@ -62,8 +39,8 @@ impl Host {
     /// reach too, then checks the `uses:` of each of them against the
     /// Host's Packs. Returns the parse failure, a finder's included, as
     /// given, or `RequirementsUnmet` naming each declared Pack that no
-    /// run of this Host can hold, with its reason: one not installed, or
-    /// inserted unavailable. The line of a Pack that only a linked prompt
+    /// run of this Host can hold, with its reason: missing, inserted
+    /// unavailable or refused at attachment. A Pack that only a linked prompt
     /// declares starts with that prompt's name, as in
     /// `- review.md: web is unavailable: runvil/web is not installed`.
     /// Parsing makes no Pack, so a factory that would refuse a run is
@@ -81,13 +58,24 @@ impl Host {
     /// `RequirementsUnmet` whose message and prose list each declared
     /// Pack this Host cannot serve with the reason.
     pub fn parse(&self, name: &str) -> Result<Arc<Prompt>, Error> {
-        let parsed = Prompt::parse(&*self.prompts, name);
+        self.parse_with(&*self.prompts, name)
+    }
+
+    /// Parses the root and every linked prompt using this request's finder.
+    /// Concurrent requests can resolve the same names independently.
+    ///
+    /// # Errors
+    /// Returns the same finder, syntax or requirements errors as [`Self::parse`].
+    pub fn parse_with(&self, finder: &dyn PromptFinder, name: &str) -> Result<Arc<Prompt>, Error> {
+        let parsed = Prompt::parse(finder, name);
         match &parsed {
             Ok(_) => tracing::debug!(prompt = name, "prompt parsed"),
             Err(error) => tracing::debug!(prompt = name, %error, "prompt failed to parse"),
         }
         let prompt = parsed?;
-        self.packs.check_declared(&prompt)?;
+        self.plugins
+            .packs
+            .check_declared(&prompt, &self.attachments)?;
         Ok(Arc::new(prompt))
     }
 
@@ -95,13 +83,13 @@ impl Host {
     /// its Plugins inserted, one inserted as unavailable included, and
     /// the two built-in Packs, `runvil/subagents` and `runvil/user`.
     pub fn packs(&self) -> impl Iterator<Item = &PackInfo> {
-        self.packs.list()
+        self.plugins.packs()
     }
 
     /// Renders Markdown documentation for `scopes` into one `String`,
     /// combining the Engine prompt language reference with each installed
     /// Pack's full tool JSON schemas, per-tool authoring notes, and
-    /// heading-shifted prelude documentation. Passing `&[]` renders
+    /// model-independent Pack documentation. Passing `&[]` renders
     /// [`HelpScope::Index`].
     ///
     /// # Errors
@@ -109,23 +97,12 @@ impl Host {
     /// a [`HelpScope::Topic`] names no installed Pack or tool, listing valid
     /// scopes in `prose`.
     pub fn help(&self, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
-        help::render(&self.packs, scopes)
+        self.plugins.help(scopes)
     }
 
-    /// One report for each step of the builder that named a Plugin, in
-    /// the order written: each Plugin of the C contract that the step
-    /// loaded, and each failure of the step.
-    ///
-    /// Every kind of Plugin is reported in one way. A step that names a
-    /// directory, a file, or an entry point reports each Plugin that
-    /// loaded, and as a failure each library that did not load, an entry
-    /// point that refused, and each Pack that the registry refused,
-    /// whose Plugin stays in the report. A directory that cannot be read
-    /// is the one failure of its step: a `PluginLoadFailed` error with
-    /// the `Reason` fact `directory` and the directory as its `Path`
-    /// fact. The report of a Rust Plugin holds no Plugin. It is empty
-    /// when the Plugin's function returned `Ok`, and otherwise the
-    /// function's error is its one failure.
+    /// Metadata and failures for installations requested directly on
+    /// [`HostBuilder`]. For a shared set this slice is empty: the application
+    /// receives the reports from [`PluginSetBuilder::build`].
     #[must_use]
     pub fn plugin_reports(&self) -> &[PluginReport] {
         &self.reports
@@ -136,67 +113,47 @@ impl fmt::Debug for Host {
     /// Shows the Packs and the report of each Plugin; omits the finder.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Host")
-            .field("packs", &self.packs)
+            .field("plugins", &self.plugins)
+            .field("resources", &self.resources)
             .field("reports", &self.reports)
             .finish_non_exhaustive()
     }
 }
 
-/// A Rust Plugin as the builder keeps it until the build: the function
-/// that inserts the Plugin's Packs into the registry it is lent.
-type Install = Box<dyn FnOnce(&mut PackRegistry) -> Result<(), Error> + Send>;
-
-/// One step of a build that names a Plugin.
-enum Step {
-    /// A Rust Plugin, by its function.
-    Rust(Install),
-    /// Every library Plugin in this directory.
-    Dir(PathBuf),
-    /// The library Plugin in this file.
-    File(PathBuf),
-    /// A Plugin of the C contract that is linked into the Host, by its
-    /// entry point.
-    Entry(PluginEntry),
+#[derive(Debug)]
+enum Selection {
+    Private(PluginSetBuilder),
+    Shared(Arc<PluginSet>),
 }
 
-impl fmt::Debug for Step {
-    /// Shows the kind of the step and the path it names; omits a
-    /// function and an entry point.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Selection {
+    fn private(self) -> PluginSetBuilder {
         match self {
-            Step::Rust(_) => f.write_str("Rust"),
-            Step::Dir(directory) => f.debug_tuple("Dir").field(directory).finish(),
-            Step::File(path) => f.debug_tuple("File").field(path).finish(),
-            Step::Entry(_) => f.write_str("Entry"),
+            Self::Private(builder) => builder,
+            Self::Shared(_) => PluginSet::builder(),
         }
     }
 }
 
-/// The description of a Host: its prompt finder, what it offers its
-/// Plugins of the C contract, and its Plugins, in the order written.
-///
-/// [`Host::builder`] starts one, and each `with_` method but
-/// [`with_resources`](HostBuilder::with_resources) names one Plugin.
-/// [`build`](HostBuilder::build) does the work: no method before it
-/// calls a Plugin, opens a library, or reads a directory. The builder is
-/// `Send`, so an application may build its Host on another thread.
+/// Select a shared set with [`Self::with_plugins`] or queue installations
+/// directly to build a private set. Switching modes replaces the selection.
 pub struct HostBuilder {
     prompts: Arc<dyn PromptFinder>,
     /// What the Host offers each Plugin of the C contract.
     resources: HostResources,
-    /// Each step that names a Plugin, in the order written.
-    steps: Vec<Step>,
+    plugins: Selection,
 }
 
 impl HostBuilder {
-    /// Sets what the Host offers each Plugin of the C contract that the
-    /// build loads: every tool call of such a Plugin is lent what
-    /// `resources` offers as the call starts.
-    ///
-    /// It applies to every such Plugin, wherever in the chain it stands,
-    /// because [`build`](HostBuilder::build) does the loading. A second
-    /// call replaces the first, and a builder without one offers empty
-    /// resources. It names no Plugin, so the Host keeps no report for it.
+    /// Selects an already installed set, replacing any queued installations.
+    #[must_use]
+    pub fn with_plugins(mut self, plugins: Arc<PluginSet>) -> Self {
+        self.plugins = Selection::Shared(plugins);
+        self
+    }
+
+    /// Sets the defaults for tool calls unless [`crate::RunSetup::resources`]
+    /// supplies a replacement for an individual execution.
     #[must_use]
     pub fn with_resources(mut self, resources: HostResources) -> HostBuilder {
         self.resources = resources;
@@ -215,7 +172,7 @@ impl HostBuilder {
     /// working directory of that moment.
     #[must_use]
     pub fn with_plugin_dir(mut self, directory: impl Into<PathBuf>) -> HostBuilder {
-        self.steps.push(Step::Dir(directory.into()));
+        self.plugins = Selection::Private(self.plugins.private().with_plugin_dir(directory));
         self
     }
 
@@ -227,7 +184,7 @@ impl HostBuilder {
     /// moment.
     #[must_use]
     pub fn with_plugin_file(mut self, path: impl Into<PathBuf>) -> HostBuilder {
-        self.steps.push(Step::File(path.into()));
+        self.plugins = Selection::Private(self.plugins.private().with_plugin_file(path));
         self
     }
 
@@ -238,7 +195,7 @@ impl HostBuilder {
     /// and must not unwind.
     #[must_use]
     pub fn with_plugin(mut self, entry: PluginEntry) -> HostBuilder {
-        self.steps.push(Step::Entry(entry));
+        self.plugins = Selection::Private(self.plugins.private().with_plugin(entry));
         self
     }
 
@@ -250,36 +207,20 @@ impl HostBuilder {
     /// need as further arguments, so a Host passes a closure that
     /// supplies them, as in
     /// `.with_rust_plugin(move |packs| plugin_mcp::install(packs, servers, runtime))`.
+    /// Use [`crate::RunSetup::pack_wrapper`] to decorate linked or library
+    /// Packs. Their registry entries refuse direct creation.
     #[must_use]
     pub fn with_rust_plugin(
         mut self,
         install: impl FnOnce(&mut PackRegistry) -> Result<(), Error> + Send + 'static,
     ) -> HostBuilder {
-        self.steps.push(Step::Rust(Box::new(install)));
+        self.plugins = Selection::Private(self.plugins.private().with_rust_plugin(install));
         self
     }
 
-    /// Builds the Host. It makes an empty registry and runs the steps in
-    /// the order written, whatever kind of Plugin each one names: it
-    /// calls the function of a Rust Plugin with the registry, and it
-    /// loads each Plugin of the C contract and inserts the Packs that
-    /// Plugin offers. It keeps one [`PluginReport`] for each step. Then
-    /// it adds the two built-in Packs, `runvil/subagents` and
-    /// `runvil/user`, and returns the Host inside an `Arc`.
-    ///
-    /// A failure leaves the Host built, and the build goes on with the
-    /// next step. The first Plugin that inserts a Pack id keeps it, so
-    /// the registry refuses a later Pack of the same Pack id, and each
-    /// refusal is a failure of its step's report. The error of a Rust
-    /// Plugin's function is the one failure of its report, and each Pack
-    /// the function inserted before it failed stays.
-    ///
-    /// The Host keeps each Plugin of the C contract that loaded, through
-    /// the reports, so a Plugin that inserted no Pack stays loaded for as
-    /// long as the Host lives.
-    ///
-    /// Each report goes to `tracing` as it is made: each Plugin it holds
-    /// at the info level, and each failure at the warn level.
+    /// Installs any queued Plugins, then attaches this Host once per
+    /// loaded Plugin. A refusal makes just that Plugin's Packs unavailable
+    /// on this Host.
     ///
     /// This safe function runs foreign code: opening a library runs its
     /// initialization code, and each entry point it calls has no way to
@@ -292,26 +233,16 @@ impl HostBuilder {
         let HostBuilder {
             prompts,
             resources,
-            steps,
+            plugins,
         } = self;
-        let mut registry = PackRegistry::new();
-        let reports = steps
-            .into_iter()
-            .map(|step| {
-                let report = match step {
-                    Step::Rust(install) => make_report(install(&mut registry)),
-                    Step::Dir(directory) => {
-                        insert_plugin_dir(&mut registry, &directory, &resources)
-                    }
-                    Step::File(path) => insert_plugin_file(&mut registry, &path, &resources),
-                    Step::Entry(entry) => insert_plugin(&mut registry, entry, &resources),
-                };
-                log_report(&report);
-                report
-            })
-            .collect();
+        let (plugins, reports) = match plugins {
+            Selection::Shared(set) => (set, Vec::new()),
+            Selection::Private(builder) => builder.build(),
+        };
         Arc::new(Host {
-            packs: Packs::new(registry),
+            attachments: HostAttachments::new(plugins.plugins()),
+            plugins,
+            resources,
             prompts,
             reports,
         })
@@ -323,26 +254,8 @@ impl fmt::Debug for HostBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HostBuilder")
             .field("resources", &self.resources)
-            .field("steps", &self.steps)
+            .field("plugins", &self.plugins)
             .finish_non_exhaustive()
-    }
-}
-
-/// Logs the report of one step: each Plugin it holds, at the info level,
-/// and each failure, at the warn level, with the path the failure names
-/// when it names one.
-fn log_report(report: &PluginReport) {
-    for plugin in report.plugins() {
-        tracing::info!(
-            name = plugin.name(),
-            version = plugin.version(),
-            source = ?plugin.source(),
-            "Plugin loaded"
-        );
-    }
-    for error in report.failures() {
-        let path = error.facts.get(&ErrorFact::Path).and_then(Value::as_str);
-        tracing::warn!(path, %error, "Plugin failed");
     }
 }
 

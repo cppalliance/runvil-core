@@ -1,6 +1,9 @@
+use std::borrow::Cow;
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use runvil::effect::Round;
 use runvil::event::Event;
@@ -14,13 +17,17 @@ use runvil::model::{
     ModelInfo, ThinkingMode,
 };
 use runvil::packs::PackId;
-use runvil::plugin::{Pack, PackInfo, ToolContext};
-use runvil::{BoxFuture, Error, ErrorCode, Harness, Host, Timestamp, ToolId, ToolInfo, ToolOutput};
+use runvil::plugin::{Pack, PackFactory, PackInfo, ToolContext};
+use runvil::{
+    BoxFuture, Error, ErrorCode, Harness, Host, PluginSet, Timestamp, ToolId, ToolInfo, ToolOutput,
+};
 use runvil_journal::{
-    ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, StopCondition,
+    ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, Session, StopCondition,
     section_timeline,
 };
 use serde_json::{Value, json};
+use tokio::sync::Barrier;
+use tokio::time::timeout;
 
 use crate::support::{MODEL, journal_path, remove};
 
@@ -77,8 +84,59 @@ impl InferenceBroker for CountingBroker {
     }
 }
 
+const ECHO: &str = "\
+---
+name: tool
+description: Calls a custom Pack
+runvil: 0
+uses:
+  - acme/echo
+---
+
+## Run
+
+```lua
+return tools.call('echo/say', { v = args.text })
+```
+";
+
+struct EchoFactory {
+    calls: Arc<AtomicUsize>,
+    barrier: Arc<Barrier>,
+}
+
+impl PackFactory for EchoFactory {
+    fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
+        Ok(Arc::new(EchoPack {
+            calls: Arc::clone(&self.calls),
+            barrier: Arc::clone(&self.barrier),
+            info: echo_tool(id)?,
+        }))
+    }
+
+    fn tool_info(&self, id: &PackId) -> Result<Vec<ToolInfo>, Error> {
+        Ok(vec![echo_tool(id)?])
+    }
+
+    fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
+        Ok(Some(Cow::Borrowed("# Echo Pack notes")))
+    }
+
+    fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
+        Ok(Some(Cow::Owned(format!("# Notes for {tool}"))))
+    }
+}
+
+fn echo_tool(id: &PackId) -> Result<ToolInfo, Error> {
+    Ok(ToolId::parse(&format!("{id}/say"))?.into_tool_info(
+        "Echo the input",
+        json!({ "type": "object", "properties": { "v": { "type": "string" } } }),
+    ))
+}
+
 struct EchoPack {
     calls: Arc<AtomicUsize>,
+    barrier: Arc<Barrier>,
     info: ToolInfo,
 }
 
@@ -92,9 +150,9 @@ impl Pack for EchoPack {
         _cx: ToolContext<'a>,
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        let calls = Arc::clone(&self.calls);
         Box::pin(async move {
-            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            self.barrier.wait().await;
             let val = args["v"].as_str().unwrap_or("");
             Ok(ToolOutput::trusted(format!("echo-{n}:{val}")))
         })
@@ -328,52 +386,99 @@ async fn fanout_task_filter_breakpoint_targets_specific_arm() {
     remove(&path);
 }
 
+fn echo_launch(text: &str) -> Launch {
+    Launch {
+        prompt: String::from("tool.md"),
+        args: json!({ "text": text }).to_string(),
+        model: None,
+    }
+}
+
+#[tokio::test]
+async fn shared_host_records_and_replays_concurrent_sessions_independently() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory = EchoFactory {
+        calls: Arc::clone(&calls),
+        barrier: Arc::new(Barrier::new(2)),
+    };
+    let (plugins, _) = PluginSet::builder()
+        .with_rust_plugin(move |registry| registry.insert(PackInfo::new("acme/echo"), factory))
+        .build();
+    let host = Host::builder(FindTextPrompt::new("tool.md", ECHO))
+        .with_plugins(plugins)
+        .build();
+    let prompt = host.parse("tool.md").unwrap();
+    let run = |session: &Session| {
+        let setup = session
+            .setup(CountingBroker::new().0, Arc::new(FixedTimer))
+            .unwrap();
+        assert!(setup.pack_wrapper.is_none());
+        let harness = Harness::new(
+            Arc::clone(&host),
+            Arc::clone(&prompt),
+            setup.pack_wrapper(session.pack_wrapper()),
+        );
+        session.bind_control(harness.control()).unwrap();
+        harness.run()
+    };
+    let left = Journal::open(Path::new(":memory:")).await.unwrap();
+    let right = Journal::open(Path::new(":memory:")).await.unwrap();
+    let a = left.start(echo_launch("left"));
+    let b = right.start(echo_launch("right"));
+    let (first, second) = timeout(Duration::from_secs(10), async {
+        tokio::join!(run(&a), run(&b))
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    for (journal, report, text) in [(left, first, "left"), (right, second, "right")] {
+        let report = report.unwrap();
+        let output = report.result.unwrap();
+        assert!(output.ends_with(&format!(":{text}")));
+        let records = journal.records(report.run_id).await.unwrap();
+        let answers = records
+            .iter()
+            .filter(|r| r.kind == RecordKind::Answer)
+            .filter_map(|r| r.payload.pointer("/ToolCall/Ok/text"))
+            .collect::<Vec<_>>();
+        assert_eq!(answers, [&json!(output)]);
+        let replay = journal
+            .fork(report.run_id, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
+        let replayed = timeout(Duration::from_secs(10), run(&replay))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replayed.result.unwrap(), output);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+}
+
 #[tokio::test]
 async fn wrap_packs_wraps_previously_registered_plugins_and_records_tool_calls() {
     let path = journal_path("debug_wrap_packs");
     let journal = Journal::open(&path).await.unwrap();
-    let session = journal.start(Launch {
-        prompt: String::from("tool.md"),
-        args: String::from("{}"),
-        model: None,
-    });
-
+    let session = journal.start(echo_launch("hi"));
     let tool_calls = Arc::new(AtomicUsize::new(0));
-    let tool_calls_for_pack = Arc::clone(&tool_calls);
-    let source = "\
----
-name: tool
-description: Calls custom pack
-runvil: 0
-uses:
-  - acme/echo
----
-
-## Run
-
-```lua
-return tools.call('echo/say', { v = 'hi' })
-```
-";
+    let factory = EchoFactory {
+        calls: Arc::clone(&tool_calls),
+        barrier: Arc::new(Barrier::new(1)),
+    };
     let wrap = session.clone();
-    let host = Host::builder(FindTextPrompt::new("tool.md", source))
-        .with_rust_plugin(move |registry| {
-            let calls = Arc::clone(&tool_calls_for_pack);
-            registry.insert(PackInfo::new("acme/echo"), move |pack_id: &PackId| {
-                let info = ToolId::parse(&format!("{pack_id}/say"))
-                    .unwrap()
-                    .into_tool_info(
-                        "Echo",
-                        json!({ "type": "object", "properties": { "v": { "type": "string" } } }),
-                    );
-                Ok(Arc::new(EchoPack {
-                    calls: Arc::clone(&calls),
-                    info,
-                }) as Arc<dyn Pack>)
-            })
-        })
+    let host = Host::builder(FindTextPrompt::new("tool.md", ECHO))
+        .with_rust_plugin(move |registry| registry.insert(PackInfo::new("acme/echo"), factory))
         .with_rust_plugin(move |registry| wrap.wrap_packs(registry))
         .build();
+    assert!(
+        host.help(&["echo".into()])
+            .unwrap()
+            .contains("Echo Pack notes")
+    );
+    let tool_help = host.help(&["echo/say".into()]).unwrap();
+    assert!(tool_help.contains("Echo the input"));
+    assert!(tool_help.contains("Notes for say"));
 
     let (broker, _) = CountingBroker::new();
     let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();

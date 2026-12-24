@@ -1,11 +1,11 @@
-//! A Host built over copies of the fixture library through
-//! `Host::builder`: a Plugin directory, one library file, and an entry
+//! Hosts built over private and shared sets of fixture Plugins:
+//! a Plugin directory, one library file, and an entry
 //! point each load the fixture, and the Host has its Pack and keeps its
 //! Plugin; a directory that cannot be read is one failure and the Host
 //! is built; a Pack that the registry refuses is reported in one way for
 //! a library and for an entry point, and its Plugin stays loaded with
-//! the Host; and the Host keeps one report for each step that names a
-//! Plugin, in the order written. Each test drops its Host, then removes
+//! the Host; and a private installation keeps one report per step
+//! in the order written. Each test drops its Host, then removes
 //! its directory.
 
 use std::fs;
@@ -16,7 +16,12 @@ use libloading::Library;
 use runvil::harness::{HostResources, PluginSource, PromptSet};
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil::{BoxFuture, Error, ErrorCode, ErrorFact, Host, HostBuilder, ToolInfo, ToolOutput};
+use runvil::{
+    BoxFuture, Error, ErrorCode, ErrorFact, Host, HostBuilder, PluginSet, ToolInfo, ToolOutput,
+};
+use runvil_plugin_sys::{
+    PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_ERR_UNSUPPORTED, RV_PLUGIN_LOAD, RvCall, RvHost,
+};
 use serde_json::Value;
 
 use crate::support::{
@@ -113,6 +118,42 @@ fn install_acme_test(packs: &mut PackRegistry) -> Result<(), Error> {
 /// [`install_acme_test`] ran.
 const TEST_IS_TAKEN: &str = "the Pack fixture/test of the Plugin test-plugin was not inserted: \
     Pack `fixture/test` cannot take the Pack id test, which `acme/test` holds";
+
+#[test]
+fn the_library_checks_version_and_call_size_before_reading_load_arguments() {
+    let dir = scratch("library_version_guard");
+    let library = open(&copy_fixture(&dir, "plugin"));
+    // SAFETY: the fixture exports this symbol with the C entry signature.
+    let entry = unsafe { library.get::<PluginEntry>(b"runvil_plugin") }.expect("entry point");
+    let full = u32::try_from(size_of::<RvCall>()).expect("small call");
+    let prefix = u32::try_from(std::mem::offset_of!(RvCall, plugin_host)).expect("small prefix");
+    for (size, minor) in [(full, 11), (prefix, RV_API_MINOR)] {
+        let host = RvHost {
+            size: u32::try_from(size_of::<RvHost>()).expect("small table"),
+            api_major: RV_API_MAJOR,
+            api_minor: minor,
+            reserved: 0,
+        };
+        let mut call = RvCall {
+            size,
+            verb: RV_PLUGIN_LOAD,
+            host: &raw const host,
+            plugin: std::ptr::null_mut(),
+            pack_run: std::ptr::null_mut(),
+            args: std::ptr::null(),
+            tool_call: std::ptr::null_mut(),
+            plugin_host: std::ptr::null_mut(),
+            plugin_run: std::ptr::null_mut(),
+        };
+        // SAFETY: the table and call live through this invocation. Null args
+        // would return misuse if the entry read them before checking the ABI.
+        assert_eq!(unsafe { entry(&raw mut call) }, RV_ERR_UNSUPPORTED);
+        assert!(call.plugin.is_null());
+    }
+    assert_eq!(counter(&library, "loads"), 0);
+    drop(library);
+    remove(&dir);
+}
 
 #[test]
 fn a_host_over_a_plugin_directory_has_its_plugin_and_its_pack() {
@@ -219,18 +260,13 @@ fn a_library_whose_pack_id_an_earlier_rust_plugin_took_is_a_failure_and_stays_lo
     let dir = scratch("a_library_whose_pack_id_an_earlier_rust_plugin_took");
     let file =
         std::path::absolute(copy_fixture(&dir, "plugin")).expect("the working directory is known");
-    let host = builder()
+    let (set, reports) = PluginSet::builder()
         .with_rust_plugin(install_acme_test)
         .with_plugin_file(&file)
         .build();
-    let library = already_loaded(&file).expect("the Host holds the library open");
-    assert_eq!(
-        fqns(&host),
-        ["acme/test", "runvil/subagents", "runvil/user"],
-        "the Rust Plugin stands first, so its Pack keeps the Pack id"
-    );
-    let [rust, fixture] = host.plugin_reports() else {
-        panic!("one report for each step: {:?}", host.plugin_reports());
+    let library = already_loaded(&file).expect("the set holds the library open");
+    let [rust, fixture] = reports.as_slice() else {
+        panic!("one report for each step: {reports:?}");
     };
     assert!(
         rust.plugins().is_empty() && rust.failures().is_empty(),
@@ -251,14 +287,21 @@ fn a_library_whose_pack_id_an_earlier_rust_plugin_took_is_a_failure_and_stays_lo
     );
     assert_eq!(failure.message, TEST_IS_TAKEN);
 
-    // The Plugin inserted no Pack, so the report of its step is all that
-    // holds it.
+    drop(reports);
+    let host = builder().with_plugins(set).build();
+    assert_eq!(
+        fqns(&host),
+        ["acme/test", "runvil/subagents", "runvil/user"],
+        "the Rust Plugin stands first, so its Pack keeps the Pack id"
+    );
+    assert_eq!(counter(&library, "attaches"), 1);
     assert_eq!(
         counter(&library, "live"),
         1,
         "the Host keeps a Plugin that inserted no Pack loaded"
     );
     drop(host);
+    assert_eq!(counter(&library, "detaches"), 1);
     assert_eq!(
         (counter(&library, "unloads"), counter(&library, "live")),
         (1, 0),
@@ -387,29 +430,50 @@ fn the_host_keeps_one_report_for_each_step_in_the_order_written() {
 }
 
 #[test]
-fn host_help_reads_prelude_and_tool_notes_from_library_plugin_via_rv_pack_help() {
+fn set_and_host_help_read_schemas_and_notes_from_the_library_via_rv_pack_help() {
     let dir = scratch("host_help_reads_prelude_and_tool_notes_from_library_plugin");
     let lib = copy_fixture(&dir, "help_plugin");
-    let host = builder().with_plugin_file(&lib).build();
+    let (set, reports) = PluginSet::builder().with_plugin_file(&lib).build();
+    assert!(reports[0].failures().is_empty(), "{reports:?}");
+    let library = already_loaded(&lib).expect("the set holds the library open");
 
-    let index = host.help(&[]).expect("index renders");
+    let index = set.help(&[]).expect("index renders");
     assert!(index.contains("`fixture/test` (`uses: [fixture/test]`"));
     assert!(index.contains("`test/hello`"));
     assert!(index.contains("Request `test`"));
 
-    let pack_md = host
+    let pack_md = set
         .help(&[runvil::HelpScope::from("test")])
         .expect("pack help renders");
     assert!(pack_md.contains("### Fixture Prelude"));
     assert!(pack_md.contains("Provides test fixture documentation."));
     assert!(pack_md.contains("Returns a greeting from the test fixture."));
 
-    let tool_md = host
+    let tool_md = set
         .help(&[runvil::HelpScope::from("test/hello")])
         .expect("tool help renders");
     assert!(tool_md.starts_with("# `test/hello`"));
     assert!(tool_md.contains("Returns a greeting from the test fixture."));
+    assert!(tool_md.contains("Answers hello and its arguments in one step."));
+    assert!(tool_md.contains("Input schema:"));
+    assert!(tool_md.contains(r#""properties": {}"#));
+    for name in ["attaches", "begins", "creates", "renders"] {
+        assert_eq!(counter(&library, name), 0, "{name} before a Host exists");
+    }
 
+    let host = builder().with_plugins(set).build();
+    assert_eq!(host.help(&[]).expect("Host index"), index);
+    assert_eq!(
+        host.help(&["test".into()]).expect("Host Pack help"),
+        pack_md
+    );
+    assert_eq!(
+        host.help(&["test/hello".into()]).expect("Host tool help"),
+        tool_md
+    );
     drop(host);
+    assert_eq!(counter(&library, "unloads"), 1);
+    assert_eq!(reports[0].plugins()[0].source(), &library_source(&lib));
+    drop(library);
     remove(&dir);
 }

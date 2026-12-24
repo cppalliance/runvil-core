@@ -355,7 +355,7 @@ fn host_with(size: u32, api_major: u32, api_minor: u32) -> RvHost {
 
 /// A table the way the loader builds it.
 fn host() -> RvHost {
-    host_with(size_of_u32::<RvHost>(), 0, 11)
+    host_with(size_of_u32::<RvHost>(), 0, 12)
 }
 
 /// The `ctx` the tests hand the Plugin. The Plugin never reads through it,
@@ -467,6 +467,8 @@ fn call_for<T>(verb: RvVerb, host: &RvHost, args: *const T, plugin: *mut c_void)
         pack_run: ptr::null_mut(),
         args: args.cast(),
         tool_call: ptr::null_mut(),
+        plugin_host: ptr::null_mut(),
+        plugin_run: ptr::null_mut(),
     }
 }
 
@@ -501,18 +503,45 @@ fn loaded(host: &RvHost) -> RvCall {
     call
 }
 
-/// Unloads the instance `call` carries.
+/// Opens the scopes the loader supplies for every execution.
+fn begin(call: &mut RvCall) {
+    let args = RvAttachArgs {
+        size: size_of_u32::<RvAttachArgs>(),
+        reserved: 0,
+        ctx: test_ctx(),
+        refuse,
+    };
+    call.verb = RV_HOST_ATTACH;
+    call.args = (&raw const args).cast();
+    assert_eq!(send(call), RV_OK);
+    assert!(!call.plugin_host.is_null());
+    call.verb = RV_RUN_BEGIN;
+    assert_eq!(send(call), RV_OK);
+    assert!(!call.plugin_run.is_null());
+}
+
+/// Ends the test's execution, if any, and unloads the instance.
 fn unload(call: &mut RvCall) -> RvStatus {
-    call.verb = RV_PLUGIN_UNLOAD;
     call.args = ptr::null();
-    call.pack_run = ptr::null_mut();
-    call.tool_call = ptr::null_mut();
+    assert!(call.pack_run.is_null() && call.tool_call.is_null());
+    if !call.plugin_run.is_null() {
+        call.verb = RV_RUN_END;
+        assert_eq!(send(call), RV_OK);
+        call.plugin_run = ptr::null_mut();
+    }
+    if !call.plugin_host.is_null() {
+        call.verb = RV_HOST_DETACH;
+        assert_eq!(send(call), RV_OK);
+        call.plugin_host = ptr::null_mut();
+    }
+    call.verb = RV_PLUGIN_UNLOAD;
     send(call)
 }
 
 /// Sends `RV_PACK_NEW` for the fixture's Pack on the loaded `call`, which
 /// then carries the Pack instance.
 fn new_pack(call: &mut RvCall) -> RvStatus {
+    begin(call);
     let args = pack_args(size_of_u32::<RvPackNewArgs>(), PACK);
     call.verb = RV_PACK_NEW;
     call.args = (&raw const args).cast();
@@ -706,6 +735,24 @@ fn the_arguments_structs_keep_the_layout_the_contract_pins() {
     assert_eq!(offset_of!(RvLoadArgs, describe_plugin), 24);
     assert_eq!(offset_of!(RvLoadArgs, insert_pack), 32);
 
+    assert_eq!(size_of::<RvAttachArgs>(), 24);
+    assert_eq!(offset_of!(RvAttachArgs, size), 0);
+    assert_eq!(offset_of!(RvAttachArgs, reserved), 4);
+    assert_eq!(offset_of!(RvAttachArgs, ctx), 8);
+    assert_eq!(offset_of!(RvAttachArgs, refuse), 16);
+    assert_eq!(size_of::<RvRunBeginArgs>(), 24);
+    assert_eq!(offset_of!(RvRunBeginArgs, refuse), 16);
+
+    assert_eq!(size_of::<RvPackHelpArgs>(), 72);
+    assert_eq!(offset_of!(RvPackHelpArgs, size), 0);
+    assert_eq!(offset_of!(RvPackHelpArgs, reserved), 4);
+    assert_eq!(offset_of!(RvPackHelpArgs, ctx), 8);
+    assert_eq!(offset_of!(RvPackHelpArgs, pack), 16);
+    assert_eq!(offset_of!(RvPackHelpArgs, tool), 32);
+    assert_eq!(offset_of!(RvPackHelpArgs, refuse), 48);
+    assert_eq!(offset_of!(RvPackHelpArgs, set_help), 56);
+    assert_eq!(offset_of!(RvPackHelpArgs, add_tool), 64);
+
     assert_eq!(size_of::<RvPackNewArgs>(), 48);
     assert_eq!(offset_of!(RvPackNewArgs, size), 0);
     assert_eq!(offset_of!(RvPackNewArgs, reserved), 4);
@@ -758,7 +805,7 @@ fn the_arguments_structs_keep_the_layout_the_contract_pins() {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn the_call_keeps_the_layout_the_contract_pins() {
-    assert_eq!(size_of::<RvCall>(), 48);
+    assert_eq!(size_of::<RvCall>(), 64);
     assert_eq!(offset_of!(RvCall, size), 0);
     assert_eq!(offset_of!(RvCall, verb), 4);
     assert_eq!(offset_of!(RvCall, host), 8);
@@ -766,6 +813,8 @@ fn the_call_keeps_the_layout_the_contract_pins() {
     assert_eq!(offset_of!(RvCall, pack_run), 24);
     assert_eq!(offset_of!(RvCall, args), 32);
     assert_eq!(offset_of!(RvCall, tool_call), 40);
+    assert_eq!(offset_of!(RvCall, plugin_host), 48);
+    assert_eq!(offset_of!(RvCall, plugin_run), 56);
 }
 
 #[test]
@@ -793,8 +842,12 @@ fn the_verbs_and_the_version_keep_their_numbers() {
     assert_eq!(RV_TOOL_CANCEL, 6);
     assert_eq!(RV_PACK_RENDER, 7);
     assert_eq!(RV_PACK_HELP, 9);
+    assert_eq!(RV_HOST_ATTACH, 10);
+    assert_eq!(RV_HOST_DETACH, 11);
+    assert_eq!(RV_RUN_BEGIN, 12);
+    assert_eq!(RV_RUN_END, 13);
     assert_eq!(RV_API_MAJOR, 0);
-    assert_eq!(RV_API_MINOR, 11);
+    assert_eq!(RV_API_MINOR, 12);
     assert_eq!(RV_CALLER_MODEL, 0);
     assert_eq!(RV_CALLER_SCRIPT, 1);
 }
@@ -883,17 +936,18 @@ fn a_host_reporting_version_0_2_is_unsupported_and_leaves_no_instance() {
 }
 
 #[test]
-fn a_table_that_is_too_short_or_not_version_0_11_is_unsupported_and_leaves_no_instance() {
+fn a_table_that_is_too_short_or_not_version_0_12_is_unsupported_and_leaves_no_instance() {
     let full = size_of_u32::<RvHost>();
-    let short = [0, 4, 8, 12, full - 1].map(|size| (size, 0, 11));
+    let short = [0, 4, 8, 12, full - 1].map(|size| (size, 0, 12));
     let versions = [
-        (1, 11),
-        (2, 11),
-        (u32::MAX, 11),
+        (1, 12),
+        (2, 12),
+        (u32::MAX, 12),
         (0, 0),
         (0, 9),
         (0, 10),
-        (0, 12),
+        (0, 11),
+        (0, 13),
         (0, u32::MAX),
     ]
     .map(|(major, minor)| (full, major, minor));
@@ -914,7 +968,7 @@ fn a_table_that_is_too_short_or_not_version_0_11_is_unsupported_and_leaves_no_in
 
 #[test]
 fn a_table_longer_than_the_one_the_fixture_knows_still_loads() {
-    let host = host_with(size_of_u32::<RvHost>() + 32, 0, 11);
+    let host = host_with(size_of_u32::<RvHost>() + 32, 0, 12);
     let mut call = loaded(&host);
     assert!(!call.plugin.is_null());
     assert_eq!(unload(&mut call), RV_OK);
@@ -946,10 +1000,10 @@ fn short_load_arguments_are_unsupported_and_leave_no_instance() {
 }
 
 #[test]
-fn a_host_that_is_not_0_10_is_rejected_before_null_args_are_noticed() {
+fn a_host_reporting_0_11_is_rejected_before_null_args_are_noticed() {
     let (status, _call) = send_verb(
         RV_PLUGIN_LOAD,
-        &host_with(size_of_u32::<RvHost>(), 0, 2),
+        &host_with(size_of_u32::<RvHost>(), 0, 11),
         ptr::null(),
     );
     assert_eq!(
@@ -1046,6 +1100,7 @@ fn a_pack_instance_whose_tool_is_rejected_is_freed_and_never_handed_over() {
 fn a_pack_verb_with_the_wrong_arguments_or_no_instance_makes_nothing() {
     let host = host();
     let mut call = loaded(&host);
+    begin(&mut call);
     call.verb = RV_PACK_NEW;
     call.args = ptr::null();
     assert_eq!(

@@ -291,13 +291,15 @@ fn a_library_stays_open_until_the_last_arc_of_its_plugin_drops() {
 
     let dir = scratch("a_library_stays_open_until_the_last_arc_drops");
     let file = copy_fixture(&dir, "plugin");
-    let report = insert(&dir);
-    let plugin = Arc::clone(&report.plugins()[0]);
-    drop(report);
+    let (set, reports) = runvil::PluginSet::builder().with_plugin_dir(&dir).build();
+    assert!(reports[0].failures().is_empty(), "{reports:?}");
+    let plugin = Arc::clone(&set.plugins()[0]);
+    drop(set);
     assert!(
         fs::remove_file(&file).is_err(),
         "the clone of the Plugin still holds the library open"
     );
     drop(plugin);
     remove(&dir);
+    assert_eq!(reports[0].plugins()[0].name(), "test-plugin");
 }

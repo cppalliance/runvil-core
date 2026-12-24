@@ -64,6 +64,35 @@ fn library_name(stem: &str) -> String {
     format!("{stem}.{DLL_EXTENSION}")
 }
 
+#[test]
+fn load_results_keep_file_order_and_paths_after_open_failures() {
+    use runvil_plugin::ErrorFact;
+
+    use crate::{load_plugin_dir, load_plugin_file};
+
+    let dir = Scratch::new("load_results_keep_file_order");
+    let first = library_name("a");
+    let second = library_name("z");
+    touch(dir.path(), &second);
+    touch(dir.path(), &first);
+    let results = load_plugin_dir(dir.path());
+    assert_eq!(results.len(), 2);
+    for (result, name) in results.into_iter().zip([first, second]) {
+        let path = dir.path().join(name);
+        let failure = result.expect_err("an empty file cannot load");
+        let single = load_plugin_file(&path).expect_err("same open failure");
+        assert_eq!(failure.facts, single.facts);
+        assert_eq!(failure.facts[&ErrorFact::Reason], "open");
+        assert_eq!(failure.facts[&ErrorFact::Path], path.display().to_string());
+    }
+    let missing = load_plugin_dir(&dir.path().join("missing"));
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        missing[0].as_ref().expect_err("missing directory").facts[&ErrorFact::Reason],
+        "directory"
+    );
+}
+
 /// The file names of `entries`, in order.
 fn file_names(entries: &[ListedEntry]) -> Vec<String> {
     entries

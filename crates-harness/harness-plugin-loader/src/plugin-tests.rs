@@ -180,12 +180,23 @@ fn dropping_the_last_arc_on_any_thread_or_tls_destructor_unloads_once_with_insta
 #[test]
 fn inserting_a_plugin_with_no_pack_and_make_report_behave_as_specified() {
     let mut packs = PackRegistry::new();
-    let _plugin = insert_into(
+    let report = crate::insert_plugin(
         &mut packs,
         script_load(|call| describe(call, "acme-url", "1.0.0")),
         &HostResources::new(),
-    )
-    .expect("the Plugin loads");
+    );
+    assert!(report.failures().is_empty());
+    assert_eq!(
+        scripted_counts().0,
+        1,
+        "metadata outlives the zero-Pack Plugin"
+    );
+    let [info] = report.plugins() else {
+        panic!("one Plugin loaded")
+    };
+    assert_eq!(info.name(), "acme-url");
+    assert_eq!(info.version(), "1.0.0");
+    assert_eq!(info.source(), &PluginSource::Linked);
     assert_eq!(packs.list().count(), 0);
 
     let done = make_report(Ok(()));
@@ -197,8 +208,7 @@ fn inserting_a_plugin_with_no_pack_and_make_report_behave_as_specified() {
     assert!(failed.plugins().is_empty());
     assert_eq!(failed.failures(), [failure]);
 
-    // Unknown verb IDs (`0`, `8`, `u32::MAX`) dispatched to entry return `RV_ERR_UNSUPPORTED`.
-    for unknown_verb in [0, 8, u32::MAX] {
+    for unknown_verb in [0, 14, u32::MAX] {
         let mut call = new_call(unknown_verb, instance(PLUGIN_TAG));
         assert_eq!(scripted_entry(&raw mut call), RV_ERR_UNSUPPORTED);
     }
@@ -227,7 +237,7 @@ fake!(
         pub(super) static INNER_LOADED: AtomicUsize = AtomicUsize::new(0);
     },
     |call| {
-        let inner = insert(super::inner::entry);
+        let inner = crate::load_plugin(super::inner::entry);
         INNER_LOADED.store(usize::from(inner.is_ok()), Ordering::SeqCst);
         drop(inner);
         describe(call, "outer-one", "1.0.0")

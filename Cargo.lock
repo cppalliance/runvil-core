@@ -998,6 +998,7 @@ dependencies = [
  "rand 0.9.5",
  "runvil-engine",
  "runvil-plugin",
+ "runvil-plugin-sdk",
  "runvil-plugin-sys",
  "runvil-types",
  "serde_json",
@@ -2270,8 +2271,8 @@ dependencies = [
 
 [[package]]
 name = "runvil-plugin-sdk"
-version = "0.11.0"
-source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=651222ab5983b478bdcd775b36d76eeaee90de2b#651222ab5983b478bdcd775b36d76eeaee90de2b"
+version = "0.12.0"
+source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=3b4e2085b86d1192bbffc06e5e51fefa8f5cc83a#3b4e2085b86d1192bbffc06e5e51fefa8f5cc83a"
 dependencies = [
  "runvil-plugin-sys",
  "serde",
@@ -2280,8 +2281,8 @@ dependencies = [
 
 [[package]]
 name = "runvil-plugin-sys"
-version = "0.11.0"
-source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=651222ab5983b478bdcd775b36d76eeaee90de2b#651222ab5983b478bdcd775b36d76eeaee90de2b"
+version = "0.12.0"
+source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=3b4e2085b86d1192bbffc06e5e51fefa8f5cc83a#3b4e2085b86d1192bbffc06e5e51fefa8f5cc83a"
 
 [[package]]
 name = "runvil-prompt"

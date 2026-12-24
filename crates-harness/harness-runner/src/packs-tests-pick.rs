@@ -10,7 +10,7 @@
 use super::*;
 use crate::packs::wait_ready;
 
-fn vendors(poop_ready: &str) -> Packs {
+fn vendors(poop_ready: &str) -> PackSet {
     host(&[
         (info("runvil/web"), offering(&["web/fetch"])),
         (
@@ -44,7 +44,7 @@ fn pick_includes_all_installed_packs_with_declared_first_and_consistent_roster()
             ["runvil/user", "runvil/web", "acme/poop", "runvil/subagents"],
         ),
     ] {
-        let (made, unresolved) = host.make(&prompt(uses), false);
+        let (made, unresolved) = make(&host, &prompt(uses), false);
         let picked_fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
         assert_eq!(picked_fqns, fqns, "{uses:?}");
         assert!(unresolved.is_empty(), "{unresolved:?}");
@@ -133,11 +133,13 @@ fn check_declared_reports_uninstalled_and_inserted_unavailable_packs_only() {
             Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
         )
         .unwrap();
-    let host = Packs::new(registry);
+    let host = PackSet::new(registry, &[]);
     let declares = prompt(
         "uses:\n  - web\n  - nope\n  - acme/gone\n  - poop\n  - acme/broken\n  - acme/offline\n",
     );
-    let error = host.check_declared(&declares).expect_err("refused");
+    let error = host
+        .check_declared(&declares, &HostAttachments::default())
+        .expect_err("refused");
     assert_eq!(
         error.message,
         "the environment cannot satisfy this prompt:\n\
@@ -150,14 +152,21 @@ fn check_declared_reports_uninstalled_and_inserted_unavailable_packs_only() {
     let failing_ready = vendors("fails");
     assert!(
         failing_ready
-            .check_declared(&prompt("uses:\n  - web\n  - acme/poop\n"))
+            .check_declared(
+                &prompt("uses:\n  - web\n  - acme/poop\n"),
+                &HostAttachments::default()
+            )
             .is_ok()
     );
-    assert!(failing_ready.check_declared(&prompt("")).is_ok());
+    assert!(
+        failing_ready
+            .check_declared(&prompt(""), &HostAttachments::default())
+            .is_ok()
+    );
 }
 
-fn waits(host: &Packs, prompt: &Prompt) -> Option<BTreeMap<&'static str, String>> {
-    let (mut made, _) = host.make(prompt, false);
+fn waits(host: &PackSet, prompt: &Prompt) -> Option<BTreeMap<&'static str, String>> {
+    let (mut made, _) = make(host, prompt, false);
     let ready = wait_ready(&mut made, &CancelHandle::new())
         .now_or_never()
         .filter(|&ok| ok)?;
@@ -185,13 +194,13 @@ fn ready_wait_covers_every_pack_the_run_holds_and_isolates_failures_by_fqn() {
     let fails = vendors("fails");
     for uses in ["", "uses:\n  - web\n", "uses:\n  - acme/poop\n"] {
         let p = prompt(uses);
-        let (mut made, unresolved) = fails.make(&p, false);
+        let (mut made, unresolved) = make(&fails, &p, false);
         assert!(
             wait_ready(&mut made, &CancelHandle::new())
                 .now_or_never()
                 .unwrap()
         );
-        let run = RunPacks::snapshot(&p, made, unresolved);
+        let run = RunPacks::snapshot(&p, made, unresolved, PluginRuns::default());
         assert_eq!(
             run.roster.get(&name("poop")),
             Some(&unavailable_for("poop will not be ready")),

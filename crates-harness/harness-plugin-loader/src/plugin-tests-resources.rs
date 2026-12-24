@@ -10,8 +10,7 @@ use serde_json::{Value, json};
 
 use super::HostResources;
 
-/// A plain value may cross threads and be shared, as a `Plugin` that
-/// keeps one is.
+/// Resources may cross threads and be shared by the Packs of a run.
 const _: () = {
     const fn send_and_sync<T: Send + Sync>() {}
     send_and_sync::<HostResources>();

@@ -33,6 +33,8 @@ auto runvil::HelpScope: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::Host: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::HostBuilder: Freeze, !RefUnwindSafe, Send, !Sync, Unpin, !UnwindSafe
 auto runvil::OutputTrust: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::PluginSet: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil::PluginSetBuilder: Freeze, !RefUnwindSafe, Send, !Sync, Unpin, !UnwindSafe
 auto runvil::Prompt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::RunControl: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::RunLimits: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -49,18 +51,21 @@ auto runvil::effect::ToolCallOrigin: Freeze, RefUnwindSafe, Send, Sync, Unpin, U
 auto runvil::effect::ToolCaller: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::event::ReplyOrigin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::harness::Attachment: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::Delta: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::FindFilePrompt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::FindTextPrompt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::HostResources: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::harness::MemoryRecorder: !Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::OfflineBroker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil::harness::Plugin: !Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
-auto runvil::harness::PluginReport: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil::harness::Plugin: !Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::harness::PluginInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::harness::PluginReport: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::PluginSource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::PromptSet: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::Record: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::RecordKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::harness::RunHandle: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::harness::RunId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::RunMeta: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::StopAt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -137,6 +142,8 @@ derives runvil::HelpScope: Clone, Copy, Debug, Eq, Hash, PartialEq
 derives runvil::Host: Debug
 derives runvil::HostBuilder: Debug
 derives runvil::OutputTrust: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil::PluginSet: Debug
+derives runvil::PluginSetBuilder: Debug
 derives runvil::Prompt: Clone, Debug, Eq, PartialEq
 derives runvil::RunControl: Clone, Debug
 derives runvil::RunLimits: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
@@ -153,6 +160,7 @@ derives runvil::effect::ToolCallOrigin: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil::effect::ToolCaller: Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
 derives runvil::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
 derives runvil::event::ReplyOrigin: Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize
+derives runvil::harness::Attachment: Debug
 derives runvil::harness::Delta: Clone, Debug, Eq, PartialEq
 derives runvil::harness::FindFilePrompt: Debug
 derives runvil::harness::FindTextPrompt: Debug
@@ -160,11 +168,13 @@ derives runvil::harness::HostResources: Clone, Debug, Default
 derives runvil::harness::MemoryRecorder: Debug, Default
 derives runvil::harness::OfflineBroker: Debug
 derives runvil::harness::Plugin: Debug
+derives runvil::harness::PluginInfo: Clone, Debug, Eq, PartialEq
 derives runvil::harness::PluginReport: Debug
 derives runvil::harness::PluginSource: Clone, Debug, Eq, PartialEq
 derives runvil::harness::PromptSet: Debug, Default
 derives runvil::harness::Record: Clone, Debug, Eq, PartialEq
 derives runvil::harness::RecordKind: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil::harness::RunHandle: Debug
 derives runvil::harness::RunId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil::harness::RunMeta: Clone, Debug, Eq, PartialEq
 derives runvil::harness::StopAt: Clone, Copy, Debug, Eq, PartialEq
@@ -252,6 +262,8 @@ impl core::fmt::Display for runvil::vfs::PathReason
 impl core::fmt::Display for runvil::vfs::VfsError
 impl core::fmt::Display for runvil::vfs::VfsPath
 impl core::fmt::Display for runvil::vfs::VfsPathBuf
+impl core::ops::drop::Drop for runvil::harness::Attachment
+impl core::ops::drop::Drop for runvil::harness::RunHandle
 impl core::ops::drop::Drop for runvil::vfs::Access
 impl core::str::traits::FromStr for runvil::ToolId
 impl core::str::traits::FromStr for runvil::ToolId { type Err = runvil::Error }
@@ -358,13 +370,25 @@ pub fn runvil::Host::builder(prompts: alloc::sync::Arc<dyn runvil::PromptFinder>
 pub fn runvil::Host::help(&self, scopes: &[runvil::HelpScope<'_>]) -> core::result::Result<alloc::string::String, runvil::Error>
 pub fn runvil::Host::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackInfo>
 pub fn runvil::Host::parse(&self, name: &str) -> core::result::Result<alloc::sync::Arc<runvil::Prompt>, runvil::Error>
+pub fn runvil::Host::parse_with(&self, finder: &dyn runvil::PromptFinder, name: &str) -> core::result::Result<alloc::sync::Arc<runvil::Prompt>, runvil::Error>
 pub fn runvil::Host::plugin_reports(&self) -> &[runvil::harness::PluginReport]
 pub fn runvil::HostBuilder::build(self) -> alloc::sync::Arc<runvil::Host>
 pub fn runvil::HostBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> runvil::HostBuilder
 pub fn runvil::HostBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> runvil::HostBuilder
 pub fn runvil::HostBuilder::with_plugin_file(self, path: impl core::convert::Into<std::path::PathBuf>) -> runvil::HostBuilder
+pub fn runvil::HostBuilder::with_plugins(self, plugins: alloc::sync::Arc<runvil::PluginSet>) -> Self
 pub fn runvil::HostBuilder::with_resources(self, resources: runvil::harness::HostResources) -> runvil::HostBuilder
 pub fn runvil::HostBuilder::with_rust_plugin(self, install: impl core::ops::function::FnOnce(&mut runvil::plugin::PackRegistry) -> core::result::Result<(), runvil::Error> + core::marker::Send + 'static) -> runvil::HostBuilder
+pub fn runvil::PluginSet::builder() -> runvil::PluginSetBuilder
+pub fn runvil::PluginSet::help(&self, scopes: &[runvil::HelpScope<'_>]) -> core::result::Result<alloc::string::String, runvil::Error>
+pub fn runvil::PluginSet::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackInfo>
+pub fn runvil::PluginSet::plugins(&self) -> &[alloc::sync::Arc<runvil::harness::Plugin>]
+pub fn runvil::PluginSetBuilder::build(self) -> (alloc::sync::Arc<runvil::PluginSet>, alloc::vec::Vec<runvil::harness::PluginReport>)
+pub fn runvil::PluginSetBuilder::with_loaded_plugin(self, plugin: alloc::sync::Arc<runvil::harness::Plugin>) -> Self
+pub fn runvil::PluginSetBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> Self
+pub fn runvil::PluginSetBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn runvil::PluginSetBuilder::with_plugin_file(self, path: impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn runvil::PluginSetBuilder::with_rust_plugin(self, install: impl core::ops::function::FnOnce(&mut runvil::plugin::PackRegistry) -> core::result::Result<(), runvil::Error> + core::marker::Send + 'static) -> Self
 pub fn runvil::Prompt::file(&self) -> &str
 pub fn runvil::Prompt::frontmatter(&self) -> &runvil::prompt::Frontmatter
 pub fn runvil::Prompt::linked(&self) -> impl core::iter::traits::iterator::Iterator<Item = &alloc::sync::Arc<runvil::Prompt>>
@@ -379,6 +403,8 @@ pub fn runvil::RunSetup::has_user(self, has_user: bool) -> runvil::RunSetup
 pub fn runvil::RunSetup::limits(self, limits: runvil::RunLimits) -> runvil::RunSetup
 pub fn runvil::RunSetup::max_tool_calls_in_flight(self, max: core::num::nonzero::NonZeroUsize) -> runvil::RunSetup
 pub fn runvil::RunSetup::new(recorder: impl runvil::harness::IntoShared<dyn runvil::harness::RunRecorder>, broker: impl runvil::harness::IntoShared<dyn runvil::harness::InferenceBroker>, timer: impl runvil::harness::IntoShared<dyn runvil::harness::Timer>) -> runvil::RunSetup
+pub fn runvil::RunSetup::pack_wrapper(self, wrapper: runvil::PackWrapper) -> Self
+pub fn runvil::RunSetup::resources(self, resources: runvil::harness::HostResources) -> Self
 pub fn runvil::RunSetup::role_models(self, role_models: alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelId>) -> runvil::RunSetup
 pub fn runvil::RunSetup::seed(self, seed: runvil::RunSeed) -> runvil::RunSetup
 pub fn runvil::RunSetup::selected_model(self, model: runvil::model::ModelId) -> runvil::RunSetup
@@ -437,6 +463,7 @@ pub fn runvil::effect::ToolCallOrigin::with_entry(self, entry: impl core::conver
 pub fn runvil::effect::ToolCallOrigin::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> runvil::effect::ToolCallOrigin
 pub fn runvil::event::Event::provenance(&self) -> &runvil::ids::Provenance
 pub fn runvil::event::Event::section(&self) -> &str
+pub fn runvil::harness::Attachment::begin_run(self: &alloc::sync::Arc<Self>, resources: runvil::harness::HostResources) -> core::result::Result<alloc::sync::Arc<runvil::harness::RunHandle>, runvil::Error>
 pub fn runvil::harness::FindFilePrompt::new(name: impl core::convert::Into<alloc::string::String>, path: impl core::convert::Into<std::path::PathBuf>) -> alloc::sync::Arc<runvil::harness::FindFilePrompt>
 pub fn runvil::harness::FindTextPrompt::new(name: impl core::convert::Into<alloc::string::String>, text: impl core::convert::Into<alloc::string::String>) -> alloc::sync::Arc<runvil::harness::FindTextPrompt>
 pub fn runvil::harness::HostResources::new() -> runvil::harness::HostResources
@@ -450,11 +477,20 @@ pub fn runvil::harness::MemoryRecorder::new() -> Self
 pub fn runvil::harness::MemoryRecorder::records(&self, run: runvil::harness::RunId) -> alloc::vec::Vec<runvil::harness::Record>
 pub fn runvil::harness::MemoryRecorder::result(&self, run: runvil::harness::RunId) -> core::option::Option<core::result::Result<alloc::string::String, runvil::Error>>
 pub fn runvil::harness::MemoryRecorder::stops(&self, run: runvil::harness::RunId) -> alloc::vec::Vec<runvil::harness::StopAt>
+pub fn runvil::harness::Plugin::attach(self: &alloc::sync::Arc<Self>) -> core::result::Result<alloc::sync::Arc<runvil::harness::Attachment>, runvil::Error>
+pub fn runvil::harness::Plugin::help(&self, fqn: &str, tool: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil::Error>
+pub fn runvil::harness::Plugin::info(&self) -> runvil::harness::PluginInfo
 pub fn runvil::harness::Plugin::name(&self) -> &str
+pub fn runvil::harness::Plugin::packs(&self) -> &[runvil::plugin::PackInfo]
 pub fn runvil::harness::Plugin::source(&self) -> &runvil::harness::PluginSource
+pub fn runvil::harness::Plugin::tool_info(&self, fqn: &str, id: &runvil::packs::PackId) -> core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error>
 pub fn runvil::harness::Plugin::version(&self) -> &str
+pub fn runvil::harness::PluginInfo::name(&self) -> &str
+pub fn runvil::harness::PluginInfo::source(&self) -> &runvil::harness::PluginSource
+pub fn runvil::harness::PluginInfo::version(&self) -> &str
 pub fn runvil::harness::PluginReport::failures(&self) -> &[runvil::Error]
-pub fn runvil::harness::PluginReport::plugins(&self) -> &[alloc::sync::Arc<runvil::harness::Plugin>]
+pub fn runvil::harness::PluginReport::new(plugins: alloc::vec::Vec<runvil::harness::PluginInfo>, failures: alloc::vec::Vec<runvil::Error>) -> Self
+pub fn runvil::harness::PluginReport::plugins(&self) -> &[runvil::harness::PluginInfo]
 pub fn runvil::harness::PromptSet::insert(&mut self, name: impl core::convert::Into<alloc::string::String>, text: impl core::convert::Into<alloc::string::String>)
 pub fn runvil::harness::PromptSet::insert_dir(&mut self, directory: impl core::convert::Into<std::path::PathBuf>) -> core::result::Result<(), runvil::Error>
 pub fn runvil::harness::PromptSet::insert_file(&mut self, name: impl core::convert::Into<alloc::string::String>, path: impl core::convert::Into<std::path::PathBuf>)
@@ -462,6 +498,7 @@ pub fn runvil::harness::PromptSet::names(&self) -> alloc::vec::Vec<alloc::string
 pub fn runvil::harness::PromptSet::new() -> runvil::harness::PromptSet
 pub fn runvil::harness::PromptSet::rescan(&self) -> alloc::vec::Vec<runvil::Error>
 pub fn runvil::harness::RecordKind::parse(text: &str) -> core::option::Option<Self>
+pub fn runvil::harness::RunHandle::new_pack(self: &alloc::sync::Arc<Self>, fqn: &str, id: &runvil::packs::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
 pub fn runvil::harness::RunRecorder::append(&self, run: runvil::harness::RunId, record: runvil::harness::Record) -> runvil::BoxFuture<'_, core::result::Result<(), runvil::Error>>
 pub fn runvil::harness::RunRecorder::append_event<'a>(&'a self, run: runvil::harness::RunId, record: runvil::harness::Record, _event: &'a runvil::event::Event) -> runvil::BoxFuture<'a, core::result::Result<(), runvil::Error>> { .. }
 pub fn runvil::harness::RunRecorder::begin_run(&self, meta: runvil::harness::RunMeta) -> runvil::BoxFuture<'_, core::result::Result<runvil::harness::RunId, runvil::Error>>
@@ -471,6 +508,9 @@ pub fn runvil::harness::StopCheck::parse(text: &str) -> core::option::Option<Sel
 pub fn runvil::harness::Timer::now(&self) -> runvil::Timestamp { .. }
 pub fn runvil::harness::Timer::sleep(&self, duration: core::time::Duration) -> runvil::BoxFuture<'static, ()>
 pub fn runvil::harness::insert_plugin_dir(packs: &mut runvil::plugin::PackRegistry, directory: &std::path::Path, resources: &runvil::harness::HostResources) -> runvil::harness::PluginReport
+pub fn runvil::harness::load_plugin(entry: runvil_plugin_sys::PluginEntry) -> core::result::Result<alloc::sync::Arc<runvil::harness::Plugin>, runvil::Error>
+pub fn runvil::harness::load_plugin_dir(directory: &std::path::Path) -> alloc::vec::Vec<core::result::Result<alloc::sync::Arc<runvil::harness::Plugin>, runvil::Error>>
+pub fn runvil::harness::load_plugin_file(path: &std::path::Path) -> core::result::Result<alloc::sync::Arc<runvil::harness::Plugin>, runvil::Error>
 pub fn runvil::harness::make_recorder_error(cause: impl core::convert::Into<alloc::boxed::Box<dyn core::error::Error + core::marker::Send + core::marker::Sync>>) -> runvil::Error
 pub fn runvil::ids::AbandonReason::why(self) -> &'static str
 pub fn runvil::ids::ChainId::child(&self, index: u32) -> Self
@@ -616,7 +656,9 @@ pub fn runvil::plugin::Pack::tools(&self) -> alloc::vec::Vec<runvil::ToolInfo>
 pub fn runvil::plugin::PackFactory::help(&self, id: &runvil::packs::PackId) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil::Error> { .. }
 pub fn runvil::plugin::PackFactory::new_pack(&self, id: &runvil::packs::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
 pub fn runvil::plugin::PackFactory::tool_help(&self, id: &runvil::packs::PackId, tool: &str) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil::Error> { .. }
+pub fn runvil::plugin::PackFactory::tool_info(&self, _id: &runvil::packs::PackId) -> core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error> { .. }
 pub fn runvil::plugin::PackRegistry::insert(&mut self, info: runvil::plugin::PackInfo, factory: impl runvil::plugin::PackFactory + 'static) -> core::result::Result<(), runvil::Error>
+pub fn runvil::plugin::PackRegistry::insert_shared(&mut self, info: runvil::plugin::PackInfo, factory: alloc::sync::Arc<dyn runvil::plugin::PackFactory>) -> core::result::Result<(), runvil::Error>
 pub fn runvil::plugin::PackRegistry::insert_unavailable(&mut self, info: runvil::plugin::PackInfo, reason: runvil::Error) -> core::result::Result<(), runvil::Error>
 pub fn runvil::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil::plugin::PackInfo, runvil::packs::PackId, core::result::Result<alloc::sync::Arc<dyn runvil::plugin::PackFactory>, runvil::Error>)>
 pub fn runvil::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackInfo>
@@ -831,7 +873,9 @@ pub runvil::RunSetup::broker: alloc::sync::Arc<dyn runvil::harness::InferenceBro
 pub runvil::RunSetup::has_user: bool
 pub runvil::RunSetup::limits: runvil::RunLimits
 pub runvil::RunSetup::max_tool_calls_in_flight: core::num::nonzero::NonZeroUsize
+pub runvil::RunSetup::pack_wrapper: core::option::Option<runvil::PackWrapper>
 pub runvil::RunSetup::recorder: alloc::sync::Arc<dyn runvil::harness::RunRecorder>
+pub runvil::RunSetup::resources: core::option::Option<runvil::harness::HostResources>
 pub runvil::RunSetup::role_models: alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelId>
 pub runvil::RunSetup::seed: core::option::Option<runvil::RunSeed>
 pub runvil::RunSetup::selected_model: core::option::Option<runvil::model::ModelId>
@@ -1364,6 +1408,8 @@ pub struct runvil::Error { .. }
 pub struct runvil::Harness { /* private fields */ }
 pub struct runvil::Host { /* private fields */ }
 pub struct runvil::HostBuilder { /* private fields */ }
+pub struct runvil::PluginSet { /* private fields */ }
+pub struct runvil::PluginSetBuilder { /* private fields */ }
 pub struct runvil::Prompt { /* private fields */ }
 pub struct runvil::RunControl { /* private fields */ }
 pub struct runvil::RunReport { .. }
@@ -1373,15 +1419,18 @@ pub struct runvil::SourceLoc { .. }
 pub struct runvil::Timestamp(/* private fields */)
 pub struct runvil::ToolInfo { .. }
 pub struct runvil::effect::Round { .. }
+pub struct runvil::harness::Attachment { /* private fields */ }
 pub struct runvil::harness::FindFilePrompt { /* private fields */ }
 pub struct runvil::harness::FindTextPrompt { /* private fields */ }
 pub struct runvil::harness::HostResources { /* private fields */ }
 pub struct runvil::harness::MemoryRecorder { /* private fields */ }
 pub struct runvil::harness::OfflineBroker;
 pub struct runvil::harness::Plugin { /* private fields */ }
+pub struct runvil::harness::PluginInfo { /* private fields */ }
 pub struct runvil::harness::PluginReport { /* private fields */ }
 pub struct runvil::harness::PromptSet { /* private fields */ }
 pub struct runvil::harness::Record { .. }
+pub struct runvil::harness::RunHandle { /* private fields */ }
 pub struct runvil::harness::RunId(/* private fields */)
 pub struct runvil::harness::RunMeta { .. }
 pub struct runvil::harness::StopAt { .. }
@@ -1436,5 +1485,6 @@ pub trait runvil::vfs::Policy: core::marker::Send
 pub trait runvil::vfs::Vfs: core::marker::Send
 pub trait runvil::vfs::VfsAccess: core::marker::Send
 pub type runvil::BoxFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = T> + core::marker::Send + 'a>>
+pub type runvil::PackWrapper = alloc::sync::Arc<dyn core::ops::function::Fn(&runvil::packs::PackId, alloc::sync::Arc<dyn runvil::plugin::Pack>) -> alloc::sync::Arc<dyn runvil::plugin::Pack> + core::marker::Send + core::marker::Sync>
 pub type runvil::harness::HostSink = alloc::sync::Arc<dyn core::ops::function::Fn(runvil::effect::Round, runvil::harness::Delta) + core::marker::Send + core::marker::Sync>
 pub type runvil::harness::PieceSink = alloc::sync::Arc<dyn core::ops::function::Fn(runvil::harness::Delta) + core::marker::Send + core::marker::Sync>

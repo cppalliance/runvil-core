@@ -177,9 +177,8 @@ pub(crate) fn open_prelude(
     pack_id: &PackId,
 ) -> Result<(), String> {
     let id_text = pack_id.to_string();
-    let plugin = Arc::clone(&handle.plugin);
     let mut call = handle.new_call(RV_PACK_OPEN);
-    let (status, mut session) = with_frame(host, &plugin, |lua_cx| {
+    let (status, mut session) = with_frame(host, handle.run.plugin(), |lua_cx| {
         session::open(RV_PACK_OPEN, |ctx| {
             let args = RvPackOpenArgs {
                 size: size_field::<RvPackOpenArgs>(),

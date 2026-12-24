@@ -88,6 +88,7 @@ runvil_plugin_sdk::export_plugin!(Lexical);
 
 #[cfg(test)]
 mod tests {
+    use runvil_plugin_sdk::Plugin;
     use runvil_plugin_sdk::sys::RV_OK;
     use runvil_plugin_sdk::testing;
 
@@ -114,7 +115,8 @@ mod tests {
     }
 
     #[test]
-    fn pack_offers_no_tools() {
+    fn help_and_execution_offer_no_tools() {
+        assert!(Lexical.tools("runvil/lexical").is_empty());
         let loaded = testing::load::<Lexical>().expect("plugin loads");
         let pack = loaded.new_pack("runvil/lexical").expect("pack constructs");
         assert_eq!(pack.tools(), []);

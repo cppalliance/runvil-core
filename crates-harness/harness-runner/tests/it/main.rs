@@ -11,6 +11,7 @@
 mod effect_loop;
 mod harness;
 mod performers;
+mod plugins;
 mod prepare;
 mod recorder;
 mod render;

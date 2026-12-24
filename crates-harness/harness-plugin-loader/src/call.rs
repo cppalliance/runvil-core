@@ -316,11 +316,10 @@ impl<'a> Steps<'a> {
     /// the Host's resources are read once, as they are now, and the call
     /// takes a slot for its waker. Nothing is sent until the first poll.
     pub(crate) fn new(pack: &'a PackHandle, cx: &ToolContext<'a>, arguments: &Value) -> Steps<'a> {
-        let plugin = &pack.plugin;
         // The text is built before the slot is taken. Reading a resource
         // runs the Host's code, which may panic, and a call that never
         // comes to be gives no slot back.
-        let resources = plugin.resources.text();
+        let resources = pack.run.resources.text();
         let origin = cx.origin();
         let (caller, model) = match origin.caller {
             ToolCaller::Script => (RV_CALLER_SCRIPT, String::new()),
@@ -339,7 +338,7 @@ impl<'a> Steps<'a> {
             entry: origin.entry.as_deref().unwrap_or(""),
             model,
             resources,
-            parked: plugin.slots.take(),
+            parked: pack.run.plugin().slots.take(),
             state: ptr::null_mut(),
             phase: Phase::Next {
                 pending: false,
@@ -374,7 +373,7 @@ impl<'a> Steps<'a> {
             // it.
             let _status = session::closed(|| unsafe { self.pack.send(&mut call) });
         }
-        self.pack.plugin.slots.give_back(&self.parked);
+        self.pack.run.plugin().slots.give_back(&self.parked);
     }
 }
 

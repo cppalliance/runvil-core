@@ -1,10 +1,7 @@
-//! The public surface and C-ABI plugin lifecycle: [`HostResources`],
-//! the `RvHost` table, `RV_PLUGIN_LOAD` and `RV_PLUGIN_UNLOAD`, opening
-//! and listing dynamic libraries, [`Plugin`], [`PluginReport`],
-//! [`PluginSource`], and inserting the library Plugins in a directory,
-//! the library Plugin in one file, or a linked Plugin.
+//! Loading linked and library Plugins, their descriptors, and standalone
+//! registration. A loaded [`Plugin`] can serve several Hosts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::DLL_EXTENSION;
 use std::ffi::{OsStr, c_void};
 use std::path::{Path, PathBuf};
@@ -66,15 +63,14 @@ const PACK_LUA_PRELUDE: Field = field!("the Pack's Lua prelude", 65536, RV_MAX_T
 /// offer right now.
 type Read = Arc<dyn Fn() -> Option<Value> + Send + Sync>;
 
-/// The resources a Host offers every Plugin it loads through the C
+/// The resources a Host offers a run's Plugins through the C
 /// contract: JSON values under `vendor/name` names, such as
 /// `runvil/web-search`. What a resource holds is between the Host and the
 /// Plugins that read it.
 ///
-/// A Host fills one and hands it to the builder of its `Host`, with
-/// `HostBuilder::with_resources`, or to `insert_plugin_dir`. Every tool
-/// call of a Plugin loaded with it is then lent
-/// the resources as they are when the call starts. A clone shares the
+/// A Host can supply defaults with `HostBuilder::with_resources` and
+/// replace them per execution with `RunSetup::resources`. Every tool
+/// call is lent the resources as they are when the call starts. A clone shares the
 /// functions. Its `Debug` lists the names and never a value, because a
 /// value can hold a key.
 #[derive(Clone, Default)]
@@ -174,6 +170,8 @@ pub(crate) fn new_call(verb: RvVerb, plugin: *mut c_void) -> RvCall {
         pack_run: ptr::null_mut(),
         args: ptr::null(),
         tool_call: ptr::null_mut(),
+        plugin_host: ptr::null_mut(),
+        plugin_run: ptr::null_mut(),
     }
 }
 
@@ -355,7 +353,7 @@ pub(crate) fn open_entry(path: &Path) -> Result<(libloading::Library, PluginEntr
         let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
         // SAFETY: the path is absolute, as LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
         // requires. Opening a library runs its initialization code, which the
-        // contract in `insert_plugin_dir`'s documentation covers, and its
+        // contract in `load_plugin_dir`'s documentation covers, and its
         // dependencies resolve only beside it or from System32.
         unsafe { libloading::os::windows::Library::load_with_flags(path, flags) }
             .map(libloading::Library::from)
@@ -363,7 +361,7 @@ pub(crate) fn open_entry(path: &Path) -> Result<(libloading::Library, PluginEntr
     #[cfg(not(target_os = "windows"))]
     let opened = {
         // SAFETY: opening a library runs its initialization code, which the
-        // contract in `insert_plugin_dir`'s documentation covers.
+        // contract in `load_plugin_dir`'s documentation covers.
         unsafe { libloading::Library::new(path) }
     };
     let library = opened.map_err(|error| {
@@ -423,99 +421,109 @@ unsafe impl Send for Instance {}
 // pointer those calls pass back.
 unsafe impl Sync for Instance {}
 
-/// Opens every dynamic library in `directory`, in file-name order, loads
-/// each one's Plugin by sending it RV_PLUGIN_LOAD, and inserts the Packs
-/// that Plugin offers into `packs`. A file that can't be opened, has no
-/// `runvil_plugin`, fails to load, or repeats a Plugin name this call
-/// already loaded is recorded in the report as a failure, and one Plugin's
-/// failure never stops the others. A repeat did load, so it is unloaded
-/// and dropped, and none of its Packs go in. A Pack that `packs` refuses,
-/// such as one whose name it already holds, is recorded as a failure too,
-/// and the Plugin's other Packs still go in. A dependency library beside a
-/// Plugin is opened too, and reported as missing `runvil_plugin`. Names
-/// are unique within one call, and nothing remembers them across calls.
-///
-/// Each Pack that goes in keeps its Plugin loaded for as long as `packs`,
-/// or what a Host builds from it, holds the Pack.
-///
-/// Each Plugin that loads keeps a clone of `resources`, and every tool
-/// call of its Packs is lent what `resources` offers as the call starts.
+/// Loads the top-level libraries in `directory` in file-name order.
+/// Each library gets one result. The first Plugin with each name wins;
+/// later duplicates unload immediately. An unreadable directory yields
+/// a single failure. Other failures leave sibling libraries eligible.
 ///
 /// This safe function runs foreign code: opening a library runs its
 /// initialization code, and each `runvil_plugin` it calls has no way to be
 /// checked, because Rust cannot check the C contract. So a Host points it
 /// only at a directory of libraries it trusts, and each `runvil_plugin`
 /// must follow the contract in `runvil-plugin-sys` and must not unwind.
+#[must_use]
+pub fn load_plugin_dir(directory: &Path) -> Vec<Result<Arc<Plugin>, Error>> {
+    let entries = match plugin_files(directory) {
+        Ok(entries) => entries,
+        Err(error) => return vec![Err(error)],
+    };
+    let mut names = BTreeSet::new();
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            ListedEntry::File(path) => {
+                let plugin = load_library(&path)?;
+                if !names.insert(plugin.name().to_owned()) {
+                    let mut repeat = make_load_error(
+                        "duplicate",
+                        format!(
+                            "a Plugin named {} was already loaded from this directory",
+                            plugin.name()
+                        ),
+                    );
+                    repeat.facts.insert(ErrorFact::Name, plugin.name().into());
+                    return Err(with_path(repeat, &path));
+                }
+                Ok(plugin)
+            }
+            ListedEntry::Failed { path, cause } => {
+                let failure =
+                    make_load_error("open", "the library could not be opened").with_cause(&cause);
+                Err(with_path(failure, &path))
+            }
+        })
+        .collect()
+}
+
+/// Opens the library at `path` and loads its Plugin. Relative paths
+/// resolve against the working directory. As for [`load_plugin_dir`],
+/// the Host must trust the library and its entry point.
 ///
-/// When `directory` itself cannot be read, the report holds one
-/// `PluginLoadFailed` failure with `Reason = "directory"` and `Path =
-/// directory`. When a single library-extension entry's metadata cannot be
-/// read, the report records an `"open"` failure naming that entry and
-/// continues loading the remaining libraries.
-#[must_use = "the report holds each failure, and a Plugin that inserted no Pack unloads when \
-              the report drops"]
+/// # Errors
+/// Returns `PluginLoadFailed` with the library path if the library cannot
+/// be opened, lacks `runvil_plugin`, or its Plugin fails to load.
+pub fn load_plugin_file(path: &Path) -> Result<Arc<Plugin>, Error> {
+    let absolute = std::path::absolute(path).map_err(|cause| {
+        let failure = make_load_error("open", "the library could not be opened").with_cause(&cause);
+        with_path(failure, path)
+    })?;
+    load_library(&absolute)
+}
+
+/// Both callers resolve the path before opening a library, as Windows requires.
+fn load_library(path: &Path) -> Result<Arc<Plugin>, Error> {
+    open_entry(path)
+        .and_then(|(library, entry)| {
+            let source = PluginSource::Library(path.to_owned());
+            // SAFETY: both public loading functions require a trusted entry
+            // following the contract, and `library` owns that entry.
+            unsafe { load(source, entry, Some(library)) }
+        })
+        .map_err(|error| with_path(error, path))
+}
+
+/// Loads a linked Plugin. The Host must trust `entry` to follow the C
+/// contract in `runvil-plugin-sys` and never unwind.
+///
+/// # Errors
+/// Returns `PluginLoadFailed` if the Plugin refuses, misuses a callback,
+/// returns an error status or fails to describe itself.
+pub fn load_plugin(entry: PluginEntry) -> Result<Arc<Plugin>, Error> {
+    // SAFETY: the Host supplies a trusted linked entry as documented above.
+    unsafe { load(PluginSource::Linked, entry, None) }
+}
+
+/// Loads trusted libraries as [`load_plugin_dir`] does and registers each
+/// accepted Pack with a standalone factory. Each factory invocation owns
+/// its own attachment and run, using `resources` for its tool calls.
+#[must_use = "the report lists load and registration failures"]
 pub fn insert_plugin_dir(
     packs: &mut PackRegistry,
     directory: &Path,
     resources: &HostResources,
 ) -> PluginReport {
-    let mut report = make_report(Ok(()));
-    let entries = match plugin_files(directory) {
-        Ok(entries) => entries,
-        Err(error) => {
-            report.failures.push(error);
-            return report;
-        }
-    };
-    for entry in entries {
-        match entry {
-            ListedEntry::File(path) => report.insert_library(packs, &path, resources),
-            ListedEntry::Failed { path, cause } => {
-                let failure =
-                    make_load_error("open", "the library could not be opened").with_cause(&cause);
-                report.failures.push(with_path(failure, &path));
-            }
-        }
-    }
-    report
+    register(packs, load_plugin_dir(directory), resources)
 }
 
-/// Opens the dynamic library at `path`, loads its Plugin by sending it
-/// RV_PLUGIN_LOAD, and inserts the Packs that Plugin offers into `packs`,
-/// as [`insert_plugin_dir`] does for each library it finds. The report
-/// holds the Plugin when it loaded, and each failure with the library's
-/// path: a file that can't be opened, has no `runvil_plugin`, or fails to
-/// load, and each Pack that `packs` refuses, while the Plugin and its
-/// other Packs stay. A relative `path` resolves against the working
-/// directory, and a path that cannot be made absolute fails as a library
-/// that can't be opened.
-///
-/// Each Pack that goes in keeps its Plugin loaded for as long as `packs`,
-/// or what a Host builds from it, holds the Pack. The Plugin keeps a
-/// clone of `resources`, and every tool call of its Packs is lent what
-/// `resources` offers as the call starts.
-///
-/// This safe function runs foreign code, as [`insert_plugin_dir`] does:
-/// a Host names only a library it trusts, whose `runvil_plugin` must
-/// follow the contract in `runvil-plugin-sys` and must not unwind.
-#[must_use = "the report holds each failure, and a Plugin that inserted no Pack unloads when \
-              the report drops"]
+/// Loads a trusted library as [`load_plugin_file`] does and registers
+/// its Packs as [`insert_plugin_dir`] does.
+#[must_use = "the report lists load and registration failures"]
 pub fn insert_plugin_file(
     packs: &mut PackRegistry,
     path: &Path,
     resources: &HostResources,
 ) -> PluginReport {
-    let mut report = make_report(Ok(()));
-    // The loader opens a library by an absolute path, as Windows requires.
-    match std::path::absolute(path) {
-        Ok(path) => report.insert_library(packs, &path, resources),
-        Err(error) => {
-            let failure =
-                make_load_error("open", "the library could not be opened").with_cause(&error);
-            report.failures.push(with_path(failure, path));
-        }
-    }
-    report
+    register(packs, [load_plugin_file(path)], resources)
 }
 
 /// `error` with the library's `path` as its `Path` fact.
@@ -526,11 +534,9 @@ fn with_path(mut error: Error, path: &Path) -> Error {
     error
 }
 
-type InsertedPack = (String, String, String);
-
 /// Sends `entry` RV_PLUGIN_LOAD and, when that succeeds, makes the Plugin
-/// that owns its instance and `library` and keeps a clone of `resources`,
-/// beside the Packs it inserted. When it fails, `library` drops at once,
+/// that owns its instance, `library` and Pack descriptors.
+/// When it fails, `library` drops at once,
 /// and no RV_PLUGIN_UNLOAD is sent.
 ///
 /// # Safety
@@ -541,8 +547,7 @@ unsafe fn load(
     source: PluginSource,
     entry: PluginEntry,
     library: Option<libloading::Library>,
-    resources: &HostResources,
-) -> Result<(Plugin, Vec<InsertedPack>), Error> {
+) -> Result<Arc<Plugin>, Error> {
     let mut call = new_call(RV_PLUGIN_LOAD, ptr::null_mut());
     let mut session = Box::new(Session::new(RV_PLUGIN_LOAD));
     let status = session::open_in(&mut session, |ctx| {
@@ -584,59 +589,46 @@ unsafe fn load(
             "RV_PLUGIN_LOAD returned without describing the Plugin".to_owned(),
         ));
     };
-    let packs = mem::take(&mut session.packs);
-    let plugin = Plugin {
-        name,
-        version,
-        source,
+    // PackInfo is Copy and borrows static text. Give the validated copies
+    // that lifetime once per load, regardless of how many sets reuse them.
+    let packs = mem::take(&mut session.packs)
+        .into_iter()
+        .map(|(name, description, prelude)| {
+            let info = PackInfo::new(name.leak()).description(description.leak());
+            if prelude.is_empty() {
+                info
+            } else {
+                info.prelude(prelude.leak())
+            }
+        })
+        .collect();
+    Ok(Arc::new(Plugin {
+        info: PluginInfo {
+            name,
+            version,
+            source,
+        },
+        packs,
         instance: Instance {
             entry,
             plugin: call.plugin,
             _ctx: session,
             _library: library,
         },
-        resources: resources.clone(),
         slots: Slots::default(),
-    };
-    Ok((plugin, packs))
+    }))
 }
 
-/// Loads a Plugin linked into the Host by sending `entry` RV_PLUGIN_LOAD,
-/// inserts the Packs it offers into `packs`, and reports what came of it,
-/// as [`insert_plugin_dir`] reports each library. `entry` must follow the
-/// C contract in `runvil-plugin-sys`, as a library's must.
-///
-/// A Plugin that loads is the report's one Plugin. A Pack that `packs`
-/// refuses, such as one whose name it already holds, is a failure of the
-/// report, and the Plugin and its other Packs stay. A Plugin that
-/// refuses, misuses the load functions, or does not describe itself is
-/// the report's one failure, and the report then holds no Plugin. A
-/// failure of a linked Plugin has no `Path` fact.
-///
-/// Each Pack that goes in keeps the Plugin loaded for as long as `packs`,
-/// or what a Host builds from it, holds the Pack.
-///
-/// The Plugin keeps a clone of `resources`, and every tool call of its
-/// Packs is lent what `resources` offers as the call starts.
-///
-/// This safe function runs foreign code: it calls `entry` with no way to
-/// check it, so a Host passes only an entry point it trusts, and `entry`
-/// must not unwind.
-#[must_use = "the report holds each failure, and a Plugin that inserted no Pack unloads when \
-              the report drops"]
+/// Loads a trusted linked entry as [`load_plugin`] does and registers its
+/// Packs as [`insert_plugin_dir`] does. Only accepted factories retain the
+/// Plugin. Use [`load_plugin`] directly to retain a zero-Pack Plugin.
+#[must_use = "the report lists load and registration failures"]
 pub fn insert_plugin(
     packs: &mut PackRegistry,
     entry: PluginEntry,
     resources: &HostResources,
 ) -> PluginReport {
-    let mut report = make_report(Ok(()));
-    // SAFETY: this function's documentation requires `entry` to follow the
-    // C contract and not unwind, and a linked Plugin has no library.
-    match unsafe { load(PluginSource::Linked, entry, None, resources) } {
-        Ok((plugin, inserted)) => report.record(packs, plugin, inserted, None),
-        Err(error) => report.failures.push(error),
-    }
-    report
+    register(packs, [load_plugin(entry)], resources)
 }
 
 /// The report of a step that loads no Plugin of the C contract, such as a
@@ -650,18 +642,24 @@ pub fn make_report(outcome: Result<(), Error>) -> PluginReport {
     }
 }
 
-/// What one call that loads Plugins loaded and what failed. It holds one
-/// `Arc` of each Plugin it loaded; dropping it releases only that hold.
+/// Owned diagnostics for one installation step, independent of the
+/// lifetime of any loaded Plugin or library.
 #[derive(Debug)]
 pub struct PluginReport {
-    plugins: Vec<Arc<Plugin>>,
+    plugins: Vec<PluginInfo>,
     failures: Vec<Error>,
 }
 
 impl PluginReport {
+    /// Collects a step's metadata and failures in their original order.
+    #[must_use]
+    pub fn new(plugins: Vec<PluginInfo>, failures: Vec<Error>) -> Self {
+        Self { plugins, failures }
+    }
+
     /// Every Plugin this call loaded, in load order.
     #[must_use]
-    pub fn plugins(&self) -> &[Arc<Plugin>] {
+    pub fn plugins(&self) -> &[PluginInfo] {
         &self.plugins
     }
 
@@ -676,86 +674,45 @@ impl PluginReport {
     pub fn failures(&self) -> &[Error] {
         &self.failures
     }
+}
 
-    /// Opens the library at the absolute `path`, loads its Plugin, and
-    /// records what came of it: the Plugin with its Packs inserted into
-    /// `packs`, or the failure with `path`. A Plugin whose name this
-    /// report holds already did load, so it is unloaded again, none of
-    /// its Packs go in, and it is recorded as a `duplicate` failure.
-    fn insert_library(&mut self, packs: &mut PackRegistry, path: &Path, resources: &HostResources) {
-        let loaded = open_entry(path).and_then(|(library, entry)| {
-            let source = PluginSource::Library(path.to_owned());
-            // SAFETY: the documentation of `insert_plugin_dir` and of
-            // `insert_plugin_file` requires every `runvil_plugin` to follow
-            // the C contract and not unwind, and `library` is the library
-            // `entry` came from.
-            unsafe { load(source, entry, Some(library), resources) }
-        });
-        match loaded {
-            Ok((plugin, _)) if self.plugins.iter().any(|p| p.name == plugin.name) => {
-                let mut repeat = make_load_error(
-                    "duplicate",
-                    format!(
-                        "a Plugin named {} was already loaded from this directory",
-                        plugin.name
-                    ),
-                );
-                repeat
-                    .facts
-                    .insert(ErrorFact::Name, plugin.name.as_str().into());
-                self.failures.push(with_path(repeat, path));
-                // It did load, so this drop sends RV_PLUGIN_UNLOAD and then
-                // closes its library, like any other Plugin's.
-                drop(plugin);
+fn register(
+    packs: &mut PackRegistry,
+    loaded: impl IntoIterator<Item = Result<Arc<Plugin>, Error>>,
+    resources: &HostResources,
+) -> PluginReport {
+    let mut report = make_report(Ok(()));
+    for result in loaded {
+        let plugin = match result {
+            Ok(plugin) => plugin,
+            Err(error) => {
+                report.failures.push(error);
+                continue;
             }
-            Ok((plugin, inserted)) => self.record(packs, plugin, inserted, Some(path)),
-            Err(error) => self.failures.push(with_path(error, path)),
-        }
-    }
-
-    /// Records the loaded `plugin`, from a library or linked: inserts
-    /// each Pack it offered into `packs`, adds the failure of each one
-    /// `packs` refused, with `path` when the Plugin came from a library,
-    /// and adds the Plugin.
-    ///
-    /// A `PackInfo` borrows its text for `'static`, and a Plugin's text
-    /// lives only as long as the Plugin, so each Pack's name and
-    /// description are leaked: a few bytes for each Pack, once for each
-    /// insert.
-    fn record(
-        &mut self,
-        packs: &mut PackRegistry,
-        plugin: Plugin,
-        inserted: Vec<InsertedPack>,
-        path: Option<&Path>,
-    ) {
-        let plugin = Arc::new(plugin);
-        for (name, description, lua_prelude) in inserted {
-            let fqn: &'static str = String::leak(name);
-            let mut info = PackInfo::new(fqn).description(String::leak(description));
-            if !lua_prelude.is_empty() {
-                info = info.prelude(String::leak(lua_prelude));
-            }
-            let owner = Arc::clone(&plugin);
-            let factory = crate::pack::EntryPackFactory::new(owner, fqn);
+        };
+        report.plugins.push(plugin.info());
+        for &info in plugin.packs() {
+            let fqn = info.fqn;
+            let factory =
+                crate::pack::EntryPackFactory::new(Arc::clone(&plugin), fqn, resources.clone());
             if let Err(refusal) = packs.insert(info, factory) {
                 let mut error = make_load_error(
                     "pack",
                     format!(
                         "the Pack {fqn} of the Plugin {} was not inserted: {refusal}",
-                        plugin.name
+                        plugin.name()
                     ),
                 )
                 .with_cause(&refusal);
                 error.facts.insert(ErrorFact::Name, fqn.into());
-                self.failures.push(match path {
-                    Some(path) => with_path(error, path),
-                    None => error,
+                report.failures.push(match plugin.source() {
+                    PluginSource::Library(path) => with_path(error, path),
+                    PluginSource::Linked => error,
                 });
             }
         }
-        self.plugins.push(plugin);
     }
+    report
 }
 
 /// Where a Plugin's entry point came from.
@@ -766,35 +723,19 @@ pub enum PluginSource {
     /// made it.
     Library(PathBuf),
     /// Compiled into the Host, which names its entry point with
-    /// `HostBuilder::with_plugin`.
+    /// `PluginSetBuilder::with_plugin`.
     Linked,
 }
 
-/// One Plugin that loaded and named itself, shared through `Arc`. It owns
-/// its instance and, for a library Plugin, its library. Each Pack it
-/// inserted and each Pack instance made from one holds an `Arc` of it.
-/// When the last `Arc` drops, it sends RV_PLUGIN_UNLOAD, then closes the
-/// library, and only then frees what the wakers of its tool calls point
-/// at.
-pub struct Plugin {
-    /// At most 64 bytes, one name segment.
+/// The identity and origin reported by a successful load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginInfo {
     name: String,
-    /// Non-empty, at most 64 bytes, no control characters.
     version: String,
     source: PluginSource,
-    /// Its drop sends RV_PLUGIN_UNLOAD and then closes the library.
-    pub(crate) instance: Instance,
-    /// What the Host offers the Plugin, which each of its tool calls is
-    /// lent as the call starts.
-    pub(crate) resources: HostResources,
-    /// What the `ctx` of each tool call's waker points at. Fields drop
-    /// in declaration order, and this one is declared after `instance`, so
-    /// the slots are freed only after RV_PLUGIN_UNLOAD has returned. The
-    /// Plugin may wake a call until then.
-    pub(crate) slots: Slots,
 }
 
-impl Plugin {
+impl PluginInfo {
     /// The name the Plugin gave `describe_plugin`.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -814,13 +755,63 @@ impl Plugin {
     }
 }
 
+/// One Plugin that loaded and named itself, shared through `Arc`. It owns
+/// its instance and, for a library Plugin, its library. Each Pack it
+/// inserted and each Pack instance made from one holds an `Arc` of it.
+/// When the last `Arc` drops, it sends RV_PLUGIN_UNLOAD, then closes the
+/// library, and only then frees what the wakers of its tool calls point
+/// at.
+pub struct Plugin {
+    info: PluginInfo,
+    packs: Vec<PackInfo>,
+    /// Its drop sends RV_PLUGIN_UNLOAD and then closes the library.
+    pub(crate) instance: Instance,
+    /// What the `ctx` of each tool call's waker points at. Fields drop
+    /// in declaration order, and this one is declared after `instance`, so
+    /// the slots are freed only after RV_PLUGIN_UNLOAD has returned. The
+    /// Plugin may wake a call until then.
+    pub(crate) slots: Slots,
+}
+
+impl Plugin {
+    /// Copies the load metadata for use after the Plugin unloads.
+    #[must_use]
+    pub fn info(&self) -> PluginInfo {
+        self.info.clone()
+    }
+
+    /// The validated Packs offered at load, in declaration order.
+    #[must_use]
+    pub fn packs(&self) -> &[PackInfo] {
+        &self.packs
+    }
+
+    /// The name the Plugin gave `describe_plugin`.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.info.name()
+    }
+
+    /// The version the Plugin gave `describe_plugin`.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        self.info.version()
+    }
+
+    /// Where its entry point came from.
+    #[must_use]
+    pub fn source(&self) -> &PluginSource {
+        self.info.source()
+    }
+}
+
 /// Shows the name, version, and source, never the library or the instance.
 impl fmt::Debug for Plugin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Plugin")
-            .field("name", &self.name)
-            .field("version", &self.version)
-            .field("source", &self.source)
+            .field("name", &self.name())
+            .field("version", &self.version())
+            .field("source", self.source())
             .finish_non_exhaustive()
     }
 }

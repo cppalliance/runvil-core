@@ -118,6 +118,35 @@ fn host_parse_accepts_installed_or_factory_refusing_packs_and_links_graphs() {
 }
 
 #[test]
+fn concurrent_requests_resolve_root_and_links_with_their_own_finder() {
+    let h = host(&[("research.md", declaring(""))]);
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for label in ["first", "second"] {
+            let h = &h;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                let finder = |name: &str| match name {
+                    "research.md" => {
+                        barrier.wait();
+                        Ok(declaring("prompts: [review.md]\n").replace("research", label))
+                    }
+                    "review.md" => Ok(declaring("").replace("research", label)),
+                    _ => Err(missing_prompt(name)),
+                };
+                let prompt = h.parse_with(&finder, "research.md").unwrap();
+                assert_eq!(prompt.frontmatter().name(), label);
+                assert_eq!(prompt.linked().next().unwrap().frontmatter().name(), label);
+            });
+        }
+    });
+    assert_eq!(
+        h.parse("research.md").unwrap().frontmatter().name(),
+        "research"
+    );
+}
+
+#[test]
 fn host_parse_refuses_uninstalled_and_unavailable_packs_across_single_and_diamond_linked_prompts() {
     for (label, sources, expected_msg) in [
         (

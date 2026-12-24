@@ -10,7 +10,7 @@ use super::*;
 
 /// A Host holding `runvil/web`, `runvil/kit`, and `acme/poop`, each
 /// offering one tool, beside `acme/offline`, inserted unavailable.
-fn vendors() -> Packs {
+fn vendors() -> PackSet {
     let mut registry = PackRegistry::new();
     for (fqn, tools) in [
         ("runvil/web", ["web/fetch"]),
@@ -27,7 +27,7 @@ fn vendors() -> Packs {
             Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
         )
         .unwrap();
-    Packs::new(registry)
+    PackSet::new(registry, &[])
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn the_pick_reads_the_prompts_entries_then_each_linked_prompts_and_a_shared_entr
             ("a.md", "uses:\n  - kit\n  - web\n"),
         ],
     );
-    let (made, unresolved) = host.make(&prompt, false);
+    let (made, unresolved) = make(&host, &prompt, false);
     let fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
     assert_eq!(
         fqns,
@@ -70,7 +70,7 @@ fn a_linked_prompts_entry_the_host_cannot_serve_is_on_the_roster_and_keeps_its_p
             "uses:\n  - acme/web\n  - acme/gone\n  - nope\n",
         )],
     );
-    let (made, _) = host.make(&prompt, false);
+    let (made, _) = make(&host, &prompt, false);
     let fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
     assert_eq!(
         fqns,
@@ -113,7 +113,7 @@ fn two_prompts_that_name_one_pack_id_under_two_vendors_leave_that_pack_out_of_th
         "uses:\n  - web\n",
         &[("review.md", "uses:\n  - acme/web\n")],
     );
-    let (made, _) = host.make(&prompt, false);
+    let (made, _) = make(&host, &prompt, false);
     let fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
     assert!(
         !fqns.contains(&"runvil/web"),
@@ -126,7 +126,9 @@ fn two_prompts_that_name_one_pack_id_under_two_vendors_leave_that_pack_out_of_th
         Some(&unavailable_for("acme/web is not installed"))
     );
     assert_eq!(snapshot_ids(&run), ["kit/use", "poop/scoop"]);
-    let error = host.check_declared(&prompt).expect_err("refused");
+    let error = host
+        .check_declared(&prompt, &HostAttachments::default())
+        .expect_err("refused");
     assert_eq!(
         error.message,
         "the environment cannot satisfy this prompt:\n\
@@ -150,7 +152,7 @@ fn an_unresolved_pack_id_keeps_the_first_reason_an_entry_gives() {
         "uses:\n  - nope\n",
         &[("review.md", "uses:\n  - acme/nope\n")],
     );
-    let (_, unresolved) = host.make(&prompt, false);
+    let (_, unresolved) = make(&host, &prompt, false);
     assert_eq!(
         unresolved,
         BTreeMap::from([(name("nope"), Some("acme/nope is not installed".to_owned()))])
@@ -160,7 +162,7 @@ fn an_unresolved_pack_id_keeps_the_first_reason_an_entry_gives() {
         "uses:\n  - poop\n",
         &[("review.md", "uses:\n  - zed/poop\n")],
     );
-    let (_, unresolved) = host.make(&prompt, false);
+    let (_, unresolved) = make(&host, &prompt, false);
     assert_eq!(
         unresolved,
         BTreeMap::from([(
@@ -184,7 +186,9 @@ fn refusals_name_the_linked_prompt_that_declares_a_pack_and_read_a_shared_entry_
             ("a.md", "uses:\n  - acme/gone\n  - nope\n"),
         ],
     );
-    let error = host.check_declared(&prompt).expect_err("refused");
+    let error = host
+        .check_declared(&prompt, &HostAttachments::default())
+        .expect_err("refused");
     assert_eq!(
         error.message,
         "the environment cannot satisfy this prompt:\n\
@@ -195,10 +199,13 @@ fn refusals_name_the_linked_prompt_that_declares_a_pack_and_read_a_shared_entry_
          installed Pack"
     );
     assert!(
-        host.check_declared(&linking(
-            "uses:\n  - web\n",
-            &[("review.md", "uses:\n  - kit\n  - acme/poop\n")]
-        ))
+        host.check_declared(
+            &linking(
+                "uses:\n  - web\n",
+                &[("review.md", "uses:\n  - kit\n  - acme/poop\n")]
+            ),
+            &HostAttachments::default()
+        )
         .is_ok(),
         "every Pack the two prompts declare is installed"
     );

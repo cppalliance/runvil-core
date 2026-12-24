@@ -1,5 +1,5 @@
 //! Cold-path Markdown help synthesis over the Engine language reference and
-//! every installed Pack on a [`Host`](crate::Host).
+//! every installed Pack in a [`PluginSet`].
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -10,7 +10,8 @@ use runvil_engine::markdown::write_shifted;
 use runvil_engine::{Error, ErrorCode, ErrorFact, ToolInfo, engine_global_docs, engine_help};
 use serde_json::Value;
 
-use crate::packs::{Installed, Packs};
+use crate::packs::{Installed, PackBinding};
+use crate::plugins::PluginSet;
 
 /// Synthetic Pack name and FQN representing the Engine language and built-in
 /// Lua globals in help queries (`engine`, `runvil/engine`, `engine/<topic>`).
@@ -19,7 +20,7 @@ const ENGINE_PACK_FQN: &str = "runvil/engine";
 const ENGINE_LANG_TOPIC: &str = "language";
 const PRACTICES: &str = include_str!("../../../docs/practices.md");
 
-/// A slice of documentation [`Host::help`](crate::Host::help) renders.
+/// A slice of documentation [`PluginSet::help`] renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HelpScope<'a> {
@@ -53,8 +54,8 @@ impl<'a> From<&'a str> for HelpScope<'a> {
 ///
 /// # Errors
 /// Returns [`ErrorCode::InvalidValue`] naming any unknown Pack or tool topic
-/// and listing the valid scopes on this Host.
-pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
+/// and listing the valid scopes in this set.
+pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
     let effective = if scopes.is_empty() {
         &[HelpScope::Index][..]
     } else {
@@ -154,7 +155,7 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
                     continue;
                 }
                 push_section_break(&mut out);
-                write_pack(installed, 1, &mut out);
+                write_pack(packs, installed, 1, &mut out);
             }
             ResolvedScope::Tool(installed, tool) => {
                 let key = format!("{}/{}", installed.id, tool.name);
@@ -165,7 +166,7 @@ pub(crate) fn render(packs: &Packs, scopes: &[HelpScope<'_>]) -> Result<String, 
                     continue;
                 }
                 push_section_break(&mut out);
-                write_tool(installed, &tool, 1, &mut out);
+                write_tool(packs, installed, &tool, 1, &mut out);
             }
         }
     }
@@ -194,18 +195,18 @@ fn push_section_break(out: &mut String) {
     }
 }
 
-/// Writes the compact master index card for all scopes on this Host.
-fn write_index(packs: &Packs, out: &mut String) {
+/// Writes the compact master index card for all scopes in this set.
+fn write_index(packs: &PluginSet, out: &mut String) {
     let engine_bytes = estimate_engine_bytes();
     let mut pack_summaries = Vec::new();
     let mut total_pack_bytes = 0usize;
 
-    for installed in packs.entries() {
-        let tools_result = pack_tools(installed);
-        let prelude = pack_prelude_help(installed);
-        let approx = estimate_pack_bytes(installed, &tools_result, prelude.as_deref());
+    for installed in packs.packs.entries() {
+        let tools_result = pack_tools(packs, installed);
+        let help = pack_help(packs, installed, "");
+        let approx = estimate_pack_bytes(packs, installed, &tools_result, help.as_deref());
         total_pack_bytes += approx;
-        pack_summaries.push((installed, tools_result, prelude.is_some(), approx));
+        pack_summaries.push((installed, tools_result, help.is_some(), approx));
     }
 
     let approx_all = engine_bytes + total_pack_bytes + PRACTICES.len();
@@ -218,7 +219,7 @@ fn write_index(packs: &Packs, out: &mut String) {
     let _ = writeln!(out, "## Built-in Scopes\n");
     let _ = writeln!(
         out,
-        "- `all` (~{}) - Complete manual including tool schemas and Pack preludes",
+        "- `all` (~{}) - Complete manual including tool schemas and Pack documentation",
         format_bytes(approx_all)
     );
     let _ = writeln!(out, "- `index` - This compact scope directory");
@@ -244,7 +245,7 @@ fn write_index(packs: &Packs, out: &mut String) {
     let _ = writeln!(out, "  - Topics: {}\n", engine_topics.join(", "));
     let _ = writeln!(out, "## Installed Packs\n");
 
-    for (installed, tools_result, has_prelude, approx) in pack_summaries {
+    for (installed, tools_result, has_help, approx) in pack_summaries {
         let _ = write!(
             out,
             "- `{}` (`uses: [{}]`, ~{})",
@@ -271,7 +272,7 @@ fn write_index(packs: &Packs, out: &mut String) {
                 let _ = writeln!(out, "  - Unavailable: {}", err.prose);
             }
         }
-        if has_prelude {
+        if has_help {
             let _ = writeln!(out, "  - Request `{}`", installed.id);
         }
     }
@@ -279,7 +280,7 @@ fn write_index(packs: &Packs, out: &mut String) {
 
 /// Writes the complete manual: synthetic `engine` Pack followed by every
 /// installed Pack.
-fn write_all(packs: &Packs, out: &mut String) {
+fn write_all(packs: &PluginSet, out: &mut String) {
     write_engine_pack(out);
     push_section_break(out);
     out.push_str(PRACTICES);
@@ -287,9 +288,9 @@ fn write_all(packs: &Packs, out: &mut String) {
     out.push_str(
         "Declare a Pack in frontmatter under `uses:` to require it and load its prelude.\n",
     );
-    for installed in packs.entries() {
+    for installed in packs.packs.entries() {
         out.push('\n');
-        write_pack(installed, 3, out);
+        write_pack(packs, installed, 3, out);
     }
 }
 
@@ -324,7 +325,7 @@ fn declaration_name(installed: &Installed) -> &'static str {
 }
 
 /// Writes one Pack section starting at heading level `base_level` (1..=6).
-fn write_pack(installed: &Installed, base_level: u8, out: &mut String) {
+fn write_pack(packs: &PluginSet, installed: &Installed, base_level: u8, out: &mut String) {
     write_hashes(base_level, out);
     let _ = writeln!(
         out,
@@ -339,12 +340,12 @@ fn write_pack(installed: &Installed, base_level: u8, out: &mut String) {
     let sub_level = base_level.saturating_add(1).min(6);
     let tool_level = base_level.saturating_add(2).min(6);
 
-    match pack_tools(installed) {
+    match pack_tools(packs, installed) {
         Ok(tools) if !tools.is_empty() => {
             write_hashes(sub_level, out);
             let _ = writeln!(out, " Tools\n");
             for tool in &tools {
-                write_tool(installed, tool, tool_level, out);
+                write_tool(packs, installed, tool, tool_level, out);
             }
         }
         Ok(_) => {}
@@ -353,10 +354,10 @@ fn write_pack(installed: &Installed, base_level: u8, out: &mut String) {
         }
     }
 
-    if let Some(prelude_help) = pack_prelude_help(installed) {
+    if let Some(help) = pack_help(packs, installed, "") {
         write_hashes(sub_level, out);
-        let _ = writeln!(out, " Prelude\n");
-        write_shifted(prelude_help.trim_end(), sub_level, out);
+        let _ = writeln!(out, " Pack documentation\n");
+        write_shifted(help.trim_end(), sub_level, out);
         if !out.ends_with('\n') {
             out.push('\n');
         }
@@ -366,7 +367,13 @@ fn write_pack(installed: &Installed, base_level: u8, out: &mut String) {
 
 /// Writes one tool's full documentation (Lua id, wire name, flags, description,
 /// complete input/output JSON schemas, and any `tool_help` authoring notes).
-fn write_tool(installed: &Installed, tool: &ToolInfo, heading_level: u8, out: &mut String) {
+fn write_tool(
+    packs: &PluginSet,
+    installed: &Installed,
+    tool: &ToolInfo,
+    heading_level: u8,
+    out: &mut String,
+) {
     let lua_id = format!("{}/{}", installed.id, tool.name);
     let wire_name = tool.effective_wire_name();
     write_hashes(heading_level, out);
@@ -403,7 +410,7 @@ fn write_tool(installed: &Installed, tool: &ToolInfo, heading_level: u8, out: &m
         let _ = writeln!(out, "\n```\n");
     }
 
-    if let Some(notes) = pack_tool_help(installed, &tool.name) {
+    if let Some(notes) = pack_help(packs, installed, &tool.name) {
         let _ = writeln!(out, "Authoring notes:\n");
         write_shifted(notes.trim_end(), heading_level, out);
         if !out.ends_with('\n') {
@@ -468,8 +475,8 @@ fn estimate_engine_bytes() -> usize {
 }
 
 /// Finds an installed Pack by exact FQN (`"runvil/web"`) or Pack id (`"web"`).
-fn find_pack<'a>(packs: &'a Packs, topic: &str) -> Option<&'a Installed> {
-    packs.entries().find(|installed| {
+fn find_pack<'a>(packs: &'a PluginSet, topic: &str) -> Option<&'a Installed> {
+    packs.packs.entries().find(|installed| {
         installed.info.fqn == topic
             || installed
                 .info
@@ -483,15 +490,15 @@ fn find_pack<'a>(packs: &'a Packs, topic: &str) -> Option<&'a Installed> {
 ///
 /// # Errors
 /// Returns an [`Error`] naming the Pack's unavailability reason when the Pack
-/// exists on this Host but cannot supply its tool list.
+/// exists in this set but cannot supply its tool list.
 fn find_tool<'a>(
-    packs: &'a Packs,
+    packs: &'a PluginSet,
     topic: &str,
 ) -> Result<Option<(&'a Installed, ToolInfo)>, Error> {
     let Some((pack_id, tool_name)) = topic.split_once('/') else {
         return Ok(None);
     };
-    let Some(installed) = packs.entries().find(|installed| {
+    let Some(installed) = packs.packs.entries().find(|installed| {
         installed
             .info
             .fqn
@@ -500,7 +507,7 @@ fn find_tool<'a>(
     }) else {
         return Ok(None);
     };
-    let tools = match pack_tools(installed) {
+    let tools = match pack_tools(packs, installed) {
         Ok(tools) => tools,
         Err(cause) => {
             let prose = format!(
@@ -518,59 +525,40 @@ fn find_tool<'a>(
         .map(|tool| (installed, tool)))
 }
 
-/// Instantiates a Pack via its non-blocking factory to read its `ToolInfo` list.
-fn pack_tools(installed: &Installed) -> Result<Vec<ToolInfo>, Error> {
-    let factory = match &installed.factory {
-        Ok(factory) => factory,
-        Err(reason) => {
-            return Err(Error::new(
-                ErrorCode::ToolOther,
-                reason.clone(),
-                reason.clone(),
-            ));
+/// Generic schemas belong to the load or Rust factory, not a run.
+fn pack_tools(packs: &PluginSet, installed: &Installed) -> Result<Vec<ToolInfo>, Error> {
+    catch_unwind(AssertUnwindSafe(|| match &installed.binding {
+        Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
+        Ok(PackBinding::Builtin) => Ok(Vec::new()),
+        Ok(PackBinding::Rust(factory)) => factory.tool_info(&installed.id),
+        Ok(PackBinding::Plugin(slot)) => {
+            packs.plugins()[slot.0].tool_info(installed.info.fqn, &installed.id)
         }
-    };
-    let pack = match catch_unwind(AssertUnwindSafe(|| factory.new_pack(&installed.id))) {
-        Ok(Ok(pack)) => pack,
-        Ok(Err(err)) => return Err(err),
-        Err(_) => {
-            return Err(Error::new(
-                ErrorCode::ToolOther,
-                "the Pack's factory panicked",
-                "the Pack's factory panicked",
-            ));
-        }
-    };
-    match catch_unwind(AssertUnwindSafe(|| pack.tools())) {
-        Ok(tools) => Ok(tools),
-        Err(_) => Err(Error::new(
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::from_text(
             ErrorCode::ToolOther,
-            "the Pack panicked in tools",
-            "the Pack panicked in tools",
-        )),
-    }
+            "the Pack panicked in tool_info",
+        ))
+    })
 }
 
-/// Reads a Pack's prelude help from `PackInfo::help` first, else cold-path
-/// `PackFactory::help`.
-fn pack_prelude_help(installed: &Installed) -> Option<Cow<'static, str>> {
-    if let Some(help) = installed.info.help
+/// An empty tool name requests general Pack prose.
+fn pack_help(packs: &PluginSet, installed: &Installed, tool: &str) -> Option<Cow<'static, str>> {
+    if tool.is_empty()
+        && let Some(help) = installed.info.help
         && !help.is_empty()
     {
         return Some(Cow::Borrowed(help));
     }
-    let factory = installed.factory.as_ref().ok()?;
-    match catch_unwind(AssertUnwindSafe(|| factory.help(&installed.id))) {
-        Ok(Ok(Some(text))) if !text.is_empty() => Some(text),
-        _ => None,
-    }
-}
-
-/// Reads per-tool authoring notes via cold-path `PackFactory::tool_help`.
-fn pack_tool_help(installed: &Installed, tool_name: &str) -> Option<Cow<'static, str>> {
-    let factory = installed.factory.as_ref().ok()?;
-    match catch_unwind(AssertUnwindSafe(|| {
-        factory.tool_help(&installed.id, tool_name)
+    let binding = installed.binding.as_ref().ok()?;
+    match catch_unwind(AssertUnwindSafe(|| match binding {
+        PackBinding::Builtin => Ok(None),
+        PackBinding::Rust(factory) if tool.is_empty() => factory.help(&installed.id),
+        PackBinding::Rust(factory) => factory.tool_help(&installed.id, tool),
+        PackBinding::Plugin(slot) => packs.plugins()[slot.0]
+            .help(installed.info.fqn, tool)
+            .map(|notes| notes.map(Cow::Owned)),
     })) {
         Ok(Ok(Some(text))) if !text.is_empty() => Some(text),
         _ => None,
@@ -579,12 +567,13 @@ fn pack_tool_help(installed: &Installed, tool_name: &str) -> Option<Cow<'static,
 
 /// Estimates the rendered byte length of one Pack section for the index card.
 fn estimate_pack_bytes(
+    packs: &PluginSet,
     installed: &Installed,
     tools_result: &Result<Vec<ToolInfo>, Error>,
-    prelude: Option<&str>,
+    help: Option<&str>,
 ) -> usize {
     let mut bytes = installed.info.fqn.len() + installed.info.description.len() + 32;
-    if let Some(text) = prelude {
+    if let Some(text) = help {
         bytes += text.len() + 24;
     }
     if let Ok(tools) = tools_result {
@@ -594,7 +583,7 @@ fn estimate_pack_bytes(
             if let Some(schema) = &tool.output_schema {
                 bytes += schema.to_string().len() + 32;
             }
-            if let Some(notes) = pack_tool_help(installed, &tool.name) {
+            if let Some(notes) = pack_help(packs, installed, &tool.name) {
                 bytes += notes.len() + 24;
             }
         }
@@ -624,13 +613,13 @@ fn write_hashes(level: u8, out: &mut String) {
 }
 
 /// Builds a model-readable `InvalidValue` error naming the unknown help topic
-/// and listing every valid scope on this Host.
-fn unknown_topic_error(packs: &Packs, topic: &str) -> Error {
+/// and listing every valid scope in this set.
+fn unknown_topic_error(packs: &PluginSet, topic: &str) -> Error {
     let mut valid = vec!["index".to_owned(), "all".to_owned(), "engine".to_owned()];
     if find_pack(packs, "practices").is_none() {
         valid.push("practices".to_owned());
     }
-    for installed in packs.entries() {
+    for installed in packs.packs.entries() {
         valid.push(installed.id.to_string());
     }
     let (prefix, name) = topic.split_once('/').unwrap_or((topic, topic));
@@ -656,20 +645,18 @@ mod tests {
     use std::borrow::Cow;
     use std::sync::Arc;
 
-    use runvil_engine::{
-        BoxFuture, Error, ErrorCode, ToolInfo, ToolOutput, engine_global_docs, engine_help,
-    };
-    use runvil_plugin::{Pack, PackFactory, PackId, PackInfo, ToolContext};
-    use serde_json::{Value, json};
+    use runvil_engine::{Error, ErrorCode, ToolInfo, engine_global_docs, engine_help};
+    use runvil_plugin::{Pack, PackFactory, PackId, PackInfo};
+    use serde_json::json;
 
     use super::HelpScope;
-    use crate::{Host, PromptSet};
+    use crate::{Host, PluginSet, PromptSet};
 
     struct DemoFactory;
 
     impl PackFactory for DemoFactory {
         fn new_pack(&self, _id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-            Ok(Arc::new(DemoPack))
+            panic!("help must work even when the execution factory panics")
         }
 
         fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
@@ -685,13 +672,8 @@ mod tests {
                 Ok(None)
             }
         }
-    }
-
-    struct DemoPack;
-
-    impl Pack for DemoPack {
-        fn tools(&self) -> Vec<ToolInfo> {
-            vec![
+        fn tool_info(&self, _id: &PackId) -> Result<Vec<ToolInfo>, Error> {
+            Ok(vec![
                 ToolInfo::new(
                     "echo",
                     "Echo text back.",
@@ -703,23 +685,16 @@ mod tests {
                 )
                 .with_wire_name("Echo")
                 .with_read_only_hint(Some(true)),
-            ]
-        }
-
-        fn call<'a>(
-            &'a self,
-            _cx: ToolContext<'a>,
-            _args: Value,
-        ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-            Box::pin(async { Ok(ToolOutput::trusted("ok")) })
+            ])
         }
     }
 
-    fn host_with_demo() -> Arc<Host> {
+    fn host_with_demo() -> Arc<PluginSet> {
         let info = PackInfo::new("acme/demo").description("Demo tools and prelude");
-        Host::builder(Arc::new(PromptSet::new()))
+        PluginSet::builder()
             .with_rust_plugin(move |packs| packs.insert(info, DemoFactory))
             .build()
+            .0
     }
 
     #[test]
@@ -749,7 +724,8 @@ mod tests {
         assert!(full.contains("`demo/echo` (wire name: `Echo`)"));
         assert!(full.contains("\"required\": [\n    \"text\"\n  ]"));
         assert!(full.contains("Returns the exact input string."));
-        // `# Demo Prelude` shifts under `#### Prelude` (+4 -> `##### Demo Prelude`),
+        assert!(full.contains("#### Pack documentation"));
+        // `# Demo Prelude` shifts under the Pack documentation heading,
         // while `# comment inside fence` stays untouched.
         assert!(full.contains("##### Demo Prelude"));
         assert!(full.contains("# comment inside fence"));

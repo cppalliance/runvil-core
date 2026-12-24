@@ -1,25 +1,29 @@
-//! `harness-plugin-loader` - inserts Plugins into a Host's Pack registry,
-//! from the dynamic libraries in a Plugin directory, from one library
-//! file, or linked into the Host, and reports each insert the same way:
-//! the Plugins that loaded and each failure.
-//! Each Plugin loads as it is inserted, and each Pack it offers goes into
-//! the registry with a factory that makes one instance of the Pack for
-//! each run and performs that instance's tool calls, all through the
-//! Plugin's entry point. Each tool call is lent the resources the Host
-//! offers its Plugins, and a waker with which the Plugin wakes the call.
+//! `harness-plugin-loader` loads linked and library Plugins for sharing
+//! across Hosts. A [`Plugin`] owns the load, an [`Attachment`] belongs
+//! to one Host and a [`RunHandle`] to one execution. Standalone registry
+//! inserts use the same operations with a private run per Pack.
 //!
 //! ## Invariants
 //!
 //! - May depend on: `runvil-plugin` among workspace crates, and
-//!   `runvil-plugin-sys`, the C contract at version 0.11, from its own
+//!   `runvil-plugin-sys`, the C contract at version 0.12, from its own
 //!   repository.
 //! - Every entry point gets the same calls, whether it came from a library
 //!   or was linked in. The only difference is that a library is opened
-//!   when it is inserted and closed after its Plugin is dropped.
+//!   at load and closed after the last use of its Plugin.
+//! - Pack descriptors are validated and copied once at load. A report
+//!   owns metadata and failures independently of the loaded instances.
+//!   `RV_PACK_HELP` queries the loaded Plugin for model-independent
+//!   documentation and schemas before any Host or run is needed.
+//! - Each successful `RV_HOST_ATTACH` gets one `RV_HOST_DETACH` after
+//!   all its runs end. Each successful `RV_RUN_BEGIN` gets one
+//!   `RV_RUN_END` after all its Packs are deleted. Null pointers count
+//!   as successful state when the call succeeds. Every execution verb
+//!   receives its own attachment and run pointers.
 //! - Dropping a `Plugin` sends `RV_PLUGIN_UNLOAD` once, with the instance
 //!   pointer its `RV_PLUGIN_LOAD` set, then closes its library, if it has
-//!   one. Each Pack in the registry and each Pack instance of a run holds
-//!   the `Plugin`, so the unload comes after every `RV_PACK_DELETE`.
+//!   one. Attachments, standalone factories and native Lua callbacks
+//!   keep the `Plugin` alive, so unloading follows their teardown.
 //! - An entry point whose `RV_PLUGIN_LOAD` fails gets no
 //!   `RV_PLUGIN_UNLOAD`, and its library is closed at once; a failing load
 //!   must leave nothing running. None of its Packs go into the registry.
@@ -66,8 +70,8 @@
 //!   step and inside `RV_TOOL_CANCEL`.
 //! - Every step of one call is lent the same resources text: the JSON
 //!   text of what the Host's `HostResources` offer when the call starts,
-//!   read once. Each `Plugin` keeps a clone of the `HostResources` it
-//!   was inserted with.
+//!   read once. The run owns the resources and the loaded Plugin owns
+//!   the wake slots across all Hosts.
 //! - The functions in a call's arguments struct answer only that call's
 //!   `ctx`, on its thread, while it runs. `wake` is the one function
 //!   that answers on any thread, and it takes the `ctx` of its waker.
@@ -122,10 +126,17 @@ mod pack;
     reason = "opens dynamic libraries and calls C plugin entry points"
 )]
 mod plugin;
+#[expect(
+    unsafe_code,
+    reason = "passes opaque Host and run pointers back to C entry points"
+)]
+mod scope;
 #[expect(unsafe_code, reason = "reads C session pointers and raw strings")]
 mod session;
 
 pub use plugin::{
-    HostResources, Plugin, PluginReport, PluginSource, insert_plugin, insert_plugin_dir,
-    insert_plugin_file, make_report,
+    HostResources, Plugin, PluginInfo, PluginReport, PluginSource, insert_plugin,
+    insert_plugin_dir, insert_plugin_file, load_plugin, load_plugin_dir, load_plugin_file,
+    make_report,
 };
+pub use scope::{Attachment, RunHandle};

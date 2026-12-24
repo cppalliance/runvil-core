@@ -22,7 +22,8 @@ use runvil_plugin_sys::{
 use serde_json::{Value, json};
 
 use crate::call::Steps;
-use crate::plugin::{Plugin, is_segment, new_call};
+use crate::plugin::{HostResources, Plugin, is_segment, new_call};
+use crate::scope::RunHandle;
 use crate::session::{self, Field, RESERVED, Shape, answer, field, rv_str, shape, size_field};
 
 #[cfg(test)]
@@ -33,56 +34,73 @@ const TOOL_INFO: Shape = shape!("add_tool", "info", "RvToolInfo");
 const TOOL_JSON: Field = field!("the tool's JSON", 262_144, RV_MAX_TOOL_JSON);
 const HELP_TEXT: Field = field!("the help text", 131_072, RV_MAX_HELP);
 
-/// A [`PackFactory`] backed by a loaded C-contract [`Plugin`] for one Pack
-/// FQN, forwarding both `RV_PACK_NEW` and cold-path `RV_PACK_HELP`.
+/// A standalone registry has no execution boundary across factories.
+/// Each invocation starts a private run; help only needs the Plugin.
 pub(crate) struct EntryPackFactory {
     plugin: Arc<Plugin>,
     fqn: &'static str,
+    resources: HostResources,
 }
 
 impl EntryPackFactory {
-    pub(crate) fn new(plugin: Arc<Plugin>, fqn: &'static str) -> Self {
-        Self { plugin, fqn }
+    pub(crate) fn new(plugin: Arc<Plugin>, fqn: &'static str, resources: HostResources) -> Self {
+        Self {
+            plugin,
+            fqn,
+            resources,
+        }
     }
 }
 
 impl PackFactory for EntryPackFactory {
     fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-        new_pack(&self.plugin, self.fqn, id)
+        self.plugin
+            .attach()?
+            .begin_run(self.resources.clone())?
+            .new_pack(self.fqn, id)
+    }
+
+    fn tool_info(&self, id: &PackId) -> Result<Vec<ToolInfo>, Error> {
+        self.plugin.tool_info(self.fqn, id)
     }
 
     fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
-        send_pack_help(&self.plugin, self.fqn, "").map(|text| text.map(Cow::Owned))
+        self.plugin
+            .help(self.fqn, "")
+            .map(|text| text.map(Cow::Owned))
     }
 
     fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
-        send_pack_help(&self.plugin, self.fqn, tool).map(|text| text.map(Cow::Owned))
+        self.plugin
+            .help(self.fqn, tool)
+            .map(|text| text.map(Cow::Owned))
     }
 }
 
-/// Sends RV_PACK_NEW for `pack` on `plugin` and makes the run's instance
-/// from the tools the Plugin added.
-///
-/// # Errors
-/// Returns the Plugin's refusal with its reason as the message, or a
-/// failure that names how the Plugin broke the contract or the status
-/// RV_PACK_NEW returned.
-fn new_pack(plugin: &Arc<Plugin>, pack_name: &str, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-    let (instance, added) = send_pack_new(plugin, pack_name)?;
-    // The handle owns `instance` from here, so a tool that cannot be
-    // named below still gets its RV_PACK_DELETE.
-    let mut pack = EntryPack {
-        handle: Arc::new(PackHandle {
-            plugin: Arc::clone(plugin),
+impl RunHandle {
+    /// Makes an instance of the Pack offered as `fqn` in this execution.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown Pack, a refusal, callback misuse,
+    /// failing status, or a tool that cannot be named under `id`.
+    pub fn new_pack(self: &Arc<Self>, fqn: &str, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
+        self.plugin().check_pack(fqn)?;
+        let (instance, added) = send_pack_new(self, fqn)?;
+        // Take ownership before stamping tools so a naming failure
+        // still sends RV_PACK_DELETE.
+        let handle = Arc::new(PackHandle {
+            run: Arc::clone(self),
             instance,
-        }),
-        id: id.clone(),
-        tools: Vec::with_capacity(added.len()),
-    };
-    for tool in added {
-        pack.tools.push(tool_info(id, tool)?);
+        });
+        Ok(Arc::new(EntryPack {
+            handle,
+            id: id.clone(),
+            tools: added
+                .into_iter()
+                .map(|tool| tool_info(id, tool))
+                .collect::<Result<_, _>>()?,
+        }))
     }
-    Ok(Arc::new(pack))
 }
 
 /// Stamps the Host's Pack id `id` onto `tool` and verifies the resulting
@@ -106,7 +124,7 @@ fn tool_info(id: &PackId, tool: ToolInfo) -> Result<ToolInfo, Error> {
 /// the last `Arc<PackHandle>` sends `RV_PACK_DELETE` once, keeping the
 /// instance alive for both tool calls and any native prelude opener.
 pub(crate) struct PackHandle {
-    pub(crate) plugin: Arc<Plugin>,
+    pub(crate) run: Arc<RunHandle>,
     /// The pointer `RV_PACK_NEW` set, which each of the instance's calls
     /// passes back and the loader never reads through.
     instance: *mut c_void,
@@ -117,7 +135,7 @@ impl PackHandle {
     pub(crate) fn new_call(&self, verb: u32) -> RvCall {
         RvCall {
             pack_run: self.instance,
-            ..new_call(verb, self.plugin.instance.plugin)
+            ..self.run.new_call(verb)
         }
     }
 
@@ -129,7 +147,7 @@ impl PackHandle {
     pub(crate) unsafe fn send(&self, call: &mut RvCall) -> RvStatus {
         // SAFETY: inserting the Plugin required its entry point to follow
         // the contract and not unwind, and the caller vouches for `call`.
-        unsafe { (self.plugin.instance.entry)(call) }
+        unsafe { (self.run.plugin().instance.entry)(call) }
     }
 }
 
@@ -284,14 +302,14 @@ impl EntryPack {
         if let Some(reason) = session.refusal.take() {
             return Err(failed(format!(
                 "the Plugin {} declined to render the Pack {}: {reason}",
-                self.handle.plugin.name(),
+                self.handle.run.plugin().name(),
                 self.id
             )));
         }
         if let Some(misuse) = session.misuse.take() {
             return Err(failed(format!(
                 "the Plugin {} misused the render functions for the Pack {}: {misuse}",
-                self.handle.plugin.name(),
+                self.handle.run.plugin().name(),
                 self.id
             )));
         }
@@ -301,7 +319,7 @@ impl EntryPack {
             other => {
                 return Err(failed(format!(
                     "the Plugin {} answered RV_PACK_RENDER for the Pack {} with status {other}",
-                    self.handle.plugin.name(),
+                    self.handle.run.plugin().name(),
                     self.id
                 )));
             }
@@ -313,8 +331,7 @@ impl EntryPack {
     }
 }
 
-/// Records one tool that the open call of `VERB` (`RV_PACK_NEW` or
-/// `RV_PACK_RENDER`) is given, validated. Returns RV_OK or RV_ERR_MISUSE.
+/// Records a validated catalog, help or render tool for the open verb.
 ///
 /// # Safety
 /// `info` must be NULL, or point at a readable `RvToolInfo` whose `json`
@@ -323,10 +340,10 @@ pub(crate) unsafe extern "C" fn add_tool<const VERB: RvVerb>(
     ctx: *mut c_void,
     info: *const RvToolInfo,
 ) -> RvStatus {
-    let twice = if VERB == RV_PACK_NEW {
-        "two tools of one Pack instance share a name"
-    } else {
+    let twice = if VERB == RV_PACK_RENDER {
         "two tools of one render share a name"
+    } else {
+        "two tools of one Pack instance share a name"
     };
     answer(ctx, VERB, |session| {
         // SAFETY: the caller makes `info` readable if it is not NULL.
@@ -410,8 +427,9 @@ fn is_wire_name(name: &str) -> bool {
 /// The message of each failure is the reason the run goes without the
 /// Pack: the Plugin's own reason for a refusal, how the Plugin broke the
 /// contract, or the status it returned.
-fn send_pack_new(plugin: &Plugin, pack: &str) -> Result<(*mut c_void, Vec<ToolInfo>), Error> {
-    let mut call = new_call(RV_PACK_NEW, plugin.instance.plugin);
+fn send_pack_new(run: &RunHandle, pack: &str) -> Result<(*mut c_void, Vec<ToolInfo>), Error> {
+    let plugin = run.plugin();
+    let mut call = run.new_call(RV_PACK_NEW);
     let (status, mut session) = session::open(RV_PACK_NEW, |ctx| {
         let args = RvPackNewArgs {
             size: size_field::<RvPackNewArgs>(),
@@ -459,10 +477,58 @@ unsafe extern "C" fn set_help(ctx: *mut c_void, help: RvStr) -> RvStatus {
     })
 }
 
-/// Sends `RV_PACK_HELP` for `(pack, tool)` on `plugin` without making a Pack
-/// instance. Returns `Ok(None)` when the Plugin answers `RV_ERR_UNSUPPORTED`
-/// or supplies empty help text.
-fn send_pack_help(plugin: &Plugin, pack: &str, tool: &str) -> Result<Option<String>, Error> {
+impl Plugin {
+    fn check_pack(&self, fqn: &str) -> Result<(), Error> {
+        if self.packs().iter().any(|info| info.fqn == fqn) {
+            Ok(())
+        } else {
+            Err(Error::from_text(
+                ErrorCode::ToolOther,
+                format!("the Plugin {} did not offer the Pack {fqn}", self.name()),
+            ))
+        }
+    }
+
+    /// Queries model-independent schemas directly on the loaded Plugin.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown Pack, refusal, callback misuse,
+    /// failing status or invalid tool name.
+    pub fn tool_info(&self, fqn: &str, id: &PackId) -> Result<Vec<ToolInfo>, Error> {
+        let (_, tools) = send_pack_help(self, fqn, "")?;
+        tools.into_iter().map(|tool| tool_info(id, tool)).collect()
+    }
+
+    /// Queries Pack help when `tool` is empty or notes for a named tool.
+    /// Unsupported or empty help yields `None`.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown Pack, invalid tool name, refusal,
+    /// callback misuse or failing status.
+    pub fn help(&self, fqn: &str, tool: &str) -> Result<Option<String>, Error> {
+        if !tool.is_empty() && !is_segment(tool) {
+            return Err(Error::from_text(
+                ErrorCode::ToolOther,
+                format!("invalid tool name {tool} for the Pack {fqn}"),
+            ));
+        }
+        send_pack_help(self, fqn, tool).map(|(help, _)| help)
+    }
+}
+
+/// Named queries accept notes only, never a second catalog.
+unsafe extern "C" fn reject_tool(ctx: *mut c_void, _info: *const RvToolInfo) -> RvStatus {
+    answer(ctx, RV_PACK_HELP, |_| {
+        Err("add_tool was called for a named tool")
+    })
+}
+
+fn send_pack_help(
+    plugin: &Plugin,
+    pack: &str,
+    tool: &str,
+) -> Result<(Option<String>, Vec<ToolInfo>), Error> {
+    plugin.check_pack(pack)?;
     let mut call = new_call(RV_PACK_HELP, plugin.instance.plugin);
     let (status, mut session) = session::open(RV_PACK_HELP, |ctx| {
         let args = RvPackHelpArgs {
@@ -470,9 +536,21 @@ fn send_pack_help(plugin: &Plugin, pack: &str, tool: &str) -> Result<Option<Stri
             reserved: 0,
             ctx,
             pack: rv_str(pack),
-            tool: rv_str(tool),
+            tool: if tool.is_empty() {
+                RvStr {
+                    ptr: ptr::null(),
+                    len: 0,
+                }
+            } else {
+                rv_str(tool)
+            },
             refuse: session::refuse::<RV_PACK_HELP>,
             set_help,
+            add_tool: if tool.is_empty() {
+                add_tool::<RV_PACK_HELP>
+            } else {
+                reject_tool
+            },
         };
         call.args = (&raw const args).cast();
         // SAFETY: inserting the Plugin required its entry point to follow
@@ -481,7 +559,7 @@ fn send_pack_help(plugin: &Plugin, pack: &str, tool: &str) -> Result<Option<Stri
         unsafe { (plugin.instance.entry)(&raw mut call) }
     });
     if status == RV_ERR_UNSUPPORTED && session.refusal.is_none() && session.misuse.is_none() {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
     let failed = |message: String| Error::from_text(ErrorCode::ToolOther, message);
     if let Some(reason) = session.refusal.take() {
@@ -499,5 +577,5 @@ fn send_pack_help(plugin: &Plugin, pack: &str, tool: &str) -> Result<Option<Stri
             plugin.name()
         )));
     }
-    Ok(session.help.take().filter(|text| !text.is_empty()))
+    Ok((session.help.filter(|text| !text.is_empty()), session.tools))
 }

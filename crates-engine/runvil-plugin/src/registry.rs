@@ -76,7 +76,20 @@ impl PackRegistry {
         info: PackInfo,
         factory: impl PackFactory + 'static,
     ) -> Result<(), Error> {
-        self.add(info, Ok(Arc::new(factory)))
+        self.insert_shared(info, Arc::new(factory))
+    }
+
+    /// Like [`insert`](Self::insert), preserving the factory's identity
+    /// through [`into_entries`](Self::into_entries) for shared registrations.
+    ///
+    /// # Errors
+    /// Applies the same name and duplicate checks as [`insert`](Self::insert).
+    pub fn insert_shared(
+        &mut self,
+        info: PackInfo,
+        factory: Arc<dyn PackFactory>,
+    ) -> Result<(), Error> {
+        self.add(info, Ok(factory))
     }
 
     /// Adds the Pack `info` names as a Plugin's Pack that is unavailable for

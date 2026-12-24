@@ -30,7 +30,7 @@ The tool objects that Lua reads omit wire names, because the Engine may rename t
 
 ### A bare name under `uses:` means the `runvil` vendor
 
-`uses: [web]` means `runvil/web`. A prompt writes another vendor's Pack with both segments, as `acme/web`. The bare name is the one thing that sets the `runvil` vendor apart: a Pack of any vendor is in every run of its Host, and Lua reaches each one by its Pack id.
+`uses: [web]` means `runvil/web`. A prompt writes another vendor's Pack with both segments, as `acme/web`. Lua reaches each available Pack by its Pack id, whatever the vendor.
 
 Under this rule each name has one meaning. If a bare name could mean a third-party Pack, a `runvil` Pack of the same name that ships later would silently take its place in an existing prompt.
 
@@ -54,31 +54,31 @@ A prelude runs only for a declared Pack because it defines Lua globals, and so d
 
 Every entry is required. A prompt that treats a Pack as optional tests `tools.packs.get('name')`, which returns the Pack object when the run has the Pack.
 
-### A run includes every Pack the Host installed, and a section opts in to the undeclared ones
+### A run considers every installed Pack, and a section opts in to the undeclared ones
 
-A run includes every Pack in the Host's registry and the built-in Packs, whatever the Pack's vendor and whatever the prompt declares. A `uses:` entry marks a Pack as required, so that the run is refused when the Pack is missing or unavailable, and it runs the Pack's prelude. It leaves the run's Packs as they are, except that an entry that names the wrong vendor keeps the installed Pack of that id out of its run, which the first step refuses (see the entry on a bare name). The owner's rule: "Packs are determined by the host, not the prompts. The frontmatter just indicates which packs are *required*."
+A run considers every Pack in the Host's `PluginSet`, including the built-ins. A `uses:` entry requires the named Pack and runs its prelude. An unavailable extra leaves the run free to proceed, while an unavailable requirement prevents it from starting. The owner's rule: "Packs are determined by the host, not the prompts. The frontmatter just indicates which packs are *required*."
 
 The guide calls the undeclared Packs extras. A section offers them with `tools.offer(tools.packs.extras())`, as the built-in chat prompt does. The owner's rule: "extras should be a per-section setting. Disabled by default, and opt-in".
 
-The Host decides because it is the party that installs Plugins. With this rule the Packs and tools that a prompt can reach on one Host are the same for every prompt, and a prompt's run holds the same Packs whatever the front matter of another prompt says.
+The Host selects the set. Each execution determines which of those Packs are usable.
 
 ### A linked prompt's `uses:` requires its Packs for the run and runs their preludes in its own sections
 
 A prompt may list other prompts under `prompts:`, and a run of it holds each of them for `execute` ([The prompt language](prompt-language.md)). `Host::parse` and the run's first step read the `uses:` of every one of those prompts. A Pack that a linked prompt declares is required for the run, so the parse refuses the prompt, or the first step refuses the run, when the Host lacks the Pack or the Pack is unavailable (see the entry on where a declared Pack can be refused). Each refusal names the linked prompt. The parse writes each one in the form `- review.md: web is unavailable: runvil/web is not installed`, and the first step writes the same form with its own reason, or `- review.md: missing required Pack: web` for a bare entry whose Pack id is absent from the registry. A Pack that more than one prompt declares counts once.
 
-A linked prompt's `uses:` leaves the rest of the run as it is. The run still has every Pack in the Host's registry, one instance of each, and a tool of any Pack answers a call from any of the run's prompts. In each section, `tools.packs` marks as required the Packs under the `uses:` of that section's own prompt, and `tools.packs.extras()` lists every other Pack of the run. A caller's Packs are therefore the same before and after it executes a prompt.
+All prompts in a run share one instance of each usable Pack. In each section, `tools.packs` marks as required the Packs under the `uses:` of that section's own prompt, and `tools.packs.extras()` lists every other Pack of the run. A caller's Packs are therefore the same before and after it executes a prompt.
 
 A Pack's prelude runs in the sections of each prompt that declares the Pack, and in those sections alone. The owner's rule: "A prompt's sections should only have preludes injected for the packs it names. It should not inject preludes for packs named by other prompts in prompts: frontmatter". The Lua globals of a prompt therefore depend on its own `uses:` list, whichever prompt executes it, and two Packs whose preludes define one global collide only in a prompt that declares both.
 
 A prompt's preludes run in the order of its `uses:`. A prelude that fails to load fails the section entry that installs it. For an executed prompt, that entry is its first section, so the failure is the error that the `execute` raises.
 
-### A declared Pack can be refused at install, at parse, and at the run's first step
+### A refusal affects one set, one Host or one execution
 
-1. At install. A Rust Plugin whose setup fails inserts its Pack as unavailable, with a reason. A Rust Plugin whose function returns an error keeps each Pack that it inserted before the error, and the error is the one failure of that Plugin's report, which the `Host` keeps. The loader drops every Pack of a library Plugin whose load fails, and `Host::parse` then reports each one with the text `is not installed`.
-2. At parse. `Host::parse` refuses a prompt when it, or a prompt it links, declares a Pack that the Host lacks or one that a Plugin inserted as unavailable.
-3. At the run's first step. A factory that fails or panics, or a `ready` that returns an error, makes the Pack unavailable to that one run. The Harness also marks `runvil/user` unavailable in a run that lacks a user.
+1. Installation. A failed contract load contributes zero Packs. A Rust installer can insert a Pack as unavailable with a reason. If the installer returns an error, its earlier insertions stand. The step's report records the error.
+2. Attachment. A Plugin can refuse one Host while serving another from the same set. `Host::parse` and `Host::parse_with` check the root and every linked prompt for missing Packs, unavailable entries and attachment refusals.
+3. Execution. A Plugin that refuses to begin makes all its Packs unavailable for that execution. Failure to create or ready one Pack affects only that Pack. The Harness also marks `runvil/user` unavailable when `has_user` is false.
 
-The third case exists because a factory's result is unknown at parse time. The next run calls the factory again.
+Parsing checks what the Host can serve before execution. The run's first step reports any required Pack that failed during preparation. The next execution tries again.
 
 ### The Harness reads each Pack's tools once, when the run starts
 
@@ -293,9 +293,9 @@ The two crates are separate APIs over one design. The Rust API has abilities tha
 
 ### A Rust Plugin is a function named `install`, and its arguments are its own
 
-A Rust Plugin is a function that inserts its Packs into the Host's `PackRegistry`. The Host names the Plugin with `HostBuilder::with_rust_plugin`, as a function that is lent the registry, and that function calls `install` with the registry and whatever else that Plugin takes, as plain arguments. `HostBuilder::build` makes the registry and calls each such function in the order written. `plugin_mcp::install` takes the Host's list of MCP servers, which is the `mcpServers` object of an `mcp.json` file, and the handle of the Host's tokio runtime. For each Pack, the function builds a factory from its arguments and calls `PackRegistry::insert` with the Pack's `PackInfo` and the factory. When setup fails, it calls `PackRegistry::insert_unavailable` with a reason.
+`PluginSetBuilder::with_rust_plugin` queues a function that receives the set's `PackRegistry` at installation. The function passes the registry and any other arguments to `install`. For example, `plugin_mcp::install` takes the list of MCP servers and a tokio runtime handle. For each Pack the installer calls `PackRegistry::insert` with `PackInfo` and a factory, or `PackRegistry::insert_unavailable` with a reason.
 
-The arguments are plain because a Rust Plugin is compiled into the Host and shares the Host's Rust types, so the compiler checks that the Host passes each one. The build of the `Host` owns the registry, and Plugins fill it. The owner's rule: "A host can only install plugins". The `install` function is the Rust-only way into the registry. A library Plugin inserts its Packs through the contract's `insert_pack`, and the loader calls `PackRegistry::insert` for it.
+Rust checks the installer's arguments at compile time. The builder freezes the accepted entries when it builds the set, so every Host sharing the set uses the same Rust factories.
 
 ### The Harness makes one Pack instance for each run
 
@@ -361,15 +361,21 @@ For a prompt that declares the Pack, the Engine runs the Pack's prelude in each 
 
 ### A Plugin exports one function, and each call to it names a verb
 
-A dynamic library exports one function, `runvil_plugin`, and each call passes an `RvCall` struct that names a verb. In the contract, verbs 1 and 2 load and unload the Plugin, and a load names the Plugin and inserts its Packs. Verbs 3 and 4 create and delete one run's instance of a Pack, and the instance lists its tools when it is created. Verb 5 runs one step of a tool call, and verb 6 frees the state of a call that the Host abandoned. Verb 7 renders: the Host lends the instance the tools a section offered and the model that will read them, and the instance lists the tools the model is shown. Verb 8 (`RV_PACK_OPEN`) opens a Pack's native Lua prelude in a section VM: the Host passes the prelude environment and the `RvLua` handle-based callback table so the Pack can register native functions, tables, and userdata.
+A dynamic library exports `runvil_plugin`. Each `RvCall` names a verb. `RV_PLUGIN_LOAD` describes the Plugin and its Packs. `RV_PACK_HELP` queries that load directly. During execution, `RV_PACK_NEW` creates a Pack and lists its tools, `RV_PACK_RENDER` shapes the offered tools for a model, and `RV_PACK_OPEN` opens the native Lua prelude through `RvLua`. `RV_TOOL_CALL` advances a call one step, and `RV_TOOL_CANCEL` frees the state of an abandoned call.
 
 A single function means one exported symbol, and a later version of the contract adds verbs.
 
 ### The contract has its own repository, and each 0.x version is a separate contract
 
-`runvil-plugin-api` contains the C header, the Rust mirror `runvil-plugin-sys`, and a safe SDK, `runvil-plugin-sdk`. While the major version is 0, a Plugin built for 0.10 loads only in a Host that reports 0.10. The Plugin reads the Host's version first in `RV_PLUGIN_LOAD` and answers any other version with `RV_ERR_UNSUPPORTED`.
+`runvil-plugin-api` contains the C header, the Rust mirror `runvil-plugin-sys`, and a safe SDK, `runvil-plugin-sdk`. The Harness uses contract 0.12. A Plugin checks the call size and the version in `RvHost` before reading the scope fields. A version mismatch at `RV_PLUGIN_LOAD` returns `RV_ERR_UNSUPPORTED`.
 
 The contract has a repository of its own so that a Plugin depends on that repository only.
+
+### Each Host attaches once, and each execution begins once per participating Plugin
+
+`RV_HOST_ATTACH` runs once per distinct load when a Host is built, even for a Plugin offering zero Packs. The first eligible Pack in an execution triggers `RV_RUN_BEGIN`. Sibling Packs share that result. Concurrent executions of the same parsed prompt have separate Plugin runs. The Plugin owns the state behind `RvCall.plugin_host` and `RvCall.plugin_run`; the Harness passes the handles back throughout the Pack's lifetime.
+
+Pending calls keep their Pack alive until completion or cancellation. `RV_PACK_DELETE` precedes `RV_RUN_END`, and a Host detaches with `RV_HOST_DETACH` after its runs end. Each successful begin or attachment gets one matching teardown, even for a null handle. A refused operation ends at the refusal. Other Hosts can continue using the load until the last reference drops and the loader sends `RV_PLUGIN_UNLOAD`.
 
 ### Each callback belongs to one verb and takes a `ctx`
 
@@ -399,21 +405,19 @@ A tool whose calls change files sets `"changes_files": true` in its `RvToolInfo`
 
 A Host offers the Plugins of the contract its resources: JSON values under names that join a vendor and a name, such as `runvil/web-search`. Every step of a tool call is handed them as `resources`, the JSON text of one object with a key for each resource, and `{}` when the Host offers none. The text holds the resources as they were when the call started, and every step of one call gets the same text. What a resource holds is between the Host and the Plugins that read it. A Plugin parses the text with a JSON library of its own, and a Plugin with no use for the resources ignores them.
 
-A Host fills a `HostResources` and passes it to the builder of its `Host` with `with_resources`. `HostResources::provide` takes a name and a function that returns the resource's value, or nothing when the Host has none to offer right now. It refuses a name that is not a vendor and a name, and a name that is offered already. The Harness calls each function as a tool call starts, so the function returns at once, and a resource whose function returns nothing is absent from that call's text. A Host whose value stays the same passes a function that returns it.
+`HostBuilder::with_resources` supplies the defaults. `RunSetup::resources` replaces them for one execution, even with an empty set. `HostResources::provide` registers a reader for each resource. The Harness calls each reader as the tool call starts and includes the values the readers supply.
 
 The resources are text because a Rust object stays on the Host's side of the contract, and every Plugin can read JSON, whatever language it is written in. The Harness reads them as each call starts, so a Host whose value changes, such as the address of its Gateway, starts no task to hand the change on: the next call reads the new value. One call has one text from its first step to its last, so a tool finds the same resources at each of its steps.
 
 ### A library Plugin and a C entry point compiled into the Host receive the same calls
 
-A Host names each Plugin of the contract on the builder of its `Host`. `with_plugin_dir` names every dynamic library in a directory, `with_plugin_file` names the library in a file, and `with_plugin` names a C entry point that is compiled into the Host. `HostBuilder::build` loads them, and each is offered the resources that the Host gave the builder. The loader names the kinds `PluginSource::Library` and `PluginSource::Linked`. Each entry point gets the same calls, so one path loads each kind. The owner's rule: "those have to be treated exactly the same. In other words ... the entry point has the same shape". For each Pack that a Plugin inserted, the loader puts a factory in the registry. The factory sends `RV_PACK_NEW` for each run, the instance sends one `RV_TOOL_CALL` for each step of a call, and its drop sends `RV_PACK_DELETE`.
+`PluginSetBuilder` loads libraries with `with_plugin_dir` or `with_plugin_file` and linked C entry points with `with_plugin`. Both follow the same contract. `with_loaded_plugin` reuses a live load in another set. That set applies its own registration order and duplicate checks, so the same Pack id may belong to different Plugins in different sets.
 
 `std`, `bashkit`, `web`, and `urls` are library Plugins. `plugin-mcp` is compiled into the Host and is a kind of its own. It is a Rust `install` function written against `runvil-plugin`, which the Host calls itself, so the contract's calls go to the library Plugins alone. The docs of `runvil-plugin` call that kind a linked Plugin as well. The move of `plugin-mcp` onto the contract is planned work.
 
 A Pack from the contract passes each tool through `RvToolInfo` as the JSON text of a unified `ToolInfo` object: required `name`, `description`, and `input_schema`, plus optional `pack`, `wire_name` (starting with an ASCII letter, followed by ASCII letters, digits, `_`, and `-`), `title`, `output_schema`, the four MCP behavior hints (`read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint`), and the five execution flags (`structured_output`, `survives_stop`, `describes_tools`, `model_only_call`, `changes_files`). A Pack may also shape its tools for a model: the contract's render verb lends it the section entry, the model as JSON text, and the tools the section offered as `RvToolInfo` JSON, and it lists the tools the model is shown. A Pack may also supply a Lua source prelude in `RvPackInfo.lua_prelude` and a native opener via `RV_PACK_OPEN` using `RvLua`. `ready`, a configuration at `install`, and a Pack inserted as unavailable exist in the Rust API alone. The contract is still to gain the ones that a shipped Pack uses.
 
-Each of those steps makes one `PluginReport`, which holds each Plugin that loaded and each failure. A Plugin that fails to load is a failure of the report, and a step that names a directory continues with the next library. A Pack that the registry refuses is a failure too, and its Plugin stays in the report, because the Plugin did load and its other Packs went in. The kinds are reported alike for the reason they are loaded alike: a Host reads one report whichever kind it loaded. A failure of a library names the library's path, and a failure of a C entry point has no path to name.
-
-A loaded Plugin stays loaded while a `PluginReport`, one of its Packs, or a run's instance of one of its Packs holds it. A `Host` keeps the report of each of its steps and the Packs, so a Plugin unloads after the `Host` is dropped and its last Pack instance is deleted.
+`PluginSet::plugins()` exposes the live handles. Each step's `PluginReport` contains only owned metadata and errors. A rejected Pack appears beside its Plugin's successful load metadata, and retaining the report never delays unload.
 
 Loading happens in the Harness, and the Engine receives data: the tool catalog, the roster of the run's Packs, and the prelude text. The reason is that the Engine is pure: tool calls are effects that the Harness performs, and a replay can feed recorded results back to the Engine in place of calls to the Plugins.
 
@@ -491,9 +495,11 @@ The Pack wraps `rmcp`'s Streamable HTTP transport with a no-redirect `reqwest::C
 
 `runvil/subagents` is a Pack of every Host, and the Harness makes it itself. It reserves its name for subagent tools that the Engine will provide. It is a Pack so that a prompt can name it under `uses:`. `tasks` is a language feature, because an option to leave the `tasks` table out of a run would be useless.
 
-### Plugins serve prelude and tool authoring help on demand via `RV_PACK_HELP`
+### Help describes capabilities independently of the model
 
-A Pack documents its Lua or native prelude in Markdown (up to 128 KiB, with headings starting at `#`) rather than repeating tool schemas, because the Harness synthesizes each tool's complete JSON schema directly from `Pack::tools`. Extra prompt-authoring notes for individual tools travel through `RV_PACK_HELP` (and `PackFactory::tool_help`) on the cold path when `Host::help` runs, keeping `RV_PLUGIN_LOAD`, `RV_PACK_NEW`, and `RV_PACK_RENDER` free of documentation overhead. The Engine reserves the `engine` Pack id alongside `adhoc` and `dynamic` so `engine/language` and `engine/<global>` help topics never collide with any Plugin Pack.
+`PluginSet::help` queries the loaded Plugin directly. An empty tool name in `RV_PACK_HELP` requests Pack documentation through `set_help` and generic schemas through `add_tool`. A named query accepts notes for that tool only. Rust factories supply schemas with `PackFactory::tool_info` (empty by default), Pack prose with `PackInfo::help` or `PackFactory::help`, and notes with `PackFactory::tool_help`.
+
+Help works before attachment and even when Pack creation would fail. A dynamic Pack can describe its capabilities in prose. `Pack::tools` supplies the execution catalog. A render may shorten a description for a small model while keeping the schema of a retained name. Render-only names belong to that model's tool list.
 
 ## 10. Planned work
 

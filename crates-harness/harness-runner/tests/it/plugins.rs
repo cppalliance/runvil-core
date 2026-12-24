@@ -1,0 +1,475 @@
+//! Real linked Plugins crossing the loader, Host and execution boundaries.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use harness_runner::recorder::MemoryRecorder;
+use harness_runner::{
+    FindTextPrompt, Harness, HelpScope, Host, HostResources, PluginSet, RunSetup,
+};
+use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt};
+use runvil_plugin::{Pack, PackId, PackInfo};
+use runvil_plugin_sdk as sdk;
+use serde_json::json;
+use tokio::sync::Notify;
+
+use crate::support::Unused;
+
+const BOTH: &str = "---\nname: check\ndescription: d\nrunvil: 0\nuses: [acme/left, acme/right]\n---\n\n\
+    ## Only\n\n```lua\nlocal l = tools.call('left/read', {})\n\
+    local r = tools.call('right/read', {})\nassert(l == r)\nreturn l\n```\n";
+const PLAIN: &str = "---\nname: check\ndescription: d\nrunvil: 0\n---\n\n\
+    ## Only\n\n```lua\nreturn 'ok'\n```\n";
+
+#[derive(Default)]
+struct Counts {
+    loads: usize,
+    attaches: usize,
+    begins: usize,
+    packs: usize,
+    renders: usize,
+    deletes: usize,
+    ends: usize,
+    detaches: usize,
+    unloads: usize,
+    refuse: &'static str,
+    gate: Option<Arc<Notify>>,
+}
+
+type Trace = Arc<Mutex<Counts>>;
+
+// A linked entry has no user argument. Only load reads this test-local
+// fixture; callbacks and teardown use the state of that individual load.
+thread_local! {
+    static NEXT: RefCell<Trace> = RefCell::default();
+}
+
+fn trace() -> Trace {
+    let trace = Trace::default();
+    NEXT.replace(Arc::clone(&trace));
+    trace
+}
+
+struct Fixture<const EMPTY: bool>(Trace);
+struct Attached(Trace, usize);
+struct Execution(Trace, String);
+struct Instance(Trace, String);
+
+fn schemas() -> Vec<sdk::ToolInfo> {
+    vec![sdk::ToolInfo::new(
+        "read",
+        "Read the execution id.",
+        json!({"type":"object"}),
+    )]
+}
+
+impl<const EMPTY: bool> sdk::Plugin for Fixture<EMPTY> {
+    const NAME: &'static str = if EMPTY { "empty" } else { "pair" };
+    const VERSION: &'static str = "1";
+    const PACKS: &'static [sdk::PackInfo] = if EMPTY {
+        &[]
+    } else {
+        &[
+            sdk::PackInfo::new("acme/left").help("# Left capabilities"),
+            sdk::PackInfo::new("acme/right"),
+        ]
+    };
+
+    fn load() -> Result<Self, sdk::Refusal> {
+        let trace = NEXT.with_borrow(Arc::clone);
+        trace.lock().unwrap().loads += 1;
+        Ok(Self(trace))
+    }
+
+    fn attach_host(&self) -> Result<Option<Box<dyn sdk::PluginHost>>, sdk::Refusal> {
+        let mut counts = self.0.lock().unwrap();
+        counts.attaches += 1;
+        if counts.refuse == "attach" {
+            return Err(sdk::Refusal::new("attachment denied"));
+        }
+        Ok(Some(Box::new(Attached(
+            Arc::clone(&self.0),
+            counts.attaches,
+        ))))
+    }
+
+    fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> {
+        schemas()
+    }
+
+    fn tool_help(&self, _: &str, _: &str) -> &'static str {
+        "Each execution gets its own id."
+    }
+}
+
+impl sdk::PluginHost for Attached {
+    fn begin_run(&self) -> Result<Box<dyn sdk::PluginRun>, sdk::Refusal> {
+        let mut counts = self.0.lock().unwrap();
+        counts.begins += 1;
+        if counts.refuse == "begin" {
+            return Err(sdk::Refusal::new("execution denied"));
+        }
+        Ok(Box::new(Execution(
+            Arc::clone(&self.0),
+            format!("{}:{}", self.1, counts.begins),
+        )))
+    }
+}
+
+impl sdk::PluginRun for Execution {
+    fn new_pack(&self, pack: &str) -> Result<Box<dyn sdk::Pack>, sdk::Refusal> {
+        let mut counts = self.0.lock().unwrap();
+        if counts.refuse == pack {
+            return Err(sdk::Refusal::new("Pack denied"));
+        }
+        counts.packs += 1;
+        Ok(Box::new(Instance(Arc::clone(&self.0), self.1.clone())))
+    }
+}
+
+impl sdk::Pack for Instance {
+    fn tools(&self) -> Vec<sdk::ToolInfo> {
+        schemas()
+    }
+
+    fn call<'a>(
+        &'a self,
+        call: sdk::ToolCall<'a>,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ToolOutput, sdk::ToolError>> {
+        Box::pin(async move {
+            let gate = self.0.lock().unwrap().gate.clone();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            Ok(sdk::ToolOutput::trusted(format!(
+                "{}:{}",
+                self.1,
+                call.resources()
+            )))
+        })
+    }
+
+    fn render(
+        &self,
+        _: &sdk::RenderContext<'_>,
+        offered: Vec<sdk::ToolInfo>,
+    ) -> Result<Vec<sdk::ToolInfo>, sdk::Refusal> {
+        self.0.lock().unwrap().renders += 1;
+        Ok(offered)
+    }
+}
+
+impl<const EMPTY: bool> Drop for Fixture<EMPTY> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().unloads += 1;
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().detaches += 1;
+    }
+}
+
+impl Drop for Execution {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().ends += 1;
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().deletes += 1;
+    }
+}
+
+fn resources(value: &'static str) -> HostResources {
+    let mut resources = HostResources::new();
+    resources
+        .provide("tests/value", move || Some(json!(value)))
+        .unwrap();
+    resources
+}
+
+fn host(set: &Arc<PluginSet>) -> Arc<Host> {
+    Host::builder(FindTextPrompt::new("check.md", BOTH))
+        .with_plugins(Arc::clone(set))
+        .with_resources(resources("default"))
+        .build()
+}
+
+fn setup() -> RunSetup {
+    RunSetup::new(MemoryRecorder::new(), Unused, Unused)
+}
+
+async fn execute(host: &Arc<Host>, prompt: &Arc<Prompt>, setup: RunSetup) -> Result<String, Error> {
+    Harness::new(Arc::clone(host), Arc::clone(prompt), setup)
+        .run()
+        .await
+        .unwrap()
+        .result
+}
+
+#[tokio::test]
+async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_packs() {
+    let t = trace();
+    let (set, reports) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    drop(reports);
+    let a = host(&set);
+    let b = host(&set);
+    assert!(a.plugin_reports().is_empty());
+    let prompt = a.parse("check.md").unwrap();
+    let wrapped = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&wrapped);
+    let first = setup()
+        .resources(resources("first"))
+        .has_user(true)
+        .pack_wrapper(Arc::new(move |id, pack| {
+            seen.lock().unwrap().push(id.to_string());
+            pack
+        }));
+    {
+        let gate = Arc::new(Notify::new());
+        t.lock().unwrap().gate = Some(Arc::clone(&gate));
+        let mut one = std::pin::pin!(execute(&a, &prompt, first));
+        let mut two = std::pin::pin!(execute(
+            &a,
+            &prompt,
+            setup().resources(HostResources::new())
+        ));
+        assert!(futures_util::poll!(&mut one).is_pending());
+        assert!(futures_util::poll!(&mut two).is_pending());
+        {
+            let mut c = t.lock().unwrap();
+            assert_eq!((c.begins, c.packs, c.ends), (2, 4, 0));
+            c.gate = None;
+        }
+        gate.notify_waiters();
+        assert_eq!(one.await.unwrap(), r#"1:1:{"tests/value":"first"}"#);
+        assert_eq!(two.await.unwrap(), "1:2:{}");
+    }
+    assert_eq!(*wrapped.lock().unwrap(), ["left", "right"]);
+    assert_eq!(
+        execute(&b, &prompt, setup()).await.unwrap(),
+        r#"2:3:{"tests/value":"default"}"#
+    );
+    assert_eq!(
+        execute(&b, &prompt, setup()).await.unwrap(),
+        r#"2:4:{"tests/value":"default"}"#
+    );
+    drop(b);
+    assert_eq!(t.lock().unwrap().detaches, 1);
+    drop(set);
+    assert_eq!(t.lock().unwrap().unloads, 0);
+    drop(a);
+    let c = t.lock().unwrap();
+    assert_eq!((c.loads, c.attaches, c.begins, c.packs), (1, 2, 4, 8));
+    assert_eq!((c.deletes, c.ends, c.detaches, c.unloads), (8, 4, 2, 1));
+}
+
+#[test]
+fn help_uses_the_load_even_when_packs_would_refuse_and_reports_do_not_delay_unload() {
+    let t = trace();
+    t.lock().unwrap().refuse = "acme/left";
+    let (set, reports) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    assert!(set.help(&[]).unwrap().contains("`left/read`"));
+    let pack = set.help(&[HelpScope::Topic("left")]).unwrap();
+    assert!(pack.contains("Left capabilities") && pack.contains("Read the execution id."));
+    let tool = set.help(&[HelpScope::Topic("left/read")]).unwrap();
+    assert!(tool.contains("Each execution gets its own id.") && tool.contains("Input schema:"));
+    drop(set);
+    let c = t.lock().unwrap();
+    assert_eq!((c.attaches, c.begins, c.packs, c.renders), (0, 0, 0, 0));
+    assert_eq!(c.unloads, 1);
+    assert_eq!(reports[0].plugins()[0].name(), "pair");
+}
+
+#[tokio::test]
+async fn dropping_a_pending_run_releases_only_its_host_and_its_packs() {
+    let t = trace();
+    let (original, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let plugin = &original.plugins()[0];
+    let (set, reports) = PluginSet::builder()
+        .with_loaded_plugin(Arc::clone(plugin))
+        .with_loaded_plugin(Arc::clone(plugin))
+        .build();
+    assert_eq!(reports[1].failures().len(), 2);
+    assert_eq!(set.plugins().len(), 1);
+    let a = host(&set);
+    let b = host(&set);
+    let prompt = a.parse("check.md").unwrap();
+    drop(original);
+    drop(set);
+    t.lock().unwrap().gate = Some(Arc::new(Notify::new()));
+    let mut pending = Box::pin(Harness::new(a, Arc::clone(&prompt), setup()).run());
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    drop(pending);
+    {
+        let mut c = t.lock().unwrap();
+        assert_eq!((c.deletes, c.ends, c.detaches, c.unloads), (2, 1, 1, 0));
+        c.gate = None;
+    }
+    assert!(execute(&b, &prompt, setup()).await.is_ok());
+    drop(b);
+    let c = t.lock().unwrap();
+    assert_eq!((c.deletes, c.ends, c.detaches, c.unloads), (4, 2, 2, 1));
+}
+
+#[tokio::test]
+async fn zero_pack_load_survives_a_gap_and_reused_load_resolves_at_a_different_slot() {
+    let t = trace();
+    let (original, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let (set, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<true>>)
+        .with_loaded_plugin(Arc::clone(&original.plugins()[0]))
+        .build();
+    assert!(Arc::ptr_eq(&original.plugins()[0], &set.plugins()[1]));
+    drop(original);
+    drop(host(&set));
+    assert_eq!(t.lock().unwrap().unloads, 0);
+    let h = host(&set);
+    let prompt = h.parse("check.md").unwrap();
+    assert!(
+        execute(&h, &prompt, setup())
+            .await
+            .unwrap()
+            .starts_with("4:1:")
+    );
+    drop(h);
+    drop(set);
+    let c = t.lock().unwrap();
+    assert_eq!((c.loads, c.attaches, c.begins, c.packs), (2, 4, 1, 2));
+    assert_eq!((c.deletes, c.ends, c.detaches, c.unloads), (2, 1, 4, 2));
+}
+
+#[tokio::test]
+async fn refusals_are_local_to_one_host_one_execution_or_one_pack() {
+    let t = trace();
+    let (set, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    t.lock().unwrap().refuse = "attach";
+    let denied = host(&set);
+    t.lock().unwrap().refuse = "begin";
+    let h = host(&set);
+    let error = denied.parse("check.md").unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(error.message.matches("attachment denied").count(), 2);
+    let prompt = h.parse("check.md").unwrap();
+    let error = execute(&h, &prompt, setup()).await.unwrap_err();
+    assert_eq!(error.message.matches("execution denied").count(), 2);
+    assert_eq!(t.lock().unwrap().begins, 1);
+    t.lock().unwrap().refuse = "acme/left";
+    let error = execute(&h, &prompt, setup()).await.unwrap_err();
+    assert!(error.message.contains("Pack denied"));
+    t.lock().unwrap().refuse = "";
+    assert!(execute(&h, &prompt, setup()).await.is_ok());
+    drop(h);
+    drop(denied);
+    let c = t.lock().unwrap();
+    assert_eq!((c.attaches, c.begins, c.packs), (2, 3, 3));
+    assert_eq!((c.deletes, c.ends, c.detaches), (3, 2, 1));
+}
+
+fn native(_: &PackId) -> Result<Arc<dyn Pack>, Error> {
+    Err(Error::from_text(ErrorCode::ToolOther, "native winner"))
+}
+
+#[tokio::test]
+async fn registry_decorators_cannot_read_host_defaults_after_an_empty_override() {
+    let t = trace();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let reader = Arc::clone(&reads);
+    let mut defaults = HostResources::new();
+    defaults
+        .provide("tests/value", move || {
+            reader.fetch_add(1, Ordering::Relaxed);
+            Some(json!("host default"))
+        })
+        .unwrap();
+    let h = Host::builder(FindTextPrompt::new("check.md", BOTH))
+        .with_resources(defaults)
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .with_rust_plugin(|registry| {
+            for (info, _, factory) in std::mem::take(registry).into_entries() {
+                let inner = factory?;
+                registry.insert(info, move |id: &PackId| inner.new_pack(id))?;
+            }
+            Ok(())
+        })
+        .build();
+    assert!(h.plugin_reports().iter().all(|r| r.failures().is_empty()));
+    let prompt = h.parse("check.md").unwrap();
+    let result = execute(&h, &prompt, setup().resources(HostResources::new())).await;
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    let error = result.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequirementsUnmet);
+    assert_eq!(error.message.matches("RunSetup::pack_wrapper").count(), 2);
+    let c = t.lock().unwrap();
+    assert_eq!((c.attaches, c.begins, c.packs), (1, 0, 0));
+}
+
+#[tokio::test]
+async fn registration_uses_the_winning_factory_not_its_name() {
+    let t = trace();
+    let left = PackInfo::new("acme/left");
+    let (set, reports) = PluginSet::builder()
+        .with_rust_plugin(move |registry| registry.insert(left, native))
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let failure = &reports[1].failures()[0];
+    assert_eq!(failure.code, ErrorCode::PluginLoadFailed);
+    assert_eq!(failure.facts[&ErrorFact::Name], "acme/left");
+    assert_eq!(failure.facts[&ErrorFact::Reason], "pack");
+    let h = host(&set);
+    let prompt = h.parse("check.md").unwrap();
+    let error = execute(&h, &prompt, setup()).await.unwrap_err();
+    assert!(error.message.contains("native winner"));
+    assert_eq!(t.lock().unwrap().packs, 1);
+
+    let (linked, reports) = PluginSet::builder()
+        .with_loaded_plugin(Arc::clone(&set.plugins()[0]))
+        .with_rust_plugin(move |registry| registry.insert(left, native))
+        .build();
+    assert_eq!(
+        reports[1].failures()[0].facts[&ErrorFact::Reason],
+        "duplicate_pack"
+    );
+    assert!(execute(&host(&linked), &prompt, setup()).await.is_ok());
+    assert_eq!(t.lock().unwrap().packs, 3);
+
+    let (replaced, _) = PluginSet::builder()
+        .with_loaded_plugin(Arc::clone(&set.plugins()[0]))
+        .with_rust_plugin(move |registry| {
+            // Keep the original factory alive, as a decorating installer can.
+            let old = std::mem::take(registry);
+            registry.insert(left, move |id: &PackId| {
+                let _keep = &old;
+                native(id)
+            })?;
+            registry.insert_unavailable(
+                PackInfo::new("acme/right"),
+                Error::from_text(ErrorCode::ToolOther, "offline"),
+            )
+        })
+        .build();
+    let h = host(&replaced);
+    assert!(h.parse("check.md").unwrap_err().message.contains("offline"));
+    let error = execute(&h, &prompt, setup()).await.unwrap_err();
+    assert!(error.message.contains("native winner"));
+    let plain = h
+        .parse_with(&*FindTextPrompt::new("plain.md", PLAIN), "plain.md")
+        .unwrap();
+    assert_eq!(execute(&h, &plain, setup()).await.unwrap(), "ok");
+    let c = t.lock().unwrap();
+    assert_eq!((c.loads, c.begins, c.packs), (1, 2, 3));
+}

@@ -1,44 +1,66 @@
 use std::any::Any;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackFactory, PackRegistry, RenderContext, ToolContext};
-use runvil::{BoxFuture, Error, ErrorCode, ToolInfo, ToolOutput};
+use runvil::{BoxFuture, Error, ErrorCode, PackWrapper, ToolInfo, ToolOutput};
 use serde_json::Value;
 
 use crate::answer;
 use crate::session::{Rendered, Shared, drop_here};
 use crate::vfs;
 
-pub(crate) fn wrap(shared: &Arc<Shared>, registry: PackRegistry) -> Result<PackRegistry, Error> {
-    let mut wrapped = PackRegistry::new();
+pub(crate) fn wrapper(shared: Arc<Shared>) -> PackWrapper {
+    Arc::new(move |id, inner| {
+        Arc::new(JournalPack {
+            shared: Arc::clone(&shared),
+            id: serde_json::to_value(id).unwrap_or_default(),
+            inner,
+        })
+    })
+}
+
+pub(crate) fn wrap_registry(
+    wrapper: &PackWrapper,
+    registry: PackRegistry,
+) -> Result<PackRegistry, Error> {
+    let mut output = PackRegistry::new();
     for (info, _, factory) in registry.into_entries() {
         match factory {
-            Ok(inner) => wrapped.insert(
+            Ok(inner) => output.insert(
                 info,
                 JournalFactory {
-                    shared: Arc::clone(shared),
+                    wrapper: Arc::clone(wrapper),
                     inner,
                 },
             )?,
-            Err(reason) => wrapped.insert_unavailable(info, reason)?,
+            Err(reason) => output.insert_unavailable(info, reason)?,
         }
     }
-    Ok(wrapped)
+    Ok(output)
 }
 
 struct JournalFactory {
-    shared: Arc<Shared>,
+    wrapper: PackWrapper,
     inner: Arc<dyn PackFactory>,
 }
 
 impl PackFactory for JournalFactory {
     fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-        Ok(Arc::new(JournalPack {
-            shared: Arc::clone(&self.shared),
-            id: serde_json::to_value(id).unwrap_or_default(),
-            inner: self.inner.new_pack(id)?,
-        }))
+        Ok((self.wrapper)(id, self.inner.new_pack(id)?))
+    }
+
+    fn tool_info(&self, id: &PackId) -> Result<Vec<ToolInfo>, Error> {
+        self.inner.tool_info(id)
+    }
+
+    fn help(&self, id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
+        self.inner.help(id)
+    }
+
+    fn tool_help(&self, id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
+        self.inner.tool_help(id, tool)
     }
 }
 

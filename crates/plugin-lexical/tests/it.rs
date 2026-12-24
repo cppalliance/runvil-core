@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use plugin_lexical::Lexical;
 use runvil::harness::{FindTextPrompt, MemoryRecorder, OfflineBroker, Timer};
-use runvil::{BoxFuture, Harness, Host, RunSetup};
+use runvil::{BoxFuture, Harness, Host, PluginSet, RunSetup};
 
 struct InstantTimer;
 
@@ -22,16 +22,17 @@ async fn run_prompt(source: &str) -> String {
 }
 
 async fn run_with_args(source: &str, args: &str) -> String {
-    let host = Host::builder(FindTextPrompt::new("prompt.md", source))
+    let (plugins, reports) = PluginSet::builder()
         .with_plugin(runvil_plugin_sdk::entry::<Lexical>)
         .build();
     assert!(
-        host.plugin_reports()
-            .iter()
-            .all(|r| r.failures().is_empty()),
-        "plugin load failed: {:?}",
-        host.plugin_reports()
+        reports.iter().all(|r| r.failures().is_empty()),
+        "plugin load failed: {reports:?}"
     );
+    drop(reports);
+    let host = Host::builder(FindTextPrompt::new("prompt.md", source))
+        .with_plugins(plugins)
+        .build();
     let prompt = match host.parse("prompt.md") {
         Ok(prompt) => prompt,
         Err(err) => panic!("prompt parses: {err}"),
