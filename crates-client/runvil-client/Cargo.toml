@@ -20,6 +20,8 @@ serde.workspace = true
 # The request body, every streamed payload, and the reassembled response are
 # JSON.
 serde_json.workspace = true
+# Identify shared provider quotas without retaining the credential in the pool.
+sha2.workspace = true
 # `time` for the per-receive timeout. Non-test code spawns no task.
 tokio.workspace = true
 url.workspace = true

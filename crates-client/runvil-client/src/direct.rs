@@ -21,9 +21,9 @@ use runvil_providers::{
     provider_by_name, resolve_model_slug,
 };
 use runvil_types::{
-    BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
-    ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, ThinkingMode,
-    ToolInfo, build_request_body,
+    BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, ErrorFact, InferenceBroker,
+    Message, ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round,
+    ThinkingMode, ToolInfo, build_request_body, classify_http_failure, with_fact,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -70,7 +70,7 @@ pub struct DirectClient {
 impl fmt::Debug for DirectClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirectClient")
-            .field("endpoint", &self.endpoint)
+            .field("endpoint", &self.endpoint.id())
             .field("model", &self.model_id.name())
             .finish_non_exhaustive()
     }
@@ -148,19 +148,33 @@ impl DirectClient {
     /// control characters.
     pub fn from_endpoint(endpoint: Endpoint, model: impl Into<String>) -> Result<Self, Error> {
         let model_id = ModelId::new(endpoint.id(), model)?;
+        Ok(Self::with_transport(
+            endpoint,
+            model_id,
+            Client::new(),
+            Arc::new(TokenRatePacer::new()),
+        ))
+    }
+
+    pub(crate) fn with_transport(
+        endpoint: Endpoint,
+        model_id: ModelId,
+        http: Client,
+        pacer: Arc<TokenRatePacer>,
+    ) -> Self {
         let context_window = match endpoint.dialect() {
             Dialect::Gemini => GEMINI_CONTEXT_WINDOW,
             Dialect::OpenAi | Dialect::Anthropic => DEFAULT_CONTEXT_WINDOW,
         };
-        Ok(DirectClient {
-            http: Client::new(),
+        Self {
+            http,
             model_id,
             endpoint,
             context_window,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
-            pacer: Arc::new(TokenRatePacer::new()),
-        })
+            pacer,
+        }
     }
 
     /// Overrides the context window advertised by [`InferenceBroker::models`].
@@ -258,7 +272,7 @@ impl DirectClient {
                 let mut response = time::timeout(timeout, req.send())
                     .await
                     .map_err(from_elapsed)?
-                    .map_err(from_reqwest)?;
+                    .map_err(direct_http_error)?;
                 let status = response.status();
                 if status.is_success() {
                     break response;
@@ -269,7 +283,7 @@ impl DirectClient {
                     match time::timeout(timeout, response.chunk())
                         .await
                         .map_err(from_elapsed)?
-                        .map_err(from_reqwest)?
+                        .map_err(direct_http_error)?
                     {
                         Some(chunk) => {
                             let take = (MAX_RETRY_BODY_BYTES - buffer.len()).min(chunk.len());
@@ -304,7 +318,7 @@ impl DirectClient {
                 time::timeout(timeout, response.chunk())
                     .await
                     .map_err(from_elapsed)?
-                    .map_err(from_reqwest)
+                    .map_err(direct_http_error)
             },
             content_length,
             self.max_response_bytes,
@@ -323,6 +337,24 @@ impl DirectClient {
     #[must_use]
     pub fn model_id(&self) -> &ModelId {
         &self.model_id
+    }
+
+    pub(crate) fn model_info(&self) -> ModelInfo {
+        let provider = self.endpoint.provider();
+        let desc = format!(
+            "Direct {} model `{}`",
+            provider.display_name,
+            self.model_id.name()
+        );
+        let (thinking, max_output) = match provider.dialect {
+            Dialect::Gemini => (ThinkingMode::Switchable, Some(GEMINI_MAX_OUTPUT)),
+            Dialect::OpenAi | Dialect::Anthropic => (ThinkingMode::Never, None),
+        };
+        ModelInfo::new(self.model_id.clone(), desc, self.context_window, thinking)
+            .with_kind(Some(ModelKind::Chat))
+            .with_provider(provider.name.clone())
+            .with_max_output(max_output)
+            .with_parallel_tool_calls(true)
     }
 
     /// The canonical provider slug this client targets.
@@ -348,7 +380,9 @@ impl DirectClient {
     ///
     /// # Errors
     /// Returns an [`Error`] classified with the same rules as
-    /// [`crate::GatewayClient::complete`].
+    /// [`crate::GatewayClient::complete`]. HTTP 401 and 403 set
+    /// [`ErrorFact::Reason`] to `provider_rejected_key` and [`ErrorFact::Name`]
+    /// to the provider's key environment variable.
     pub async fn complete<M: Serialize + Sync>(
         &self,
         messages: &[M],
@@ -416,12 +450,23 @@ impl DirectClient {
                 let response = time::timeout(timeout, req.send())
                     .await
                     .map_err(from_elapsed)?
-                    .map_err(from_reqwest)?;
+                    .map_err(direct_http_error)?;
 
                 let status = response.status();
                 if status.is_success() {
                     permit.note_headers_received(response.headers());
                     break (response, started, permit);
+                }
+                if matches!(status.as_u16(), 401 | 403) {
+                    // A rejection body can echo the credential or private API root.
+                    // The status alone identifies the failure and releases the probe.
+                    let error = classify_http_failure(status.as_u16(), "", "(body omitted)", false);
+                    let error = with_fact(error, ErrorFact::Reason, "provider_rejected_key");
+                    return Err(with_fact(
+                        error,
+                        ErrorFact::Name,
+                        self.endpoint.provider().key_env.clone(),
+                    ));
                 }
 
                 let headers = response.headers().clone();
@@ -432,7 +477,7 @@ impl DirectClient {
                         time::timeout(timeout, response.chunk())
                             .await
                             .map_err(from_elapsed)?
-                            .map_err(from_reqwest)
+                            .map_err(direct_http_error)
                     },
                     content_length,
                     self.max_response_bytes,
@@ -488,7 +533,7 @@ impl DirectClient {
                         time::timeout(timeout, response.chunk())
                             .await
                             .map_err(from_elapsed)?
-                            .map_err(from_reqwest)
+                            .map_err(direct_http_error)
                     },
                     request_body,
                     self.max_response_bytes,
@@ -532,6 +577,10 @@ impl DirectClient {
     }
 }
 
+fn direct_http_error(error: reqwest::Error) -> Error {
+    from_reqwest(error.without_url())
+}
+
 async fn read_translated_stream<P: Provider>(
     mut response: reqwest::Response,
     request_body: Value,
@@ -553,7 +602,7 @@ async fn read_translated_stream<P: Provider>(
                 if let Some(raw) = time::timeout(timeout, response.chunk())
                     .await
                     .map_err(from_elapsed)?
-                    .map_err(from_reqwest)?
+                    .map_err(direct_http_error)?
                 {
                     let (_, events) = translator.push(&raw)?;
                     if !events.is_empty() {
@@ -796,22 +845,8 @@ fn parse_direct_models_body(
 
 impl InferenceBroker for DirectClient {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        let id = self.model_id.clone();
-        let context = self.context_window;
-        let provider = Arc::clone(self.endpoint.provider());
-        Box::pin(async move {
-            let desc = format!("Direct {} model `{}`", provider.display_name, id.name());
-            let (thinking, max_output) = match provider.dialect {
-                Dialect::Gemini => (ThinkingMode::Switchable, Some(GEMINI_MAX_OUTPUT)),
-                Dialect::OpenAi | Dialect::Anthropic => (ThinkingMode::Never, None),
-            };
-            let info = ModelInfo::new(id, desc, context, thinking)
-                .with_kind(Some(ModelKind::Chat))
-                .with_provider(provider.name.clone())
-                .with_max_output(max_output)
-                .with_parallel_tool_calls(true);
-            ModelCatalog::new(vec![info])
-        })
+        let info = self.model_info();
+        Box::pin(async move { ModelCatalog::new(vec![info]) })
     }
 
     fn supports_streaming(&self) -> bool {

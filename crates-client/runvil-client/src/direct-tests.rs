@@ -9,8 +9,8 @@ use axum::routing::{get, post};
 use runvil_types::{CompletionResult, Message};
 
 use super::*;
-use crate::Endpoint;
 use crate::transport::tests::spawn_mock;
+use crate::{Endpoint, ErrorFact};
 
 fn assert_endpoint_headers(headers: &HeaderMap, dialect: Dialect, keyed: bool) {
     let (auth, value) = match dialect {
@@ -129,6 +129,10 @@ async fn check_endpoint_requests(
     assert_eq!(client.model_id(), &expected);
     let catalog = client.models().await.expect("configured model");
     let configured = catalog.get(&expected).expect("endpoint model");
+    let local = client.model_info();
+    assert_eq!(local.id(), configured.id());
+    assert_eq!(local.description(), configured.description());
+    assert_eq!(local.context(), configured.context());
     assert_eq!(configured.provider(), Some("custom"));
     assert_eq!(
         configured.description(),
@@ -148,6 +152,48 @@ async fn check_endpoint_requests(
         .await
         .expect("completion");
     assert_eq!(completion.result(), &CompletionResult::Text("ok".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_chat_tags_credential_rejections_by_status_without_echoing_the_request() {
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |headers: HeaderMap| async move {
+                time::sleep(Duration::from_secs(150)).await;
+                let key = headers["authorization"].to_str().expect("authorization");
+                let address = headers["host"].to_str().expect("address");
+                (status, format!("rejected {key} at http://{address}"))
+            }),
+        );
+        let root = spawn_mock(app).await;
+        let endpoint = Endpoint::new(
+            "alias",
+            provider_by_name("openai").expect("provider"),
+            BaseUrl::new(&root).expect("root"),
+            Some(SecretString::new("private-test-key").expect("key")),
+        )
+        .expect("endpoint");
+        let client = DirectClient::from_endpoint(endpoint, "model")
+            .expect("client")
+            .with_request_limits(Duration::from_secs(300), NonZeroU64::MAX);
+        let error = client
+            .complete(
+                &[Message::user("Hi")],
+                None,
+                &CompletionOptions::new(""),
+                |_| {},
+            )
+            .await
+            .expect_err("rejected");
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(error.facts[&ErrorFact::Reason], "provider_rejected_key");
+        assert_eq!(error.facts[&ErrorFact::Name], "OPENAI_API_KEY");
+        assert!(!error.facts.contains_key(&ErrorFact::Path));
+        let diagnostic = format!("{client:?} {error:?} {error}");
+        assert!(!diagnostic.contains("private-test-key"));
+        assert!(!diagnostic.contains(&root));
+    }
 }
 
 #[test]

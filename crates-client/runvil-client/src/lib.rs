@@ -1,7 +1,21 @@
 //! A client for chat-completions servers, plus the few opt-in extras that the
 //! Runvil Gateway adds.
 //!
-//! [`GatewayClient`] and [`DirectClient`] both implement [`InferenceBroker`].
+//! For a configured set of direct models, build a [`Broker`] from
+//! [`BrokerConfig`]. It supplies the selected model and role bindings to
+//! ordinary and journaled runs. Its catalog is local. Use [`DirectClient`]
+//! for one endpoint or explicit provider discovery, [`GatewayClient`] for
+//! a Gateway and [`OfflineBroker`] when model access is disabled. All four
+//! implement [`InferenceBroker`].
+//!
+//! ```text
+//! let config = BrokerConfig::new(endpoints)
+//!     .with_model("gemini/gemini-2.5-pro")
+//!     .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash");
+//! let broker = Arc::new(Broker::new(config)?);
+//! let setup = RunSetup::new(recorder, broker.clone(), timer);
+//! ```
+//!
 //! [`GatewayClient`] sends one round to one server URL and presents the
 //! server's shared bearer key when built with one. Every
 //! request streams: the server's `/chat/completions` endpoint answers with
@@ -22,6 +36,7 @@
 //! [`DirectClient::from_endpoint`] selects a model on a local or cloud
 //! [`Endpoint`]. Each endpoint has an ID for routing, a shared [`ProviderSpec`]
 //! for its name and [`Dialect`], a [`BaseUrl`] and an optional [`SecretString`].
+//! [`BrokerPool`] shares HTTP connections and quota state across direct brokers.
 //!
 //! A round takes its messages as any type that serde writes as a
 //! chat-completions message, so a caller with its own message type passes it
@@ -34,11 +49,10 @@
 //!   this crate's own wording and never server text. Server text goes in the
 //!   `message` only, bounded and control-escaped.
 //! - A credential is never written to logs, `Debug`, `Display`, or error text.
-//! - A credential leaves a [`SecretString`] only in an outbound authentication
-//!   header (`Authorization`, `x-api-key`, `x-goog-api-key`, or
-//!   `x-subscription-token`) or through [`SecretString::expose_secret`], which
-//!   a caller uses to write the key where a program that calls the server
-//!   itself reads it.
+//! - The client uses [`SecretString::expose_secret`] to set each outbound
+//!   authentication header (`Authorization`, `x-api-key`, `x-goog-api-key`,
+//!   or `x-subscription-token`). [`BrokerPool`] identifies a credential by
+//!   its SHA-256 fingerprint and keeps authentication on each request.
 //! - A [`DirectClient`] sends requests without authentication when the
 //!   caller supplies a keyless [`Endpoint`].
 //! - A Gateway client sends requests without a key only when built with
@@ -54,18 +68,20 @@ pub use runvil_types::{
     ArgumentNames, BoxFuture, CallMetrics, ClientTiming, Completion, CompletionOptions,
     CompletionResult, Delta, Error, ErrorCode, ErrorFact, InferenceBroker, LlamaTimings, Message,
     ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation, ModelKind, ModelRole,
-    ModelSet, OfflineBroker, PieceSink, RawExchange, ReplyOrigin, Role, Round, RoundId, SourceLoc,
-    Temperature, ThinkingMode, ToolArguments, ToolCall, ToolInfo, Usage, VllmMetrics,
-    build_request_body, classify_http_failure, coordinates, escape_controls, is_alias,
+    ModelSelection, ModelSet, OfflineBroker, PieceSink, RawExchange, ReplyOrigin, Role, Round,
+    RoundId, SourceLoc, Temperature, ThinkingMode, ToolArguments, ToolCall, ToolInfo, Usage,
+    VllmMetrics, build_request_body, classify_http_failure, coordinates, escape_controls, is_alias,
     make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
     make_failure_error, make_invalid_parts_error, phrase, place, validate_tool_schema, with_fact,
 };
 
+mod broker;
 mod direct;
 #[cfg(feature = "discovery")]
 mod discovery;
 mod gateway;
 mod pacer;
+mod pool;
 mod retry;
 mod search;
 mod transport;
@@ -75,8 +91,10 @@ pub use runvil_providers::{
     ALL_PROVIDERS, BaseUrl, Dialect, Endpoint, ProviderSpec, provider_by_name, resolve_model_slug,
 };
 
+pub use crate::broker::{Broker, BrokerConfig};
 pub use crate::direct::DirectClient;
 pub use crate::gateway::{Gateway, GatewayEndpoint, SecretString};
+pub use crate::pool::BrokerPool;
 pub use crate::search::{
     DEFAULT_BRAVE_BASE_URL, RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult,
     SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource, canonicalize_web_url,

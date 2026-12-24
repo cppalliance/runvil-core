@@ -25,6 +25,7 @@ pub use runvil_client::ModelInfo
 pub use runvil_client::ModelInvocation
 pub use runvil_client::ModelKind
 pub use runvil_client::ModelRole
+pub use runvil_client::ModelSelection
 pub use runvil_client::ModelSet
 pub use runvil_client::OfflineBroker
 pub use runvil_client::PieceSink
@@ -112,6 +113,60 @@ impl core::marker::Unpin for runvil_client::SearchFreshness
 impl core::marker::UnsafeUnpin for runvil_client::SearchFreshness
 impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::SearchFreshness
 impl core::panic::unwind_safe::UnwindSafe for runvil_client::SearchFreshness
+pub struct runvil_client::Broker
+impl runvil_client::Broker
+pub fn runvil_client::Broker::new(runvil_client::BrokerConfig) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Broker::reconfigured(&self, runvil_client::BrokerConfig) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Broker::routes(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &runvil_types::catalog::ModelId, &runvil_providers::endpoint::Endpoint)>
+impl core::fmt::Debug for runvil_client::Broker
+pub fn runvil_client::Broker::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl runvil_types::broker::InferenceBroker for runvil_client::Broker
+pub fn runvil_client::Broker::chat(&self, runvil_types::request::ModelBinding, alloc::vec::Vec<runvil_types::request::Message>, alloc::vec::Vec<alloc::sync::Arc<runvil_types::tool::ToolInfo>>, runvil_types::request::CompletionOptions, runvil_types::broker::Round, core::option::Option<runvil_types::broker::PieceSink>) -> runvil_types::broker::BoxFuture<'static, core::result::Result<alloc::boxed::Box<runvil_types::reply::Completion>, runvil_types::error::Error>>
+pub fn runvil_client::Broker::model_selection(&self) -> runvil_types::broker::ModelSelection
+pub fn runvil_client::Broker::models(&self) -> runvil_types::broker::BoxFuture<'static, core::result::Result<runvil_types::catalog::ModelCatalog, runvil_types::error::Error>>
+pub fn runvil_client::Broker::supports_streaming(&self) -> bool
+impl core::marker::Freeze for runvil_client::Broker
+impl core::marker::Send for runvil_client::Broker
+impl core::marker::Sync for runvil_client::Broker
+impl core::marker::Unpin for runvil_client::Broker
+impl core::marker::UnsafeUnpin for runvil_client::Broker
+impl !core::panic::unwind_safe::RefUnwindSafe for runvil_client::Broker
+impl !core::panic::unwind_safe::UnwindSafe for runvil_client::Broker
+pub struct runvil_client::BrokerConfig
+impl runvil_client::BrokerConfig
+pub fn runvil_client::BrokerConfig::new(alloc::vec::Vec<runvil_providers::endpoint::Endpoint>) -> Self
+pub fn runvil_client::BrokerConfig::resolve_model(&self, &str) -> core::result::Result<(runvil_providers::endpoint::Endpoint, runvil_types::catalog::ModelId), runvil_types::error::Error>
+pub fn runvil_client::BrokerConfig::selector_parts(&str) -> core::option::Option<(&str, &str)>
+pub fn runvil_client::BrokerConfig::with_model(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_client::BrokerConfig::with_request_limits(self, core::time::Duration, core::num::nonzero::NonZeroU64) -> Self
+pub fn runvil_client::BrokerConfig::with_role(self, runvil_types::catalog::ModelRole, impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for runvil_client::BrokerConfig
+pub fn runvil_client::BrokerConfig::clone(&self) -> runvil_client::BrokerConfig
+impl core::fmt::Debug for runvil_client::BrokerConfig
+pub fn runvil_client::BrokerConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for runvil_client::BrokerConfig
+impl core::marker::Send for runvil_client::BrokerConfig
+impl core::marker::Sync for runvil_client::BrokerConfig
+impl core::marker::Unpin for runvil_client::BrokerConfig
+impl core::marker::UnsafeUnpin for runvil_client::BrokerConfig
+impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::BrokerConfig
+impl core::panic::unwind_safe::UnwindSafe for runvil_client::BrokerConfig
+pub struct runvil_client::BrokerPool
+impl runvil_client::BrokerPool
+pub fn runvil_client::BrokerPool::prepare(&self, runvil_client::BrokerConfig, core::option::Option<&alloc::sync::Arc<runvil_client::Broker>>) -> core::result::Result<alloc::sync::Arc<runvil_client::Broker>, runvil_types::error::Error>
+impl core::clone::Clone for runvil_client::BrokerPool
+pub fn runvil_client::BrokerPool::clone(&self) -> runvil_client::BrokerPool
+impl core::default::Default for runvil_client::BrokerPool
+pub fn runvil_client::BrokerPool::default() -> runvil_client::BrokerPool
+impl core::fmt::Debug for runvil_client::BrokerPool
+pub fn runvil_client::BrokerPool::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for runvil_client::BrokerPool
+impl core::marker::Send for runvil_client::BrokerPool
+impl core::marker::Sync for runvil_client::BrokerPool
+impl core::marker::Unpin for runvil_client::BrokerPool
+impl core::marker::UnsafeUnpin for runvil_client::BrokerPool
+impl !core::panic::unwind_safe::RefUnwindSafe for runvil_client::BrokerPool
+impl !core::panic::unwind_safe::UnwindSafe for runvil_client::BrokerPool
 pub struct runvil_client::DirectClient
 impl runvil_client::DirectClient
 pub async fn runvil_client::DirectClient::complete<M: serde_core::ser::Serialize + core::marker::Sync>(&self, &[M], core::option::Option<&[alloc::sync::Arc<runvil_types::tool::ToolInfo>]>, &runvil_types::request::CompletionOptions, impl core::ops::function::Fn(runvil_types::reply::Delta)) -> core::result::Result<runvil_types::reply::Completion, runvil_types::error::Error>

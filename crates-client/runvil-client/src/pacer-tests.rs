@@ -24,6 +24,48 @@ fn completion_with_usage(prompt_tokens: u32, cached_tokens: Option<u32>) -> Comp
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_expired_quota_windows_are_idle() {
+    let mut pacer = TokenRatePacer::new();
+    assert!(pacer.is_idle());
+    drop(pacer.acquire(100).await);
+    assert!(pacer.is_idle(), "canceled before acceptance");
+
+    pacer.acquire(100).await.reconcile_tokens(0);
+    time::advance(Duration::from_secs(2)).await;
+    assert!(!pacer.is_idle(), "a cached request still counts toward RPM");
+    time::advance(WINDOW_DURATION).await;
+    assert!(pacer.is_idle());
+
+    for (remaining, reset) in [
+        ("x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens"),
+        (
+            "anthropic-ratelimit-input-tokens-remaining",
+            "anthropic-ratelimit-input-tokens-reset",
+        ),
+        (
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-reset-requests",
+        ),
+    ] {
+        pacer.observe_headers(&header_map(&[(remaining, "0"), (reset, "65s")]));
+        time::advance(WINDOW_DURATION).await;
+        assert!(!pacer.is_idle());
+        time::advance(Duration::from_secs(5)).await;
+        assert!(pacer.is_idle());
+    }
+
+    pacer.observe_headers(&header_map(&[("x-ratelimit-limit-tokens", "10")]));
+    pacer.acquire(100).await.mark_accepted();
+    time::advance(WINDOW_DURATION).await;
+    assert!(
+        !pacer.is_idle(),
+        "the next send slot is still in the future"
+    );
+    time::advance(Duration::from_secs(5)).await;
+    assert!(pacer.is_idle());
+}
+
+#[tokio::test(start_paused = true)]
 async fn openai_200_headers_proactively_pace_tokens_and_requests_and_cap_long_resets() {
     let pacer = TokenRatePacer::new();
     let wall = UNIX_EPOCH + Duration::from_secs(1_797_800_000);

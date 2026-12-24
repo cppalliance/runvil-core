@@ -28,6 +28,8 @@ reqwest.workspace = true
 # a system message and an assistant tool-call message, which have no
 # public constructor.
 runvil-engine.workspace = true
+# Exercise the same configured broker through a journaled Harness run.
+runvil-journal.workspace = true
 # The raw-socket mocks write truncated responses by hand, and the timer's
 # tests pause tokio's clock.
 tokio = { workspace = true, features = ["io-util", "test-util"] }

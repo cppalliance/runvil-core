@@ -30,7 +30,11 @@ The owner's goal: "I want the outside world to only see one runvil crate, not ru
 
 ### A Host can pass a configured client directly to the Harness
 
-`harness-client` re-exports `DirectClient` and `GatewayClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For a direct connection, set `let broker = Arc::new(DirectClient::from_endpoint(endpoint, model)?);` once and pass `broker.clone()` to each `RunSetup::new`. A Host that uses the Gateway shares a `GatewayClient` the same way.
+`harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool`, `DirectClient` and `GatewayClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `BrokerConfig`. Pass `Arc::new(Broker::new(config)?)` to each setup by cloning the `Arc`. A Host can also use `DirectClient` for one model or `GatewayClient` for a Gateway.
+
+The direct broker resolves each selector to an exact endpoint and upstream model. It rejects two deployments with the same model identity because a round could not distinguish them. It lists the configured models locally. The Host requests live discovery separately.
+
+`Broker::reconfigured` prepares a replacement for later runs while active runs keep the original credentials and roles. A Host with independent selections can create a `BrokerPool` first. The pool shares HTTP connections by destination and pacing by service and credential, including cooldowns after a run ends. The application serializes refresh from reading credentials through publishing the replacement so that a delayed read cannot undo a rotation. A failed refresh fails that request.
 
 `runvil-types` defines `InferenceBroker`, `ModelSelection` and `OfflineBroker`. `runvil::harness` re-exports them. This lets the Harness accept either client or a Host's own broker while keeping HTTP and the choice of runtime with the Host.
 

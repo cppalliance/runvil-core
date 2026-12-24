@@ -975,6 +975,7 @@ dependencies = [
  "runvil",
  "runvil-client",
  "runvil-engine",
+ "runvil-journal",
  "serde_json",
  "tokio",
 ]
@@ -2170,6 +2171,7 @@ dependencies = [
  "runvil-types",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

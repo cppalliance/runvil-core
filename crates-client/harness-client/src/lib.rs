@@ -1,6 +1,9 @@
 //! Model clients, a Tokio timer and web search resources for a Host.
 //!
-//! [`DirectClient`] and [`GatewayClient`] both implement
+//! Use [`Broker`] for configured direct models and roles. Build it once
+//! from [`BrokerConfig`] and pass the same `Arc` to ordinary and journaled
+//! runs. Both inherit its choices. [`DirectClient`] is for one model or
+//! explicit discovery. [`GatewayClient`] uses a Gateway. All implement
 //! [`runvil::harness::InferenceBroker`]. Pass the configured client in an
 //! `Arc` to [`runvil::RunSetup::new`]. Clone the `Arc` to share the same
 //! connection pool and rate limits across runs.
@@ -60,10 +63,11 @@ use std::time::Duration;
 use runvil::harness::{HostResources, Timer};
 use runvil::{BoxFuture, Error};
 pub use runvil_client::{
-    ALL_PROVIDERS, BaseUrl, DEFAULT_BRAVE_BASE_URL, Dialect, DirectClient, Endpoint, GatewayClient,
-    GatewayEndpoint, ProviderSpec, RateLimit, SafeSearch, SearchFreshness, SearchRequest,
-    SearchResult, SearchResults, SecretString, WEB_SEARCH_RESOURCE, WebSearchClient,
-    WebSearchResource, provider_by_name, resolve_model_slug,
+    ALL_PROVIDERS, BaseUrl, Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Dialect,
+    DirectClient, Endpoint, GatewayClient, GatewayEndpoint, ModelSelection, ProviderSpec,
+    RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult, SearchResults,
+    SecretString, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource, provider_by_name,
+    resolve_model_slug,
 };
 use serde_json::Value;
 

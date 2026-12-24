@@ -1328,6 +1328,20 @@ impl TokenRatePacer {
         }
     }
 
+    /// A pool may forget a uniquely owned pacer once all send gates expire.
+    /// Even a fully cached prompt leaves a request in the sliding window.
+    pub(crate) fn is_idle(&mut self) -> bool {
+        let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        state.prune(now);
+        state.cooldown_until.is_none()
+            && state.tat.is_none_or(|next| next <= now)
+            && state.total_tokens_bucket.is_none()
+            && state.input_tokens_bucket.is_none()
+            && state.requests_bucket.is_none()
+            && state.ledger.is_empty()
+    }
+
     /// Waits for the cold-start probe gate, any active cooldown, GCRA `tat`
     /// slot, header reset window, and 60-second sliding budget, then reserves
     /// `est_prompt_tokens` under a cancel-safe [`PacerPermit`].

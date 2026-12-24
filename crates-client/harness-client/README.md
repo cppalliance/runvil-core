@@ -1,6 +1,30 @@
 # harness-client
 
-Pass a configured `DirectClient` or `GatewayClient` straight to the Harness. This crate re-exports both from `runvil-client` and supplies `TokioTimer` for Hosts on Tokio. Both clients implement `InferenceBroker`, defined in `runvil-types` and re-exported by `runvil::harness`.
+Pass a configured `Broker` straight to the Harness. This crate re-exports it from `runvil-client` and supplies `TokioTimer` for Hosts on Tokio. Each run takes its choices from `InferenceBroker`, defined in `runvil-types` and re-exported by `runvil::harness`.
+
+## Share direct models across Hosts
+
+Supply programmatic endpoints or use `let endpoints = keys.endpoints()?;` with a `runvil_keys::KeyStore`. The same broker works for ordinary and journaled runs. Leave `Launch.model` unset for direct inference.
+
+```rust
+use std::sync::Arc;
+use harness_client::{Broker, BrokerConfig, TokioTimer};
+use runvil::{RunSetup, model::ModelRole};
+
+let config = BrokerConfig::new(endpoints)
+    .with_model("gemini/gemini-2.5-pro")
+    .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash");
+let broker = Arc::new(Broker::new(config)?);
+let timer = Arc::new(TokioTimer);
+let ordinary = RunSetup::new(recorder, broker.clone(), timer.clone());
+let recorded = session.setup(broker.clone(), timer)?;
+```
+
+Pro answers by default even though Flash sorts first. `Broker` validates just the selected routes and lists them locally. Use `DirectClient::fetch_models` for live discovery. For stored roles, `keys.resolve_for_run(true)?` also returns role selectors and invalid endpoint IDs. Check the selected IDs before binding those roles.
+
+On a key or role change, `broker.reconfigured(config)?` prepares a replacement. Serialize the credential read through publication and release the lock before inference. Active runs keep the original broker. If validation fails, report it to the new run. Applications with request-local overrides can keep a `BrokerPool` from startup and use `pool.prepare(config, None)?` for an override or `pool.prepare(config, current.as_ref())?` to refresh their default. This shares connections and credential quotas even if an override runs first.
+
+HTTP 401 and 403 set the error reason to `provider_rejected_key`, with the key variable in `Name` and the selector in `Path`. Correct the credential for subsequent runs. A live failure may follow tools that already changed data.
 
 ## Choose a client
 
