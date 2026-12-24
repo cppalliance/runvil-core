@@ -19,6 +19,7 @@ use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, Run, RunLimits, RunParams, RunSeed};
 use runvil_plugin::{Pack, PackId};
 
+use crate::RunModels;
 use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
 use crate::host::Host;
 use crate::packs::RunPacks;
@@ -148,6 +149,10 @@ pub type PackWrapper = Arc<dyn Fn(&PackId, Arc<dyn Pack>) -> Arc<dyn Pack> + Sen
 pub struct RunSetup {
     /// Where the run's history is written.
     pub recorder: Arc<dyn RunRecorder>,
+    /// Optional startup and effect history paired with this run's recorder.
+    pub history: Option<Arc<dyn crate::RunHistory>>,
+    /// Host services initialized on demand for live work.
+    pub live_services: Option<Arc<dyn crate::LiveServices>>,
     /// Lists the models and performs model rounds.
     pub broker: Arc<dyn InferenceBroker>,
     /// Stamps the run's start and performs the run's `Timer` effects.
@@ -159,7 +164,7 @@ pub struct RunSetup {
     pub vfs: VfsRef,
     /// Per-execution replacement for the Host's resource defaults.
     pub resources: Option<HostResources>,
-    /// Per-execution decorator, for example a recording session.
+    /// Per-execution decorator for application Packs.
     pub pack_wrapper: Option<PackWrapper>,
     /// The model id the user selected, if any.
     pub selected_model: Option<ModelId>,
@@ -222,6 +227,8 @@ impl RunSetup {
     ) -> RunSetup {
         RunSetup {
             recorder: recorder.into_shared(),
+            history: None,
+            live_services: None,
             broker: broker.into_shared(),
             timer: timer.into_shared(),
             vfs: VfsRef::default(),
@@ -239,7 +246,24 @@ impl RunSetup {
         }
     }
 
+    /// Pairs this run's recorder with a history that can restore its inputs
+    /// and supply recorded answers before live work begins.
+    #[must_use]
+    pub fn history(mut self, history: Arc<dyn crate::RunHistory>) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    /// Defers the Host's service setup until live work needs it. Resource
+    /// readers can share the initialized values with these services.
+    #[must_use]
+    pub fn live_services(mut self, services: Arc<dyn crate::LiveServices>) -> Self {
+        self.live_services = Some(services);
+        self
+    }
+
     /// Replaces the Host's resources for this execution, even when empty.
+    /// Preparation shares the readers; a live tool call reads their values.
     #[must_use]
     pub fn resources(mut self, resources: HostResources) -> Self {
         self.resources = Some(resources);
@@ -342,6 +366,8 @@ impl fmt::Debug for RunSetup {
     /// streaming callback shows as whether it is set.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunSetup")
+            .field("history", &self.history.is_some())
+            .field("live_services", &self.live_services.is_some())
             .field("vfs", &self.vfs)
             .field("resources", &self.resources)
             .field("pack_wrapper", &self.pack_wrapper.is_some())
@@ -445,9 +471,9 @@ impl Harness {
     /// every run of one parsed prompt shares that prompt, so a Host that
     /// runs a prompt again clones the handle and parses nothing.
     ///
-    /// The run is recorded through `setup.recorder`. It resolves its model
-    /// and gets the model's replies through `setup.broker`, and it reads
-    /// its start from `setup.timer` and sleeps through it. It runs under
+    /// The run is recorded through `setup.recorder`. A history can restore
+    /// its start, models and answers. Live runs use `setup.broker` for
+    /// models and replies and `setup.timer` for time. The run uses
     /// `setup.limits`. It makes its own instance of each Pack of
     /// `host` that the prompt picks, and its tool calls go to those
     /// instances, which drop when the run ends; when `setup.has_user` is
@@ -480,7 +506,7 @@ impl Harness {
     /// is `RecorderFailed`.
     ///
     /// # Errors
-    /// Returns `RecorderFailed` when the recorder refuses a write, or, with
+    /// Returns `RecorderFailed` when the recorder or history refuses the run, or, with
     /// the `Reason` fact `stops_differ`,
     /// when a resumed run's stops differ from [`RunSetup::stops`]; a run
     /// its Host canceled that ends with the `canceled` error is not refused
@@ -497,46 +523,65 @@ impl Harness {
         let Harness {
             host,
             prompt,
-            setup,
+            mut setup,
             control,
             ended: _ended,
         } = self;
 
+        let before_start = |error| unrecorded(None, &DriveError::Recorder(error));
+        let restored_start = match setup.history.clone() {
+            Some(history) => history
+                .start(control.clone(), &prompt, &mut setup)
+                .map_err(before_start)?,
+            None => None,
+        };
         let seed = setup
             .seed
             .unwrap_or_else(|| RunSeed::from_bytes(rand::random()));
-        let started_at = setup.timer.now();
+        let started_at = restored_start.unwrap_or_else(|| setup.timer.now());
         let run_id = setup
             .recorder
             .begin_run(RunMeta { seed, started_at })
             .await
-            .map_err(|refusal| unrecorded(None, &DriveError::Recorder(refusal)))?;
+            .map_err(before_start)?;
         let params = RunParams::new(seed, started_at);
         let recorded = |refusal: DriveError| unrecorded(Some(run_id), &refusal);
-
-        let selected = setup.selected_model.as_ref();
-        let resolving = pin!(resolve_run_models(
-            selected,
-            &setup.role_models,
-            &*setup.broker
-        ));
-        let resolved_models = match select(control.cancel.canceled(), resolving).await {
-            Either::Left(((), _)) => Err(Error::canceled()),
-            Either::Right((resolved, _)) => resolved,
+        let refused = |error| recorded(DriveError::Recorder(error));
+        let finish = async |error: Error| {
+            unreached(
+                setup.stops.first().copied(),
+                control.cancel.is_canceled() && error.is_canceled(),
+                Some(&error),
+            )
+            .map_err(recorded)?;
+            let unread = control.sends.end();
+            if let Some(history) = &setup.history {
+                history.unread(&unread);
+            }
+            finish_run(&*setup.recorder, run_id, unread, Err(error))
+                .await
+                .map_err(refused)
         };
-        let (role_map, catalog) = match resolved_models {
-            Ok(pair) => pair,
-            Err(error) => {
-                unreached(
-                    setup.stops.first().copied(),
-                    control.cancel.is_canceled() && error.is_canceled(),
-                    Some(&error),
-                )
-                .map_err(recorded)?;
-                return finish_run(&*setup.recorder, run_id, control.sends.end(), Err(error))
-                    .await
-                    .map_err(DriveError::Recorder)
-                    .map_err(recorded);
+
+        if control.cancel.is_canceled() {
+            return finish(Error::canceled()).await;
+        }
+        let restored = match &setup.history {
+            Some(history) => history.models().map_err(refused)?,
+            None => None,
+        };
+        let models = if let Some(models) = restored {
+            models
+        } else {
+            let resolving = pin!(resolve_run_models(
+                setup.selected_model.as_ref(),
+                &setup.role_models,
+                &*setup.broker
+            ));
+            match select(control.cancel.canceled(), resolving).await {
+                Either::Left(((), _)) => return finish(Error::canceled()).await,
+                Either::Right((Err(error), _)) => return finish(error).await,
+                Either::Right((Ok(models), _)) => models,
             }
         };
 
@@ -545,21 +590,14 @@ impl Harness {
             prompt,
             &setup,
             params,
-            role_map,
-            catalog,
+            run_id,
+            models,
             &control.cancel,
         )
         .await
+        .map_err(refused)?
         else {
-            return finish_run(
-                &*setup.recorder,
-                run_id,
-                control.sends.end(),
-                Err(Error::canceled()),
-            )
-            .await
-            .map_err(DriveError::Recorder)
-            .map_err(recorded);
+            return finish(Error::canceled()).await;
         };
 
         drive(run, &setup, packs, run_id, &control)
@@ -604,7 +642,7 @@ async fn resolve_run_models(
     selected: Option<&ModelId>,
     role_models: &BTreeMap<ModelRole, ModelId>,
     broker: &dyn InferenceBroker,
-) -> Result<(BTreeMap<ModelRole, ModelInfo>, ModelCatalog), Error> {
+) -> Result<RunModels, Error> {
     let listed = AssertUnwindSafe(async { broker.models().await })
         .catch_unwind()
         .await;
@@ -647,18 +685,18 @@ async fn resolve_run_models(
 /// Makes the run's Packs from the Host's set and snapshots them once each
 /// is ready, and builds the `Run` over `params` under `setup.limits`.
 ///
-/// Returns `None` when `cancel` fires before or during the ready wait so
-/// the Harness ends the run canceled before starting the Engine.
+/// Cancellation during preparation ends the run before starting the Engine.
+/// A history refusal stops recording before the first step.
 async fn prepare(
     host: &Host,
     prompt: Arc<Prompt>,
     setup: &RunSetup,
     params: RunParams,
-    models: BTreeMap<ModelRole, ModelInfo>,
-    catalog: ModelCatalog,
+    run_id: RunId,
+    models: RunModels,
     cancel: &CancelHandle,
-) -> Option<(Run, RunPacks)> {
-    let mut packs = host
+) -> Result<Option<(Run, RunPacks)>, Error> {
+    let Some(mut packs) = host
         .plugins
         .packs
         .snapshot(
@@ -669,7 +707,18 @@ async fn prepare(
             setup.resources.as_ref().unwrap_or(&host.resources),
             setup.pack_wrapper.as_ref(),
         )
-        .await?;
+        .await
+    else {
+        return Ok(None);
+    };
+    if let Some(history) = &setup.history {
+        let manifest = packs.manifest(&host.plugins)?;
+        history.prepared(run_id, &models, manifest).await?;
+        if cancel.is_canceled() {
+            return Ok(None);
+        }
+    }
+    let (models, catalog) = models;
     let params = params
         .with_cancel(cancel.clone())
         .with_limits(setup.limits)
@@ -681,9 +730,156 @@ async fn prepare(
         .with_catalog(catalog);
 
     let run = Run::new(prompt, &setup.args, params);
-    Some((run, packs))
+    Ok(Some((run, packs)))
 }
 
 #[cfg(test)]
 #[path = "harness-tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod startup_tests {
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    use runvil_engine::effect::{Effect, EffectAnswer};
+    use runvil_engine::ids::Provenance;
+    use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
+    use runvil_engine::{BoxFuture, Timestamp};
+    use serde_json::Value;
+
+    use super::*;
+    use crate::performers::OfflineBroker;
+    use crate::recorder::MemoryRecorder;
+    use crate::{FindTextPrompt, Replay, RunHistory};
+
+    struct NoClock;
+
+    impl Timer for NoClock {
+        fn now(&self) -> Timestamp {
+            unreachable!("the history supplies the logical start")
+        }
+
+        fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
+            unreachable!()
+        }
+    }
+
+    struct Startup {
+        recorder: Arc<MemoryRecorder>,
+        prepared: OnceLock<Value>,
+        reject: bool,
+    }
+
+    const SEED: RunSeed = RunSeed::from_bytes([23; 32]);
+
+    impl RunHistory for Startup {
+        fn start(
+            &self,
+            _: RunControl,
+            prompt: &Prompt,
+            setup: &mut RunSetup,
+        ) -> Result<Option<Timestamp>, Error> {
+            assert_eq!(prompt.file(), "demo");
+            assert!(self.recorder.meta(RunId::from_raw(1)).is_none());
+            setup.seed = Some(SEED);
+            setup.has_user = true;
+            Ok(Some(Timestamp::UNIX_EPOCH))
+        }
+
+        fn models(&self) -> Result<Option<RunModels>, Error> {
+            let model = ModelInfo::new(ModelId::new("saved", "model")?, "saved", None, None);
+            Ok(Some((
+                BTreeMap::from([(ModelRole::Default, model.clone())]),
+                ModelCatalog::new([model])?,
+            )))
+        }
+
+        fn prepared<'a>(
+            &'a self,
+            run: RunId,
+            models: &'a RunModels,
+            packs: Value,
+        ) -> BoxFuture<'a, Result<(), Error>> {
+            Box::pin(async move {
+                let meta = self.recorder.meta(run).unwrap();
+                assert_eq!(meta.seed, SEED);
+                assert_eq!(meta.started_at, Timestamp::UNIX_EPOCH);
+                assert!(self.recorder.records(run).is_empty());
+                assert_eq!(models.0[&ModelRole::Default], models.1.models()[0]);
+                assert_eq!(models.1.models()[0].id().server(), "saved");
+                self.prepared.set(packs).unwrap();
+                if self.reject {
+                    return Err(Error::from_text(ErrorCode::RecorderFailed, "Pack mismatch"));
+                }
+                Ok(())
+            })
+        }
+
+        fn effect(&self, _: &Effect) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn answer(
+            &self,
+            _: &EffectAnswer,
+            _: Option<&Result<VfsOutcome, VfsError>>,
+        ) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn replay(&self, _: &Provenance) -> Result<(Replay, Vec<(usize, VfsOp)>), Error> {
+            unreachable!()
+        }
+
+        fn wait(&self, _: Option<usize>) -> BoxFuture<'_, ()> {
+            unreachable!()
+        }
+
+        fn bind<'a>(&'a self, _: &'a ModelId) -> BoxFuture<'a, ()> {
+            unreachable!()
+        }
+
+        fn unread(&self, _: &[String]) {}
+    }
+
+    #[tokio::test]
+    async fn history_restores_before_begin_and_checks_prepared_packs_before_stepping() {
+        let source = "---\nname: demo\ndescription: d\nrunvil: 0\nuses: [user]\n---\n\n\
+                      ## Only\n\n```lua\nreturn 'done'\n```\n";
+        let host = Host::builder(FindTextPrompt::new("demo", source)).build();
+        let prompt = host.parse("demo").unwrap();
+        for reject in [false, true] {
+            let startup = Arc::new(Startup {
+                recorder: Arc::new(MemoryRecorder::new()),
+                prepared: OnceLock::new(),
+                reject,
+            });
+            let setup = RunSetup::new(startup.recorder.clone(), OfflineBroker, NoClock);
+            assert!(setup.history.is_none() && setup.live_services.is_none());
+            let setup = setup
+                .selected_model(ModelId::new("saved", "model").unwrap())
+                .history(startup.clone());
+            let result = Harness::new(host.clone(), prompt.clone(), setup)
+                .run()
+                .await;
+            let manifest = startup.prepared.get().unwrap();
+            assert!(
+                manifest["roster"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|pack| pack["id"] == "user" && pack["available"] == true)
+            );
+            if reject {
+                let error = result.unwrap_err();
+                assert_eq!(error.code, ErrorCode::RecorderFailed);
+                assert_eq!(error.facts[&ErrorFact::Run], 1);
+                assert!(startup.recorder.records(RunId::from_raw(1)).is_empty());
+                assert!(startup.recorder.result(RunId::from_raw(1)).is_none());
+            } else {
+                assert_eq!(result.unwrap().result.unwrap(), "done");
+            }
+        }
+    }
+}

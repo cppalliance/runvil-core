@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::future::{Future, poll_fn};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::ops::{Deref, DerefMut};
-use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,30 +14,26 @@ use std::time::Duration;
 
 use runvil::event::Event;
 use runvil::harness::{
-    InferenceBroker, Record, RecordKind, RunId, RunMeta, StopAt, Timer, make_recorder_error,
+    InferenceBroker, Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer,
+    make_recorder_error,
 };
 use runvil::model::ModelId;
 use runvil::plugin::PackRegistry;
-use runvil::{
-    Error, Harness, Host, PackWrapper, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp,
-    ToolInfo,
-};
+use runvil::{Error, Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, OnceCell, watch};
 use tokio::task::unconstrained;
 use tokio::time::{Instant, Sleep, sleep};
 
-use crate::answer;
-use crate::broker::JournalBroker;
 use crate::db::{Db, Stored};
-use crate::debug::{BreakpointHit, RecordObserver, StopCondition};
+use crate::debug::{BreakpointHit, RecordObserver, SafePause, StopCondition};
 use crate::error::JournalError;
 use crate::journal::Launch;
-use crate::packs;
 use crate::recorder::JournalRecorder;
-use crate::timer::JournalTimer;
-use crate::vfs;
+
+mod history;
+mod startup;
 
 /// Handle for recording or replaying a single run.
 #[derive(Clone)]
@@ -54,8 +50,8 @@ impl Session {
 
     /// Builds a [`RunSetup`] wired to this session's recorder, broker, and timer.
     ///
-    /// For a shared [`Host`], add [`Session::pack_wrapper`] to the setup.
-    /// [`Session::harness`] installs it automatically.
+    /// Use this setup directly with [`Harness::new`]. The Harness binds
+    /// control, records typed answers, and gates live work on this history.
     ///
     /// # Errors
     ///
@@ -70,6 +66,7 @@ impl Session {
             .launch
             .model
             .as_deref()
+            .filter(|_| self.replayed_prefix_len() == 0 && self.shared.stops.is_empty())
             .map(ModelId::gateway)
             .transpose()?;
         Ok(RunSetup {
@@ -78,25 +75,22 @@ impl Session {
             seed: self.shared.seed,
             stops: self.shared.stops.clone(),
             ..RunSetup::new(
-                Arc::new(JournalRecorder::new(Arc::clone(&self.shared))),
-                Arc::new(JournalBroker::new(Arc::clone(&self.shared), broker)),
-                Arc::new(JournalTimer::new(Arc::clone(&self.shared), timer)),
+                JournalRecorder::new(Arc::clone(&self.shared)),
+                broker,
+                timer,
             )
+            .history(self.shared.clone())
         })
     }
 
-    /// Records and replays Pack calls and renders for one execution on a shared [`Host`].
-    ///
-    /// Pass `setup.pack_wrapper(session.pack_wrapper())` to [`Harness::new`],
-    /// then call [`Session::bind_control`] with the Harness's control before running it.
-    /// Use an unwrapped registry so the Host can serve other sessions.
+    /// True when the terminal transaction committed but the WAL could not
+    /// be truncated. Retry `Journal::checkpoint` after releasing readers.
     #[must_use]
-    pub fn pack_wrapper(&self) -> PackWrapper {
-        packs::wrapper(Arc::clone(&self.shared))
+    pub fn checkpoint_pending(&self) -> bool {
+        self.shared.checkpoint_pending.load(Ordering::Acquire)
     }
 
-    /// Builds a standalone [`Harness`] from unwrapped `packs`, setting the
-    /// setup's Pack wrapper and binding this session's run control.
+    /// Builds a standalone [`Harness`] from the supplied registry.
     ///
     /// # Errors
     ///
@@ -114,47 +108,10 @@ impl Session {
             })
             .build();
         let prompt = host.parse(&self.shared.launch.prompt)?;
-        let mut state = self.shared.state();
-        if state.control.is_some() {
+        if self.shared.state().control.is_some() {
             return Err(make_recorder_error(JournalError::Begun));
         }
-        let harness = Harness::new(host, prompt, setup.pack_wrapper(self.pack_wrapper()));
-        state.control = Some(harness.control());
-        Ok(harness)
-    }
-
-    /// Wraps every Pack currently in `registry` so tool calls and renders
-    /// participate in this session's journal recording and replay.
-    ///
-    /// This binds the registry's factories to one session. Use it only for a
-    /// standalone registry, instead of [`Session::pack_wrapper`] or
-    /// [`Session::harness`]. For a shared [`Host`] or linked and library
-    /// Plugins installed by a Host builder, use [`Session::pack_wrapper`].
-    /// Their scoped registry entries refuse direct creation by a wrapper.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error`] if any wrapped Pack cannot be re-inserted into the registry.
-    pub fn wrap_packs(&self, registry: &mut PackRegistry) -> Result<(), Error> {
-        let existing = std::mem::replace(registry, PackRegistry::new());
-        *registry = packs::wrap_registry(&self.pack_wrapper(), existing)?;
-        Ok(())
-    }
-
-    /// Binds a [`Harness`]'s [`RunControl`] to this session for callers that
-    /// construct [`Host`] and [`Harness`] directly instead of calling
-    /// [`Session::harness`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error`] if a control handle was already bound on this session.
-    pub fn bind_control(&self, control: RunControl) -> Result<(), Error> {
-        let mut state = self.shared.state();
-        if state.control.is_some() {
-            return Err(make_recorder_error(JournalError::Begun));
-        }
-        state.control = Some(control);
-        Ok(())
+        Ok(Harness::new(host, prompt, setup))
     }
 
     /// Installs a live breakpoint condition that pauses the run when matched.
@@ -196,7 +153,7 @@ impl Session {
         launch: Launch,
         resumed: Option<Resumed>,
     ) -> Self {
-        let (run, fork_parent, started_at, seed, old, stops) = match resumed {
+        let (run, fork_parent, started_at, seed, old, stops, manifest) = match resumed {
             Some(resumed) => (
                 resumed.run,
                 resumed.fork_parent,
@@ -204,16 +161,20 @@ impl Session {
                 Some(resumed.seed),
                 resumed.records,
                 resumed.stops,
+                resumed.manifest.unwrap_or_default(),
             ),
-            None => (None, None, None, None, Vec::new(), Vec::new()),
+            None => (None, None, None, None, Vec::new(), Vec::new(), Value::Null),
         };
+        // Startup rebuilds the working manifest before begin_run. Remember
+        // the version read at resume without retaining a second source graph.
+        let resume_stamp = run.map(|_| manifest_stamp(&manifest));
         let answers = old
             .iter()
             .enumerate()
             .filter(|(_, old)| old.record.kind == RecordKind::Answer)
             .map(|(index, old)| (key(&old.record), index))
             .collect::<HashMap<_, _>>();
-        let calls = old
+        let parents = old
             .iter()
             .filter(|old| {
                 old.record.kind == RecordKind::Effect
@@ -229,19 +190,15 @@ impl Session {
                     .payload
                     .pointer("/Vfs/call")
                     .and_then(Value::as_u64)
-                && let Some(key) = calls.get(&call)
+                && let Some(key) = parents.get(&call)
             {
                 files.entry(key.clone()).or_default().push(index);
             }
         }
-        let unchecked = files
-            .values()
-            .flatten()
-            .filter(|index| reads(&old[**index].record.payload))
-            .filter_map(|index| answers.get(&key(&old[*index].record)).copied())
-            .filter(|answer| old[*answer].record.payload.get("VfsReceipt").is_some())
-            .collect::<HashSet<_>>();
-        let releases = releases(&old, &stops);
+        let (inputs, divergence) = match inputs(&old) {
+            Ok(inputs) => (inputs, None),
+            Err(reason) => (Inputs::default(), Some(reason)),
+        };
         let mut stopped = HashSet::<usize>::new();
         for stop in &stops {
             // lint-allow(swallowed-error): stop position beyond usize cannot index recorded entries
@@ -252,6 +209,14 @@ impl Session {
                 .saturating_add(usize::try_from(stop.reached).unwrap_or(usize::MAX))
                 .min(old.len());
             stopped.extend((at..end).take_while(|turn| dropped(&old[*turn])));
+        }
+        if let Some(cancel) = inputs.cancel {
+            // Cancellation, like a stop, must abort these flights itself.
+            // A ready Dropped future could otherwise land one step early.
+            stopped.extend(old.iter().enumerate().filter_map(|(index, row)| {
+                (dropped(row) && u64::try_from(index).is_ok_and(|i| i >= cancel.after))
+                    .then_some(index)
+            }));
         }
         let total = old.len();
         let (progress, _) = watch::channel(Progress {
@@ -269,11 +234,16 @@ impl Session {
                 lock,
                 owned: Mutex::new(None),
                 claimed: AtomicBool::new(false),
+                manifest: Mutex::new(manifest),
+                resume_stamp,
+                unread: Mutex::default(),
+                checkpoint_pending: AtomicBool::new(false),
                 bound,
                 seed,
                 fork_parent,
                 replayed_prefix_len: u64::try_from(total).unwrap_or(u64::MAX),
                 stops: stops.clone(),
+                cancel: inputs.cancel,
                 progress,
                 state: Mutex::new(State {
                     run,
@@ -285,18 +255,17 @@ impl Session {
                     old,
                     answers,
                     files,
-                    unchecked,
+                    staged: None,
+                    pending_cancel: None,
+                    effect_ids: HashMap::new(),
+                    safe: SafePause::default(),
+                    deferred: None,
                     stops,
                     stopped,
-                    releases,
+                    releases: inputs.releases,
                     sent: 0,
-                    divergence: None,
+                    divergence,
                     cursor: 0,
-                    rounds: HashMap::new(),
-                    calls: Vec::new(),
-                    timers: Vec::new(),
-                    renders: Vec::new(),
-                    stash: HashMap::new(),
                     control: None,
                     stop_condition: None,
                     breakpoint_hit: None,
@@ -319,6 +288,7 @@ impl fmt::Debug for Session {
 }
 
 pub(crate) struct Resumed {
+    pub(crate) manifest: Option<Value>,
     pub(crate) run: Option<i64>,
     pub(crate) fork_parent: Option<i64>,
     pub(crate) started_at: Timestamp,
@@ -335,21 +305,32 @@ pub(crate) struct DbLock {
 }
 
 struct DeferredClose {
-    db: Arc<DbLock>,
-    owned: Option<Owned>,
+    shared: Arc<Shared>,
+    owned: Option<Arc<Owned>>,
 }
 
 impl DeferredClose {
-    fn new(db: Arc<DbLock>, owned: Option<Owned>) -> Self {
-        db.closing.send_modify(|pending| *pending += 1);
-        DeferredClose { db, owned }
+    fn new(shared: Arc<Shared>, owned: Arc<Owned>) -> Self {
+        shared.db.closing.send_modify(|pending| *pending += 1);
+        DeferredClose {
+            shared,
+            owned: Some(owned),
+        }
+    }
+
+    fn finish(self, run: i64, reason: &str) {
+        let mut db = self.shared.db.blocking_lock();
+        if db.end(run, "failed", reason, None).is_ok() {
+            self.shared.mark_ended();
+            self.shared.checkpoint_blocking(&db);
+        }
     }
 }
 
 impl Drop for DeferredClose {
     fn drop(&mut self) {
         drop(self.owned.take());
-        self.db.closing.send_modify(|pending| *pending -= 1);
+        self.shared.db.closing.send_modify(|pending| *pending -= 1);
     }
 }
 
@@ -404,16 +385,6 @@ impl DbLock {
         }
     }
 
-    pub(crate) fn try_lock(&self) -> Option<DbGuard<'_>> {
-        match self.mutex.try_lock() {
-            Ok(guard) => Some(DbGuard {
-                guard,
-                _notify: NotifyOnDrop(&self.released),
-            }),
-            Err(_) => None,
-        }
-    }
-
     pub(crate) async fn settled(&self) {
         if *self.closing.borrow() == 0 {
             return;
@@ -438,44 +409,26 @@ impl DbLock {
 }
 
 pub(crate) struct Shared {
+    pub(crate) manifest: Mutex<Value>,
+    resume_stamp: Option<u64>,
+    pub(crate) unread: Mutex<Vec<String>>,
+    pub(crate) checkpoint_pending: AtomicBool,
     pub(crate) db: Arc<DbLock>,
     pub(crate) launch: Launch,
     lock: LockFile,
-    owned: Mutex<Option<Owned>>,
+    owned: Mutex<Option<Arc<Owned>>>,
     claimed: AtomicBool,
     bound: OnceCell<()>,
     seed: Option<RunSeed>,
     fork_parent: Option<i64>,
     replayed_prefix_len: u64,
     stops: Vec<StopAt>,
+    cancel: Option<StopAt>,
     progress: watch::Sender<Progress>,
     state: Mutex<State>,
 }
 
 pub(crate) type Key = (String, u32);
-
-pub(crate) enum Claim {
-    Stored {
-        turn: usize,
-        payload: Value,
-        answer: Option<Value>,
-    },
-    Dropped {
-        turn: usize,
-    },
-    Stopped,
-    Live {
-        key: Option<Key>,
-    },
-}
-
-pub(crate) enum Rendered {
-    Stored { turn: usize, tools: Vec<ToolInfo> },
-    Dropped { turn: usize },
-    Stopped,
-    Unreadable { turn: usize },
-    Live,
-}
 
 pub(crate) enum Observed {
     Replayed {
@@ -552,17 +505,30 @@ impl Shared {
     pub(crate) fn check_breakpoint(&self, seq: u64, record: &Record, event: Option<&Event>) {
         let cancel = {
             let mut state = self.state();
+            let safe = state.safe.observe(record);
             if state.breakpoint_hit.is_some() {
                 return;
             }
             state.live_records += 1;
-            let live_records = state.live_records;
-            let Some(condition) = state.stop_condition.as_ref() else {
+            let deferred = state.deferred.is_some();
+            let Some(mut hit) = state.deferred.take().or_else(|| {
+                state
+                    .stop_condition
+                    .as_ref()?
+                    .evaluate(seq, state.live_records, record, event)
+            }) else {
                 return;
             };
-            let Some(hit) = condition.evaluate(seq, live_records, record, event) else {
+            if !safe {
+                state.deferred = Some(hit);
                 return;
-            };
+            }
+            if deferred {
+                // Keep the first match's task and reason, but include every
+                // record needed to settle the last pending operation.
+                hit.pause_seq = seq.saturating_add(1);
+                hit.reason = format!("{}; deferred to record {}", hit.reason, hit.pause_seq);
+            }
             state.breakpoint_hit = Some(hit);
             state.control.clone()
         };
@@ -571,24 +537,22 @@ impl Shared {
         }
     }
 
-    pub(crate) fn started_at(&self) -> Option<Timestamp> {
-        let state = self.state();
-        let started = state.started_at?;
-        if state.begun && state.cursor >= state.old.len() && state.stops.is_empty() {
-            None
-        } else {
-            Some(started)
-        }
-    }
-
     pub(crate) fn claim(&self) -> bool {
         self.claimed.swap(true, Ordering::SeqCst)
     }
 
     pub(crate) async fn own(&self) -> Result<(), JournalError> {
-        let (run, read, controlled) = {
+        let (run, read, controlled, started_at) = {
             let state = self.state();
-            (state.run, state.old.len(), state.control.is_some())
+            if let Some(reason) = &state.divergence {
+                return Err(JournalError::Corrupt(reason.clone()));
+            }
+            (
+                state.run,
+                state.old.len(),
+                state.control.is_some(),
+                state.started_at,
+            )
         };
         if !controlled && (read > 0 || !self.stops.is_empty()) {
             return Err(JournalError::Unbound);
@@ -601,43 +565,64 @@ impl Shared {
             if row.ended {
                 return Err(JournalError::RunEnded(run));
             }
-            if row.launch.model != self.launch.model || db.count(run)? != (read, self.stops.len()) {
+            // Records and stops are append-only. Startup can change before
+            // either stream grows, for example when another writer prepares
+            // its models and exits before the first step.
+            if row.launch != self.launch
+                || Some(row.started_at) != started_at
+                || Some(row.seed()?) != self.seed
+                || db.count(run)? != (read, self.stops.len())
+                || Some(manifest_stamp(&db.manifest(run)?.unwrap_or_default())) != self.resume_stamp
+            {
                 return Err(JournalError::Changed(run));
             }
-        } else if self.fork_parent.is_none()
-            && let Some(latest) = db.latest()?
+        } else if let Some(parent) = self.fork_parent {
+            let mut manifest = self.manifest.lock().unwrap_or_else(PoisonError::into_inner);
+            crate::journal::validate_parent(&mut db, parent, &manifest)?;
+            if let Some(fields) = manifest.as_object_mut() {
+                fields.remove("parent_stamp");
+            }
+        } else if let Some(latest) = db.latest()?
             && !latest.ended
         {
             return Err(JournalError::Unfinished(latest.id));
         }
         drop(db);
-        *self.owned() = Some(file);
+        *self.owned() = Some(Arc::new(file));
         Ok(())
     }
 
-    pub(crate) async fn refuse(&self) {
-        if let Some((run_id, reason, begun)) = self.pending_aborted_fork() {
-            {
-                let mut db = self.db.lock().await;
-                if !self.state().ended {
-                    // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and begin_run already failed
-                    let _ = db.end(run_id, "failed", &reason, None);
-                    self.mark_ended();
-                }
-            }
-            if begun {
-                let failed = Err(make_recorder_error(reason));
-                self.notify_run_end(RunId::from_raw(run_id), &failed);
-            }
+    pub(crate) async fn checkpoint(self: &Arc<Self>) {
+        // A canceled waiter cannot release the lease under a busy SQLite worker.
+        let owned = self.owned().clone();
+        let shared = Arc::clone(self);
+        let worker = tokio::task::spawn_blocking(move || {
+            let _owned = owned;
+            shared.checkpoint_blocking(&shared.db.blocking_lock());
+        });
+        if worker.await.is_err() {
+            self.checkpoint_pending.store(true, Ordering::Release);
         }
-        let owned = self.owned().take();
-        drop(owned);
+    }
+
+    fn checkpoint_blocking(&self, db: &Db) {
+        // Busy readers and checkpoint errors do not undo the terminal commit.
+        let pending = !matches!(db.checkpoint(), Ok(true));
+        self.checkpoint_pending.store(pending, Ordering::Release);
+    }
+
+    pub(crate) async fn refuse(self: &Arc<Self>) {
         self.progress
             .send_modify(|progress| progress.diverged = true);
+        // An early refusal can precede ownership. Only wait if this
+        // recorder actually opened a child that needs to be closed.
+        if self.release_or_defer_close() {
+            self.db.settled().await;
+        }
     }
 
     pub(crate) fn leave(self: &Arc<Self>) {
-        self.close_aborted_fork_or_release();
+        self.release_or_defer_close();
         self.progress.send_if_modified(|progress| {
             let unsettled = !progress.settled();
             progress.diverged |= unsettled;
@@ -661,55 +646,28 @@ impl Shared {
         Some((run_id, reason, state.begun))
     }
 
-    fn close_aborted_fork_or_release(self: &Arc<Self>) {
-        let Some((run_id, reason, begun)) = self.pending_aborted_fork() else {
-            let owned = self.owned().take();
-            drop(owned);
-            return;
+    fn release_or_defer_close(self: &Arc<Self>) -> bool {
+        let Some(owned) = self.owned().take() else {
+            return false;
         };
-        if let Some(mut db) = self.db.try_lock() {
-            if !self.state().ended {
-                // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and Drop cannot propagate errors
-                let _ = db.end(run_id, "failed", &reason, None);
-                self.mark_ended();
-            }
-            drop(db);
-            let owned = self.owned().take();
-            drop(owned);
+        let Some((run_id, reason, begun)) = self.pending_aborted_fork() else {
+            return false;
+        };
+        // Even an uncontended connection can wait on a reader during TRUNCATE.
+        // Register the close before returning from Drop so the next reader or
+        // writer waits for both the commit and release of the lease.
+        let deferred = DeferredClose::new(Arc::clone(self), owned);
+        let reason_for_db = reason.clone();
+        if let Ok(runtime) = Handle::try_current() {
+            runtime.spawn_blocking(move || deferred.finish(run_id, &reason_for_db));
         } else {
-            let deferred = DeferredClose::new(Arc::clone(&self.db), self.owned().take());
-            let shared = Arc::clone(self);
-            let reason_for_db = reason.clone();
-            if let Ok(runtime) = Handle::try_current() {
-                runtime.spawn(async move {
-                    let deferred = deferred;
-                    let mut db = shared.db.lock().await;
-                    if !shared.state().ended {
-                        // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and Drop cannot propagate errors
-                        let _ = db.end(run_id, "failed", &reason_for_db, None);
-                        shared.mark_ended();
-                    }
-                    drop(db);
-                    drop(deferred);
-                });
-            } else {
-                std::thread::spawn(move || {
-                    let deferred = deferred;
-                    let mut db = shared.db.blocking_lock();
-                    if !shared.state().ended {
-                        // lint-allow(drop-call-result): UPDATE_RUN_ENDED is idempotent and Drop cannot propagate errors
-                        let _ = db.end(run_id, "failed", &reason_for_db, None);
-                        shared.mark_ended();
-                    }
-                    drop(db);
-                    drop(deferred);
-                });
-            }
+            std::thread::spawn(move || deferred.finish(run_id, &reason_for_db));
         }
         if begun {
             let failed = Err(make_recorder_error(reason));
             self.notify_run_end(RunId::from_raw(run_id), &failed);
         }
+        true
     }
 
     pub(crate) fn begin(self: &Arc<Self>, run: RunId) -> Result<(), &'static str> {
@@ -791,14 +749,20 @@ impl Shared {
 
     pub(crate) fn observe(&self, record: &Record) -> Observed {
         let mut state = self.state();
+        let mut staged = state.staged.take();
+        // An unstarted effect may still need its full request detail.
+        // In that case put the checkpoint on its immediately following drop.
+        if staged.is_none()
+            && (record.kind == RecordKind::Event
+                || (record.kind == RecordKind::Answer && record.payload == DROPPED))
+            && let Some(point) = state.pending_cancel.take()
+        {
+            staged = Some(serde_json::json!({
+                "cancel": {"after": point.after, "check": point.check, "at": point.at.as_str()}
+            }));
+        }
         if let Some(divergence) = &state.divergence {
             return Observed::Diverged(divergence.clone());
-        }
-        let key = key(record);
-        match record.kind {
-            RecordKind::Effect => state.note(&key, &record.payload),
-            RecordKind::Answer => state.settle(&key),
-            RecordKind::Event => {}
         }
         if let Some(stop) = state
             .stops
@@ -821,175 +785,62 @@ impl Shared {
             return Observed::Diverged(divergence);
         }
         if state.cursor == state.old.len() {
-            let answer = (record.kind == RecordKind::Answer)
-                .then(|| state.stash.remove(&key))
-                .flatten()
-                .filter(|answer| {
-                    record.payload.get("Chat").is_some() || answer::agrees(answer, &record.payload)
-                });
             let seq = state.next_seq;
             state.next_seq += 1;
-            return Observed::Live { seq, answer };
+            return Observed::Live {
+                seq,
+                answer: staged,
+            };
         }
-        let kept = &state.old[state.cursor].record;
-        let placed = (kept.kind, &kept.task_id, kept.task_seq, kept.effect_id)
-            == (
-                record.kind,
-                &record.task_id,
-                record.task_seq,
-                record.effect_id,
-            );
-        let answered = kept.payload == record.payload
-            || (state.unchecked.contains(&state.cursor)
-                && record.payload.get("VfsReceipt").is_some());
-        if !(placed && answered) {
-            let divergence = format!(
-                "replay diverged at record {} of run {}: the journal holds {}, the run produced {}",
-                state.cursor,
-                state.run.unwrap_or_default(),
-                render(kept),
+        let kept = &state.old[state.cursor];
+        let difference = if !state.matches_record(record, &kept.record) {
+            Some(format!(
+                "the journal holds {}, the run produced {}",
+                render(&kept.record),
                 render(record)
+            ))
+        } else if kept.answer != staged {
+            Some(format!(
+                "the typed detail differs for {} {}:{}",
+                record.kind.as_str(),
+                record.task_id,
+                record.task_seq
+            ))
+        } else {
+            None
+        };
+        if let Some(difference) = difference {
+            let divergence = format!(
+                "replay diverged at record {} of run {}: {difference}",
+                state.cursor,
+                state.run.unwrap_or_default()
             );
             state.divergence = Some(divergence.clone());
             self.progress
                 .send_modify(|progress| progress.diverged = true);
             return Observed::Diverged(divergence);
         }
+        if let (Some(current), Some(saved)) = (record.effect_id, kept.record.effect_id) {
+            match record.kind {
+                RecordKind::Effect => {
+                    state.effect_ids.insert(current, saved);
+                }
+                RecordKind::Answer => {
+                    state.effect_ids.remove(&current);
+                }
+                RecordKind::Event => {}
+            }
+        }
+        // Replay updates the safety boundary but cannot trigger a breakpoint.
+        state.safe.observe(record);
         let seq = u64::try_from(state.cursor).unwrap_or(u64::MAX);
-        let stored_answer = state.old[state.cursor].answer.clone();
         state.cursor += 1;
         state.deliver();
         self.progress
             .send_modify(|progress| progress.cursor = state.cursor);
-        Observed::Replayed { seq, stored_answer }
-    }
-
-    pub(crate) fn claim_round(&self, round: u64) -> Claim {
-        let mut state = self.state();
-        let key = state.rounds.remove(&round);
-        state.claim(key)
-    }
-
-    pub(crate) fn claim_call(&self, call: &Value) -> (Claim, Vec<(usize, Value)>) {
-        let mut state = self.state();
-        let key = state
-            .calls
-            .iter()
-            .position(|(pending, _)| pending == call)
-            .map(|at| state.calls.remove(at).1);
-        let files = key
-            .as_ref()
-            .and_then(|key| state.files.get(key))
-            .into_iter()
-            .flatten()
-            .map(|&turn| (turn, state.old[turn].record.payload["Vfs"]["op"].clone()))
-            .collect::<Vec<_>>();
-        (state.claim(key), files)
-    }
-
-    pub(crate) fn claim_timer(&self, seconds: f64) -> Claim {
-        let mut state = self.state();
-        let key = state
-            .timers
-            .iter()
-            .position(|(pending, _)| *pending == seconds.to_bits())
-            .map(|at| state.timers.remove(at).1);
-        state.claim(key)
-    }
-
-    pub(crate) fn claim_render(&self, entry: &str, pack: &Value) -> Rendered {
-        let mut state = self.state();
-        let state = &mut *state;
-        let pack_key = pack.to_string();
-        let index = state
-            .renders
-            .iter()
-            .position(|(name, pending)| {
-                name == entry
-                    && pending.calls.get(&pack_key).copied().unwrap_or_default()
-                        < expected_render_calls(&pending.offered, pack)
-            })
-            .or_else(|| state.renders.iter().position(|(name, _)| name == entry));
-        let Some(index) = index else {
-            return Rendered::Live;
-        };
-        let pending = &mut state.renders[index].1;
-        let call = pending.calls.entry(pack_key).or_default();
-        let nth = *call;
-        *call += 1;
-        let set = pending
-            .offered
-            .as_array()
-            .and_then(|offered| offered.iter().find(|sets| sets.get("pack") == Some(pack)))
-            .and_then(|sets| {
-                ["static_set", "dynamic_set"]
-                    .into_iter()
-                    .filter(|set| {
-                        sets.get(*set)
-                            .and_then(Value::as_array)
-                            .is_some_and(|tools| !tools.is_empty())
-                    })
-                    .nth(nth)
-            });
-        let Some(turn) = state.answers.get(&pending.key).copied() else {
-            return Rendered::Live;
-        };
-        if state.stopped.contains(&turn) {
-            return Rendered::Stopped;
-        }
-        if dropped(&state.old[turn]) {
-            return Rendered::Dropped { turn };
-        }
-        let tools = set
-            .and_then(|set| {
-                state.old[turn]
-                    .record
-                    .payload
-                    .get("Render")?
-                    .as_array()?
-                    .iter()
-                    .find(|sets| sets.get("pack") == Some(pack))?
-                    .get(set)
-                    .cloned()
-            })
-            .and_then(|tools| serde_json::from_value::<Vec<ToolInfo>>(tools).ok());
-        match tools {
-            Some(tools) => Rendered::Stored { turn, tools },
-            None => Rendered::Unreadable { turn },
-        }
-    }
-
-    pub(crate) async fn answer<Answer, Live>(
-        &self,
-        claim: Claim,
-        stored: impl FnOnce(Option<&Value>, &Value) -> Answer,
-        live: impl FnOnce() -> Live,
-        full: impl FnOnce(&Answer) -> Option<Value>,
-    ) -> Answer
-    where
-        Live: Future<Output = Answer>,
-    {
-        match claim {
-            Claim::Stored {
-                turn,
-                payload,
-                answer,
-            } => {
-                self.turn(turn).await;
-                stored(answer.as_ref(), &payload)
-            }
-            Claim::Dropped { turn } => self.dropped(turn).await,
-            Claim::Stopped => self.held().await,
-            Claim::Live { key } => {
-                if !self.live().await {
-                    drop_here();
-                }
-                let answer = live().await;
-                if let Some(key) = key {
-                    self.stash(key, full(&answer));
-                }
-                answer
-            }
+        Observed::Replayed {
+            seq,
+            stored_answer: staged,
         }
     }
 
@@ -1006,23 +857,13 @@ impl Shared {
         .await;
     }
 
-    pub(crate) async fn dropped<T>(&self, turn: usize) -> T {
-        self.turn(turn).await;
-        drop_here()
-    }
-
-    pub(crate) async fn held<T>(&self) -> T {
-        let mut progress = self.progress.subscribe();
-        let _ = progress.wait_for(|progress| progress.diverged).await;
-        drop_here()
-    }
-
     pub(crate) fn stopped(&self, stop: StopAt) -> Result<bool, String> {
         let mut state = self.state();
         if let Some(divergence) = &state.divergence {
             return Err(divergence.clone());
         }
         if state.stops.first() == Some(&stop) {
+            state.safe.stop(stop);
             state.stops.remove(0);
             state.deliver();
             let stops = state.stops.len();
@@ -1030,6 +871,7 @@ impl Shared {
             return Ok(false);
         }
         if state.cursor == state.old.len() && state.stops.is_empty() {
+            state.safe.stop(stop);
             return Ok(true);
         }
         let place = format!(
@@ -1060,12 +902,14 @@ impl Shared {
         Err(divergence)
     }
 
-    pub(crate) async fn live(&self) -> bool {
-        self.replayed().await
-    }
-
     pub(crate) fn diverged(&self) -> bool {
         self.progress.borrow().diverged
+    }
+
+    /// The serial recorder cannot wait for a stop it must itself append.
+    pub(crate) fn prefix_complete(&self) -> bool {
+        let progress = self.progress.borrow();
+        progress.settled() && !progress.diverged
     }
 
     pub(crate) async fn replayed(&self) -> bool {
@@ -1113,17 +957,11 @@ impl Shared {
         }
     }
 
-    fn stash(&self, key: Key, answer: Option<Value>) {
-        if let Some(answer) = answer {
-            self.state().stash.insert(key, answer);
-        }
-    }
-
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn owned(&self) -> MutexGuard<'_, Option<Owned>> {
+    fn owned(&self) -> MutexGuard<'_, Option<Arc<Owned>>> {
         self.owned.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -1222,10 +1060,6 @@ fn own_blocking(lock: &LockFile) -> Result<Owned, JournalError> {
     })
 }
 
-pub(crate) fn drop_here() -> ! {
-    resume_unwind(Box::new(REPLAYED_DROP))
-}
-
 fn claimed() -> MutexGuard<'static, Vec<Holder>> {
     static CLAIMED: Mutex<Vec<Holder>> = Mutex::new(Vec::new());
     CLAIMED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1274,7 +1108,11 @@ struct State {
     old: Vec<Stored>,
     answers: HashMap<Key, usize>,
     files: HashMap<Key, Vec<usize>>,
-    unchecked: HashSet<usize>,
+    staged: Option<Value>,
+    pending_cancel: Option<StopAt>,
+    effect_ids: HashMap<u64, u64>,
+    safe: SafePause,
+    deferred: Option<BreakpointHit>,
     stops: Vec<StopAt>,
     stopped: HashSet<usize>,
     releases: Vec<(usize, usize)>,
@@ -1282,11 +1120,6 @@ struct State {
     divergence: Option<String>,
     cursor: usize,
     next_seq: u64,
-    rounds: HashMap<u64, Key>,
-    calls: Vec<(Value, Key)>,
-    timers: Vec<(u64, Key)>,
-    renders: Vec<(String, Render)>,
-    stash: HashMap<Key, Value>,
     control: Option<RunControl>,
     stop_condition: Option<StopCondition>,
     breakpoint_hit: Option<BreakpointHit>,
@@ -1294,71 +1127,40 @@ struct State {
     observer: Option<Arc<dyn RecordObserver>>,
 }
 
-struct Render {
-    key: Key,
-    offered: Value,
-    calls: HashMap<String, usize>,
-}
-
 impl State {
-    fn note(&mut self, key: &Key, payload: &Value) {
-        if let Some(round) = payload
-            .get("Chat")
-            .and_then(|chat| chat.get("round"))
-            .and_then(Value::as_u64)
+    fn matches_record(&self, current: &Record, saved: &Record) -> bool {
+        if current.kind != saved.kind
+            || current.task_id != saved.task_id
+            || current.task_seq != saved.task_seq
         {
-            self.rounds.insert(round, key.clone());
-        } else if let Some(call) = payload.get("ToolCall") {
-            let call = Value::Array(
-                ["tool", "args", "origin"]
-                    .into_iter()
-                    .map(|part| call.get(part).cloned().unwrap_or_default())
-                    .collect::<Vec<_>>(),
-            );
-            self.calls.push((call, key.clone()));
-        } else if let Some(seconds) = payload
-            .get("Timer")
-            .and_then(|timer| timer.get("seconds"))
-            .and_then(Value::as_f64)
-        {
-            self.timers.push((seconds.to_bits(), key.clone()));
-        } else if let Some(render) = payload.get("Render")
-            && let Some(entry) = render.get("entry").and_then(Value::as_str)
-        {
-            self.renders.push((
-                entry.to_owned(),
-                Render {
-                    key: key.clone(),
-                    offered: render.get("offered").cloned().unwrap_or_default(),
-                    calls: HashMap::new(),
-                },
-            ));
+            return false;
         }
-    }
-
-    fn settle(&mut self, key: &Key) {
-        self.rounds.retain(|_, pending| pending != key);
-        self.calls.retain(|(_, pending)| pending != key);
-        self.timers.retain(|(_, pending)| pending != key);
-        self.renders.retain(|(_, pending)| pending.key != *key);
-    }
-
-    fn claim(&self, key: Option<Key>) -> Claim {
-        let Some(turn) = key.as_ref().and_then(|key| self.answers.get(key)).copied() else {
-            return Claim::Live { key };
-        };
-        if self.stopped.contains(&turn) {
-            return Claim::Stopped;
+        match (current.kind, current.effect_id, saved.effect_id) {
+            (RecordKind::Event, None, None) => {}
+            (RecordKind::Effect, Some(id), Some(old)) => {
+                if self.effect_ids.contains_key(&id) || self.effect_ids.values().any(|&v| v == old)
+                {
+                    return false;
+                }
+                // Only the parent's id is run-local. Compare the entire
+                // operation, even when the two sets of ids overlap.
+                if let Some(call) = current.payload.pointer("/Vfs/call") {
+                    let Some(&parent) = call.as_u64().and_then(|id| self.effect_ids.get(&id))
+                    else {
+                        return false;
+                    };
+                    if call.as_u64() != Some(parent) {
+                        let mut payload = current.payload.clone();
+                        payload["Vfs"]["call"] = Value::from(parent);
+                        return payload == saved.payload;
+                    }
+                }
+            }
+            (RecordKind::Answer, Some(id), Some(old)) if self.effect_ids.get(&id) == Some(&old) => {
+            }
+            _ => return false,
         }
-        let stored = &self.old[turn];
-        if dropped(stored) {
-            return Claim::Dropped { turn };
-        }
-        Claim::Stored {
-            turn,
-            payload: stored.record.payload.clone(),
-            answer: stored.answer.clone(),
-        }
+        current.payload == saved.payload
     }
 
     fn deliver(&mut self) {
@@ -1391,8 +1193,6 @@ const DROPPED: &str = "Dropped";
 const REPLAY_STALL: Duration = Duration::from_secs(30);
 
 const NO_RUNTIME: &str = "a replay needs a Tokio runtime with its timer to bound its stalls";
-
-const REPLAYED_DROP: &str = "the journal replays this effect's recorded drop";
 
 async fn watch_replay(
     shared: Weak<Shared>,
@@ -1430,6 +1230,12 @@ async fn watch_replay(
     }
 }
 
+fn manifest_stamp(manifest: &Value) -> u64 {
+    let mut hash = DefaultHasher::new();
+    manifest.hash(&mut hash);
+    hash.finish()
+}
+
 fn dropped(stored: &Stored) -> bool {
     stored.record.kind == RecordKind::Answer && stored.record.payload == DROPPED
 }
@@ -1438,30 +1244,72 @@ fn key(record: &Record) -> Key {
     (record.task_id.clone(), record.task_seq)
 }
 
-fn releases(old: &[Stored], stops: &[StopAt]) -> Vec<(usize, usize)> {
-    let mut releases = Vec::<(usize, usize)>::new();
-    for at in (0..old.len()).filter(|at| message(&old[*at])) {
-        let release = match releases.last() {
-            Some(&(previous, release))
-                if previous + 1 == at
-                    && !stops
-                        .iter()
-                        .any(|stop| usize::try_from(stop.after) == Ok(at)) =>
-            {
-                release
-            }
-            _ => at,
-        };
-        releases.push((at, release));
-    }
-    releases
+#[derive(Default)]
+struct Inputs {
+    releases: Vec<(usize, usize)>,
+    cancel: Option<StopAt>,
 }
 
-fn message(old: &Stored) -> bool {
-    let record = &old.record;
-    record.kind == RecordKind::Event
-        && record.task_id == "0"
-        && record.payload.get("kind").and_then(Value::as_str) == Some("inbox_message")
+/// Only the driver can mark an external message. Lua also produces
+/// inbox events, and an adjacent pair need not belong to one batch.
+fn inputs(old: &[Stored]) -> Result<Inputs, String> {
+    let mut inputs = Inputs::default();
+    for (index, row) in old.iter().enumerate() {
+        if row.record.kind != RecordKind::Event && !dropped(row) {
+            continue;
+        }
+        let Some(detail) = &row.answer else { continue };
+        let invalid = || format!("invalid control input at record {index}");
+        if let Some(after) = detail.get("send_after") {
+            let release = after
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(invalid)?;
+            if row.record.kind != RecordKind::Event
+                || inputs.cancel.is_some()
+                || row.record.task_id != "0"
+                || row.record.payload["kind"] != "inbox_message"
+                || !row.record.payload["text"].is_string()
+                || release > index
+                || inputs.releases.last().is_some_and(|&(prior, batch)| {
+                    if release == batch {
+                        index != prior + 1
+                    } else {
+                        release <= prior
+                    }
+                })
+            {
+                return Err(invalid());
+            }
+            inputs.releases.push((index, release));
+        }
+        if let Some(cancel) = detail.get("cancel") {
+            let after = cancel["after"].as_u64().ok_or_else(invalid)?;
+            let first = usize::try_from(after).map_err(|_| invalid())?;
+            if inputs.cancel.is_some()
+                || detail.get("send_after").is_some()
+                || !(first == index
+                    || (first.checked_add(1) == Some(index)
+                        && dropped(row)
+                        && old[first].record.kind == RecordKind::Effect))
+            {
+                return Err(invalid());
+            }
+            inputs.cancel = Some(StopAt {
+                after,
+                check: cancel["check"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(invalid)?,
+                at: cancel["at"]
+                    .as_str()
+                    .and_then(StopCheck::parse)
+                    .ok_or_else(invalid)?,
+                reached: 0,
+            });
+        }
+    }
+    Ok(inputs)
 }
 
 fn render(record: &Record) -> String {
@@ -1476,26 +1324,6 @@ fn render(record: &Record) -> String {
         record.task_id,
         record.task_seq
     )
-}
-
-fn reads(effect: &Value) -> bool {
-    effect.pointer("/Vfs/op").is_some_and(vfs::is_read)
-}
-
-fn expected_render_calls(offered: &Value, pack: &Value) -> usize {
-    offered
-        .as_array()
-        .and_then(|offered| offered.iter().find(|sets| sets.get("pack") == Some(pack)))
-        .map_or(0, |sets| {
-            ["static_set", "dynamic_set"]
-                .into_iter()
-                .filter(|set| {
-                    sets.get(*set)
-                        .and_then(Value::as_array)
-                        .is_some_and(|tools| !tools.is_empty())
-                })
-                .count()
-        })
 }
 
 fn effects(count: u32) -> String {
@@ -1520,31 +1348,34 @@ mod tests {
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
-    use runvil::effect::Round;
+    use runvil::effect::{Effect, EffectAnswer, Round, ToolCallOrigin, ToolCaller, VfsReceipt};
     use runvil::event::Event;
     use runvil::harness::{
         FindTextPrompt, InferenceBroker, MemoryRecorder, OfflineBroker, PieceSink, Record,
-        RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck, Timer,
+        RecordKind, Replay, RunHistory, RunId, RunMeta, RunRecorder, StopAt, StopCheck, Timer,
     };
+    use runvil::ids::{ChainId, Provenance};
     use runvil::model::{
         Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog,
         ModelId, ModelInfo, ThinkingMode,
     };
+    use runvil::vfs::VfsOutcome;
     use runvil::{
-        BoxFuture, Error, Harness, Host, RunControl, RunSeed, RunSetup, Timestamp, ToolInfo,
+        BoxFuture, Error, Harness, Host, RunControl, RunSeed, RunSetup, Timestamp, ToolId,
+        ToolInfo, ToolOutput,
     };
-    use serde_json::{Map, Value, json};
+    use serde_json::{Value, json};
     use tokio::sync::Notify;
     use tokio::time::{sleep, timeout};
 
-    use super::{DbLock, Holder, LockFile, Rendered, Resumed, Session, own, own_blocking, reads};
+    use super::{DbLock, Holder, LockFile, Observed, Resumed, Session, own, own_blocking};
     use crate::db::{Db, Stored};
-    use crate::debug::RecordObserver;
+    use crate::debug::{RecordObserver, StopCondition};
     use crate::error::JournalError;
+    use crate::history_codec;
     use crate::inspect::RunStatus;
     use crate::journal::{ForkPoint, Journal, Launch};
     use crate::recorder::JournalRecorder;
-    use crate::timer::JournalTimer;
 
     #[tokio::test]
     async fn a_binding_round_never_waits_in_line_for_the_journal_ahead_of_the_loop() {
@@ -1581,17 +1412,9 @@ mod tests {
         assert_eq!((first, appended), ((true, true), Ok(())));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_zero_record_replay_with_a_stop_stalls_once_armed() {
-        let db = Arc::new(DbLock::new(Db::open(Path::new(":memory:")).unwrap()));
-        let stop = StopAt {
-            after: 0,
-            check: 1,
-            at: StopCheck::BeforeStep,
-            reached: 0,
-        };
-        let session = Session::new(
-            db,
+    fn replay_session(records: Vec<Stored>, stops: Vec<StopAt>) -> Session {
+        Session::new(
+            Arc::new(DbLock::new(Db::open(Path::new(":memory:")).unwrap())),
             LockFile {
                 path: None,
                 id: None,
@@ -1602,14 +1425,26 @@ mod tests {
                 model: None,
             },
             Some(Resumed {
+                manifest: None,
                 run: Some(1),
                 fork_parent: None,
                 started_at: Timestamp::from_unix_millis(0),
                 seed: RunSeed::from_bytes([0; 32]),
-                records: Vec::new(),
-                stops: Vec::from([stop]),
+                records,
+                stops,
             }),
-        );
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_zero_record_replay_with_a_stop_stalls_once_armed() {
+        let stop = StopAt {
+            after: 0,
+            check: 1,
+            at: StopCheck::BeforeStep,
+            reached: 0,
+        };
+        let session = replay_session(vec![], vec![stop]);
         session.shared.state().control = Some(test_control());
         session.shared.begin(RunId::from_raw(1)).unwrap();
         session.shared.arm_stall();
@@ -1633,45 +1468,23 @@ mod tests {
 
     #[tokio::test]
     async fn an_inbox_message_at_record_zero_waits_for_a_stop_at_record_zero() {
-        let db = Arc::new(DbLock::new(Db::open(Path::new(":memory:")).unwrap()));
         let stop = StopAt {
             after: 0,
             check: 1,
             at: StopCheck::BeforeStep,
             reached: 0,
         };
-        let session = Session::new(
-            db,
-            LockFile {
-                path: None,
-                id: None,
+        let message = Stored {
+            record: Record {
+                task_id: "0".to_owned(),
+                task_seq: 0,
+                kind: RecordKind::Event,
+                effect_id: None,
+                payload: json!({"kind": "inbox_message", "text": "hello"}),
             },
-            Launch {
-                prompt: "desk.md".to_owned(),
-                args: "{}".to_owned(),
-                model: None,
-            },
-            Some(Resumed {
-                run: Some(1),
-                fork_parent: None,
-                started_at: Timestamp::from_unix_millis(0),
-                seed: RunSeed::from_bytes([0; 32]),
-                records: Vec::from([Stored {
-                    record: Record {
-                        task_id: "0".to_owned(),
-                        task_seq: 0,
-                        kind: RecordKind::Event,
-                        effect_id: None,
-                        payload: json!({
-                            "kind": "inbox_message",
-                            "text": "hello",
-                        }),
-                    },
-                    answer: None,
-                }]),
-                stops: Vec::from([stop]),
-            }),
-        );
+            answer: Some(json!({"send_after": 0})),
+        };
+        let session = replay_session(vec![message], vec![stop]);
         session.shared.state().control = Some(test_control());
         session.shared.begin(RunId::from_raw(1)).unwrap();
         let before_stop = session.shared.state().sent;
@@ -1683,179 +1496,274 @@ mod tests {
     }
 
     #[test]
-    fn only_the_seven_read_operations_count_as_reads() {
-        let kinds = [
-            "Write",
-            "Append",
-            "Read",
-            "ReadNumbered",
-            "StrReplace",
-            "Delete",
-            "Glob",
-            "Exists",
-            "Stat",
-            "List",
-            "ReadRange",
-            "Mkdir",
-            "Remove",
-            "Rename",
-            "Copy",
-        ];
-        let read = kinds
-            .into_iter()
-            .filter(|kind| {
-                let op = Map::from_iter([(String::from(*kind), json!({}))]);
-                reads(&json!({ "Vfs": { "call": 1, "op": Value::Object(op) } }))
-            })
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            read,
-            [
-                "Read",
-                "ReadNumbered",
-                "Glob",
-                "Exists",
-                "Stat",
-                "List",
-                "ReadRange"
-            ]
+    fn only_external_inbox_events_release_inputs_and_their_batch_must_be_possible() {
+        let runtime = Stored {
+            record: Record {
+                task_id: "0".to_owned(),
+                task_seq: 1,
+                kind: RecordKind::Event,
+                effect_id: None,
+                payload: json!({"kind":"inbox_message","text":"internal"}),
+            },
+            answer: None,
+        };
+        let mut external = runtime.clone();
+        external.record.task_seq = 2;
+        external.answer = Some(json!({"send_after":1}));
+        let inputs = super::inputs(&[runtime, external.clone()]).unwrap();
+        assert_eq!(inputs.releases, [(1, 1)]);
+        assert!(
+            super::inputs(&[external]).is_err(),
+            "release after delivery"
         );
     }
 
-    #[tokio::test]
-    async fn concurrent_renders_for_same_entry_do_not_overwrite_each_other() {
-        let db = Arc::new(DbLock::new(Db::open(Path::new(":memory:")).unwrap()));
-        let pack = json!("pack_a");
-        let offered = json!([{
-            "pack": pack,
-            "static_set": [{ "name": "t" }],
-            "dynamic_set": []
-        }]);
-        let ask = |task_id: &str| Stored {
-            record: Record {
-                kind: RecordKind::Effect,
-                task_id: String::from(task_id),
-                task_seq: 1,
-                effect_id: Some(1),
-                payload: json!({
-                    "Render": {
-                        "entry": "sub.md",
-                        "offered": offered
-                    }
-                }),
-            },
-            answer: None,
+    fn record(kind: RecordKind, task_seq: u32, id: u64, payload: Value) -> Record {
+        Record {
+            task_id: "0".to_owned(),
+            task_seq,
+            kind,
+            effect_id: Some(id),
+            payload,
+        }
+    }
+
+    #[test]
+    fn identical_calls_replay_their_own_typed_answers_in_completion_order() {
+        let call = Effect::ToolCall {
+            tool: ToolId::parse("demo/ask").unwrap(),
+            alias: "ask".into(),
+            args: json!({}),
+            origin: ToolCallOrigin::new("Ask", ToolCaller::Model),
+            model: None,
+            survives_stop: false,
         };
-        let answer = |task_id: &str, tool: &str| Stored {
-            record: Record {
-                kind: RecordKind::Answer,
-                task_id: String::from(task_id),
-                task_seq: 1,
-                effect_id: Some(1),
-                payload: json!({
-                    "Render": [{
-                        "pack": pack,
-                        "static_set": [{
-                            "name": tool,
-                            "description": "tool",
-                            "input_schema": { "type": "object" }
-                        }],
-                        "dynamic_set": []
-                    }]
-                }),
-            },
-            answer: None,
+        let live = replay_session(vec![], vec![]);
+        let mut rows = Vec::new();
+        let mut append = |record: Record| {
+            let Observed::Live { seq, answer } = live.shared.observe(&record) else {
+                panic!("expected live detail");
+            };
+            assert_eq!(usize::try_from(seq), Ok(rows.len()));
+            assert!(answer.is_some());
+            assert!(live.shared.state().staged.is_none());
+            rows.push(Stored { record, answer });
         };
-        let session = Session::new(
-            db,
-            LockFile {
-                path: None,
-                id: None,
-            },
-            Launch {
-                prompt: String::from("desk.md"),
-                args: String::from("{}"),
-                model: None,
-            },
-            Some(Resumed {
-                run: Some(1),
-                fork_parent: None,
-                started_at: Timestamp::from_unix_millis(0),
-                seed: RunSeed::from_bytes([0; 32]),
-                records: Vec::from([
-                    ask("task_a"),
-                    ask("task_b"),
-                    answer("task_a", "tool_a"),
-                    answer("task_b", "tool_b"),
-                ]),
-                stops: Vec::new(),
-            }),
-        );
-        {
-            let mut state = session.shared.state();
-            let ask_a = state.old[0].record.payload.clone();
-            let ask_b = state.old[1].record.payload.clone();
-            state.note(&(String::from("task_a"), 1), &ask_a);
-            state.note(&(String::from("task_b"), 1), &ask_b);
+        for seq in [1, 2] {
+            live.shared.effect(&call).unwrap();
+            append(record(
+                RecordKind::Effect,
+                seq,
+                u64::from(seq),
+                call.record(),
+            ));
+        }
+        for (seq, text) in [(2, "second"), (1, "first")] {
+            let answer = EffectAnswer::ToolCall(Ok(ToolOutput::trusted(text)));
+            live.shared.answer(&answer, None).unwrap();
+            append(record(
+                RecordKind::Answer,
+                seq,
+                u64::from(seq),
+                answer.record(),
+            ));
         }
 
-        let first = match session.shared.claim_render("sub.md", &pack) {
-            Rendered::Stored { turn, tools } => (
-                turn,
-                tools.into_iter().map(|tool| tool.name).collect::<Vec<_>>(),
-            ),
-            _ => panic!("expected first render to match stored tools"),
-        };
-        let second = match session.shared.claim_render("sub.md", &pack) {
-            Rendered::Stored { turn, tools } => (
-                turn,
-                tools.into_iter().map(|tool| tool.name).collect::<Vec<_>>(),
-            ),
-            _ => panic!("expected second render to match stored tools"),
-        };
-
-        assert_eq!(first, (2, Vec::from([String::from("tool_a")])));
-        assert_eq!(second, (3, Vec::from([String::from("tool_b")])));
+        let session = replay_session(rows.clone(), vec![]);
+        let mut answers = Vec::new();
+        for (seq, id, expected) in [(1, 2, 3), (2, 1, 2)] {
+            session.shared.effect(&call).unwrap();
+            let current = record(RecordKind::Effect, seq, id, call.record());
+            assert!(matches!(
+                session.shared.observe(&current),
+                Observed::Replayed { .. }
+            ));
+            let key = Provenance::new(ChainId::root().into(), seq);
+            let (Replay::Recorded { at, answer }, files) = session.shared.replay(&key).unwrap()
+            else {
+                panic!("expected a recorded call");
+            };
+            assert!(files.is_empty());
+            assert_eq!(at, expected);
+            assert_eq!(answer.record(), rows[at].record.payload);
+            answers.push((seq, id, at, answer));
+        }
+        for (seq, id, at, answer) in answers.into_iter().rev() {
+            session.shared.answer(&answer, None).unwrap();
+            let current = record(RecordKind::Answer, seq, id, answer.record());
+            let Observed::Replayed { stored_answer, .. } = session.shared.observe(&current) else {
+                panic!("expected a replayed answer");
+            };
+            assert_eq!(stored_answer, rows[at].answer);
+        }
+        assert!(!session.replaying());
+        assert!(session.shared.state().effect_ids.is_empty());
     }
 
     #[tokio::test]
-    async fn resumed_timer_returns_started_at_until_live() {
-        let db = Arc::new(DbLock::new(
-            Db::open(Path::new(":memory:")).expect("in-memory db opens"),
-        ));
-        let recorded = Timestamp::from_unix_millis(1_000);
-        let live = Timestamp::from_unix_millis(9_000);
-        let session = Session::new(
-            db,
-            LockFile {
-                path: None,
-                id: None,
-            },
-            Launch {
-                prompt: String::from("desk.md"),
-                args: String::from("{}"),
-                model: None,
-            },
-            Some(Resumed {
-                run: Some(1),
-                fork_parent: None,
-                started_at: recorded,
-                seed: RunSeed::from_bytes([0; 32]),
-                records: Vec::new(),
-                stops: Vec::new(),
-            }),
-        );
-        let timer = JournalTimer::new(Arc::clone(&session.shared), Arc::new(FixedTimer(live)));
+    async fn a_typed_mismatch_stops_replay_even_when_the_compact_request_matches() {
+        let timer = Effect::Timer {
+            duration: Duration::new(10, 17),
+        };
+        let current = record(RecordKind::Effect, 1, 1, timer.record());
+        for answer in [None, Some(json!({"Timer": {"secs": 10, "nanos": 16}}))] {
+            let row = Stored {
+                record: current.clone(),
+                answer,
+            };
+            let session = replay_session(vec![row], vec![]);
+            session.shared.effect(&timer).unwrap();
+            let Observed::Diverged(reason) = session.shared.observe(&current) else {
+                panic!("missing or changed timer detail was accepted");
+            };
+            assert!(reason.contains("typed detail"));
+            assert!(!session.replayed().await);
+            assert_eq!(session.shared.state().cursor, 0);
+            assert!(session.shared.state().staged.is_none());
+        }
+    }
 
-        let before_begin = timer.now();
-        session
-            .shared
-            .begin(RunId::from_raw(1))
-            .expect("zero-record resume begins");
-        let after_begin = timer.now();
+    fn read(call: u64, path: &str) -> Value {
+        json!({"Vfs": {"call": call, "op": {"Read": {"path": path, "start": null, "end": null}}}})
+    }
 
-        assert_eq!((before_begin, after_begin), (recorded, live));
+    #[test]
+    fn nested_files_map_only_the_parent_and_preserve_the_saved_receipt() {
+        let receipt = EffectAnswer::VfsReceipt(Ok(VfsReceipt::Bytes(2)));
+        let result = Ok(VfsOutcome::Text("hi".to_owned()));
+        let detail = history_codec::answer(&receipt, Some(&result)).unwrap();
+        let rows = vec![
+            Stored {
+                record: record(RecordKind::Effect, 1, 7, json!({"ToolCall": {}})),
+                answer: None,
+            },
+            Stored {
+                record: record(RecordKind::Effect, 2, 8, read(7, "/note")),
+                answer: None,
+            },
+            Stored {
+                record: record(RecordKind::Answer, 2, 8, receipt.record()),
+                answer: detail.clone(),
+            },
+        ];
+        for (parent, path, child, bytes) in [
+            (7, "/note", 2, 2),
+            (1, "/other", 2, 2),
+            (1, "/note", 8, 2),
+            (1, "/note", 2, 3),
+            (1, "/note", 2, 2),
+        ] {
+            let session = replay_session(rows.clone(), vec![]);
+            let shared = &session.shared;
+            let call = record(RecordKind::Effect, 1, 1, json!({"ToolCall": {}}));
+            assert!(matches!(shared.observe(&call), Observed::Replayed { .. }));
+            let file = record(RecordKind::Effect, 2, 2, read(parent, path));
+            let observed = shared.observe(&file);
+            if parent != 1 || path != "/note" {
+                assert!(matches!(observed, Observed::Diverged(_)));
+                continue;
+            }
+            assert!(matches!(observed, Observed::Replayed { .. }));
+            shared.answer(&receipt, None).unwrap();
+            let compact = json!({"VfsReceipt": {"Ok": {"Bytes": bytes}}});
+            let answer = record(RecordKind::Answer, 2, child, compact);
+            let observed = shared.observe(&answer);
+            if child != 2 || bytes != 2 {
+                assert!(matches!(observed, Observed::Diverged(_)));
+            } else {
+                assert!(
+                    matches!(observed, Observed::Replayed { stored_answer, .. } if stored_answer == detail)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn before_section_ignores_replay_and_excludes_the_live_event() {
+        let event = Record {
+            kind: RecordKind::Event,
+            task_id: "0".to_owned(),
+            task_seq: 1,
+            effect_id: None,
+            payload: json!({"kind": "section_started", "section": "Work"}),
+        };
+        let row = Stored {
+            record: event.clone(),
+            answer: None,
+        };
+        let session = replay_session(vec![row], vec![]);
+        session.set_stop_condition(StopCondition::BeforeSection {
+            section: "Work".to_owned(),
+            task_id: None,
+        });
+        let shared = &session.shared;
+        assert!(matches!(shared.observe(&event), Observed::Replayed { .. }));
+        assert!(session.breakpoint_hit().is_none());
+        let next = Record {
+            task_seq: 2,
+            ..event
+        };
+        let Observed::Live { seq, .. } = shared.observe(&next) else {
+            panic!("expected the next section to be live");
+        };
+        shared.check_breakpoint(seq, &next, None);
+        assert_eq!(session.breakpoint_hit().unwrap().pause_seq, 1);
+    }
+
+    #[test]
+    fn a_live_breakpoint_waits_for_every_call_and_its_files() {
+        let session = replay_session(vec![], vec![]);
+        session.set_stop_condition(StopCondition::AfterRecords(1));
+        let mut other = record(RecordKind::Effect, 1, 2, json!({"ToolCall": {}}));
+        other.task_id = "0.1".to_owned();
+        let mut done = record(RecordKind::Answer, 1, 2, json!({"ToolCall": {"Ok": {}}}));
+        done.task_id = other.task_id.clone();
+        let pending = [
+            record(RecordKind::Effect, 1, 1, json!({"ToolCall": {}})),
+            other,
+            record(RecordKind::Effect, 2, 3, read(1, "/note")),
+            record(
+                RecordKind::Answer,
+                2,
+                3,
+                json!({"VfsReceipt": {"Ok": {"Bytes": 2}}}),
+            ),
+            record(RecordKind::Answer, 1, 1, json!({"ToolCall": {"Ok": {}}})),
+        ];
+        for (seq, item) in (0..).zip(pending) {
+            session.shared.check_breakpoint(seq, &item, None);
+            assert!(session.breakpoint_hit().is_none());
+        }
+        session.shared.check_breakpoint(5, &done, None);
+        let hit = session.breakpoint_hit().unwrap();
+        assert_eq!(hit.task_id, "0");
+        assert_eq!(hit.pause_seq, 6);
+    }
+
+    #[test]
+    fn a_pause_never_splits_a_stop_group() {
+        let session = replay_session(vec![], vec![]);
+        session.set_stop_condition(StopCondition::AfterRecords(1));
+        let stop = StopAt {
+            after: 0,
+            check: 1,
+            at: StopCheck::BeforeStep,
+            reached: 2,
+        };
+        assert_eq!(session.shared.stopped(stop), Ok(true));
+        for seq in 0..2 {
+            let drop = record(
+                RecordKind::Answer,
+                u32::try_from(seq).unwrap(),
+                seq,
+                json!("Dropped"),
+            );
+            session.shared.check_breakpoint(seq, &drop, None);
+            assert_eq!(
+                session.breakpoint_hit().map(|hit| hit.pause_seq),
+                (seq == 1).then_some(2)
+            );
+        }
     }
 
     #[tokio::test]
@@ -1923,6 +1831,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reopened_session_rechecks_startup_before_writing_even_without_new_records() {
+        let path = temp_journal_path("reopened_startup");
+        let journal = Journal::open(&path).await.unwrap();
+        let session = journal.start(Launch {
+            prompt: "one.md".to_owned(),
+            args: "{}".to_owned(),
+            model: None,
+        });
+        let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT)).build();
+        let prompt = host.parse("one.md").unwrap();
+        let mut setup = session
+            .setup(Arc::new(ReplyBroker), Arc::new(StubTimer))
+            .unwrap();
+        session
+            .shared
+            .start_program(test_control(), &prompt, &mut setup)
+            .unwrap();
+        let run = setup
+            .recorder
+            .begin_run(RunMeta {
+                started_at: Timestamp::UNIX_EPOCH,
+                seed: RunSeed::from_bytes([7; 32]),
+            })
+            .await
+            .unwrap();
+        drop(setup);
+        let reopened = Journal::open_existing(&path).await.unwrap().unwrap();
+        let stale = reopened.resume(run).await.unwrap();
+        let mut updated = journal.manifest(run).await.unwrap().unwrap();
+        updated["agent"] = json!({"revision": 2});
+        session
+            .shared
+            .db
+            .lock()
+            .await
+            .set_manifest(run.get(), &updated)
+            .unwrap();
+
+        let setup = stale
+            .setup(Arc::new(ReplyBroker), Arc::new(StubTimer))
+            .unwrap();
+        let error = Harness::new(host, prompt, setup).run().await.unwrap_err();
+        assert!(
+            error
+                .message
+                .contains(&JournalError::Changed(run.get()).to_string())
+        );
+        assert!(!stale.replayed().await);
+        assert_eq!(reopened.manifest(run).await.unwrap(), Some(updated));
+        assert!(reopened.records(run).await.unwrap().is_empty());
+        journal.abandon(run, "finished test").await.unwrap();
+        drop(stale);
+        drop(reopened);
+        drop(session);
+        drop(journal);
+        remove_temp_journal(&path);
+    }
+
+    #[tokio::test]
+    async fn a_changed_parent_releases_the_lease_without_inserting_a_child() {
+        let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+        let session = journal.start(Launch {
+            prompt: "one.md".to_owned(),
+            args: "{}".to_owned(),
+            model: None,
+        });
+        let recorder = JournalRecorder::new(Arc::clone(&session.shared));
+        let parent = recorder
+            .begin_run(RunMeta {
+                started_at: Timestamp::UNIX_EPOCH,
+                seed: RunSeed::from_bytes([7; 32]),
+            })
+            .await
+            .unwrap();
+        drop(recorder);
+        let fork = journal
+            .fork(parent, ForkPoint::Record(0), None)
+            .await
+            .unwrap();
+        journal
+            .abandon(parent, "closed after preflight")
+            .await
+            .unwrap();
+        assert!(matches!(
+            fork.shared.own().await,
+            Err(JournalError::Changed(id)) if id == parent.get()
+        ));
+        assert_eq!(journal.runs().await.unwrap().len(), 1);
+        assert!(journal.checkpoint().await.unwrap());
+    }
+
+    #[tokio::test]
     async fn contended_fork_drop_closes_row_once_db_unlocks_and_allows_next_start() {
         let path = temp_journal_path("contended_fork_drop");
         let journal = Journal::open(&path).await.unwrap();
@@ -1951,13 +1951,9 @@ mod tests {
                 Arc::new(FixedTimer(Timestamp::from_unix_millis(2_000))),
             )
             .unwrap();
-        let wrap = fork_session.clone();
-        let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT))
-            .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
-            .build();
+        let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT)).build();
         let parsed = host.parse("one.md").unwrap();
         let harness = Harness::new(host, parsed, setup);
-        fork_session.bind_control(harness.control()).unwrap();
 
         let task = tokio::spawn(async move { harness.run().await });
         notified.await;
@@ -1979,6 +1975,13 @@ mod tests {
         assert_eq!(journal.unfinished().await.unwrap(), None);
         let fork_info = journal.run_info(fork_id).await.unwrap();
         assert_eq!(fork_info.status, RunStatus::Failed);
+        let manifest = journal.manifest(fork_id).await.unwrap().unwrap();
+        assert!(manifest.get("parent_stamp").is_none());
+        assert!(!fork_session.checkpoint_pending());
+        assert_eq!(
+            fs::metadata(path.with_extension("db-wal")).unwrap().len(),
+            0
+        );
         assert!(fork_session.shared.state().ended);
         assert_eq!(observer.ended.load(Ordering::SeqCst), 1);
 
@@ -2000,6 +2003,10 @@ mod tests {
             model: None,
         };
         let parent_id = run_one_step(&journal, &launch).await;
+        let unbound = journal
+            .fork(parent_id, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
 
         let fork_session = journal
             .fork(parent_id, ForkPoint::Record(0), None)
@@ -2016,6 +2023,27 @@ mod tests {
 
         let held = fork_session.shared.db.lock().await;
         std::thread::spawn(move || drop(recorder)).join().unwrap();
+
+        // A recorder used without its history must fail before acquiring
+        // ownership, even while another child is waiting on this guard.
+        let setup = unbound
+            .setup(Arc::new(ReplyBroker), Arc::new(StubTimer))
+            .unwrap();
+        let refused = timeout(
+            Duration::from_secs(1),
+            setup.recorder.begin_run(RunMeta {
+                started_at: Timestamp::UNIX_EPOCH,
+                seed: RunSeed::from_bytes([7; 32]),
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(refused.message.contains(&JournalError::Unbound.to_string()));
+        assert!(!unbound.replayed().await);
+        assert!(unbound.run_id().is_none());
+        drop(setup);
+        drop(unbound);
 
         assert!(!fork_session.shared.state().ended);
         assert!(matches!(
@@ -2080,13 +2108,9 @@ return models.infer('hello')
                 Arc::new(FixedTimer(Timestamp::from_unix_millis(1_000))),
             )
             .unwrap();
-        let wrap = session.clone();
-        let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT))
-            .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
-            .build();
+        let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT)).build();
         let parsed = host.parse("one.md").unwrap();
         let harness = Harness::new(host, parsed, setup);
-        session.bind_control(harness.control()).unwrap();
         let report = harness.run().await.unwrap();
         assert_eq!(report.result.unwrap(), "ok");
         report.run_id

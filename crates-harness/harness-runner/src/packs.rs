@@ -48,7 +48,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, join_all, select};
-use harness_plugin_loader::{Attachment, HostResources, Plugin, RunHandle};
+use harness_plugin_loader::{Attachment, HostResources, Plugin, PluginSource, RunHandle};
 use runvil_engine::Prompt;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{PackToolSets, ToolCallOrigin};
@@ -59,10 +59,13 @@ use runvil_engine::{ToolCatalog, ToolId, ToolInfo, ToolOutput};
 use runvil_plugin::{
     Pack, PackFactory, PackId, PackInfo, PackRegistry, RenderContext, ToolContext, ToolFiles,
 };
-use serde_json::Value;
+use runvil_plugin_sys::{RV_API_MAJOR, RV_API_MINOR};
+use serde_json::{Value, json};
 
+use crate::PluginSet;
 use crate::harness::PackWrapper;
 use crate::performers::panic_message;
+use crate::recorder::make_recorder_error;
 
 /// The Packs every Host has beside the ones its Plugins inserted:
 /// `runvil/subagents`, and `runvil/user`, which marks a prompt that needs
@@ -233,6 +236,30 @@ struct Made<'a> {
     id: &'a PackId,
     info: PackInfo,
     pack: Result<Arc<dyn Pack>, String>,
+    stage: PackStage,
+}
+
+/// Keep the actual refusal for the Engine. History gets only a fixed
+/// category: a Plugin's error may contain private configuration.
+#[derive(Clone, Copy)]
+enum PackStage {
+    Registration,
+    User,
+    Factory,
+    Ready,
+    Tools,
+}
+
+impl PackStage {
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::Registration => "installed_unavailable",
+            Self::User => "no_user",
+            Self::Factory => "creation_failed",
+            Self::Ready => "readiness_failed",
+            Self::Tools => "tools_panicked",
+        }
+    }
 }
 
 impl PackSet {
@@ -373,15 +400,16 @@ impl PackSet {
             .into_iter()
             .filter_map(|fqn| {
                 let installed = self.installed.get(fqn)?;
-                let pack = match &installed.binding {
-                    Err(reason) => Err(reason.clone()),
-                    Ok(_) if fqn == USER && !has_user => Err(NO_USER.to_owned()),
-                    Ok(binding) => new_pack(creation, binding, installed),
+                let (pack, stage) = match &installed.binding {
+                    Err(reason) => (Err(reason.clone()), PackStage::Registration),
+                    Ok(_) if fqn == USER && !has_user => (Err(NO_USER.to_owned()), PackStage::User),
+                    Ok(binding) => (new_pack(creation, binding, installed), PackStage::Factory),
                 };
                 Some(Made {
                     id: &installed.id,
                     info: installed.info,
                     pack,
+                    stage,
                 })
             })
             .collect();
@@ -554,6 +582,7 @@ async fn wait_ready(made: &mut [Made<'_>], cancel: &CancelHandle) -> bool {
                     %error,
                     "Pack will not be ready; this run treats it as unavailable"
                 );
+                made.stage = PackStage::Ready;
                 made.pack = Err(error.to_string());
             }
         })
@@ -584,6 +613,13 @@ fn tools_of(pack: &dyn Pack) -> Result<Vec<ToolInfo>, String> {
     }
 }
 
+/// Captured as the prelude is built, so inspection never has to call a
+/// Pack a second time or serialize its Lua source or native opener.
+struct PreludeKinds {
+    lua: bool,
+    native: bool,
+}
+
 /// One run's frozen snapshot of its Pack instances, roster, preludes, and
 /// tool catalog. It performs the run's renders and tool calls, and the
 /// instances drop with it.
@@ -593,6 +629,8 @@ pub(crate) struct RunPacks {
     pub(crate) roster: BTreeMap<PackId, RosterEntry>,
     pub(crate) catalog: ToolCatalog,
     pub(crate) preludes: Vec<Prelude>,
+    refusals: BTreeMap<&'static str, PackStage>,
+    prelude_kinds: Vec<PreludeKinds>,
     // Drop after the usable Packs and preludes. Pending calls also retain
     // their own parents through the loader's Pack handles.
     _plugins: PluginRuns,
@@ -617,9 +655,11 @@ impl RunPacks {
         let mut usable_infos: BTreeMap<&PackId, PackInfo> = BTreeMap::new();
         let mut usable: BTreeMap<PackId, Arc<dyn Pack>> = BTreeMap::new();
         let mut roster: BTreeMap<PackId, RosterEntry> = BTreeMap::new();
+        let mut refusals = BTreeMap::new();
 
-        for made in made {
+        for mut made in made {
             let entry = match made.pack.and_then(|pack| {
+                made.stage = PackStage::Tools;
                 let tools = tools_of(pack.as_ref())?;
                 Ok((pack, tools))
             }) {
@@ -636,7 +676,10 @@ impl RunPacks {
                         vendor: vendor.to_owned(),
                     }
                 }
-                Err(reason) => RosterEntry::Unavailable { reason },
+                Err(reason) => {
+                    refusals.insert(made.info.fqn, made.stage);
+                    RosterEntry::Unavailable { reason }
+                }
             };
             roster.insert(made.id.clone(), entry);
         }
@@ -649,7 +692,7 @@ impl RunPacks {
                 ToolCatalog::default()
             });
         let mut seen_preludes = BTreeSet::new();
-        let preludes = declared(prompt)
+        let (preludes, prelude_kinds) = declared(prompt)
             .into_iter()
             .filter(|Declared { entry, .. }| seen_preludes.insert(entry.id()))
             .filter_map(|Declared { entry, .. }| {
@@ -667,23 +710,109 @@ impl RunPacks {
                         }
                     }
                 });
-                match (native, info.prelude) {
-                    (None, None) => None,
-                    (None, Some(source)) => Some(Prelude::new(entry.id().clone(), source)),
-                    (Some(native), source) => Some(runvil_plugin::detail::with_native(
+                let kinds = PreludeKinds {
+                    lua: info.prelude.is_some(),
+                    native: native.is_some(),
+                };
+                let prelude = match (native, info.prelude) {
+                    (None, None) => return None,
+                    (None, Some(source)) => Prelude::new(entry.id().clone(), source),
+                    (Some(native), source) => runvil_plugin::detail::with_native(
                         Prelude::new(entry.id().clone(), source.unwrap_or_default()),
                         native,
-                    )),
-                }
+                    ),
+                };
+                Some((prelude, kinds))
             })
-            .collect();
+            .unzip();
         RunPacks {
             usable,
             roster,
             catalog,
             preludes,
+            refusals,
+            prelude_kinds,
             _plugins: plugins,
         }
+    }
+
+    /// Describe only the approved loads and the snapshot the Engine will
+    /// receive. A winning slot is the final binding, even if a Rust
+    /// installer replaced an earlier registration with the same name.
+    pub(crate) fn manifest(&self, set: &PluginSet) -> Result<Value, Error> {
+        let plugins = set.plugins().iter().enumerate().map(|(slot, plugin)| {
+            let kind = match plugin.source() {
+                PluginSource::Linked => "linked",
+                PluginSource::Library(_) => "library",
+                _ => "unknown",
+            };
+            let offered: Vec<_> = plugin.packs().iter().map(|info| info.fqn).collect();
+            let winning: Vec<_> = offered
+                .iter()
+                .copied()
+                .filter(|fqn| {
+                    matches!(
+                        set.packs.installed.get(fqn).map(|pack| &pack.binding),
+                        Some(Ok(PackBinding::Plugin(PluginSlot(winner)))) if *winner == slot
+                    )
+                })
+                .collect();
+            json!({
+                "slot": slot,
+                "kind": kind,
+                "name": plugin.name(),
+                "version": plugin.version(),
+                "abi": {"major": RV_API_MAJOR, "minor": RV_API_MINOR},
+                "offered": offered,
+                "winning": winning,
+            })
+        });
+        let installed: BTreeMap<_, _> = set.packs.entries().map(|pack| (&pack.id, pack)).collect();
+        let roster = self.roster.iter().map(|(id, entry)| {
+            let pack = installed.get(id);
+            let fqn = pack.map(|pack| pack.info.fqn);
+            let (kind, slot) = match pack.map(|pack| &pack.binding) {
+                Some(Ok(PackBinding::Builtin)) => ("builtin", None),
+                Some(Ok(PackBinding::Plugin(PluginSlot(slot)))) => ("plugin", Some(*slot)),
+                Some(Ok(PackBinding::Rust(_)) | Err(_)) => ("rust", None),
+                None => ("missing", None),
+            };
+            let reason = match entry {
+                RosterEntry::Usable { .. } => None,
+                RosterEntry::Unavailable { .. } => Some(
+                    fqn.and_then(|name| self.refusals.get(name))
+                        .map_or("not_installed", |stage| stage.refusal()),
+                ),
+            };
+            json!({
+                "id": id,
+                "fqn": fqn,
+                "kind": kind,
+                "plugin_slot": slot,
+                "available": reason.is_none(),
+                "reason": reason,
+            })
+        });
+        let preludes = self.preludes.iter().zip(&self.prelude_kinds).map(|(prelude, kinds)| {
+            json!({"pack": prelude.pack(), "lua": kinds.lua, "native": kinds.native})
+        });
+        let tools = self
+            .catalog
+            .tools()
+            .iter()
+            .map(|(_, info)| serde_json::to_value(info.as_ref()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(make_recorder_error)?;
+        Ok(Value::Object(
+            [
+                ("plugins".into(), plugins.collect()),
+                ("roster".into(), roster.collect()),
+                ("preludes".into(), preludes.collect()),
+                ("tools".into(), Value::Array(tools)),
+            ]
+            .into_iter()
+            .collect(),
+        ))
     }
 
     /// Calls `tool` on its Pack instance with `args`, lending it `origin`,
@@ -825,3 +954,123 @@ fn validated(pack: &PackId, tools: Vec<ToolInfo>, seen: &mut BTreeSet<ToolId>) -
 #[cfg(test)]
 #[path = "packs-tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod manifest_tests {
+    use runvil_plugin_sdk as sdk;
+
+    use super::*;
+
+    struct Linked;
+
+    impl sdk::Plugin for Linked {
+        const NAME: &'static str = "pair";
+        const VERSION: &'static str = "1.2";
+        const PACKS: &'static [sdk::PackInfo] = &[
+            sdk::PackInfo::new("vendor/extra"),
+            sdk::PackInfo::new("vendor/other"),
+        ];
+
+        fn load() -> Result<Self, sdk::Refusal> {
+            Ok(Self)
+        }
+    }
+
+    struct Extra;
+
+    impl Pack for Extra {
+        fn tools(&self) -> Vec<ToolInfo> {
+            let tool = ToolInfo::new("z", "unused", json!({"type": "object"}))
+                .with_pack("extra")
+                .with_wire_name("Z")
+                .with_output_schema(json!({"type": "string"}))
+                .with_destructive_hint(Some(false))
+                .with_survives_stop(true);
+            vec![
+                tool.clone(),
+                tool.clone().with_pack("outside"),
+                tool,
+                ToolInfo::new("a", "second", json!({})).with_pack("extra"),
+            ]
+        }
+
+        fn call<'a>(
+            &'a self,
+            _: ToolContext<'a>,
+            _: Value,
+        ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn manifest_uses_final_slots_and_validated_catalog_without_private_data() {
+        let (set, _) = PluginSet::builder()
+            .with_rust_plugin(|registry| {
+                registry.insert(PackInfo::new("vendor/extra"), |_: &PackId| {
+                    Ok(Arc::new(Extra) as Arc<dyn Pack>)
+                })?;
+                registry.insert(
+                    PackInfo::new("vendor/declared").prelude("private prelude"),
+                    |_: &PackId| Ok(Arc::new(Builtin) as Arc<dyn Pack>),
+                )?;
+                registry.insert_unavailable(
+                    PackInfo::new("vendor/disabled"),
+                    Error::from_text(ErrorCode::ToolOther, "private configuration"),
+                )
+            })
+            .with_plugin(sdk::entry::<Linked>)
+            .with_plugin(sdk::entry::<Linked>)
+            .build();
+        let source = "---\nname: demo\ndescription: d\nrunvil: 0\nuses: [vendor/declared]\n---\n\n## Only\n\nDone.\n";
+        let prompt = Prompt::parse(&|_: &str| Ok(source.to_owned()), "demo").unwrap();
+        let mut resources = HostResources::new();
+        resources
+            .provide("vendor/private", || unreachable!())
+            .unwrap();
+        let packs = set
+            .packs
+            .snapshot(
+                &prompt,
+                false,
+                &CancelHandle::new(),
+                &HostAttachments::new(set.plugins()),
+                &resources,
+                None,
+            )
+            .await
+            .unwrap();
+        let manifest = packs.manifest(&set).unwrap();
+        assert!(!manifest.to_string().contains("private"));
+        assert_eq!(
+            manifest["plugins"][0],
+            json!({
+                "slot": 0, "name": "pair", "version": "1.2", "kind": "linked",
+                "abi": {"major": RV_API_MAJOR, "minor": RV_API_MINOR},
+                "offered": ["vendor/extra", "vendor/other"], "winning": ["vendor/other"]
+            })
+        );
+        assert_eq!(manifest["plugins"][1]["winning"], json!([]));
+        let pack = |id: &str| {
+            manifest["roster"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|pack| pack["id"] == id)
+                .unwrap()
+        };
+        assert_eq!(pack("disabled")["reason"], "installed_unavailable");
+        assert_eq!(pack("extra")["kind"], "rust");
+        assert_eq!(pack("extra")["available"], true);
+        assert_eq!(pack("other")["plugin_slot"], 0);
+        assert_eq!(pack("other")["reason"], "creation_failed");
+        assert_eq!(pack("user")["kind"], "builtin");
+        assert_eq!(pack("user")["reason"], "no_user");
+        assert_eq!(
+            manifest["preludes"],
+            json!([{"pack":"declared","lua":true,"native":false}])
+        );
+        let tools = Extra.tools();
+        assert_eq!(manifest["tools"], json!([tools[0], tools[3]]));
+    }
+}

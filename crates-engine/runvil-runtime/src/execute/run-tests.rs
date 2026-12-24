@@ -87,19 +87,19 @@ fn binding() -> ModelBinding {
 #[test]
 fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
     let binding = binding();
+    let grab = ToolInfo::new("grab", "Grab a value", json!({ "type": "object" }))
+        .with_pack("adhoc")
+        .with_wire_name("grab");
     let effect = Effect::Chat {
         binding,
         messages: vec![Message::user("ask")],
         after: None,
-        tools: vec![Arc::new(
-            ToolInfo::new("grab", "Grab a value", json!({ "type": "object" }))
-                .with_pack("adhoc")
-                .with_wire_name("grab"),
-        )],
+        tools: vec![Arc::new(grab.clone())],
         round: Round {
             id: RoundId::new(3),
             origin: ReplyOrigin::Chat,
         },
+        frozen_tools: Some(json!({ "entry": "0.0", "static_set": [grab], "dynamic_set": [] })),
     };
     let record = effect.to_record();
     assert_eq!(

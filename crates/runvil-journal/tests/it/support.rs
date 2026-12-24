@@ -20,8 +20,8 @@ use runvil::model::{
     ModelInfo, ThinkingMode, ToolCall,
 };
 use runvil::packs::PackId;
-use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil::vfs::{Origin, VfsOp, VfsRef};
+use runvil::plugin::{Pack, PackInfo, PackRegistry, RenderContext, ToolContext};
+use runvil::vfs::{Op, Origin, Policy, Verdict, VfsOp, VfsPath, VfsRef};
 use runvil::{
     BoxFuture, Error, ErrorCode, Harness, Host, PromptFinder, RunControl, RunReport, RunSetup,
     Timestamp, ToolId, ToolInfo, ToolOutput,
@@ -179,6 +179,9 @@ pub(crate) struct Outcome {
     pub(crate) requests: Vec<Vec<String>>,
     pub(crate) nonces: Vec<String>,
     pub(crate) reads: usize,
+    pub(crate) catalogs: usize,
+    pub(crate) renders: usize,
+    pub(crate) sleeps: usize,
     pub(crate) bound: Vec<String>,
 }
 
@@ -247,7 +250,7 @@ impl Phase {
         let prompt = host.parse(PROMPT).unwrap();
         let setup = RunSetup {
             has_user: true,
-            ..RunSetup::new(tee.clone(), script.clone(), Clock { now: FIRST_START })
+            ..RunSetup::new(tee.clone(), script.clone(), script.clock(FIRST_START))
         };
         let harness = Harness::new(host, prompt, setup);
         Phase {
@@ -359,7 +362,7 @@ impl Phase {
         let script = Arc::new(script);
         let reads = Arc::new(AtomicUsize::new(0));
         let setup = session
-            .setup(script.clone(), Arc::new(Clock { now }))
+            .setup(script.clone(), Arc::new(script.clock(now)))
             .unwrap();
         let tee = Arc::new(Tee::new(Arc::clone(&setup.recorder), &script.noted));
         let setup = RunSetup {
@@ -379,6 +382,37 @@ impl Phase {
             script,
             reads,
         }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct FileProbe {
+    checks: Arc<Mutex<Vec<Op>>>,
+    operations: Arc<AtomicUsize>,
+}
+
+impl Policy for FileProbe {
+    fn check(&self, op: Op, _path: &VfsPath) -> Verdict {
+        self.checks.lock().unwrap().push(op);
+        Verdict::Allow
+    }
+}
+
+impl FileProbe {
+    pub(crate) fn mount(&self, files: VfsRef) -> VfsRef {
+        let operations = Arc::clone(&self.operations);
+        VfsRef::builder()
+            .mount("/", files)
+            .policy(self.clone())
+            .on_op(move |_| {
+                operations.fetch_add(1, Ordering::SeqCst);
+            })
+            .build()
+    }
+
+    pub(crate) fn assert_operations(&self, expected: &[Op]) {
+        assert_eq!(*self.checks.lock().unwrap(), expected);
+        assert_eq!(self.operations.load(Ordering::SeqCst), expected.len());
     }
 }
 
@@ -421,10 +455,7 @@ pub(crate) fn harness_of(session: &Session, source: &'static str) -> Result<Harn
     session.harness(packs, finder(source), setup)
 }
 
-pub(crate) async fn run_past_the_session(
-    session: &Session,
-    source: &'static str,
-) -> Result<RunReport, Error> {
+pub(crate) fn direct_harness(session: &Session, source: &'static str) -> Harness {
     let (packs, setup) = parts_of(session);
     let host = Host::builder(finder(source))
         .with_rust_plugin(move |registry| {
@@ -433,7 +464,7 @@ pub(crate) async fn run_past_the_session(
         })
         .build();
     let prompt = host.parse(PROMPT).unwrap();
-    within(Harness::new(host, prompt, setup).run()).await
+    Harness::new(host, prompt, setup)
 }
 
 pub(crate) async fn uninterrupted(
@@ -502,6 +533,9 @@ static FOLDERS: AtomicUsize = AtomicUsize::new(0);
 struct Script {
     catalog: Option<ModelCatalog>,
     listing: Duration,
+    catalogs: AtomicUsize,
+    renders: AtomicUsize,
+    sleeps: Arc<AtomicUsize>,
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<Vec<String>>>,
     nonces: Mutex<Vec<String>>,
@@ -529,6 +563,9 @@ impl Script {
         Script {
             catalog,
             listing: Duration::ZERO,
+            catalogs: AtomicUsize::new(0),
+            renders: AtomicUsize::new(0),
+            sleeps: Arc::new(AtomicUsize::new(0)),
             replies: Mutex::new(replies.iter().copied().collect::<VecDeque<_>>()),
             requests: Mutex::new(Vec::new()),
             nonces: Mutex::new(Vec::new()),
@@ -539,10 +576,18 @@ impl Script {
             noted: Arc::new(watch::Sender::new(false)),
         }
     }
+
+    fn clock(&self, now: Timestamp) -> Clock {
+        Clock {
+            now,
+            sleeps: Arc::clone(&self.sleeps),
+        }
+    }
 }
 
 impl InferenceBroker for Script {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        self.catalogs.fetch_add(1, Ordering::SeqCst);
         let catalog = self.catalog.clone();
         let listing = self.listing;
         Box::pin(async move {
@@ -633,6 +678,15 @@ struct Desk {
 impl Pack for Desk {
     fn tools(&self) -> Vec<ToolInfo> {
         Vec::from([self.read.clone()])
+    }
+
+    fn render<'a>(
+        &'a self,
+        _cx: RenderContext<'a>,
+        offered: Vec<ToolInfo>,
+    ) -> BoxFuture<'a, Result<Vec<ToolInfo>, Error>> {
+        self.script.renders.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Ok(offered) })
     }
 
     fn call<'a>(
@@ -799,10 +853,12 @@ impl RunRecorder for Null {
 
 struct Clock {
     now: Timestamp,
+    sleeps: Arc<AtomicUsize>,
 }
 
 impl Timer for Clock {
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        self.sleeps.fetch_add(1, Ordering::SeqCst);
         Box::pin(tokio::time::sleep(duration))
     }
 
@@ -891,7 +947,10 @@ fn calls(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
 fn with_args(tool: &str, ids: &[&str], args: &Value) -> Result<Box<Completion>, Error> {
     let calls = ids
         .iter()
-        .map(|id| ToolCall::from_parts(*id, tool, args.clone()))
+        .map(|id| {
+            ToolCall::from_parts(*id, tool, args.clone())
+                .map(|call| call.with_thought_signature(format!("signature-{id}")))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
 }
@@ -921,6 +980,9 @@ fn outcome(tee: &Tee, script: &Script, reads: &AtomicUsize) -> Outcome {
         requests: script.requests.lock().unwrap().clone(),
         nonces: script.nonces.lock().unwrap().clone(),
         reads: reads.load(Ordering::SeqCst),
+        catalogs: script.catalogs.load(Ordering::SeqCst),
+        renders: script.renders.load(Ordering::SeqCst),
+        sleeps: script.sleeps.load(Ordering::SeqCst),
         bound: script.bound.lock().unwrap().clone(),
     }
 }
@@ -975,7 +1037,7 @@ fn parts_of(session: &Session) -> (PackRegistry, RunSetup) {
     let script = Arc::new(Script::new(&[], &[MODEL]));
     let reads = Arc::new(AtomicUsize::new(0));
     let setup = session
-        .setup(script.clone(), Arc::new(Clock { now: LATER_START }))
+        .setup(script.clone(), Arc::new(script.clock(LATER_START)))
         .unwrap();
     let setup = RunSetup {
         has_user: true,

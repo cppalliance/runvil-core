@@ -1,12 +1,13 @@
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::iter;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use runvil::harness::{Record, RecordKind, RunId};
+use runvil::harness::{PromptSet, Record, RecordKind, RunId};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
@@ -14,9 +15,16 @@ use tokio::sync::Mutex;
 use crate::db::{Db, Stored, utf8};
 use crate::error::JournalError;
 use crate::inspect::{
-    MaterializedFiles, RunInfo, RunUsageReport, StoredRecord, materialize_records, summarize_usage,
+    MaterializedFiles, RunInfo, RunStatus, RunUsageReport, StoredRecord, summarize_usage,
 };
 use crate::session::{DbLock, Holder, LockFile, Resumed, Session, own};
+
+mod lineage;
+mod replay;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use lineage::validate_parent;
 
 /// Cutoff point in a prior run where a forked replay switches to live execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,16 +86,14 @@ impl Journal {
         let (opened, lock) = Self::prepare_async(path, true).await?.ok_or_else(|| {
             JournalError::Corrupt("journal path missing after creation".to_owned())
         })?;
-        let db = Db::open(&opened)?;
-        let writer = db.connect()?;
-        Ok(Journal {
-            db: Arc::new(Mutex::new(db)),
-            writer: Arc::new(DbLock::new(writer)),
-            lock,
+        spawn_blocking("open journal".to_owned(), move || {
+            Self::from_db(Db::open(&opened)?, lock)
         })
+        .await
     }
 
-    /// Opens an existing journal at `path` without creating files or tables.
+    /// Opens an existing journal at `path` for writing, upgrading older schemas.
+    /// Use [`Journal::open_read_only`] for inspection.
     ///
     /// # Errors
     ///
@@ -96,15 +102,59 @@ impl Journal {
         let Some((opened, lock)) = Self::prepare_async(path, false).await? else {
             return Ok(None);
         };
-        let Some(db) = Db::open_existing(&opened)? else {
-            return Ok(None);
-        };
+        spawn_blocking("open existing journal".to_owned(), move || {
+            Db::open_existing(&opened)?
+                .map(|db| Self::from_db(db, lock))
+                .transpose()
+        })
+        .await
+    }
+
+    /// Opens an existing journal for inspection without migrating its schema
+    /// or creating a writer lock. Returns `None` for a missing or empty file
+    /// or a database without the journal tables.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if the file cannot be inspected safely.
+    pub async fn open_read_only(path: &Path) -> Result<Option<Journal>, JournalError> {
+        let path = path.to_path_buf();
+        spawn_blocking("open read-only journal".to_owned(), move || {
+            Db::open_read_only(&path)?
+                .map(|db| {
+                    Self::from_db(
+                        db,
+                        LockFile {
+                            path: None,
+                            id: None,
+                        },
+                    )
+                })
+                .transpose()
+        })
+        .await
+    }
+
+    fn from_db(db: Db, lock: LockFile) -> Result<Journal, JournalError> {
+        // For inspection, connect shares the query-only connection. Even
+        // start(), which builds a Session infallibly, cannot insert a run.
         let writer = db.connect()?;
-        Ok(Some(Journal {
+        Ok(Journal {
             db: Arc::new(Mutex::new(db)),
             writer: Arc::new(DbLock::new(writer)),
             lock,
-        }))
+        })
+    }
+
+    fn require_writer(&self) -> Result<(), JournalError> {
+        // Writable files have a lock path; memory journals have a unique id.
+        if self.lock.path.is_none() && self.lock.id.is_none() {
+            return Err(JournalError::Io {
+                context: "journal opened read-only".to_owned(),
+                source: io::Error::from(io::ErrorKind::PermissionDenied),
+            });
+        }
+        Ok(())
     }
 
     async fn reader(&self) -> tokio::sync::MutexGuard<'_, Db> {
@@ -152,6 +202,55 @@ impl Journal {
         self.reader().await.run_info(run.get())
     }
 
+    /// Reads a run's archived setup and exact prompt sources. Older runs
+    /// without an archive return `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] for an unknown run or an unreadable archive.
+    pub async fn manifest(&self, run: RunId) -> Result<Option<Value>, JournalError> {
+        self.reader().await.manifest(run.get())
+    }
+
+    /// Returns the saved entry name and a text-only finder for this run.
+    /// Pass them to [`host.parse_with(&sources, &entry)`](runvil::Host::parse_with).
+    /// Names are exact keys, including names that look like paths. The finder
+    /// never falls back to the Host's finder or reads the original files.
+    ///
+    /// Checks the entire `prompts:` graph without running Lua or loading
+    /// Plugins. Use [`Self::manifest`] to inspect the raw text without parsing.
+    /// Runs predating source capture return `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] for an unknown run, an unreadable archive,
+    /// a parse error, a missing link or an unreachable source.
+    pub async fn prompt_sources(
+        &self,
+        run: RunId,
+    ) -> Result<Option<(String, PromptSet)>, JournalError> {
+        let Some(saved) = self.manifest(run).await? else {
+            return Ok(None);
+        };
+        let prompt = replay::source_graph(run.get(), &saved)?;
+        drop(saved);
+        let mut sources = PromptSet::new();
+        for file in iter::once(&prompt).chain(prompt.linked().map(AsRef::as_ref)) {
+            sources.insert(file.file(), file.source());
+        }
+        Ok(Some((prompt.file().to_owned(), sources)))
+    }
+
+    /// Reads files saved at finalization, using the clean cutoff for a pause.
+    /// Returns `None` for an unfinished run or a legacy run without a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] for an unknown run or an unreadable snapshot.
+    pub async fn outputs(&self, run: RunId) -> Result<Option<MaterializedFiles>, JournalError> {
+        self.reader().await.outputs(run.get())
+    }
+
     /// Reconstructs every prompt store and virtual tool filesystem from `run`'s
     /// recorded `Vfs` effects up to `up_to_seq` (exclusive record count, or the
     /// entire run when `None`).
@@ -165,7 +264,7 @@ impl Journal {
         up_to_seq: Option<usize>,
     ) -> Result<MaterializedFiles, JournalError> {
         let records = self.records(run).await?;
-        Ok(materialize_records(&records, up_to_seq))
+        MaterializedFiles::from_records(&records, up_to_seq)
     }
 
     /// Returns all records stored for `run`.
@@ -246,20 +345,54 @@ impl Journal {
             .find_event(run.get(), task_id, kind, pick)
     }
 
-    /// Marks `run` as failed with `reason`.
+    /// Marks `run` as failed with `reason` and attempts a checkpoint.
+    /// A pinned reader leaves the failure committed. Call [`Journal::checkpoint`]
+    /// before copying just the database file.
     ///
     /// # Errors
     ///
     /// Returns [`JournalError`] if the lock cannot be acquired, `run` is unknown, or updating fails.
     pub async fn abandon(&self, run: RunId, reason: &str) -> Result<(), JournalError> {
+        let reason = reason.to_owned();
+        self.write_and_checkpoint(move |db| {
+            db.run(run.get())?;
+            db.end(run.get(), "failed", &reason, None)
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Retries truncation of the journal's write-ahead log. Returns `false`
+    /// when SQLite is busy, for example while an older reader pins the log.
+    /// A standalone copy also requires writers to stay idle during the copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] if ownership or the checkpoint fails.
+    pub async fn checkpoint(&self) -> Result<bool, JournalError> {
+        self.write_and_checkpoint(|_| Ok(())).await
+    }
+
+    async fn write_and_checkpoint(
+        &self,
+        write: impl FnOnce(&mut Db) -> Result<(), JournalError> + Send + 'static,
+    ) -> Result<bool, JournalError> {
+        self.require_writer()?;
         self.writer.settled().await;
-        let _owned = own(self.lock.clone()).await?;
-        let mut db = self.db.lock().await;
-        db.run(run.get())?;
-        db.end(run.get(), "failed", reason, None)
+        let owned = own(self.lock.clone()).await?;
+        let writer = Arc::clone(&self.writer);
+        spawn_blocking("checkpoint journal".to_owned(), move || {
+            // Dropping the async caller cannot release the lease early.
+            let _owned = owned;
+            let mut db = writer.blocking_lock();
+            write(&mut db)?;
+            db.checkpoint()
+        })
+        .await
     }
 
     /// Creates a new recording session for `launch`.
+    /// On a read-only journal the recorder refuses to begin the run.
     #[must_use]
     pub fn start(&self, launch: Launch) -> Session {
         Session::new(Arc::clone(&self.writer), self.lock.clone(), launch, None)
@@ -271,6 +404,7 @@ impl Journal {
     ///
     /// Returns [`JournalError`] if the lock cannot be acquired, `run` is unknown or ended, or stored rows are corrupt.
     pub async fn resume(&self, run: RunId) -> Result<Session, JournalError> {
+        self.require_writer()?;
         self.writer.settled().await;
         let _reading = own(self.lock.clone()).await?;
         let mut db = self.db.lock().await;
@@ -281,17 +415,15 @@ impl Journal {
         let seed = row.seed()?;
         let records = db.records(row.id)?;
         let stops = db.stops(row.id)?;
+        let manifest = db.manifest(row.id)?;
         drop(db);
-        if let Some(stop) = stops
-            .iter()
-            .find(|stop| usize::try_from(stop.after).map_or(true, |after| after > records.len()))
-        {
-            return Err(JournalError::Corrupt(format!(
-                "expected a stop after at most the run's {} records, found one after record {}",
-                records.len(),
-                stop.after
-            )));
-        }
+        replay::validate_setup(
+            row.id,
+            manifest.as_ref(),
+            !records.is_empty() || !stops.is_empty(),
+        )?;
+        replay::validate_cut(&row, &records, &stops, None)?;
+        replay::validate_pairs(row.id, &records, records.len(), RunStatus::Running)?;
         Ok(Session::new(
             Arc::clone(&self.writer),
             self.lock.clone(),
@@ -303,6 +435,7 @@ impl Journal {
                 seed,
                 records,
                 stops,
+                manifest,
             }),
         ))
     }
@@ -325,23 +458,34 @@ impl Journal {
         point: ForkPoint,
         launch_override: Option<Launch>,
     ) -> Result<Session, JournalError> {
+        self.require_writer()?;
         self.writer.settled().await;
         let _reading = own(self.lock.clone()).await?;
         let mut db = self.db.lock().await;
         let row = db.run(parent.get())?;
         let seed = row.seed()?;
+        let status = if row.ended {
+            db.run_info(row.id)?.status
+        } else {
+            RunStatus::Running
+        };
         let mut records = db.records(row.id)?;
         let stops = db.stops(row.id)?;
+        let manifest = db.manifest(row.id)?;
         drop(db);
 
-        let prefix_len = resolve_fork_point(row.id, &records, row.paused_at_seq, &point)?;
+        let prefix_len = resolve_fork_point(row.id, &records, status, row.paused_at_seq, &point)?;
+        replay::validate_setup(row.id, manifest.as_ref(), prefix_len != 0)?;
+        replay::validate_cut(&row, &records, &stops, Some(prefix_len))?;
+        replay::validate_pairs(row.id, &records, prefix_len, status)?;
+        let manifest = lineage::for_fork(&row, &records, &stops, manifest, &point, prefix_len)?;
         records.truncate(prefix_len);
         let prefix_limit = u64::try_from(prefix_len).unwrap_or(u64::MAX);
         let prefix_stops = stops
             .into_iter()
             .filter(|stop| stop.after < prefix_limit)
             .collect::<Vec<_>>();
-        let launch = launch_override.unwrap_or(row.launch);
+        let launch = replay::fork_launch(row.launch, launch_override, prefix_len)?;
 
         Ok(Session::new(
             Arc::clone(&self.writer),
@@ -354,6 +498,7 @@ impl Journal {
                 seed,
                 records,
                 stops: prefix_stops,
+                manifest: Some(manifest),
             }),
         ))
     }
@@ -363,17 +508,10 @@ impl Journal {
         create: bool,
     ) -> Result<Option<(PathBuf, LockFile)>, JournalError> {
         let owned = path.to_path_buf();
-        let Ok(runtime) = Handle::try_current() else {
-            // lint-allow(blocking-transitive): fallback only runs when no Tokio runtime is active
-            return Self::prepare(&owned, create);
-        };
-        runtime
-            .spawn_blocking(move || Self::prepare(&owned, create))
-            .await
-            .map_err(|source| JournalError::Io {
-                context: format!("prepare {}", path.display()),
-                source: io::Error::other(source),
-            })?
+        spawn_blocking(format!("prepare {}", path.display()), move || {
+            Self::prepare(&owned, create)
+        })
+        .await
     }
 
     fn prepare(path: &Path, create: bool) -> Result<Option<(PathBuf, LockFile)>, JournalError> {
@@ -406,6 +544,36 @@ impl Journal {
         };
         Ok(Some((opened, lock)))
     }
+}
+
+async fn spawn_blocking<T: Send + 'static>(
+    context: String,
+    work: impl FnOnce() -> Result<T, JournalError> + Send + 'static,
+) -> Result<T, JournalError> {
+    if let Ok(runtime) = Handle::try_current() {
+        return runtime
+            .spawn_blocking(work)
+            .await
+            .map_err(|source| JournalError::Io {
+                context,
+                source: io::Error::other(source),
+            })?;
+    }
+    // A Host can also drive the journal on a non-Tokio executor.
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            // Only a canceled caller can close this receiver.
+            let _ = send.send(work());
+        })
+        .map_err(|source| JournalError::Io {
+            context: context.clone(),
+            source,
+        })?;
+    receive.await.map_err(|source| JournalError::Io {
+        context,
+        source: io::Error::other(source),
+    })?
 }
 
 #[cfg(unix)]
@@ -460,29 +628,30 @@ fn resolve(path: &Path, create: bool) -> Result<Option<PathBuf>, JournalError> {
 fn resolve_fork_point(
     run_id: i64,
     records: &[Stored],
+    status: RunStatus,
     paused_at_seq: Option<u64>,
     point: &ForkPoint,
 ) -> Result<usize, JournalError> {
+    // Only an explicit restart can ignore a lost pause boundary. Treating
+    // a missing marker as the end could replay the cancellation tail.
+    if matches!(point, ForkPoint::Record(0)) {
+        return Ok(0);
+    }
+    let clean = match (status, paused_at_seq) {
+        (RunStatus::Paused, Some(seq)) => usize::try_from(seq)
+            .ok()
+            .filter(|&cut| cut <= records.len()),
+        (RunStatus::Paused, None) | (_, Some(_)) => None,
+        (_, None) => Some(records.len()),
+    }
+    .ok_or_else(|| {
+        JournalError::Corrupt(format!(
+            "run {run_id} has an invalid pause cutoff; nearest safe position: 0"
+        ))
+    })?;
     match point {
-        ForkPoint::PauseOrEnd => {
-            let cutoff = paused_at_seq
-                .and_then(|seq| usize::try_from(seq).ok())
-                .unwrap_or(records.len())
-                .min(records.len());
-            Ok(cutoff)
-        }
-        ForkPoint::Record(count) => {
-            if *count > records.len() {
-                return Err(JournalError::ForkPointNotFound {
-                    run: run_id,
-                    detail: format!(
-                        "record offset {count} exceeds run length of {} records",
-                        records.len()
-                    ),
-                });
-            }
-            Ok(*count)
-        }
+        ForkPoint::PauseOrEnd => Ok(clean),
+        ForkPoint::Record(count) => Ok(*count),
         ForkPoint::BeforeSection {
             section,
             task_id,

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,31 +9,35 @@ use std::time::Duration;
 use runvil::effect::Round;
 use runvil::event::Event;
 use runvil::harness::{
-    FindTextPrompt, InferenceBroker, OfflineBroker, PieceSink, Record, RecordKind, RunId, RunMeta,
-    Timer,
+    FindTextPrompt, InferenceBroker, LiveServices, PieceSink, PromptSet, Record, RecordKind, RunId,
+    RunMeta, Timer,
 };
 use runvil::metrics::{CallMetrics, ClientTiming, Usage};
 use runvil::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode,
+    ModelInfo, ModelRole, ThinkingMode,
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackFactory, PackInfo, ToolContext};
 use runvil::{
-    BoxFuture, Error, ErrorCode, Harness, Host, PluginSet, Timestamp, ToolId, ToolInfo, ToolOutput,
+    BoxFuture, Error, ErrorCode, Harness, Host, PluginSet, RunSetup, Timestamp, ToolId, ToolInfo,
+    ToolOutput,
 };
 use runvil_journal::{
     ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, Session, StopCondition,
     section_timeline,
 };
 use serde_json::{Value, json};
-use tokio::sync::Barrier;
+use tokio::sync::{Barrier, Notify};
 use tokio::time::timeout;
 
-use crate::support::{MODEL, journal_path, remove};
+use crate::support::{MODEL, OTHER_MODEL, journal_path, remove};
+
+mod files;
 
 struct CountingBroker {
     calls: Arc<AtomicUsize>,
+    catalogs: AtomicUsize,
 }
 
 impl CountingBroker {
@@ -41,22 +46,29 @@ impl CountingBroker {
         (
             Arc::new(Self {
                 calls: Arc::clone(&calls),
+                catalogs: AtomicUsize::new(0),
             }),
             calls,
         )
     }
 }
 
-impl InferenceBroker for CountingBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        let window = NonZeroU32::new(131_072).unwrap();
-        let catalog = ModelCatalog::new([ModelInfo::new(
-            ModelId::gateway(MODEL).unwrap(),
+fn two_models() -> Result<ModelCatalog, Error> {
+    let window = NonZeroU32::new(131_072).unwrap();
+    ModelCatalog::new([MODEL, OTHER_MODEL].map(|name| {
+        ModelInfo::new(
+            ModelId::gateway(name).unwrap(),
             "stub",
             window,
             ThinkingMode::Never,
-        )]);
-        Box::pin(async move { catalog })
+        )
+    }))
+}
+
+impl InferenceBroker for CountingBroker {
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        self.catalogs.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(two_models()))
     }
 
     fn supports_streaming(&self) -> bool {
@@ -65,7 +77,7 @@ impl InferenceBroker for CountingBroker {
 
     fn chat(
         &self,
-        _binding: ModelBinding,
+        binding: ModelBinding,
         messages: Vec<Message>,
         _tools: Vec<Arc<ToolInfo>>,
         _options: CompletionOptions,
@@ -73,13 +85,14 @@ impl InferenceBroker for CountingBroker {
         _on_piece: Option<PieceSink>,
     ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let model = binding.id().name().to_owned();
         let prompt_hint = messages
             .last()
             .map(|msg| msg.content().to_owned())
             .unwrap_or_default();
         Box::pin(async move {
             let reply = format!("reply-{n}:{prompt_hint}");
-            Completion::from_result(CompletionResult::Text(reply), MODEL).map(Box::new)
+            Completion::from_result(CompletionResult::Text(reply), model).map(Box::new)
         })
     }
 }
@@ -109,6 +122,7 @@ impl PackFactory for EchoFactory {
     fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
         Ok(Arc::new(EchoPack {
             calls: Arc::clone(&self.calls),
+            sequence: AtomicUsize::new(0),
             barrier: Arc::clone(&self.barrier),
             info: echo_tool(id)?,
         }))
@@ -136,6 +150,7 @@ fn echo_tool(id: &PackId) -> Result<ToolInfo, Error> {
 
 struct EchoPack {
     calls: Arc<AtomicUsize>,
+    sequence: AtomicUsize,
     barrier: Arc<Barrier>,
     info: ToolInfo,
 }
@@ -150,9 +165,12 @@ impl Pack for EchoPack {
         _cx: ToolContext<'a>,
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let n = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         Box::pin(async move {
-            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-            self.barrier.wait().await;
+            if n == 1 {
+                self.barrier.wait().await;
+            }
             let val = args["v"].as_str().unwrap_or("");
             Ok(ToolOutput::trusted(format!("echo-{n}:{val}")))
         })
@@ -169,6 +187,60 @@ impl Timer for FixedTimer {
     fn now(&self) -> Timestamp {
         Timestamp::from_unix_millis(1_700_000_000_000)
     }
+}
+
+fn program(name: &str, source: &str, setup: RunSetup) -> Harness {
+    let host = Host::builder(FindTextPrompt::new(name, source)).build();
+    let parsed = host.parse(name).unwrap();
+    Harness::new(host, parsed, setup)
+}
+
+fn pipeline(setup: RunSetup) -> Harness {
+    program("pipe.md", THREE_STEP_PIPELINE, setup)
+}
+
+async fn replay_complete(journal: &Journal, parent: RunId) -> RunId {
+    let manifest = journal.manifest(parent).await.unwrap().unwrap();
+    assert_eq!(manifest["ready"], true);
+    let mut sources = PromptSet::new();
+    for (name, text) in manifest["sources"].as_object().unwrap() {
+        sources.insert(name, text.as_str().unwrap());
+    }
+    let host = Host::builder(Arc::new(sources)).build();
+    let prompt = host.parse(manifest["entry"].as_str().unwrap()).unwrap();
+    let replay = journal
+        .fork(parent, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    let observer = Arc::new(RecordingObserver::default());
+    replay.set_observer(observer.clone());
+    let (broker, calls) = CountingBroker::new();
+    let setup = replay.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
+    let report = Harness::new(host, prompt, setup).run().await.unwrap();
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let original = journal.run_info(parent).await.unwrap();
+    assert_eq!(Some(report.result.unwrap()), original.result);
+    let child = report.run_id;
+    let info = journal.run_info(child).await.unwrap();
+    assert_eq!(info.parent_run_id, Some(parent));
+    assert_eq!(info.record_count, original.record_count);
+    assert_eq!(
+        info.replayed_records,
+        u64::try_from(original.record_count).unwrap()
+    );
+    assert_eq!(
+        journal.stored_records(child).await.unwrap(),
+        journal.stored_records(parent).await.unwrap()
+    );
+    assert_eq!(
+        journal.outputs(child).await.unwrap(),
+        journal.outputs(parent).await.unwrap()
+    );
+    let seen = observer.seen.lock().unwrap();
+    assert_eq!(seen.len(), original.record_count);
+    assert!(seen.iter().all(|(_, _, replayed, _)| *replayed));
+    child
 }
 
 type ObservedRow = (u64, String, bool, Option<String>);
@@ -284,15 +356,7 @@ async fn stop_before_and_after_section_halt_before_next_llm_call() {
 
     let (broker, llm_calls) = CountingBroker::new();
     let setup = first_session.setup(broker, Arc::new(FixedTimer)).unwrap();
-    let wrap_first = first_session.clone();
-    let host = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |registry| wrap_first.wrap_packs(registry))
-        .build();
-    let parsed = host.parse("pipe.md").unwrap();
-    let harness = Harness::new(host, parsed, setup);
-    first_session.bind_control(harness.control()).unwrap();
-
-    let report = harness.run().await.unwrap();
+    let report = pipeline(setup).run().await.unwrap();
     assert!(report.result.is_err());
     assert_eq!(llm_calls.load(Ordering::SeqCst), 2);
     let hit = first_session
@@ -324,17 +388,7 @@ async fn stop_before_and_after_section_halt_before_next_llm_call() {
     let second_setup = second_session
         .setup(second_broker, Arc::new(FixedTimer))
         .unwrap();
-    let wrap_second = second_session.clone();
-    let second_host = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |registry| wrap_second.wrap_packs(registry))
-        .build();
-    let second_parsed = second_host.parse("pipe.md").unwrap();
-    let second_harness = Harness::new(second_host, second_parsed, second_setup);
-    second_session
-        .bind_control(second_harness.control())
-        .unwrap();
-
-    let second_report = second_harness.run().await.unwrap();
+    let second_report = pipeline(second_setup).run().await.unwrap();
     assert!(second_report.result.is_err());
     assert_eq!(second_calls.load(Ordering::SeqCst), 1);
     let second_hit = second_session
@@ -365,15 +419,7 @@ async fn fanout_task_filter_breakpoint_targets_specific_arm() {
 
     let (broker, _llm_calls) = CountingBroker::new();
     let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
-    let wrap = session.clone();
-    let host = Host::builder(FindTextPrompt::new("fan.md", FANOUT_PROMPT))
-        .with_rust_plugin(move |registry| wrap.wrap_packs(registry))
-        .build();
-    let parsed = host.parse("fan.md").unwrap();
-    let harness = Harness::new(host, parsed, setup);
-    session.bind_control(harness.control()).unwrap();
-
-    let report = harness.run().await.unwrap();
+    let report = program("fan.md", FANOUT_PROMPT, setup).run().await.unwrap();
     assert!(report.result.is_err());
     let hit = session
         .breakpoint_hit()
@@ -412,14 +458,8 @@ async fn shared_host_records_and_replays_concurrent_sessions_independently() {
         let setup = session
             .setup(CountingBroker::new().0, Arc::new(FixedTimer))
             .unwrap();
-        assert!(setup.pack_wrapper.is_none());
-        let harness = Harness::new(
-            Arc::clone(&host),
-            Arc::clone(&prompt),
-            setup.pack_wrapper(session.pack_wrapper()),
-        );
-        session.bind_control(harness.control()).unwrap();
-        harness.run()
+        assert!(setup.history.is_some());
+        Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup).run()
     };
     let left = Journal::open(Path::new(":memory:")).await.unwrap();
     let right = Journal::open(Path::new(":memory:")).await.unwrap();
@@ -435,7 +475,7 @@ async fn shared_host_records_and_replays_concurrent_sessions_independently() {
     for (journal, report, text) in [(left, first, "left"), (right, second, "right")] {
         let report = report.unwrap();
         let output = report.result.unwrap();
-        assert!(output.ends_with(&format!(":{text}")));
+        assert_eq!(output, format!("echo-1:{text}"));
         let records = journal.records(report.run_id).await.unwrap();
         let answers = records
             .iter()
@@ -456,9 +496,139 @@ async fn shared_host_records_and_replays_concurrent_sessions_independently() {
     }
 }
 
+#[derive(Default)]
+struct SecondAnswer(Notify);
+
+impl RecordObserver for SecondAnswer {
+    fn on_record(&self, _: RunId, _: u64, record: &Record, _: Option<&Event>, replayed: bool) {
+        if !replayed && record.payload["ToolCall"]["Ok"]["text"] == "echo-2:same" {
+            self.0.notify_one();
+        }
+    }
+}
+
+// The Host knows this Pack's private sequence cannot be restored by replaying answers.
+#[derive(Default)]
+struct RefuseFreshCounter(AtomicUsize);
+
+impl LiveServices for RefuseFreshCounter {
+    fn prepare<'a>(
+        &'a self,
+        model: Option<&'a ModelId>,
+        tool: Option<&'a ToolId>,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        assert!(model.is_none());
+        assert_eq!(tool.unwrap().to_string(), "echo/say");
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(Error::unavailable()) })
+    }
+}
+
 #[tokio::test]
-async fn wrap_packs_wraps_previously_registered_plugins_and_records_tool_calls() {
-    let path = journal_path("debug_wrap_packs");
+async fn parallel_identical_calls_pause_together_and_replay_before_a_stateful_call_is_refused() {
+    let source = r"---
+name: tool
+description: Two identical calls to a private counter
+runvil: 0
+uses: [acme/echo]
+---
+
+## Main
+
+```lua
+local replies = tasks.fanout('../Worker', { 'same', 'same' })
+local ok = pcall(tools.call, 'echo/say', { v = 'new' })
+return replies[1].text .. '|' .. replies[2].text .. '|' .. tostring(ok)
+```
+
+## Worker
+
+```lua
+return tools.call('echo/say', { v = item })
+```
+";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let session = journal.start(echo_launch("unused"));
+    session.set_stop_condition(StopCondition::NextEffect { task_id: None });
+    let second = Arc::new(SecondAnswer::default());
+    session.set_observer(second.clone());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first = Arc::new(Barrier::new(2));
+    let factory = EchoFactory {
+        calls: Arc::clone(&calls),
+        barrier: Arc::clone(&first),
+    };
+    let host = Host::builder(FindTextPrompt::new("tool.md", source))
+        .with_rust_plugin(move |registry| registry.insert(PackInfo::new("acme/echo"), factory))
+        .build();
+    let prompt = host.parse("tool.md").unwrap();
+    let (broker, chats) = CountingBroker::new();
+    let setup = session.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
+    let harness = Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup);
+    let report = timeout(Duration::from_secs(10), async {
+        let release = async {
+            second.0.notified().await;
+            assert!(session.breakpoint_hit().is_none());
+            first.wait().await;
+        };
+        tokio::join!(harness.run(), release).0.unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(report.result.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let hit = session.breakpoint_hit().unwrap();
+    let records = journal.records(report.run_id).await.unwrap();
+    let cut = usize::try_from(hit.pause_seq).unwrap();
+    let tool_ids = |kind| {
+        records[..cut]
+            .iter()
+            .filter(|r| r.kind == kind && r.payload.get("ToolCall").is_some())
+            .map(|r| r.effect_id.unwrap())
+            .collect::<Vec<_>>()
+    };
+    let issued = tool_ids(RecordKind::Effect);
+    assert_eq!(issued.len(), 2);
+    assert_eq!(tool_ids(RecordKind::Answer), [issued[1], issued[0]]);
+    assert_eq!(records[cut - 1].effect_id, Some(issued[0]));
+    assert_eq!(
+        records[cut - 1].payload["ToolCall"]["Ok"]["text"],
+        "echo-1:same"
+    );
+    let fork = journal
+        .fork(report.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    assert_eq!(fork.replayed_prefix_len(), cut);
+    let guard = Arc::new(RefuseFreshCounter::default());
+    let setup = fork
+        .setup(broker.clone(), Arc::new(FixedTimer))
+        .unwrap()
+        .live_services(guard.clone());
+    let replay = timeout(
+        Duration::from_secs(10),
+        Harness::new(host, prompt, setup).run(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(replay.result.unwrap(), "echo-1:same|echo-2:same|false");
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(chats.load(Ordering::SeqCst), 0);
+    assert_eq!(guard.0.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let child = journal.records(replay.run_id).await.unwrap();
+    assert_eq!(child[..cut], records[..cut]);
+    assert!(
+        child[cut..]
+            .iter()
+            .any(|r| r.payload.pointer("/ToolCall/Err").is_some())
+    );
+}
+
+#[tokio::test]
+async fn an_installed_pack_keeps_its_help_and_archives_its_catalog_and_calls() {
+    let path = journal_path("debug_pack_catalog");
     let journal = Journal::open(&path).await.unwrap();
     let session = journal.start(echo_launch("hi"));
     let tool_calls = Arc::new(AtomicUsize::new(0));
@@ -466,10 +636,8 @@ async fn wrap_packs_wraps_previously_registered_plugins_and_records_tool_calls()
         calls: Arc::clone(&tool_calls),
         barrier: Arc::new(Barrier::new(1)),
     };
-    let wrap = session.clone();
     let host = Host::builder(FindTextPrompt::new("tool.md", ECHO))
         .with_rust_plugin(move |registry| registry.insert(PackInfo::new("acme/echo"), factory))
-        .with_rust_plugin(move |registry| wrap.wrap_packs(registry))
         .build();
     assert!(
         host.help(&["echo".into()])
@@ -484,18 +652,45 @@ async fn wrap_packs_wraps_previously_registered_plugins_and_records_tool_calls()
     let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
     let parsed = host.parse("tool.md").unwrap();
     let harness = Harness::new(host, parsed, setup);
-    session.bind_control(harness.control()).unwrap();
-
     let report = harness.run().await.unwrap();
     assert_eq!(report.result.unwrap(), "echo-1:hi");
     assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
 
-    let records = journal.records(report.run_id).await.unwrap();
-    assert!(
-        records
-            .iter()
-            .any(|r| r.kind == RecordKind::Answer && r.payload.get("ToolCall").is_some())
-    );
+    let manifest = journal.manifest(report.run_id).await.unwrap().unwrap();
+    assert_eq!(manifest["sources"], json!({"tool.md": ECHO}));
+    let pack = manifest["packs"]["roster"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pack| pack["fqn"] == "acme/echo")
+        .unwrap();
+    assert_eq!(pack["id"], "echo");
+    assert_eq!(pack["kind"], "rust");
+    assert_eq!(pack["available"], true);
+    let tool = manifest["packs"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|info| info["pack"] == pack["id"] && info["name"] == "say")
+        .unwrap();
+    assert_eq!(tool["description"], "Echo the input");
+    assert_eq!(tool["input_schema"]["properties"]["v"]["type"], "string");
+    let records = journal.stored_records(report.run_id).await.unwrap();
+    let request = records
+        .iter()
+        .find(|r| r.record.kind == RecordKind::Effect && r.record.payload.get("ToolCall").is_some())
+        .unwrap();
+    let call = &request.answer.as_ref().unwrap()["ToolCall"];
+    assert_eq!(call["tool"], "echo/say");
+    assert_eq!(call["args"], json!({"v":"hi"}));
+    let answer = records
+        .iter()
+        .find(|r| {
+            r.record.kind == RecordKind::Answer && r.record.effect_id == request.record.effect_id
+        })
+        .unwrap();
+    assert!(answer.answer.is_some());
+    assert_eq!(answer.record.payload["ToolCall"]["Ok"]["text"], "echo-1:hi");
 
     drop(session);
     drop(journal);
@@ -527,11 +722,7 @@ store.write("msg", "hello")
 return "done"
 ```
 "#;
-    let host = Host::builder(FindTextPrompt::new("store.md", source)).build();
-    let parsed = host.parse("store.md").unwrap();
-    let harness = Harness::new(host, parsed, setup);
-    session.bind_control(harness.control()).unwrap();
-    let report = harness.run().await.unwrap();
+    let report = program("store.md", source, setup).run().await.unwrap();
     assert!(report.result.is_err());
     let hit = session.breakpoint_hit().expect("write should pause");
     assert!(
@@ -557,15 +748,7 @@ async fn next_effect_breakpoint_stops_after_first_live_answer() {
 
     let (broker, llm_calls) = CountingBroker::new();
     let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
-    let wrap = session.clone();
-    let host = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |registry| wrap.wrap_packs(registry))
-        .build();
-    let parsed = host.parse("pipe.md").unwrap();
-    let harness = Harness::new(host, parsed, setup);
-    session.bind_control(harness.control()).unwrap();
-
-    let report = harness.run().await.unwrap();
+    let report = pipeline(setup).run().await.unwrap();
     assert!(report.result.is_err());
     assert_eq!(llm_calls.load(Ordering::SeqCst), 1);
     let hit = session.breakpoint_hit().expect("first effect should pause");
@@ -588,20 +771,23 @@ async fn fork_replays_steps_1_and_2_then_runs_edited_step_3_live() {
         model: None,
     });
     let (broker1, calls1) = CountingBroker::new();
-    let setup1 = session1.setup(broker1, Arc::new(FixedTimer)).unwrap();
-    let wrap1 = session1.clone();
-    let host1 = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |registry| wrap1.wrap_packs(registry))
-        .build();
-    let parsed1 = host1.parse("pipe.md").unwrap();
-    let harness1 = Harness::new(host1, parsed1, setup1);
-    session1.bind_control(harness1.control()).unwrap();
-
-    let report1 = harness1.run().await.unwrap();
+    let setup1 = session1
+        .setup(broker1.clone(), Arc::new(FixedTimer))
+        .unwrap();
+    let report1 = pipeline(setup1).run().await.unwrap();
     let out1 = report1.result.unwrap();
+    assert_eq!(broker1.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(calls1.load(Ordering::SeqCst), 3);
     assert!(out1.contains("s3:"), "{out1}");
     let run1_records = journal.records(report1.run_id).await.unwrap();
+    let parent_manifest = journal.manifest(report1.run_id).await.unwrap().unwrap();
+    assert_eq!(
+        parent_manifest["sources"],
+        json!({"pipe.md": THREE_STEP_PIPELINE})
+    );
+    let replay = replay_complete(&journal, report1.run_id).await;
+    let usage = journal.usage_report(replay, None, None).await.unwrap();
+    assert_eq!((usage.replayed_calls, usage.live_calls), (3, 0));
 
     // Now edit Step3 so it reads both Step1 and Step2 store files and sends a new prompt.
     let edited_pipeline = "\
@@ -655,40 +841,156 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
     session2.set_observer(Arc::clone(&observer2) as Arc<dyn RecordObserver>);
 
     let (broker2, calls2) = CountingBroker::new();
-    let setup2 = session2.setup(broker2, Arc::new(FixedTimer)).unwrap();
-    let wrap2 = session2.clone();
-    let host2 = Host::builder(FindTextPrompt::new("pipe.md", edited_pipeline))
-        .with_rust_plugin(move |registry| wrap2.wrap_packs(registry))
-        .build();
-    let parsed2 = host2.parse("pipe.md").unwrap();
-    let harness2 = Harness::new(host2, parsed2, setup2);
-    session2.bind_control(harness2.control()).unwrap();
-
-    let report2 = harness2.run().await.unwrap();
+    let setup2 = session2
+        .setup(broker2.clone(), Arc::new(FixedTimer))
+        .unwrap();
+    let report2 = program("pipe.md", edited_pipeline, setup2)
+        .run()
+        .await
+        .unwrap();
     let out2 = report2.result.unwrap();
     assert_ne!(report2.run_id, report1.run_id);
+    assert_eq!(broker2.catalogs.load(Ordering::SeqCst), 0);
     assert_eq!(calls2.load(Ordering::SeqCst), 1);
     assert_eq!(out2, "reply-1:s1|reply-2:s2:reply-1:s1|reply-1:EDITED-s3");
 
     // Observer saw replayed prefix records followed by live records.
     {
         let seen = observer2.seen.lock().unwrap();
-        assert!(seen.iter().any(|(_, _, replayed, _)| *replayed));
-        assert!(seen.iter().any(|(_, _, replayed, _)| !*replayed));
+        let cut = session2.replayed_prefix_len();
+        assert!(cut > 0 && cut < seen.len());
+        for (i, (seq, _, replayed, _)) in seen.iter().enumerate() {
+            assert_eq!((*seq, *replayed), (u64::try_from(i).unwrap(), i < cut));
+        }
     }
 
     // Run 1 stays immutable; Run 2 holds the full self-contained trace.
     assert_eq!(journal.records(report1.run_id).await.unwrap(), run1_records);
+    assert_eq!(
+        journal.manifest(report1.run_id).await.unwrap().unwrap(),
+        parent_manifest
+    );
+    let child_manifest = journal.manifest(report2.run_id).await.unwrap().unwrap();
+    assert_eq!(
+        child_manifest["sources"],
+        json!({"pipe.md": edited_pipeline})
+    );
+    assert_eq!(child_manifest["models"], parent_manifest["models"]);
     let run2_records = journal.records(report2.run_id).await.unwrap();
-    assert!(run2_records.len() > 5);
+    let cut = session2.replayed_prefix_len();
+    assert_eq!(run2_records[..cut], run1_records[..cut]);
+    assert_eq!(child_manifest["actual_cutoff"], cut);
     let run2_info = journal.run_info(report2.run_id).await.unwrap();
     assert_eq!(run2_info.parent_run_id, Some(report1.run_id));
-    assert!(run2_info.replayed_records > 0);
+    assert_eq!(run2_info.replayed_records, u64::try_from(cut).unwrap());
+    replay_complete(&journal, report2.run_id).await;
 
     drop(session1);
     drop(session2);
     drop(journal);
     remove(&path);
+}
+
+#[tokio::test]
+async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_the_live_suffix() {
+    let path = journal_path("linked_parent");
+    let copy = journal_path("linked_copy");
+    let entry = "\u{feff}---\r\nname: parent\r\ndescription: Linked draft\r\nrunvil: 0\r\nprompts: [draft.md, unused.md]\r\n---\r\n\
+                 \n## Draft\n\n```lua\nvar.draft = execute('draft.md', {})\n```\n\
+                 \n## Publish\n\n```lua\nreturn models.infer('publish:' .. var.draft)\n```\n";
+    let draft = "---\nname: draft\ndescription: First draft\nrunvil: 0\n---\n\n## Make\n\n\
+                 ```lua\nlocal text = models.infer(models.get('strong'), 'draft')\nreturn 'A:' .. text\n```\n";
+    let unused =
+        "---\nname: unused\ndescription: Unused\nrunvil: 0\n---\n\n## Only\n\nUnused.  \r\n";
+    let host = |text: &str| {
+        let mut set = PromptSet::new();
+        set.insert("parent.md", entry);
+        set.insert("draft.md", text);
+        set.insert("unused.md", unused);
+        Host::builder(Arc::new(set)).build()
+    };
+    let journal = Journal::open(&path).await.unwrap();
+    let session = journal.start(Launch {
+        prompt: "parent.md".into(),
+        args: "{}".into(),
+        model: None,
+    });
+    let (broker, calls) = CountingBroker::new();
+    let setup = session
+        .setup(broker, Arc::new(FixedTimer))
+        .unwrap()
+        .role_models(BTreeMap::from([(
+            ModelRole::Strong,
+            ModelId::gateway(OTHER_MODEL).unwrap(),
+        )]));
+    let original = host(draft);
+    let prompt = original.parse("parent.md").unwrap();
+    let report = Harness::new(original, prompt, setup).run().await.unwrap();
+    assert_eq!(report.result.unwrap(), "reply-2:publish:A:reply-1:draft");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let id = report.run_id;
+    let manifest = journal.manifest(id).await.unwrap().unwrap();
+    assert_eq!(
+        manifest["sources"],
+        json!({"parent.md": entry, "draft.md": draft, "unused.md": unused})
+    );
+    assert_eq!(manifest["models"]["roles"]["default"]["name"], MODEL);
+    assert_eq!(manifest["models"]["roles"]["strong"]["name"], OTHER_MODEL);
+    let trace = journal.stored_records(id).await.unwrap();
+    let bindings = trace
+        .iter()
+        .filter_map(|r| {
+            r.answer
+                .as_ref()?
+                .pointer("/Chat/binding/id/name")?
+                .as_str()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(bindings, [OTHER_MODEL, MODEL]);
+    assert!(!session.checkpoint_pending());
+    std::fs::copy(&path, &copy).unwrap();
+    drop(session);
+    drop(journal);
+    remove(&path);
+
+    let archive = Journal::open_read_only(&copy).await.unwrap().unwrap();
+    assert_eq!(archive.manifest(id).await.unwrap().unwrap(), manifest);
+    assert_eq!(archive.stored_records(id).await.unwrap(), trace);
+    drop(archive);
+    let copied = Journal::open(&copy).await.unwrap();
+    replay_complete(&copied, id).await;
+
+    // The child return is private Lua state. The first observable change is the publish request.
+    let edit = draft.replace("'A:'", "'B:'");
+    let edited = host(&edit);
+    let prompt = edited.parse("parent.md").unwrap();
+    let fork = copied
+        .fork(
+            id,
+            ForkPoint::AfterSection {
+                section: "Draft".into(),
+                task_id: Some("0".into()),
+                occurrence: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let (broker, calls) = CountingBroker::new();
+    let setup = fork.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
+    let report = Harness::new(edited, prompt, setup).run().await.unwrap();
+    assert_eq!(report.result.unwrap(), "reply-1:publish:B:reply-1:draft");
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(copied.manifest(id).await.unwrap().unwrap(), manifest);
+    assert_eq!(
+        copied.manifest(report.run_id).await.unwrap().unwrap()["sources"]["draft.md"],
+        edit
+    );
+    replay_complete(&copied, report.run_id).await;
+    drop(fork);
+    drop(copied);
+    remove(&copy);
 }
 
 #[tokio::test]
@@ -705,14 +1007,7 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
     s1.set_stop_condition(StopCondition::NextSection { task_id: None });
     let (b1, c1) = CountingBroker::new();
     let setup1 = s1.setup(b1, Arc::new(FixedTimer)).unwrap();
-    let w1 = s1.clone();
-    let h1 = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |reg| w1.wrap_packs(reg))
-        .build();
-    let p1 = h1.parse("pipe.md").unwrap();
-    let har1 = Harness::new(h1, p1, setup1);
-    s1.bind_control(har1.control()).unwrap();
-    let r1 = har1.run().await.unwrap();
+    let r1 = pipeline(setup1).run().await.unwrap();
     assert!(r1.result.is_err());
     assert_eq!(c1.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -728,14 +1023,7 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
     s2.set_stop_condition(StopCondition::NextSection { task_id: None });
     let (b2, c2) = CountingBroker::new();
     let setup2 = s2.setup(b2, Arc::new(FixedTimer)).unwrap();
-    let w2 = s2.clone();
-    let h2 = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |reg| w2.wrap_packs(reg))
-        .build();
-    let p2 = h2.parse("pipe.md").unwrap();
-    let har2 = Harness::new(h2, p2, setup2);
-    s2.bind_control(har2.control()).unwrap();
-    let r2 = har2.run().await.unwrap();
+    let r2 = pipeline(setup2).run().await.unwrap();
     assert!(r2.result.is_err());
     assert_eq!(c2.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -750,14 +1038,7 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
         .unwrap();
     let (b3, c3) = CountingBroker::new();
     let setup3 = s3.setup(b3, Arc::new(FixedTimer)).unwrap();
-    let w3 = s3.clone();
-    let h3 = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |reg| w3.wrap_packs(reg))
-        .build();
-    let p3 = h3.parse("pipe.md").unwrap();
-    let har3 = Harness::new(h3, p3, setup3);
-    s3.bind_control(har3.control()).unwrap();
-    let r3 = har3.run().await.unwrap();
+    let r3 = pipeline(setup3).run().await.unwrap();
     assert_eq!(c3.load(Ordering::SeqCst), 1);
     assert_eq!(r3.result.unwrap(), "reply-1:s3:reply-1:s2:reply-1:s1");
 
@@ -830,7 +1111,7 @@ store.write('child_note.md', 'from-child')
 return store.read('child_note.md')
 ```
 ";
-    let mut prompts = runvil::harness::PromptSet::new();
+    let mut prompts = PromptSet::new();
     prompts.insert("parent.md", parent_src);
     prompts.insert("child.md", child_src);
 
@@ -841,14 +1122,9 @@ return store.read('child_note.md')
     });
     let (broker, _) = CountingBroker::new();
     let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
-    let wrap = session.clone();
-    let host = Host::builder(Arc::new(prompts))
-        .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
-        .build();
+    let host = Host::builder(Arc::new(prompts)).build();
     let parsed = host.parse("parent.md").unwrap();
     let harness = Harness::new(host, parsed, setup);
-    session.bind_control(harness.control()).unwrap();
-
     let report = harness.run().await.unwrap();
     assert_eq!(report.result.unwrap(), "from-child:done");
 
@@ -884,6 +1160,10 @@ return store.read('child_note.md')
 
     // Full materialization includes Stage2 and child store.
     let full = journal.materialize(report.run_id, None).await.unwrap();
+    assert_eq!(
+        journal.outputs(report.run_id).await.unwrap().as_ref(),
+        Some(&full)
+    );
     assert_eq!(full.stores["0"]["final.md"], b"from-child:done");
     let child_store = full
         .stores
@@ -904,6 +1184,7 @@ return store.read('child_note.md')
         std::fs::read_to_string(dump_dir.join("store/0/final.md")).unwrap(),
         "from-child:done"
     );
+    replay_complete(&journal, report.run_id).await;
 
     drop(session);
     drop(journal);
@@ -979,14 +1260,7 @@ async fn run_pipeline(journal: &Journal) -> runvil::RunReport {
     });
     let (broker, _) = CountingBroker::new();
     let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
-    let wrap = session.clone();
-    let host = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
-        .build();
-    let parsed = host.parse("pipe.md").unwrap();
-    let harness = Harness::new(host, parsed, setup);
-    session.bind_control(harness.control()).unwrap();
-    harness.run().await.unwrap()
+    pipeline(setup).run().await.unwrap()
 }
 
 #[tokio::test]
@@ -1016,14 +1290,7 @@ async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start(
 
     let (broker, calls) = CountingBroker::new();
     let setup = fork_session.setup(broker, Arc::new(FixedTimer)).unwrap();
-    let wrap = fork_session.clone();
-    let host = Host::builder(FindTextPrompt::new("pipe.md", diverged_step1))
-        .with_rust_plugin(move |reg| wrap.wrap_packs(reg))
-        .build();
-    let parsed = host.parse("pipe.md").unwrap();
-    let harness = Harness::new(host, parsed, setup);
-    fork_session.bind_control(harness.control()).unwrap();
-
+    let harness = program("pipe.md", &diverged_step1, setup);
     let err = harness.run().await.unwrap_err();
     assert_eq!(err.code, ErrorCode::RecorderFailed);
     assert!(err.message.contains("replay diverged"), "{}", err.message);
@@ -1059,6 +1326,37 @@ async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start(
 }
 
 #[tokio::test]
+async fn cancel_before_the_first_replay_record_fails_the_fork_and_releases_its_writer() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let parent = run_pipeline(&journal).await;
+    parent.result.unwrap();
+    let fork = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    let (broker, calls) = CountingBroker::new();
+    let setup = fork.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
+    let harness = pipeline(setup);
+    harness.control().cancel();
+    let error = harness.run().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(
+        error.message.contains(&format!(
+            "replaying 0 of the journal's {} records, so the journal marks the forked run failed",
+            fork.replayed_prefix_len()
+        )),
+        "{error}"
+    );
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let info = journal.run_info(fork.run_id().unwrap()).await.unwrap();
+    assert_eq!(info.status, RunStatus::Failed);
+    assert_eq!(info.record_count, 0);
+    assert_eq!(journal.unfinished().await.unwrap(), None);
+    run_pipeline(&journal).await.result.unwrap();
+}
+
+#[tokio::test]
 async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_closes_as_failed() {
     let path = journal_path("debug_fork_early_aborts");
     let journal = Journal::open(&path).await.unwrap();
@@ -1066,32 +1364,35 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     let parent = run_pipeline(&journal).await;
     assert_eq!(parent.run_id.get(), 1);
 
-    // 1. Shared::ending failure (broker fails catalog fetch before prefix replays).
+    // 1. An incompatible Pack snapshot fails before the first Engine step.
     let fork_ending = journal
         .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
         .await
         .unwrap();
+    let (broker, calls) = CountingBroker::new();
     let setup_ending = fork_ending
-        .setup(Arc::new(OfflineBroker), Arc::new(FixedTimer))
+        .setup(broker.clone(), Arc::new(FixedTimer))
         .unwrap();
-    let wrap_ending = fork_ending.clone();
+    let extra = EchoFactory {
+        calls: Arc::new(AtomicUsize::new(0)),
+        barrier: Arc::new(Barrier::new(1)),
+    };
     let host_ending = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |reg| wrap_ending.wrap_packs(reg))
+        .with_rust_plugin(move |reg| reg.insert(PackInfo::new("acme/echo"), extra))
         .build();
     let parsed_ending = host_ending.parse("pipe.md").unwrap();
     let harness_ending = Harness::new(host_ending, parsed_ending, setup_ending);
-    fork_ending.bind_control(harness_ending.control()).unwrap();
-
     let err_ending = harness_ending.run().await.unwrap_err();
     assert_eq!(err_ending.code, ErrorCode::RecorderFailed);
     assert!(
         err_ending
             .message
-            .contains("so the journal marks the forked run failed"),
+            .contains("prepared Plugins or Packs differ"),
         "{}",
         err_ending.message
     );
-    assert!(!err_ending.message.contains("keeps the run open"));
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     let ending_id = fork_ending.run_id().unwrap();
     assert_eq!(
         journal.run_info(ending_id).await.unwrap().status,
@@ -1111,15 +1412,8 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     fork_stop.set_observer(Arc::clone(&stop_observer) as Arc<dyn RecordObserver>);
     let (broker_stop, _) = CountingBroker::new();
     let setup_stop = fork_stop.setup(broker_stop, Arc::new(FixedTimer)).unwrap();
-    let wrap_stop = fork_stop.clone();
-    let host_stop = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |reg| wrap_stop.wrap_packs(reg))
-        .build();
-    let parsed_stop = host_stop.parse("pipe.md").unwrap();
-    let harness_stop = Harness::new(host_stop, parsed_stop, setup_stop);
-    let ctrl_stop = harness_stop.control();
-    *stop_observer.control.lock().unwrap() = Some(ctrl_stop.clone());
-    fork_stop.bind_control(ctrl_stop).unwrap();
+    let harness_stop = pipeline(setup_stop);
+    *stop_observer.control.lock().unwrap() = Some(harness_stop.control());
 
     let err_stop = harness_stop.run().await.unwrap_err();
     assert_eq!(err_stop.code, ErrorCode::RecorderFailed);
@@ -1159,16 +1453,10 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
             Arc::new(FixedTimer),
         )
         .unwrap();
-    let wrap_drop = fork_drop.clone();
-    let host_drop = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |reg| wrap_drop.wrap_packs(reg))
-        .build();
-    let parsed_drop = host_drop.parse("pipe.md").unwrap();
-    let harness_drop = Harness::new(host_drop, parsed_drop, setup_drop);
-    fork_drop.bind_control(harness_drop.control()).unwrap();
+    let harness_drop = pipeline(setup_drop);
 
     let task = tokio::spawn(async move { harness_drop.run().await });
-    notified.await;
+    timeout(Duration::from_secs(10), notified).await.unwrap();
     let drop_id = fork_drop.run_id().unwrap();
     assert_eq!(
         journal.unfinished().await.unwrap().map(|(id, _)| id),
@@ -1190,6 +1478,13 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
         [parent.run_id.get()],
     )
     .unwrap();
+    // Keep the archive counts consistent so the Driver, rather than the
+    // truncation check, detects the deliberately impossible checkpoint.
+    conn.execute(
+        "UPDATE run_snapshots SET stop_count = stop_count + 1 WHERE run_id = ?1",
+        [parent.run_id.get()],
+    )
+    .unwrap();
     drop(conn);
 
     let fork_differ = journal
@@ -1200,15 +1495,7 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     let setup_differ = fork_differ
         .setup(broker_differ, Arc::new(FixedTimer))
         .unwrap();
-    let wrap_differ = fork_differ.clone();
-    let host_differ = Host::builder(FindTextPrompt::new("pipe.md", THREE_STEP_PIPELINE))
-        .with_rust_plugin(move |reg| wrap_differ.wrap_packs(reg))
-        .build();
-    let parsed_differ = host_differ.parse("pipe.md").unwrap();
-    let harness_differ = Harness::new(host_differ, parsed_differ, setup_differ);
-    fork_differ.bind_control(harness_differ.control()).unwrap();
-
-    let err_differ = harness_differ.run().await.unwrap_err();
+    let err_differ = pipeline(setup_differ).run().await.unwrap_err();
     assert_eq!(err_differ.code, ErrorCode::RecorderFailed);
     assert!(
         err_differ.message.contains("differs from the stop"),
@@ -1347,14 +1634,10 @@ return models.infer('arm:' .. item)
     });
     let (b1, calls1) = MetricsBroker::new();
     let setup1 = s1.setup(b1, Arc::new(FixedTimer)).unwrap();
-    let w1 = s1.clone();
-    let h1 = Host::builder(FindTextPrompt::new("fan_synth.md", prompt_v1))
-        .with_rust_plugin(move |reg| w1.wrap_packs(reg))
-        .build();
-    let p1 = h1.parse("fan_synth.md").unwrap();
-    let har1 = Harness::new(h1, p1, setup1);
-    s1.bind_control(har1.control()).unwrap();
-    let rep1 = har1.run().await.unwrap();
+    let rep1 = program("fan_synth.md", prompt_v1, setup1)
+        .run()
+        .await
+        .unwrap();
     assert!(rep1.result.is_ok());
     assert_eq!(calls1.load(Ordering::SeqCst), 4);
 
@@ -1402,14 +1685,10 @@ return models.infer('arm:' .. item)
         .unwrap();
     let (b2, calls2) = MetricsBroker::new();
     let setup2 = s2.setup(b2, Arc::new(FixedTimer)).unwrap();
-    let w2 = s2.clone();
-    let h2 = Host::builder(FindTextPrompt::new("fan_synth.md", prompt_v2))
-        .with_rust_plugin(move |reg| w2.wrap_packs(reg))
-        .build();
-    let p2 = h2.parse("fan_synth.md").unwrap();
-    let har2 = Harness::new(h2, p2, setup2);
-    s2.bind_control(har2.control()).unwrap();
-    let rep2 = har2.run().await.unwrap();
+    let rep2 = program("fan_synth.md", &prompt_v2, setup2)
+        .run()
+        .await
+        .unwrap();
     assert!(rep2.result.unwrap().contains("synth-v2:"));
     assert_eq!(calls2.load(Ordering::SeqCst), 1);
 

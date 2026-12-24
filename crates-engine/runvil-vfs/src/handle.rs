@@ -15,6 +15,7 @@ mod tests;
 
 use std::any::Any;
 use std::fmt::{self, Write as _};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{PathReason, VfsError};
@@ -108,6 +109,7 @@ impl CaseFolds {
 /// touching what.
 struct Volume {
     backend: Arc<Mutex<Box<dyn Vfs>>>,
+    fresh_default: AtomicBool,
     claims: Arc<Claims>,
     checks_claims: bool,
     sink: Option<OpSink>,
@@ -128,7 +130,26 @@ impl fmt::Debug for VfsRef {
     }
 }
 
+/// The default handle has one mount: an empty in-memory backend at `/`.
+impl Default for VfsRef {
+    fn default() -> VfsRef {
+        let files = VfsRef::builder().mount("/", MemoryBackend::new()).build();
+        files.volume.fresh_default.store(true, Ordering::Relaxed);
+        files
+    }
+}
+
 impl VfsRef {
+    /// Whether this is the sole handle to an unused default memory volume.
+    ///
+    /// Explicit backends, builders and overlays always return `false`.
+    /// Acquiring access through any clone permanently ends freshness, even
+    /// if that access is later closed. This check never queries a backend.
+    #[must_use]
+    pub fn is_fresh_default(&self) -> bool {
+        Arc::strong_count(&self.volume) == 1 && self.volume.fresh_default.load(Ordering::Acquire)
+    }
+
     /// Returns a handle over `backend` with the [`AllowAll`] policy.
     #[must_use]
     pub fn new(backend: impl Vfs + 'static) -> VfsRef {
@@ -146,6 +167,7 @@ impl VfsRef {
         VfsRef {
             volume: Arc::new(Volume {
                 backend: Arc::new(Mutex::new(Box::new(backend))),
+                fresh_default: AtomicBool::new(false),
                 claims: Arc::new(Claims::new()),
                 checks_claims: false,
                 sink: None,
@@ -190,6 +212,7 @@ impl VfsRef {
         VfsRef {
             volume: Arc::new(Volume {
                 backend: Arc::new(Mutex::new(Box::new(Router::new(mounts)))),
+                fresh_default: AtomicBool::new(false),
                 claims: Arc::clone(&self.volume.claims),
                 checks_claims: self.volume.checks_claims,
                 sink: self.volume.sink.as_ref().map(Arc::clone),
@@ -235,6 +258,9 @@ impl VfsRef {
         origin: Option<Origin>,
         store_view: bool,
     ) -> Result<Access, VfsError> {
+        if self.volume.fresh_default.load(Ordering::Relaxed) {
+            self.volume.fresh_default.store(false, Ordering::Release);
+        }
         let scope = self.join_scope(cx)?;
         let inner = match self.backend().acquire(cx) {
             Ok(inner) => inner,
@@ -274,6 +300,7 @@ impl VfsRef {
         VfsRef {
             volume: Arc::new(Volume {
                 backend: Arc::new(Mutex::new(Box::new(router))),
+                fresh_default: AtomicBool::new(false),
                 claims: Arc::new(Claims::new()),
                 checks_claims,
                 sink,

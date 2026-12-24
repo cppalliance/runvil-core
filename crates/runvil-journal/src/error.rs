@@ -54,8 +54,8 @@ pub enum JournalError {
     /// Another run in the journal is still unfinished.
     #[error("journal: run {0} is unfinished, so resume or abandon it before a new run begins")]
     Unfinished(i64),
-    /// Resumed run was not constructed via [`crate::Session::harness`].
-    #[error("journal: a resumed run must be made by Session::harness, which binds its control")]
+    /// Replay was started without the history supplied by [`crate::Session::setup`].
+    #[error("journal: pass the setup returned by Session::setup to the Harness for replay")]
     Unbound,
     /// Requested fork cutoff point was not found in the parent run.
     #[error("journal: fork point not found in run {run}: {detail}")]

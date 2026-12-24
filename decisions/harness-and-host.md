@@ -1,20 +1,20 @@
 # The Harness and the Host API: design decisions
 
-An application can share one `PluginSet` across Hosts. Each `Host` has its own Plugin attachments, default prompt finder and resource policy. For each execution the application supplies a `RunSetup` and creates one `Harness`. `Harness::run` steps the Engine, performs each effect, records every event, effect and answer, and returns a `RunReport`. A `RunControl` sends messages to the run, stops work in flight or cancels the run.
+An application can share one `PluginSet` across Hosts. Each `Host` has its own Plugin attachments, default prompt finder and resource policy. For each execution the application supplies a `RunSetup` and creates one `Harness`. `Harness::run` steps the Engine, supplies live or recorded answers, records events, effects and answers, and returns a `RunReport`. A `RunControl` sends messages to the run, stops work in flight or cancels the run.
 
 ## 1. The layers and the `runvil` crate
 
-### The Engine emits effects, the Harness performs them, and the Host decides policy
+### The Engine emits effects, the Harness answers them, and the Host decides policy
 
-The root `AGENTS.md` defines the terms. The Engine, the `runvil-*` crates, parses a prompt, steps a run, and emits an effect each time the run needs a model reply, a Pack's render of the tools a section offers it, a Pack tool's result, a timer, or a file operation. The Harness, the `runvil` crate and the `harness-*` crates, steps the Engine, performs every effect, and records every run. A Host is an application such as Workshop, and it "makes every policy decision".
+The Engine emits an effect for a model reply, a Pack render, a Pack tool call, a timer or a file operation. A Host such as Workshop sets policy. The Harness owns the effect loop because it sees every request and answer in order, including work that a step withdraws.
 
-The Harness owns the effect loop because one ordered record of a run exists only if the Harness sees every effect and every answer. Replay and resume, which are planned work, depend on the same condition.
+The same loop drives recording, replay and live continuation. The journal owns storage and checks history. The Harness decides when an effect can run and when to deliver its answer. The Engine uses the same stepping API in each case.
 
 ### A prompt names roles and Pack ids, and the Host binds both
 
-A prompt file names a model by a role, such as `strong`, and a set of tools by a Pack id under `uses:`. The Host supplies the rest: its selected model fills the roles, its Plugins supply the Packs, and `RunSetup.vfs` is the file system that the run's tool calls work in.
+A prompt file names a model by a role, such as `strong`, and a set of tools by a Pack id under `uses:`. The Host binds the roles, its Plugins supply the Packs, and `RunSetup.vfs` is the file system that the run's tool calls work in.
 
-### A Host depends on one crate, `runvil`
+### A Host uses `runvil` to drive a run
 
 `runvil` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `PackWrapper`, `RunReport` and `RunControl` at the crate root. `runvil::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources`, the stock prompt finders and the offline broker. `runvil::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
 
@@ -26,7 +26,7 @@ The owner's goal: "I want the outside world to only see one runvil crate, not ru
 
 ### `runvil` leaves out the Engine's stepping API
 
-`runvil` omits the Engine items that step a run and perform its effects, among them `Run`, `Step`, `RunParams`, `Effect`, `EffectAnswer`, and the `cancel` module. Code that steps a run itself imports them from `runvil-engine`, as the Harness does, and a Host cancels through `RunControl`. `runvil` re-exports every other Engine name, including names that the existing Hosts leave unused.
+`runvil::effect` exposes typed requests and answers for history. Code that steps a run itself imports `Run`, `Step` and `RunParams` from `runvil-engine`, as the Harness does. A Host drives the Harness and cancels through `RunControl`.
 
 ### `harness-gateway-client` is a public Harness crate beside `runvil`
 
@@ -82,13 +82,21 @@ A run that has started holds its parsed prompt and every prompt that one links, 
 Every other field starts at a default: an empty in-memory file system in `vfs`, no selection in `selected_model`, the empty object `{}` in `args`, the default `RunLimits` in `limits`, 10 in `max_tool_calls_in_flight`, `false` in `has_user`, no callback in `streaming`, no seed in `seed`, so the Harness draws one, and no stops in `stops`.
 The default limits include 24 loop rounds and 8 concurrent tasks. `role_models` starts empty. Both `resources` and `pack_wrapper` default to `None`, so the run inherits the Host's resources and uses each Pack directly.
 
-`RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. `RunSetup::pack_wrapper` wraps each successfully created application Pack once before `ready`, leaving the built-ins alone. This lets each execution use its own journal session while sharing a Host.
+`RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. `RunSetup::pack_wrapper` decorates each successfully created application Pack once before `ready`, leaving the built-ins alone. Journaling uses `RunSetup::history` independently of Pack decoration.
 
 `RunSetup::new` takes each service in the form in which the Host holds it: the service itself, an `Arc` of it, or an `Arc<dyn ..>` of its trait. A run shares each service, so the setup holds each one inside an `Arc`. `RunSetup::new` puts a service that arrives by itself into a new `Arc`, and it keeps an `Arc` that the Host hands over as it is. A Host that reads its recorder after the run therefore keeps a handle and hands over a clone of it, and the Host and the run hold the same recorder. The trait `IntoShared` names the forms, so a function of the Host takes a service in the same way.
 
 The default of `args` is `{}`, which is what a caller sends when it leaves every argument out. A Host that leaves the field alone therefore starts a valid run of every prompt whose arguments are all optional.
 
-The broker is a required argument because the Harness asks the broker of every run for its models before it prepares the run. A Host that leaves it out fails to compile. A Host that runs prompts without a model passes `OfflineBroker` (see Inference, the clock, and what a Host hands its Plugins), so the code that builds the setup says so. A broker that a Host could leave out would be missed only when a prompt first asks for a model. The timer is a required argument for a reason of the same kind (see Inference, the clock, and what a Host hands its Plugins).
+The broker and timer are required because a run can reach live work after replay. A Host that runs prompts without a model passes `OfflineBroker`. `RunSetup::live_services` lets the Host defer setup such as credential lookup until dispatch of a live model request or tool call.
+
+### A journal session uses the ordinary Harness
+
+Pass `session.setup(broker, timer)?` to `Harness::new` with the Host and parsed prompt. It supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use.
+
+`Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
+
+`Journal::resume` replays the original program and appends to its unfinished row. `Journal::fork` records a child and leaves the parent intact. For a fork, parse the saved entry and links by finder name or supply a complete replacement graph. The child runs that graph from the beginning and saves it. At the cutoff, the source of answers changes. A Lua edit that leaves the observed prefix unchanged can therefore affect later work. A zero-record fork runs entirely live and can choose new models.
 
 ### Each optional field of `RunSetup` has a method that sets it and returns the setup
 
@@ -96,9 +104,9 @@ Each field that `RunSetup::new` starts at a default has a method of the same nam
 
 The methods let a Host name only the fields it changes. The recorder, the broker, and the timer are set by `RunSetup::new` alone, because they are its required arguments.
 
-### The Harness reads each `RunSetup` field once, and the run's tool calls work in the one file system that the setup holds
+### Live tool calls share the file system in `RunSetup`
 
-The Harness reads each field once per run. This matters most for `vfs`, the file system that the run's tool calls work in: the Harness performs every file request of the run's tool calls on that one file system. The run's store is outside it. The Engine makes each run an empty store of its own, which the run's own Lua fills and which ends with the run. The `Policy` of that file system, such as a `ModePolicy` in its Ask, Plan, or Agent mode, sees the file operations of tool calls. So does the operation sink that `VfsRefBuilder::on_op` installs. A store operation passes both by.
+Live tool file requests use `RunSetup.vfs`. Its `Policy` and the operation sink that `VfsRefBuilder::on_op` installs see those operations. Replayed tool requests use their recorded receipts. Lua `store` operations run on separate private memory stores, including during replay.
 
 The Host chooses where the files of a run's tool calls are stored, because the Engine only executes the prompt, and each file request of a tool call works on the file system that the Engine's caller supplies. A Host's policy ends at that file system, and a store is outside it: a policy decides what a run's tools may do to the Host's files, and the store is the run's own memory. [Files and the VFS](files-and-the-vfs.md) covers the file system.
 
@@ -112,19 +120,17 @@ A run has one way in, its arguments, and one way out, its result. The owner's ru
 
 ### `Harness::run` returns a `RunReport` for every run, and its one error is `RecorderFailed`
 
-`RunReport` has the fields `run_id`, `result`, and `unread`. `result` is the final text or the `Error` that ended the run, and a cancel is the error whose code is `canceled`. The record begins before the model lookup, so a failed lookup and an early cancel each produce a report, except a failed lookup of a resumed run with stops left, which is refused. `Harness::run` returns `Err` in two cases, a recorder that refused a write and a resumed run whose stops differ from the ones its setup gave it, each with the code `RecorderFailed`. A report that a Host drops unread is a compiler warning, because a run that failed is an `Err` inside the report and an `Ok` from `Harness::run`.
+`RunReport` has the fields `run_id`, `result`, and `unread`. `result` is the final text or the `Error` that ended the run. Recording starts before live model discovery, so a failed lookup can itself be a recorded result. Cancellation produces `canceled`. A journal breakpoint uses cancellation to stop execution; `Session::breakpoint_hit` identifies the persisted pause. A recorder or history refusal, including a replay mismatch, returns `RecorderFailed` from `Harness::run` itself.
 
 The Harness delivers a failed prompt as a result that says why the prompt failed, the same way it delivers a text that the prompt produced through inference.
 
 ### The Harness draws each run's seed from the operating system
 
-The Harness draws 32 random bytes for each run, builds a `RunSeed`, and passes it to the recorder in `RunMeta` and to the Engine.
+For a fresh run the Harness draws 32 random bytes, builds a `RunSeed`, and passes it to the recorder in `RunMeta` and to the Engine.
 
 The Engine derives the nonce of the untrusted-output envelope from the seed, and a structural check forbids random sources in every Engine crate, so the Harness makes the draw. A seed read from a clock would be guessable, and a guessable seed makes a guessable nonce. [Tools and Packs](tools-and-packs.md) describes the envelope.
 
-A Host that resumes a run passes back, through `RunSetup::seed`, the seed that `RunMeta` gave its recorder, and the Harness uses it instead of drawing one.
-The resumed run then derives the same nonce and the same `math.random` draws as the run it resumes, so it uses no nonce that the run had not used already.
-A Host passes back only a seed that the Harness drew, because a seed it makes up may be guessable.
+For a resume or fork the journal supplies the saved seed through `RunSetup::seed` and restores the logical start. This keeps the nonce, `math.random` draws and prompt clock reproducible.
 
 ### The Harness waits for each Pack's `ready`, and a run that fails its start checks ends at the first step
 
@@ -135,6 +141,14 @@ Before the first step the Harness awaits every instance's `ready` together, unti
 The run's first step checks the run's requirements. For a shortfall, such as a Pack whose factory refused this run, it ends the run with a `RequirementsUnmet` error that lists every gap. A cancel raised before or during the `ready` wait ends the run canceled before the Engine starts, dropping the Pack instances without calling `tools` and keeping any queued early messages in `unread`, the same way a cancel during model resolution does. [The Engine](engine.md) lists the checks.
 
 ## 3. The effect loop
+
+### Replay checks the prefix before live dispatch
+
+The Harness records the typed request before dispatch and the answer before resuming the Engine. A journal matches the task and its sequence number, request kind and contents, and maps the recorded effect id to the current one. Identical calls can finish out of order. Each receives its own answer at the recorded position, including failures and `Dropped`.
+
+Recorded model rounds, Pack renders, tool calls and timers skip their performers. For a tool that requested files, the Harness reports the recorded requests through `Run::request_file` while the tool is pending, answers each child with its recorded receipt, error or drop, then supplies the tool result. Lua store operations run again so later Lua sees their effects.
+
+The first mismatch stops replay. A resume stays open and a started fork fails. Only after the selected records and applicable stops match can the Harness dispatch new work, including a model request left unanswered at the cutoff.
 
 ### `Harness::run` is one future that polls every effect
 
@@ -160,7 +174,7 @@ The loop catches a panic from a broker, a Pack, or a timer, logs it with the eff
 
 ### The Harness sends each tool call to the Pack named by the id's first segment, and at most 10 run at once by default
 
-The run's Pack instances perform every `ToolCall` and `Render` effect. The Harness finds the Pack from the first segment of the tool id and calls `Pack::call`. The lookup skips the run's tool catalog, because a model can call a model-only tool, which a Pack's `render` adds outside the catalog.
+The run's Pack instances perform live `ToolCall` and `Render` effects. The Harness finds the Pack from the first segment of the tool id and calls `Pack::call`. The lookup skips the run's tool catalog, because a model can call a model-only tool, which a Pack's `render` adds outside the catalog.
 
 At most `RunSetup.max_tool_calls_in_flight` tool calls run at once, 10 by default, and the loop starts waiting calls lowest effect id first. The count is one for the whole run, so the tool calls of a prompt that an `execute` runs are in it with the calls of the run's own prompt. Chat, render, and timer effects start at once and are outside the count. [Tools and Packs](tools-and-packs.md) covers the cap's reasons and `Pack::call`.
 
@@ -186,7 +200,7 @@ The Host supplies inference so that the Host's broker owns the Gateway's URL, it
 
 ### The Harness resolves the run's role map and catalog once before starting
 
-Before it prepares the run, the Harness awaits `models()` until the broker answers or the Host cancels the run, so a broker may wait until it has a model. The Harness resolves every `(role, model_id)` in `RunSetup.role_models`, and when `role_models` omits `default`, picks `RunSetup.selected_model` or the first listed model when `selected_model` is `None`. Any selection absent from the list ends the run with `RequirementsUnmet` and the reason `model_absent`. The Harness passes both the resolved role map and the fetched `ModelCatalog` to the Engine (`RunParams::with_models` and `RunParams::with_catalog`). Workshop's broker uses the wait: it answers once its catalog has a chat-capable model.
+The Harness asks the history for the saved catalog and role map first. A replayed prefix uses those bindings, so today's broker cannot change model selection or reorder the catalog. A fresh run or zero-record fork awaits `models()` until the broker answers or the Host cancels. The Harness resolves `RunSetup.role_models` and fills an omitted `default` from `RunSetup.selected_model` or the first listed model. A missing selection ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
 
 ### `OfflineBroker` is the stock broker of a Host that runs prompts without a model
 
@@ -204,7 +218,7 @@ The callback returns at once and never calls into the Harness. It runs inside th
 
 ### The Host's `Timer` performs each sleep and stamps each run's start
 
-`Timer` is a trait with the methods `sleep(duration)` and `now()`. `sleep` returns the future that the loop polls for a `Timer` effect. `now` returns the time that the Harness records as the run's start and passes to the Engine, and its default reads the system clock.
+`Timer` is a trait with the methods `sleep(duration)` and `now()`. `sleep` returns the future that the loop polls for a live `Timer` effect. `now` supplies the start time when history does not provide one. Its default reads the system clock.
 
 The timer is a required argument of `RunSetup::new`, so a Host that leaves it out fails to compile. A timer that a Host could leave out would be missed only at a timed wait inside a run. It is part of the setup because a run is what uses it: the Harness reads the run's start from it and performs the run's sleeps through it, and a parse never waits. A Host that only parses prompts therefore supplies no timer, and two runs of one Host may each have a clock of their own.
 
@@ -259,7 +273,9 @@ The record is JSON because a store keeps it as text. The event itself is for a H
 
 ### The Harness writes every event, effect, and answer in loop order
 
-The loop writes a step's events before it starts the step's effects, each effect before its performer starts, and each answer before the run resumes with it. Every effect record has exactly one answer record, and a dropped effect's answer is `Dropped`. The loop also records an effect that the same step issued and withdrew. The records are the only view of a run's store outside the run: each `Vfs` effect record holds its operation, and its answer record holds the outcome, which is enough to rebuild the store. The record of a `Vfs` effect that a tool call asked for names the call and holds the operation, with the bytes of a write. Its answer record holds a receipt, such as the number of bytes of a read, and the tool's own result is the answer record of its `ToolCall` ([The Engine](engine.md)). A recorder that returns an error stops its run.
+The loop writes a step's events before it starts the step's effects, each effect before its performer starts, and each answer before the run resumes with it. A finished Engine run answers each effect once, including a `Dropped` answer for an effect issued and withdrawn in one step. An interruption can leave requests unanswered. A recorder that returns an error stops its run.
+
+The journal saves typed detail with each corresponding compact record. A `Chat` request keeps the binding, options and actual tool definitions alongside the message delta. A tool file answer keeps the observed result alongside the Engine's receipt, which may be only a byte count. The enclosing `ToolCall` has its own answer ([The Engine](engine.md)).
 
 The loop records a withdrawn effect because each `Chat` record names an earlier round by id, in its `after` field. With every effect recorded, the `Chat` records of one message list, in record order, are exactly its sends, and every `after` names a recorded round.
 
@@ -275,21 +291,21 @@ Every model reply produces one `assistant_reply` event. Its `origin` field is `c
 
 A second event kind for `models.infer` replies would duplicate the reply payload, and every Host would have to learn it.
 
-### `RunMeta` has the seed, a reserved flags field, and the start time
+### `RunMeta` identifies the logical start
 
-`begin_run` receives a `RunMeta` with the fields `seed`, `flags`, and `started_at`. `flags` is reserved for replay, and the Harness writes 0. The recorder issues the `RunId`, and every later record names the run by that id. The recorder receives every record under its run's id, so an event omits a name for its run. Workshop's recorder stores its own label for a run.
-
-The `flags` field exists so that an Engine change that alters an exit rule or a protocol detail sets a flag, which a replay of the run reads.
+`begin_run` receives `seed` and `started_at` and returns a `RunId` for later records. Each journaled fork has its own wall times and the parent's logical start. The journal saves the actual parsed sources when the row opens and marks setup ready after validating the models and prepared Packs, before the first Engine step. This distinguishes an interrupted startup from an intentionally empty catalog.
 
 ### Recorded JSON reads back as the identical value
 
 Every payload that the Harness passes to a recorder is JSON that parses back to the same value and prints as the same text. Object keys are sorted, numbers are finite, and the workspace enables the `float_roundtrip` feature of `serde_json`. `AGENTS.md` states the rule.
 
-The rule exists for replay, which is planned work: a replay compares the results of a second run against the stored payloads, so each payload has to read back as the identical JSON value. With the feature off, the float `3.9078000000000004` reads back as `3.9078`.
+Replay compares the new run's observable history with the saved payloads. With the feature off, the float `3.9078000000000004` reads back as `3.9078`.
 
-### Record formats change in place, and every reader changes with them
+### The journal commits the result before checkpointing
 
-A change to an event, a record, or `RunMeta` also changes every reader, and it leaves stored data as it is. `AGENTS.md` states the principle for the whole repository: "There are no users and no recorded runs, logs, or stored data to preserve, so backward compatibility does not matter".
+The terminal transaction saves status, result or reason and output files together. A pause uses the clean cutoff. File journals then attempt a truncating WAL checkpoint while the writer still owns the journal. A reader can keep the log busy past the bounded wait. The Host can retry `Journal::checkpoint` after that reader finishes, without rerunning the prompt. A main-file copy requires a successful checkpoint and idle writers through the copy.
+
+Read-only inspection leaves older schemas in place. Execution requires the saved setup and typed details for the chosen prefix, because consulting current services to fill a gap could repeat an action.
 
 ## 6. The run inbox, stop, and cancel
 
@@ -334,38 +350,13 @@ A message leaves tool calls running. To cut a long tool call short, the Host sto
 
 ### The recorder notes each stop, and a resumed run acts on it at the same point
 
-The loop hands its recorder each stop it acts on through `RunRecorder::record_stop`, before the answers of the effects the stop drops.
-The note holds how many records the run had handed the recorder, which of the loop's checks for a stop since that record acted on it, the kind of that check, and how many effects the stop reached, in flight or waiting for a slot, those the step withdrew included.
-An effect of the step that the loop drops before it starts, in the same step or the next one, is not counted.
-The loop checks for a stop before each step, after each step before its effects start (except around the step right after it hands the run a tool call's file request), and while it waits, and a wait counts as one check however often it wakes with nothing to do.
-A stop before a step that answered any effect is followed by another check before that step, because a Host that resumes the run frees the answer that comes after a note once the loop notes it, so the resumed loop takes inside the stop an answer the first run took at a later wait.
-A stop the loop sees as it takes messages is noted as the check of that wait, and the messages go back to the front of the queue, because a Host that resumes the run sends them again together at the first one's record.
-If the main chain starts another model round first, the message then withdraws and reissues it, which costs one model request, or, when that round's answer is ready at its first poll, the run takes the answer without the message, which waits for the chain's next read; that needs a stop raised from another thread just before the loop takes the message.
-A message that waits for the step that a landed `Render` of the main chain resumes goes to the run before the loop checks for a stop again, so a stop raised while the loop records that step's effects is acted on after the message, and its drops are recorded after the message's event.
-A stop the loop sees as it takes a tool call's file request is noted the same way, and the request stays with the call, so the run never issues the operation, unless the call survives stops, in which case the loop takes the request at a later wait.
-Once the loop hands a request to the run, it checks for a stop again only after it records the request's file effect and its answer, because a Host can ask for a file again only from that record.
-So a stop raised after the loop handed a request to the run, from another thread or while the recorder writes that request's records, lets that one operation run, and drops the call after it unless the call survives stops.
-The loop waits for `record_stop` before it drops anything, so a stop takes effect one recorder call later, and a recorder that refuses the note ends the run with the recorder's error before anything is dropped.
-The loop lowers the stop before it writes the note, so a stop raised while it writes the note or drops what the first one reached stays raised, and the loop notes it and acts on it at its next check, before the effects that check reaches are polled.
-A Host that resumes a run passes the notes back through `RunSetup::stops`, and the loop acts on each one at the check it names, as if the Host had raised a stop just before it.
-The loop reaches that check when the resumed run gets the same seed, the same start time, the same setup apart from its stops, and the same answers at the same records.
-Each answer whose record comes after a note must reach the run only after the loop has noted that stop again.
-Tool calls must ask for the same files, and each file request must be made once the run has handed the recorder the records before the one that shows it, and not earlier.
-Messages whose records follow each other with no note between them must be sent together once the run has handed the recorder the records before the first of them, and not earlier, because a wait delivers every message it took before the next step.
-The waits where a message lands beside answers, below, are the exceptions to that message timing.
-The loop refuses the run as `RecorderFailed`, with the `Reason` fact `stops_differ` and a message that names the note and what differed, and the run's own error as its cause when the run ended with one, when it passes a note, reaches a note's check with another kind or another count of effects, waits where a note at the same record names a later check, or ends with a note left, a failed model lookup included, because the resumed run then took another path.
-`Harness::run` keeps that refusal's `Reason` fact and prose on the `RecorderFailed` error it returns.
-Once the run's cancel flag is set, the loop stops refusing a passed note, another kind, another count, or a wait at a note's record; a run that ends with a note left is exempt only when the flag is set and its result is the `canceled` error, so a canceled resume ends with its recorded `canceled` error, while a run that a stop alone ended `canceled`, and a canceled run that ended with another result, are refused.
-The Host withholds those answers because an answer that lands first takes the note's place.
-For a note that reached nothing the records then still match, and the refusal for a passed note shows the difference.
-A stop the Host raises while the loop still holds notes is noted where the loop sees it, like any other stop, so the resumed run holds a note its first run did not, unless the loop sees it at a note's check, where the two are one stop.
-So a Host that lets its user stop a resumed run holds that stop until the loop noted every stop of `RunSetup::stops`.
-A message the loop takes at a wait where answers land beside it is recorded after those answers, so a Host that sends each message at its own record replays that wait without the message, and the resumed run diverges.
-That needs the message and the answers to arrive before the loop wakes for the first of them, or while it answers the ones already landed, and the recorder gets no note of such a wait today.
-When one of those answers is the main chain's `Render`, the message is recorded after the events and effects of the step that answer resumes, and a resumed run that answers an effect in that step without waiting diverges there too.
-A stop reaches only the effects in flight when the loop sees it, so its drops depend on the moment the loop sees it, and no record of the run alone shows that moment.
-The loop notes no cancel, so a Host that resumes a run cut between a cancel's drops and the run's end replays those drops without the cancel, and the run takes another path.
-The default of `record_stop` does nothing, so a recorder that only stores records needs no change, and a recorder that wraps another passes the call on.
+`RunRecorder::record_stop` receives the record count, the position and kind of the stop check, and how many effects the stop reached. The loop waits for the note before dropping work. A stop during a file operation takes effect after that operation and its answer. The note matters even when the stop reached nothing, because an answer delivered too soon can change which work a later stop reaches.
+
+`Session::setup` restores these notes through `RunSetup::stops`. History replays inbox messages in order and holds later answers until the appropriate stop. The Host can wait for `session.replayed().await` to return `true` before sending new input. A different check or count can fail replay with `RecorderFailed` and reason `stops_differ`.
+
+### A journal breakpoint ends the run at a safe prefix
+
+Breakpoints match live records only. A match inside a tool call, a file operation or a stop and its drops waits for a safe boundary across all tasks. `pause_seq` counts the records to keep, excluding subsequent cancellation cleanup. An explicit fork through unsettled work or into that cleanup fails with nearby safe positions. Inspection and file export can still use those record positions. This boundary protects the ordering of recorded operations; it cannot undo changes to external files or services.
 
 ### A cancel drops every effect and ends the run with the `canceled` error
 
@@ -381,9 +372,6 @@ The default of `record_stop` does nothing, so a recorder that only stores record
 
 Each of these items is still to be built.
 
-- **Replay and resume.** A driver that builds a run from a recorded seed and start time, passes the recorded answers to `Run::resume`, the messages to `Run::deliver`, and the file requests of tool calls to `Run::request_file`, and reports where the second run diverges.
-  Today the recorder receives the seed, the start time, every answer, every message, each file request of a tool call as the record of its `Vfs` effect, and each stop the loop acts on through `record_stop`.
-- **A model for each role.** Today `RunSetup` has a `selected_model`, which fills every role.
 - **Small records for large answers.** Today an answer record stores the whole tool output, or the whole file text for a `store` call, so the record contains a copy of everything a script reads. For a file operation of a tool call the answer record holds a receipt, such as the number of bytes of a read.
 - **Request limits for a Host.** Today `GatewayBroker` always gives a chat round a receive timeout of 120 seconds and a reply cap of 16 MiB. Its model list request has the same cap and waits as long as the Gateway takes to answer.
 - **A step hook.** Pack code that rewrites an effect or its answer between `Run::step` and the performers. Today the loop starts each effect as `Run::step` returned it and resumes the run with each answer as its performer returned it.

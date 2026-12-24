@@ -49,13 +49,6 @@ pub use stat::{Entry, FileType, Stat};
 pub use traits::{AcquireContext, AllowAll, ExecId, Op, Policy, Verdict, Vfs, VfsAccess};
 pub use vfs_op::{VfsOp, VfsOutcome};
 
-/// The default handle has one mount: an empty in-memory backend at `/`.
-impl Default for VfsRef {
-    fn default() -> VfsRef {
-        VfsRef::builder().mount("/", MemoryBackend::new()).build()
-    }
-}
-
 /// A permission mode that sets which changes the model may make to
 /// storage.
 ///
@@ -484,6 +477,33 @@ mod tests {
         let access = vfs.acquire(Origin::new("read gate test"))?;
         assert_eq!(access.read(path)?, b"text");
         assert!(access.exists(path)?);
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_unshared_unused_default_is_fresh() -> Result<(), VfsError> {
+        let files = VfsRef::default();
+        assert!(files.is_fresh_default());
+        let other = files.clone();
+        assert!(!files.is_fresh_default());
+        assert!(!other.is_fresh_default());
+        other
+            .acquire(Origin::new("fill"))?
+            .write("/file", b"data")?;
+        drop(other);
+        assert!(!files.is_fresh_default());
+        assert!(!VfsRef::new(super::MemoryBackend::new()).is_fresh_default());
+        assert!(
+            !VfsRef::builder()
+                .mount("/", VfsRef::default())
+                .build()
+                .is_fresh_default()
+        );
+        assert!(
+            !VfsRef::default()
+                .overlay("/work", VfsRef::default())
+                .is_fresh_default()
+        );
         Ok(())
     }
 

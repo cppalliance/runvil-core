@@ -69,6 +69,46 @@ fn linked_names(prompt: &Prompt) -> Vec<&str> {
 }
 
 #[test]
+fn source_keeps_exact_finder_text_for_the_entry_and_all_unused_links() {
+    let entry = listing("main", &["Left", "right", "unused"]).replace('\n', "\r\n");
+    let shared = listing("leaf", &["Entry"]).replace("text\n", "café  \r\n終\t ");
+    let sources = Sources::new(&[
+        ("Entry", format!("\u{feff}{entry} \t")),
+        ("Left", listing("first", &["shared"])),
+        ("right", listing("second", &["shared"])),
+        ("unused", listing("extra", &[])),
+        ("shared", format!("\u{feff}{shared}")),
+    ]);
+    let prompt = Prompt::parse(&sources, "Entry").expect("the diamond and cycle parse");
+    assert_eq!(prompt.file(), "Entry");
+    assert_eq!(prompt.source(), sources.sources["Entry"]);
+    assert_eq!(linked_names(&prompt), ["Left", "right", "shared", "unused"]);
+    for linked in prompt.linked() {
+        assert_eq!(linked.source(), sources.sources[linked.file()]);
+    }
+    assert_eq!(
+        sources.asked(),
+        ["Entry", "Left", "right", "unused", "shared"]
+    );
+    assert!(std::ptr::eq(prompt.source(), prompt.clone().source()));
+}
+
+#[test]
+fn source_only_differences_preserve_equality_and_debug_output() {
+    let clean = listing("main", &[]);
+    let commented = clean.replace("name: main", "name: main # private-comment");
+    let first = parse_ok(&clean);
+    let second = parse_ok(&commented);
+    assert_ne!(first.source(), second.source());
+    assert_eq!(first, second);
+    assert_eq!(format!("{first:?}"), format!("{second:?}"));
+    assert!(!format!("{second:#?}").contains("private-comment"));
+
+    let renamed = Prompt::parse(&|_: &str| Ok(clean.clone()), "alias").expect("the alias parses");
+    assert_ne!(first, renamed);
+}
+
+#[test]
 fn a_prompt_with_no_prompts_key_lists_nothing_and_links_nothing() {
     let prompt = parse_ok(&PromptSource::new().prose("Only", "text").build());
     assert!(prompt.frontmatter().prompts().is_empty());

@@ -2,19 +2,21 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::io::{self, Read as _, Write as _};
+use std::path::{Path, PathBuf};
 
 use runvil::Timestamp;
 use runvil::harness::{Record, RecordKind, RunId};
 use runvil::metrics::CallMetrics;
-use runvil::vfs::{Access, FileType, Origin, VfsOp, VfsOutcome, VfsRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::JournalError;
 use crate::journal::Launch;
 use crate::vfs;
+
+mod materialize;
+pub(crate) use materialize::Materializer;
 
 /// Terminal or active status of a journaled run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,13 +103,13 @@ pub struct SectionSpan {
     pub store_writes: usize,
 }
 
-/// One journal record together with its persisted sidecar answer payload, if any.
+/// One compact journal record together with its full detail payload, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredRecord {
     /// Recorded event, effect, or answer entry.
     pub record: Record,
-    /// Full serialized effect answer (such as model completion metrics, reasoning
-    /// content, and raw exchange) when stored alongside a [`RecordKind::Answer`].
+    /// Request details for effects, serialized results for answers (including
+    /// metrics, reasoning and raw exchanges), or additional event metadata.
     pub answer: Option<Value>,
 }
 
@@ -304,109 +306,77 @@ pub struct MaterializedFiles {
     /// Per-chain prompt stores: chain id (such as `"0"` or `"0.0"`) ->
     /// relative store path -> exact file bytes.
     pub stores: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
-    /// Files created or modified by tool VFS operations: relative path ->
-    /// exact file bytes.
+    /// Tool output evidence: relative path -> exact bytes. A mutation with
+    /// an unknown external baseline cannot establish a file's full contents.
     pub vfs: BTreeMap<String, Vec<u8>>,
 }
 
 impl MaterializedFiles {
-    /// Writes every reconstructed store file under `<dir>/store/<chain_id>/...`
-    /// and every tool VFS file under `<dir>/vfs/...`.
-    ///
-    /// Returns the sorted list of exported paths relative to `dir`.
+    /// Reconstructs successful changes through the exclusive record cutoff.
+    /// Pending, failed and dropped operations have no confirmed output.
     ///
     /// # Errors
     ///
-    /// Returns [`JournalError::Io`] if creating directories or writing files
-    /// fails, or [`JournalError::Corrupt`] if a recorded path escapes `dir`.
+    /// Returns an error for malformed file records or changes that could not
+    /// have succeeded on the reconstructed private store.
+    pub fn from_records(
+        records: &[Record],
+        up_to_seq: Option<usize>,
+    ) -> Result<Self, JournalError> {
+        let mut builder = Materializer::default();
+        for record in records.iter().take(up_to_seq.unwrap_or(records.len())) {
+            builder.push(record)?;
+        }
+        Ok(builder.finish()?.0)
+    }
+
+    /// Writes every reconstructed store file under `<dir>/store/<chain_id>/...`
+    /// and every tool VFS file under `<dir>/vfs/...`.
+    ///
+    /// Returns all exported paths relative to `dir`, sorted, including existing
+    /// regular files with identical bytes. Existing files and links are never
+    /// overwritten. Use a trusted export directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError::Io`] if a file conflicts or file I/O fails,
+    /// or [`JournalError::Corrupt`] if a recorded path escapes `dir`.
     pub fn export(&self, dir: &Path) -> Result<Vec<PathBuf>, JournalError> {
-        let mut written = Vec::new();
+        let mut entries = BTreeMap::new();
         for (chain_id, files) in &self.stores {
             let safe_chain = sanitize_relative(chain_id)?;
+            if safe_chain.components().count() != 1 {
+                return Err(JournalError::Corrupt("invalid store chain".to_owned()));
+            }
             for (rel_path, bytes) in files {
                 let safe_rel = sanitize_relative(rel_path)?;
                 let rel_out = PathBuf::from("store").join(&safe_chain).join(&safe_rel);
-                write_exported_file(dir, &rel_out, bytes)?;
-                written.push(rel_out);
+                entries.insert(rel_out, bytes);
             }
         }
         for (rel_path, bytes) in &self.vfs {
             let safe_rel = sanitize_relative(rel_path)?;
             let rel_out = PathBuf::from("vfs").join(&safe_rel);
-            write_exported_file(dir, &rel_out, bytes)?;
-            written.push(rel_out);
+            entries.insert(rel_out, bytes);
         }
-        written.sort();
-        Ok(written)
+        if !entries.is_empty() {
+            fs::create_dir_all(dir).map_err(|source| export_dir_error(dir, source))?;
+            check_export_dir(dir)?;
+            for (relative, bytes) in &entries {
+                write_exported_file(dir, relative, bytes)?;
+            }
+        }
+        Ok(entries.into_keys().collect())
     }
 }
 
-/// Reconstructs all prompt stores and tool VFS files by replaying every
-/// succeeded mutating `Vfs` effect in `records` up to `up_to_seq` (exclusive
-/// record count, or all records when `None`).
+/// Reconstructs files up to `up_to_seq` (exclusive, or all records when `None`).
+/// This compatibility helper returns an empty snapshot on inconsistent history.
+/// Use [`MaterializedFiles::from_records`] to distinguish errors from empty output.
 #[must_use]
 pub fn materialize_records(records: &[Record], up_to_seq: Option<usize>) -> MaterializedFiles {
-    let limit = up_to_seq.map_or(records.len(), |n| n.min(records.len()));
-    let slice = &records[..limit];
-
-    let mut succeeded = HashSet::<(&str, u32)>::new();
-    for record in slice {
-        if record.kind == RecordKind::Answer
-            && (record.payload.pointer("/Vfs/Ok").is_some()
-                || record.payload.pointer("/VfsReceipt/Ok").is_some())
-        {
-            succeeded.insert((record.task_id.as_str(), record.task_seq));
-        }
-    }
-
-    let mut store_handles = BTreeMap::<String, VfsRef>::new();
-    let mut tool_handle: Option<VfsRef> = None;
-
-    for record in slice {
-        if record.kind != RecordKind::Effect {
-            continue;
-        }
-        if !succeeded.contains(&(record.task_id.as_str(), record.task_seq)) {
-            continue;
-        }
-        let Some(vfs_obj) = record.payload.get("Vfs") else {
-            continue;
-        };
-        let Some(op_value) = vfs_obj.get("op") else {
-            continue;
-        };
-        if vfs::is_read(op_value) {
-            continue;
-        }
-        let Some(op) = vfs::op(op_value) else {
-            continue;
-        };
-        if let Some(chain_id) = vfs_obj.get("store").and_then(Value::as_str) {
-            let handle = store_handles.entry(chain_id.to_owned()).or_default();
-            apply_op(handle, &op);
-        } else if vfs_obj.get("call").is_some() {
-            let handle = tool_handle.get_or_insert_with(VfsRef::default);
-            apply_op(handle, &op);
-        }
-    }
-
-    let mut stores = BTreeMap::new();
-    for (chain_id, handle) in &store_handles {
-        let files = collect_vfs_files(handle);
-        if !files.is_empty() {
-            stores.insert(chain_id.clone(), files);
-        }
-    }
-
-    let vfs_files = tool_handle
-        .as_ref()
-        .map(collect_vfs_files)
-        .unwrap_or_default();
-
-    MaterializedFiles {
-        stores,
-        vfs: vfs_files,
-    }
+    // lint-allow(result-to-default): only this legacy infallible API uses the documented empty fallback; inspection and finalization propagate errors
+    MaterializedFiles::from_records(records, up_to_seq).unwrap_or_default()
 }
 
 /// Computes an ordered section timeline across all tasks in `records`.
@@ -709,96 +679,137 @@ pub fn summarize_usage(
     }
 }
 
-fn apply_op(handle: &VfsRef, op: &VfsOp) {
-    // lint-allow(swallowed-error): materialization replays onto a fresh in-memory VFS, so ops depending on external workdir baselines skip cleanly
-    let Ok((access, scope)) = handle.acquire_scope(Origin::new("runvil-journal::materialize"))
-    else {
-        return;
-    };
-    let _ = access.perform(op);
-    scope.end();
-}
-
-fn collect_vfs_files(handle: &VfsRef) -> BTreeMap<String, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let Ok((access, scope)) = handle.acquire_scope(Origin::new("runvil-journal::collect")) else {
-        return out;
-    };
-    walk_dir(&access, "/", &mut out);
-    scope.end();
-    out
-}
-
-fn walk_dir(access: &Access, dir: &str, out: &mut BTreeMap<String, Vec<u8>>) {
-    // lint-allow(swallowed-error): empty or missing directory ends recursion over in-memory VFS
-    let Ok(VfsOutcome::Entries(entries)) = access.perform(&VfsOp::List {
-        path: dir.to_owned(),
-    }) else {
-        return;
-    };
-    for entry in entries {
-        let child = if dir == "/" {
-            format!("/{}", entry.name)
-        } else {
-            format!("{dir}/{}", entry.name)
-        };
-        match entry.stat.file_type {
-            FileType::Directory => walk_dir(access, &child, out),
-            FileType::File => {
-                let bytes = if entry.stat.size == 0 {
-                    Vec::new()
-                } else {
-                    match access.perform(&VfsOp::ReadRange {
-                        path: child.clone(),
-                        offset: 0,
-                        len: entry.stat.size,
-                    }) {
-                        Ok(VfsOutcome::Bytes(bytes)) => bytes,
-                        _ => continue,
-                    }
-                };
-                let rel = child.trim_start_matches('/').to_owned();
-                out.insert(rel, bytes);
-            }
-            _ => {}
-        }
-    }
-}
-
 fn sanitize_relative(raw: &str) -> Result<PathBuf, JournalError> {
-    let trimmed = raw.trim_start_matches('/');
-    let mut clean = PathBuf::new();
-    for component in Path::new(trimmed).components() {
-        match component {
-            Component::Normal(part) => clean.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(JournalError::Corrupt(format!(
-                    "unsafe recorded path cannot be exported: {raw:?}"
-                )));
-            }
+    // Apply the same portable constraints even when inspecting a database
+    // created on a different OS. In particular, disallow Windows data streams.
+    for part in raw.split('/') {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or(part)
+            .trim_end()
+            .to_ascii_uppercase();
+        let numbered = stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"));
+        if part.is_empty()
+            || part.ends_with(['.', ' '])
+            || part.contains(['\\', ':'])
+            || part.chars().any(char::is_control)
+            || matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            || numbered.is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+        {
+            return Err(JournalError::Corrupt(format!(
+                "unsafe recorded path: {raw:?}"
+            )));
         }
     }
-    if clean.as_os_str().is_empty() {
+    Ok(PathBuf::from(raw))
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.is_symlink()
+    }
+}
+
+fn export_dir_error(path: &Path, source: io::Error) -> JournalError {
+    JournalError::Io {
+        context: format!("create export directory {}", path.display()),
+        source,
+    }
+}
+
+fn check_export_dir(path: &Path) -> Result<(), JournalError> {
+    let metadata = fs::symlink_metadata(path).map_err(|source| JournalError::Io {
+        context: format!("check export directory {}", path.display()),
+        source,
+    })?;
+    if !metadata.is_dir() || is_link(&metadata) {
         return Err(JournalError::Corrupt(format!(
-            "empty recorded path cannot be exported: {raw:?}"
+            "unsafe export directory {}",
+            path.display()
         )));
     }
-    Ok(clean)
+    Ok(())
 }
 
 fn write_exported_file(root: &Path, rel: &Path, bytes: &[u8]) -> Result<(), JournalError> {
-    let target = root.join(rel);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|source| JournalError::Io {
-            context: format!("create export directory {}", parent.display()),
-            source,
-        })?;
+    let mut dir = root.to_path_buf();
+    if let Some(parent) = rel.parent() {
+        for part in parent {
+            dir.push(part);
+            match fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    check_export_dir(&dir)?;
+                }
+                Err(error) => return Err(export_dir_error(&dir, error)),
+            }
+        }
     }
-    fs::write(&target, bytes).map_err(|source| JournalError::Io {
+    let target = root.join(rel);
+    let failed = |source| JournalError::Io {
         context: format!("write exported file {}", target.display()),
         source,
-    })
+    };
+    match fs::File::create_new(&target) {
+        Ok(mut file) => file.write_all(bytes).map_err(failed),
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && identical_export(&target, bytes).map_err(failed)? =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(failed(error)),
+    }
+}
+
+fn identical_export(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    let entry = fs::symlink_metadata(path)?;
+    if !entry.is_file() || is_link(&entry) || u64::try_from(bytes.len()) != Ok(entry.len()) {
+        return Ok(false);
+    }
+    let mut options = fs::File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_SHARE_READ: u32 = 1;
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ);
+    }
+    let mut file = options.read(true).open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || is_link(&opened) || opened.len() != entry.len() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if opened.nlink() != 1 || (opened.dev(), opened.ino()) != (entry.dev(), entry.ino()) {
+            return Ok(false);
+        }
+    }
+    let mut buffer = [0; 8192];
+    for chunk in bytes.chunks(buffer.len()) {
+        file.read_exact(&mut buffer[..chunk.len()])?;
+        if &buffer[..chunk.len()] != chunk {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buffer[..1])? == 0)
 }
 
 impl From<io::Error> for JournalError {
@@ -835,7 +846,7 @@ mod tests {
             task_seq: seq,
             kind: RecordKind::Answer,
             effect_id: Some(u64::from(seq)),
-            payload: json!({ "VfsReceipt": { "Ok": "Unit" } }),
+            payload: json!({ "Vfs": { "Ok": "Unit" } }),
         }
     }
 

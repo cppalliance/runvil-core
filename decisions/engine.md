@@ -1,6 +1,6 @@
 # The Engine: design decisions
 
-This page covers the Engine as a library: parsing a prompt, the run state machine, effects and their answers, run limits, the one error type, the public surface, and the internal crates. The Engine is a Rust library that parses a prompt file and runs it as a state machine. `Prompt::parse` compiles each Lua block and returns a `Prompt`, which also holds every prompt that it lists for `execute`, and `Run::new` builds a `Run` from it. Each `Run::step` runs the prompt's Lua until the run waits for answers and returns the effects the run needs: model rounds, Pack renders, Pack tool calls, file operations, and timers. The caller performs each effect and passes its answer to `Run::resume`. A run ends with its final text or with one `Error`. Private crates contain the code, and `runvil-engine` re-exports the names a caller uses.
+The Engine is a Rust library that parses a prompt and runs it as a state machine. `Prompt::parse` compiles each Lua block and returns a `Prompt` with its linked prompts. `Run::new` builds a `Run` from it. `Run::step` returns the events and effects the run produces. The caller passes a live or recorded answer for each effect to `Run::resume`. A run ends with its final text or one `Error`. `runvil-engine` re-exports the names a caller uses.
 
 ## 1. The Engine and its caller
 
@@ -33,6 +33,8 @@ The Harness's gateway client parses SSE streams and OpenAI bodies, because the E
 ### `Prompt::parse` takes a `PromptFinder` and a name, and the name identifies the prompt
 
 `PromptFinder` is a trait whose method, `find(name)`, returns a prompt's source text. `Prompt::parse(finder, name)` calls it and parses the text, and a closure of the form `Fn(&str) -> Result<String, Error>` is a finder. `Prompt::file` and every failure name the prompt by the caller's name for it, such as `research.md`.
+
+`Prompt::source` returns the exact text supplied by the finder, before normalization. A caller can save that text with the finder name for the entry and each linked prompt, even if a file changes after parsing or the finder reads from memory.
 
 Prompts refer to each other by these names. A prompt's `prompts:` list names the prompts that its Lua may run with `execute`, and the parse keeps each prompt it has reached under its name, so the name is also the key that tells the parse it has a prompt already.
 
@@ -128,7 +130,9 @@ A main chain that waits on its inbox is a different case: `Run::step` returns `S
 
 ### `Effect::Chat` contains the whole request
 
-The fields of a `Chat` effect are the model `binding`, the `messages` in wire order, the `tools` schemas, the `round`, and `after`. The messages are the full request, so the caller can perform the round from the effect. `after` names the earlier round whose request this one extends, with the number of leading messages the two share, and the effect's record omits those messages.
+`Chat` supplies the `binding`, full `messages`, advertised `tools` and `round`. `after` identifies the earlier round and the number of leading messages the two requests share. The compact record saves that reference as `after` and `keep`, followed by the remaining messages and tool wire names.
+
+For a loop round, `frozen_tools` describes the section entry's validated Static Set and Dynamic Set. A `models.infer` round omits it. This lets a caller compare the tool choices available to the prompt separately from the definitions advertised to the model and the provider's wire format.
 
 The request settings are in the binding only: a second copy in the effect could differ from the binding, and the effect's record would then describe a request that differs from the one sent.
 
@@ -150,7 +154,7 @@ Lua says `store`, and the names below the Lua layer say `Vfs`, because every one
 
 ### `Effect::record` and `EffectAnswer::record` return JSON for the run log
 
-`Effect::record` returns the effect as a `serde_json::Value`, minus its live handles. A `Timer` record stores seconds, though the effect has a `Duration`. A `Vfs` record omits the access and keeps who asked beside the operation: the id of the store for a `store` call, as in `{"Vfs":{"store":"0","op":{...}}}`, and the effect id of the tool call for a tool's request, as in `{"Vfs":{"call":7,"op":{...}}}`. A write or an append records its bytes as text when they are UTF-8 and as hex otherwise.
+`Effect::record` returns a compact `serde_json::Value`. A `Timer` record stores seconds, though the effect has a `Duration`. A `Vfs` record omits the access and keeps who asked beside the operation: the id of the store for a `store` call, as in `{"Vfs":{"store":"0","op":{...}}}`, and the effect id of the tool call for a tool's request, as in `{"Vfs":{"call":7,"op":{...}}}`. A write or an append records its bytes as text when they are UTF-8 and as hex otherwise.
 
 `EffectAnswer::record` returns the answer's outcome, and a failure is an object with a `kind`, the tag of its `ErrorCode` or `VfsError`, and a `message`. A `Vfs` answer records the whole outcome, because a replay resumes Lua with it. A `VfsReceipt` answer records the receipt: a size in place of content, the number of bytes of a read or the number of entries of a listing, and the stat of a stat. The tool's own result is in the record as the answer of its `ToolCall`. A receipt describes content by its size alone.
 
@@ -319,6 +323,5 @@ The owner's goal: "I want as many internal crates as possible and I want maximum
 ## 9. Planned work
 
 - **An `execute` that returns at once.** A Lua `execute_async` call that starts another prompt as a task and returns its handle. Today `execute` runs a listed prompt as a blocking child chain, and its caller waits for the result.
-- **Replay.** Harness code that runs a recorded run a second time and compares the records of the two runs. Today the Engine attaches a `Provenance` to each effect and event, and `Effect::record` and `EffectAnswer::record` return the JSON that a run log stores.
 - **The round id on `ModelTurnFailed`.** A round id in the `ModelTurnFailed` event, so that a Host can drop exactly the failed round's streamed pieces. Today the Engine writes the round id in a round's thinking, reply, and tool-call events.
 - **`#[non_exhaustive]` on the error types.** The attribute on `ErrorCode`, so that a new code leaves a Host's build intact. `Error` and `ErrorFact` may get it too. Today these types are closed, and a `match` in `runvil-lua` names every code and is complete as it stands, so it would need a catch-all arm or a move into `runvil-types`.

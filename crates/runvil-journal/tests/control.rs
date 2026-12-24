@@ -1,0 +1,230 @@
+//! Replay the input the driver took, even when its event followed other records.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use runvil::effect::Round;
+use runvil::event::Event;
+use runvil::harness::{FindTextPrompt, InferenceBroker, PieceSink, Record, RunId, Timer};
+use runvil::model::{
+    Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
+    ModelInfo, ThinkingMode,
+};
+use runvil::{BoxFuture, Error, Harness, Host, RunReport, ToolInfo};
+use runvil_journal::{ForkPoint, Journal, Launch, RecordObserver, Session};
+use tokio::sync::Notify;
+use tokio::time::timeout;
+
+type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Default)]
+struct Gate {
+    started: Notify,
+    release: Arc<Notify>,
+    calls: AtomicUsize,
+}
+
+impl Timer for Gate {
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+}
+
+impl RecordObserver for Gate {
+    fn on_record(&self, _: RunId, _: u64, record: &Record, _: Option<&Event>, replayed: bool) {
+        if !replayed && record.task_id == "0" && record.payload["kind"] == "inbox_waiting" {
+            self.started.notify_one();
+        }
+    }
+}
+
+impl InferenceBroker for Gate {
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        Box::pin(async {
+            ModelCatalog::new([ModelInfo::new(
+                ModelId::gateway("stub")?,
+                "stub",
+                None,
+                ThinkingMode::Never,
+            )])
+        })
+    }
+
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    fn chat(
+        &self,
+        _: ModelBinding,
+        messages: Vec<Message>,
+        _: Vec<Arc<ToolInfo>>,
+        _: CompletionOptions,
+        _: Round,
+        _: Option<PieceSink>,
+    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
+        let release = Arc::clone(&self.release);
+        self.started.notify_one();
+        Box::pin(async move {
+            let reply = if first {
+                release.notified().await;
+                "first".to_owned()
+            } else {
+                format!("re: {}", messages.last().map_or("", Message::content))
+            };
+            Completion::from_result(CompletionResult::Text(reply), "stub").map(Box::new)
+        })
+    }
+}
+
+fn harness(session: &Session, gate: &Arc<Gate>, script: &str) -> Result<Harness, Error> {
+    let source = format!(
+        "---\nname: input\ndescription: input\nrunvil: 0\nuses: [user]\n---\n\n\
+         ## Only\n\n```lua\n{script}\n```\n"
+    );
+    let host = Host::builder(FindTextPrompt::new("input.md", source)).build();
+    let prompt = host.parse("input.md")?;
+    session.set_observer(gate.clone());
+    let setup = session.setup(gate.clone(), gate.clone())?.has_user(true);
+    Ok(Harness::new(host, prompt, setup))
+}
+
+enum Input<'a> {
+    Send(&'a [&'a str]),
+    Cancel,
+    StopThenCancel,
+}
+
+async fn recorded(script: &str, action: Input<'_>) -> TestResult<(Journal, RunReport, Arc<Gate>)> {
+    let journal = Journal::open(Path::new(":memory:")).await?;
+    let session = journal.start(Launch {
+        prompt: "input.md".to_owned(),
+        args: "{}".to_owned(),
+        model: None,
+    });
+    let gate = Arc::new(Gate::default());
+    let run = harness(&session, &gate, script)?;
+    let control = run.control();
+    let input = async {
+        gate.started.notified().await;
+        match action {
+            Input::Send(batch) => {
+                // Both become ready before the driver polls either one.
+                gate.release.notify_one();
+                for &text in batch {
+                    assert!(control.send(text.to_owned()));
+                }
+            }
+            Input::Cancel => control.cancel(),
+            Input::StopThenCancel => {
+                control.stop_round();
+                gate.started.notified().await;
+                control.cancel();
+            }
+        }
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(run.run(), input)
+    })
+    .await?;
+    Ok((journal, result?, gate))
+}
+
+async fn replay_twice(
+    journal: &Journal,
+    original: &RunReport,
+    gate: &Arc<Gate>,
+    script: &str,
+) -> TestResult<()> {
+    let calls = gate.calls.load(Ordering::SeqCst);
+    let records = journal.stored_records(original.run_id).await?;
+    let mut parent = original.run_id;
+    for _ in 0..2 {
+        let fork = journal.fork(parent, ForkPoint::PauseOrEnd, None).await?;
+        let replay = timeout(Duration::from_secs(5), harness(&fork, gate, script)?.run()).await??;
+        assert_eq!(replay.result, original.result);
+        assert_eq!(replay.unread, original.unread);
+        assert_eq!(gate.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(journal.stored_records(replay.run_id).await?, records);
+        parent = replay.run_id;
+    }
+    Ok(())
+}
+
+const CHAT: &str = "messages:user('hi')\nmodels.loop()\nreturn messages[#messages].content";
+
+#[tokio::test]
+async fn a_send_taken_beside_a_ready_reply_steers_the_next_round_on_replay() -> TestResult<()> {
+    let (journal, report, gate) = recorded(CHAT, Input::Send(&["more"])).await?;
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        report.result,
+        Ok("re: This message arrived while you were working:\n\nmore".to_owned())
+    );
+    let rows = journal.stored_records(report.run_id).await?;
+    let answer = rows
+        .iter()
+        .position(|row| row.record.payload["Chat"]["Ok"]["reply"] == "first")
+        .ok_or("missing first completion")?;
+    let inbox = rows
+        .iter()
+        .position(|row| row.record.payload["kind"] == "inbox_message")
+        .ok_or("missing inbox input")?;
+    assert!(answer < inbox);
+    assert_eq!(
+        rows[inbox].answer,
+        Some(serde_json::json!({"send_after":answer}))
+    );
+    replay_twice(&journal, &report, &gate, CHAT).await
+}
+
+#[tokio::test]
+async fn a_batch_is_released_together_before_the_inbox_reader_runs() -> TestResult<()> {
+    let script = "local first = tasks.receive()\nreturn first .. '|' .. tasks.receive()";
+    let (journal, report, gate) = recorded(script, Input::Send(&["one", "two"])).await?;
+    assert_eq!(report.result, Ok("one|two".to_owned()));
+    let rows = journal.stored_records(report.run_id).await?;
+    let inputs: Vec<_> = rows
+        .iter()
+        .filter(|row| row.record.payload["kind"] == "inbox_message")
+        .collect();
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs[0].answer.is_some());
+    assert_eq!(inputs[0].answer, inputs[1].answer);
+    replay_twice(&journal, &report, &gate, script).await
+}
+
+#[tokio::test]
+async fn cancellation_replays_while_waiting_on_an_empty_inbox_or_a_model() -> TestResult<()> {
+    for script in ["return tasks.receive()", CHAT] {
+        let (journal, report, gate) = recorded(script, Input::Cancel).await?;
+        assert!(report.result.as_ref().is_err_and(Error::is_canceled));
+        replay_twice(&journal, &report, &gate, script).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_drops_the_round_before_cancellation_ends_the_inbox_wait() -> TestResult<()> {
+    let script = "messages:user('hi')\nlocal ok = pcall(models.loop)\nassert(not ok)\nreturn tasks.receive()";
+    let (journal, report, gate) = recorded(script, Input::StopThenCancel).await?;
+    assert!(report.result.as_ref().is_err_and(Error::is_canceled));
+    let records = journal.stored_records(report.run_id).await?;
+    let drop = records
+        .iter()
+        .position(|row| row.record.payload == "Dropped")
+        .ok_or("missing stop drop")?;
+    let cancel = records
+        .iter()
+        .position(|row| {
+            row.answer
+                .as_ref()
+                .is_some_and(|v| v["cancel"]["at"] == "waiting")
+        })
+        .ok_or("missing cancellation")?;
+    assert!(drop < cancel);
+    replay_twice(&journal, &report, &gate, script).await
+}

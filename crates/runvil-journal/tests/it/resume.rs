@@ -22,7 +22,7 @@ use std::time::Duration;
 use runvil::ErrorCode;
 use runvil::harness::{RecordKind, RunId};
 use runvil::ids::{ChainId, TaskId};
-use runvil_journal::{Journal, Launch};
+use runvil_journal::{ForkPoint, Journal, JournalError, Launch};
 use serde_json::json;
 #[cfg(unix)]
 use tokio::runtime;
@@ -30,8 +30,8 @@ use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 
 use crate::support::{
-    BARE, BURSTS, DESK, DONE, KEEPS, MODEL, ONCE, OTHER_MODEL, Phase, Reply, Step, TASKS, WAITS,
-    blocked_note, harness_of, journal, journal_path, note, remove, run_past_the_session,
+    BARE, BURSTS, DESK, DONE, FileProbe, KEEPS, MODEL, ONCE, OTHER_MODEL, Phase, Reply, Step,
+    TASKS, WAITS, blocked_note, direct_harness, harness_of, journal, journal_path, note, remove,
     run_to_end, started, unfinished, uninterrupted,
 };
 
@@ -105,6 +105,33 @@ async fn two_calls_alike_and_a_failed_round_each_get_their_own_answer_back() {
     phase.play(&first).await;
     let before = phase.cut().await;
     assert_eq!((before.requests.len(), before.reads), (3, 2));
+    let history = Journal::open(&path).await.unwrap();
+    let saved = history.stored_records(RunId::from_raw(1)).await.unwrap();
+    let calls = saved
+        .iter()
+        .find_map(|row| {
+            row.answer
+                .as_ref()?
+                .pointer("/Ok/tool_calls")?
+                .as_array()
+                .filter(|calls| !calls.is_empty())
+        })
+        .unwrap();
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        assert_eq!(
+            call["thought_signature"],
+            format!("signature-{}", call["id"].as_str().unwrap())
+        );
+    }
+    assert!(saved.iter().any(|row| {
+        row.record.payload.pointer("/Chat/Err").is_some()
+            && row
+                .answer
+                .as_ref()
+                .is_some_and(|detail| detail.get("Err").is_some())
+    }));
+    drop(history);
 
     let phase = Phase::journaled(&path, DESK, &replies[3..]).await;
     phase.replayed().await;
@@ -118,7 +145,7 @@ async fn two_calls_alike_and_a_failed_round_each_get_their_own_answer_back() {
 }
 
 #[tokio::test]
-async fn a_resume_under_another_prompt_stops_at_the_first_record_that_differs() {
+async fn resume_refuses_an_edited_source_before_recording_or_dispatch() {
     let path = journal_path("diverges");
     let phase = Phase::journaled(
         &path,
@@ -137,56 +164,50 @@ async fn a_resume_under_another_prompt_stops_at_the_first_record_that_differs() 
     let recorded = journal(&path).await;
 
     let phase = Phase::journaled(&path, BARE, &[]).await;
+    assert!(!phase.caught_up().await);
     let (report, outcome) = phase.ended().await;
 
     let error = report.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(
+        error
+            .message
+            .contains("resume requires the recorded prompt graph; fork to edit a prompt"),
+        "{error}"
+    );
+    assert!(outcome.records.is_empty());
     assert_eq!(
-        (error.code, error.message.as_str()),
-        (
-            ErrorCode::RecorderFailed,
-            concat!(
-                "the run could not be recorded: the run recorder failed: ",
-                "replay diverged at record 5 of run 1: the journal holds effect 0:5 ",
-                r#"{"Render":{"alias":"default","entry":"0.0","offered":"#,
-                r#"[{"dynamic_set":[],"pack":"desk","static_set":["desk/read"]}]}}, "#,
-                "the run produced event 0:5 ",
-                r#"{"kind":"tool_scope_validation_started","#,
-                r#""provenance":{"seq":5,"task":"0"},"section":"Conversation"}"#,
-            )
-        )
+        (outcome.catalogs, outcome.renders, outcome.reads),
+        (0, 0, 0)
     );
     assert_eq!(outcome.requests.len(), 0);
     assert_eq!(journal(&path).await, recorded);
+    assert_eq!(resume_failure(&path, DESK).await, None);
     remove(&path);
 }
 
 #[tokio::test]
-async fn a_resume_that_cannot_list_models_leaves_the_run_open() {
+async fn resume_uses_the_archived_catalog_and_render_without_live_services() {
     let path = journal_path("unlisted");
     let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello.")]).await;
     phase
         .play(&[Step::Wait(1), Step::Send("Hello."), Step::Wait(2)])
         .await;
-    phase.cut().await;
+    let original = phase.cut().await;
+    assert_eq!(
+        (original.catalogs, original.requests.len(), original.renders),
+        (1, 1, 1)
+    );
     let recorded = journal(&path).await;
 
     let phase = Phase::unlisted(&path, DESK).await;
-    let (report, _) = phase.ended().await;
-
-    let error = report.unwrap_err();
+    phase.replayed().await;
+    let replay = phase.cut().await;
     assert_eq!(
-        (error.code, error.message),
-        (
-            ErrorCode::RecorderFailed,
-            format!(
-                "the run could not be recorded: the run recorder failed: the run ended after \
-                 replaying 0 of the journal's {} records, so the journal keeps the run open; \
-                 it ended with the error: the model catalog could not be fetched: \
-                 model access is turned off or not configured",
-                recorded.len()
-            )
-        )
+        (replay.catalogs, replay.requests.len(), replay.renders),
+        (0, 0, 0)
     );
+    assert_eq!(replay.records, original.records);
     assert_eq!(journal(&path).await, recorded);
     remove(&path);
 }
@@ -328,6 +349,9 @@ async fn messages_taken_at_waits_on_either_side_of_a_stop_replay_on_their_own_si
             Step::Noted,
             Step::Send("After."),
             Step::Event("inbox_message", 2),
+            // The surviving call is still open at the second message.
+            Step::Release,
+            Step::Wait(1),
         ])
         .await;
     phase.cut().await;
@@ -436,6 +460,13 @@ async fn tasks_timers_and_the_store_replay_in_their_recorded_order() {
     phase.play(&first).await;
     let before = phase.cut().await;
     assert_eq!(before.reads, 1);
+    assert!(before.sleeps > 0);
+    assert!(
+        before
+            .records
+            .iter()
+            .any(|(_, _, kind, payload)| *kind == "answer" && payload == "Timer")
+    );
 
     let phase = Phase::journaled(&path, TASKS, &replies[2..]).await;
     phase.replayed().await;
@@ -443,6 +474,7 @@ async fn tasks_timers_and_the_store_replay_in_their_recorded_order() {
     phase.play(&second).await;
     let after = phase.cut().await;
 
+    assert_eq!(after.sleeps, 0);
     assert_eq!(after.requests[..], whole.requests[2..]);
     assert_eq!(journal(&path).await, whole.records);
     remove(&path);
@@ -544,7 +576,7 @@ async fn a_resumed_run_guards_tool_output_with_the_nonce_it_began_with() {
 }
 
 #[tokio::test]
-async fn a_resumed_run_keeps_the_model_it_began_with_or_stays_open() {
+async fn resume_pins_the_original_model_even_when_the_live_catalog_changes() {
     let path = journal_path("model");
     let phase = Phase::journaled(&path, BARE, &[Reply::Text("Hello.")]).await;
     phase
@@ -558,25 +590,18 @@ async fn a_resumed_run_keeps_the_model_it_began_with_or_stays_open() {
     phase.play(&[Step::Send("Once more."), Step::Wait(3)]).await;
     let after = phase.cut().await;
     assert_eq!(after.bound, [MODEL]);
+    assert_eq!(after.catalogs, 0);
 
     let recorded = journal(&path).await;
-    let phase = Phase::listing(&path, BARE, &[], &[OTHER_MODEL]).await;
-    let (report, _) = phase.ended().await;
-    let error = report.unwrap_err();
-    assert_eq!(
-        (error.code, error.message),
-        (
-            ErrorCode::RecorderFailed,
-            format!(
-                "the run could not be recorded: the run recorder failed: the run ended after \
-                 replaying 0 of the journal's {} records, so the journal keeps the run open; \
-                 it ended with the error: the selected model `gateway/{MODEL}` is absent \
-                 from the fetched catalog",
-                recorded.len()
-            )
-        )
-    );
-    assert_eq!(journal(&path).await, recorded);
+    let phase = Phase::listing(&path, BARE, &[Reply::Text("Still here.")], &[OTHER_MODEL]).await;
+    phase.replayed().await;
+    assert_eq!(phase.requests(), 0);
+    phase.play(&[Step::Send("Again?"), Step::Wait(4)]).await;
+    let after = phase.cut().await;
+    assert_eq!(after.catalogs, 0);
+    assert_eq!(after.bound, [MODEL]);
+    assert_eq!(after.records[..recorded.len()], recorded);
+    assert_eq!(journal(&path).await, after.records);
     remove(&path);
 }
 
@@ -595,6 +620,7 @@ async fn a_run_cut_during_its_first_round_keeps_the_model_that_round_was_bound_t
     let after = phase.cut().await;
 
     assert_eq!(after.bound, [MODEL]);
+    assert_eq!(after.catalogs, 0);
     remove(&path);
 }
 
@@ -609,39 +635,56 @@ async fn a_call_whose_file_read_answers_otherwise_on_resume_still_replays() {
             Step::Wait(2),
         ])
         .await;
-    phase.cut().await;
-
-    assert_eq!(
-        failure_of(Phase::over_files(&path, DESK, note()).await).await,
-        None
-    );
+    let before = phase.cut().await;
+    assert_eq!(before.reads, 1);
+    assert!(before.records.iter().any(|(_, _, _, payload)| {
+        payload.pointer("/VfsReceipt/Ok/Bool") == Some(&json!(false))
+    }));
+    replay_over_changed_files(&path, note()).await;
     remove(&path);
 }
 
 #[tokio::test]
-async fn a_call_whose_file_write_answers_otherwise_on_resume_diverges() {
+async fn a_recorded_write_replays_even_when_its_destination_is_now_a_directory() {
     let path = journal_path("changed_write");
     let phase = Phase::journaled(&path, DESK, &[Reply::Write, Reply::Text("Saved.")]).await;
     phase
         .play(&[Step::Wait(1), Step::Send("Save the note."), Step::Wait(2)])
         .await;
-    phase.cut().await;
-
-    let failure = failure_of(Phase::over_files(&path, DESK, blocked_note()).await).await;
-
-    assert_eq!(
-        failure
-            .as_deref()
-            .and_then(|failure| failure.split(": the journal holds").next()),
-        Some(
-            "the run could not be recorded: the run recorder failed: replay diverged at record 15 of run 1"
-        )
+    let before = phase.cut().await;
+    assert_eq!(before.reads, 1);
+    assert!(
+        before
+            .records
+            .iter()
+            .any(|(_, _, _, payload)| { payload["VfsReceipt"]["Ok"] == "Done" })
     );
+    replay_over_changed_files(&path, blocked_note()).await;
     remove(&path);
 }
 
+async fn replay_over_changed_files(path: &Path, files: runvil::vfs::VfsRef) {
+    let recorded = journal(path).await;
+    let probe = FileProbe::default();
+    let phase = Phase::over_files(path, DESK, probe.mount(files)).await;
+    phase.replayed().await;
+    let outcome = phase.cut().await;
+    probe.assert_operations(&[]);
+    assert_eq!(
+        (
+            outcome.catalogs,
+            outcome.requests.len(),
+            outcome.renders,
+            outcome.reads
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(outcome.records, recorded);
+    assert_eq!(journal(path).await, recorded);
+}
+
 #[tokio::test]
-async fn a_read_the_journal_holds_as_dropped_still_diverges_on_resume() {
+async fn a_forged_file_drop_conflicting_with_its_recorded_outcome_is_refused() {
     let path = journal_path("dropped_read");
     let phase = Phase::journaled(&path, DESK, &[Reply::Read, Reply::Text("Friday.")]).await;
     phase
@@ -651,24 +694,37 @@ async fn a_read_the_journal_holds_as_dropped_still_diverges_on_resume() {
             Step::Wait(2),
         ])
         .await;
-    phase.cut().await;
-    connect(&path)
+    let before = phase.cut().await;
+    let receipt = before
+        .records
+        .iter()
+        .position(|(_, _, _, payload)| payload.get("VfsReceipt").is_some())
+        .unwrap();
+    let changed = connect(&path)
         .execute(
-            "UPDATE records SET payload = '\"Dropped\"' WHERE seq = 15",
-            [],
+            "UPDATE records SET payload = '\"Dropped\"' WHERE seq = ?1 AND answer IS NOT NULL",
+            [i64::try_from(receipt).unwrap()],
         )
         .unwrap();
-
-    let failure = resume_failure(&path, DESK).await;
-
-    assert_eq!(
-        failure
-            .as_deref()
-            .and_then(|failure| failure.split(": the journal holds").next()),
-        Some(
-            "the run could not be recorded: the run recorder failed: replay diverged at record 15 of run 1"
-        )
+    assert_eq!(changed, 1);
+    let recorded = journal(&path).await;
+    let probe = FileProbe::default();
+    let phase = Phase::over_files(&path, DESK, probe.mount(note())).await;
+    let (report, outcome) = phase.ended().await;
+    let error = report.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(
+        error
+            .message
+            .contains("inconsistent recorded answer and detail"),
+        "{error}"
     );
+    probe.assert_operations(&[]);
+    assert_eq!(
+        (outcome.catalogs, outcome.requests.len(), outcome.reads),
+        (0, 0, 0)
+    );
+    assert_eq!(journal(&path).await, recorded);
     remove(&path);
 }
 
@@ -783,7 +839,37 @@ async fn a_round_that_panicked_is_dropped_again_on_replay_and_leaves_the_other_t
 
     let phase = Phase::journaled(&path, TASKS, &replies[..2]).await;
     phase.play(&first).await;
-    phase.cut().await;
+    let before = phase.cut().await;
+    let history = Journal::open(&path).await.unwrap();
+    let records = history.records(RunId::from_raw(1)).await.unwrap();
+    drop(history);
+    // The quick task can drop a timer before the panicked chat. Match both
+    // scripted rounds to their answers by effect identity and task provenance.
+    let rounds = records
+        .iter()
+        .filter(|r| r.kind == RecordKind::Effect && r.payload.get("Chat").is_some())
+        .collect::<Vec<_>>();
+    let [slow, panicked] = rounds.as_slice() else {
+        panic!("expected the held and panicked rounds, got {rounds:?}")
+    };
+    assert_ne!(slow.task_id, panicked.task_id);
+    let answered_at = |request: &runvil::harness::Record| {
+        let id = request.effect_id.unwrap();
+        records
+            .iter()
+            .position(|r| {
+                r.kind == RecordKind::Answer
+                    && r.effect_id == Some(id)
+                    && r.task_id == request.task_id
+                    && r.task_seq == request.task_seq
+            })
+            .unwrap()
+    };
+    let drop_at = answered_at(panicked);
+    let success_at = answered_at(slow);
+    assert!(drop_at < success_at);
+    assert_eq!(records[drop_at].payload, "Dropped");
+    assert!(records[success_at].payload.pointer("/Chat/Ok").is_some());
 
     let phase = Phase::journaled(&path, TASKS, &replies[2..]).await;
     phase.replayed().await;
@@ -791,6 +877,9 @@ async fn a_round_that_panicked_is_dropped_again_on_replay_and_leaves_the_other_t
     phase.play(&second).await;
     let after = phase.cut().await;
 
+    assert_eq!(after.records[drop_at], before.records[drop_at]);
+    assert_eq!(after.records[success_at], before.records[success_at]);
+    assert_eq!((after.catalogs, after.sleeps, after.reads), (0, 0, 0));
     assert_eq!(after.requests[..], whole.requests[2..]);
     assert_eq!(journal(&path).await, whole.records);
     remove(&path);
@@ -1015,8 +1104,7 @@ async fn stops_at_any_instant_of_a_two_task_run_on_four_threads_replay() {
 }
 
 #[tokio::test]
-async fn a_journal_cut_right_after_a_stop_or_between_its_drops_resumes_and_drops_the_same_effects()
-{
+async fn a_stop_and_its_dropped_answers_are_an_indivisible_replay_boundary() {
     let scanning: &[Step] = &[
         Step::Wait(1),
         Step::Send("Scan the notes."),
@@ -1074,10 +1162,46 @@ async fn a_journal_cut_right_after_a_stop_or_between_its_drops_resumes_and_drops
                 .unwrap();
             drop(connection);
 
+            let cut = usize::try_from(cut).unwrap();
+            let end = usize::try_from(after + dropped).unwrap();
+            let prefix = &whole[..cut];
+            assert!(
+                whole[usize::try_from(after).unwrap()..end]
+                    .iter()
+                    .all(|(_, _, kind, payload)| *kind == "answer" && payload == "Dropped")
+            );
+            let open = prefix.iter().any(|(task, seq, kind, payload)| {
+                *kind == "effect"
+                    && (payload.get("ToolCall").is_some() || payload.get("Vfs").is_some())
+                    && !prefix
+                        .iter()
+                        .any(|(other, n, kind, _)| *kind == "answer" && (task, seq) == (other, n))
+            });
+            if cut < end || open {
+                let history = Journal::open(&path).await.unwrap();
+                let error = history.resume(RunId::from_raw(1)).await.unwrap_err();
+                let JournalError::Corrupt(detail) = error else {
+                    panic!("{error}")
+                };
+                let reason = if cut < end {
+                    "incomplete stop and drop group"
+                } else {
+                    "unanswered tool call or file operation"
+                };
+                assert!(
+                    detail.contains(&format!(
+                        "unsafe replay cutoff at record {cut}: {reason}; nearest safe position: "
+                    )),
+                    "{detail}"
+                );
+                assert_eq!(journal(&path).await, prefix);
+                drop(history);
+                remove(&path);
+                continue;
+            }
             let failure = resume_failure(&path, source).await;
-            let end = usize::try_from(after + dropped).unwrap().min(whole.len());
             let resumed = journal(&path).await;
-            if failure.is_some() || resumed.get(..end) != whole.get(..end) {
+            if failure.is_some() || resumed.get(..cut) != Some(prefix) {
                 failures.push((scenario, past, failure));
             }
             remove(&path);
@@ -1379,7 +1503,8 @@ async fn a_session_that_has_a_run_refuses_to_make_or_begin_another() {
     let made = harness_of(&session, DONE)
         .map(drop)
         .map_err(|error| error.message);
-    let begun = run_past_the_session(&session, DONE)
+    let begun = direct_harness(&session, DONE)
+        .run()
         .await
         .map(drop)
         .map_err(|error| error.message);
@@ -1447,25 +1572,31 @@ async fn a_second_run_on_a_resumed_session_is_refused_and_leaves_the_first_one_a
     phase.cut().await;
     let journal_again = Journal::open(&path).await.unwrap();
     let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
-    let unbound = run_past_the_session(&journal_again.resume(run).await.unwrap(), DESK)
-        .await
-        .map(drop)
-        .map_err(|error| error.message);
+    let before = journal_again.stored_records(run).await.unwrap();
     let session = journal_again.resume(run).await.unwrap();
-    let first = tokio::spawn(run_to_end(session.clone(), DESK));
-    let replayed = session.replayed().await;
+    // Session::setup is sufficient even when the Host builds its own Harness.
+    let first = tokio::spawn(direct_harness(&session, DESK).run());
+    let replayed = timeout(Duration::from_secs(10), session.replayed())
+        .await
+        .unwrap();
 
-    let second = run_past_the_session(&session, DESK)
+    let second = direct_harness(&session, DESK)
+        .run()
         .await
         .map(drop)
         .map_err(|error| error.message);
     let still = session.replayed().await;
+    assert!(!first.is_finished());
+    assert!(matches!(
+        journal_again.resume(run).await,
+        Err(JournalError::InUse)
+    ));
     first.abort();
     let _ = first.await;
+    assert_eq!(journal_again.stored_records(run).await.unwrap(), before);
     assert_eq!(
-        (unbound, replayed, second, still),
+        (replayed, second, still),
         (
-            Err("the run could not be recorded: the run recorder failed: journal: a resumed run must be made by Session::harness, which binds its control".to_owned()),
             true,
             Err("the run could not be recorded: the run recorder failed: journal: a session makes one Harness and begins one run, so start or resume another session".to_owned()),
             true
@@ -1817,6 +1948,7 @@ async fn a_replay_that_waits_for_a_record_the_run_never_makes_ends_the_run_after
     drop(connection);
 
     let phase = Phase::journaled(&path, DESK, &[]).await;
+    phase.play(&[Step::Wait(1)]).await;
     sleep(Duration::from_secs(31)).await;
     let (report, _) = phase.ended().await;
 
@@ -1837,7 +1969,7 @@ async fn a_replay_that_waits_for_a_record_the_run_never_makes_ends_the_run_after
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_resume_whose_model_listing_outlasts_the_stall_timeout_still_replays() {
+async fn resume_skips_a_catalog_lookup_that_would_outlast_the_stall_timeout() {
     let path = journal_path("slow_listing");
     let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello there.")]).await;
     phase
@@ -1848,12 +1980,13 @@ async fn a_resume_whose_model_listing_outlasts_the_stall_timeout_still_replays()
     let phase = Phase::slow(&path, DESK, Duration::from_secs(31)).await;
 
     assert!(phase.caught_up().await);
-    phase.cut().await;
+    let replay = phase.cut().await;
+    assert_eq!((replay.catalogs, replay.requests.len()), (0, 0));
     remove(&path);
 }
 
 #[tokio::test]
-async fn an_interrupted_tool_call_with_a_recorded_file_write_fails_instead_of_running_twice() {
+async fn preflight_rejects_every_cut_inside_a_tool_write_with_the_safe_positions() {
     let path = journal_path("interrupted_write_call");
     let phase = Phase::journaled(&path, DESK, &[Reply::Write, Reply::Text("Saved.")]).await;
     phase
@@ -1862,37 +1995,74 @@ async fn an_interrupted_tool_call_with_a_recorded_file_write_fails_instead_of_ru
     phase.cut().await;
 
     let recorded = journal(&path).await;
+    let tool = recorded
+        .iter()
+        .position(|(_, _, kind, payload)| *kind == "effect" && payload.get("ToolCall").is_some())
+        .unwrap();
+    let write = recorded
+        .iter()
+        .position(|(_, _, kind, payload)| {
+            *kind == "effect" && payload.pointer("/Vfs/op/Write").is_some()
+        })
+        .unwrap();
     let tool_answer = recorded
         .iter()
         .position(|(_, _, kind, payload)| *kind == "answer" && payload.get("ToolCall").is_some())
         .expect("the run recorded the tool call answer");
-    let connection = connect(&path);
-    connection
-        .execute(
-            "DELETE FROM records WHERE run_id = 1 AND seq >= ?1",
-            [i64::try_from(tool_answer).unwrap()],
-        )
-        .unwrap();
-    drop(connection);
+    assert!(tool < write && write + 1 < tool_answer);
+    assert_eq!(recorded[write + 1].3["VfsReceipt"]["Ok"], "Done");
+    let safe = tool_answer + 1;
+    let history = Journal::open(&path).await.unwrap();
+    let run = RunId::from_raw(1);
+    for cut in [tool, safe] {
+        let fork = history
+            .fork(run, ForkPoint::Record(cut), None)
+            .await
+            .unwrap();
+        assert_eq!(fork.replayed_prefix_len(), cut);
+    }
+    for cut in tool + 1..safe {
+        let error = history
+            .fork(run, ForkPoint::Record(cut), None)
+            .await
+            .unwrap_err();
+        let JournalError::ForkPointNotFound { run, detail } = error else {
+            panic!("{error}")
+        };
+        assert_eq!(run, 1);
+        assert_eq!(
+            detail,
+            format!(
+                "unsafe replay cutoff at record {cut}: unanswered tool call or file operation; nearest safe positions: {tool} and {safe}"
+            )
+        );
+    }
+    assert_eq!(history.runs().await.unwrap().len(), 1);
+    assert_eq!(journal(&path).await, recorded);
+    drop(history);
 
-    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Recovered.")]).await;
-    phase.play(&[Step::Wait(2)]).await;
-    let reads = phase.reads();
-    phase.cut().await;
-
-    let after = journal(&path).await;
-    let writes = after
-        .iter()
-        .filter(|(_, _, kind, payload)| {
-            *kind == "effect" && payload.pointer("/Vfs/op/Write").is_some()
-        })
-        .count();
-    let answer = after
-        .iter()
-        .find(|(_, _, kind, payload)| *kind == "answer" && payload.get("ToolCall").is_some())
-        .map(|(_, _, _, payload)| payload.pointer("/ToolCall/Err").is_some());
-
-    assert_eq!((reads, writes, answer), (0, 1, Some(true)));
+    // Simulate a crash after the receipt, after the request, then before any file work.
+    for cut in (tool + 1..safe).rev() {
+        connect(&path)
+            .execute(
+                "DELETE FROM records WHERE run_id = 1 AND seq >= ?1",
+                [i64::try_from(cut).unwrap()],
+            )
+            .unwrap();
+        let history = Journal::open(&path).await.unwrap();
+        let error = history.resume(run).await.unwrap_err();
+        let JournalError::Corrupt(detail) = error else {
+            panic!("{error}")
+        };
+        assert_eq!(
+            detail,
+            format!(
+                "run 1: unsafe replay cutoff at record {cut}: unanswered tool call or file operation; nearest safe position: {tool}"
+            )
+        );
+        assert_eq!(journal(&path).await, recorded[..cut]);
+        assert_eq!(unfinished(&path).await, Some(1));
+    }
     remove(&path);
 }
 

@@ -319,6 +319,7 @@ pub fn runvil_engine::Prompt::file(&self) -> &str
 pub fn runvil_engine::Prompt::frontmatter(&self) -> &runvil_engine::prompt::Frontmatter
 pub fn runvil_engine::Prompt::linked(&self) -> impl core::iter::traits::iterator::Iterator<Item = &alloc::sync::Arc<runvil_engine::Prompt>>
 pub fn runvil_engine::Prompt::parse(finder: &dyn runvil_engine::PromptFinder, name: &str) -> core::result::Result<runvil_engine::Prompt, runvil_engine::Error>
+pub fn runvil_engine::Prompt::source(&self) -> &str
 pub fn runvil_engine::Prompt::tool_info(&self) -> &alloc::sync::Arc<runvil_engine::ToolInfo>
 pub fn runvil_engine::PromptFinder::find(&self, name: &str) -> core::result::Result<alloc::string::String, runvil_engine::Error>
 pub fn runvil_engine::Run::deliver(&mut self, text: alloc::string::String) -> alloc::vec::Vec<runvil_engine::event::Event>
@@ -620,6 +621,7 @@ pub fn runvil_engine::vfs::VfsPathBuf::as_str(&self) -> &str
 pub fn runvil_engine::vfs::VfsRef::acquire(&self, origin: runvil_engine::vfs::Origin) -> core::result::Result<runvil_engine::vfs::Access, runvil_engine::vfs::VfsError>
 pub fn runvil_engine::vfs::VfsRef::acquire_scope(&self, origin: runvil_engine::vfs::Origin) -> core::result::Result<(runvil_engine::vfs::Access, runvil_engine::vfs::ScopeHandle), runvil_engine::vfs::VfsError>
 pub fn runvil_engine::vfs::VfsRef::builder() -> runvil_engine::vfs::VfsRefBuilder
+pub fn runvil_engine::vfs::VfsRef::is_fresh_default(&self) -> bool
 pub fn runvil_engine::vfs::VfsRef::new(backend: impl runvil_engine::vfs::Vfs + 'static) -> runvil_engine::vfs::VfsRef
 pub fn runvil_engine::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runvil_engine::vfs::Vfs + 'static) -> runvil_engine::vfs::VfsRef
 pub fn runvil_engine::vfs::VfsRefBuilder::build(self) -> runvil_engine::vfs::VfsRef
@@ -763,6 +765,7 @@ pub runvil_engine::ToolInfo::wire_name: core::option::Option<alloc::string::Stri
 pub runvil_engine::effect::Effect::Chat { .. }
 pub runvil_engine::effect::Effect::Chat::after: core::option::Option<(runvil_engine::ids::RoundId, u64)>
 pub runvil_engine::effect::Effect::Chat::binding: runvil_engine::model::ModelBinding
+pub runvil_engine::effect::Effect::Chat::frozen_tools: core::option::Option<serde_json::value::Value>
 pub runvil_engine::effect::Effect::Chat::messages: alloc::vec::Vec<runvil_engine::model::Message>
 pub runvil_engine::effect::Effect::Chat::round: runvil_engine::effect::Round
 pub runvil_engine::effect::Effect::Chat::tools: alloc::vec::Vec<alloc::sync::Arc<runvil_engine::ToolInfo>>

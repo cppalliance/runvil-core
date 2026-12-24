@@ -26,9 +26,11 @@ A role's `min_context` fails on a model with a smaller context window. `thinking
 
 A `Switchable` model passes `thinking: false` because it can honor the requirement: the role's binding asks for thinking off.
 
-### The Harness resolves the run's role map and catalog from `broker.models()`
+### The Harness resolves the role map once or restores it from history
 
-The Harness asks the Host's broker for its model list ([The Harness and the Host API](harness-and-host.md)), resolves every `(role, model_id)` in `RunSetup.role_models`, and fills `default` when `role_models` omits it from `RunSetup.selected_model` (or the first listed model when `selected_model` is `None`). The Harness passes both the resolved role map and the fetched `ModelCatalog` to `RunParams`, so prompts can route roles to distinct models and inspect `models.available()`. A model id has a namespace and a name, as in `gateway/fast`, and a request names the model by the name part.
+For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog and resolves `RunSetup.role_models`. An omitted `default` uses `RunSetup.selected_model` or the first listed model. The Engine receives the resolved map and ordered `ModelCatalog`, so a prompt can route roles to distinct models and inspect `models.available()`.
+
+For a recorded prefix the Harness restores the saved catalog and roles before model discovery. This preserves the implicit default and the distinction between servers offering a model with the same name. A conflicting selection fails replay. Each saved round describes the actual binding, options and advertised tools. The broker handles live rounds after the cutoff.
 
 ## 2. Choosing a model in Lua
 
@@ -286,7 +288,6 @@ Beside its own requests, the client hands the key out only through the entry tha
 
 ## 8. Planned work
 
-- **A model for each role.** A model that the Host selects for each role. `RunSetup` has a `selected_model`, and the Harness passes that model as `default`, so it fills every role.
 - **A model swap that the Engine knows about.** A swap that also changes the Engine's binding for the role. After a swap by the broker, the Engine's precheck, `sys.model`, and the request's thinking switch and token cap describe the first model.
 - **A scoped model switch.** A Lua form that switches the model for one block of work and restores it afterward. `models.use` switches the model for the rest of the chain, and a prompt restores the earlier model with a handle saved from `models.current()`.
 - **A role for compaction.** A role beside the fixed set that names the model for compaction. Compaction runs its summary `infer` round on the loop's model or on the handle passed to `models.compact`, and the item waits for evidence of what compaction needs.

@@ -1,34 +1,46 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
+use runvil::effect::EffectAnswer;
+use runvil::harness::make_recorder_error;
 use runvil::metrics::CallMetrics;
 use runvil::model::{Completion, CompletionResult, RawExchange, ToolCall};
 use runvil::{Error, ErrorCode, ErrorFact, OutputTrust, SourceLoc, ToolOutput};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(crate) fn of_chat(result: &Result<Box<Completion>, Error>) -> Option<Value> {
+pub(crate) fn of_chat(result: &Result<Box<Completion>, Error>) -> Result<Value, Error> {
     let stored = match result {
         Ok(completion) => Ok(StoredCompletion::of(completion)),
         Err(error) => Err(StoredError::of(error)),
     };
-    serde_json::to_value(stored).ok()
-}
-
-pub(crate) fn chat(answer: Option<&Value>, payload: &Value) -> Result<Box<Completion>, Error> {
-    let stored = answer
-        .and_then(|answer| {
-            serde_json::from_value::<Result<StoredCompletion, StoredError>>(answer.clone()).ok()
-        })
-        .or_else(|| recorded_chat(payload))
-        .ok_or_else(|| unreadable("model round"))?;
-    match stored {
-        Ok(completion) => completion.rebuild().map(Box::new),
-        Err(error) => Err(error.rebuild()),
+    let encoded = serde_json::to_value(&stored).map_err(make_recorder_error)?;
+    // JSON silently changes non-finite floats into null, including optional
+    // timings where a subsequent decode could mistake null for missing data.
+    if let Ok(completion) = &stored
+        && let Some(metrics) = &completion.metrics
+        && CallMetrics::deserialize(&encoded["Ok"]["metrics"]).map_err(make_recorder_error)?
+            != *metrics
+    {
+        return Err(make_recorder_error(
+            "model timings cannot round trip through JSON",
+        ));
     }
+    Ok(encoded)
 }
 
-pub(crate) fn of_tool(result: &Result<ToolOutput, Error>) -> Option<Value> {
+// A recorded performer failure is an answer. Only a malformed recording
+// returns an outer error, which must stop the driver before resume.
+pub(crate) fn chat(answer: &Value) -> Result<EffectAnswer, Error> {
+    let stored = Result::<StoredCompletion, StoredError>::deserialize(answer)
+        .map_err(make_recorder_error)?;
+    Ok(EffectAnswer::Chat(match stored {
+        Ok(completion) => Ok(Box::new(completion.rebuild().map_err(make_recorder_error)?)),
+        Err(error) => Err(error.rebuild()?),
+    }))
+}
+
+pub(crate) fn of_tool(result: &Result<ToolOutput, Error>) -> Result<Value, Error> {
     let stored = match result {
         Ok(output) => Ok(StoredOutput {
             text: output.text().to_owned(),
@@ -36,37 +48,16 @@ pub(crate) fn of_tool(result: &Result<ToolOutput, Error>) -> Option<Value> {
         }),
         Err(error) => Err(StoredError::of(error)),
     };
-    serde_json::to_value(stored).ok()
+    serde_json::to_value(stored).map_err(make_recorder_error)
 }
 
-pub(crate) fn tool(answer: Option<&Value>, payload: &Value) -> Result<ToolOutput, Error> {
-    let stored = answer
-        .and_then(|answer| {
-            serde_json::from_value::<Result<StoredOutput, StoredError>>(answer.clone()).ok()
-        })
-        .or_else(|| recorded_tool(payload))
-        .ok_or_else(|| unreadable("tool call"))?;
-    match stored {
+pub(crate) fn tool(answer: &Value) -> Result<EffectAnswer, Error> {
+    let stored =
+        Result::<StoredOutput, StoredError>::deserialize(answer).map_err(make_recorder_error)?;
+    Ok(EffectAnswer::ToolCall(match stored {
         Ok(output) => Ok(output.rebuild()),
-        Err(error) => Err(error.rebuild()),
-    }
-}
-
-pub(crate) fn agrees(answer: &Value, payload: &Value) -> bool {
-    let recorded = payload.get("ToolCall");
-    match serde_json::from_value::<Result<StoredOutput, StoredError>>(answer.clone()) {
-        Ok(Ok(output)) => {
-            recorded.and_then(|recorded| recorded.get("Ok"))
-                == serde_json::to_value(&output).ok().as_ref()
-        }
-        Ok(Err(error)) => recorded
-            .and_then(|recorded| recorded.get("Err"))
-            .is_some_and(|failure| {
-                failure.get("kind").and_then(Value::as_str) == Some(error.code.as_str())
-                    && failure.get("message").and_then(Value::as_str) == Some(error.prose.as_str())
-            }),
-        Err(_) => false,
-    }
+        Err(error) => Err(error.rebuild()?),
+    }))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -149,7 +140,12 @@ impl StoredCompletion {
     fn rebuild(self) -> Result<Completion, Error> {
         let result = match self.reply {
             Some(reply) if self.tool_calls.is_empty() => CompletionResult::Text(reply),
-            _ => CompletionResult::ToolCalls(
+            Some(_) => {
+                return Err(make_recorder_error(
+                    "model answer has both text and tool calls",
+                ));
+            }
+            None => CompletionResult::ToolCalls(
                 self.tool_calls
                     .into_iter()
                     .map(|call| {
@@ -222,24 +218,27 @@ impl StoredError {
         }
     }
 
-    fn rebuild(self) -> Error {
-        let code = ErrorCode::from_tag(&self.code).unwrap_or(ErrorCode::Internal);
+    fn rebuild(self) -> Result<Error, Error> {
+        let code = ErrorCode::from_tag(&self.code)
+            .ok_or_else(|| make_recorder_error("unknown recorded error code"))?;
         let mut error = Error::new(code, self.message, self.prose);
-        error.at = self.at.and_then(|at| {
-            SourceLoc::new(
+        if let Some(at) = self.at {
+            let at = SourceLoc::new(
                 at.file,
                 at.start_line,
                 at.start_column,
                 at.end_line,
                 at.end_column,
             )
-        });
-        error.facts = self
-            .facts
-            .into_iter()
-            .filter_map(|(name, value)| Some((fact(&name)?, value)))
-            .collect::<BTreeMap<_, _>>();
-        error
+            .ok_or_else(|| make_recorder_error("invalid recorded source location"))?;
+            error.at = Some(at);
+        }
+        for (name, value) in self.facts {
+            let key =
+                fact(&name).ok_or_else(|| make_recorder_error("unknown recorded error fact"))?;
+            error.facts.insert(key, value);
+        }
+        Ok(error)
     }
 }
 
@@ -283,61 +282,11 @@ fn fact(name: &str) -> Option<ErrorFact> {
     FACTS.into_iter().find(|fact| fact_name(*fact) == name)
 }
 
-fn recorded_chat(payload: &Value) -> Option<Result<StoredCompletion, StoredError>> {
-    let recorded = payload.get("Chat")?;
-    if let Some(failure) = recorded.get("Err") {
-        return Some(Err(recorded_failure(failure)?));
-    }
-    let completion = recorded.get("Ok")?;
-    let calls = completion.get("tool_calls")?.as_array()?;
-    if !calls.is_empty() {
-        return None;
-    }
-    Some(Ok(StoredCompletion {
-        model: completion.get("model")?.as_str()?.to_owned(),
-        finish_reason: completion
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        reasoning_content: None,
-        reply: Some(completion.get("reply")?.as_str()?.to_owned()),
-        tool_calls: Vec::new(),
-        metrics: None,
-        metadata_diagnostics: Vec::new(),
-        raw: None,
-    }))
-}
-
-fn recorded_tool(payload: &Value) -> Option<Result<StoredOutput, StoredError>> {
-    let recorded = payload.get("ToolCall")?;
-    if let Some(failure) = recorded.get("Err") {
-        return Some(Err(recorded_failure(failure)?));
-    }
-    serde_json::from_value::<StoredOutput>(recorded.get("Ok")?.clone())
-        .ok()
-        .map(Ok)
-}
-
-fn recorded_failure(failure: &Value) -> Option<StoredError> {
-    let message = failure.get("message")?.as_str()?;
-    Some(StoredError {
-        code: failure.get("kind")?.as_str()?.to_owned(),
-        message: message.to_owned(),
-        prose: message.to_owned(),
-        at: None,
-        facts: BTreeMap::new(),
-    })
-}
-
-fn unreadable(what: &str) -> Error {
-    let message = format!("the journal holds no readable answer for this {what}");
-    Error::new(ErrorCode::Internal, message.clone(), message)
-}
-
 #[cfg(test)]
 mod tests {
+    use runvil::effect::EffectAnswer;
     use runvil::model::{Completion, CompletionResult, RawExchange, ToolCall};
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::{chat, of_chat};
 
@@ -351,7 +300,9 @@ mod tests {
             .expect("valid completion")
             .with_raw(raw.clone());
         let stored = of_chat(&Ok(Box::new(original))).expect("completion serializes");
-        let rebuilt = chat(Some(&stored), &Value::Null).expect("completion rebuilds");
+        let EffectAnswer::Chat(Ok(rebuilt)) = chat(&stored).expect("completion rebuilds") else {
+            panic!("expected completion");
+        };
 
         assert_eq!(rebuilt.raw(), Some(&raw));
     }
@@ -382,7 +333,9 @@ mod tests {
                 .is_none()
         );
 
-        let rebuilt = chat(Some(&stored), &Value::Null).expect("rebuilds");
+        let EffectAnswer::Chat(Ok(rebuilt)) = chat(&stored).expect("rebuilds") else {
+            panic!("expected completion");
+        };
         assert_eq!(rebuilt.result(), original.result());
     }
 }

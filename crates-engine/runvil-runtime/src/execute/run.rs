@@ -368,6 +368,13 @@ pub enum Effect {
         /// The effect's record keeps the id and drops the origin, because
         /// the request sent to the model is the same for either origin.
         round: Round,
+        /// The section `entry` and its validated `static_set` and
+        /// `dynamic_set`, in binding order, on every loop round. Each
+        /// member is the effective `ToolInfo` with its `id`, model `alias`,
+        /// `vendor`, `script_callable` and adhoc `stop` flag. Only the
+        /// Static Set goes to the model as `tools`. [`Effect::record`]
+        /// keeps just those wire names. `None` for `models.infer`.
+        frozen_tools: Option<Value>,
     },
     /// The render of the catalog Packs a section entry offered, issued at
     /// the entry's first loop round before that round's request is
@@ -575,6 +582,7 @@ impl Effect {
                 after,
                 tools,
                 round,
+                frozen_tools: _,
             } => {
                 let invocation = binding.invocation();
                 let (after, keep) = match *after {
@@ -680,6 +688,7 @@ impl Effect {
                 after,
                 tools,
                 round,
+                frozen_tools: _,
             } => {
                 let invocation = binding.invocation();
                 let (after, keep) = match *after {

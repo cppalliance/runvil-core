@@ -128,7 +128,11 @@ pub mod harness {
     pub use harness_runner::FindTextPrompt;
     pub use harness_runner::HostSink;
     pub use harness_runner::IntoShared;
+    pub use harness_runner::LiveServices;
     pub use harness_runner::PromptSet;
+    pub use harness_runner::Replay;
+    pub use harness_runner::RunHistory;
+    pub use harness_runner::RunModels;
     pub use harness_runner::performers::Delta;
     pub use harness_runner::performers::InferenceBroker;
     pub use harness_runner::performers::OfflineBroker;
@@ -170,9 +174,15 @@ pub mod effect {
     //! The model round an inference broker answers, and who made a tool
     //! call.
 
+    pub use runvil_engine::effect::Effect;
+    pub use runvil_engine::effect::EffectAnswer;
+    pub use runvil_engine::effect::EffectId;
+    pub use runvil_engine::effect::PackToolSets;
     pub use runvil_engine::effect::Round;
     pub use runvil_engine::effect::ToolCallOrigin;
     pub use runvil_engine::effect::ToolCaller;
+    pub use runvil_engine::effect::VfsAsker;
+    pub use runvil_engine::effect::VfsReceipt;
 }
 
 pub mod event {

@@ -329,7 +329,13 @@ The owner's rule: "The tool can't keep the access. ... it has to give it up, aft
 
 A tool's result depends on the call's arguments, the run's files, and what the tool reaches outside the run. Whatever one call would leave for a later call goes into the run's files, and the record holds each such change, because a tool changes a file of the run only by a request through the files of its call ([Files and the VFS](files-and-the-vfs.md)). A connection or a client that a Pack's factory shares between runs leaves each result unchanged, so the rule leaves it alone.
 
-The owner's rule: "Tools are not allowed to have internal states, and if they do, they have to be recorded." The reason is replay, which feeds each recorded tool result back to the Engine in place of a call to the tool. The owner's words: "On a replay, the, the shell tool is not invoked. The shell tool never executes." A run that went on live after a replay would call a tool that is missing the state its earlier calls left. The shell of the `bash` Pack follows the rule with a shell for each call: what a script leaves in its shell ends with the call, and the next call finds the run's files alone (see The Packs that ship with Runvil).
+The owner's rule: "Tools are not allowed to have internal states, and if they do, they have to be recorded." Replay supplies a tool's recorded result without calling it. The `bash` Pack uses a fresh shell per call, so a later call depends on files rather than variables from an earlier shell.
+
+### A matching Plugin installation recreates preludes, not private tool state
+
+Execution needs the same trusted Plugins to prepare Packs and run Lua and native preludes. The journal checks the prepared roster and catalog, then checks render requests and supplies recorded renders. A loop round records the resulting Static Set and Dynamic Set separately from the definitions sent to the broker. Inspection reads that data directly.
+
+If a live call depends on a private session, cache or counter built by earlier calls, the Host needs a way to restore it before continuing. Otherwise it must decline that continuation. Matching Plugin metadata alone says nothing about the contents of such state.
 
 ### A tool asks for a file operation, and the Harness performs and records it
 

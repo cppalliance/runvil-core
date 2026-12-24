@@ -14,9 +14,12 @@ use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::packs::PackId;
 use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
-use runvil_lua::{DiscoveryTool, OfferMode, OfferedTool, RenderedTools, SectionVm, ToolBinding};
+use runvil_lua::{
+    DiscoveryTool, OfferMode, OfferedTool, RenderedTools, SectionVm, ToolBinding, ToolSet,
+};
 use runvil_types::validate_tool_schema;
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::execute::PackToolSets;
 use crate::{Result, error};
@@ -137,6 +140,57 @@ pub(super) fn freeze_tool_sets(
         },
     );
     result
+}
+
+#[derive(Serialize)]
+struct FrozenBinding<'a> {
+    id: &'a ToolId,
+    alias: &'a str,
+    vendor: Option<&'a str>,
+    script_callable: bool,
+    stop: bool,
+    #[serde(flatten)]
+    info: &'a ToolInfo,
+}
+
+#[derive(Serialize)]
+struct FrozenTools<'a> {
+    entry: &'a str,
+    static_set: Vec<FrozenBinding<'a>>,
+    dynamic_set: Vec<FrozenBinding<'a>>,
+}
+
+/// Projects the bindings of the issued round, after shadowing, catalog
+/// flag restoration and discovery tool insertion. A render can add a tool
+/// outside the catalog even when its `model_only_call` flag is false.
+pub(super) fn frozen_tools<'a>(
+    entry: &str,
+    rendered: &'a RenderedTools,
+    tools: &'a ToolSet,
+) -> Result<Value> {
+    let set = |bindings: &'a [ToolBinding]| {
+        bindings
+            .iter()
+            .map(|binding| FrozenBinding {
+                id: binding.id(),
+                alias: binding.alias(),
+                vendor: tools.vendor_for(binding.id()),
+                script_callable: binding.info().pack() == Some("adhoc")
+                    || (!binding.model_only_call() && tools.catalog().get(binding.id()).is_some()),
+                stop: binding.stop(),
+                info: binding.info(),
+            })
+            .collect()
+    };
+    serde_json::to_value(FrozenTools {
+        entry,
+        static_set: set(&rendered.static_set),
+        dynamic_set: set(&rendered.dynamic_set),
+    })
+    .map_err(|cause| {
+        error::make_internal_error("the section's frozen tools failed to serialize")
+            .with_cause(&cause)
+    })
 }
 
 /// One tool laid into a set before the rules run: its binding, and whether

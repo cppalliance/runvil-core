@@ -16,6 +16,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["backup"] }
 tokio = { workspace = true, features = [
     "macros",
     "rt",

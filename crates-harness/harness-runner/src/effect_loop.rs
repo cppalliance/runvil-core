@@ -19,6 +19,12 @@
 //! nothing inline. Vfs operations run one at a time in issue order,
 //! whichever chain or tool call asked for each.
 //!
+//! A history can supply an answer instead of polling the performer. Its
+//! future still occupies the same slot, waits for the answer's turn, and
+//! can be aborted. A replayed tool asks for its recorded file operations
+//! through its desk, so the run sees the same child effects and receipts
+//! without touching the Host's filesystem. Lua stores always run inline.
+//!
 //! The prompt's Lua asks for a Vfs effect with a `store` call, and the
 //! operation works on a store of the run. A run has the store it starts
 //! with and one more for each prompt an `execute` runs, and the effect's
@@ -119,7 +125,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::future::poll_fn;
+use std::future::{pending, poll_fn};
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
@@ -134,13 +140,14 @@ use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::{Event, ReplyOrigin};
 use runvil_engine::ids::{ChainId, Provenance, TaskId};
+use runvil_engine::model::ModelId;
 use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact};
-use runvil_engine::{Run, Step};
-use runvil_plugin::ToolFiles;
+use runvil_engine::{Run, Step, ToolId};
 use tracing::Instrument as _;
 
 use crate::harness::{RunReport, RunSetup};
+use crate::history::Replay;
 use crate::packs::RunPacks;
 use crate::performers::{PieceSink, panic_message};
 use crate::recorder::{
@@ -432,6 +439,8 @@ pub(crate) async fn drive(
         flights: Flights::new(setup.max_tool_calls_in_flight),
         asked: Arc::new(Asked::default()),
         pending_sends: Vec::new(),
+        sent_after: 0,
+        cancel_seen: false,
         rendered_tasks: Vec::new(),
         carried: Vec::new(),
         appended: 0,
@@ -477,6 +486,9 @@ struct Driver<'a> {
     /// Messages popped from `sends` waiting on one `step()` (when a main
     /// `Render` landed beside `Woken::Sent`) or saved for `unread` on cancel.
     pending_sends: Vec<String>,
+    /// Where the loop accepted the batch, even if a render defers delivery.
+    sent_after: u64,
+    cancel_seen: bool,
     /// Tasks whose `EffectAnswer::Render(_)` resumed `Run` since the
     /// previous step completed, except those a before-step stop moved to
     /// `carried`.
@@ -520,7 +532,7 @@ impl Driver<'_> {
             // The step after a file request has no stop check, and the loop
             // notes each stop to the recorder before it drops anything.
             let requested = std::mem::take(&mut self.requested);
-            let mut stopped = if self.control.cancel.is_canceled() {
+            let mut stopped = if self.canceled(StopCheck::BeforeStep) {
                 self.rendered_tasks.clear();
                 self.carried.clear();
                 Vec::new()
@@ -555,9 +567,7 @@ impl Driver<'_> {
                     self.commit_events(events).await?;
                     // `Done` is returned only once every effect is
                     // answered, so nothing is in flight.
-                    return finish_run(&*self.setup.recorder, self.run_id, unread, result)
-                        .await
-                        .map_err(DriveError::Recorder);
+                    return self.finish(unread, result).await;
                 }
                 Step::Pending {
                     effects,
@@ -571,7 +581,7 @@ impl Driver<'_> {
                             || (events.is_empty() && withdrawn.is_empty() && effects.len() == 1)
                     );
                     self.commit_events(events).await?;
-                    if self.control.cancel.is_canceled() {
+                    if self.canceled(StopCheck::AfterStep) {
                         self.drop_step_effects(effects).await?;
                         continue;
                     }
@@ -605,26 +615,26 @@ impl Driver<'_> {
                             true
                         }
                     };
-                    if self.control.cancel.is_canceled() {
+                    if self.canceled(StopCheck::AfterStep) {
                         self.drop_step_effects(effects).await?;
                         continue;
                     }
                     for issued in effects {
-                        self.commit_effect(&issued).await?;
+                        let dispatch = self.commit_effect(&issued).await?;
                         let reissued = matches!(issued.effect, Effect::Chat { round, .. } if round.origin == ReplyOrigin::Chat)
                             && stopped.contains(&issued.provenance.task);
                         if reissued || withdrawn.binary_search(&issued.id).is_ok() {
-                            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped)
+                            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)
                                 .await?;
                             answered = true;
                             continue;
                         }
-                        if self.perform(issued).await? {
+                        if self.perform(issued, dispatch).await? {
                             answered = true;
                         }
                     }
                     if !self.pending_sends.is_empty() {
-                        if self.control.cancel.is_canceled() {
+                        if self.canceled(StopCheck::AfterStep) {
                             self.drop_in_flight(Reach::All).await?;
                             continue;
                         }
@@ -642,19 +652,53 @@ impl Driver<'_> {
                         self.flights.clear();
                         let mut unread = std::mem::take(&mut self.pending_sends);
                         unread.extend(self.control.sends.end());
-                        return finish_run(
-                            &*self.setup.recorder,
-                            self.run_id,
-                            unread,
-                            Err(stalled),
-                        )
-                        .await
-                        .map_err(DriveError::Recorder);
+                        return self.finish(unread, Err(stalled)).await;
                     }
                     self.await_answer().await?;
                 }
             }
         }
+    }
+
+    /// Use the existing stop counter without adding a stop check. A
+    /// cancellation while waiting can be the only input that wakes a run.
+    fn canceled(&mut self, at: StopCheck) -> bool {
+        let canceled = self.control.cancel.is_canceled();
+        let Some(history) = &self.setup.history else {
+            return canceled;
+        };
+        if self.cancel_seen {
+            return true;
+        }
+        let point = StopAt {
+            after: self.appended,
+            check: if self.checked_after == self.appended {
+                self.checks
+            } else {
+                0
+            },
+            at,
+            reached: 0,
+        };
+        let replay = history.cancel_at(point, canceled);
+        if replay && !canceled {
+            self.control.cancel();
+        }
+        self.cancel_seen = canceled || replay;
+        self.cancel_seen
+    }
+
+    async fn finish(
+        &mut self,
+        unread: Vec<String>,
+        result: Result<String, Error>,
+    ) -> Result<RunReport, DriveError> {
+        if let Some(history) = &self.setup.history {
+            history.unread(&unread);
+        }
+        finish_run(&*self.setup.recorder, self.run_id, unread, result)
+            .await
+            .map_err(DriveError::Recorder)
     }
 
     /// Commits and answers `Dropped` for every effect of a canceled step,
@@ -663,7 +707,7 @@ impl Driver<'_> {
         self.rendered_tasks.clear();
         for issued in effects {
             self.commit_effect(&issued).await?;
-            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped)
+            self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)
                 .await?;
         }
         self.drop_in_flight(Reach::All).await
@@ -698,11 +742,17 @@ impl Driver<'_> {
         {
             return Err(differs(next, &place(waiting)));
         }
+        if self.canceled(StopCheck::Waiting) {
+            return self.drop_in_flight(Reach::All).await;
+        }
         loop {
             match self.wake().await {
-                Woken::Cancel => return self.drop_in_flight(Reach::All).await,
+                Woken::Cancel => {
+                    self.canceled(StopCheck::Waiting);
+                    return self.drop_in_flight(Reach::All).await;
+                }
                 Woken::Stop => {
-                    return if self.control.cancel.is_canceled() {
+                    return if self.canceled(StopCheck::Waiting) {
                         self.drop_in_flight(Reach::All).await
                     } else {
                         self.act_on_stop(Reach::AllButSurvivors, waiting, None)
@@ -711,7 +761,7 @@ impl Driver<'_> {
                     };
                 }
                 Woken::Sent(texts) => {
-                    if self.control.cancel.is_canceled() {
+                    if self.canceled(StopCheck::Waiting) {
                         self.pending_sends.extend(texts);
                         return self.drop_in_flight(Reach::All).await;
                     }
@@ -722,9 +772,10 @@ impl Driver<'_> {
                             .await
                             .map(drop);
                     }
+                    self.sent_after = self.appended;
                     self.pending_sends.extend(texts);
                     self.answer_landed().await?;
-                    if self.control.cancel.is_canceled() {
+                    if self.canceled(StopCheck::BeforeStep) {
                         return self.drop_in_flight(Reach::All).await;
                     }
                     if self.rendered_tasks.contains(&TaskId::from(ChainId::root())) {
@@ -749,14 +800,18 @@ impl Driver<'_> {
                             .await
                             .map(drop);
                     }
-                    if let Some(op) = self.flights.desk(call).and_then(|desk| desk.next_request()) {
+                    if let Some(op) = self
+                        .flights
+                        .desk(call)
+                        .and_then(|desk| desk.files.next_request())
+                    {
                         self.run.request_file(call, op);
                         self.requested = true;
                         return Ok(());
                     }
                 }
                 Woken::Landed(id, provenance, answer) => {
-                    self.answer(id, provenance, answer).await?;
+                    self.answer(id, provenance, answer, None).await?;
                     return self.answer_landed().await;
                 }
             }
@@ -793,7 +848,7 @@ impl Driver<'_> {
             .await
             .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
         let owed = self.flights.len();
-        let aborted = if self.control.cancel.is_canceled() {
+        let aborted = if self.canceled(stop.at) {
             self.flights.abort_all_from(reach)
         } else {
             self.flights.abort(reach)
@@ -874,7 +929,7 @@ impl Driver<'_> {
     /// Answers every effect that has already landed, without waiting.
     async fn answer_landed(&mut self) -> Result<(), DriveError> {
         while let Some((id, provenance, answer)) = self.flights.landed_now() {
-            self.answer(id, provenance, answer).await?;
+            self.answer(id, provenance, answer, None).await?;
         }
         Ok(())
     }
@@ -893,7 +948,8 @@ impl Driver<'_> {
         aborted: Vec<(EffectId, Provenance)>,
     ) -> Result<(), DriveError> {
         for (id, provenance) in aborted {
-            self.answer(id, provenance, EffectAnswer::Dropped).await?;
+            self.answer(id, provenance, EffectAnswer::Dropped, None)
+                .await?;
         }
         self.answer_landed().await
     }
@@ -904,15 +960,21 @@ impl Driver<'_> {
         id: EffectId,
         provenance: Provenance,
         answer: EffectAnswer,
+        file: Option<&Result<VfsOutcome, VfsError>>,
     ) -> Result<(), DriveError> {
         let rendered = matches!(answer, EffectAnswer::Render(_));
-        let rec = record(
+        if let Some(history) = &self.setup.history {
+            history
+                .answer(&answer, file)
+                .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
+        }
+        self.append(record(
             &provenance,
             RecordKind::Answer,
             Some(id.get()),
             answer.record(),
-        );
-        self.append(rec).await?;
+        ))
+        .await?;
         self.run.resume(id, answer);
         if rendered {
             self.rendered_tasks.push(provenance.task);
@@ -923,14 +985,18 @@ impl Driver<'_> {
     /// Puts the future of a chat, render, tool-call, or timer effect in
     /// flight (where a tool call may wait for a slot) and returns `Ok(false)`,
     /// or performs a Vfs effect inline and returns `Ok(true)`.
-    async fn perform(&mut self, issued: IssuedEffect) -> Result<bool, DriveError> {
+    async fn perform(
+        &mut self,
+        issued: IssuedEffect,
+        dispatch: Dispatch,
+    ) -> Result<bool, DriveError> {
         let IssuedEffect {
             id,
             provenance,
             effect,
             ..
         } = issued;
-        let (is_round, answer): (bool, BoxFuture<'static, EffectAnswer>) = match effect {
+        let (target, live): (Target, BoxFuture<'static, EffectAnswer>) = match effect {
             Effect::Chat {
                 binding,
                 messages,
@@ -939,6 +1005,7 @@ impl Driver<'_> {
                 ..
             } => {
                 let broker = Arc::clone(&self.setup.broker);
+                let model = binding.id().clone();
                 let options = binding.completion_options();
                 // An Infer round uses only the finished reply, so it gets None.
                 let on_piece: Option<PieceSink> = match (&self.setup.streaming, round.origin) {
@@ -956,13 +1023,25 @@ impl Driver<'_> {
                         .await;
                     EffectAnswer::Chat(completion)
                 };
-                (true, Box::pin(round))
+                (Target::Chat(model), Box::pin(round))
             }
             Effect::Render {
                 entry,
                 binding,
                 offered,
             } => {
+                if matches!(dispatch.replay, Replay::Live)
+                    && let Some(services) = &self.setup.live_services
+                {
+                    let packs = offered
+                        .iter()
+                        .filter(|sets| !sets.static_set.is_empty() || !sets.dynamic_set.is_empty())
+                        .map(|sets| sets.pack.clone())
+                        .collect::<Vec<_>>();
+                    services
+                        .prepare_render(&packs)
+                        .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
+                }
                 let model = binding.render_info();
                 let render = self.packs.render(entry, model, offered);
                 let render = async move {
@@ -977,7 +1056,7 @@ impl Driver<'_> {
                         }
                     }
                 };
-                (false, Box::pin(render))
+                (Target::Other, Box::pin(render))
             }
             Effect::ToolCall {
                 tool,
@@ -987,39 +1066,23 @@ impl Driver<'_> {
                 model,
                 survives_stop,
             } => {
-                let desk = CallDesk::open(id, &self.asked);
-                let files: Arc<dyn ToolFiles> = Arc::clone(&desk) as _;
+                let desk = ToolDesk {
+                    files: CallDesk::open(id, &self.asked),
+                    replaying: !matches!(dispatch.replay, Replay::Live),
+                };
+                let target = Target::Tool(tool.clone(), Arc::clone(&desk.files));
                 let call = self
                     .packs
-                    .call(tool, alias, origin, model, args, files)
+                    .call(tool, alias, origin, model, args, desk.files.clone())
                     .map(EffectAnswer::ToolCall);
+                let answer = dispatch.future(self.setup, target, Box::pin(call));
                 self.flights
-                    .queue(id, provenance, survives_stop, desk, Box::pin(call));
+                    .queue(id, provenance, survives_stop, desk, answer);
                 return Ok(false);
             }
             Effect::Vfs { asker, access, op } => {
-                let call = match asker {
-                    VfsAsker::Lua { .. } => {
-                        let answer = EffectAnswer::Vfs(access.perform(&op));
-                        self.answer(id, provenance, answer).await?;
-                        return Ok(true);
-                    }
-                    VfsAsker::Tool { call } => call,
-                };
-                if self.flights.desk(call).is_none() {
-                    self.answer(id, provenance, EffectAnswer::Dropped).await?;
-                    return Ok(true);
-                }
-                let outcome = perform_contained(&access, &op);
-                let receipt = match &outcome {
-                    Ok(outcome) => Ok(VfsReceipt::of(outcome)),
-                    Err(error) => Err(error.clone()),
-                };
-                self.answer(id, provenance, EffectAnswer::VfsReceipt(receipt))
+                self.file(id, provenance, asker, &access, &op, dispatch.replay)
                     .await?;
-                if let Some(desk) = self.flights.desk(call) {
-                    desk.deliver(outcome);
-                }
                 return Ok(true);
             }
             Effect::Timer { duration } => {
@@ -1028,11 +1091,78 @@ impl Driver<'_> {
                     timer.sleep(duration).await;
                     EffectAnswer::Timer
                 };
-                (false, Box::pin(sleep))
+                (Target::Other, Box::pin(sleep))
             }
         };
+        let is_round = matches!(target, Target::Chat(_));
+        let answer = dispatch.future(self.setup, target, live);
         self.flights.start(id, provenance, is_round, answer);
         Ok(false)
+    }
+
+    /// A file answer is always the very next record. Waiting for a later
+    /// turn here would block the only task that can advance the history.
+    async fn file(
+        &mut self,
+        id: EffectId,
+        provenance: Provenance,
+        asker: VfsAsker,
+        access: &Access,
+        op: &VfsOp,
+        replay: Replay,
+    ) -> Result<(), DriveError> {
+        let recorded = match replay {
+            Replay::Live => None,
+            Replay::Recorded { at, answer } if u64::try_from(at) == Ok(self.appended) => {
+                Some(answer)
+            }
+            _ => return Err(self.invalid_history("the file answer is not the next record")),
+        };
+        let VfsAsker::Tool { call } = asker else {
+            // Rebuild the private store for later Lua calls, including a live suffix.
+            let outcome = access.perform(op);
+            if let Some(answer) = recorded
+                && !matches!(answer, EffectAnswer::Vfs(expected) if expected == outcome)
+            {
+                return Err(
+                    self.invalid_history("the Lua store outcome differs from its recording")
+                );
+            }
+            return self
+                .answer(id, provenance, EffectAnswer::Vfs(outcome), None)
+                .await;
+        };
+        let Some(desk) = self.flights.desk(call) else {
+            return self
+                .answer(id, provenance, EffectAnswer::Dropped, None)
+                .await;
+        };
+        // A missing child of a recorded call must never fall back to live I/O.
+        if desk.replaying != recorded.is_some() {
+            return Err(self.invalid_history("the file and its tool call disagree about replay"));
+        }
+        let files = Arc::clone(&desk.files);
+        if let Some(answer) = recorded {
+            if !matches!(answer, EffectAnswer::VfsReceipt(_) | EffectAnswer::Dropped) {
+                return Err(self.invalid_history("expected a tool file receipt or drop"));
+            }
+            // History keeps the original observation. The Engine consumes
+            // its receipt and only the replay scheduler needs to wake up.
+            self.answer(id, provenance, answer, None).await?;
+            files.acknowledge();
+            return Ok(());
+        }
+        let outcome = perform_contained(access, op);
+        let receipt = outcome.as_ref().map(VfsReceipt::of).map_err(Clone::clone);
+        self.answer(
+            id,
+            provenance,
+            EffectAnswer::VfsReceipt(receipt),
+            Some(&outcome),
+        )
+        .await?;
+        files.deliver(outcome);
+        Ok(())
     }
 
     /// Delivers each of `texts`, oldest first, to the run's main chain
@@ -1041,8 +1171,17 @@ impl Driver<'_> {
     /// since the last step, then the message's `InboxMessage` event.
     async fn deliver(&mut self, texts: Vec<String>) -> Result<(), DriveError> {
         for text in texts {
-            let events = self.run.deliver(text);
+            // Run::deliver appends the Host message after any events
+            // generated by resume. Only that last event represents input.
+            let mut events = self.run.deliver(text);
+            let Some(message @ Event::InboxMessage { .. }) = events.pop() else {
+                return Err(self.invalid_history("missing inbox event after message delivery"));
+            };
             self.commit_events(events).await?;
+            if let Some(history) = &self.setup.history {
+                history.inbox(self.sent_after);
+            }
+            self.commit_event(&message).await?;
         }
         Ok(())
     }
@@ -1050,29 +1189,74 @@ impl Driver<'_> {
     /// Appends one step's events to the recorder.
     async fn commit_events(&mut self, events: Vec<Event>) -> Result<(), DriveError> {
         for event in events {
-            let payload = serde_json::to_value(&event).map_err(|error| {
-                DriveError::Recorder(refused(self.run_id, make_recorder_error(error)))
-            })?;
-            let event_record = record(event.provenance(), RecordKind::Event, None, payload);
-            self.setup
-                .recorder
-                .append_event(self.run_id, event_record, &event)
-                .await
-                .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
-            self.appended += 1;
+            self.commit_event(&event).await?;
         }
         Ok(())
     }
 
-    /// Appends one issued effect's record.
-    async fn commit_effect(&mut self, issued: &IssuedEffect) -> Result<(), DriveError> {
+    async fn commit_event(&mut self, event: &Event) -> Result<(), DriveError> {
+        let payload = serde_json::to_value(event).map_err(|error| {
+            DriveError::Recorder(refused(self.run_id, make_recorder_error(error)))
+        })?;
+        let event_record = record(event.provenance(), RecordKind::Event, None, payload);
+        self.setup
+            .recorder
+            .append_event(self.run_id, event_record, event)
+            .await
+            .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
+        self.appended += 1;
+        Ok(())
+    }
+
+    /// Stage typed details before projecting the compact record. Only
+    /// decide how to dispatch once the recorder has accepted the request.
+    async fn commit_effect(&mut self, issued: &IssuedEffect) -> Result<Dispatch, DriveError> {
+        if let Some(history) = &self.setup.history {
+            history
+                .effect(&issued.effect)
+                .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
+        }
         self.append(record(
             &issued.provenance,
             RecordKind::Effect,
             Some(issued.id.get()),
             issued.effect.record(),
         ))
-        .await
+        .await?;
+        let Some(history) = &self.setup.history else {
+            return Ok(Dispatch {
+                replay: Replay::Live,
+                files: Vec::new(),
+            });
+        };
+        let (replay, files) = history
+            .replay(&issued.provenance)
+            .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
+        if !files.is_empty()
+            && (!matches!(issued.effect, Effect::ToolCall { .. }) || matches!(replay, Replay::Live))
+        {
+            return Err(self.invalid_history("only a replayed tool call may have recorded files"));
+        }
+        if let Replay::Recorded { answer, .. } = &replay
+            && !matches!(
+                (&issued.effect, answer),
+                (_, EffectAnswer::Dropped)
+                    | (Effect::Chat { .. }, EffectAnswer::Chat(_))
+                    | (Effect::ToolCall { .. }, EffectAnswer::ToolCall(_))
+                    | (Effect::Render { .. }, EffectAnswer::Render(_))
+                    | (Effect::Timer { .. }, EffectAnswer::Timer)
+                    // Inline answers are checked against their asker in `file`.
+                    | (Effect::Vfs { .. }, _)
+            )
+        {
+            return Err(self.invalid_history("the recorded answer has the wrong effect kind"));
+        }
+        Ok(Dispatch { replay, files })
+    }
+
+    fn invalid_history(&self, reason: &str) -> DriveError {
+        let message = format!("invalid history at record {}: {reason}", self.appended);
+        DriveError::Recorder(refused(self.run_id, make_recorder_error(message)))
     }
 
     async fn append(&mut self, record: Record) -> Result<(), DriveError> {
@@ -1083,6 +1267,73 @@ impl Driver<'_> {
             .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
         self.appended += 1;
         Ok(())
+    }
+}
+
+/// The only live effects that need Host resources are model requests
+/// and tool calls. A tool's replay uses the same desk as its live call.
+enum Target {
+    Chat(ModelId),
+    Tool(ToolId, Arc<CallDesk>),
+    Other,
+}
+
+struct Dispatch {
+    replay: Replay,
+    files: Vec<(usize, VfsOp)>,
+}
+
+impl Dispatch {
+    /// Keep all waits, preparation and performer polling in the one
+    /// abortable future, behind the ordinary tool concurrency cap.
+    fn future(
+        self,
+        setup: &RunSetup,
+        target: Target,
+        live: BoxFuture<'static, EffectAnswer>,
+    ) -> BoxFuture<'static, EffectAnswer> {
+        let history = setup.history.clone();
+        let services = setup.live_services.clone();
+        if history.is_none() && services.is_none() {
+            return live;
+        }
+        Box::pin(async move {
+            if let Some(history) = &history {
+                if let Target::Tool(_, files) = &target {
+                    for (turn, op) in self.files {
+                        history.wait(Some(turn)).await;
+                        files.replay(op).await;
+                    }
+                }
+                match self.replay {
+                    Replay::Recorded { at, answer } => {
+                        history.wait(Some(at)).await;
+                        return answer;
+                    }
+                    Replay::Stopped => return pending().await,
+                    Replay::Live => history.wait(None).await,
+                }
+                if let Target::Chat(model) = &target {
+                    history.bind(model).await;
+                }
+            }
+            if let Some(services) = services {
+                match &target {
+                    Target::Chat(model) => {
+                        if let Err(error) = services.prepare(Some(model), None).await {
+                            return EffectAnswer::Chat(Err(error));
+                        }
+                    }
+                    Target::Tool(tool, _) => {
+                        if let Err(error) = services.prepare(None, Some(tool)).await {
+                            return EffectAnswer::ToolCall(Err(error));
+                        }
+                    }
+                    Target::Other => {}
+                }
+            }
+            live.await
+        })
     }
 }
 
@@ -1118,6 +1369,12 @@ impl Reach<'_> {
     }
 }
 
+/// Pin the source of a nested file answer to its parent call.
+struct ToolDesk {
+    files: Arc<CallDesk>,
+    replaying: bool,
+}
+
 /// State of an effect tracked in [`Flights`].
 enum FlightState {
     /// A model round in flight, which a message can withdraw for the run to reissue.
@@ -1125,13 +1382,10 @@ enum FlightState {
     /// A render or timer in flight.
     Other(AbortHandle),
     /// A tool call in flight, counting toward the concurrency cap.
-    RunningTool {
-        abort: AbortHandle,
-        desk: Arc<CallDesk>,
-    },
+    RunningTool { abort: AbortHandle, desk: ToolDesk },
     /// A tool call waiting for a concurrency slot, holding its desk and unpolled future.
     WaitingTool {
-        desk: Arc<CallDesk>,
+        desk: ToolDesk,
         answer: BoxFuture<'static, EffectAnswer>,
     },
 }
@@ -1333,7 +1587,7 @@ impl Flights {
         id: EffectId,
         provenance: Provenance,
         survives_stop: bool,
-        desk: Arc<CallDesk>,
+        desk: ToolDesk,
         answer: BoxFuture<'static, EffectAnswer>,
     ) {
         self.slots.insert(
@@ -1349,7 +1603,7 @@ impl Flights {
 
     /// The desk of tool call `call`, while the call is in flight. A call
     /// that waits for a slot has not started, so it has asked for nothing.
-    fn desk(&self, call: EffectId) -> Option<&Arc<CallDesk>> {
+    fn desk(&self, call: EffectId) -> Option<&ToolDesk> {
         match &self.slots.get(&call)?.state {
             FlightState::RunningTool { desk, .. } => Some(desk),
             _ => None,

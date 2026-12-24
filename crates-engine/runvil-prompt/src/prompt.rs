@@ -246,12 +246,31 @@ impl Section {
     }
 }
 
+/// The finder's name and original text. Only the name identifies the file
+/// in prompt comparisons and debug output.
+struct PromptFile {
+    name: String,
+    source: String,
+}
+
+impl PartialEq for PromptFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for PromptFile {}
+
+impl fmt::Debug for PromptFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name.fmt(f)
+    }
+}
+
 /// A fully parsed prompt file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
-    /// The file the source came from, as the caller of
-    /// [`Prompt::parse`](crate::Prompt::parse) named it.
-    pub(crate) file: String,
+    file: Arc<PromptFile>,
     /// The parsed YAML frontmatter.
     pub(crate) frontmatter: Frontmatter,
     /// The top-level sections in file order: the preamble first, when the
@@ -273,7 +292,15 @@ impl Prompt {
     /// A failure uses it as the file of its location.
     #[must_use]
     pub fn file(&self) -> &str {
-        &self.file
+        &self.file.name
+    }
+
+    /// Returns the exact UTF-8 text [`PromptFinder::find`] supplied for
+    /// [`Self::file`], including the frontmatter, any byte order mark,
+    /// original line endings and trailing whitespace.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.file.source
     }
 
     /// Returns the parsed frontmatter.
@@ -344,7 +371,7 @@ impl Prompt {
     ///   one of its own invariants breaks, or the Lua compiler cannot start.
     pub fn parse(finder: &dyn PromptFinder, name: &str) -> Result<Prompt, Error> {
         let source = finder.find(name)?;
-        let mut prompt = Self::parse_source(&source, name)?;
+        let mut prompt = Self::parse_source(source, name)?;
         prompt.linked = Self::parse_linked(finder, &prompt)?;
         Ok(prompt)
     }
@@ -378,32 +405,35 @@ impl Prompt {
     ) -> Result<(), Error> {
         let line = lister.key_lines.get(PROMPTS_KEY).copied();
         for name in lister.frontmatter.prompts() {
-            if *name == main.file || linked.contains_key(name) {
+            if name == main.file() || linked.contains_key(name) {
                 continue;
             }
             let source = finder
                 .find(name)
-                .map_err(|error| place(error, &lister.file, line))?;
-            let prompt = Arc::new(Self::parse_source(&source, name)?);
+                .map_err(|error| place(error, lister.file(), line))?;
+            let prompt = Arc::new(Self::parse_source(source, name)?);
             linked.insert(name.clone(), Arc::clone(&prompt));
             unread.push_back(prompt);
         }
         Ok(())
     }
 
-    /// Parses `input`, the source of the prompt `file`, and adds the
+    /// Parses `source`, the source of the prompt `file`, and adds the
     /// prompt's context to a failure.
-    fn parse_source(input: &str, file: &str) -> Result<Prompt, Error> {
-        let (frontmatter, split) = frontmatter::parse_frontmatter(input)
+    fn parse_source(source: String, file: &str) -> Result<Prompt, Error> {
+        let (frontmatter, split) = frontmatter::parse_frontmatter(&source)
             .map_err(|error| error::with_prompt_context(error, None, file))?;
         let sections = Self::parse_body(&split, file)
             .map_err(|error| error::with_prompt_context(error, Some(frontmatter.name()), file))?;
 
         Ok(Prompt {
-            file: file.to_owned(),
             frontmatter,
             sections,
             key_lines: split.key_lines,
+            file: Arc::new(PromptFile {
+                name: file.to_owned(),
+                source,
+            }),
             linked: BTreeMap::new(),
         })
     }

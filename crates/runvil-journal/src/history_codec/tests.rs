@@ -1,0 +1,400 @@
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use runvil::effect::{
+    Effect, EffectAnswer, PackToolSets, Round, ToolCallOrigin, ToolCaller, VfsReceipt,
+};
+use runvil::event::ReplyOrigin;
+use runvil::harness::{Record, RecordKind};
+use runvil::ids::RoundId;
+use runvil::metrics::{CallMetrics, ClientTiming};
+use runvil::model::{
+    Completion, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo,
+    ModelInvocation, ModelKind, ModelRole, Temperature, ThinkingMode, ToolCall,
+};
+use runvil::packs::PackId;
+use runvil::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
+use runvil::{Error, ErrorCode, ErrorFact, SourceLoc, ToolId, ToolInfo, ToolOutput};
+use serde_json::{Value, json};
+
+use super::{answer, decode_models, encode_models, request, restore};
+use crate::inspect::StoredRecord;
+
+fn stored(result: &EffectAnswer, file: Option<&Result<VfsOutcome, VfsError>>) -> StoredRecord {
+    StoredRecord {
+        record: Record {
+            task_id: "0".to_owned(),
+            task_seq: 3,
+            kind: RecordKind::Answer,
+            effect_id: Some(7),
+            payload: result.record(),
+        },
+        answer: answer(result, file).expect("recorded answer"),
+    }
+}
+
+fn model() -> ModelInfo {
+    ModelInfo::new(
+        ModelId::new("second", "shared").unwrap(),
+        "model",
+        NonZeroU32::new(8192),
+        ThinkingMode::Switchable,
+    )
+    .with_kind(ModelKind::Chat)
+    .with_provider("provider")
+    .with_max_output(NonZeroU32::new(4096))
+    .with_default_temperature(Temperature::new(0.73).unwrap())
+    .with_images(true)
+    .with_parallel_tool_calls(true)
+    .with_effort_levels(vec!["high".into(), "low".into()])
+    .with_default_effort("low")
+    .with_adaptive_thinking(true)
+    .with_voices(vec!["bob".into(), "alice".into()])
+}
+
+#[test]
+fn ordered_catalog_with_unknowns_and_same_name_on_two_servers() {
+    let other = ModelInfo::new(ModelId::new("first", "shared").unwrap(), "", None, None);
+    let models = (
+        BTreeMap::from([
+            (ModelRole::Strong, other.clone()),
+            (ModelRole::Default, model()),
+        ]),
+        ModelCatalog::new([model(), other]).unwrap(),
+    );
+    let saved = encode_models(&models).unwrap();
+    assert_eq!(decode_models(&saved).unwrap(), models);
+    let empty = (BTreeMap::new(), ModelCatalog::empty());
+    assert_eq!(
+        decode_models(&encode_models(&empty).unwrap()).unwrap(),
+        empty
+    );
+    assert!(decode_models(&json!({})).is_err());
+    let mut partial = saved.clone();
+    partial["catalog"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("thinking");
+    assert!(decode_models(&partial).is_err());
+    let mut conflicting = models.clone();
+    conflicting.0.get_mut(&ModelRole::Strong).unwrap().context = NonZeroU32::new(400);
+    assert!(encode_models(&conflicting).is_err());
+    for (path, invalid) in [
+        ("/roles/strong/server", json!("unknown")),
+        ("/catalog/0/id/server", json!("")),
+        ("/catalog/1/id", saved["catalog"][0]["id"].clone()),
+        ("/catalog/0/context", json!(0)),
+        ("/catalog/0/default_temperature", json!(2.5)),
+        ("/catalog/0/thinking", json!("sometimes")),
+    ] {
+        let mut corrupt = saved.clone();
+        *corrupt.pointer_mut(path).unwrap() = invalid;
+        assert_eq!(
+            decode_models(&corrupt).unwrap_err().code,
+            ErrorCode::RecorderFailed
+        );
+    }
+}
+
+fn binding() -> ModelBinding {
+    ModelBinding::new(
+        "alias",
+        "local",
+        model().id,
+        ModelInvocation::new()
+            .with_temperature(Some(Temperature::new(1.25).unwrap()))
+            .with_max_tokens(NonZeroU32::new(60))
+            .with_thinking(Some(false)),
+        NonZeroU32::new(1000),
+    )
+    .with_catalog_info(model())
+}
+
+fn tool() -> ToolInfo {
+    ToolInfo::new("ask", "question", json!({"type": "object"}))
+        .with_pack("demo")
+        .with_wire_name("alias")
+        .with_output_schema(json!({"type": "string"}))
+        .with_survives_stop(true)
+}
+
+#[test]
+fn complete_model_and_tools_link_to_the_compact_message_delta() {
+    let frozen = json!({"static_set": [tool()], "dynamic_set": []});
+    let effect = Effect::Chat {
+        binding: binding(),
+        messages: vec![Message::user("old"), Message::assistant("new")],
+        after: Some((RoundId::new(3), 1)),
+        tools: vec![Arc::new(tool())],
+        round: Round::new(RoundId::new(5), ReplyOrigin::Chat),
+        frozen_tools: Some(frozen.clone()),
+    };
+    let detail = request(&effect).unwrap();
+    let chat = &detail["Chat"];
+    assert_eq!(chat["binding"]["id"]["server"], "second");
+    assert_eq!(chat["binding"]["description"], "local");
+    assert_eq!(chat["binding"]["render_info"]["description"], "model");
+    assert_eq!(chat["binding"]["options"]["thinking"], false);
+    assert_eq!(chat["binding"]["options"]["max_tokens"], 60);
+    assert_eq!(chat["binding"]["options"]["temperature"], 1.25);
+    assert_eq!(chat["origin"], "chat");
+    assert_eq!(chat["tools"], json!([tool()]));
+    assert_eq!(chat["frozen_tools"], frozen);
+    assert!(chat.get("messages").is_none());
+    let compact = effect.record();
+    assert_eq!(compact["Chat"]["after"], 3);
+    assert_eq!(compact["Chat"]["keep"], 1);
+    assert_eq!(
+        compact["Chat"]["messages"],
+        json!([Message::assistant("new")])
+    );
+}
+
+#[test]
+fn render_offers_and_returned_sets_preserve_order_and_schemas() {
+    let sets = vec![PackToolSets::new(
+        PackId::parse("demo").unwrap(),
+        vec![],
+        vec![tool()],
+    )];
+    let render = Effect::Render {
+        entry: "begin".into(),
+        binding: binding(),
+        offered: sets.clone(),
+    };
+    assert_eq!(request(&render).unwrap()["Render"]["offered"], json!(sets));
+    let mut row = stored(&EffectAnswer::Render(sets.clone()), None);
+    let EffectAnswer::Render(decoded) = restore(&row).unwrap() else {
+        panic!("render")
+    };
+    assert_eq!(decoded, sets);
+    row.record.payload["Render"][0]["pack"] = json!("invalid/pack");
+    assert!(restore(&row).is_err());
+}
+
+#[test]
+fn render_keeps_explicit_null_output_schema_distinct_from_omission() {
+    let mut omitted = tool();
+    omitted.output_schema = None;
+    let result = EffectAnswer::Render(vec![PackToolSets::new(
+        PackId::parse("demo").unwrap(),
+        vec![tool().with_output_schema(Value::Null)],
+        vec![omitted],
+    )]);
+    assert_eq!(
+        restore(&stored(&result, None)).unwrap().record(),
+        result.record()
+    );
+}
+
+#[test]
+fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
+    let tool = Effect::ToolCall {
+        tool: ToolId::parse("demo/ask").unwrap(),
+        alias: "alias".into(),
+        args: json!({"answer": 9}),
+        origin: ToolCallOrigin::new("Ask", ToolCaller::Model)
+            .with_entry("begin")
+            .with_model("shared"),
+        model: Some(model()),
+        survives_stop: true,
+    };
+    let detail = request(&tool).unwrap();
+    let call = &detail["ToolCall"];
+    assert_eq!(call["origin"]["entry"], "begin");
+    assert_eq!(call["model"]["id"]["server"], "second");
+    assert_eq!(call["survives_stop"], true);
+    let timer = Effect::Timer {
+        duration: Duration::new(u64::MAX, 17),
+    };
+    assert_eq!(
+        request(&timer).unwrap()["Timer"],
+        json!({"secs": u64::MAX, "nanos": 17})
+    );
+}
+
+#[test]
+fn compact_records_must_agree_with_full_results() {
+    let call = ToolCall::from_parts("call", "alias", json!({"x": [null, 3]}))
+        .unwrap()
+        .with_thought_signature("signed");
+    let completion = Completion::from_result(CompletionResult::ToolCalls(vec![call]), "shared")
+        .unwrap()
+        .with_reasoning_content("reason")
+        .with_metrics(CallMetrics::new().with_client(Some(ClientTiming::new(23.75))))
+        .with_metadata_diagnostics(vec!["notice".into()]);
+    let mut row = stored(&EffectAnswer::Chat(Ok(Box::new(completion))), None);
+    let restored = restore(&row).unwrap();
+    assert_eq!(answer(&restored, None).unwrap(), row.answer);
+    row.record.payload["Chat"]["Ok"]["tool_calls"][0] = json!("different");
+    assert!(restore(&row).is_err());
+    row.record.payload = restored.record();
+    row.answer.as_mut().unwrap()["Ok"]["reply"] = json!("also text");
+    assert!(restore(&row).is_err());
+    row.answer = None;
+    assert!(restore(&row).is_err());
+
+    let mut row = stored(
+        &EffectAnswer::ToolCall(Ok(ToolOutput::trusted("value"))),
+        None,
+    );
+    assert_eq!(restore(&row).unwrap().record(), row.record.payload);
+    row.record.payload["ToolCall"]["Ok"]["trust"] = json!("untrusted");
+    assert!(restore(&row).is_err());
+}
+
+#[test]
+fn invalid_timing_is_an_explicit_capture_error() {
+    let completion = Completion::from_result(CompletionResult::Text("ok".into()), "shared")
+        .unwrap()
+        .with_metrics(CallMetrics::new().with_client(Some(ClientTiming::new(f64::NAN))));
+    assert_eq!(
+        answer(&EffectAnswer::Chat(Ok(Box::new(completion))), None)
+            .unwrap_err()
+            .code,
+        ErrorCode::RecorderFailed
+    );
+}
+
+#[test]
+fn recorded_failure_is_distinct_from_a_codec_error() {
+    let mut failure = Error::new(ErrorCode::InvalidValue, "diagnostic", "prose");
+    failure.facts.insert(ErrorFact::Name, json!("bad"));
+    let one = NonZeroU32::MIN;
+    failure.at = SourceLoc::new("a.md", one, one, one, one);
+    let row = stored(&EffectAnswer::Chat(Err(failure.clone())), None);
+    assert!(matches!(restore(&row), Ok(EffectAnswer::Chat(Err(e))) if e == failure));
+    let row = stored(&EffectAnswer::ToolCall(Err(failure.clone())), None);
+    assert!(matches!(restore(&row), Ok(EffectAnswer::ToolCall(Err(e))) if e == failure));
+    for (path, invalid) in [
+        ("/Err/code", json!("unknown")),
+        ("/Err/facts", json!({"Unknown": 1})),
+        ("/Err/at/start_line", json!(2)),
+    ] {
+        let mut corrupt = row.clone();
+        *corrupt.answer.as_mut().unwrap().pointer_mut(path).unwrap() = invalid;
+        assert!(restore(&corrupt).is_err());
+    }
+}
+
+#[test]
+fn control_answers_are_self_contained_and_lua_files_recompute() {
+    for control in [EffectAnswer::Timer, EffectAnswer::Dropped] {
+        let mut row = stored(&control, None);
+        assert_eq!(restore(&row).unwrap().record(), row.record.payload);
+        row.answer = Some(json!({"Ok": null}));
+        assert!(restore(&row).is_err());
+        row.answer = None;
+        row.record.kind = RecordKind::Effect;
+        assert!(restore(&row).is_err());
+    }
+    let lua = stored(&EffectAnswer::Vfs(Ok(VfsOutcome::Unit)), None);
+    assert!(lua.answer.is_none());
+    assert!(restore(&lua).is_err());
+}
+
+#[test]
+fn nested_outcomes_include_contents_entries_and_pre_epoch_times() {
+    let stat = Stat::new(FileType::File, 5)
+        .with_mode(Some(0o640))
+        .with_modified(Some(UNIX_EPOCH - Duration::new(2, 750_000_000)))
+        .with_created(Some(UNIX_EPOCH + Duration::from_secs(123)));
+    for outcome in [
+        VfsOutcome::Unit,
+        VfsOutcome::Text("hi λ".into()),
+        VfsOutcome::Bytes(vec![0xff, 0, 1, 2]),
+        VfsOutcome::Bytes(Vec::new()),
+        VfsOutcome::Bool(false),
+        VfsOutcome::Paths(vec!["x".into(), "z".into()]),
+        VfsOutcome::Stat(stat.clone()),
+        VfsOutcome::Entries(vec![
+            Entry::new("x", stat).with_description(Some("info".into())),
+        ]),
+    ] {
+        let receipt = VfsReceipt::of(&outcome);
+        let file = Ok(outcome);
+        let result = EffectAnswer::VfsReceipt(Ok(receipt.clone()));
+        let row = stored(&result, Some(&file));
+        assert_eq!(
+            super::file::decode(row.answer.as_ref().unwrap()).unwrap(),
+            file
+        );
+        assert!(
+            matches!(restore(&row), Ok(EffectAnswer::VfsReceipt(Ok(actual))) if actual == receipt)
+        );
+    }
+}
+
+#[test]
+fn receipt_only_or_disagreeing_file_evidence_fails_closed() {
+    let result = EffectAnswer::VfsReceipt(Ok(VfsReceipt::Bytes(2)));
+    assert!(answer(&result, None).is_err());
+    assert!(answer(&result, Some(&Ok(VfsOutcome::Text("x".into())))).is_err());
+    assert!(answer(&EffectAnswer::Timer, Some(&Ok(VfsOutcome::Unit))).is_err());
+    let mut row = stored(&result, Some(&Ok(VfsOutcome::Bytes(vec![0, 255]))));
+    row.record.payload["VfsReceipt"]["Ok"]["Bytes"] = json!(1);
+    assert!(restore(&row).is_err());
+    row.record.payload = result.record();
+    row.answer = Some(json!({"Ok": {"Bytes": 2}}));
+    assert!(restore(&row).is_err());
+    row.answer = None;
+    assert!(restore(&row).is_err());
+}
+
+#[test]
+fn nested_failures_keep_structured_fields_even_when_display_omits_them() {
+    let path = || "/private".to_owned();
+    for failure in [
+        VfsError::PermissionDenied {
+            path: path(),
+            reason: "rule: x".into(),
+        },
+        VfsError::InvalidPath {
+            path: path(),
+            reason: PathReason::ReservedName,
+        },
+        VfsError::InvalidRange {
+            path: path(),
+            reason: "start must be at least 1",
+        },
+        VfsError::NotUtf8 {
+            path: path(),
+            valid_up_to: 73,
+        },
+        VfsError::Anchor {
+            path: path(),
+            anchor: "abc".into(),
+            count: 8,
+        },
+        VfsError::Io {
+            path: path(),
+            kind: std::io::ErrorKind::InvalidInput,
+            raw_os_error: Some(13),
+            message: "detail".into(),
+        },
+        VfsError::Backend {
+            message: "custom".into(),
+        },
+    ] {
+        let result = EffectAnswer::VfsReceipt(Err(failure.clone()));
+        let mut row = stored(&result, Some(&Err(failure.clone())));
+        assert!(
+            matches!(restore(&row), Ok(EffectAnswer::VfsReceipt(Err(actual))) if actual == failure)
+        );
+        row.answer = row.record.payload.get("VfsReceipt").cloned();
+        assert!(restore(&row).is_err());
+    }
+    let custom = VfsError::InvalidRange {
+        path: path(),
+        reason: "unknown backend rule",
+    };
+    assert!(
+        answer(
+            &EffectAnswer::VfsReceipt(Err(custom.clone())),
+            Some(&Err(custom))
+        )
+        .is_err()
+    );
+}

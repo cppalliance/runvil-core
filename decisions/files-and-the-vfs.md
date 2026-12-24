@@ -12,7 +12,7 @@ The owner's reason: "Store is always present, its a core feature of the Runvil l
 
 The store holds files because a prompt is often a pipeline: a stage runs inference over the files of the stage before it and writes new files. The owner's description: "there's files created at every stage of the pipeline". The files stay for the whole run so that a person can follow the data from stage to stage. The owner's reason: "we want those files to persist during the run so that they can be inspected". The owner's convention for a prompt author is to write a new file at each stage and leave the earlier one as it is: "You want to create a new one from an old one, and this way you can inspect the data flow." The store leaves the convention to the author: `write` replaces a file, and `append` and `str_replace` change one. The files are text because, in the owner's words, "Markdown is the language of AI". State has to live outside Lua, because the Engine discards a section's VM when the section ends, and `var` passes values to the next section in a form that converts as JSON. The owner's reason for files beside `var`: "JSON's unsatisfying because it's not Markdown".
 
-The inspection that the owner means happens during the run, at a breakpoint or at any stage. With the evidence in file A and the inference over it in file B, "if we get a breakpoint now we can see A and B", where a B written as a series of edits to A would leave only the event log to show the earlier text. The owner's reason: "Having it in the store means there's a blob there." A debugger is still planned work: one would rebuild each store from the run's records, and today the record is the only view of a store from outside the run.
+The journal can rebuild each store at any recorded position. With the evidence in file A and the inference over it in file B, "if we get a breakpoint now we can see A and B", where a B written as a series of edits to A would require inspecting an earlier position to see the original text.
 
 ### The `store` table has a fixed set of functions, and a prompt composes the rest
 
@@ -196,11 +196,11 @@ An error has a form for each reader: Rust code matches the variant, Lua code bra
 
 ### Each `store` call is one `Vfs` effect, which the Harness performs inline
 
-A `store` function yields its operation, and the Engine issues one `Effect::Vfs` for it ([The Engine](engine.md)). The Harness performs the effect at once, before it waits for any other effect. The Engine reports an event for each call, such as `VfsWriteSucceeded`, which names the section and omits the path and the store. The run's record holds every store operation: each `Vfs` effect record with the id of its store and its operation, and each answer record with its outcome, in order. The record is the only view of a store outside its run, and the records of one store are enough to rebuild it.
+A `store` function yields its operation, and the Engine issues one `Effect::Vfs` for it ([The Engine](engine.md)). The Harness performs the effect at once, before it waits for any other effect. The Engine reports an event for each call, such as `VfsWriteSucceeded`, which names the section and omits the path and the store. The `Vfs` record names the store and the operation, and the answer records its outcome.
 
 The Harness performs the call inline because file operations are synchronous by design: the storage underneath is synchronous, so a `Vfs` effect is one blocking call, and the run waits for the operation. The owner's reason: "all file I/O synchronizes the, the harness, and that's in line with our design." The Harness performs the operation through the effect's view and lets the view go once the effect is answered, so its way to the store lasts for that one effect. It answers every `Vfs` effect of a step this way and then steps the run once. VFS operations run one at a time, in the order the Engine issues them, whether a `store` call or a tool's request asked for each.
 
-Store operations are effects for the owner's reason: "We want to be able to debug prompts and replay them and see how the contents of the store evolves". The record holds every store call with its arguments and its outcome, the Harness sees each call before it happens, and a replay, which is planned work, would issue the same effects again.
+Store operations are effects for the owner's reason: "We want to be able to debug prompts and replay them and see how the contents of the store evolves". Replay repeats the calls against fresh memory stores and checks the answers, so later Lua code sees the rebuilt files.
 
 The `store` functions stay in the Engine. Serving them from a tool would only restructure the code to make the Engine smaller, and in the owner's words, "This has nothing to do with capabilities." The owner's verdict on serving them from a tool: "That turned out to be not a good idea". Turning the store into a tool was more work, in the owner's words "to turn it into a tool and to create all the rigmarole", and the store is part of the language: "It just needs to be a language feature." The owner's rule is that a feature that is deeply part of the language stays in the Engine.
 
@@ -212,6 +212,12 @@ The record names the store because an executed prompt reports under its caller's
 
 The `Vfs` effect of a tool's request names the tool call, by the id of its `ToolCall` effect, and the record holds that id beside the operation, as in `{"Vfs":{"call":7,"op":{...}}}`. Its files are the files of the run's handle, which the record leaves unnamed because a run has one handle. The effect record holds the operation with the bytes of a write, and the answer record holds a receipt in place of content, such as the number of bytes of a read ([The Engine](engine.md)).
 
+### Replay supplies tool receipts and inspection reconstructs known files
+
+The journal saves the observed tool file result alongside the receipt. Replay keeps the enclosing call pending, reports its child requests to the Engine in order and supplies the recorded receipts, errors or drops. The saved tool answer settles the call. This skips the tool, external backend and file policy for the recorded work. A byte count alone cannot recover a file's contents.
+
+`Journal::outputs` reads files saved at the end or clean pause. `Journal::materialize` applies confirmed changes through a chosen record count, even inside a call. Prompt stores start empty and are indexed by chain. Tool output is evidence of changes, not a copy of a mounted directory. For example, an append to an unknown existing file can leave its contents unavailable. New operations on a real mount see the files there now.
+
 ### A run's store ends with the run, and the files of its tools last as long as the Host's mounts
 
 A run's store is memory: it is empty when the run starts and is gone when the run ends, so a run's store holds only the files that the run itself wrote. The store of an executed prompt is gone sooner, when that prompt ends. A prompt that built a file returns the file's text, as in `return store.read('report.md')`. The files of a run's tools are in the mounts of the run's handle: a `MemoryBackend` drops with its handle, and the files below a `RealBackend::rooted` mount are in a real directory, which outlasts the run. Workshop builds a default `VfsRef` for each run, so the files of a Workshop run's tools exist in memory until the run ends, and Workshop's workspace document is a separate file.
@@ -221,5 +227,4 @@ A run has one way in, its arguments, and one way out, its result. The owner's re
 ## 8. Planned work
 
 - **A database mount.** A mount would show an agent's run database as files. Its backend is synchronous like every other, so a backend over a database client with an async interface drives that client on a thread of its own. The backends that ship are `MemoryBackend` and `RealBackend`.
-- **Replay.** Replay would read a run's records back into a run, and a debugger would rebuild each store of a run from the same records, at any step. Today the Harness records each `Vfs` effect and its answer.
 - **Glob across mounts.** A glob would also search the backends mounted below the mount that matches its pattern. Today a glob runs inside that mount and skips a backend mounted below it.

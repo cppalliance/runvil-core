@@ -15,14 +15,21 @@ use crate::error::JournalError;
 use crate::inspect::{RunInfo, RunStatus};
 use crate::journal::Launch;
 
+mod archive;
+
 pub(crate) struct Db {
-    target: DbTarget,
     conn: Arc<Mutex<Connection>>,
+    // Drop the connection before its standalone-file guard.
+    target: DbTarget,
 }
 
 #[derive(Clone)]
 enum DbTarget {
     Memory,
+    ReadOnly {
+        wall_start: bool,
+        _standalone: Option<Arc<std::fs::File>>,
+    },
     File(String),
 }
 
@@ -75,12 +82,13 @@ impl Db {
 
     pub(crate) fn connect(&self) -> Result<Db, JournalError> {
         match &self.target {
-            DbTarget::Memory => Ok(Db {
-                target: DbTarget::Memory,
+            DbTarget::Memory | DbTarget::ReadOnly { .. } => Ok(Db {
+                target: self.target.clone(),
                 conn: Arc::clone(&self.conn),
             }),
             DbTarget::File(name) => {
                 let conn = open_file_connection(name, false)?;
+                conn.execute_batch(FILE_PRAGMAS)?;
                 Ok(Db {
                     target: DbTarget::File(name.clone()),
                     conn: Arc::new(Mutex::new(conn)),
@@ -93,6 +101,7 @@ impl Db {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
     pub(crate) fn begin(
         &mut self,
         launch: &Launch,
@@ -101,7 +110,24 @@ impl Db {
         parent_run_id: Option<i64>,
         replayed_records: u64,
     ) -> Result<i64, JournalError> {
-        let conn = self.lock_conn();
+        Self::insert_run(
+            &self.lock_conn(),
+            launch,
+            seed,
+            started_at,
+            parent_run_id,
+            replayed_records,
+        )
+    }
+
+    fn insert_run(
+        conn: &Connection,
+        launch: &Launch,
+        seed: RunSeed,
+        started_at: Timestamp,
+        parent_run_id: Option<i64>,
+        replayed_records: u64,
+    ) -> Result<i64, JournalError> {
         conn.execute(
             INSERT_RUN,
             params![
@@ -128,7 +154,7 @@ impl Db {
         let payload = serde_json::to_string(&record.payload)?;
         let answer = answer.map(serde_json::to_string).transpose()?;
         let conn = self.lock_conn();
-        conn.execute(
+        let inserted = conn.execute(
             INSERT_RECORD,
             params![
                 run,
@@ -141,6 +167,9 @@ impl Db {
                 answer,
             ],
         )?;
+        if inserted == 0 {
+            return Err(JournalError::RunEnded(run));
+        }
         Ok(())
     }
 
@@ -151,15 +180,11 @@ impl Db {
         result: &str,
         paused_at_seq: Option<u64>,
     ) -> Result<(), JournalError> {
-        let conn = self.lock_conn();
-        let changed = conn.execute(
-            UPDATE_RUN_ENDED,
-            params![run, now_ms(), status, result, paused_at_seq.map(signed)],
-        )?;
-        if changed == 0 {
-            return Err(JournalError::RunEnded(run));
-        }
-        Ok(())
+        let cutoff = paused_at_seq
+            .map(usize::try_from)
+            .transpose()
+            .map_err(|_| JournalError::Corrupt(format!("invalid pause position for run {run}")))?;
+        self.end_archive(run, status, result, cutoff, &[], None)
     }
 
     pub(crate) fn bind(&mut self, run: i64, model: &str) -> Result<(), JournalError> {
@@ -170,7 +195,7 @@ impl Db {
 
     pub(crate) fn stop(&mut self, run: i64, stop: StopAt) -> Result<(), JournalError> {
         let conn = self.lock_conn();
-        conn.execute(
+        let inserted = conn.execute(
             INSERT_STOP,
             params![
                 run,
@@ -180,6 +205,9 @@ impl Db {
                 i64::from(stop.reached),
             ],
         )?;
+        if inserted == 0 {
+            return Err(JournalError::RunEnded(run));
+        }
         Ok(())
     }
 
@@ -225,15 +253,12 @@ impl Db {
     }
 
     pub(crate) fn count(&mut self, run: i64) -> Result<(usize, usize), JournalError> {
-        let conn = self.lock_conn();
-        let mut counts = [0; 2];
-        for (count, query) in counts.iter_mut().zip([COUNT_RECORDS, COUNT_STOPS]) {
-            let found: i64 = conn.query_row(query, params![run], |row| row.get(0))?;
-            *count = usize::try_from(found).map_err(|_| {
-                JournalError::Corrupt(format!("expected a row count, found {found}"))
-            })?;
-        }
-        Ok((counts[0], counts[1]))
+        let (records, stops) = history_counts(&self.lock_conn(), run)?;
+        let size = |found| {
+            usize::try_from(found)
+                .map_err(|_| JournalError::Corrupt(format!("expected a row count, found {found}")))
+        };
+        Ok((size(records)?, size(stops)?))
     }
 
     pub(crate) fn latest(&mut self) -> Result<Option<RunRow>, JournalError> {
@@ -262,7 +287,7 @@ impl Db {
         let mut rows = stmt.query([])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
-            out.push(run_info_row(row)?);
+            out.push(run_info_row(row, self.has_wall_start())?);
         }
         Ok(out)
     }
@@ -272,9 +297,19 @@ impl Db {
         let mut stmt = conn.prepare(SELECT_ONE_RUN_INFO)?;
         let mut rows = stmt.query(params![run])?;
         match rows.next()? {
-            Some(row) => run_info_row(row),
+            Some(row) => run_info_row(row, self.has_wall_start()),
             None => Err(JournalError::UnknownRun(run)),
         }
+    }
+
+    fn has_wall_start(&self) -> bool {
+        !matches!(
+            self.target,
+            DbTarget::ReadOnly {
+                wall_start: false,
+                ..
+            }
+        )
     }
 
     pub(crate) fn records(&mut self, run: i64) -> Result<Vec<Stored>, JournalError> {
@@ -283,37 +318,12 @@ impl Db {
         let mut rows = stmt.query(params![run])?;
         let mut records = Vec::new();
         while let Some(row) = rows.next()? {
-            let seq = row.get::<_, i64>(6)?;
-            let index = records.len();
-            if usize::try_from(seq).ok() != Some(index) {
-                return Err(JournalError::Corrupt(format!(
-                    "expected the records' seq to count from 0 without a gap, found {seq} at record {index}"
-                )));
-            }
-            let kind_str = row.get::<_, String>(2)?;
-            let kind = RecordKind::parse(&kind_str).ok_or_else(|| {
-                JournalError::Corrupt(format!(
-                    "expected kind effect, answer, or event, found {kind_str:?}"
-                ))
-            })?;
-            let task_seq = row.get::<_, i64>(1)?;
-            let task_seq = u32::try_from(task_seq).map_err(|_| {
-                JournalError::Corrupt(format!("expected task_seq to fit u32, found {task_seq}"))
-            })?;
+            let record = record_row(row, records.len())?;
             let answer = row
                 .get::<_, Option<String>>(5)?
                 .map(|text| serde_json::from_str::<Value>(&text))
                 .transpose()?;
-            records.push(Stored {
-                record: Record {
-                    task_id: row.get::<_, String>(0)?,
-                    task_seq,
-                    kind,
-                    effect_id: row.get::<_, Option<i64>>(3)?.map(unsigned),
-                    payload: serde_json::from_str::<Value>(&row.get::<_, String>(4)?)?,
-                },
-                answer,
-            });
+            records.push(Stored { record, answer });
         }
         Ok(records)
     }
@@ -377,6 +387,13 @@ fn open_connection(name: &str, create_schema: bool) -> Result<Option<Connection>
     } else {
         open_file_connection(name, create_schema)?
     };
+    // Guard before any SQL, including pragmas that can open the WAL.
+    // On Windows the reader's sharing mode already excludes writable opens.
+    #[cfg(not(windows))]
+    let _opening = archive::guard_writer_open(name, memory)?;
+    if !memory {
+        conn.execute_batch(FILE_PRAGMAS)?;
+    }
     let present: i64 = conn.query_row(SELECT_TABLES, [], |row| row.get(0))?;
     if present < TABLES && !create_schema {
         return Ok(None);
@@ -390,18 +407,20 @@ fn open_connection(name: &str, create_schema: bool) -> Result<Option<Connection>
         conn.execute_batch(SCHEMA)?;
     }
     ensure_wall_start(&mut conn)?;
+    archive::ensure_schema(&mut conn)?;
     Ok(Some(conn))
 }
+
+const HAS_WALL_START: &str =
+    "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'wall_started_at')";
 
 /// Older journals only recorded the logical start. Keep those values for
 /// replay and fall back to them for inspection of pre-existing rows.
 fn ensure_wall_start(conn: &mut Connection) -> Result<(), JournalError> {
-    const HAS_COLUMN: &str =
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'wall_started_at')";
-    if !conn.query_row(HAS_COLUMN, [], |row| row.get::<_, bool>(0))? {
+    if !conn.query_row(HAS_WALL_START, [], |row| row.get::<_, bool>(0))? {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Another opener may have added it while we waited for the write lock.
-        if !tx.query_row(HAS_COLUMN, [], |row| row.get::<_, bool>(0))? {
+        if !tx.query_row(HAS_WALL_START, [], |row| row.get::<_, bool>(0))? {
             tx.execute_batch("ALTER TABLE runs ADD COLUMN wall_started_at INTEGER")?;
         }
         tx.commit()?;
@@ -418,10 +437,18 @@ fn open_file_connection(name: &str, create: bool) -> Result<Connection, JournalE
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
     };
     let conn = Connection::open_with_flags(name, flags)?;
+    // SQLite may retry a refused read-write open in read-only mode.
+    if conn.is_readonly(rusqlite::MAIN_DB)? {
+        return Err(JournalError::Io {
+            context: "open writable journal".to_owned(),
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+        });
+    }
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
     Ok(conn)
 }
+
+const FILE_PRAGMAS: &str = "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runs (
@@ -471,14 +498,11 @@ const SELECT_TABLES: &str = "SELECT count(*) FROM sqlite_schema \
 
 const INSERT_STOP: &str = "INSERT INTO stops \
     (run_id, position, ordinal, place, dropped) \
-    VALUES (?1, ?2, ?3, ?4, ?5)";
+    SELECT ?1, ?2, ?3, ?4, ?5 \
+    WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ?1 AND ended_at IS NOT NULL)";
 
 const SELECT_STOPS: &str = "SELECT position, ordinal, place, dropped \
     FROM stops WHERE run_id = ?1 ORDER BY position, ordinal";
-
-const COUNT_RECORDS: &str = "SELECT count(*) FROM records WHERE run_id = ?1";
-
-const COUNT_STOPS: &str = "SELECT count(*) FROM stops WHERE run_id = ?1";
 
 const INSERT_RUN: &str = "INSERT INTO runs \
     (prompt, args, model, seed, started_at, parent_run_id, replayed_records, wall_started_at) \
@@ -486,14 +510,15 @@ const INSERT_RUN: &str = "INSERT INTO runs \
 
 const INSERT_RECORD: &str = "INSERT INTO records \
     (run_id, seq, task_id, task_seq, kind, effect_id, payload, answer) \
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
+    WHERE NOT EXISTS (SELECT 1 FROM runs WHERE run_id = ?1 AND ended_at IS NOT NULL)";
 
 const UPDATE_RUN_ENDED: &str = "UPDATE runs SET \
     ended_at = ?2, status = ?3, result = ?4, paused_at_seq = ?5 \
     WHERE run_id = ?1 AND ended_at IS NULL";
 
 const UPDATE_RUN_MODEL: &str = "UPDATE runs SET model = ?2 \
-    WHERE run_id = ?1 AND model IS NULL";
+    WHERE run_id = ?1 AND model IS NULL AND ended_at IS NULL";
 
 const SELECT_LATEST_RUN: &str = "SELECT \
     run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \
@@ -503,16 +528,14 @@ const SELECT_RUN: &str = "SELECT \
     run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \
     FROM runs WHERE run_id = ?1";
 
-const SELECT_ALL_RUNS_INFO: &str = "SELECT \
-    r.run_id, r.prompt, r.args, r.model, COALESCE(r.wall_started_at, r.started_at), r.ended_at, \
-    r.status, r.result, r.parent_run_id, r.replayed_records, r.paused_at_seq, \
-    (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) \
-    FROM runs r ORDER BY r.run_id ASC";
+// Older journals lack wall_started_at. Select each row as stored and look
+// columns up by name so a migration's column order never affects inspection.
+const SELECT_ALL_RUNS_INFO: &str = "SELECT r.*, \
+    (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) AS record_count \
+    FROM runs r ORDER BY r.run_id";
 
-const SELECT_ONE_RUN_INFO: &str = "SELECT \
-    r.run_id, r.prompt, r.args, r.model, COALESCE(r.wall_started_at, r.started_at), r.ended_at, \
-    r.status, r.result, r.parent_run_id, r.replayed_records, r.paused_at_seq, \
-    (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) \
+const SELECT_ONE_RUN_INFO: &str = "SELECT r.*, \
+    (SELECT count(*) FROM records rec WHERE rec.run_id = r.run_id) AS record_count \
     FROM runs r WHERE r.run_id = ?1";
 
 const SELECT_RECORDS: &str = "SELECT \
@@ -529,6 +552,41 @@ const SELECT_EVENTS: &str = "SELECT payload FROM records \
     AND json_extract(payload, '$.kind') = ?3 \
     ORDER BY seq";
 
+fn history_counts(conn: &Connection, run: i64) -> Result<(i64, i64), JournalError> {
+    Ok(conn.query_row(
+        "SELECT (SELECT count(*) FROM records WHERE run_id = ?1), \
+                (SELECT count(*) FROM stops WHERE run_id = ?1)",
+        [run],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
+
+fn record_row(row: &Row<'_>, index: usize) -> Result<Record, JournalError> {
+    let seq = row.get::<_, i64>(6)?;
+    if usize::try_from(seq).ok() != Some(index) {
+        return Err(JournalError::Corrupt(format!(
+            "expected the records' seq to count from 0 without a gap, found {seq} at record {index}"
+        )));
+    }
+    let kind_str = row.get::<_, String>(2)?;
+    let kind = RecordKind::parse(&kind_str).ok_or_else(|| {
+        JournalError::Corrupt(format!(
+            "expected kind effect, answer, or event, found {kind_str:?}"
+        ))
+    })?;
+    let task_seq = row.get::<_, i64>(1)?;
+    let task_seq = u32::try_from(task_seq).map_err(|_| {
+        JournalError::Corrupt(format!("expected task_seq to fit u32, found {task_seq}"))
+    })?;
+    Ok(Record {
+        task_id: row.get(0)?,
+        task_seq,
+        kind,
+        effect_id: row.get::<_, Option<i64>>(3)?.map(unsigned),
+        payload: serde_json::from_str::<Value>(&row.get::<_, String>(4)?)?,
+    })
+}
+
 fn run_row(row: &Row<'_>) -> Result<RunRow, JournalError> {
     Ok(RunRow {
         id: row.get::<_, i64>(0)?,
@@ -544,30 +602,35 @@ fn run_row(row: &Row<'_>) -> Result<RunRow, JournalError> {
     })
 }
 
-fn run_info_row(row: &Row<'_>) -> Result<RunInfo, JournalError> {
-    let record_count = row.get::<_, i64>(11)?;
+fn run_info_row(row: &Row<'_>, has_wall_start: bool) -> Result<RunInfo, JournalError> {
+    let record_count = row.get::<_, i64>("record_count")?;
     let record_count = usize::try_from(record_count).map_err(|_| {
         JournalError::Corrupt(format!("expected record count, found {record_count}"))
     })?;
-    let status_text = row.get::<_, Option<String>>(6)?;
+    let status_text = row.get::<_, Option<String>>("status")?;
+    let wall_start: Option<i64> = if has_wall_start {
+        row.get("wall_started_at")?
+    } else {
+        None
+    };
     Ok(RunInfo {
-        id: runvil::harness::RunId::from_raw(row.get::<_, i64>(0)?),
+        id: runvil::harness::RunId::from_raw(row.get("run_id")?),
         launch: Launch {
-            prompt: row.get::<_, String>(1)?,
-            args: row.get::<_, String>(2)?,
-            model: row.get::<_, Option<String>>(3)?,
+            prompt: row.get("prompt")?,
+            args: row.get("args")?,
+            model: row.get("model")?,
         },
-        started_at: Timestamp::from_unix_millis(row.get::<_, i64>(4)?),
+        started_at: Timestamp::from_unix_millis(wall_start.unwrap_or(row.get("started_at")?)),
         ended_at: row
-            .get::<_, Option<i64>>(5)?
+            .get::<_, Option<i64>>("ended_at")?
             .map(Timestamp::from_unix_millis),
         status: RunStatus::from_db(status_text.as_deref()),
-        result: row.get::<_, Option<String>>(7)?,
+        result: row.get("result")?,
         parent_run_id: row
-            .get::<_, Option<i64>>(8)?
+            .get::<_, Option<i64>>("parent_run_id")?
             .map(runvil::harness::RunId::from_raw),
-        replayed_records: unsigned(row.get::<_, i64>(9)?),
-        paused_at_seq: row.get::<_, Option<i64>>(10)?.map(unsigned),
+        replayed_records: unsigned(row.get("replayed_records")?),
+        paused_at_seq: row.get::<_, Option<i64>>("paused_at_seq")?.map(unsigned),
         record_count,
     })
 }

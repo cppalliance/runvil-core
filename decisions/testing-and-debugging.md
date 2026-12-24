@@ -104,7 +104,11 @@ The Harness calls `RunRecorder::append` for each effect and answer and `RunRecor
 
 Stored JSON reads back as the identical value, so that a replay can compare the results of a second run against the stored ones.
 
-The journal gives a replay the original run's logical start so the prompt sees the same time. Inspection uses the wall-clock start and end of each separate execution so time spent editing between runs is excluded.
+### Inspect a saved run or step forward from a pause
+
+`Journal::open_read_only` reads the saved program, configuration, records, usage and outputs without executing code. The journal gives a fork the parent's logical start so the prompt sees the same time. Each fork has its own wall times, excluding time spent editing between runs.
+
+`Session::set_observer` reports whether each record was replayed. `Session::set_stop_condition` matches only live records. A section step targets the next section finish. An effect step skips renders and dropped answers. A match waits for pending tool calls, file operations and stop groups across all tasks to settle. Inspect files at `paused_at_seq` to exclude cancellation cleanup. Fork from that pause to step again.
 
 ### A prompt writes a trace line with `log`, and raw model bodies are opt-in events
 
@@ -120,7 +124,6 @@ The Harness reports operational problems through `tracing`, such as the error `P
 
 Each of these items is still to be built.
 
-- **A replay driver for run logs.** A driver that steps a recorded run through the Engine again and compares the results. Today Workshop's recorder stores every effect, answer, and event of a run, and a developer reads them there.
 - **A CI job with the Windows symlink privilege.** A job on a Windows runner that has the privilege to create a file link. Today Windows runs skip the file-link tests of `runvil-vfs`.
 - **Retiring `tools.call_as_model`.** `tools.call_as_model` is a test hook through which a fixture section calls a tool as a model would. Today test support installs it, and the Lua shim has a function that exists only for it.
 - **The determinism rule for Harness, Gateway, and Workshop tests.** An extension to these tests of the rule that a test supplies every clock value, seed, and answer, which depends on deterministic drivers for those crates. Today the rule covers the Engine crates only.

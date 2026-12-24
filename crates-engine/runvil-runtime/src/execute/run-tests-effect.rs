@@ -43,6 +43,7 @@ fn chat_effect(messages: Vec<Message>, after: Option<(RoundId, u64)>) -> Effect 
         after,
         tools: Vec::new(),
         round: Round::new(RoundId::new(3), ReplyOrigin::Chat),
+        frozen_tools: Some(json!({ "entry": "0.0", "static_set": [], "dynamic_set": [] })),
     }
 }
 

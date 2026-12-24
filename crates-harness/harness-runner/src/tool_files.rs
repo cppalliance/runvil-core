@@ -11,7 +11,8 @@
 //! records its answer, and hands the whole outcome to the desk, which
 //! wakes the request's future. The run issues the effects of one call in
 //! the order the loop reported its requests, so the desk matches each
-//! outcome to the oldest request it sent.
+//! outcome to the oldest request it sent. Replay uses the same tickets
+//! and queue, but waits only for the driver to commit the recorded receipt.
 //!
 //! A request whose future is dropped before the loop takes it is never
 //! reported. One dropped later stays reported, so the loop still performs
@@ -27,7 +28,7 @@
 //! executor's thread for as long as they ask.
 
 use std::collections::{HashMap, VecDeque};
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -184,6 +185,43 @@ impl CallDesk {
             }
         };
         if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// A replayed call only schedules the file effect. Its ticket stays
+    /// outstanding through recorder backpressure, just like a live ticket.
+    pub(crate) async fn replay(&self, op: VfsOp) {
+        // Enqueue on the first poll. Keep the usual cancellation guard and
+        // register the current waker under the same lock as the ticket check.
+        let ticket = self.ask(op, Waker::noop());
+        let mut request = Request {
+            desk: self,
+            stage: Stage::Asked(ticket),
+        };
+        poll_fn(|cx| {
+            let mut requests = lock(&self.requests);
+            if let Some(Waiting::For(waker)) = requests.waiting.get_mut(&ticket) {
+                waker.clone_from(cx.waker());
+                Poll::Pending
+            } else {
+                request.stage = Stage::Done;
+                Poll::Ready(())
+            }
+        })
+        .await;
+    }
+
+    /// Settle the replay ticket without manufacturing a file outcome.
+    pub(crate) fn acknowledge(&self) {
+        let waiting = {
+            let mut requests = lock(&self.requests);
+            let Some(ticket) = requests.sent.pop_front() else {
+                return;
+            };
+            requests.waiting.remove(&ticket)
+        };
+        if let Some(Waiting::For(waker)) = waiting {
             waker.wake();
         }
     }

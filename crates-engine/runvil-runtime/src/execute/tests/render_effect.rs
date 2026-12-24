@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use runvil_engine_types::packs::PackId;
 use runvil_engine_types::tools::ToolInfo;
+use runvil_lua::RosterEntry;
 use runvil_prompt::test_support::{one_section, prompt};
+use runvil_types::ReplyOrigin;
 
 use super::fixtures::{echo_tool, scoped_tool};
 use super::models_loop::{loop_model_name, loop_scenario};
@@ -116,6 +118,159 @@ fn a_section_whose_offers_name_no_catalog_tool_goes_straight_to_its_chat() {
         assert_eq!(kinds(rig.issued()), ["chat"], "{offers:?}");
         assert_eq!(gateway.requests()[0].tool_names(), advertised, "{offers:?}");
     }
+}
+
+#[test]
+fn renderless_chats_keep_the_entry_and_both_sets_but_infer_has_no_frozen_tools() {
+    let source = prompt(
+        "",
+        &[
+            ("Empty", "messages:user('go')\nmodels.loop()"),
+            (
+                "Local",
+                "tools.offer_dynamic(tools.adhoc({ name = 'grab', description = 'Local grab', stop = true }, function() return '' end))
+                 messages:user('go')
+                 models.loop()
+                 models.infer('ask')
+                 return sys.id",
+            ),
+        ],
+    );
+    let mut chats = Vec::new();
+    let (result, _) = drive(loop_scenario(source).into_run(), |_, effect| {
+        let Effect::Chat {
+            frozen_tools,
+            round,
+            ..
+        } = effect
+        else {
+            panic!("only rounds are issued: {effect:?}")
+        };
+        chats.push((round.origin, frozen_tools.clone()));
+        chat_answer(&text("done"))
+    });
+    let entry = text_of(result);
+    assert_eq!(chats.len(), 3);
+    assert_eq!(
+        chats[0],
+        (
+            ReplyOrigin::Chat,
+            Some(json!({ "entry": "0.0", "static_set": [], "dynamic_set": [] }))
+        )
+    );
+    let local = chats[1].1.as_ref().expect("an adhoc offer freezes inline");
+    assert_eq!(local["entry"], entry);
+    assert_eq!(local["static_set"][0]["id"], "dynamic/search");
+    assert_eq!(local["static_set"][1]["alias"], "CallDynamicTool");
+    assert_eq!(local["static_set"][1]["vendor"], "runvil");
+    assert_eq!(local["static_set"][1]["script_callable"], false);
+    let grab = &local["dynamic_set"][0];
+    assert_eq!(grab["id"], "adhoc/grab");
+    assert_eq!(grab["alias"], "grab");
+    assert_eq!(grab["description"], "Local grab");
+    assert_eq!(grab["stop"], true);
+    assert_eq!(grab["script_callable"], true);
+    assert_eq!(chats[2], (ReplyOrigin::Infer, None));
+}
+
+#[test]
+fn each_chat_keeps_the_merged_bindings_across_model_changes_outside_the_compact_record() {
+    let source = one_section(
+        "tools.offer('tools/echo')
+         tools.offer(tools.adhoc({ name = 'local_echo', description = 'Local echo' }, function() return '' end))
+         tools.offer_dynamic('tools/lookup')
+         messages:user('one')
+         models.loop()
+         messages:user('two')
+         models.loop(models.get('strong'))
+         return sys.id",
+    );
+    let run = loop_scenario(source)
+        .offer("echo", echo_tool().structured().changes_files())
+        .tool(
+            scoped_tool("lookup", "Look up a value.")
+                .0
+                .model_only_call(),
+        )
+        .params(|params| {
+            params.with_packs([(
+                pack("tools"),
+                RosterEntry::Usable {
+                    vendor: "acme".into(),
+                },
+            )])
+        })
+        .into_run();
+    let mut entries = Vec::new();
+    let mut chats = Vec::new();
+    let (result, _) = drive(run, |_, effect| match effect {
+        Effect::Render { entry, offered, .. } => {
+            entries.push(entry.clone());
+            let mut sets = offered.clone();
+            let tools = &mut sets[0];
+            let echo = &mut tools.static_set[0];
+            echo.wire_name = Some("shout".into());
+            echo.description = "Rendered echo".into();
+            echo.structured_output = false;
+            echo.changes_files = false;
+            tools.static_set.push(
+                tool("tools/hidden")
+                    .into_tool_info("Shadowed", json!({ "type": "object" }))
+                    .with_wire_name("local_echo"),
+            );
+            tools.dynamic_set.push(
+                tool("tools/extra")
+                    .into_tool_info("Rendered only", json!({ "type": "object" }))
+                    .with_survives_stop(true)
+                    .with_describes_tools(true),
+            );
+            EffectAnswer::Render(sets)
+        }
+        Effect::Chat {
+            binding,
+            tools,
+            frozen_tools,
+            ..
+        } => {
+            let detail = frozen_tools.as_ref().expect("each chat has its sets");
+            let advertised: Vec<ToolInfo> = serde_json::from_value(detail["static_set"].clone())
+                .expect("the Static Set stores complete tool definitions");
+            assert!(advertised.iter().eq(tools.iter().map(Arc::as_ref)));
+            let compact = effect.record();
+            assert_eq!(compact, effect.to_record().record());
+            assert_eq!(
+                compact["Chat"]["tools"],
+                json!(["shout", "local_echo", "GetDynamicTools", "CallDynamicTool"])
+            );
+            assert!(!compact.to_string().contains("Rendered"));
+            chats.push((binding.alias().to_owned(), detail.clone()));
+            chat_answer(&text("done"))
+        }
+        other => panic!("only the render and two rounds are issued: {other:?}"),
+    });
+    assert_eq!(entries, [text_of(result)]);
+    assert_eq!(chats.len(), 2);
+    assert_eq!(chats[0].0, "default");
+    assert_eq!(chats[1].0, "strong");
+    let frozen = &chats[0].1;
+    assert_eq!(frozen, &chats[1].1);
+    assert_eq!(frozen["entry"], entries[0]);
+    let echo = &frozen["static_set"][0];
+    assert_eq!(echo["id"], "tools/echo");
+    assert_eq!(echo["alias"], "shout");
+    assert_eq!(echo["description"], "Rendered echo");
+    assert_eq!(echo["structured_output"], true);
+    assert_eq!(echo["changes_files"], true);
+    assert_eq!(echo["vendor"], "acme");
+    assert_eq!(echo["script_callable"], true);
+    assert_eq!(frozen["static_set"][1]["id"], "adhoc/local_echo");
+    let dynamic = &frozen["dynamic_set"];
+    assert_eq!(dynamic[0]["model_only_call"], true);
+    assert_eq!(dynamic[0]["script_callable"], false);
+    assert_eq!(dynamic[1]["alias"], "tools_extra");
+    assert_eq!(dynamic[1]["survives_stop"], true);
+    assert_eq!(dynamic[1]["describes_tools"], true);
+    assert_eq!(dynamic[1]["script_callable"], false);
 }
 
 #[test]

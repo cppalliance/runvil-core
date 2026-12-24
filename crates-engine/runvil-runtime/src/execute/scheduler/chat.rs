@@ -23,7 +23,7 @@ use super::{ChainIndex, Continuation, Scheduler};
 use crate::execute::context::ReportingHandles;
 use crate::execute::run::{Effect, PackToolSets};
 use crate::execute::scope::{
-    SectionOffers, freeze_tool_sets, offered_packs, validate_binding_schema,
+    SectionOffers, freeze_tool_sets, frozen_tools, offered_packs, validate_binding_schema,
 };
 use crate::{Error, Result, error};
 
@@ -270,6 +270,7 @@ impl Scheduler {
                 after: None,
                 tools: Vec::new(),
                 round,
+                frozen_tools: None,
             };
             self.issue(
                 id,
@@ -383,6 +384,7 @@ impl Scheduler {
                 )))));
             }
         }
+        let frozen_tools = frozen_tools(frame.entry_id(), &rendered, chain.ctx.tool_set())?;
         let debug_request = debug_request_body(emitter, &binding, &conversation, &tools);
         self.chains[id]
             .anchor
@@ -395,6 +397,7 @@ impl Scheduler {
             after,
             tools,
             round,
+            frozen_tools: Some(frozen_tools),
         };
         self.issue(
             id,
