@@ -1,9 +1,9 @@
 //! A client for chat-completions servers, plus the few opt-in extras that the
 //! Runvil Gateway adds.
 //!
-//! [`GatewayClient`] (also exported as [`GatewayBroker`]) is the HTTP client
-//! and [`InferenceBroker`] implementation. It sends one round to one server
-//! URL and presents the server's shared bearer key when built with one. Every
+//! [`GatewayClient`] and [`DirectClient`] both implement [`InferenceBroker`].
+//! [`GatewayClient`] sends one round to one server URL and presents the
+//! server's shared bearer key when built with one. Every
 //! request streams: the server's `/chat/completions` endpoint answers with
 //! server-sent events (SSE). [`GatewayClient::complete`] sends the request
 //! body and reads the stream within the client's byte cap and per-receive
@@ -82,4 +82,4 @@ pub use crate::search::{
     SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource, canonicalize_web_url,
     clean_web_url,
 };
-pub use crate::transport::{GatewayBroker, GatewayClient};
+pub use crate::transport::GatewayClient;

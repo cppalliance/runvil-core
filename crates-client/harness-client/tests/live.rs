@@ -1,5 +1,5 @@
 //! A Host other than Workshop reaches a real Gateway: the shipped
-//! `hello.md` runs through the Harness, with this crate's broker, against
+//! `hello.md` runs through the Harness with `GatewayClient` against
 //! the Gateway the environment names.
 //!
 //! The tests are ignored unless asked for, because they need a running
@@ -12,7 +12,7 @@
 //!
 //! `RUNVIL_E2E_GATEWAY` is the Gateway's API root and `RUNVIL_E2E_KEY` is
 //! its key. The key is needed even where the Gateway trusts loopback
-//! callers: the broker always sends one, and the Gateway refuses a wrong
+//! callers: this test uses a keyed client, and the Gateway refuses a wrong
 //! key from any caller. `RUNVIL_E2E_MODEL` selects a model by name for the
 //! first test; without it the run takes the first model the Gateway lists.
 //!
@@ -26,7 +26,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use harness_client::{GatewayBroker, GatewayEndpoint, SecretString, TokioTimer};
+use harness_client::{GatewayClient, GatewayEndpoint, SecretString, TokioTimer};
 use runvil::harness::{FindTextPrompt, MemoryRecorder};
 use runvil::{Harness, Host, RunSetup};
 use serde_json::Value;
@@ -60,12 +60,11 @@ impl Gateway {
         })
     }
 
-    /// Runs the shipped `hello.md` through the Harness, with this crate's
-    /// broker, against this Gateway, and returns the text the run ends
-    /// with. `selected` is the model the Host selects; with `None` the run
-    /// takes the first model the Gateway lists.
+    /// Runs the shipped `hello.md` through the Harness against this Gateway
+    /// and returns the final text. With `None` the run takes the first model
+    /// the Gateway lists.
     async fn hello(&self, selected: Option<String>) -> Result<String, Box<dyn Error>> {
-        let broker = GatewayBroker::new(
+        let client = GatewayClient::new(
             GatewayEndpoint::new(&self.root)?,
             SecretString::new(self.key.as_str())?,
         );
@@ -79,7 +78,7 @@ impl Gateway {
         let prompt = host.parse(HELLO)?;
         let mut setup = RunSetup::new(
             Arc::new(MemoryRecorder::new()),
-            Arc::new(broker),
+            Arc::new(client),
             Arc::new(TokioTimer),
         );
         setup.selected_model = selected.map(runvil::model::ModelId::gateway).transpose()?;

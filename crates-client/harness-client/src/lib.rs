@@ -1,14 +1,37 @@
-//! The standard adapter a Host uses to run model rounds and list models
-//! through the Runvil Gateway or direct provider endpoints, and to offer web
-//! search to the Plugins it loads.
+//! Model clients, a Tokio timer and web search resources for a Host.
 //!
-//! [`GatewayBroker`] and [`DirectBroker`] implement
-//! [`runvil::harness::InferenceBroker`] for a Host's `RunSetup::new`. This
-//! crate re-exports [`GatewayClient`], [`DirectClient`], [`GatewayEndpoint`],
-//! [`Endpoint`], [`ProviderSpec`], [`Dialect`], [`BaseUrl`], [`SecretString`],
-//! [`WebSearchClient`], [`WebSearchResource`], [`RateLimit`],
-//! [`SearchRequest`], [`SearchResult`], and [`SearchResults`] from
-//! `runvil-client`.
+//! [`DirectClient`] and [`GatewayClient`] both implement
+//! [`runvil::harness::InferenceBroker`]. Pass the configured client in an
+//! `Arc` to [`runvil::RunSetup::new`]. Clone the `Arc` to share the same
+//! connection pool and rate limits across runs.
+//!
+//! ```no_run
+//! use std::num::NonZeroU32;
+//! use std::sync::Arc;
+//! use harness_client::{DirectClient, SecretString, TokioTimer};
+//! use runvil::harness::MemoryRecorder;
+//! use runvil::{Error, Harness, Host, Prompt, RunSetup};
+//!
+//! async fn run(host: Arc<Host>, prompt: Arc<Prompt>, key: SecretString) -> Result<String, Error> {
+//!     let client = DirectClient::from_slug("anthropic/claude-sonnet-4-5", key)?
+//!         .with_context_window(NonZeroU32::new(32_768).unwrap());
+//!     let client = Arc::new(client);
+//!     let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), client, Arc::new(TokioTimer));
+//!     let report = Harness::new(host, prompt, setup).run().await?;
+//!     report.result
+//! }
+//! ```
+//!
+//! A direct client lists only its configured model. To choose a Gateway
+//! model instead of the first catalog entry, call
+//! [`setup.selected_model(ModelId::gateway(name)?)`](runvil::RunSetup::selected_model).
+//! An explicit `default` in [`runvil::RunSetup::role_models`] takes precedence.
+//!
+//! [`runvil::Harness::run`] returns recording or history errors directly.
+//! Check [`runvil::RunReport::result`] for the final text or the error that
+//! ended the run, including model failures and cancellation.
+//!
+//! ## Web search and timing
 //!
 //! [`provide_web_search`] and [`provide_gateway_resources`] offer web search to
 //! the Plugins a Host loads through the C contract under the entry
@@ -32,13 +55,10 @@
 #[cfg(test)]
 mod test_support;
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use runvil::effect::Round;
-use runvil::harness::{HostResources, InferenceBroker, PieceSink, Timer};
-use runvil::model::{Completion, CompletionOptions, Message, ModelBinding, ModelCatalog};
-use runvil::{BoxFuture, Error, ToolInfo};
+use runvil::harness::{HostResources, Timer};
+use runvil::{BoxFuture, Error};
 pub use runvil_client::{
     ALL_PROVIDERS, BaseUrl, DEFAULT_BRAVE_BASE_URL, Dialect, DirectClient, Endpoint, GatewayClient,
     GatewayEndpoint, ProviderSpec, RateLimit, SafeSearch, SearchFreshness, SearchRequest,
@@ -51,92 +71,6 @@ use serde_json::Value;
 /// may not depend on a Harness crate, so the Plugin that reads the entry
 /// writes this same name on its side.
 const WEB_SEARCH: &str = WEB_SEARCH_RESOURCE;
-
-/// A model broker that sends the Harness's model rounds directly to a
-/// provider (Anthropic, Google Gemini, or any OpenAI-compatible API) through
-/// [`DirectClient`].
-#[derive(Clone, Debug)]
-pub struct DirectBroker(DirectClient);
-
-impl DirectBroker {
-    /// Wraps a [`DirectClient`]. Use [`DirectClient::from_endpoint`] to
-    /// select a model on a named or keyless endpoint.
-    #[must_use]
-    pub fn new(client: DirectClient) -> DirectBroker {
-        DirectBroker(client)
-    }
-
-    /// Creates a broker for a built-in `<provider>/<model>` slug and API key.
-    ///
-    /// # Errors
-    /// Returns an [`Error`] if `slug` does not name a built-in provider and
-    /// non-empty upstream model.
-    pub fn from_slug(slug: &str, key: SecretString) -> Result<DirectBroker, Error> {
-        DirectClient::from_slug(slug, key).map(DirectBroker)
-    }
-}
-
-impl InferenceBroker for DirectBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        runvil_client::InferenceBroker::models(&self.0)
-    }
-
-    fn supports_streaming(&self) -> bool {
-        runvil_client::InferenceBroker::supports_streaming(&self.0)
-    }
-
-    fn chat(
-        &self,
-        binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        options: CompletionOptions,
-        round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        runvil_client::InferenceBroker::chat(
-            &self.0, binding, messages, tools, options, round, on_piece,
-        )
-    }
-}
-
-/// A model broker that sends the Harness's model rounds to the Runvil
-/// Gateway and lists the Gateway's models through [`GatewayClient`].
-#[derive(Clone, Debug)]
-pub struct GatewayBroker(GatewayClient);
-
-impl GatewayBroker {
-    /// Creates a broker that reaches the Gateway at `endpoint` with the
-    /// bearer key `key`.
-    #[must_use]
-    pub fn new(endpoint: GatewayEndpoint, key: SecretString) -> GatewayBroker {
-        GatewayBroker(GatewayClient::new(endpoint, key))
-    }
-}
-
-impl InferenceBroker for GatewayBroker {
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        runvil_client::InferenceBroker::models(&self.0)
-    }
-
-    fn supports_streaming(&self) -> bool {
-        runvil_client::InferenceBroker::supports_streaming(&self.0)
-    }
-
-    fn chat(
-        &self,
-        binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        options: CompletionOptions,
-        round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        runvil_client::InferenceBroker::chat(
-            &self.0, binding, messages, tools, options, round, on_piece,
-        )
-    }
-}
 
 /// Offers `resources` a `runvil/web-search` entry backed by either a Runvil
 /// Gateway (keyed or keyless loopback) or direct Brave Search.
@@ -168,7 +102,7 @@ fn web_search_entry(current: &impl Fn() -> Option<WebSearchResource>) -> Option<
 ///
 /// `current` is asked as each tool call of a Plugin starts. It returns
 /// the Gateway to use right now, as the API root and the bearer key that
-/// [`GatewayBroker::new`] takes, or `None` when there is none right now,
+/// [`GatewayClient::new`] takes, or `None` when there is none right now,
 /// which leaves the Gateway's resources out of that call. The Harness asks
 /// on the task that polls the run, so `current` returns at once.
 ///
@@ -195,9 +129,8 @@ fn web_search_entry(current: &impl Fn() -> Option<WebSearchResource>) -> Option<
 /// - `api_key`, when present, goes in the request as the header
 ///   `Authorization: Bearer <api_key>`. An entry without it means a
 ///   request with no `Authorization` header. This function always writes
-///   it, as `GatewayBroker::new` always takes a key; use
-///   [`provide_web_search`] for a keyless loopback Gateway or direct Brave
-///   Search.
+///   the key supplied by `current`. Use [`provide_web_search`] for a keyless
+///   loopback Gateway or direct Brave Search.
 ///
 /// The entry holds the key as plain text, because the Plugin presents it
 /// to the Gateway itself. Every Plugin that is lent `resources` can

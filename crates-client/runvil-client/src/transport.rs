@@ -31,9 +31,6 @@ use crate::retry::{
 };
 use crate::wire::stream::{read_body_capped, read_completion_stream};
 
-/// Alias for [`GatewayClient`], matching the Harness inference-broker name.
-pub type GatewayBroker = GatewayClient;
-
 /// A client that sends chat-completion and model-list requests to one gateway
 /// URL and implements [`InferenceBroker`].
 ///

@@ -7,8 +7,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# The HTTP client and `InferenceBroker` implementation, from its own
-# repository, pinned by commit.
+# The direct and Gateway clients implement `InferenceBroker` and are
+# re-exported here alongside the web search client and its resources.
 runvil-client.workspace = true
 # The one crate a Host depends on: `Timer`, `BoxFuture`, `Error`, and the
 # `HostResources` in which a Host offers the Gateway to its Plugins.
@@ -19,7 +19,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
-# The mock gateways the broker tests send real rounds to.
+# The loopback servers the client tests send rounds to.
 axum.workspace = true
 # The live test reads the Gateway's `/admin/config` settings, which the
 # client does not fetch.

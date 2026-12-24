@@ -1,7 +1,7 @@
 //! The request a round sends, from messages, tools, and options that a real
 //! Engine run produced: the OpenAI function-call shape of a replayed tool
 //! turn, message order, tool wrapping, and the option fields. Each test
-//! sends the round through the broker to a mock gateway and reads back the
+//! sends the round through the client to a mock gateway and reads back the
 //! body the gateway received. An assistant tool-call message has no public
 //! constructor, so [`tool_round`] takes its round from a facade `Run` that
 //! went through one tool round.
@@ -25,7 +25,7 @@ use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
 use runvil_engine::{ToolCatalog, ToolId, ToolOutput};
 use serde_json::{Value, json};
 
-use crate::test_support::{binding, broker_for, content_chunk, sse_body};
+use crate::test_support::{binding, client_for, content_chunk, sse_body};
 
 /// What a run's second `Chat` effect sent, after one tool round.
 struct Round {
@@ -169,7 +169,7 @@ fn recording_app(sent: Arc<Mutex<Option<Value>>>) -> axum::Router {
     )
 }
 
-/// Sends one round through the broker to a recording mock gateway and returns
+/// Sends one round through the client to a recording mock gateway and returns
 /// the JSON body the gateway received.
 async fn body_sent(
     messages: Vec<Message>,
@@ -177,8 +177,8 @@ async fn body_sent(
     options: CompletionOptions,
 ) -> Value {
     let sent = Arc::new(Mutex::new(None));
-    let broker = broker_for(recording_app(Arc::clone(&sent))).await;
-    broker
+    let client = client_for(recording_app(Arc::clone(&sent))).await;
+    client
         .chat(
             binding(),
             messages,

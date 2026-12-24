@@ -15,7 +15,7 @@ The workspace is grouped into four flat top-level directories with directory-sco
 |---|---|
 | `crates-engine/` (`runvil-engine`, `runvil-plugin`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-vfs`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine` and `runvil-plugin`. |
 | `crates-harness/` (`runvil`, `harness-runner`, `harness-plugin-loader`, `harness-test-plugin`) | Runtime-agnostic Harness crates (zero normal `tokio`). Outside crates import only `runvil`, the single facade crate a Host depends on. |
-| `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | Direct cloud inference (`DirectClient` / `DirectBroker` for Anthropic, Google Gemini, and OpenAI-compatible endpoints), optional Runvil Gateway transport (`GatewayClient` / `GatewayBroker`), and `TokioTimer`. |
+| `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | `DirectClient` for Anthropic, Google Gemini and OpenAI-compatible endpoints, `GatewayClient` for the Runvil Gateway, and `TokioTimer`. |
 | `crates/` (`runvil-types`, `runvil-journal`, `plugin-mcp`, `plugin-lexical`, `build-xtask`) | Shared universal `Error` / model / broker vocabulary (`runvil-types`), the SQLite run journal (`runvil-journal`), the built-in MCP client Plugin (`plugin-mcp`), the `lexical` native-prelude Plugin (`plugin-lexical`), and workspace structural checks (`build-xtask`). |
 
 ## Using it from a Host
@@ -27,6 +27,28 @@ No crate here is published to crates.io. A Host names the crates it uses by git,
 runvil = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 harness-client = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 ```
+
+Configure a client once and share it across runs. Given an `Endpoint`, its upstream model name, a Host and a parsed prompt, a Host on Tokio can run the prompt like this:
+
+```rust
+use std::sync::Arc;
+use harness_client::{DirectClient, TokioTimer};
+use runvil::harness::MemoryRecorder;
+use runvil::{Harness, RunSetup};
+
+let broker = Arc::new(DirectClient::from_endpoint(endpoint, model)?);
+let setup = RunSetup::new(
+    Arc::new(MemoryRecorder::new()),
+    broker.clone(),
+    Arc::new(TokioTimer),
+);
+let report = Harness::new(host, prompt, setup).run().await?;
+let text = report.result?;
+```
+
+`run().await?` checks whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation.
+
+The direct client lists its configured model, so it becomes the default automatically. For a Gateway, pass a configured `GatewayClient` in the same slot and use `.selected_model(id)` to choose a model instead of the first listed one. For offline work, pass `Arc::new(runvil::harness::OfflineBroker)`. All three implement `runvil::harness::InferenceBroker`. See [client configuration](crates-client/harness-client/README.md) and [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
 
 The Harness loads library Plugins through the C contract in [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), which this workspace pins by commit as `runvil-plugin-sys`. That crate sets `links`, so Cargo refuses two commits of the contract in one build. A Host whose build also names `runvil-plugin-sdk`, or a Plugin built on it, pins that same commit.
 

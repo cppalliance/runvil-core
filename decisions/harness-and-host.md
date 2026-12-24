@@ -28,17 +28,17 @@ The owner's goal: "I want the outside world to only see one runvil crate, not ru
 
 `runvil::effect` exposes typed requests and answers for history. Code that steps a run itself imports `Run`, `Step` and `RunParams` from `runvil-engine`, as the Harness does. A Host drives the Harness and cancels through `RunControl`.
 
-### `harness-gateway-client` is a public Harness crate beside `runvil`
+### A Host can pass a configured client directly to the Harness
 
-`harness-gateway-client` contains what a Host needs to use the Gateway: `GatewayBroker`, which implements `InferenceBroker`, and `provide_gateway_resources`, which offers the Gateway to the Plugins of the C contract (see Inference, the clock, and what a Host hands its Plugins). It also has `TokioTimer`, the stock timer of a Host that runs on tokio (see the same section), and it wraps `GatewayEndpoint` and `SecretString` so their constructors report failures as `runvil::Error`. The HTTP client, the wire code, and the fetch of the model list are in `gateway-client`, a repository of its own, which this crate depends on at a pinned commit. An outside crate may depend on `runvil` and `harness-gateway-client`. A program that wants only a client, without the Harness, depends on `gateway-client`. The Harness's other crates are private to the Harness.
+`harness-client` re-exports `DirectClient` and `GatewayClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For a direct connection, set `let broker = Arc::new(DirectClient::from_endpoint(endpoint, model)?);` once and pass `broker.clone()` to each `RunSetup::new`. A Host that uses the Gateway shares a `GatewayClient` the same way.
 
-The broker is a crate of its own because the Host supplies inference and `runvil` excludes tokio, so `runvil` leaves HTTP to the Host, and a Host that uses the Gateway still needs a standard Gateway broker. The client is a repository of its own because it does not need the Engine: it has plain types of its own, so a program that has nothing to do with the Harness can use it.
+`runvil-types` defines `InferenceBroker` and `OfflineBroker`. `runvil::harness` re-exports both. This lets the Harness accept either client or a Host's own broker while keeping HTTP and the choice of runtime with the Host.
 
 ### The Harness's async code uses `futures-util`, and any executor can poll a run
 
 `harness-runner`, the crate with the effect loop, uses `futures-util` for its async work, and a structural check fails when `runvil` or an internal Harness crate lists `tokio` under `[dependencies]`. A Host therefore awaits `Harness::run` on whichever executor it has.
 
-A Host's own parts may still need a runtime: the docs of `GatewayBroker` and of `TokioTimer` state that their futures need tokio.
+A Host that uses the HTTP clients or `TokioTimer` polls the run on Tokio.
 
 ## 2. `Host`, `RunSetup`, and one Harness per run
 
@@ -92,7 +92,7 @@ The broker and timer are required because a run can reach live work after replay
 
 ### A journal session uses the ordinary Harness
 
-Pass `session.setup(broker, timer)?` to `Harness::new` with the Host and parsed prompt. It supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use.
+Pass the same broker and timer handles to `session.setup(broker.clone(), timer)?` and give the returned setup to `Harness::new` with the Host and parsed prompt. The session supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use.
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
@@ -118,11 +118,11 @@ The Harness leaves the check to the Engine so that one piece of code decides wha
 
 A run has one way in, its arguments, and one way out, its result. The owner's rule: "If a prompt wants to return a file, it should return it as the string of its return value."
 
-### `Harness::run` returns a `RunReport` for every run, and its one error is `RecorderFailed`
+### Check recording and history first, then the prompt's result
 
-`RunReport` has the fields `run_id`, `result`, and `unread`. `result` is the final text or the `Error` that ended the run. Recording starts before live model discovery, so a failed lookup can itself be a recorded result. Cancellation produces `canceled`. A journal breakpoint uses cancellation to stop execution; `Session::breakpoint_hit` identifies the persisted pause. A recorder or history refusal, including a replay mismatch, returns `RecorderFailed` from `Harness::run` itself.
+`let report = harness.run().await?;` propagates `RecorderFailed` if the recorder or history refuses the run, including a replay mismatch. Otherwise the Host receives a `RunReport` with `run_id`, `result` and `unread`.
 
-The Harness delivers a failed prompt as a result that says why the prompt failed, the same way it delivers a text that the prompt produced through inference.
+`let text = report.result?;` extracts the final text or propagates the error that ended the run. Recording starts before live model discovery, so a failed catalog lookup can itself be a recorded result. A replayed model failure reaches the prompt just like a live failure. Cancellation produces `canceled`. A journal breakpoint uses cancellation to stop execution; `Session::breakpoint_hit` identifies the persisted pause.
 
 ### The Harness draws each run's seed from the operating system
 
@@ -194,13 +194,15 @@ When the main chain, the run's root task, waits on its inbox of sent messages, `
 
 ### The Host supplies model inference as an `InferenceBroker`
 
-`InferenceBroker` is a trait with the methods `models()`, `supports_streaming()`, and `chat(binding, messages, tools, options, round, on_piece)`. `models()` lists the models the Host offers. `supports_streaming()` says whether the broker hands the pieces of a reply to `on_piece` as the reply forms. `chat` runs one model round, takes an optional callback for the reply's pieces, and returns the finished reply, and the loop calls it for each `Chat` effect. The broker decides where it sends each round, so a Gateway change applies to the next round.
+`InferenceBroker::models()` lists the models the Host offers. `supports_streaming()` says whether the broker hands the pieces of a reply to `on_piece` as the reply forms. For each live `Chat` effect, the Harness calls `chat(binding, messages, tools, options, round, on_piece)` to run one round and return the finished reply.
 
-The Host supplies inference so that the Host's broker owns the Gateway's URL, its key, and its model catalog, and `RunSetup` needs only the broker. [Model calls and conversations](models-and-conversations.md) covers the request a round sends.
+The Host chooses the endpoint, credentials and request limits when configuring the client. Sharing the client keeps its pacing across runs while each run uses its own callback and `RunControl`. [Model calls and conversations](models-and-conversations.md) covers the request a round sends.
 
 ### The Harness resolves the run's role map and catalog once before starting
 
-The Harness asks the history for the saved catalog and role map first. A replayed prefix uses those bindings, so today's broker cannot change model selection or reorder the catalog. A fresh run or zero-record fork awaits `models()` until the broker answers or the Host cancels. The Harness resolves `RunSetup.role_models` and fills an omitted `default` from `RunSetup.selected_model` or the first listed model. A missing selection ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
+For a fresh run or zero-record fork, the Harness awaits `models()` until the broker answers or the Host cancels. It resolves `RunSetup.role_models` by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
+
+For a recorded prefix, the Harness restores the saved catalog and role map instead of calling `models()`. It delivers recorded answers in order and waits until the prefix matches before preparing live services or calling `chat`. A Host can use `RunSetup::live_services` to defer credential lookup to that point.
 
 ### `OfflineBroker` is the stock broker of a Host that runs prompts without a model
 
@@ -254,9 +256,9 @@ Relative paths resolve at build time. A directory step tries libraries in file-n
 
 ### A Host offers the Gateway to contract Plugins with `provide_gateway_resources`
 
-A Host that uses the Gateway offers it to the Plugins it loads through the C contract with one call, `provide_gateway_resources(resources, current)` of `harness-gateway-client`. `current` is a function that returns the Gateway to use right now, as the API root and the key that `GatewayBroker::new` takes, or nothing when the Host has no Gateway right now. The call offers each resource that the Gateway serves to Plugins. The Gateway serves them its web search, under the name `runvil/web-search`, and the value is a JSON object with the fields `version`, which is 1; `url`, the address of the Gateway's web search route under that API root; and `api_key`, the Gateway's key. Version 1 means that a Plugin sends the Gateway's web search request to `url` as the JSON body of a POST, with `api_key` as its bearer key, and reads the Gateway's web search reply. An entry that leaves `api_key` out means a request with no `Authorization` header, and the function always writes the key. A `current` that returns nothing leaves the entry out of that call. A second call on the same `HostResources` is refused, because the name is offered already. The search tool of the `web` Pack reads this entry ([Tools and Packs](tools-and-packs.md)).
+A Host offers a keyed Gateway to contract Plugins with `harness_client::provide_gateway_resources(resources, current)`. The Harness calls `current` as each tool call starts. It returns the API root and bearer key as `Some((GatewayEndpoint, SecretString))`, or `None` to omit the resource for that call. For a keyless loopback Gateway, use `provide_web_search` with `WebSearchResource::gateway(&endpoint, None)`.
 
-`current` is a function because a Host's Gateway can move or stop. The Harness asks it as each tool call starts, so a call gets the Gateway of that moment. One call offers every resource so that a Gateway that serves Plugins a second thing changes this function and leaves each Host as it is. The entry holds an address and a key because a library Plugin links an HTTP client of its own and sends the request itself, where a search object of the Host would stay on the Host's side of the contract. The version is a field of the entry and is absent from the request body, because the Gateway refuses a body with a field it does not know. The name and the shape appear in this function and in the Plugin that reads the entry, because a Plugin builds independently of the Harness. The function is in `harness-gateway-client` because it is the one place in the Harness that reads the key out of the client's secret value, through the secret value's `expose_secret`. The entry holds the key as plain text, so every Plugin that is lent those resources can read it.
+Both helpers register `runvil/web-search` once per `HostResources`. The search tool of the `web` Pack reads this JSON entry ([Tools and Packs](tools-and-packs.md)). Version 1 gives the Plugin a `url` to POST the search request to and an optional `api_key` to send as a bearer key. The Plugin sends only the search request in the body and omits the `Authorization` header for keyless calls. A library Plugin makes its own HTTP request, so every Plugin receiving a keyed entry can read the key as plain text.
 
 ## 5. The recorder and run events
 
@@ -373,7 +375,6 @@ Breakpoints match live records only. A match inside a tool call, a file operatio
 Each of these items is still to be built.
 
 - **Small records for large answers.** Today an answer record stores the whole tool output, or the whole file text for a `store` call, so the record contains a copy of everything a script reads. For a file operation of a tool call the answer record holds a receipt, such as the number of bytes of a read.
-- **Request limits for a Host.** Today `GatewayBroker` always gives a chat round a receive timeout of 120 seconds and a reply cap of 16 MiB. Its model list request has the same cap and waits as long as the Gateway takes to answer.
 - **A step hook.** Pack code that rewrites an effect or its answer between `Run::step` and the performers. Today the loop starts each effect as `Run::step` returned it and resumes the run with each answer as its performer returned it.
 - **More for a Host to hand its Packs.** Secrets, a schedule, a model client for Packs, and the parent environment of a sub-run. Today a library Plugin is lent the Host's resources, such as the Gateway's web search, which a shipped Pack reads.
 - **One Plugin API.** `mcp` as a Plugin that follows the C contract, which a Host names with `with_plugin`, and with it contract functions for configuration, an unavailable Pack with its reason, and the origin of a call, and something in place of the runtime handle that the Host passes to `install`. Today the Plugin is a Rust function named `install`, compiled into the Host, which takes its list of servers and the Host's runtime handle as arguments ([Tools and Packs](tools-and-packs.md)).

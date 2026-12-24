@@ -1,6 +1,6 @@
 # Model calls and conversations: design decisions
 
-This page covers how a prompt calls a model and what a conversation is: the `models` API, model roles, the model loop, replies, limits on a round, messages, compaction, and the client that sends a model request. A prompt names a model role, and the Host decides which model fills each role. Lua starts every model request: `models.infer` sends one prompt, `models.loop` runs rounds of model replies and tool calls over `messages`, the one conversation of a section entry, and `models.compact` compacts `messages` on demand. An adhoc tool declared with `stop = true` ends an active `models.loop` once its tool turn commits and returns its accepted scalar value. When `messages` exceeds the model's context window, the Engine compacts the conversation in Rust. The Engine asks for each round as an effect, and the Host's broker sends it. The standard broker uses the Gateway client.
+This page covers how a prompt calls a model and what a conversation is: the `models` API, model roles, the model loop, replies, limits on a round, messages, compaction, and the client that sends a model request. A prompt names a model role, and the Host decides which model fills each role. Lua starts every model request: `models.infer` sends one prompt, `models.loop` runs rounds of model replies and tool calls over `messages`, the one conversation of a section entry, and `models.compact` compacts `messages` on demand. An adhoc tool declared with `stop = true` ends an active `models.loop` once its tool turn commits and returns its accepted scalar value. When `messages` exceeds the model's context window, the Engine compacts the conversation in Rust. The Engine asks for each round as an effect. The Harness supplies a recorded answer or calls the Host's broker for a live reply.
 
 ## 1. Model roles and the models that fill them
 
@@ -28,9 +28,11 @@ A `Switchable` model passes `thinking: false` because it can honor the requireme
 
 ### The Harness resolves the role map once or restores it from history
 
-For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog and resolves `RunSetup.role_models`. An omitted `default` uses `RunSetup.selected_model` or the first listed model. The Engine receives the resolved map and ordered `ModelCatalog`, so a prompt can route roles to distinct models and inspect `models.available()`.
+For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog. A `DirectClient` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `GatewayClient` fetches the Gateway's models, identified by `ModelId::gateway(name)?`. The server is part of the ID, so two endpoints can serve the same model name.
 
-For a recorded prefix the Harness restores the saved catalog and roles before model discovery. This preserves the implicit default and the distinction between servers offering a model with the same name. A conflicting selection fails replay. Each saved round describes the actual binding, options and advertised tools. The broker handles live rounds after the cutoff.
+The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins. Otherwise the Harness uses `RunSetup::selected_model`, falling back to the first listed model only when the Host omitted both choices. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`. The Engine receives the resolved map and ordered `ModelCatalog`, so a prompt can route roles to distinct models and inspect `models.available()`.
+
+For a recorded prefix the Harness restores the saved catalog and roles in place of live discovery. A conflicting selection fails replay. Each saved round describes the actual binding, options and advertised tools. The Harness returns recorded answers, including model errors, before asking the broker for any live rounds. A model error that ends the prompt appears in `RunReport.result`. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
 
 ## 2. Choosing a model in Lua
 
@@ -224,13 +226,17 @@ After a compaction the loop sends the round again and leaves the round count as 
 
 `models.compact()` and `models.compact(model)` run the built-in compactor once over `messages` outside a loop, using the chain's current model or the given model handle for the budget and any summary `infer` round, and return nil. When nothing before the kept tail can be pruned or summarized, `models.compact` leaves `messages` as it is and returns nil. The call raises an error while a loop or a compaction runs in the section. For synchronous cleanup with no model call, `messages:prune()` drops every record and tool-call batch marked `meta.compact = "discard"` across the list.
 
-## 7. The broker and the Gateway client
+## 7. Inference clients and the broker contract
 
-### The Gateway client always asks for a stream, and a Host that sets `RunSetup::streaming` receives the pieces as they form
+### A configured client is the broker
 
-The Gateway client sends every request with `stream` set to true and calls a callback with each piece of text or reasoning. The standard broker uses the Gateway client, and its `chat` hands each piece to the callback the Harness gives the round. A Host that shows a reply as it forms sets `RunSetup::streaming`, and the Harness hands that callback each piece of a section's own round ([The Harness and the Host API](harness-and-host.md)). The Harness asks the Host's `InferenceBroker` for the finished reply either way, and the record holds it.
+For a direct provider, the Host builds `DirectClient::from_endpoint(endpoint, model)?` with the upstream model name. For the Gateway it builds `GatewayClient::new(endpoint, key)` or `GatewayClient::keyless(endpoint)` for a loopback Gateway that accepts keyless requests. The Host configures request limits before putting the client in an `Arc` and passes a clone to each `RunSetup::new` or `Session::setup`.
 
-The client has one transport path, the stream, because two paths would diverge.
+`runvil-types` defines `InferenceBroker`, `OfflineBroker` and the shared request and reply types. `runvil::harness` re-exports the trait and offline broker. Both HTTP clients implement the trait in `runvil-client`, and `harness-client` re-exports the clients for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
+
+### A Host that sets `RunSetup::streaming` receives pieces as they form
+
+Both clients stream live replies. The Harness forwards pieces of a section's own round to the Host's callback ([The Harness and the Host API](harness-and-host.md)). With or without a callback, `InferenceBroker::chat` returns the finished reply. The Harness records that reply for replay.
 
 ### A Host swaps models during a run by sending a round to another model
 
@@ -238,15 +244,9 @@ The broker sets another model name on a round's options with `CompletionOptions:
 
 The swap happens inside the run because a separate run for each pick would cost the conversation.
 
-### `gateway-types` defines the shared model vocabulary, and `gateway-client` sends the HTTP requests
+### The Gateway client sends tools in the OpenAI function-calling format
 
-`gateway-types` defines `Message`, `ToolInfo`, `Completion`, `ModelBinding`, `InferenceBroker`, `Error`, `CallMetrics`, and the model error phrases. `gateway-client`, in the same repository, contains the HTTP and the wire parsing: `GatewayClient` (also exported as `GatewayBroker`), the fetch of the model list, and `InferenceBroker` implementation. `harness-gateway-client` re-exports `GatewayBroker`, `GatewayClient`, `GatewayEndpoint`, and `SecretString`, and adds `provide_gateway_resources` and `TokioTimer`. The Engine's projection also writes wire format: it writes each tool call of an assistant record in the OpenAI function-call shape. Any program, another broker included, can use `gateway-types` and `gateway-client` for the wire.
-
-The client is a repository of its own because the Host supplies inference and the Harness excludes tokio, so the Harness leaves HTTP to the Host, and a Host that uses the Gateway still needs a standard Gateway client. The client has no type of the Engine, so a program that does not use the Harness can depend on it alone.
-
-### The client sends tools in the OpenAI function-calling format
-
-The client writes each tool as an object of type `function` with a name, a description, and JSON Schema parameters, and sets `tool_choice` to `auto`. A reply is text or a list of tool calls: `CompletionResult::Text` or `CompletionResult::ToolCalls`. One function builds the request body, and the client's `AGENTS.md` makes that function "the only place the chat-completions body is shaped". A model with another tool format is the Gateway's concern.
+The Gateway client writes each tool as an object of type `function` with a name, a description, and JSON Schema parameters, and sets `tool_choice` to `auto`. A reply is text or a list of tool calls: `CompletionResult::Text` or `CompletionResult::ToolCalls`. The Gateway handles provider-specific formats for its callers. For direct connections, `runvil-providers` translates requests and replies for Anthropic and Gemini.
 
 ### One function normalizes every reply, and reasoning text is separate from the answer
 
@@ -254,15 +254,15 @@ One function in the client reads the assembled reply and returns text or tool ca
 
 The function's module concentrates the wire quirks so that the rest of Runvil works the same across models. A new special case belongs in this module. Its growth is acceptable, and scattered special cases are the risk.
 
-### The Engine's constructors check every reply, whichever broker built it
+### Shared constructors check every reply, whichever broker built it
 
 `ToolCall::from_parts` and `Completion::from_result` refuse a blank call id, a blank name, arguments of any JSON type other than an object, and two calls with one id. Checks of the wire format are in the client: the `[DONE]` sentinel, the byte cap, and a batch of tool calls cut off by a `length` or `content_filter` finish.
 
-The checks that are independent of the wire format are in the Engine so that they run for every broker. The client fails a cut-off batch so that only calls with complete JSON arguments run.
+The checks that are independent of the wire format are in `runvil-types` so that they run for every broker. The client fails a cut-off batch so that only calls with complete JSON arguments run.
 
 ### The receive timeout restarts with each chunk, and the client owns the request limits
 
-The client waits at most 120 seconds for the response headers and then for each next chunk, and it accepts at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The client sets the limits together, and the standard broker uses the defaults.
+By default both clients wait at most 120 seconds for the response headers and then for each next chunk, and accept at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The Host can set both limits with `with_request_limits(receive_timeout, max_response_bytes)`. The Gateway client uses these limits for model discovery as well as chat.
 
 The timeout restarts with each chunk because a cap of 120 seconds on the whole reply would end a long thinking turn.
 
@@ -278,13 +278,13 @@ A failed round is an `Error` with a model code such as `Overloaded`, `Timeout`, 
 
 Lua has these kinds because a single kind, `internal`, would cover unrelated conditions, and a model that reads a caught 503 would see `internal`.
 
-### The client redacts its key and builds a keyless client for a loopback Gateway
+### Gateway authentication applies to discovery and chat
 
-The client stores the Gateway's bearer key as a secret value and prints `<redacted>` in its debug output. It cuts a backend's error body and escapes the control characters, and the code's docs say why: "The escaping stops a backend body from forging log lines". For a chat request it reads the body up to the reply cap, 16 MiB by default, and keeps the first 2000 characters. For the model list it stops reading at 2000 bytes. The client's constructor from the environment reads `RUNVIL_GATEWAY_URL` and `RUNVIL_GATEWAY_API_KEY`, and builds a keyless client when the URL names a loopback address and the key is absent.
+`GatewayClient::new` uses a `SecretString` bearer key for both model discovery and chat. `GatewayClient::keyless` omits the `Authorization` header for both. A Host that opts into `runvil_client::Gateway::find_env()` reads `RUNVIL_GATEWAY_URL` and `RUNVIL_GATEWAY_API_KEY`. This lookup accepts a missing key for a loopback URL. `Gateway::client()` builds the client with the resulting settings.
 
-The client has the Gateway's key, and the Gateway has the model provider's key. A Gateway can admit a loopback caller that omits the key, and the keyless client is for that case. The keyless form exists for the chat client alone. The standard broker, the fetch of the model list, and `provide_gateway_resources` each require a key, so a Host that uses them needs the Gateway's key for a run, on a loopback Gateway too.
+The Gateway keeps the model provider's key. The client redacts its Gateway key in debug output and escapes control characters in backend errors to prevent forged log lines.
 
-Beside its own requests, the client hands the key out only through the entry that `provide_gateway_resources` offers the Plugins of the C contract. That entry holds it as plain text, because such a Plugin presents the key to the Gateway itself ([The Harness and the Host API](harness-and-host.md)).
+The Host offers Gateway web search to contract Plugins separately through `provide_gateway_resources` for a keyed Gateway or `provide_web_search` for a keyless one. A keyed entry includes the key as plain text because the Plugin presents it to the Gateway itself ([The Harness and the Host API](harness-and-host.md)).
 
 ## 8. Planned work
 

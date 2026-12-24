@@ -1,6 +1,6 @@
 #![cfg(test)]
 //! The mock-gateway helpers the request round-trip tests share: a loopback
-//! server, shared `GatewayBroker` and `ModelBinding` constructors, and SSE
+//! server, shared `GatewayClient` and `ModelBinding` constructors, and SSE
 //! helpers.
 
 use std::num::NonZeroU32;
@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use runvil::model::{ModelBinding, ModelId, ModelInvocation};
 use serde_json::{Value, json};
 
-use crate::{GatewayBroker, GatewayEndpoint, SecretString};
+use crate::{GatewayClient, GatewayEndpoint, SecretString};
 
 /// The bearer key every mock gateway here is keyed with.
 pub(crate) const TEST_KEY: &str = "tok";
@@ -23,15 +23,15 @@ pub(crate) async fn serve(app: axum::Router) -> String {
     format!("http://{addr}/v1")
 }
 
-/// Serves `app` on a loopback port and returns a [`GatewayBroker`] keyed for its `/v1` root.
-pub(crate) async fn broker_for(app: axum::Router) -> GatewayBroker {
-    GatewayBroker::new(
+/// Serves `app` on a loopback port and returns a [`GatewayClient`] keyed for its `/v1` root.
+pub(crate) async fn client_for(app: axum::Router) -> GatewayClient {
+    GatewayClient::new(
         GatewayEndpoint::new(&serve(app).await).expect("valid test endpoint"),
         SecretString::new(TEST_KEY).expect("non-empty test key"),
     )
 }
 
-/// A binding for a test round; the broker runs the round under the effect's
+/// A binding for a test round; the client runs the round under the effect's
 /// frozen options, so the binding's own fields are inert.
 pub(crate) fn binding() -> ModelBinding {
     ModelBinding::new(

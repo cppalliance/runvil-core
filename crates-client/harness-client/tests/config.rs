@@ -2,24 +2,24 @@
 //! Host depending only on `runvil` and `harness-client` can propagate
 //! setup errors with `?` without naming `runvil-client`.
 
-use harness_client::{GatewayBroker, GatewayEndpoint, SecretString};
+use harness_client::{GatewayClient, GatewayEndpoint, SecretString};
 use runvil::{Error, ErrorCode, ErrorFact};
 
-fn build_broker(url: &str, key: &str) -> Result<GatewayBroker, Error> {
+fn build_client(url: &str, key: &str) -> Result<GatewayClient, Error> {
     let endpoint = GatewayEndpoint::new(url)?;
     let secret = SecretString::new(key)?;
-    Ok(GatewayBroker::new(endpoint, secret))
+    Ok(GatewayClient::new(endpoint, secret))
 }
 
 #[test]
 fn invalid_endpoint_and_empty_secret_return_universal_runvil_error() {
-    let bad_url = build_broker("not-a-url", "tok").expect_err("bad URL fails");
+    let bad_url = build_client("not-a-url", "tok").expect_err("bad URL fails");
     assert_eq!(bad_url.code, ErrorCode::InvalidValue, "{bad_url:?}");
 
     let bad_try = GatewayEndpoint::try_from("ftp://example.com").expect_err("non-http fails");
     assert_eq!(bad_try.code, ErrorCode::InvalidValue, "{bad_try:?}");
 
-    let empty_key = build_broker("http://127.0.0.1:8080/v1", "").expect_err("empty key fails");
+    let empty_key = build_client("http://127.0.0.1:8080/v1", "").expect_err("empty key fails");
     assert_eq!(empty_key.code, ErrorCode::InvalidValue, "{empty_key:?}");
     assert!(
         empty_key.facts.contains_key(&ErrorFact::Reason) || !empty_key.message.is_empty(),
@@ -38,6 +38,6 @@ fn valid_endpoint_and_secret_preserve_helpers_and_redaction() {
     assert!(!format!("{secret:?}").contains(SECRET));
     assert!(!format!("{secret}").contains(SECRET));
 
-    let broker = GatewayBroker::new(endpoint, secret);
-    assert!(!format!("{broker:?}").contains(SECRET));
+    let client = GatewayClient::new(endpoint, secret);
+    assert!(!format!("{client:?}").contains(SECRET));
 }
