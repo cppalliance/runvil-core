@@ -114,12 +114,13 @@ impl Vault {
         let contents = format!("{HEADER}\n{body}");
         let tmp = self.write_temporary(VAULT_FILE_NAME, contents.as_bytes())?;
         if let Err(err) = fs::rename(&tmp, self.dir.join(VAULT_FILE_NAME)) {
-            let _ = fs::remove_file(&tmp);
+            remove_staging_file(&tmp);
             return Err(vault_io("replace credentials.vault.toml", err.kind()));
         }
+        // The rename has committed the change even if the directory sync fails.
         #[cfg(unix)]
-        if let Ok(folder) = fs::File::open(&self.dir) {
-            let _ = folder.sync_all();
+        if let Err(err) = fs::File::open(&self.dir).and_then(|folder| folder.sync_all()) {
+            tracing::warn!(kind = %err.kind(), "Could not sync the vault directory");
         }
         Ok(())
     }
@@ -157,7 +158,7 @@ impl Vault {
             // Filesystems without hard links still need exclusive creation.
             write_new_private_file(&path, encoded.as_bytes())
         });
-        let _ = fs::remove_file(&tmp);
+        remove_staging_file(&tmp);
         match result {
             Ok(()) => aes_key(&bytes),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
@@ -312,6 +313,12 @@ fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+fn remove_staging_file(path: &Path) {
+    if let Err(err) = fs::remove_file(path) {
+        tracing::warn!(kind = %err.kind(), "Could not remove a temporary or incomplete vault file");
+    }
+}
+
 fn write_new_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
@@ -323,7 +330,7 @@ fn write_new_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut file = opts.open(path)?;
     if let Err(err) = file.write_all(contents).and_then(|()| file.sync_all()) {
         drop(file);
-        let _ = fs::remove_file(path);
+        remove_staging_file(path);
         return Err(err);
     }
     Ok(())
