@@ -341,8 +341,9 @@ impl SearchScope {
 /// Clones share connection pools and one send deadline per Brave key.
 /// Changing the API root or rate preserves any remaining wait. A new key
 /// starts independently. Gateway requests use a separate deadline.
-/// Dropping a waiting request consumes no slot. A retry competes with
-/// other requests and honors cooldowns even if the rejected call ended.
+/// Dropping a waiting request consumes no slot. Retries and authenticated
+/// Brave redirects compete with other requests. A `Retry-After` delay or
+/// HTTP date can outlast the rejected call.
 #[derive(Clone)]
 pub struct WebSearchClient {
     gateway_http: Result<reqwest::Client, Error>,
@@ -422,7 +423,8 @@ impl WebSearchClient {
         self
     }
 
-    /// Disables client-side rate limiting on this client handle.
+    /// Bypass shared spacing and cooldowns on this handle. The individual
+    /// request still observes retry backoff and the exchange timeout.
     #[must_use]
     pub fn without_rate_limit(mut self) -> WebSearchClient {
         self.pacing = PacingPolicy::Disabled;

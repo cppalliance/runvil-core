@@ -69,6 +69,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 # a bundled Mozilla list. `query` became opt-in in 0.13. `system-proxy`
 # makes reqwest honor Windows registry and macOS proxies.
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream", "system-proxy"] }
+httpdate = "1"
 rand = "0.9"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
 # Dev-only: the mock servers that the client and mcp Plugin tests send real

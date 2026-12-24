@@ -456,6 +456,41 @@ async fn direct_brave_mode_cleans_filters_deduplicates_redacts_and_isolates_redi
 }
 
 #[tokio::test(start_paused = true)]
+async fn same_origin_redirects_use_the_brave_keys_next_send() {
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let root = spawn_mock(Router::new().fallback(
+        move |uri: axum::http::Uri, headers: HeaderMap| {
+            assert!(
+                headers
+                    .get("x-subscription-token")
+                    .is_some_and(|key| key == SECRET_KEY)
+            );
+            tx.send(Instant::now()).unwrap();
+            async move {
+                if uri.path() == "/web/search" {
+                    Redirect::temporary("/landed").into_response()
+                } else {
+                    Json(json!({"web":{"results":[]}})).into_response()
+                }
+            }
+        },
+    ))
+    .await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&root)
+        .unwrap();
+    WebSearchClient::try_new()
+        .unwrap()
+        .search(&backend, &SearchRequest::new("q"))
+        .await
+        .unwrap();
+    let first = seen.try_recv().unwrap();
+    let second = seen.try_recv().unwrap();
+    assert!((1000..1050).contains(&second.duration_since(first).as_millis()));
+    assert!(seen.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn rate_limiter_paces_concurrent_brave_calls_and_leaves_gateway_unpaced() {
     let start = Instant::now();
     let brave_arrivals = Arc::new(Mutex::new(Vec::<u128>::new()));

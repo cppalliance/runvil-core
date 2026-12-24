@@ -241,8 +241,10 @@ pub(super) async fn execute_brave_search(
     let exchange = async {
         let mut attempt = 0;
         loop {
-            let response =
-                send_following_safe_redirects(brave_http, url.clone(), token.clone()).await?;
+            let response = send_following_safe_redirects(brave_http, url.clone(), &token, || {
+                client.admit(scope, limit)
+            })
+            .await?;
             if !response.status().is_success() {
                 client
                     .retry(
@@ -269,10 +271,11 @@ pub(super) async fn execute_brave_search(
         .map_err(|_| tool_error(ErrorCode::Timeout, "web_search: request timed out"))?
 }
 
-async fn send_following_safe_redirects(
+async fn send_following_safe_redirects<F: Future<Output = ()>>(
     client: &reqwest::Client,
     initial_url: Url,
-    token: HeaderValue,
+    token: &HeaderValue,
+    admit_redirect: impl Fn() -> F,
 ) -> Result<reqwest::Response, Error> {
     let origin = (
         initial_url.scheme().to_owned(),
@@ -285,11 +288,16 @@ async fn send_following_safe_redirects(
     let mut current_url = initial_url;
     let mut send_token = true;
 
-    for _ in 0..=MAX_REDIRECTS {
+    for hop in 0..=MAX_REDIRECTS {
         let mut builder = client
             .get(current_url.clone())
             .header(reqwest::header::ACCEPT, "application/json");
         if send_token {
+            // The caller admitted the first request of this attempt. A
+            // redirect that keeps the credential spends another request.
+            if hop != 0 {
+                admit_redirect().await;
+            }
             builder = builder.header(SUBSCRIPTION_TOKEN_HEADER, token.clone());
         }
         let response = builder.send().await.map_err(|err| {

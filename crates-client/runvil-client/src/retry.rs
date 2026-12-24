@@ -35,11 +35,11 @@ pub(crate) fn has_explicit_no_retry(headers: &HeaderMap) -> bool {
     })
 }
 
-/// Reports whether `headers` includes a numeric `retry-after-ms` or `retry-after`
+/// Reports whether `headers` includes a `retry-after-ms` or `retry-after`
 /// header within the transient 300-second horizon and permits retries.
 pub(crate) fn has_short_retry_after(headers: &HeaderMap) -> bool {
     !has_explicit_no_retry(headers)
-        && extract_explicit_retry_after(headers)
+        && extract_explicit_retry_after(headers, SystemTime::now())
             .is_some_and(|delay| delay <= MAX_TRANSIENT_HEADER_DELAY)
 }
 
@@ -179,7 +179,7 @@ fn search_retry_delay_seeded(
 ///
 /// Priority order:
 /// 1. `retry-after-ms` header (milliseconds).
-/// 2. `retry-after` header (numeric seconds).
+/// 2. `retry-after` header (numeric seconds or an HTTP date).
 /// 3. JSON body (`<= 64 KiB`): maximum of `error.details[*].retryDelay` and
 ///    `"retry in ..."` / `"try again in ..."` in `error.message`.
 /// 4. Rate-limit reset headers (`x-ratelimit-reset-tokens` or
@@ -195,7 +195,7 @@ fn extract_retry_delay_at(
     raw_body: &[u8],
     wall_now: SystemTime,
 ) -> Option<Duration> {
-    if let Some(explicit) = extract_explicit_retry_after(headers) {
+    if let Some(explicit) = extract_explicit_retry_after(headers, wall_now) {
         return Some(explicit);
     }
     if let Some(from_body) = extract_json_body_retry_delay(raw_body) {
@@ -204,7 +204,7 @@ fn extract_retry_delay_at(
     extract_ratelimit_reset_delay(headers, wall_now)
 }
 
-fn extract_explicit_retry_after(headers: &HeaderMap) -> Option<Duration> {
+fn extract_explicit_retry_after(headers: &HeaderMap, wall_now: SystemTime) -> Option<Duration> {
     if let Some(ms_raw) = header_str(headers, "retry-after-ms")
         && let Ok(ms) = ms_raw.trim().parse::<f64>()
         && ms.is_finite()
@@ -213,15 +213,12 @@ fn extract_explicit_retry_after(headers: &HeaderMap) -> Option<Duration> {
     {
         return Some(delay);
     }
-    if let Some(sec_raw) = headers.get(RETRY_AFTER).and_then(|v| v.to_str().ok())
-        && let Ok(secs) = sec_raw.trim().parse::<f64>()
-        && secs.is_finite()
-        && secs >= 0.0
-        && let Ok(delay) = Duration::try_from_secs_f64(secs)
-    {
-        return Some(delay);
+    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = raw.parse::<f64>() {
+        return Duration::try_from_secs_f64(secs).ok();
     }
-    None
+    let deadline = httpdate::parse_http_date(raw).ok()?;
+    Some(deadline.duration_since(wall_now).unwrap_or_default())
 }
 
 fn extract_json_body_retry_delay(raw_body: &[u8]) -> Option<Duration> {
@@ -454,6 +451,22 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
 
     use super::*;
+
+    #[test]
+    fn retry_after_date_uses_the_receipt_clock_and_preserves_millisecond_priority() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("Thu, 01 Jan 1970 00:01:00 GMT"),
+        );
+        let delay = |headers: &HeaderMap, seconds| {
+            extract_retry_delay_at(headers, b"", UNIX_EPOCH + Duration::from_secs(seconds))
+        };
+        assert_eq!(delay(&headers, 25), Some(Duration::from_secs(35)));
+        assert_eq!(delay(&headers, 61), Some(Duration::ZERO));
+        headers.insert("retry-after-ms", HeaderValue::from_static("500"));
+        assert_eq!(delay(&headers, 25), Some(Duration::from_millis(500)));
+    }
 
     #[test]
     fn extract_retry_delay_follows_priority_and_takes_max_across_gemini_body_fields() {
