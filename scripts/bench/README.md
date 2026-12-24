@@ -34,17 +34,25 @@ python3 scripts/bench/run.py --native --repeats 7 HEAD worktree
 
 The WebSocket route used to hand each append to a separate blocking job. It now polls for up to seven more ready commands before dispatching the job, using the same limit as in-process sessions. It never waits for another frame. Each additional append is limited to 100 ms of audio. The route keeps validation and error IDs per frame and processes the first other command on the next turn.
 
-Compare the change with the preceding revision using `python3 scripts/bench/run.py --transport --repeats 15 1f75c8ba6 worktree`. The measurements below also include Gateway's `gateway-stt` at `fa2afc5`, linked separately to the same probe with shutdown adapted outside the timer. Timings are medians of four rounds of 15 samples per build, reversing the order each round. Each workload had one warm-up per round. The machine ran Linux x86-64 with six logical CPUs on a Xeon W-2125 and Rust 1.99.1.
+Batching originally kept slices of several WebSocket frames alive while reading the next frame. That prevented the socket from reclaiming its receive buffer. Short appends now copy their Base64 into one reusable buffer per socket. It reserves 50 KiB on the first nonempty short append, enough for eight 100 ms payloads. Each append owns a separate slice until the worker consumes it. Large payloads keep the original parsing path.
 
-| Ten seconds of audio | Gateway | Core before | Core with batching |
-| --- | ---: | ---: | ---: |
-| 500 × 20 ms | 13.42 ms | 38.62 ms | 9.59 ms |
-| 100 × 100 ms | 10.01 ms | 9.84 ms | 4.40 ms |
-| One message | 10.42 ms | 2.26 ms | 2.93 ms |
+Run the Core comparison with `python3 scripts/bench/run.py --transport --repeats 15 1f75c8ba6 95e2bc1a2 worktree`. For the table, the same probe also linked to Gateway's `gateway-stt` at `fa2afc5`, with shutdown adapted outside the timer. Each workload had one warm-up per process. Timings are medians over eight rounds of 15 samples per build, rotating the order so each build ran twice in each position. The machine ran Linux x86-64 with six logical CPUs on a Xeon W-2125 and Rust 1.99.1.
 
-The 20 ms burst finished sooner than both baselines in every round by median time. A single message offers no opportunity to batch. These unpaced bursts measure throughput through the clear acknowledgement. They do not measure live caption latency.
+| Ten seconds of audio | Gateway | Before batching (`1f75c8ba6`) | Batching (`95e2bc1a2`) | Batching with reuse |
+| --- | ---: | ---: | ---: | ---: |
+| 500 × 20 ms | 12.10 ms | 34.52 ms | 8.10 ms | 8.00 ms |
+| 100 × 100 ms | 9.63 ms | 8.90 ms | 3.27 ms | 3.32 ms |
+| One message | 10.30 ms | 2.10 ms | 2.05 ms | 2.01 ms |
 
-Across seven separate allocator runs, the median number of Rust allocation calls for the 20 ms burst fell from 1,025 to 618. Total bytes allocated rose from 851,748 to 1,798,732. Gateway used 6,522 calls and 3,800,519 bytes. These totals cover the loopback client and server and exclude native allocations.
+The 20 ms and 100 ms medians changed by less than 2% from batching alone. The 95th percentiles changed from 9.96 to 10.92 ms and from 6.94 to 4.45 ms respectively. These unpaced bursts measure throughput through the clear acknowledgement. They do not measure live caption latency.
+
+| Rust bytes allocated per burst | Gateway | Before batching | Batching | Batching with reuse |
+| --- | ---: | ---: | ---: | ---: |
+| 500 × 20 ms | 3,800,519 | 851,748 | 1,798,732 | 683,940 |
+| 100 × 100 ms | 3,295,399 | 701,988 | 1,652,180 | 668,580 |
+| One message | 2,818,113 | 1,129,588 | 1,129,588 | 1,129,588 |
+
+Allocator figures are medians of seven separately instrumented iterations on a warm connection. The first buffer reservation occurs during warm-up. Reuse reduced allocation calls from 618 to 588 for 20 ms frames and from 164 to 138 for 100 ms frames. These totals cover the loopback client and server and exclude native allocations.
 
 ## Earlier Core transport results
 

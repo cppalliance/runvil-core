@@ -156,10 +156,12 @@ async fn wire_lookahead_batches_only_ready_short_appends() {
         outgoing,
         pending: std::collections::VecDeque::new(),
     };
-    let append = || {
-        Incoming::Wire(Message::Text(
-            r#"{"type":"input_audio_buffer.append","audio":"AAA="}"#.into(),
-        ))
+    let mut storage = super::BytesMut::new();
+    let mut append = || {
+        Incoming::from_frame(
+            Message::Text(r#"{"type":"input_audio_buffer.append","audio":"AAA="}"#.into()),
+            &mut storage,
+        )
     };
     assert!(transport.queued_appends().is_empty());
     for _ in 0..8 {
@@ -181,4 +183,41 @@ async fn wire_lookahead_batches_only_ready_short_appends() {
     ));
     assert!(next.is_empty());
     assert_eq!(transport.queued_appends().len(), 1);
+}
+
+#[test]
+fn short_appends_release_the_socket_buffer_and_reuse_storage_across_batches() {
+    use super::{BytesMut, ClientEvent, Incoming, MAX_BATCH, Message, SHORT_BASE64};
+    use axum::extract::ws::Utf8Bytes;
+
+    let mut storage = BytesMut::new();
+    let mut receive = BytesMut::with_capacity(8192);
+    let mut first = None;
+    for _ in 0..2 {
+        let mut held = Vec::new();
+        for index in 0..MAX_BATCH {
+            let payload = index.to_string().repeat(SHORT_BASE64);
+            let frame = format!(r#"{{"type":"input_audio_buffer.append","audio":"{payload}"}}"#);
+            receive.extend_from_slice(frame.as_bytes());
+            let text = Utf8Bytes::try_from(receive.split().freeze()).unwrap();
+            let Incoming::Event(Ok(ClientEvent::Append { audio, .. })) =
+                Incoming::from_frame(Message::Text(text), &mut storage)
+            else {
+                panic!("expected an audio append");
+            };
+            held.push(audio);
+            assert!(
+                receive.try_reclaim(8192),
+                "the socket can read the next frame"
+            );
+        }
+        let start = held[0].as_ptr();
+        assert_eq!(*first.get_or_insert(start), start);
+        for (index, audio) in held.iter().enumerate() {
+            assert_eq!(
+                audio.as_ref(),
+                index.to_string().repeat(SHORT_BASE64).as_bytes()
+            );
+        }
+    }
 }

@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use tokio::sync::mpsc;
+use tokio_util::bytes::BytesMut;
 
 use super::Session;
 #[cfg(feature = "test-fixtures")]
@@ -156,6 +157,7 @@ pub(crate) fn upgrade_realtime(
     websocket.on_upgrade(move |socket| async move {
         let mut transport = Transport::Socket {
             socket: Box::new(socket),
+            batch: BytesMut::new(),
             pending: VecDeque::new(),
         };
         if let Some(generation) = state.active() {
@@ -202,6 +204,9 @@ pub(crate) fn open_local(
     Ok(RealtimeSession::new(commands, events))
 }
 
+const MAX_BATCH: usize = 8;
+const SHORT_BASE64: usize = 6_400;
+
 pub(super) enum Incoming {
     Wire(Message),
     Event(Result<ClientEvent, ClientError>),
@@ -209,11 +214,37 @@ pub(super) enum Incoming {
 }
 
 impl Incoming {
+    fn from_frame(message: Message, batch: &mut BytesMut) -> Self {
+        // Allow room for the JSON envelope around 100 ms of Base64 audio.
+        // Defer larger frames to the regular receive loop.
+        let Message::Text(text) = &message else {
+            return Self::Wire(message);
+        };
+        if text.len() > 8 * 1024 {
+            return Self::Wire(message);
+        }
+        let mut event = parse_frame(text);
+        if let Ok(ClientEvent::Append { audio, .. }) = &mut event
+            && audio.len() <= SHORT_BASE64
+        {
+            // Holding a slice of the frame across the next read pins the
+            // WebSocket receive buffer. Stage short payloads together so
+            // the socket can reclaim its buffer after every frame.
+            const CAPACITY: usize = MAX_BATCH * SHORT_BASE64;
+            if !batch.try_reclaim(CAPACITY) && batch.capacity() < audio.len() {
+                batch.reserve(CAPACITY);
+            }
+            batch.extend_from_slice(audio);
+            *audio = batch.split().freeze();
+        }
+        Self::Event(event)
+    }
+
     // At most 100 ms of 24 kHz mono PCM per additional append.
     fn is_short_append(&self) -> bool {
         match self {
             Self::Pcm(samples) => samples.len() <= 2_400,
-            Self::Event(Ok(ClientEvent::Append { audio, .. })) => audio.len() <= 6_400,
+            Self::Event(Ok(ClientEvent::Append { audio, .. })) => audio.len() <= SHORT_BASE64,
             _ => false,
         }
     }
@@ -222,6 +253,7 @@ impl Incoming {
 enum Transport {
     Socket {
         socket: Box<WebSocket>,
+        batch: BytesMut,
         pending: VecDeque<Incoming>,
     },
     Local {
@@ -242,9 +274,13 @@ impl Transport {
 
     async fn recv(&mut self) -> Option<Incoming> {
         match self {
-            Self::Socket { socket, pending } => match pending.pop_front() {
+            Self::Socket {
+                socket,
+                pending,
+                batch,
+            } => match pending.pop_front() {
                 Some(command) => Some(command),
-                None => socket.next().await?.ok().map(Incoming::Wire),
+                None => Some(Incoming::from_frame(socket.next().await?.ok()?, batch)),
             },
             Self::Local {
                 incoming,
@@ -272,22 +308,13 @@ impl Transport {
     /// Never wait to fill a batch. Keep the first other command for the
     /// next turn, along with any appends left over after a validation error.
     fn queued_appends(&mut self) -> VecDeque<Incoming> {
-        const MAX_FOLLOWING: usize = 7;
         let mut queued = std::mem::take(self.pending());
         if !queued.is_empty() {
             return queued;
         }
-        while queued.len() < MAX_FOLLOWING {
+        while queued.len() < MAX_BATCH - 1 {
             let Some(command) = self.recv().now_or_never().flatten() else {
                 break;
-            };
-            // Allow room for the JSON envelope around 100 ms of Base64
-            // audio. Defer larger frames to the regular receive loop.
-            let command = match command {
-                Incoming::Wire(Message::Text(text)) if text.len() <= 8 * 1024 => {
-                    Incoming::Event(parse_frame(&text))
-                }
-                other => other,
             };
             let more = command.is_short_append();
             queued.push_back(command);
