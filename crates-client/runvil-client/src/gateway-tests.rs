@@ -153,6 +153,17 @@ fn find_env_named_reads_the_process_environment() {
 }
 
 #[test]
+fn gateway_accepts_the_shared_provider_types() {
+    let url: crate::GatewayEndpoint =
+        runvil_providers::BaseUrl::try_from("https://example.com/v1").expect("valid endpoint");
+    let key: crate::SecretString = runvil_providers::SecretString::new("tok").expect("key");
+    let gateway = Gateway::new(url).with_key(key);
+    let base: &crate::BaseUrl = gateway.endpoint();
+    assert_eq!(base.url(), "https://example.com/v1");
+    assert_eq!(gateway.key().map(SecretString::expose_secret), Some("tok"));
+}
+
+#[test]
 fn a_new_gateway_has_the_endpoint_and_no_key() {
     let endpoint = GatewayEndpoint::new("http://127.0.0.1:8081/v1").expect("valid endpoint");
     let gateway = Gateway::new(endpoint);

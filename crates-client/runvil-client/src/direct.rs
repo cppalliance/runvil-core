@@ -16,8 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use reqwest::Client;
 use runvil_providers::{
-    AnthropicStream, Dialect, GeminiStream, Provider, ProviderSpec, ProviderStream,
-    anthropic_request, gemini_address, gemini_request, resolve_model_slug,
+    AnthropicStream, BaseUrl, Dialect, GeminiStream, Provider, ProviderSpec, ProviderStream,
+    SecretString, anthropic_request, gemini_address, gemini_request, resolve_model_slug,
 };
 use runvil_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time;
 
-use crate::gateway::{GatewayEndpoint, SecretString};
 use crate::pacer::{TokenRatePacer, estimate_prompt_tokens};
 use crate::retry::{
     MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, classify_model_http_failure, extract_retry_delay,
@@ -126,7 +125,7 @@ impl DirectClient {
         key: SecretString,
     ) -> Result<DirectClient, Error> {
         let model_id = ModelId::new(provider, model)?;
-        let endpoint = GatewayEndpoint::new(base_url)?;
+        let endpoint = BaseUrl::new(base_url)?;
         let context_window = match dialect {
             Dialect::Gemini => GEMINI_CONTEXT_WINDOW,
             Dialect::OpenAi | Dialect::Anthropic => DEFAULT_CONTEXT_WINDOW,
@@ -135,7 +134,7 @@ impl DirectClient {
             http: Client::new(),
             model_id,
             dialect,
-            base_url: endpoint.url().to_owned(),
+            base_url: endpoint.into(),
             key,
             context_window,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,

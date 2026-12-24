@@ -14,12 +14,15 @@
 //! - Zero async runtime (`tokio`) and zero HTTP client (`reqwest`) dependencies.
 //! - Built-in provider descriptors cover static endpoint URLs, wire dialects,
 //!   and credential environment variable names without network I/O.
+//! - [`BaseUrl`] validates API roots without echoing rejected URLs, and
+//!   [`SecretString`] redacts credentials in `Debug` and `Display` output.
 //! - Outbound Anthropic and Gemini request translators shape prefixes of at
 //!   least `4,096` UTF-8 bytes for provider KV prefix caching while leaving
 //!   smaller payloads unchanged.
 
 mod anthropic;
 mod catalog;
+mod endpoint;
 mod gemini;
 mod sse;
 mod translate;
@@ -28,6 +31,7 @@ pub use self::anthropic::{AnthropicStream, request as anthropic_request};
 pub use self::catalog::{
     ALL_PROVIDERS, Dialect, ProviderSpec, provider_by_name, resolve_model_slug,
 };
+pub use self::endpoint::{BaseUrl, SecretString};
 pub use self::gemini::{GeminiStream, address as gemini_address, request as gemini_request};
 pub use self::sse::{
     SseEvent, SseSplitter, data as sse_data, ends_event as ends_sse_event, lines as sse_lines,

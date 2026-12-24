@@ -253,7 +253,7 @@ impl GatewayClient {
     fn http(endpoint: GatewayEndpoint, key: Option<SecretString>) -> GatewayClient {
         GatewayClient {
             http: Some(Client::new()),
-            base_url: endpoint.url,
+            base_url: endpoint.into(),
             key,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,

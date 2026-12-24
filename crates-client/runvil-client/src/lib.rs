@@ -17,6 +17,8 @@
 //! the environment calls [`Gateway::find_env`]. With the `discovery` feature,
 //! which is on by default, `Gateway::find` reads the file that a Gateway on
 //! this machine writes. [`Gateway::client`] makes the [`GatewayClient`] for it.
+//! [`GatewayEndpoint`] is an alias for [`BaseUrl`]. Both [`BaseUrl`] and
+//! [`SecretString`] are shared with `runvil-providers`.
 //!
 //! A round takes its messages as any type that serde writes as a
 //! chat-completions message, so a caller with its own message type passes it
@@ -65,7 +67,7 @@ mod transport;
 mod wire;
 
 pub use runvil_providers::{
-    ALL_PROVIDERS, Dialect, ProviderSpec, provider_by_name, resolve_model_slug,
+    ALL_PROVIDERS, BaseUrl, Dialect, ProviderSpec, provider_by_name, resolve_model_slug,
 };
 
 pub use crate::direct::DirectClient;
