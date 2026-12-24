@@ -370,10 +370,25 @@ async fn run_probe(
     history: Arc<History>,
     calls: Arc<AtomicUsize>,
 ) -> Result<(RunReport, Vec<Record>), DriveError> {
-    let source = "---\nname: probe\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
-        ## Only\n\n```lua\nstore.write('a.md', 'saved')\n\
-        local answer = tools.call('probe/read')\nreturn answer .. store.read('a.md')\n```\n";
-    let prompt = Prompt::parse(&|_: &str| Ok(source.to_owned()), "prompt").unwrap();
+    run_probe_lua(
+        history,
+        calls,
+        "store.write('a.md', 'saved')\n\
+         local answer = tools.call('probe/read')\nreturn answer .. store.read('a.md')",
+    )
+    .await
+}
+
+async fn run_probe_lua(
+    history: Arc<History>,
+    calls: Arc<AtomicUsize>,
+    lua: &str,
+) -> Result<(RunReport, Vec<Record>), DriveError> {
+    let source = format!(
+        "---\nname: probe\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
+         ## Only\n\n```lua\n{lua}\n```\n"
+    );
+    let prompt = Prompt::parse(&|_: &str| Ok(source.clone()), "prompt").unwrap();
     let mut registry = PackRegistry::new();
     let probe = Arc::clone(&calls);
     registry
@@ -432,6 +447,43 @@ async fn run_probe(
     assert_eq!(*history.details.lock().unwrap(), details);
     assert_eq!(*history.unread.lock().unwrap(), Some(report.unread.clone()));
     Ok((report, records))
+}
+
+#[tokio::test]
+async fn replay_skips_a_dropped_lua_store_write() {
+    let lua = "store.write('a.md', 'before')\n\
+               pcall(store.write, 'a.md', 'after')\n\
+               return store.read('a.md')";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (live, records) = run_probe_lua(Arc::new(History::default()), calls.clone(), lua)
+        .await
+        .unwrap();
+    assert_eq!(live.result, Ok("after".to_owned()));
+    let (at, _) = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| record.kind == RecordKind::Answer)
+        .nth(1)
+        .unwrap();
+    let history = Arc::new(History {
+        script: Mutex::new(VecDeque::from([
+            Dispatch {
+                replay: Replay::Live,
+                files: Vec::new(),
+            },
+            Dispatch {
+                replay: Replay::Recorded {
+                    at,
+                    answer: EffectAnswer::Dropped,
+                },
+                files: Vec::new(),
+            },
+        ])),
+        ..History::default()
+    });
+    let (report, replayed) = run_probe_lua(history, calls, lua).await.unwrap();
+    assert_eq!(replayed[at].payload, EffectAnswer::Dropped.record());
+    assert_eq!(report.result, Ok("before".to_owned()));
 }
 
 #[tokio::test]

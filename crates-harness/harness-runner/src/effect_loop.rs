@@ -1119,6 +1119,11 @@ impl Driver<'_> {
             _ => return Err(self.invalid_history("the file answer is not the next record")),
         };
         let VfsAsker::Tool { call } = asker else {
+            if let Some(EffectAnswer::Dropped) = recorded {
+                return self
+                    .answer(id, provenance, EffectAnswer::Dropped, None)
+                    .await;
+            }
             // Rebuild the private store for later Lua calls, including a live suffix.
             let outcome = access.perform(op);
             if let Some(answer) = recorded
