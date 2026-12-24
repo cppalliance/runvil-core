@@ -29,7 +29,7 @@ use crate::harness::{RunReport, RunSetup};
 use crate::packs::{HostAttachments, PackSet, RunPacks};
 use crate::performers::{InferenceBroker, PieceSink, Timer};
 use crate::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
-use crate::{HostResources, LiveServices, Replay, RunHistory, RunModels};
+use crate::{HostResources, LiveServices, LiveTarget, Replay, RunHistory, RunModels};
 
 /// The fixed seed the run and its recorded meta take.
 const SEED: RunSeed = RunSeed::from_bytes([7; 32]);
@@ -251,15 +251,10 @@ impl RunRecorder for History {
 }
 
 impl LiveServices for History {
-    fn prepare(
-        &self,
-        model: Option<&ModelId>,
-        tool: Option<&ToolId>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        let target = match (model, tool) {
-            (Some(model), None) => model.name().to_owned(),
-            (None, Some(tool)) => tool.to_string(),
-            _ => "unexpected services".to_owned(),
+    fn prepare<'a>(&'a self, target: LiveTarget<'a>) -> BoxFuture<'a, Result<(), Error>> {
+        let target = match target {
+            LiveTarget::Model(model) => model.name().to_owned(),
+            LiveTarget::Tool(tool) => tool.to_string(),
         };
         self.prepared.lock().unwrap().push(target);
         Box::pin(async { Ok(()) })
@@ -585,6 +580,13 @@ async fn recorded_and_stopped_futures_skip_live_work_and_new_work_waits_before_b
     )
     .await;
     assert!(matches!(answer, EffectAnswer::Dropped));
+    // A canceled wait must never activate a live credential or poll the client.
+    {
+        let mut canceled = dispatch(&setup, Replay::Live);
+        assert!((&mut canceled).now_or_never().is_none());
+    }
+    assert!(history.prepared.lock().unwrap().is_empty());
+    assert!(!polled.load(Ordering::SeqCst));
     let mut new_work = dispatch(&setup, Replay::Live);
     assert!((&mut new_work).now_or_never().is_none());
     assert!(history.bound.lock().unwrap().is_empty());
@@ -599,6 +601,6 @@ async fn recorded_and_stopped_futures_skip_live_work_and_new_work_waits_before_b
         EffectAnswer::Chat(Err(_))
     ));
     assert_eq!(*history.prepared.lock().unwrap(), ["test", "test"]);
-    assert_eq!(*history.waits.lock().unwrap(), [Some(7), None]);
+    assert_eq!(*history.waits.lock().unwrap(), [Some(7), None, None]);
     assert_eq!(*history.bound.lock().unwrap(), [model]);
 }

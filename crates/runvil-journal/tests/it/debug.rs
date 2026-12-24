@@ -9,8 +9,8 @@ use std::time::Duration;
 use runvil::effect::Round;
 use runvil::event::Event;
 use runvil::harness::{
-    FindTextPrompt, InferenceBroker, LiveServices, PieceSink, PromptSet, Record, RecordKind, RunId,
-    RunMeta, Timer,
+    FindTextPrompt, InferenceBroker, LiveServices, LiveTarget, PieceSink, PromptSet, Record,
+    RecordKind, RunId, RunMeta, Timer,
 };
 use runvil::metrics::{CallMetrics, ClientTiming, Usage};
 use runvil::model::{
@@ -512,13 +512,8 @@ impl RecordObserver for SecondAnswer {
 struct RefuseFreshCounter(AtomicUsize);
 
 impl LiveServices for RefuseFreshCounter {
-    fn prepare<'a>(
-        &'a self,
-        model: Option<&'a ModelId>,
-        tool: Option<&'a ToolId>,
-    ) -> BoxFuture<'a, Result<(), Error>> {
-        assert!(model.is_none());
-        assert_eq!(tool.unwrap().to_string(), "echo/say");
+    fn prepare<'a>(&'a self, target: LiveTarget<'a>) -> BoxFuture<'a, Result<(), Error>> {
+        assert!(matches!(target, LiveTarget::Tool(tool) if tool.to_string() == "echo/say"));
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Err(Error::unavailable()) })
     }

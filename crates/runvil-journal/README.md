@@ -38,7 +38,7 @@ A replayed prefix uses saved models, roles, limits and answers. The Harness prep
 
 With the default private memory filesystem, replay also rebuilds successful tool writes for later calls. A caller-supplied filesystem stays untouched during replay. New work sees the current contents of that filesystem.
 
-If a Pack depends on private state from skipped calls, use `RunSetup::live_services` to restore it or refuse the affected live call in `LiveServices::prepare`. Check the entire batch in `LiveServices::prepare_render` before a new render uses that state. A matching Plugin version alone cannot recreate it.
+`LiveServices::prepare` receives `LiveTarget::Model` or `LiveTarget::Tool` only after the recorded prefix and its stops settle. If a Pack depends on private state from skipped calls, use `RunSetup::live_services` to restore it or refuse the affected live call. Check the entire batch in `LiveServices::prepare_render` before a new render uses that state. A matching Plugin version alone cannot recreate it.
 
 Breakpoints wait for outstanding tool calls, file operations and stop groups across all tasks. Unsafe explicit cutoffs, including positions in a pause's cancellation tail, report nearby safe positions. A safe cutoff describes the record stream. New work sees the current mounts and services. Review external effects before retrying interrupted work or forking before a mutation.
 

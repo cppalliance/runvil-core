@@ -147,7 +147,7 @@ use runvil_engine::{Run, Step, ToolId};
 use tracing::Instrument as _;
 
 use crate::harness::{RunReport, RunSetup};
-use crate::history::Replay;
+use crate::history::{LiveTarget, Replay};
 use crate::packs::RunPacks;
 use crate::performers::{PieceSink, panic_message};
 use crate::recorder::{
@@ -1320,12 +1320,12 @@ impl Dispatch {
             if let Some(services) = services {
                 match &target {
                     Target::Chat(model) => {
-                        if let Err(error) = services.prepare(Some(model), None).await {
+                        if let Err(error) = services.prepare(LiveTarget::Model(model)).await {
                             return EffectAnswer::Chat(Err(error));
                         }
                     }
                     Target::Tool(tool, _) => {
-                        if let Err(error) = services.prepare(None, Some(tool)).await {
+                        if let Err(error) = services.prepare(LiveTarget::Tool(tool)).await {
                             return EffectAnswer::ToolCall(Err(error));
                         }
                     }

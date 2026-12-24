@@ -127,6 +127,7 @@ pub mod harness {
     pub use harness_runner::FindTextPrompt;
     pub use harness_runner::HostSink;
     pub use harness_runner::LiveServices;
+    pub use harness_runner::LiveTarget;
     pub use harness_runner::PromptSet;
     pub use harness_runner::Replay;
     pub use harness_runner::RunHistory;

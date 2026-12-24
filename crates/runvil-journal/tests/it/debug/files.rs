@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use runvil::effect::Round;
 use runvil::harness::{
-    FindTextPrompt, InferenceBroker, LiveServices, PieceSink, PromptSet, RecordKind,
+    FindTextPrompt, InferenceBroker, LiveServices, LiveTarget, PieceSink, PromptSet, RecordKind,
 };
 use runvil::model::{
     Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
@@ -144,17 +144,10 @@ impl LiveServices for Services {
         Ok(())
     }
 
-    fn prepare<'a>(
-        &'a self,
-        model: Option<&'a ModelId>,
-        tool: Option<&'a ToolId>,
-    ) -> BoxFuture<'a, Result<(), Error>> {
+    fn prepare<'a>(&'a self, target: LiveTarget<'a>) -> BoxFuture<'a, Result<(), Error>> {
         self.dispatches.fetch_add(1, Ordering::SeqCst);
-        if let Some(tool) = tool {
-            assert!(model.is_none());
+        if let LiveTarget::Tool(tool) = target {
             assert_eq!(tool.to_string(), "blobs/change");
-        } else {
-            assert!(model.is_some());
         }
         Box::pin(async { Ok(()) })
     }

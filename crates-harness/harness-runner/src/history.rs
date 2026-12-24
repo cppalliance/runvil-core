@@ -33,6 +33,15 @@ pub enum Replay {
 /// Catalog in provider order and the actual role assignments for a run.
 pub type RunModels = (BTreeMap<ModelRole, ModelInfo>, ModelCatalog);
 
+/// The one operation whose live resources the Harness is about to use.
+#[derive(Clone, Copy, Debug)]
+pub enum LiveTarget<'a> {
+    /// A model round, identified by the resolved server and model.
+    Model(&'a ModelId),
+    /// A tool invocation, identified by its Pack and tool name.
+    Tool(&'a ToolId),
+}
+
 /// Initializes application resources only when the driver needs a live
 /// model or tool. A recorded answer never invokes this service.
 pub trait LiveServices: Send + Sync {
@@ -45,13 +54,10 @@ pub trait LiveServices: Send + Sync {
         Ok(())
     }
 
-    /// Exactly one input identifies the live operation. Implementations
-    /// can share initialization between simultaneous calls.
-    fn prepare<'a>(
-        &'a self,
-        model: Option<&'a ModelId>,
-        tool: Option<&'a ToolId>,
-    ) -> BoxFuture<'a, Result<(), Error>>;
+    /// Prepare `target` after the recorded prefix and its stops have settled.
+    /// Concurrent calls can share initialization. A failure answers that
+    /// effect with the error before invoking the broker or tool.
+    fn prepare<'a>(&'a self, target: LiveTarget<'a>) -> BoxFuture<'a, Result<(), Error>>;
 }
 
 /// A history paired with the run's recorder. Record callbacks are serialized
