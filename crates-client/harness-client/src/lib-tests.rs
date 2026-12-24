@@ -1,22 +1,186 @@
 //! Tests for the direct broker, the Gateway's resources and the stock tokio timer.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::http::HeaderMap;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use runvil::harness::{
-    FindTextPrompt, HostResources, MemoryRecorder, OfflineBroker, Record, RecordKind, Timer,
+    Delta, FindTextPrompt, HostResources, MemoryRecorder, OfflineBroker, Record, RecordKind, Timer,
 };
+use runvil::model::ModelId;
 use runvil::{ErrorCode, ErrorFact, Harness, Host, RunSetup};
 use serde_json::{Value, json};
+use tokio::sync::{Barrier, Notify};
 use tokio::time::Instant;
 
 use super::{
-    BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectBroker, DirectClient, Endpoint, GatewayEndpoint,
-    InferenceBroker, RateLimit, SecretString, TokioTimer, WEB_SEARCH, WebSearchResource,
-    provide_gateway_resources, provide_web_search, provider_by_name, web_search, web_search_entry,
+    BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectBroker, DirectClient, Endpoint, GatewayClient,
+    GatewayEndpoint, InferenceBroker, RateLimit, SecretString, TokioTimer, WEB_SEARCH,
+    WebSearchResource, provide_gateway_resources, provide_web_search, provider_by_name, web_search,
+    web_search_entry,
 };
+use crate::test_support::{content_chunk, serve, sse_body};
+
+const MODEL: &str = "vendor/family/model";
+const BYTE_LIMIT: NonZeroU64 = NonZeroU64::new(512).unwrap();
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn configured_direct_client_serves_two_hosts() {
+    shared_client(ModelId::new("office", MODEL).unwrap(), |root| {
+        let endpoint = Endpoint::new(
+            "office",
+            provider_by_name("openrouter").unwrap(),
+            BaseUrl::new(root).unwrap(),
+            None,
+        )
+        .unwrap();
+        let client = Arc::new(
+            DirectClient::from_endpoint(endpoint, MODEL)
+                .unwrap()
+                .with_context_window(NonZeroU32::new(8192).unwrap())
+                .with_request_limits(TIMEOUT, BYTE_LIMIT),
+        );
+        std::array::from_fn(|_| {
+            RunSetup::new(
+                Arc::new(MemoryRecorder::new()),
+                client.clone(),
+                Arc::new(TokioTimer),
+            )
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn configured_keyless_gateway_client_serves_two_hosts() {
+    shared_client(ModelId::gateway(MODEL).unwrap(), |root| {
+        let client = Arc::new(
+            GatewayClient::keyless(endpoint(root)).with_request_limits(TIMEOUT, BYTE_LIMIT),
+        );
+        std::array::from_fn(|_| {
+            RunSetup::new(
+                Arc::new(MemoryRecorder::new()),
+                client.clone(),
+                Arc::new(TokioTimer),
+            )
+        })
+    })
+    .await;
+}
+
+fn chat(setup: RunSetup, text: &str, pieces: &Arc<Mutex<Vec<Delta>>>) -> Harness {
+    let source = format!(
+        "---\nname: chat\ndescription: Chat.\nrunvil: 0\n---\n\n## Ask\n\n```lua\n\
+         assert(models.current().context == 8192)\n\
+         messages:user('{text}')\nmodels.loop()\n\
+         if '{text}' == 'left' then return models.infer('hold') end\n\
+         return messages[#messages].content\n```\n"
+    );
+    let host = Host::builder(FindTextPrompt::new("chat", source)).build();
+    let prompt = host.parse("chat").unwrap();
+    let pieces = Arc::clone(pieces);
+    Harness::new(
+        host,
+        prompt,
+        setup.streaming(move |_, piece| pieces.lock().unwrap().push(piece)),
+    )
+}
+
+async fn shared_client(model: ModelId, configure: impl FnOnce(&str) -> [RunSetup; 3]) {
+    let pending = Arc::new(Barrier::new(3));
+    let release = Arc::new(Notify::new());
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("authorization"));
+                Json(json!({"data": [{"id": MODEL, "context": 8192, "thinking": "never"}]}))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post({
+                let pending = Arc::clone(&pending);
+                let release = Arc::clone(&release);
+                move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert!(!headers.contains_key("authorization"));
+                    assert_eq!(body["model"], MODEL);
+                    let text = body["messages"].as_array().unwrap().last().unwrap()["content"]
+                        .as_str()
+                        .unwrap();
+                    let reply = match text {
+                        "large" => "x".repeat(513),
+                        "hold" => {
+                            pending.wait().await;
+                            std::future::pending().await
+                        }
+                        "right" => {
+                            pending.wait().await;
+                            release.notified().await;
+                            text.to_owned()
+                        }
+                        _ => text.to_owned(),
+                    };
+                    sse_body(&[
+                        content_chunk(&reply),
+                        content_chunk("!"),
+                        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+                    ])
+                }
+            }),
+        );
+    let [limited, left, right] =
+        configure(&serve(app).await).map(|setup| setup.selected_model(model.clone()));
+    assert!(Arc::ptr_eq(&left.broker, &right.broker));
+    assert!(Arc::ptr_eq(&left.broker, &limited.broker));
+    assert!(left.broker.supports_streaming());
+
+    let error = chat(limited, "large", &Arc::default())
+        .run()
+        .await
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::MalformedResponse);
+    assert!(error.message.contains("512-byte limit"), "{error:?}");
+
+    let left_pieces = Arc::default();
+    let right_pieces = Arc::default();
+    let left = chat(left, "left", &left_pieces);
+    let right = chat(right, "right", &right_pieces);
+    let control = left.control();
+    // Cancel only once both requests are in flight. Finish the other reply after cancellation.
+    let (canceled, completed, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(
+            async {
+                let report = left.run().await.unwrap();
+                release.notify_one();
+                report.result
+            },
+            right.run(),
+            async {
+                pending.wait().await;
+                control.cancel();
+            }
+        )
+    })
+    .await
+    .expect("both Hosts reached the mock");
+    assert!(canceled.unwrap_err().is_canceled());
+    assert_eq!(completed.unwrap().result.unwrap(), "right!");
+    for (pieces, text) in [(left_pieces, "left"), (right_pieces, "right")] {
+        assert_eq!(
+            *pieces.lock().unwrap(),
+            [Delta::Text(text.into()), Delta::Text("!".into())]
+        );
+    }
+}
 
 #[tokio::test]
 async fn direct_broker_lists_the_endpoint_model_with_its_provider_and_limits() {

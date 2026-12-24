@@ -65,7 +65,7 @@ fn two_models() -> Result<ModelCatalog, Error> {
     }))
 }
 
-impl InferenceBroker for CountingBroker {
+impl runvil_types::InferenceBroker for CountingBroker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::ready(two_models()))
@@ -771,9 +771,11 @@ async fn fork_replays_steps_1_and_2_then_runs_edited_step_3_live() {
         model: None,
     });
     let (broker1, calls1) = CountingBroker::new();
+    let shared: Arc<dyn runvil_types::InferenceBroker> = broker1.clone();
     let setup1 = session1
-        .setup(broker1.clone(), Arc::new(FixedTimer))
+        .setup(shared.clone(), Arc::new(FixedTimer))
         .unwrap();
+    assert!(Arc::ptr_eq(&setup1.broker, &shared));
     let report1 = pipeline(setup1).run().await.unwrap();
     let out1 = report1.result.unwrap();
     assert_eq!(broker1.catalogs.load(Ordering::SeqCst), 1);

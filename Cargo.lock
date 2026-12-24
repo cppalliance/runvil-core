@@ -2207,6 +2207,7 @@ name = "runvil-journal"
 version = "0.3.0"
 dependencies = [
  "runvil",
+ "runvil-types",
  "rusqlite",
  "serde",
  "serde_json",

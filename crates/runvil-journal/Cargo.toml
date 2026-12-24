@@ -16,6 +16,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
+# The test broker implements the shared trait directly, through its home crate.
+runvil-types.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
 tokio = { workspace = true, features = [
     "macros",
