@@ -16,8 +16,8 @@
 //! [`RawExchange`], and [`Delta`] represent decoded model replies.
 //! [`CallMetrics`], [`Usage`], [`LlamaTimings`], [`VllmMetrics`], and
 //! [`ClientTiming`] record per-call measurements. [`InferenceBroker`],
-//! [`OfflineBroker`], [`PieceSink`], [`Round`], [`RoundId`], [`ReplyOrigin`],
-//! and [`BoxFuture`] define the async inference seam.
+//! [`ModelSelection`], [`OfflineBroker`], [`PieceSink`], [`Round`],
+//! [`RoundId`], [`ReplyOrigin`], and [`BoxFuture`] define the async inference seam.
 //!
 //! ## Invariants
 //!
@@ -40,7 +40,8 @@ mod request;
 mod tool;
 
 pub use crate::broker::{
-    BoxFuture, InferenceBroker, OfflineBroker, PieceSink, ReplyOrigin, Round, RoundId,
+    BoxFuture, InferenceBroker, ModelSelection, OfflineBroker, PieceSink, ReplyOrigin, Round,
+    RoundId,
 };
 pub use crate::catalog::{ModelCatalog, ModelId, ModelInfo, ModelKind, ModelRole, ThinkingMode};
 pub use crate::error::{

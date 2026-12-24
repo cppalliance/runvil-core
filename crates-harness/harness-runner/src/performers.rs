@@ -26,7 +26,7 @@ use std::any::Any;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use runvil_engine::{BoxFuture, Timestamp};
-pub use runvil_types::{Delta, InferenceBroker, OfflineBroker, PieceSink};
+pub use runvil_types::{Delta, InferenceBroker, ModelSelection, OfflineBroker, PieceSink};
 
 /// A panic payload's message, when it carries one.
 pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> &str {

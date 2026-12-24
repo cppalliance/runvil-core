@@ -76,7 +76,8 @@ pub struct RunSetup {
     pub vfs: VfsRef,
     /// Per-execution replacement for the Host's resource defaults.
     pub resources: Option<HostResources>,
-    /// The model id the user selected, if any.
+    /// The default when [`Self::role_models`] omits [`ModelRole::Default`].
+    /// If both are unset, the Harness uses the first catalog entry.
     pub selected_model: Option<ModelId>,
     /// Per-role model overrides mapped onto [`ModelRole`]. Any role omitted
     /// here inherits [`ModelRole::Default`].
@@ -115,14 +116,16 @@ pub struct RunSetup {
 }
 
 impl RunSetup {
-    /// A setup over `recorder`, `broker`, and `timer`, the three services
-    /// a run waits on. Every other field starts
-    /// empty or at its default: an empty memory filesystem, no selection,
-    /// the empty object `{}` as its args, `RunLimits::default()`, at most
-    /// 10 tool calls in flight, no user, no streaming, no seed, so the
-    /// run draws its own, and no stops. Each of those
-    /// fields has a method of its name that sets it and returns the
-    /// setup.
+    /// A setup over `recorder`, `broker`, and `timer`. Takes `selected_model`
+    /// and `role_models` once from [`InferenceBroker::model_selection`],
+    /// without listing models. The Host can replace either field for this
+    /// run. The default role takes precedence over the selected model, then
+    /// the first catalog entry.
+    ///
+    /// The remaining fields start at their defaults: an empty memory
+    /// filesystem, `{}` as the arguments, `RunLimits::default()`, at most
+    /// 10 tool calls in flight, no user, no streaming, a fresh seed drawn
+    /// at startup and no stops.
     ///
     /// The setup stores each `Arc` as supplied. Pass `Arc::new(service)`
     /// for a new service or `recorder.clone()` to keep a handle to the
@@ -133,6 +136,7 @@ impl RunSetup {
         broker: Arc<dyn InferenceBroker>,
         timer: Arc<dyn Timer>,
     ) -> RunSetup {
+        let selection = broker.model_selection();
         RunSetup {
             recorder,
             history: None,
@@ -141,8 +145,8 @@ impl RunSetup {
             timer,
             vfs: VfsRef::default(),
             resources: None,
-            selected_model: None,
-            role_models: BTreeMap::new(),
+            selected_model: selection.selected_model,
+            role_models: selection.role_models,
             args: "{}".to_owned(),
             limits: RunLimits::default(),
             max_tool_calls_in_flight: DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT,
@@ -184,14 +188,14 @@ impl RunSetup {
         self
     }
 
-    /// Sets the model id the user selected.
+    /// Replaces the selected model, keeping all role bindings.
     #[must_use]
     pub fn selected_model(mut self, model: ModelId) -> RunSetup {
         self.selected_model = Some(model);
         self
     }
 
-    /// Sets per-role model overrides mapped onto [`ModelRole`].
+    /// Replaces the entire role map, keeping the selected model.
     #[must_use]
     pub fn role_models(mut self, role_models: BTreeMap<ModelRole, ModelId>) -> RunSetup {
         self.role_models = role_models;

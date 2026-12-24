@@ -96,6 +96,28 @@ fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
 }
 
 #[tokio::test]
+async fn a_broker_without_a_selection_still_defaults_to_its_first_listed_model() {
+    let broker = ModelsBroker(|| async {
+        ModelCatalog::new(
+            ["z", "a"]
+                .map(|name| ModelInfo::new(ModelId::gateway(name).unwrap(), "test", None, None)),
+        )
+    });
+    let setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        Arc::new(broker),
+        Arc::new(Pinned(INSTANT)),
+    );
+    assert!(setup.selected_model.is_none());
+    assert!(setup.role_models.is_empty());
+    let selected = current_model(setup.selected_model.as_ref(), &*setup.broker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.id().name(), "z");
+}
+
+#[tokio::test]
 async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_lookups() {
     // 1. Empty catalog with no selection -> Ok(None)
     assert!(

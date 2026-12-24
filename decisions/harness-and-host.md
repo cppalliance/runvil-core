@@ -32,7 +32,7 @@ The owner's goal: "I want the outside world to only see one runvil crate, not ru
 
 `harness-client` re-exports `DirectClient` and `GatewayClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For a direct connection, set `let broker = Arc::new(DirectClient::from_endpoint(endpoint, model)?);` once and pass `broker.clone()` to each `RunSetup::new`. A Host that uses the Gateway shares a `GatewayClient` the same way.
 
-`runvil-types` defines `InferenceBroker` and `OfflineBroker`. `runvil::harness` re-exports both. This lets the Harness accept either client or a Host's own broker while keeping HTTP and the choice of runtime with the Host.
+`runvil-types` defines `InferenceBroker`, `ModelSelection` and `OfflineBroker`. `runvil::harness` re-exports them. This lets the Harness accept either client or a Host's own broker while keeping HTTP and the choice of runtime with the Host.
 
 ### The Harness's async code uses `futures-util`, and any executor can poll a run
 
@@ -78,9 +78,9 @@ A run that has started holds its parsed prompt and every prompt that one links, 
 
 ### `RunSetup::new` takes the recorder, the broker, and the timer, and every other field has a default
 
-`RunSetup::new(recorder, broker, timer)` sets the required fields.
-Every other field starts at a default: an empty in-memory file system in `vfs`, no selection in `selected_model`, the empty object `{}` in `args`, the default `RunLimits` in `limits`, 10 in `max_tool_calls_in_flight`, `false` in `has_user`, no callback in `streaming`, no seed in `seed`, so the Harness draws one, and no stops in `stops`.
-The default limits include 24 loop rounds and 8 concurrent tasks. `role_models` starts empty. `resources` defaults to `None`, so the run inherits the Host's resources.
+`RunSetup::new(recorder, broker, timer)` takes `selected_model` and `role_models` from `broker.model_selection()` once. The Host can replace either field for this run without changing what another run inherits. `role_models(...)` replaces the whole map. To change just one role, insert it into the public map.
+
+The other defaults are an empty in-memory file system in `vfs`, the empty object `{}` in `args`, the default `RunLimits` in `limits`, 10 in `max_tool_calls_in_flight`, `false` in `has_user`, no callback in `streaming`, no seed in `seed`, so the Harness draws one, and no stops in `stops`. The default limits include 24 loop rounds and 8 concurrent tasks. `resources` defaults to `None`, so the run inherits the Host's resources.
 
 `RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. Journaling uses `RunSetup::history`. After replay drains the recorded prefix, `LiveServices::prepare` receives a `LiveTarget::Model` or `LiveTarget::Tool` before the corresponding live operation.
 
@@ -93,6 +93,10 @@ The broker and timer are required because a run can reach live work after replay
 ### A journal session uses the ordinary Harness
 
 Pass the same broker and timer handles to `session.setup(broker.clone(), timer)?` and give the returned setup to `Harness::new` with the Host and parsed prompt. The session supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use.
+
+For a fresh run or a fork at record zero, `Launch.model` set to `None` keeps the broker's choices. A name selects a Gateway model and leaves the role bindings in place. For a direct model, keep `Launch.model` unset and use the broker's selection or set a typed `ModelId` on the setup.
+
+On resume or a fork with a recorded prefix, `Session::setup` leaves both selection fields empty so the journal can distinguish the Host's explicit overrides from the current broker's defaults. At startup the journal rejects conflicting overrides and restores the saved choices. A resume uses the saved configuration even when the only recorded action was a stop before the first step.
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
@@ -193,6 +197,8 @@ When the main chain, the run's root task, waits on its inbox of sent messages, `
 ## 4. Inference, the clock, and what a Host hands its Plugins
 
 ### The Host supplies model inference as an `InferenceBroker`
+
+`InferenceBroker::model_selection()` returns a `ModelSelection` from memory. Its default leaves both fields empty. A broker can select Pro and bind `fast` to Flash even if Flash sorts first in its catalog. The Host sets those choices once, and taking them for a run never reads credentials, contacts a provider or starts a transport.
 
 `InferenceBroker::models()` lists the models the Host offers. `supports_streaming()` says whether the broker hands the pieces of a reply to `on_piece` as the reply forms. For each live `Chat` effect, the Harness calls `chat(binding, messages, tools, options, round, on_piece)` to run one round and return the finished reply.
 

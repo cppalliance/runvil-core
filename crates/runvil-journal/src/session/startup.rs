@@ -73,6 +73,12 @@ impl Shared {
         self.replayed_prefix_len() != 0 || !self.stops.is_empty()
     }
 
+    pub(super) fn restores_config(&self) -> bool {
+        // A resume can have saved settings even before its first record.
+        // A fork at record zero starts with fresh choices.
+        self.resume_stamp.is_some() || self.has_prefix()
+    }
+
     pub(super) fn start_program(
         &self,
         control: RunControl,
@@ -86,7 +92,7 @@ impl Shared {
         state.control = Some(control);
         // A refusal here precedes begin_run, so the recorder cannot settle
         // waiters on our behalf.
-        self.capture_program(prompt, setup, state.started_at.is_some(), &state.old)
+        self.capture_program(prompt, setup, &state.old)
             .inspect_err(|_| {
                 self.progress
                     .send_modify(|progress| progress.diverged = true);
@@ -98,7 +104,6 @@ impl Shared {
         &self,
         prompt: &Prompt,
         setup: &mut RunSetup,
-        has_parent: bool,
         prefix: &[Stored],
     ) -> Result<(), Error> {
         if setup.args != self.launch.args {
@@ -115,7 +120,7 @@ impl Shared {
         let fork = self.is_fork();
         let copy_pending = fork && self.has_prefix();
         let mut raw = self.startup_manifest();
-        let restore = has_parent && (!fork || copy_pending);
+        let restore = self.restores_config();
         if restore {
             let models = previous_models(&raw, self.has_prefix())?;
             if !fork && (raw["entry"] != prompt.file() || raw["sources"] != sources) {
@@ -157,13 +162,10 @@ impl Shared {
     }
 
     pub(super) fn saved_models(&self) -> Result<Option<RunModels>, Error> {
-        let (started, resumed) = {
-            let state = self.state();
-            (state.control.is_some(), state.started_at.is_some())
-        };
+        let started = self.state().control.is_some();
         let raw = self.startup_manifest();
         if !started {
-            return if resumed && (!self.is_fork() || self.has_prefix()) {
+            return if self.restores_config() {
                 previous_models(&raw, self.has_prefix())
             } else {
                 Ok(None)

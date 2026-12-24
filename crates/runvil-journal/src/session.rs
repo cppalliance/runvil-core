@@ -52,10 +52,14 @@ impl Session {
     ///
     /// Use this setup directly with [`Harness::new`]. The Harness binds
     /// control, records typed answers, and gates live work on this history.
-    /// For a fresh run, a name in [`Launch::model`] selects a Gateway model.
-    /// With a direct client, leave that field unset. To choose an endpoint
-    /// and model explicitly, pass the typed ID to [`RunSetup::selected_model`].
-    /// A recorded prefix restores its original catalog and roles.
+    /// A fresh run or a fork at record zero inherits the broker's model
+    /// selection and roles. A name in [`Launch::model`] replaces only the
+    /// selected model with a Gateway ID. Use [`RunSetup::selected_model`]
+    /// to supply an exact ID instead.
+    ///
+    /// On resume or a fork with a prefix, both selection fields start
+    /// empty. At startup the journal checks explicit overrides against
+    /// the saved choices and restores the original selection and roles.
     ///
     /// # Errors
     ///
@@ -65,17 +69,8 @@ impl Session {
         broker: Arc<dyn InferenceBroker>,
         timer: Arc<dyn Timer>,
     ) -> Result<RunSetup, Error> {
-        let selected_model = self
-            .shared
-            .launch
-            .model
-            .as_deref()
-            .filter(|_| self.replayed_prefix_len() == 0 && self.shared.stops.is_empty())
-            .map(ModelId::gateway)
-            .transpose()?;
-        Ok(RunSetup {
+        let mut setup = RunSetup {
             args: self.shared.launch.args.clone(),
-            selected_model,
             seed: self.shared.seed,
             stops: self.shared.stops.clone(),
             ..RunSetup::new(
@@ -84,7 +79,15 @@ impl Session {
                 timer,
             )
             .history(self.shared.clone())
-        })
+        };
+        if self.shared.restores_config() {
+            // Only choices made after setup are explicit replay overrides.
+            setup.selected_model = None;
+            setup.role_models.clear();
+        } else if let Some(name) = &self.shared.launch.model {
+            setup.selected_model = Some(ModelId::gateway(name)?);
+        }
+        Ok(setup)
     }
 
     /// True when the terminal transaction committed but the WAL could not

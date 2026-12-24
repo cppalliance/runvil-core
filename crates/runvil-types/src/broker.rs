@@ -1,14 +1,15 @@
 //! Async inference broker vocabulary: [`BoxFuture`], [`RoundId`],
-//! [`ReplyOrigin`], [`Round`], [`PieceSink`], [`InferenceBroker`], and
-//! [`OfflineBroker`].
+//! [`ReplyOrigin`], [`Round`], [`PieceSink`], [`ModelSelection`],
+//! [`InferenceBroker`], and [`OfflineBroker`].
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::ModelCatalog;
+use crate::catalog::{ModelCatalog, ModelId, ModelRole};
 use crate::error::Error;
 use crate::reply::{Completion, Delta};
 use crate::request::{CompletionOptions, Message, ModelBinding};
@@ -99,6 +100,19 @@ impl Round {
 /// can hand the same callback to the one it wraps.
 pub type PieceSink = Arc<dyn Fn(Delta) + Send + Sync>;
 
+/// The resolved model choices a broker supplies for a new run.
+///
+/// The Harness uses the [`ModelRole::Default`] binding first, then
+/// `selected_model`, then the first model in the catalog. Other roles
+/// fall back to that default.
+#[derive(Clone, Debug, Default)]
+pub struct ModelSelection {
+    /// The model to use when `role_models` omits the default role.
+    pub selected_model: Option<ModelId>,
+    /// An exact model identity for each role the broker binds.
+    pub role_models: BTreeMap<ModelRole, ModelId>,
+}
+
 /// The model inference the Host supplies to the Harness.
 ///
 /// A broker lists the models it serves, says whether it streams, and
@@ -108,10 +122,20 @@ pub type PieceSink = Arc<dyn Fn(Delta) + Send + Sync>;
 /// must not block while polled. A broker sends blocking or CPU-heavy work
 /// to the Host's own runtime.
 ///
-/// Each method but `supports_streaming` returns a [`BoxFuture`] for the
-/// Harness to poll. The future is `Send` and `'static`. It can move
-/// between threads, and it owns the data it uses.
+/// `models` and `chat` return a [`BoxFuture`] for the Harness to poll.
+/// The future is `Send` and `'static`. It can move between threads, and
+/// it owns the data it uses.
 pub trait InferenceBroker: Send + Sync {
+    /// Returns the broker's configured choices for run setup. The default
+    /// leaves the selection and role map empty.
+    ///
+    /// This synchronous snapshot must come from memory alone, even for a
+    /// replay. Keep credential lookup, discovery and transport setup out
+    /// of this method.
+    fn model_selection(&self) -> ModelSelection {
+        ModelSelection::default()
+    }
+
     /// Lists the models the broker serves.
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>>;
 
@@ -201,7 +225,6 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::catalog::ModelId;
     use crate::error::ErrorCode;
     use crate::request::ModelInvocation;
 
@@ -212,6 +235,13 @@ mod tests {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("future was not ready at the first poll"),
         }
+    }
+
+    #[test]
+    fn the_offline_broker_inherits_the_empty_selection() {
+        let selection: crate::ModelSelection = OfflineBroker.model_selection();
+        assert!(selection.selected_model.is_none());
+        assert!(selection.role_models.is_empty());
     }
 
     #[test]

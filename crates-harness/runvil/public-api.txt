@@ -65,6 +65,7 @@ auto runvil::harness::FindTextPrompt: Freeze, RefUnwindSafe, Send, Sync, Unpin, 
 auto runvil::harness::HostResources: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::harness::LiveTarget: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::MemoryRecorder: !Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::harness::ModelSelection: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::OfflineBroker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::Plugin: !Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::harness::PluginInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -181,6 +182,7 @@ derives runvil::harness::FindTextPrompt: Debug
 derives runvil::harness::HostResources: Clone, Debug, Default
 derives runvil::harness::LiveTarget: Clone, Copy, Debug
 derives runvil::harness::MemoryRecorder: Debug, Default
+derives runvil::harness::ModelSelection: Clone, Debug, Default
 derives runvil::harness::OfflineBroker: Debug
 derives runvil::harness::Plugin: Debug
 derives runvil::harness::PluginInfo: Clone, Debug, Eq, PartialEq
@@ -500,6 +502,7 @@ pub fn runvil::harness::FindTextPrompt::new(name: impl core::convert::Into<alloc
 pub fn runvil::harness::HostResources::new() -> runvil::harness::HostResources
 pub fn runvil::harness::HostResources::provide(&mut self, name: &str, read: impl core::ops::function::Fn() -> core::option::Option<serde_json::value::Value> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), runvil::Error>
 pub fn runvil::harness::InferenceBroker::chat(&self, binding: runvil::model::ModelBinding, messages: alloc::vec::Vec<runvil::model::Message>, tools: alloc::vec::Vec<alloc::sync::Arc<runvil::ToolInfo>>, options: runvil::model::CompletionOptions, round: runvil::effect::Round, on_piece: core::option::Option<runvil::harness::PieceSink>) -> runvil::BoxFuture<'static, core::result::Result<alloc::boxed::Box<runvil::model::Completion>, runvil::Error>>
+pub fn runvil::harness::InferenceBroker::model_selection(&self) -> runvil::harness::ModelSelection { .. }
 pub fn runvil::harness::InferenceBroker::models(&self) -> runvil::BoxFuture<'static, core::result::Result<runvil::model::ModelCatalog, runvil::Error>>
 pub fn runvil::harness::InferenceBroker::supports_streaming(&self) -> bool
 pub fn runvil::harness::LiveServices::prepare<'a>(&'a self, target: runvil::harness::LiveTarget<'a>) -> runvil::BoxFuture<'a, core::result::Result<(), runvil::Error>>
@@ -1221,6 +1224,8 @@ pub runvil::harness::LiveTarget::Model(..)
 pub runvil::harness::LiveTarget::Model::0: &'a runvil::model::ModelId
 pub runvil::harness::LiveTarget::Tool(..)
 pub runvil::harness::LiveTarget::Tool::0: &'a runvil::ToolId
+pub runvil::harness::ModelSelection::role_models: alloc::collections::btree::map::BTreeMap<runvil::model::ModelRole, runvil::model::ModelId>
+pub runvil::harness::ModelSelection::selected_model: core::option::Option<runvil::model::ModelId>
 pub runvil::harness::PluginSource::Library(..)
 pub runvil::harness::PluginSource::Library::0: std::path::PathBuf
 pub runvil::harness::PluginSource::Linked
@@ -1531,6 +1536,7 @@ pub struct runvil::harness::FindFilePrompt { /* private fields */ }
 pub struct runvil::harness::FindTextPrompt { /* private fields */ }
 pub struct runvil::harness::HostResources { /* private fields */ }
 pub struct runvil::harness::MemoryRecorder { /* private fields */ }
+pub struct runvil::harness::ModelSelection { .. }
 pub struct runvil::harness::OfflineBroker;
 pub struct runvil::harness::Plugin { /* private fields */ }
 pub struct runvil::harness::PluginInfo { /* private fields */ }

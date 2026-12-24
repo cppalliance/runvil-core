@@ -101,7 +101,8 @@ pub mod harness {
     //! notes back through `RunSetup::stops`.
     //! [`crate::RunSetup::new`] takes the recorder, broker, and timer
     //! as `Arc` handles. A Host can pass `broker.clone()` to share one
-    //! configured broker across runs.
+    //! configured broker across runs. Each setup takes its own
+    //! [`ModelSelection`] from [`InferenceBroker::model_selection`].
     //! A broker that streams hands each live piece of a reply, a
     //! [`Delta`], to the [`PieceSink`] of its round. A Host that sets
     //! `RunSetup::streaming` receives each piece of a section's own model
@@ -133,6 +134,7 @@ pub mod harness {
     pub use harness_runner::RunModels;
     pub use harness_runner::performers::Delta;
     pub use harness_runner::performers::InferenceBroker;
+    pub use harness_runner::performers::ModelSelection;
     pub use harness_runner::performers::OfflineBroker;
     pub use harness_runner::performers::PieceSink;
     pub use harness_runner::performers::Timer;

@@ -34,6 +34,7 @@ use tokio::time::timeout;
 use crate::support::{MODEL, OTHER_MODEL, journal_path, remove};
 
 mod files;
+mod selection;
 
 struct CountingBroker {
     calls: Arc<AtomicUsize>,

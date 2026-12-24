@@ -65,8 +65,8 @@ pub struct Launch {
     /// Prompt arguments string.
     pub args: String,
     /// For a fresh run, [`Session::setup`] treats this as a Gateway model
-    /// name. For a direct client, use `None` and select through the setup
-    /// or let the client's single catalog entry supply the default.
+    /// name. `None` keeps the broker's selection. Either way, the broker's
+    /// role bindings still apply, including an explicit default role.
     /// Replay restores the archived model identities and role bindings.
     pub model: Option<String>,
 }
