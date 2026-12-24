@@ -129,7 +129,7 @@ pub struct ExtraDirectEndpoint {
 pub struct ResolvedSecrets {
     /// Direct provider keys indexed by environment variable name.
     pub provider_keys: BTreeMap<String, String>,
-    /// Base URL overrides indexed by provider ID.
+    /// Model provider URL overrides indexed by provider ID.
     pub provider_urls: BTreeMap<String, String>,
     /// Unsloth, RunPod and custom endpoints.
     pub extra_endpoints: Vec<ExtraDirectEndpoint>,
@@ -315,7 +315,9 @@ impl KeyStore {
     /// Built-in providers keep their URL overrides.
     ///
     /// # Errors
-    /// Returns an error if lookup, deletion or saving the settings fails.
+    /// Returns an error if lookup, removal or saving the settings fails.
+    /// When a fallback is configured, both stores are tried before reporting
+    /// a removal failure. The custom endpoint definition stays available for retry.
     pub fn remove(&self, provider_or_env: &str) -> Result<bool, Error> {
         let (entry, custom) = self.lookup_provider(provider_or_env)?;
         let removed = self.delete(&entry.key_env)?;
@@ -376,6 +378,23 @@ impl KeyStore {
             .transpose()?;
         let entry = endpoint.to_provider_entry();
         let mut cfg = self.load_config()?;
+        // IDs and key variables share a lookup namespace. The key and URL
+        // variables use the same normalized stem, so one check covers both.
+        for item in &cfg.custom {
+            if item.id == entry.id {
+                continue;
+            }
+            let key_env = item.key_env();
+            if key_env == entry.key_env
+                || key_env.eq_ignore_ascii_case(&entry.id)
+                || entry.key_env.eq_ignore_ascii_case(&item.id)
+            {
+                return Err(Error::setup(
+                    "invalid_endpoint_id",
+                    "custom endpoint ID conflicts with another endpoint's key variable; choose another ID",
+                ));
+            }
+        }
         if let Some(existing) = cfg.custom.iter_mut().find(|item| item.id == entry.id) {
             *existing = endpoint;
         } else {
@@ -528,7 +547,8 @@ impl KeyStore {
 
     /// Resolves the inputs a Host adds to its run options. Set `include_store`
     /// to false to skip all stored credentials, URLs, custom endpoints and roles.
-    /// Environment URL overrides still apply.
+    /// Environment URL overrides still apply for models and the Gateway.
+    /// For search URL overrides, use [`Self::effective_base_url`] separately.
     ///
     /// # Errors
     /// Returns an error if an enabled store cannot supply its settings or keys.
@@ -542,6 +562,8 @@ impl KeyStore {
     /// unset variables. For built-ins the Host already has environment keys,
     /// so an environment key suppresses its stored counterpart. For custom
     /// endpoints the effective key is included in the result.
+    /// Search resolution supplies the stored key only. The Host selects
+    /// the search URL separately.
     ///
     /// # Errors
     /// Returns an error if an enabled store cannot supply its settings or keys.
@@ -642,10 +664,9 @@ impl KeyStore {
         let primary = self.primary.get_bytes(account);
         if let Some(vault) = &self.fallback
             && !matches!(primary, Ok(Some(_)))
+            && let Some(value) = vault.get_bytes(account)?
         {
-            return Ok(vault
-                .get_bytes(account)?
-                .map(|value| (value, CredentialSource::Vault)));
+            return Ok(Some((value, CredentialSource::Vault)));
         }
         Ok(primary?.map(|value| (value, self.kind.source())))
     }
@@ -669,10 +690,23 @@ impl KeyStore {
     }
 
     fn delete(&self, account: &str) -> Result<bool, Error> {
-        let removed = self.primary.remove(account)?;
-        match &self.fallback {
-            Some(vault) => Ok(vault.remove(account)? || removed),
-            None => Ok(removed),
+        let primary = self.primary.remove(account);
+        let Some(vault) = &self.fallback else {
+            return primary;
+        };
+        // A failed keyring operation must not skip removal of a fallback copy.
+        match (primary, vault.remove(account)) {
+            (Ok(keyring), Ok(vault)) => Ok(keyring || vault),
+            (Err(err), Ok(true)) => {
+                Err(err.with_detail("removed the vault entry; retry keyring removal"))
+            }
+            (Ok(true), Err(err)) => {
+                Err(err.with_detail("removed the keyring entry; retry vault removal"))
+            }
+            (Err(primary), Err(fallback)) => Err(primary
+                .with_cause(&fallback)
+                .with_detail("removal failed in both the keyring and vault")),
+            (Err(err), Ok(false)) | (Ok(false), Err(err)) => Err(err),
         }
     }
 }
@@ -849,6 +883,97 @@ mod tests {
         assert!(store.remove("lab")?);
         store.replace_roles(&BTreeMap::new())?;
         assert!(store.primary.get_bytes(CONFIG_ACCOUNT)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_endpoint_names_cannot_replace_another_key() -> Result<(), Error> {
+        let store = KeyStore::in_memory();
+        let add = |id, key| {
+            store.upsert_custom_endpoint(id, "", "https://lab.test", CustomDialect::Openai, key)
+        };
+        let entry = add("lab-box", Some("original"))?;
+        assert!(add("lab_box", Some("replacement")).is_err());
+        assert!(add("runvil_custom_lab_box_api_key", None).is_err());
+        assert_eq!(store.lookup_provider(&entry.key_env)?.0, entry);
+        assert_eq!(store.load_config()?.custom.len(), 1);
+        let resolved = store.resolve_for_run_with_env(true, |_| None)?;
+        assert_eq!(resolved.provider_keys[&entry.key_env], "original");
+        add("lab-box", Some("updated"))?;
+        add("runvil_custom_other_api_key", None)?;
+        assert!(add("other", None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_present_fallback_value_can_replace_a_read_error() -> Result<(), Error> {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("read_fallback-{}-0", std::process::id()))
+            .rand_bytes(0)
+            .tempdir()
+            .expect("isolated fallback directory");
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir_all(blocked.join("credentials.vault.toml"))
+            .expect("block the primary vault file");
+        let vault = Arc::new(Vault::new(dir.path().join("fallback")));
+        let store = KeyStore {
+            primary: Arc::new(Vault::new(blocked)),
+            kind: StorageKind::EncryptedVault,
+            fallback: Some(Arc::clone(&vault)),
+        };
+        assert!(store.read("account").is_err());
+        vault.set_bytes("account", b"test")?;
+        assert_eq!(
+            store.read("account")?,
+            Some((b"test".to_vec(), CredentialSource::Vault))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_attempts_both_stores_and_reports_partial_failure() -> Result<(), Error> {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("delete_both-{}-0", std::process::id()))
+            .rand_bytes(0)
+            .tempdir()
+            .expect("isolated deletion test directory");
+        let primary = Arc::new(Vault::new(dir.path().join("primary")));
+        let fallback = Arc::new(Vault::new(dir.path().join("fallback")));
+        let store = KeyStore {
+            primary: primary.clone(),
+            kind: StorageKind::WindowsCredentialManager,
+            fallback: Some(Arc::clone(&fallback)),
+        };
+        let account = "GEMINI_API_KEY";
+        let primary_file = dir.path().join("primary/credentials.vault.toml");
+        let fallback_file = dir.path().join("fallback/credentials.vault.toml");
+
+        primary.set_bytes(account, b"primary-test-key")?;
+        fallback.set_bytes(account, b"fallback-test-key")?;
+        assert!(store.remove("google")?);
+        assert!(primary.get_bytes(account)?.is_none());
+        assert!(fallback.get_bytes(account)?.is_none());
+        assert!(!store.remove("google")?);
+
+        fallback.set_bytes(account, b"fallback-test-key")?;
+        std::fs::write(&primary_file, "[private-primary").expect("damage primary");
+        let err = store.remove("google").unwrap_err();
+        assert!(err.message.contains("retry keyring removal"));
+        assert!(!format!("{err} {err:?}").contains("private-primary"));
+        assert!(fallback.get_bytes(account)?.is_none());
+        assert!(store.remove("google").is_err());
+
+        std::fs::write(&primary_file, "").expect("reset primary");
+        primary.set_bytes(account, b"primary-test-key")?;
+        std::fs::write(fallback_file, "[private-fallback").expect("damage fallback");
+        let err = store.remove("google").unwrap_err();
+        assert!(err.message.contains("retry vault removal"));
+        assert!(primary.get_bytes(account)?.is_none());
+
+        std::fs::write(primary_file, "[private-primary").expect("damage primary again");
+        let err = store.remove("google").unwrap_err();
+        assert!(err.message.contains("both the keyring and vault"));
+        assert!(!format!("{err} {err:?}").contains("private-"));
         Ok(())
     }
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::Error;
-use crate::catalog::{ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, catalog};
+use crate::catalog::{ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, find_provider};
 
 /// Model roles that can be assigned to model slugs.
 pub const VALID_ROLES: [&str; 5] = ["default", "strong", "small", "fast", "creative"];
@@ -174,16 +174,10 @@ pub(crate) fn validate_custom_id(raw: &str) -> Result<String, Error> {
             "start the endpoint ID with an ASCII letter or digit; use only ASCII letters, digits, hyphens and underscores",
         ));
     }
-    if catalog().iter().any(|entry| {
-        entry.id == id
-            || entry
-                .aliases
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(&id))
-    }) {
+    if find_provider(&id).is_ok() {
         return Err(Error::setup(
             "invalid_endpoint_id",
-            "custom endpoint ID matches a built-in provider name or alias; choose another ID",
+            "custom endpoint ID matches a built-in provider name, alias or key variable; choose another ID",
         ));
     }
     Ok(id)
@@ -250,6 +244,7 @@ mod tests {
         for invalid in ["", "-lab", "_lab", "lab box", "lab/box", "OpenAI", "GOOGLE"] {
             assert!(validate_custom_id(invalid).is_err());
         }
+        assert!(validate_custom_id("gemini_api_key").is_err());
         assert!(validate_custom_id(&"a".repeat(48)).is_ok());
         assert!(validate_custom_id(&"a".repeat(49)).is_err());
     }
