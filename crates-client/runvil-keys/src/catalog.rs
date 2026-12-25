@@ -18,6 +18,8 @@ pub enum ProviderKind {
     Model,
     /// Web search.
     Search,
+    /// Model and tokenizer downloads.
+    Asset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +45,8 @@ pub enum ProbeKind {
     OpenrouterKey,
     /// Issue a Brave Search query.
     BraveSearch,
+    /// Check the bearer token at the Hub's `/api/whoami-v2` endpoint.
+    HuggingFaceWhoami,
 }
 
 /// Provider endpoints for an OAuth authorization code flow with PKCE.
@@ -145,7 +149,7 @@ mod tests {
         let expected: BTreeSet<_> = ALL_PROVIDERS
             .iter()
             .map(|spec| spec.name.as_str())
-            .chain(["unsloth", "runpod", "brave"])
+            .chain(["unsloth", "runpod", "brave", "huggingface"])
             .collect();
         assert_eq!(
             entries
@@ -185,6 +189,19 @@ mod tests {
         assert_eq!(runpod.kind, ProviderKind::Model);
         assert_eq!(runpod.key_env, "RUNPOD_API_KEY");
         assert_eq!(find_provider("brave").unwrap().kind, ProviderKind::Search);
+    }
+
+    #[test]
+    fn hugging_face_is_a_download_service() {
+        let hub = find_provider(" HuggingFace ").unwrap();
+        assert_eq!(hub.kind, ProviderKind::Asset);
+        assert_eq!(hub.probe, ProbeKind::HuggingFaceWhoami);
+        assert_eq!(hub.key_env, "HF_TOKEN");
+        assert_eq!(hub.url_env, "HF_ENDPOINT");
+        assert_eq!(hub.base_url, "https://huggingface.co");
+        assert_eq!(find_provider("HF").unwrap(), hub);
+        assert_eq!(find_provider("hf_token").unwrap(), hub);
+        assert!(hub.model_provider().is_err());
     }
 
     #[test]

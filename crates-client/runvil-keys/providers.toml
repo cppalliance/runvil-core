@@ -5,6 +5,10 @@
 #
 # Embedded at compile time into `runvil-keys` (`include_str!`). Tests check
 # the cloud provider defaults against `runvil_providers::ALL_PROVIDERS`.
+# Every catalog change must also update and test the `runvil auth` UI in
+# runvil-agent/crates/agent-auth. Check grouping, key and URL fields, masked
+# status and verification in src/ui.html, src/verify.rs and tests/console.py.
+# Build Agent with the local Core checkout so the test sees this catalog.
 
 [[provider]]
 id = "anthropic"
@@ -215,3 +219,16 @@ base_url = "https://api.search.brave.com/res/v1"
 console_url = "https://api-dashboard.search.brave.com/app/keys"
 key_prefix = "BSA"
 probe = "brave_search"
+
+[[provider]]
+id = "huggingface"
+aliases = ["hf", "hugging-face"]
+display_name = "Hugging Face Hub"
+kind = "asset"
+category = "tools"
+key_env = "HF_TOKEN"
+url_env = "HF_ENDPOINT"
+base_url = "https://huggingface.co"
+console_url = "https://huggingface.co/settings/tokens"
+key_prefix = "hf_"
+probe = "hugging_face_whoami"

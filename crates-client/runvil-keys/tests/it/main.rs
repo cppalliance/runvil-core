@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use runvil_keys::{
-    CustomDialect, Error, KeyBackend, KeyStore, ResolvedSecrets, StorageKind, catalog,
+    CredentialSource, CustomDialect, Error, KeyBackend, KeyStore, ResolvedSecrets, StorageKind,
+    catalog,
 };
 use runvil_providers::{ALL_PROVIDERS, Dialect, Endpoint, SecretString};
 use runvil_types::{ErrorFact, ModelRole};
@@ -181,6 +182,115 @@ fn disabling_storage_keeps_environment_credentials_and_all_model_routes() -> Res
         "https://worker.test/v1"
     );
     assert!(resolved.role_models.is_empty());
+    Ok(())
+}
+
+#[test]
+fn hub_downloads_allow_anonymous_access_and_never_become_model_routes() -> Result<(), Error> {
+    let store = KeyStore::in_memory();
+    let public = store
+        .resolve_for_run_with_env(false, |_| None)?
+        .huggingface
+        .unwrap();
+    assert_eq!(public.base_url.url(), "https://huggingface.co");
+    assert_eq!(public.source, CredentialSource::Unset);
+    assert!(public.token.is_none());
+
+    let env = |name: &str| match name {
+        "HF_ENDPOINT" => Some(" https://mirror.test/hub/ ".into()),
+        "HF_TOKEN" => Some("hf_test_environment".into()),
+        _ => None,
+    };
+    let resolved = store.resolve_for_run_with_env(false, env)?;
+    let hub = resolved.huggingface.as_ref().unwrap();
+    assert_eq!(hub.base_url.url(), "https://mirror.test/hub");
+    assert_eq!(hub.source, CredentialSource::Env);
+    assert_eq!(
+        hub.token.as_ref().unwrap().expose_secret(),
+        "hf_test_environment"
+    );
+    assert!(resolved.brave_key.is_none());
+    assert!(resolved.endpoints.iter().all(|e| e.id() != "huggingface"));
+    assert!(store.endpoints_with_env(true, env)?.is_empty());
+    let debug = format!("{resolved:?} {hub:?}");
+    assert!(!debug.contains("hf_test_environment"));
+    assert!(!debug.contains("mirror.test"));
+    Ok(())
+}
+
+#[test]
+fn hub_token_is_bound_to_the_saved_root_across_vault_reopen_and_reset() -> Result<(), Error> {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || KeyStore::open_vault_only(dir.path().to_owned());
+    let store = open();
+    store.set_base_url("HF", Some("https://mirror.test/hub/"))?;
+    store.set("HF_TOKEN", "hf_test_stored")?;
+    let store = open();
+    let resolve = || {
+        store
+            .resolve_for_run_with_env(true, |_| None)
+            .unwrap()
+            .huggingface
+            .unwrap()
+    };
+    assert_eq!(resolve().base_url.url(), "https://mirror.test/hub");
+    assert_eq!(resolve().source, CredentialSource::Vault);
+    assert_eq!(resolve().token.unwrap().expose_secret(), "hf_test_stored");
+    let isolated = store
+        .resolve_for_run_with_env(false, |_| None)?
+        .huggingface
+        .unwrap();
+    assert_eq!(isolated.base_url.url(), "https://huggingface.co");
+    assert!(isolated.token.is_none());
+    let override_root = store
+        .resolve_for_run_with_env(true, |name| {
+            (name == "HF_ENDPOINT").then(|| "https://other.test/".into())
+        })?
+        .huggingface
+        .unwrap();
+    assert_eq!(override_root.base_url.url(), "https://other.test");
+    assert!(override_root.token.is_none());
+    let env_only = store
+        .resolve_for_run_with_env(true, |name| {
+            (name == "HF_TOKEN").then(|| "hf_unrelated_env".into())
+        })?
+        .huggingface
+        .unwrap();
+    assert!(env_only.token.is_none());
+    store.reset_settings()?;
+    assert!(resolve().token.is_none());
+    store.set_base_url("huggingface", Some("https://mirror.test/hub"))?;
+    assert_eq!(resolve().source, CredentialSource::Vault);
+    assert!(store.remove("hugging-face")?);
+    assert!(!store.remove("hf")?);
+    assert_eq!(resolve().base_url.url(), "https://mirror.test/hub");
+    assert!(resolve().token.is_none());
+    Ok(())
+}
+
+#[test]
+fn invalid_hub_override_never_falls_back_to_the_default() -> Result<(), Error> {
+    let store = KeyStore::in_memory();
+    store.set("hf", "hf_test_saved")?;
+    let bad = "https://user:secret@mirror.test";
+    assert!(store.set_base_url("hf", Some(bad)).is_err());
+    assert!(
+        store
+            .set_base_url("hf", Some("http://mirror.test"))
+            .is_err()
+    );
+    let insecure = store.resolve_for_run_with_env(true, |name| match name {
+        "HF_ENDPOINT" => Some("http://mirror.test".into()),
+        "HF_TOKEN" => Some("hf_test_environment".into()),
+        _ => None,
+    })?;
+    assert!(insecure.huggingface.is_none());
+    assert_eq!(insecure.invalid_endpoint_urls, ["huggingface"]);
+    let resolved = store
+        .resolve_for_run_with_env(true, |name| (name == "HF_ENDPOINT").then(|| bad.to_owned()))?;
+    assert!(resolved.huggingface.is_none());
+    assert_eq!(resolved.invalid_endpoint_urls, ["huggingface"]);
+    assert!(endpoint(&resolved, "gemini").key().is_none());
     Ok(())
 }
 

@@ -36,6 +36,8 @@ With `KeyStore`, saving a built-in URL makes the choice explicit even when the U
 
 `KeyStore::reset_settings` discards URL overrides, custom definitions and role assignments even when the settings cannot be decoded. Keys stay in independent accounts. The Host must get approval before sending a retained key to a different destination, including a restored default.
 
+Hugging Face Hub supplies downloadable assets. The Host receives the Hub root and an optional token separately from inference and search. A saved token applies only to the root approved when it was saved. An environment token applies to the default Hub unless the environment names a different root. This keeps a URL edit or settings reset from sending an existing token to another server.
+
 ### A Host can pass a configured client directly to the Harness
 
 `harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool` and `DirectClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `BrokerConfig`. Pass `Arc::new(Broker::new(config)?)` to each setup by cloning the `Arc`. A Host can also use `DirectClient` for one model.

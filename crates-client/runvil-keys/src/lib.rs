@@ -6,6 +6,7 @@
 //! [`KeyStore::set`] accepts provider IDs and aliases. Use [`KeyStore::set_role`]
 //! to assign a model slug, then [`KeyStore::resolve_for_run_with_env`] to
 //! read all direct model routes and settings with a caller-supplied environment.
+//! [`ResolvedSecrets::huggingface`] resolves the Hub separately for asset downloads.
 //! Use [`KeyStore::endpoints`] to list just the configured model routes.
 //!
 //! ## Invariants
@@ -14,6 +15,7 @@
 //! - [`CredentialStatus`] is for display. [`ResolvedSecrets`] is for the Host.
 //! - The Host decides which credential sources to consult and where to send requests.
 
+mod assets;
 mod catalog;
 mod codec;
 mod endpoints;
@@ -23,6 +25,7 @@ mod vault;
 
 pub use runvil_types::Error;
 
+pub use crate::assets::AssetEndpoint;
 pub use crate::catalog::{
     OAuthPkceSpec, ProbeKind, ProviderEntry, ProviderKind, catalog, find_provider,
 };

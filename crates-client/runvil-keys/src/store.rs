@@ -9,6 +9,7 @@ use std::sync::{Arc, RwLock};
 use runvil_providers::{Endpoint, SecretString};
 use serde::Serialize;
 
+use crate::assets::{AssetEndpoint, encode_token, parse_asset_root};
 use crate::catalog::{ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider};
 use crate::codec::{WINCRED_BLOB_CAP, decode_config, encode_config};
 use crate::endpoints::{
@@ -106,6 +107,9 @@ pub struct CredentialStatus {
     pub source: CredentialSource,
     /// Masked preview, if configured.
     pub hint: Option<String>,
+    /// A token is still stored but cannot be used at the selected Hub.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub saved_for_other_url: bool,
     /// Whether the catalog includes OAuth login endpoints.
     pub supports_oauth: bool,
     /// Whether the user added this endpoint.
@@ -118,7 +122,7 @@ enum Resolution {
     Run,
 }
 
-/// Inputs for the Host's model and search selection policy.
+/// Inputs for the Host's model, search and asset download policies.
 ///
 /// Contains secrets. Use [`CredentialStatus`] for display.
 #[derive(Clone, Default)]
@@ -133,6 +137,9 @@ pub struct ResolvedSecrets {
     pub role_models: BTreeMap<String, String>,
     /// Stored Brave key when the environment does not override it.
     pub brave_key: Option<String>,
+    /// Hub for model assets. An invalid URL leaves this absent and adds
+    /// `huggingface` to [`Self::invalid_endpoint_urls`]. Public downloads need no token.
+    pub huggingface: Option<AssetEndpoint>,
 }
 
 impl fmt::Debug for ResolvedSecrets {
@@ -292,12 +299,19 @@ impl KeyStore {
     }
 
     /// Saves a provider key and returns the backend that accepted it.
+    /// A Hub token authorizes the saved URL or the catalog default. To authorize
+    /// a mirror, set its URL first and then supply the token.
     ///
     /// # Errors
     /// Returns an error for an unknown provider, invalid key or storage failure.
     pub fn set(&self, provider_or_env: &str, raw_secret: &str) -> Result<StorageKind, Error> {
         let (entry, _) = self.lookup_provider(provider_or_env)?;
-        self.write(&entry.key_env, validate_secret(raw_secret)?.as_bytes())
+        let secret = validate_secret(raw_secret)?;
+        if entry.kind == ProviderKind::Asset {
+            let root = parse_asset_root(&saved_url(&self.load_config()?, &entry))?;
+            return self.write(&entry.key_env, &encode_token(root.url(), secret)?);
+        }
+        self.write(&entry.key_env, secret.as_bytes())
     }
 
     /// Removes a key and, for a custom endpoint, its definition.
@@ -331,7 +345,7 @@ impl KeyStore {
         let url = raw_url
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(validate_http_base)
+            .map(|url| validated_root(&entry, url))
             .transpose()?;
         let mut cfg = self.load_config()?;
         if custom {
@@ -457,6 +471,13 @@ impl KeyStore {
         &self,
         entry: &ProviderEntry,
     ) -> Result<Option<(String, CredentialSource)>, Error> {
+        if entry.kind == ProviderKind::Asset {
+            let asset = self.resolve_asset(entry, &self.load_config()?, true, &non_empty_env)?;
+            return Ok(asset.and_then(|hub| {
+                hub.token
+                    .map(|key| (key.expose_secret().to_owned(), hub.source))
+            }));
+        }
         self.resolve_key(entry, true, &non_empty_env)
     }
 
@@ -476,15 +497,40 @@ impl KeyStore {
         }
     }
 
+    fn resolve_asset(
+        &self,
+        entry: &ProviderEntry,
+        cfg: &StoredConfig,
+        include_store: bool,
+        read_env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<AssetEndpoint>, Error> {
+        let override_url = read_env(&entry.url_env);
+        let root = override_url
+            .as_ref()
+            .or_else(|| cfg.urls.get(&entry.id))
+            .unwrap_or(&entry.base_url);
+        let Ok(base_url) = parse_asset_root(root) else {
+            return Ok(None);
+        };
+        // A saved mirror cannot opt into receiving a token from the environment.
+        let allow_env = override_url.is_some() || base_url.url() == entry.base_url;
+        let credential = self.resolve_key(entry, include_store, read_env)?;
+        AssetEndpoint::resolve(base_url, credential, allow_env).map(Some)
+    }
+
     /// Returns the environment override, saved URL or catalog default, in that order.
     ///
     /// # Errors
-    /// Returns an error when the required settings cannot be read or decoded.
+    /// Returns an error when settings cannot be read or the Hub root is invalid.
     pub fn effective_base_url(&self, entry: &ProviderEntry) -> Result<String, Error> {
-        if let Some(url) = non_empty_env(&entry.url_env) {
-            return Ok(url);
+        let url = match non_empty_env(&entry.url_env) {
+            Some(url) => url,
+            None => saved_url(&self.load_config()?, entry),
+        };
+        if entry.kind == ProviderKind::Asset {
+            return parse_asset_root(&url).map(String::from);
         }
-        Ok(saved_url(&self.load_config()?, entry))
+        Ok(url)
     }
 
     /// Returns a masked status row. Pass the custom flag from [`Self::lookup_provider`].
@@ -527,9 +573,27 @@ impl KeyStore {
         cfg: &StoredConfig,
         read_env: &impl Fn(&str) -> Option<String>,
     ) -> Result<CredentialStatus, Error> {
-        let (source, hint) = match self.resolve_key(entry, true, read_env)? {
-            Some((key, source)) => (source, secret_hint(Some(&key))),
-            None => (CredentialSource::Unset, None),
+        let mut saved_for_other_url = false;
+        let (source, hint, effective_base_url) = if entry.kind == ProviderKind::Asset {
+            match self.resolve_asset(entry, cfg, true, read_env)? {
+                Some(hub) => {
+                    saved_for_other_url = hub.saved_for_other_url;
+                    let hint = secret_hint(hub.token.as_ref().map(SecretString::expose_secret));
+                    (hub.source, hint, hub.base_url.into())
+                }
+                // A malformed environment override can contain a secret.
+                None => (CredentialSource::Unset, None, String::new()),
+            }
+        } else {
+            let (source, hint) = match self.resolve_key(entry, true, read_env)? {
+                Some((key, source)) => (source, secret_hint(Some(&key))),
+                None => (CredentialSource::Unset, None),
+            };
+            (
+                source,
+                hint,
+                read_env(&entry.url_env).unwrap_or_else(|| saved_url(cfg, entry)),
+            )
         };
         let category = match entry.category {
             ProviderCategory::Frontier => "frontier",
@@ -542,12 +606,13 @@ impl KeyStore {
             display_name: entry.display_name.clone(),
             key_env: entry.key_env.clone(),
             url_env: entry.url_env.clone(),
-            effective_base_url: read_env(&entry.url_env).unwrap_or_else(|| saved_url(cfg, entry)),
+            effective_base_url,
             console_url: entry.console_url.clone(),
             key_prefix: entry.key_prefix.clone(),
             category: category.to_owned(),
             source,
             hint,
+            saved_for_other_url,
             supports_oauth: entry.oauth.is_some(),
             is_custom,
         })
@@ -622,28 +687,21 @@ impl KeyStore {
             StoredConfig::default()
         };
         let read_env = |name: &str| read_env(name).filter(|value| !value.is_empty());
-        let mut out = ResolvedSecrets {
-            role_models: cfg.roles,
-            ..ResolvedSecrets::default()
-        };
+        let mut out = ResolvedSecrets::default();
         let mut visit = |entry: &ProviderEntry, custom: bool| -> Result<(), Error> {
             if scope == Resolution::ConfiguredModels && entry.kind != ProviderKind::Model {
                 return Ok(());
             }
-            // Only built-ins save overrides in urls. Custom definitions own their URL.
-            let mut url = read_env(&entry.url_env);
-            if !custom && url.is_none() {
-                url = cfg.urls.get(&entry.id).cloned();
-            }
-            // The Host reads the environment key directly for search.
-            let key = self
-                .resolve_key(entry, include_store, &read_env)?
-                .filter(|(_, source)| {
-                    entry.kind == ProviderKind::Model || *source != CredentialSource::Env
-                })
-                .map(|(value, _)| value);
             match entry.kind {
                 ProviderKind::Model => {
+                    // Custom definitions own their URL.
+                    let mut url = read_env(&entry.url_env);
+                    if !custom && url.is_none() {
+                        url = cfg.urls.get(&entry.id).cloned();
+                    }
+                    let key = self
+                        .resolve_key(entry, include_store, &read_env)?
+                        .map(|(value, _)| value);
                     let route = entry.model_provider().and_then(|provider| {
                         let base = match &url {
                             Some(url) => parse_base_url(url)?,
@@ -668,14 +726,26 @@ impl KeyStore {
                         out.endpoints.extend(sibling);
                     }
                 }
-                ProviderKind::Search => out.brave_key = key,
+                ProviderKind::Search => {
+                    // The Host reads the environment key directly for search.
+                    out.brave_key = self
+                        .resolve_key(entry, include_store, &read_env)?
+                        .filter(|(_, source)| *source != CredentialSource::Env)
+                        .map(|(value, _)| value);
+                }
+                ProviderKind::Asset => {
+                    out.huggingface = self.resolve_asset(entry, &cfg, include_store, &read_env)?;
+                    if out.huggingface.is_none() {
+                        out.invalid_endpoint_urls.push(entry.id.clone());
+                    }
+                }
             }
             Ok(())
         };
         for entry in catalog() {
             visit(entry, false)?;
         }
-        for custom in cfg.custom {
+        for custom in &cfg.custom {
             if custom
                 .id
                 .eq_ignore_ascii_case(CustomDialect::OpenAiResponses.as_str())
@@ -687,6 +757,7 @@ impl KeyStore {
             }
             visit(&custom.to_provider_entry(), true)?;
         }
+        out.role_models = cfg.roles;
         Ok(out)
     }
 
@@ -767,6 +838,14 @@ impl KeyStore {
                 .with_detail("removal failed in both the keyring and vault")),
             (Err(err), Ok(false)) | (Ok(false), Err(err)) => Err(err),
         }
+    }
+}
+
+fn validated_root(entry: &ProviderEntry, raw: &str) -> Result<String, Error> {
+    if entry.kind == ProviderKind::Asset {
+        parse_asset_root(raw).map(String::from)
+    } else {
+        validate_http_base(raw)
     }
 }
 
@@ -875,6 +954,38 @@ mod tests {
             let error = validate_secret(value).unwrap_err();
             assert!(!format!("{error:?} {error}").contains("private"));
         }
+    }
+
+    #[test]
+    fn hub_status_masks_the_selected_token_and_rejects_url_secrets() -> Result<(), Error> {
+        let store = KeyStore::in_memory();
+        store.set("hf", "hf_saved_1234")?;
+        let entry = find_provider("hf")?;
+        let cfg = store.load_config()?;
+        let saved = store.status_with_cfg(entry, false, &cfg, &|_| None)?;
+        assert_eq!(saved.hint.as_deref(), Some("hf_…1234"));
+        assert_eq!(saved.category, "tools");
+        assert!(!saved.saved_for_other_url);
+        let withheld = store.status_with_cfg(entry, false, &cfg, &|name| {
+            (name == "HF_ENDPOINT").then(|| "https://other.test".into())
+        })?;
+        assert!(withheld.saved_for_other_url);
+        assert!(withheld.hint.is_none());
+        assert_eq!(withheld.source, CredentialSource::Unset);
+        let env = store.status_with_cfg(entry, false, &cfg, &|name| {
+            (name == "HF_TOKEN").then(|| "hf_env_secret_5432".into())
+        })?;
+        assert_eq!(env.source, CredentialSource::Env);
+        assert_eq!(env.hint.as_deref(), Some("hf_…5432"));
+        let bad = store.status_with_cfg(entry, false, &cfg, &|name| {
+            (name == "HF_ENDPOINT").then(|| "https://hub.test/?token=secret".into())
+        })?;
+        assert!(bad.effective_base_url.is_empty());
+        assert_eq!(bad.source, CredentialSource::Unset);
+        let rows = serde_json::to_string(&[saved, env, bad]).unwrap();
+        assert!(!rows.contains("secret"));
+        assert!(!rows.contains("hf_saved"));
+        Ok(())
     }
 
     #[test]
