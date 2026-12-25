@@ -410,6 +410,7 @@ pub fn runvil_engine::ToolInfo::input_schema(&self) -> &serde_json::value::Value
 pub fn runvil_engine::ToolInfo::model_only_call(&self) -> bool
 pub fn runvil_engine::ToolInfo::name(&self) -> &str
 pub fn runvil_engine::ToolInfo::new(name: impl core::convert::Into<alloc::string::String>, description: impl core::convert::Into<alloc::string::String>, input_schema: serde_json::value::Value) -> runvil_engine::ToolInfo
+pub fn runvil_engine::ToolInfo::observe_replay(&self) -> bool
 pub fn runvil_engine::ToolInfo::open_world_hint(&self) -> core::option::Option<bool>
 pub fn runvil_engine::ToolInfo::output_schema(&self) -> core::option::Option<&serde_json::value::Value>
 pub fn runvil_engine::ToolInfo::pack(&self) -> core::option::Option<&str>
@@ -426,6 +427,7 @@ pub fn runvil_engine::ToolInfo::with_destructive_hint(self, hint: core::option::
 pub fn runvil_engine::ToolInfo::with_idempotent_hint(self, hint: core::option::Option<bool>) -> Self
 pub fn runvil_engine::ToolInfo::with_input_schema(self, input_schema: serde_json::value::Value) -> Self
 pub fn runvil_engine::ToolInfo::with_model_only_call(self, model_only: bool) -> Self
+pub fn runvil_engine::ToolInfo::with_observe_replay(self, observe: bool) -> Self
 pub fn runvil_engine::ToolInfo::with_open_world_hint(self, hint: core::option::Option<bool>) -> Self
 pub fn runvil_engine::ToolInfo::with_output_schema(self, output_schema: serde_json::value::Value) -> Self
 pub fn runvil_engine::ToolInfo::with_pack(self, pack: impl core::convert::Into<alloc::string::String>) -> Self
@@ -837,6 +839,7 @@ pub runvil_engine::ToolInfo::idempotent_hint: core::option::Option<bool>
 pub runvil_engine::ToolInfo::input_schema: serde_json::value::Value
 pub runvil_engine::ToolInfo::model_only_call: bool
 pub runvil_engine::ToolInfo::name: alloc::string::String
+pub runvil_engine::ToolInfo::observe_replay: bool
 pub runvil_engine::ToolInfo::open_world_hint: core::option::Option<bool>
 pub runvil_engine::ToolInfo::output_schema: core::option::Option<serde_json::value::Value>
 pub runvil_engine::ToolInfo::pack: core::option::Option<alloc::string::String>

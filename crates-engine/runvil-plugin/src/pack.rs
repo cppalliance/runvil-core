@@ -12,6 +12,22 @@ use runvil_engine_types::tools::{ToolInfo, ToolOutput};
 
 use crate::{NativePrelude, RenderContext, ToolContext};
 
+/// A completed historical call. The observer may rebuild private state only.
+/// The recorder has accepted the answer. It cannot be replaced by this call.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplayCall<'a> {
+    /// Canonical catalog identity, independent of a model-facing alias.
+    pub tool: &'a crate::ToolId,
+    /// The arguments that matched the recorded request.
+    pub args: &'a serde_json::Value,
+    /// The original script or model caller and section entry.
+    pub origin: &'a crate::ToolCallOrigin,
+    /// Model that requested the call, absent for a script.
+    pub model: Option<&'a crate::ModelInfo>,
+    /// Saved output or failure. A dropped call has no result.
+    pub result: Option<&'a Result<ToolOutput, Error>>,
+}
+
 /// One run's instance of a Pack: the tools it offers and the calls it
 /// performs.
 ///
@@ -77,6 +93,18 @@ pub trait Pack: Send + Sync {
     /// to refuses it or is down.
     fn ready(&self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// Restores private state for a catalog tool that opts into replay.
+    /// This runs synchronously before resume. Admit bounded local work only.
+    ///
+    /// # Errors
+    /// Refusal stops reconstruction. Opting in requires an implementation.
+    fn observe_replay(&self, call: ReplayCall<'_>) -> Result<(), Error> {
+        Err(Error::from_text(
+            crate::ErrorCode::ToolOther,
+            format!("tool {} opted into replay without an observer", call.tool),
+        ))
     }
 
     /// Performs one tool call.

@@ -164,8 +164,24 @@ impl HostAttachments {
         Ok(Self(entries))
     }
 
+    #[cfg(test)]
     pub(crate) fn new(plugins: &[Arc<Plugin>]) -> Self {
-        Self(plugins.iter().map(Plugin::attach).collect())
+        Self::configured(plugins, |_| None)
+    }
+
+    pub(crate) fn configured(
+        plugins: &[Arc<Plugin>],
+        settings: impl Fn(&Plugin) -> Option<Value>,
+    ) -> Self {
+        Self(
+            plugins
+                .iter()
+                .map(|plugin| match settings(plugin) {
+                    Some(value) => plugin.attach_with(&value.to_string()),
+                    None => plugin.attach(),
+                })
+                .collect(),
+        )
     }
 }
 
@@ -906,6 +922,12 @@ impl RunPacks {
             .into_iter()
             .collect(),
         ))
+    }
+
+    /// Only a winning catalog entry can subscribe to completed history.
+    pub(crate) fn observer(&self, tool: &ToolId) -> Option<Arc<dyn Pack>> {
+        self.catalog.get(tool).filter(|info| info.observe_replay)?;
+        self.usable.get(&tool.pack()).cloned()
     }
 
     /// Calls `tool` on its Pack instance with `args`, lending it `origin`,

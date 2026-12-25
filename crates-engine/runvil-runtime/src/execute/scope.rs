@@ -435,6 +435,9 @@ fn bind(id: ToolId, mut tool: ToolInfo, catalog: &ToolCatalog) -> ToolBinding {
         tool.model_only_call = known.model_only_call;
         tool.survives_stop = known.survives_stop;
         tool.changes_files = known.changes_files;
+        tool.observe_replay = known.observe_replay;
+    } else {
+        tool.observe_replay = false;
     }
     let alias = tool.effective_wire_name().into_owned();
     tool.wire_name = Some(alias.clone());

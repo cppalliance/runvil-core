@@ -2,6 +2,12 @@
 
 Inspect a finished run from its SQLite database alone. To execute it again, use the same trusted Plugins. Replay runs the prompt from the beginning, checks the recorded part of the run and supplies its answers. Work beyond that point runs live.
 
+## Private Pack state
+
+The Harness can deliver a completed historical tool call to the owning Pack when its catalog sets `observe_replay`. This notification occurs once after the answer matches, including a tool failure or drop. It cannot change the recorded answer. An observer failure prevents continuation. Read-only inspection never invokes observers.
+
+For RAG, successful mutations rebuild a run-local index. Saved queries remain authoritative. Full input documents, receipts and returned passages remain in the journal after `rag.clear`. The index and its vectors have no separate persistent store.
+
 ## Inspect a run
 
 `Journal::open_read_only(path).await?` opens an existing journal without migrating it. Inspection needs neither the original files nor a running Host, Plugins or credentials. Older journals expose the data they recorded. Missing or corrupt data required for replay stops execution.

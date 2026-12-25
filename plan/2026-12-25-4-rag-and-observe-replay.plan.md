@@ -37,6 +37,12 @@ isProject: false
 
 # Run-local RAG and replay observation
 
+## Implementation status
+
+The Plugin ships its own in-memory lexical scorer and loads ONNX Runtime in process for hybrid searches. Windows x64 and Linux x64 passed real CPU tests. A network-disabled Debian container used a read-only model cache. On Windows the Agent recorded a hybrid query, resumed at a live query, then replayed the child without a model or runtime. The same document and passage came back each time.
+
+Briefer keeps lexical retrieval by default. Set `retrieval` to `hybrid` to use the new path. The frozen evidence cases passed, including a paraphrase missed by lexical search. Review representative briefs before changing the default. Verify the release archives and signed macOS application before claiming release support.
+
 **Proposed contract.** A run can collect text under a name and search it from any section or task in that run. Each index has one worker. The journal preserves the calls and their answers. Replay feeds completed mutations to fresh workers while returning the saved answers to the prompt. A live query waits its turn in the same queue. No external database, vector journal, Python process or inference service is involved.
 
 ## 1. Lua API

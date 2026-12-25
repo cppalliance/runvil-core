@@ -32,6 +32,7 @@ use tokio::time::timeout;
 use crate::support::{MODEL, OTHER_MODEL, journal_path, remove};
 
 mod files;
+mod observation;
 mod selection;
 
 struct CountingBroker {

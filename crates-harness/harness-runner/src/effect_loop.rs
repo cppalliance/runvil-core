@@ -437,6 +437,7 @@ pub(crate) async fn drive(
         run_id,
         control,
         flights: Flights::new(setup.max_tool_calls_in_flight),
+        observers: BTreeMap::new(),
         asked: Arc::new(Asked::default()),
         pending_sends: Vec::new(),
         sent_after: 0,
@@ -469,6 +470,15 @@ pub(crate) fn unreached(
     }
 }
 
+/// Retained only after matching a replay request for an opted-in tool.
+struct Observation {
+    pack: Arc<dyn runvil_plugin::Pack>,
+    tool: ToolId,
+    args: serde_json::Value,
+    origin: runvil_engine::effect::ToolCallOrigin,
+    model: Option<runvil_engine::model::ModelInfo>,
+}
+
 /// One run being driven.
 struct Driver<'a> {
     run: Run,
@@ -480,6 +490,7 @@ struct Driver<'a> {
     /// tool calls waiting for a slot. Dropping the driver drops their futures, so
     /// nothing a performer holds outlives the drive however it ends.
     flights: Flights,
+    observers: BTreeMap<EffectId, Observation>,
     /// The tool calls that asked for a file operation, one entry for each
     /// request the loop has not taken off its call's desk.
     asked: Arc<Asked>,
@@ -975,6 +986,42 @@ impl Driver<'_> {
             answer.record(),
         ))
         .await?;
+        if let Some(pending) = self.observers.remove(&id) {
+            let result = match &answer {
+                EffectAnswer::ToolCall(result) => Some(result),
+                EffectAnswer::Dropped => None,
+                _ => {
+                    return Err(
+                        self.invalid_history("expected a tool answer for replay observation")
+                    );
+                }
+            };
+            let call = runvil_plugin::ReplayCall {
+                tool: &pending.tool,
+                args: &pending.args,
+                origin: &pending.origin,
+                model: pending.model.as_ref(),
+                result,
+            };
+            let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pending.pack.observe_replay(call)
+            }));
+            match observed {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    return Err(self.invalid_history(&format!(
+                        "replay observer for {} failed: {}",
+                        pending.tool, error.prose
+                    )));
+                }
+                Err(_) => {
+                    return Err(self.invalid_history(&format!(
+                        "replay observer for {} panicked",
+                        pending.tool
+                    )));
+                }
+            }
+        }
         self.run.resume(id, answer);
         if rendered {
             self.rendered_tasks.push(provenance.task);
@@ -1266,6 +1313,27 @@ impl Driver<'_> {
             )
         {
             return Err(self.invalid_history("the recorded answer has the wrong effect kind"));
+        }
+        if !matches!(replay, Replay::Live)
+            && let Effect::ToolCall {
+                tool,
+                args,
+                origin,
+                model,
+                ..
+            } = &issued.effect
+            && let Some(pack) = self.packs.observer(tool)
+        {
+            self.observers.insert(
+                issued.id,
+                Observation {
+                    pack,
+                    tool: tool.clone(),
+                    args: args.clone(),
+                    origin: origin.clone(),
+                    model: model.clone(),
+                },
+            );
         }
         Ok(Dispatch { replay, files })
     }

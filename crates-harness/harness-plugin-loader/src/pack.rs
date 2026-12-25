@@ -354,6 +354,91 @@ impl Pack for EntryPack {
             .map_or(Value::Null, |(_, meta)| meta.clone())
     }
 
+    fn observe_replay(&self, call: runvil_plugin::ReplayCall<'_>) -> Result<(), Error> {
+        use runvil_plugin::{OutputTrust, ToolCaller};
+        use runvil_plugin_sys::{
+            RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_MAX_RESULT, RV_PACK_OBSERVE_REPLAY,
+            RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT,
+            RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RvPackObserveReplayArgs, RvToolResult,
+        };
+
+        let (caller, model) = match call.origin.caller() {
+            ToolCaller::Script => (RV_CALLER_SCRIPT, String::new()),
+            _ => (
+                RV_CALLER_MODEL,
+                call.model.map(model_text).unwrap_or_default(),
+            ),
+        };
+        let arguments = call.args.to_string();
+        let entry = call.origin.entry.as_deref().unwrap_or_default();
+        let result = call.result.map(|result| {
+            let (kind, text) = match result {
+                Ok(output) => (
+                    if output.trust() == OutputTrust::Trusted {
+                        RV_RESULT_TRUSTED
+                    } else {
+                        RV_RESULT_UNTRUSTED
+                    },
+                    output.text(),
+                ),
+                Err(error) => (
+                    match error.code {
+                        ErrorCode::ToolInvalidArguments => RV_RESULT_INVALID_ARGUMENTS,
+                        ErrorCode::ToolBackend => RV_RESULT_BACKEND,
+                        ErrorCode::ToolTransport => RV_RESULT_TRANSPORT,
+                        _ => RV_RESULT_OTHER,
+                    },
+                    error.prose.as_str(),
+                ),
+            };
+            RvToolResult {
+                size: size_field::<RvToolResult>(),
+                kind,
+                text: rv_str(text),
+            }
+        });
+        if [
+            arguments.len(),
+            model.len(),
+            entry.len(),
+            call.origin.section.len(),
+        ]
+        .into_iter()
+        .any(|len| len > RV_MAX_RESULT)
+            || result.as_ref().is_some_and(|r| r.text.len > RV_MAX_RESULT)
+        {
+            return Err(invalid_catalog("recorded tool field exceeds RV_MAX_RESULT"));
+        }
+        let mut request = self.handle.new_call(RV_PACK_OBSERVE_REPLAY);
+        let (status, state) = session::open(RV_PACK_OBSERVE_REPLAY, |ctx| {
+            let args = RvPackObserveReplayArgs {
+                size: size_field::<RvPackObserveReplayArgs>(),
+                caller,
+                ctx,
+                tool: rv_str(call.tool.name()),
+                arguments: rv_str(&arguments),
+                section: rv_str(&call.origin.section),
+                entry: rv_str(entry),
+                model: rv_str(&model),
+                result: result.as_ref().map_or(ptr::null(), ptr::from_ref),
+                refuse: session::refuse::<RV_PACK_OBSERVE_REPLAY>,
+            };
+            request.args = (&raw const args).cast();
+            // SAFETY: the live Pack owns this synchronous call. All borrowed
+            // strings, the optional result and the refusal context outlive it.
+            unsafe { self.handle.send(&mut request) }
+        });
+        if let Some(reason) = state.refusal.or_else(|| state.misuse.map(str::to_owned)) {
+            return Err(invalid_catalog(reason));
+        }
+        if status != RV_OK {
+            return Err(invalid_catalog(format!(
+                "RV_PACK_OBSERVE_REPLAY failed with status {status}"
+            )));
+        }
+        Ok(())
+    }
+
     fn call<'a>(
         &'a self,
         cx: ToolContext<'a>,

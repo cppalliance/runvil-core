@@ -456,6 +456,9 @@ fn tool_flags(tool: &ToolInfo) -> Vec<&'static str> {
     if tool.survives_stop {
         flags.push("survives-stop");
     }
+    if tool.observe_replay {
+        flags.push("observe-replay");
+    }
     if tool.describes_tools {
         flags.push("describes-tools");
     }

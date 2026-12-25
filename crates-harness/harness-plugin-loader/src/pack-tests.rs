@@ -80,6 +80,7 @@ fn a_plugins_pack_goes_into_the_registry_and_makes_instances_with_tools_and_flag
         json!({ "type": "object", "properties": { "url": { "type": "string" } } })
     );
     assert!(tools.iter().all(|tool| !tool.structured_output
+        && !tool.observe_replay
         && !tool.survives_stop
         && !tool.describes_tools
         && !tool.model_only_call
@@ -97,6 +98,7 @@ fn a_plugins_pack_goes_into_the_registry_and_makes_instances_with_tools_and_flag
                 json!({ "type": "object", "properties": {} }),
             )
             .with_title("Write File")
+            .with_observe_replay(true)
             .with_read_only_hint(Some(false))
             .with_changes_files(true),
         )
@@ -114,6 +116,7 @@ fn a_plugins_pack_goes_into_the_registry_and_makes_instances_with_tools_and_flag
         ]
     );
     assert_eq!(tools[1].title(), Some("Write File"));
+    assert!(tools[1].observe_replay());
     assert_eq!(tools[1].read_only_hint(), Some(false));
 
     // Instance with no tools is made.
@@ -122,6 +125,90 @@ fn a_plugins_pack_goes_into_the_registry_and_makes_instances_with_tools_and_flag
         RV_OK
     }));
     assert!(empty_pack.tools().is_empty());
+}
+
+/// A linked Pack whose observer accepts a saved answer only with its
+/// original arguments and trust. No live invocation can satisfy the test.
+extern "C" fn replay_fixture(call: *mut RvCall) -> RvStatus {
+    if verb(call) != RV_PACK_OBSERVE_REPLAY {
+        return scripted_entry(call);
+    }
+    if !contract_holds(call, RV_PACK_OBSERVE_REPLAY) || pack_run(call) != instance(PACK_TAG) {
+        return RV_ERR_MISUSE;
+    }
+    // SAFETY: the Host lends this verb's arguments for the entire call,
+    // and each non-null result remains live until this callback returns.
+    let args = unsafe { &*(*call).args.cast::<RvPackObserveReplayArgs>() };
+    if args.caller != RV_CALLER_SCRIPT
+        || text(args.section) != "Collect"
+        || text(args.entry) != "0.1"
+        || !text(args.model).is_empty()
+        || text(args.tool) != "add"
+        || text(args.arguments) != r#"{"text":"α"}"#
+    {
+        return RV_ERR_MISUSE;
+    }
+    // SAFETY: the optional result is borrowed from the same live record.
+    let Some(saved) = (unsafe { args.result.as_ref() }) else {
+        return RV_OK;
+    };
+    if saved.size != size_u32::<RvToolResult>() {
+        return RV_ERR_MISUSE;
+    }
+    match saved.kind {
+        RV_RESULT_UNTRUSTED if text(saved.text) == "body" => RV_OK,
+        RV_RESULT_BACKEND if text(saved.text) == "offline" => RV_OK,
+        _ => refuse(call, "incorrect receipt"),
+    }
+}
+
+#[test]
+fn a_linked_pack_observes_recorded_success_error_and_drop_and_can_refuse() {
+    use runvil_plugin::{Error, ReplayCall, ToolCallOrigin, ToolCaller, ToolId, ToolOutput};
+
+    script_pack_new(|call| {
+        set_pack_run(call, instance(PACK_TAG));
+        add_tool_data(
+            call,
+            &ToolInfo::new("add", "Add.", json!({"type":"object"})).with_observe_replay(true),
+        )
+    });
+    let pack = made(replay_fixture);
+    let call = ReplayCall {
+        tool: &ToolId::parse("fake/add").unwrap(),
+        args: &json!({"text":"α"}),
+        origin: &ToolCallOrigin::new("Collect", ToolCaller::Script).with_entry("0.1"),
+        model: None,
+        result: None,
+    };
+    pack.observe_replay(call).unwrap();
+    for result in [
+        Ok(ToolOutput::untrusted("body")),
+        Err(Error::from_text(ErrorCode::ToolBackend, "offline")),
+    ] {
+        pack.observe_replay(ReplayCall {
+            result: Some(&result),
+            ..call
+        })
+        .unwrap();
+    }
+    let bad = Ok(ToolOutput::trusted("body"));
+    let error = pack
+        .observe_replay(ReplayCall {
+            result: Some(&bad),
+            ..call
+        })
+        .unwrap_err();
+    assert_eq!(error.prose, "incorrect receipt");
+    let missing = made(script_pack_new(|call| {
+        set_pack_run(call, instance(PACK_TAG));
+        add_tool_data(
+            call,
+            &ToolInfo::new("add", "Add.", json!({"type":"object"})).with_observe_replay(true),
+        )
+    }));
+    let error = missing.observe_replay(call).unwrap_err();
+    assert!(error.prose.contains("RV_PACK_OBSERVE_REPLAY"));
 }
 
 pack_fake!(

@@ -499,6 +499,12 @@ Equal nonempty document vectors score exactly one so identical documents match e
 
 Jaro-Winkler and edit distance compare at most 4,096 Unicode scalar values per string to bound quadratic work. The limit applies after normalization or, for token-set ratio, after joining the distinct tokens. Hybrid matching uses both comparisons.
 
+### A Pack can observe a completed replayed tool call
+
+A tool's catalog entry can set `observe_replay`. After the recorder accepts a matching historical answer, the Harness passes the original arguments, caller and saved outcome to that run's Pack before resuming the Engine. A dropped call has no result. Only the winning catalog entry can authorize this callback. The callback cannot perform a file operation through the Harness or substitute a new answer. Failure to restore ends reconstruction.
+
+The linked `runvil/rag` Pack observes creates, adds, removes and clears. A successful write is a queue receipt. Each index rebuilds in its own worker, and the next live query waits for earlier writes. A replayed query returns the recorded passages. The journal already stores the source arguments, receipts and query results. The Host chooses the model cache and download policy.
+
 ### `mcp` is a Pack with static tools for remote servers
 
 The Plugin's `install` takes the whole `mcpServers` object as its list of servers, beside the handle of the Host's tokio runtime. The registry checks the Pack's name and id before the Plugin parses entries, logs warnings or starts connections. It offers `mcp/get_dynamic_tools`, which lists the servers and their tools, and `mcp/call_dynamic_tool`, which calls one. The listing shows each server as `ready`, `loading`, or `error`. The owner's rule: "there should just be 2 static tools that the mcp pack offers".

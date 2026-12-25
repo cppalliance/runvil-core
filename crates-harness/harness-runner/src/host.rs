@@ -257,6 +257,18 @@ impl HostBuilder {
     /// must not unwind.
     #[must_use]
     pub fn build(self) -> Arc<Host> {
+        self.build_with_settings(|_| None)
+    }
+
+    /// Attaches every installed Plugin, choosing public settings per load.
+    /// Return `None` to use a Plugin's normal attachment. Matching a specific
+    /// load preserves the registration order even when names are shadowed.
+    /// As with [`Self::build`], a refusal makes only that Plugin unavailable.
+    #[must_use]
+    pub fn build_with_settings(
+        self,
+        settings: impl Fn(&harness_plugin_loader::Plugin) -> Option<serde_json::Value>,
+    ) -> Arc<Host> {
         let HostBuilder {
             prompts,
             resources,
@@ -267,7 +279,7 @@ impl HostBuilder {
             Selection::Private(builder) => builder.build(),
         };
         Arc::new(Host {
-            attachments: HostAttachments::new(plugins.plugins()),
+            attachments: HostAttachments::configured(plugins.plugins(), settings),
             plugins,
             resources,
             prompts,

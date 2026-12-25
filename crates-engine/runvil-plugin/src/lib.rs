@@ -132,7 +132,7 @@ mod registry;
 pub mod testing;
 
 pub use context::{RenderContext, ToolContext, ToolFiles};
-pub use pack::{Pack, PackDescriptor, PackFactory, PackInfo};
+pub use pack::{Pack, PackDescriptor, PackFactory, PackInfo, ReplayCall};
 pub use registry::PackRegistry;
 
 pub use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, SourceLoc};

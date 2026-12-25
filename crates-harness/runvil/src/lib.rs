@@ -172,6 +172,7 @@ pub mod plugin {
     pub use runvil_plugin::PackInfo;
     pub use runvil_plugin::PackRegistry;
     pub use runvil_plugin::RenderContext;
+    pub use runvil_plugin::ReplayCall;
     pub use runvil_plugin::ToolContext;
     pub use runvil_plugin::ToolFiles;
 }

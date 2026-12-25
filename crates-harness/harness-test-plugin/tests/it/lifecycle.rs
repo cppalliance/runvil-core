@@ -31,6 +31,52 @@ fn counters(library: &Library) -> Counters {
 }
 
 #[test]
+fn a_dynamic_observer_restores_a_saved_receipt_without_calling_the_tool() {
+    use runvil_plugin::{ReplayCall, ToolCallOrigin, ToolCaller, ToolId, ToolOutput};
+
+    let dir = scratch("a_dynamic_observer_restores_a_saved_receipt");
+    let file = copy_fixture(&dir, "plugin");
+    let mut packs = PackRegistry::new();
+    let report = insert_plugin_dir(&mut packs, &dir, &HostResources::new());
+    assert!(report.failures().is_empty(), "{:?}", report.failures());
+    let library = already_loaded(&file).expect("the loader holds the library open");
+    let (_, id, factory) = packs.into_entries().next().unwrap();
+    let pack = factory.unwrap().new_pack(&id).unwrap();
+    let tools = pack.tools();
+    let observed: Vec<_> = tools
+        .iter()
+        .filter(|t| t.observe_replay())
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(observed, ["steps"]);
+    let record = ReplayCall {
+        tool: &ToolId::parse("test/steps").unwrap(),
+        args: &serde_json::json!({}),
+        origin: &ToolCallOrigin::new("Read", ToolCaller::Script),
+        model: None,
+        result: Some(&Ok(ToolOutput::trusted("3 steps"))),
+    };
+    pack.observe_replay(record).unwrap();
+    let bad = Ok(ToolOutput::trusted("wrong receipt"));
+    let error = pack
+        .observe_replay(ReplayCall {
+            result: Some(&bad),
+            ..record
+        })
+        .unwrap_err();
+    assert_eq!(error.prose, "unexpected steps receipt");
+    pack.observe_replay(ReplayCall {
+        result: None,
+        ..record
+    })
+    .unwrap();
+    assert_eq!(counter(&library, "observed"), 1);
+    assert_eq!(counter(&library, "steps"), 0);
+    drop((pack, report, library));
+    remove(&dir);
+}
+
+#[test]
 fn the_fixture_is_loaded_invoked_unloaded_once_and_closed() {
     let dir = scratch("the_fixture_is_loaded_invoked_unloaded_once_and_closed");
     let file =

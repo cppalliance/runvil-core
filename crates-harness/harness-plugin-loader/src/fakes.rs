@@ -28,13 +28,13 @@ pub(crate) use runvil_plugin_sys::{
     RV_ERR_UNSUPPORTED, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
     RV_FILE_ERROR_NOT_FOUND, RV_FILE_ERROR_OTHER, RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE,
     RV_HOST_ATTACH, RV_HOST_DETACH, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK, RV_PACK_DELETE,
-    RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD,
-    RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER,
-    RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END,
-    RV_TOOL_CALL, RV_TOOL_CANCEL, RvAttachArgs, RvBytes, RvCall, RvFileAnswer, RvHost, RvLoadArgs,
-    RvPackHelpArgs, RvPackInfo, RvPackNewArgs, RvPackOpenArgs, RvPackRenderArgs, RvPluginInfo,
-    RvResultKind, RvRunBeginArgs, RvStatus, RvStr, RvToolCallArgs, RvToolInfo, RvToolResult,
-    RvVerb, RvWaker,
+    RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OBSERVE_REPLAY, RV_PACK_OPEN, RV_PACK_RENDER, RV_PENDING,
+    RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS,
+    RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_RUN_BEGIN,
+    RV_RUN_END, RV_TOOL_CALL, RV_TOOL_CANCEL, RvAttachArgs, RvBytes, RvCall, RvFileAnswer, RvHost,
+    RvLoadArgs, RvPackHelpArgs, RvPackInfo, RvPackNewArgs, RvPackObserveReplayArgs, RvPackOpenArgs,
+    RvPackRenderArgs, RvPluginInfo, RvResultKind, RvRunBeginArgs, RvStatus, RvStr, RvToolCallArgs,
+    RvToolInfo, RvToolResult, RvVerb, RvWaker,
 };
 use serde_json::Value;
 pub(crate) use serde_json::json;
@@ -612,7 +612,12 @@ pub(crate) fn contract_holds(call: *mut RvCall, verb: RvVerb) -> bool {
     let has_plugin = verb != RV_PLUGIN_LOAD;
     let has_pack = matches!(
         verb,
-        RV_PACK_DELETE | RV_PACK_RENDER | RV_PACK_OPEN | RV_TOOL_CALL | RV_TOOL_CANCEL
+        RV_PACK_DELETE
+            | RV_PACK_RENDER
+            | RV_PACK_OBSERVE_REPLAY
+            | RV_PACK_OPEN
+            | RV_TOOL_CALL
+            | RV_TOOL_CANCEL
     );
     let args_size = match verb {
         RV_PLUGIN_LOAD => Some(size_u32::<RvLoadArgs>()),
@@ -622,6 +627,7 @@ pub(crate) fn contract_holds(call: *mut RvCall, verb: RvVerb) -> bool {
         RV_PACK_HELP => Some(size_u32::<RvPackHelpArgs>()),
         RV_PACK_OPEN => Some(size_u32::<RvPackOpenArgs>()),
         RV_PACK_RENDER => Some(size_u32::<RvPackRenderArgs>()),
+        RV_PACK_OBSERVE_REPLAY => Some(size_u32::<RvPackObserveReplayArgs>()),
         RV_TOOL_CALL => Some(size_u32::<RvToolCallArgs>()),
         _ => None,
     };
@@ -629,7 +635,7 @@ pub(crate) fn contract_holds(call: *mut RvCall, verb: RvVerb) -> bool {
         Some(size) if !call.args.is_null() => {
             // SAFETY: each arguments struct begins with `(size, u32, ctx)`.
             let args = unsafe { &*call.args.cast::<ArgsPrefix>() };
-            let second_field_holds = if verb == RV_TOOL_CALL {
+            let second_field_holds = if matches!(verb, RV_TOOL_CALL | RV_PACK_OBSERVE_REPLAY) {
                 matches!(args.reserved, RV_CALLER_MODEL | RV_CALLER_SCRIPT)
             } else {
                 args.reserved == 0
@@ -655,7 +661,7 @@ pub(crate) fn contract_holds(call: *mut RvCall, verb: RvVerb) -> bool {
         && args_hold
         && table.size == size_u32::<RvHost>()
         && table.api_major == 0
-        && table.api_minor == 13
+        && table.api_minor == 14
         && table.reserved == 0
 }
 
@@ -825,6 +831,9 @@ pub(crate) fn refuse_as(call: *mut RvCall, as_ctx: *mut c_void, reason: RvStr) -
             RV_PACK_HELP => ((*(*call).args.cast::<RvPackHelpArgs>()).refuse)(as_ctx, reason),
             RV_PACK_NEW => (pack_args(call).refuse)(as_ctx, reason),
             RV_PACK_RENDER => (render_args(call).refuse)(as_ctx, reason),
+            RV_PACK_OBSERVE_REPLAY => {
+                ((*(*call).args.cast::<RvPackObserveReplayArgs>()).refuse)(as_ctx, reason)
+            }
             _ => RV_ERR_MISUSE,
         }
     }

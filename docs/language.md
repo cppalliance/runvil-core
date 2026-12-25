@@ -9,7 +9,7 @@ A Runvil prompt is a single Markdown file with YAML frontmatter (`---` ... `---`
 - `name` (required): `^[A-Za-z][A-Za-z0-9_-]{0,63}$` (also the prompt tool name)
 - `description` (required): string describing the prompt. Use YAML `|` to keep line breaks.
 - `runvil`: `0` (required to run on root and every linked `prompts:` file)
-- `uses`: list of Pack ids (`web`, `urls`, `lexical`) or FQNs (`vendor/id`); bare `<id>` resolves to `runvil/<id>`. Each id must be unique across vendors. The Engine reserves `adhoc`, `dynamic` and `engine`.
+- `uses`: list of Pack ids (`web`, `urls`, `lexical`, `rag`) or FQNs (`vendor/id`); bare `<id>` resolves to `runvil/<id>`. Each id must be unique across vendors. The Engine reserves `adhoc`, `dynamic` and `engine`.
 - `args`: JSON Schema subset (`type: object`) validating caller input, using only `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `description`, and `default`
 - `models`: role map (`default`, `strong`, `small`, `fast`, `creative`) -> `{ min_context?: 1..=4294967295, thinking?: bool }`
 - `prompts`: distinct, nonempty names this prompt can call with `execute`. The Engine parses all reachable prompts, but each caller can use only its own list.
@@ -79,6 +79,12 @@ Query `engine/<name>` for full signatures, rules, and examples:
 - `engine/tools` - `tools.offer`, `tools.offer_dynamic`, `tools.adhoc`, `tools.call`, `tools.get`, `tools.packs`, `tools.stats`
 - `engine/untrusted` - nonce-wrapped untrusted text helper
 - `engine/var` - JSON-backed variables shared across sections in a chain
+
+## Searching evidence across sections
+
+With the RAG Plugin installed, declare `uses: [rag]`. Create a named index once with `rag.create("sources", {method="lexical"})`. Add whole documents with `rag.add("sources", text)` and query in a later section with `rag.query("sources", question)`. All sections and tasks of one run share that name. Join concurrent writers before a search that needs all their documents. A new run starts empty.
+
+See `runvil doc rag` for hybrid and semantic retrieval, the model cache, evidence filters and limits. Source text and query answers remain in the journal. Replay rebuilds private indexes from completed writes and reuses saved search answers.
 
 ## Errors & Catchability
 

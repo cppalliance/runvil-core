@@ -688,7 +688,8 @@ async fn prepare(
         .with_cancel(cancel.clone())
         .with_limits(setup.limits)
         .with_vfs(setup.vfs.clone())
-        .with_tools(std::mem::take(&mut packs.catalog))
+        // Share the immutable catalog with the driver for replay subscriptions.
+        .with_tools(packs.catalog.clone())
         .with_packs(std::mem::take(&mut packs.roster))
         .with_preludes(std::mem::take(&mut packs.preludes))
         .with_models(models)

@@ -31,7 +31,7 @@
 //! - The entry point never unwinds: it has no `unwrap`, `expect`,
 //!   indexing, or arithmetic that can panic.
 //! - The entry point checks the call size and the `RvHost` table's exact
-//!   version 0.13 before reading `args` or the new scope fields.
+//!   version 0.14 before reading `args` or the new scope fields.
 //! - `RV_PLUGIN_LOAD` describes the Plugin exactly once, as `test-plugin`
 //!   at `0.1.0`, inserts its Packs, and sets the instance pointer only
 //!   when all succeed. A failing load frees what it made, and so does a
@@ -116,6 +116,7 @@ const RV_HOST_ATTACH: RvVerb = 10;
 const RV_HOST_DETACH: RvVerb = 11;
 const RV_RUN_BEGIN: RvVerb = 12;
 const RV_RUN_END: RvVerb = 13;
+const RV_PACK_OBSERVE_REPLAY: RvVerb = 15;
 
 /// How a tool call ended.
 type RvResultKind = u32;
@@ -146,7 +147,7 @@ const RV_CALLER_SCRIPT: RvCaller = 1;
 /// The contract's major version, which the `RvHost` table must report.
 const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which the `RvHost` table must report.
-const RV_API_MINOR: u32 = 13;
+const RV_API_MINOR: u32 = 14;
 
 /// The name this Plugin gives `describe_plugin`.
 const NAME: &str = "test-plugin";
@@ -455,6 +456,22 @@ struct RvPackRenderArgs {
     add_tool: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvToolInfo) -> RvStatus,
 }
 
+/// One answer the loader lends the Pack during replay.
+#[repr(C)]
+#[derive(Debug)]
+struct RvPackObserveReplayArgs {
+    size: u32,
+    caller: RvCaller,
+    ctx: *mut c_void,
+    tool: RvStr,
+    arguments: RvStr,
+    section: RvStr,
+    entry: RvStr,
+    model: RvStr,
+    result: *const RvToolResult,
+    refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
+}
+
 /// The arguments of `RV_PACK_HELP`: the Pack name, optional tool name, and
 /// callbacks to refuse or return Markdown help text.
 #[repr(C)]
@@ -683,6 +700,7 @@ static CALLS: AtomicU32 = AtomicU32::new(0);
 /// `RV_TOOL_CALL` steps that named a tool since this copy of the library
 /// was opened.
 static STEPPED: AtomicU32 = AtomicU32::new(0);
+static OBSERVED: AtomicU32 = AtomicU32::new(0);
 static NEXT_PAIR: AtomicBool = AtomicBool::new(false);
 
 /// Enables the second Pack for the next load of this library copy.
@@ -830,6 +848,13 @@ pub extern "C" fn harness_test_plugin_steps() -> u32 {
     STEPPED.load(Ordering::Relaxed)
 }
 
+/// Recorded `steps` answers restored by this copy of the library.
+#[expect(unsafe_code, reason = "exports a C entry point")]
+#[unsafe(no_mangle)]
+pub extern "C" fn harness_test_plugin_observed() -> u32 {
+    OBSERVED.load(Ordering::Relaxed)
+}
+
 /// A type's size as the contract's `u32`. The contract's structs are a few
 /// dozen bytes, so the fallback is unreachable; it is `u32::MAX` so that a
 /// wrong size fails a check instead of panicking.
@@ -884,7 +909,7 @@ unsafe fn args<'a, T>(call: *mut RvCall) -> Result<&'a T, RvStatus> {
     Ok(unsafe { &*args })
 }
 
-/// The fixture's Plugin entry point, speaking contract 0.13.
+/// The fixture's Plugin entry point, speaking contract 0.14.
 ///
 /// # Safety
 /// `call` must point to a valid `RvCall` made as the C contract requires:
@@ -917,7 +942,12 @@ pub unsafe extern "C" fn runvil_plugin(call: *mut RvCall) -> RvStatus {
     let verb = request.verb;
     if matches!(
         verb,
-        RV_PACK_NEW | RV_PACK_DELETE | RV_PACK_RENDER | RV_TOOL_CALL | RV_TOOL_CANCEL
+        RV_PACK_NEW
+            | RV_PACK_DELETE
+            | RV_PACK_RENDER
+            | RV_PACK_OBSERVE_REPLAY
+            | RV_TOOL_CALL
+            | RV_TOOL_CANCEL
     ) {
         // SAFETY: non-null handles are the live allocations of the indicated kind.
         let Some(run) = (unsafe { request.plugin_run.cast::<Scope>().as_ref() }) else {
@@ -944,6 +974,7 @@ pub unsafe extern "C" fn runvil_plugin(call: *mut RvCall) -> RvStatus {
             RV_PACK_NEW => pack_new(call),
             RV_PACK_DELETE => pack_delete(call),
             RV_PACK_RENDER => pack_render(call),
+            RV_PACK_OBSERVE_REPLAY => observe_replay(call),
             RV_PACK_HELP => pack_help(call),
             RV_TOOL_CALL => tool_call(call),
             RV_TOOL_CANCEL => tool_cancel(call),
@@ -1149,8 +1180,13 @@ fn tool_json(
     } else {
         ""
     };
+    let observe = if name == STEPS {
+        r#","observe_replay":true"#
+    } else {
+        ""
+    };
     format!(
-        r#"{{"name":"{name}"{wire},"description":"{description}","input_schema":{input_schema}{changes}}}"#
+        r#"{{"name":"{name}"{wire},"description":"{description}","input_schema":{input_schema}{changes}{observe}}}"#
     )
 }
 
@@ -1364,6 +1400,46 @@ unsafe fn shape(args: &RvPackRenderArgs, offered: &[RvToolInfo]) -> RvStatus {
     };
     // SAFETY: as above.
     unsafe { (args.add_tool)(args.ctx, &raw const lite) }
+}
+
+/// Restore a successful `steps` call only if its receipt matches. A failure
+/// or dropped call leaves the fixture unchanged.
+///
+/// # Safety
+/// The loader lends the record and all its pointers for this call only.
+#[expect(
+    unsafe_code,
+    reason = "reads C ABI pointers and calls the refusal callback"
+)]
+unsafe fn observe_replay(call: *mut RvCall) -> RvStatus {
+    // SAFETY: the loader supplied this verb's argument block.
+    let args = match unsafe { args::<RvPackObserveReplayArgs>(call) } {
+        Ok(args) => args,
+        Err(status) => return status,
+    };
+    // SAFETY: the tool name is borrowed for this call.
+    if unsafe { text(args.tool) } != STEPS {
+        return RV_ERR_MISUSE;
+    }
+    if args.result.is_null() {
+        return RV_OK;
+    }
+    // SAFETY: a non-null result starts with the size field.
+    if unsafe { args.result.cast::<u32>().read() } < size_of_u32::<RvToolResult>() {
+        return RV_ERR_UNSUPPORTED;
+    }
+    // SAFETY: the size covers the entire borrowed result.
+    let result = unsafe { &*args.result };
+    if result.kind >= 2 {
+        return RV_OK;
+    }
+    // SAFETY: the loader keeps the result text valid until this verb returns.
+    if result.kind != RV_RESULT_TRUSTED || unsafe { text(result.text) } != "3 steps" {
+        // SAFETY: the callback belongs to the current observation on this thread.
+        return unsafe { (args.refuse)(args.ctx, rv_str("unexpected steps receipt")) };
+    }
+    OBSERVED.fetch_add(1, Ordering::Relaxed);
+    RV_OK
 }
 
 /// Handles `RV_PACK_DELETE`: frees the instance `RV_PACK_NEW` set.

@@ -137,6 +137,7 @@ auto runvil::plugin::PackDescriptor: Freeze, RefUnwindSafe, Send, Sync, Unpin, U
 auto runvil::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::prompt::Frontmatter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::prompt::RoleRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -276,6 +277,7 @@ derives runvil::plugin::PackDescriptor: Clone, Debug
 derives runvil::plugin::PackInfo: Clone, Copy, Debug
 derives runvil::plugin::PackRegistry: Debug, Default
 derives runvil::plugin::RenderContext: Debug
+derives runvil::plugin::ReplayCall: Clone, Copy, Debug
 derives runvil::plugin::ToolContext: Debug
 derives runvil::prompt::Frontmatter: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil::prompt::RoleRequirements: Clone, Copy, Debug, Deserialize, Eq, PartialEq
@@ -461,6 +463,7 @@ pub fn runvil::Host::parse_with(&self, finder: &dyn runvil::PromptFinder, name: 
 pub fn runvil::Host::plugin_reports(&self) -> &[runvil::harness::PluginReport]
 pub fn runvil::HostBuilder::build(self) -> alloc::sync::Arc<runvil::Host>
 pub fn runvil::HostBuilder::build_selected(self, settings: &alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>) -> core::result::Result<alloc::sync::Arc<runvil::Host>, runvil::Error>
+pub fn runvil::HostBuilder::build_with_settings(self, settings: impl core::ops::function::Fn(&runvil::harness::Plugin) -> core::option::Option<serde_json::value::Value>) -> alloc::sync::Arc<runvil::Host>
 pub fn runvil::HostBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> runvil::HostBuilder
 pub fn runvil::HostBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> runvil::HostBuilder
 pub fn runvil::HostBuilder::with_plugin_file(self, path: impl core::convert::Into<std::path::PathBuf>) -> runvil::HostBuilder
@@ -521,6 +524,7 @@ pub fn runvil::ToolInfo::input_schema(&self) -> &serde_json::value::Value
 pub fn runvil::ToolInfo::model_only_call(&self) -> bool
 pub fn runvil::ToolInfo::name(&self) -> &str
 pub fn runvil::ToolInfo::new(name: impl core::convert::Into<alloc::string::String>, description: impl core::convert::Into<alloc::string::String>, input_schema: serde_json::value::Value) -> runvil::ToolInfo
+pub fn runvil::ToolInfo::observe_replay(&self) -> bool
 pub fn runvil::ToolInfo::open_world_hint(&self) -> core::option::Option<bool>
 pub fn runvil::ToolInfo::output_schema(&self) -> core::option::Option<&serde_json::value::Value>
 pub fn runvil::ToolInfo::pack(&self) -> core::option::Option<&str>
@@ -537,6 +541,7 @@ pub fn runvil::ToolInfo::with_destructive_hint(self, hint: core::option::Option<
 pub fn runvil::ToolInfo::with_idempotent_hint(self, hint: core::option::Option<bool>) -> Self
 pub fn runvil::ToolInfo::with_input_schema(self, input_schema: serde_json::value::Value) -> Self
 pub fn runvil::ToolInfo::with_model_only_call(self, model_only: bool) -> Self
+pub fn runvil::ToolInfo::with_observe_replay(self, observe: bool) -> Self
 pub fn runvil::ToolInfo::with_open_world_hint(self, hint: core::option::Option<bool>) -> Self
 pub fn runvil::ToolInfo::with_output_schema(self, output_schema: serde_json::value::Value) -> Self
 pub fn runvil::ToolInfo::with_pack(self, pack: impl core::convert::Into<alloc::string::String>) -> Self
@@ -794,6 +799,7 @@ pub fn runvil::packs::PackRef::vendor(&self) -> &str
 pub fn runvil::plugin::Pack::call<'a>(&'a self, cx: runvil::plugin::ToolContext<'a>, args: serde_json::value::Value) -> runvil::BoxFuture<'a, core::result::Result<runvil::ToolOutput, runvil::Error>>
 pub fn runvil::plugin::Pack::catalog_metadata(&self) -> serde_json::value::Value { .. }
 pub fn runvil::plugin::Pack::native_prelude(&self) -> core::option::Option<runvil::plugin::NativePrelude> { .. }
+pub fn runvil::plugin::Pack::observe_replay(&self, call: runvil::plugin::ReplayCall<'_>) -> core::result::Result<(), runvil::Error> { .. }
 pub fn runvil::plugin::Pack::ready(&self) -> runvil::BoxFuture<'_, core::result::Result<(), runvil::Error>> { .. }
 pub fn runvil::plugin::Pack::render<'a>(&'a self, _cx: runvil::plugin::RenderContext<'a>, offered: alloc::vec::Vec<runvil::ToolInfo>) -> runvil::BoxFuture<'a, core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error>> { .. }
 pub fn runvil::plugin::Pack::tools(&self) -> alloc::vec::Vec<runvil::ToolInfo>
@@ -1045,6 +1051,7 @@ pub runvil::ToolInfo::idempotent_hint: core::option::Option<bool>
 pub runvil::ToolInfo::input_schema: serde_json::value::Value
 pub runvil::ToolInfo::model_only_call: bool
 pub runvil::ToolInfo::name: alloc::string::String
+pub runvil::ToolInfo::observe_replay: bool
 pub runvil::ToolInfo::open_world_hint: core::option::Option<bool>
 pub runvil::ToolInfo::output_schema: core::option::Option<serde_json::value::Value>
 pub runvil::ToolInfo::pack: core::option::Option<alloc::string::String>
@@ -1555,6 +1562,11 @@ pub runvil::plugin::PackInfo::help: core::option::Option<&'static str>
 pub runvil::plugin::PackInfo::prelude: core::option::Option<&'static str>
 pub runvil::plugin::RenderContext::entry: &'a str
 pub runvil::plugin::RenderContext::model: &'a runvil::model::ModelInfo
+pub runvil::plugin::ReplayCall::args: &'a serde_json::value::Value
+pub runvil::plugin::ReplayCall::model: core::option::Option<&'a runvil::model::ModelInfo>
+pub runvil::plugin::ReplayCall::origin: &'a runvil::effect::ToolCallOrigin
+pub runvil::plugin::ReplayCall::result: core::option::Option<&'a core::result::Result<runvil::ToolOutput, runvil::Error>>
+pub runvil::plugin::ReplayCall::tool: &'a runvil::ToolId
 pub runvil::vfs::Entry::description: core::option::Option<alloc::string::String>
 pub runvil::vfs::Entry::name: alloc::string::String
 pub runvil::vfs::Entry::stat: runvil::vfs::Stat
@@ -1787,6 +1799,7 @@ pub struct runvil::packs::PackRef { /* private fields */ }
 pub struct runvil::plugin::NativePrelude(/* private fields */)
 pub struct runvil::plugin::PackDescriptor { .. }
 pub struct runvil::plugin::PackRegistry { /* private fields */ }
+pub struct runvil::plugin::ReplayCall<'a> { .. }
 pub struct runvil::plugin::ToolContext<'a> { /* private fields */ }
 pub struct runvil::prompt::Frontmatter { /* private fields */ }
 pub struct runvil::prompt::RoleRequirements { /* private fields */ }

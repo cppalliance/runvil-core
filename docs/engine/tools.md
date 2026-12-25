@@ -4,6 +4,8 @@ A Pack can prepare a catalog for one run. A static offer removes the same tool f
 
 Use `tools.call` to run a tool from Lua. Use `tools.offer` to let the model decide when to call it.
 
+With `uses: [rag]`, `rag.query("sources", question)` makes one `tools.call("rag/query", {index="sources", query=question})`. Use `tools.offer("rag/query")` before the loop when the model may search freely. For a citation check, query from Lua with a specific document ID and keep the writes private. Inspect `runvil doc rag/query` for the installed schema. The `observe-replay` help flag identifies tools whose Pack receives a completed historical call to rebuild private state.
+
 ## Direct calls
 
 `tools.call(id_or_tool [, args_table])` invokes a catalog or section-local tool without an offer. Arguments default to `{}`. Catalog calls return text or decoded JSON for `structured_output = true`. A tool error raises with `err.kind = "tool"`. Check the tool's output format too. For example, `web/fetch` can return an HTTP error as ordinary text.

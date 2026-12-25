@@ -66,6 +66,9 @@ pub struct ToolInfo {
     /// Whether calls to this tool keep running past a cooperative stop signal.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub survives_stop: bool,
+    /// Whether the owning Pack must observe each recorded answer on replay.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub observe_replay: bool,
     /// Whether the tool inspects or discloses deferred tool definitions.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub describes_tools: bool,
@@ -101,6 +104,7 @@ impl ToolInfo {
             open_world_hint: None,
             structured_output: false,
             survives_stop: false,
+            observe_replay: false,
             describes_tools: false,
             model_only_call: false,
             changes_files: false,
@@ -188,6 +192,13 @@ impl ToolInfo {
     #[must_use]
     pub fn with_survives_stop(mut self, survives: bool) -> Self {
         self.survives_stop = survives;
+        self
+    }
+
+    /// Sets whether the Pack must restore its state from recorded answers.
+    #[must_use]
+    pub fn with_observe_replay(mut self, observe: bool) -> Self {
+        self.observe_replay = observe;
         self
     }
 
@@ -290,6 +301,12 @@ impl ToolInfo {
         self.survives_stop
     }
 
+    /// Returns whether the Pack must observe recorded answers during replay.
+    #[must_use]
+    pub fn observe_replay(&self) -> bool {
+        self.observe_replay
+    }
+
     /// Returns whether the tool inspects or discloses deferred tool definitions.
     #[must_use]
     pub fn describes_tools(&self) -> bool {
@@ -374,6 +391,7 @@ mod tests {
         assert_eq!(tool.open_world_hint(), None);
         assert!(!tool.structured_output());
         assert!(!tool.survives_stop());
+        assert!(!tool.observe_replay());
         assert!(!tool.describes_tools());
         assert!(!tool.model_only_call());
         assert!(!tool.changes_files());
@@ -398,6 +416,7 @@ mod tests {
             .with_open_world_hint(Some(true))
             .with_structured_output(true)
             .with_survives_stop(true)
+            .with_observe_replay(true)
             .with_describes_tools(true)
             .with_model_only_call(true)
             .with_changes_files(true);
@@ -415,6 +434,7 @@ mod tests {
         assert_eq!(tool.open_world_hint(), Some(true));
         assert!(tool.structured_output());
         assert!(tool.survives_stop());
+        assert!(tool.observe_replay());
         assert!(tool.describes_tools());
         assert!(tool.model_only_call());
         assert!(tool.changes_files());
@@ -452,6 +472,7 @@ mod tests {
             .with_open_world_hint(Some(false))
             .with_structured_output(true)
             .with_survives_stop(true)
+            .with_observe_replay(true)
             .with_describes_tools(true)
             .with_model_only_call(true)
             .with_changes_files(true);
@@ -460,6 +481,7 @@ mod tests {
         assert_eq!(value["read_only_hint"], json!(false));
         assert_eq!(value["open_world_hint"], json!(false));
         assert_eq!(value["changes_files"], json!(true));
+        assert_eq!(value["observe_replay"], json!(true));
 
         let encoded = serde_json::to_string(&tool).expect("populated ToolInfo encodes");
         let decoded: ToolInfo =
