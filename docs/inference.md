@@ -1,8 +1,10 @@
-# One model turn, direct or through the Gateway
+# One model turn through a provider endpoint
 
 Use `runvil-client` on its own for model calls. The caller chooses a model, offers tools and authorizes local work. `infer` translates the request, handles streaming and returns a validated turn. The [Harness](../crates-client/harness-client/README.md) uses this same API to run prompts.
 
 ## Ask a question
+
+Use Anthropic Messages, Gemini or OpenAI Chat Completions. For a compatible server, configure an `Endpoint` with `Dialect::OpenAi` and the API root, such as `http://127.0.0.1:8081/v1`. The client appends `/chat/completions` for inference.
 
 Given a configured endpoint and its upstream model name, use the client's exact ID. `ModelId` rejects blank model names and control characters. It preserves spaces in a nonblank name. Options control sampling, output length and thinking. The request selects the model once.
 
@@ -89,13 +91,9 @@ Wait for `infer` to succeed before acting, even if an argument fragment parses o
 
 A `RateLimited` error can reach you immediately if the provider asks you to wait longer than 65 seconds. A hard quota, including a zero limit, gives `QuotaExhausted` even when the provider also suggests a short retry delay.
 
-Clone a `GatewayClient` to share rate limits by model name. Keep one `BrokerPool` across runs to share direct limits by service, port and credential, including across different models. A 429, 503 or 529 can delay sibling requests even if the rejection body exceeds the size cap, times out or you cancel the read. The clients apply the delay from the headers as soon as they arrive.
+Keep one `BrokerPool` across runs to share direct limits by service, port and credential, including across different models. A 429, 503 or 529 can delay sibling requests even if the rejection body exceeds the size cap, times out or you cancel the read. The clients apply the delay from the headers as soon as they arrive.
 
-## Continue a tool turn on either route
-
-For a fresh Gateway conversation, set `RUNVIL_GATEWAY_URL` to the API root including `/v1` and `RUNVIL_GATEWAY_API_KEY` to the Gateway key (optional on loopback). Use `Gateway::find_env()?.client()` and `ModelId::gateway(name)?` with a public name from the inference catalog, `client.models().await?`. Pass those in place of the direct client and its ID. The loop stays the same.
-
-Gateway discovery uses `GET /v1/models`. Use `client.fetch_models().await?` for the full listing, including entries that omit `context` or `thinking`. The `InferenceBroker::models` catalog skips entries that omit `context`, even if marked `chat`. For each remaining entry it requires a positive `context` and an explicit `thinking` mode. Inference uses `POST /v1/infer`.
+## Continue a tool turn
 
 This example allows one local operation with empty arguments. Start `history` with `vec![Message::user("Which build is running?")]` and offer a `ToolDefinition` named `build_id` with an empty-object input schema. Call `step` again with the same history and tools when it returns `None`, up to the application's round limit.
 
@@ -139,51 +137,3 @@ Use `session.recorded_models()?` to choose setup. `Some` means the journal can r
 The journal saves models before the first record. A resume at record zero can fall on either side of that save. `session.replayed().await` reports whether the recorded entries and stops matched. An empty prefix with no stops settles even before startup.
 
 Implement `runvil::harness::LiveServices::resolve_broker(&ModelId)` to check the saved deployment and return the actual `Arc<dyn InferenceBroker>` for that ID. The Harness waits for replay and binding before resolving a live round. Recorded answers, stops and replay mismatches skip lookup. Failure or cancellation during lookup prevents inference. See [journal setup](../decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
-
-## Gateway wire contract
-
-Use `runvil_client::gateway_protocol` for both ends. Send `POST /v1/infer` with `Content-Type: application/json`, `Accept: text/event-stream` and, for a keyed Gateway, `Authorization: Bearer <key>`. The request and **each** SSE frame have a top-level `version` equal to the string `"1"`. The request fields are inline:
-
-```json
-{
-  "version": "1",
-  "model": "assistant",
-  "messages": [{"role": "user", "blocks": [{"type": "text", "text": "Which build is running?"}]}],
-  "tools": [{"name": "build_id", "description": "Read the build version", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}}],
-  "options": {"temperature": 0.0, "max_tokens": 512, "thinking": {"type": "disabled"}}
-}
-```
-
-- `model` is the public catalog name. `encode_request` requires a Gateway ID. Bound the body before `decode_request`, authorize the selector, then use `request.with_model(deployment_id)?` for upstream inference. Use `reply.with_model(public_name)?` before encoding the response.
-- `messages` is ordered. Each message has `role` and nonempty `blocks`. `system`, `user` and `assistant` accept `text` with `text` and optional `citations` (objects with `url` and optional `title`). Users and assistants also accept `image` and `document` with `url`. Assistant blocks also include `reasoning` with optional `text`, `refusal` with `text`, `tool_call` and `opaque`.
-- A `tool_call` has `id`, `name`, object `arguments` and `executor` (`client` or `provider`). IDs are unique within a turn. After the assistant output, answer each client call once with a `tool` message containing a `tool_result` block: `{"type":"tool_result","call_id":"c1","content":[{"type":"text","text":"0.3.0"}],"is_error":false}`. `content` is a nonempty list of text or image parts.
-- A message or block can have `replay` with `provider`, `format` and `payload`. An `opaque` block has those fields directly. Preserve their positions and distinguish missing reasoning text from `""`. The provider checks format, placement and the 1 MiB limit per private payload.
-- Omit empty `tools` and default `options`. Each tool has a unique wire `name`, optional `description` and object `input_schema`. Options are optional individually: `temperature` from 0 to 2, positive `max_tokens`, `thinking` with `type` equal to `enabled`, `disabled` or `adaptive`, a named `effort` and positive `thinking_budget`. Resolved requests send effective options. Local catalog snapshots and the original relative selection stay with the caller.
-
-Respond with UTF-8 `text/event-stream`, even when the caller skips previews. Send zero or more `event` frames, exactly one `response` or `error` frame, then end the HTTP body. Each `data:` line below ends with a blank line, including the last.
-
-```text
-data: {"version":"1","type":"event","event":{"type":"block_delta","at":{"message":0,"block":0},"piece":{"text":"Checking."}}}
-
-data: {"version":"1","type":"event","event":{"type":"argument_delta","at":{"message":0,"block":1},"fragment":"{}"}}
-
-data: {"version":"1","type":"response","response":{"model":"assistant","output":[{"role":"assistant","blocks":[{"type":"text","text":"Checking."},{"type":"tool_call","id":"c1","name":"build_id","arguments":{},"executor":"client"}]}],"stop_reason":"tool_calls","usage":{"prompt_tokens":22,"completion_tokens":8,"total_tokens":30}}}
-
-```
-
-An error replaces the response:
-
-```text
-data: {"version":"1","type":"error","code":"empty_reply","finish_reason":"stop"}
-
-```
-
-- `event` uses zero-based positions. `message_start` has `index` and `role`, `message_end` has `index`. Block events use `at` as above: `block_start` adds `kind`, `block_delta` adds `piece` (`text` or `reasoning`), `argument_delta` adds `fragment`, and `block_end` closes the block. A `usage` event puts token counts beside `type`. Treat it as a snapshot. Count only final usage.
-- `response.model` must match the requested selector. `output` is a nonempty array of assistant messages. `stop_reason` is `"stop"`, `"tool_calls"`, `"length"`, `"content_filter"` or `{"unknown":"provider label"}`. Calls require `stop` or `tool_calls`, and `tool_calls` requires a call. Optional `usage` has the three counts shown and optional `cached_tokens` and `reasoning_tokens`.
-- `error` sends a stable model `ErrorCode` tag or `invalid_value` and optional `finish_reason`. The encoder maps other failures to `server_error`. Keep provider diagnostics, credentials, deployment details, round IDs, callbacks, timings and debug captures local.
-
-Success requires the validated final response **and clean EOF**. A missing final frame, unfinished frame, extra data frame after the response, wrong model, unknown version or broken connection fails the turn. An error frame fails immediately. The Gateway protocol uses neither a `[DONE]` marker nor a fallback to Chat Completions.
-
-## Deployment
-
-Direct Agent runs use the client in-process and can ship independently. Only Hosts selecting the optional Gateway need a server that implements `POST /v1/infer`. A server can offer `/v1/chat/completions` alongside it for other clients. Core tests the native contract against a loopback server.

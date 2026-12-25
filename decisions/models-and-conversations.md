@@ -28,7 +28,7 @@ The requirement belongs to the role even when several roles share one model. Thi
 
 ### The Harness resolves the role map once or restores it from history
 
-For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog. A `DirectClient` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `GatewayClient` fetches the Gateway's models, identified by `ModelId::gateway(name)?`. The server is part of the ID, so two endpoints can serve the same model name.
+For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog. A `DirectClient` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `Broker` lists the models selected for the run and its roles. The server is part of the ID, so two endpoints can serve the same model name.
 
 The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins. Otherwise the Harness uses `RunSetup::selected_model`, falling back to the first listed model only when the Host omitted both choices. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`. The Engine receives the resolved map and ordered `ModelCatalog`, so a prompt can route roles to distinct models and inspect `models.available()`.
 
@@ -244,9 +244,9 @@ After a compaction the loop sends the round again and leaves the round count as 
 
 ### A configured client is the broker
 
-For a direct provider, the Host builds `DirectClient::from_endpoint(endpoint, model)?` with the upstream model name. For the Gateway it builds `GatewayClient::new(endpoint, key)` or `GatewayClient::keyless(endpoint)` for a loopback Gateway that accepts keyless requests. The Host configures request limits before putting the client in an `Arc` and passes a clone to each `RunSetup::new` or `Session::setup`.
+For one model, the Host builds `DirectClient::from_endpoint(endpoint, model)?` with the upstream model name. For multiple models or roles it builds a `Broker` from `BrokerConfig`. The Host configures request limits before putting the client in an `Arc` and passes a clone to each `RunSetup::new` or `Session::setup`.
 
-`runvil-types` defines `InferenceBroker`, `OfflineBroker` and the shared request and reply types. `runvil::harness` re-exports the trait and offline broker. Both HTTP clients implement the trait in `runvil-client`, and `harness-client` re-exports the clients for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
+`runvil-types` defines `InferenceBroker`, `OfflineBroker` and the shared request and reply types. `runvil::harness` re-exports the trait and offline broker. `DirectClient` and `Broker` implement the trait in `runvil-client`, and `harness-client` re-exports them for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
 
 ### A direct model's capabilities describe its deployment
 
@@ -260,7 +260,7 @@ The endpoint uses those same facts when deciding whether to send a reasoning swi
 
 The Gemini route removes `$defs` from tool schemas. It rejects a local reference into those definitions before sending the request because the provider would receive a reference without its target. A property name or example that looks like a reference remains data.
 
-The request's `ModelId` is the only selection. The options describe how to run it, so a second model name cannot override the binding. A direct client targets an endpoint and upstream model. The Gateway resolves a public catalog name and reports that name on the reply. Both routes preserve the same conversation. A route that cannot replay it fails before contacting the provider.
+The request's `ModelId` is the only selection. The options describe how to run it, so a second model name cannot override the binding. A direct client targets an endpoint and upstream model. A route that cannot replay it fails before contacting the provider.
 
 Model names must contain a non-whitespace character and be free of control characters, so the reply can name the same model verbatim. An exact effort must name an active level. Serialization rejects an exact `highest` or `lowest` because decoding would turn it into a relative choice.
 
@@ -268,7 +268,7 @@ Model names must contain a non-whitespace character and be free of control chara
 
 ### Previews are for display, and only a finished reply permits dispatch
 
-An optional callback receives indexed previews while a reply forms. Dropping the future ends callbacks. With or without a callback, each client requires its protocol's completion signal. The Gateway requires a single final response followed by the end of the stream. A broken stream fails the turn because even complete-looking arguments may be the start of a longer batch. The client never retries an accepted stream or falls back to a less expressive protocol.
+An optional callback receives indexed previews while a reply forms. Dropping the future ends callbacks. With or without a callback, the client requires the provider protocol's completion signal. A broken stream fails the turn because even complete-looking arguments may be the start of a longer batch. The client never retries an accepted stream or falls back to a less expressive protocol.
 
 The Anthropic and Gemini stream readers charge a partial UTF-8 character to the unfinished event after processing earlier event boundaries. A network chunk split cannot cause a completed event at the size limit to fail because the next character started in the same chunk.
 
@@ -280,13 +280,13 @@ The Anthropic and Gemini stream readers charge a partial UTF-8 character to the 
 
 ### The receive timeout restarts with each chunk, and the client owns the request limits
 
-By default both clients wait at most 120 seconds for the response headers and then for each next chunk, and accept at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The Host can set both limits with `with_request_limits(receive_timeout, max_response_bytes)`. The Gateway client uses these limits for model discovery as well as inference.
+By default `DirectClient` waits at most 120 seconds for the response headers and then for each next chunk, and accepts at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The Host can set both limits with `with_request_limits(receive_timeout, max_response_bytes)`. The client uses these limits for model discovery as well as inference.
 
 The timeout restarts with each chunk because a cap of 120 seconds on the whole reply would end a long thinking turn.
 
 ### The client paces concurrent rounds against provider rate limits and retries transient throttling
 
-Gateway client clones share one rate-limit record per model name. Direct brokers in a shared pool use one record per service, port and credential across models. Looking up another identity releases an unused record only after all send restrictions expire. This keeps a busy model or credential on its original budget even when many others run at once.
+Direct brokers in a shared pool use one record per service, port and credential across models. Looking up another identity releases an unused record only after all send restrictions expire. This keeps a busy model or credential on its original budget even when many others run at once.
 
 The client tracks remaining token and request budgets, reset times and a rolling 60-second prompt-token window reconciled from reported usage. Requests whose estimated tokens exceed a learned per-minute limit wait only for active tokens in the window to age out before trying.
 
@@ -302,11 +302,9 @@ A failed round is an `Error` with a model code such as `Overloaded`, `Timeout`, 
 
 Lua has these kinds because a single kind, `internal`, would cover unrelated conditions, and a model that reads a caught 503 would see `internal`.
 
-### Gateway authentication applies to discovery and inference
+### The endpoint supplies credentials for discovery and inference
 
-`GatewayClient::new` uses a `SecretString` bearer key for both model discovery and inference. `GatewayClient::keyless` omits the `Authorization` header for both. A Host that opts into `runvil_client::Gateway::find_env()` reads `RUNVIL_GATEWAY_URL` and `RUNVIL_GATEWAY_API_KEY`. This lookup accepts a missing key for a loopback URL. `Gateway::client()` builds the client with the resulting settings.
-
-The Gateway keeps the model provider's key. The client redacts its Gateway key in debug output and escapes control characters in backend errors to prevent forged log lines.
+`DirectClient` uses the endpoint's `SecretString` for both model discovery and inference. It sends a bearer token for Chat Completions, `x-api-key` for Anthropic and `x-goog-api-key` for Gemini. A keyless endpoint sends requests without authentication. The client redacts the key in debug output.
 
 The Host offers Gateway web search to contract Plugins separately through `provide_gateway_resources` for a keyed Gateway or `provide_web_search` for a keyless one. A keyed entry includes the key as plain text because the Plugin presents it to the Gateway itself ([The Harness and the Host API](harness-and-host.md)).
 

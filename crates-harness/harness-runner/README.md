@@ -17,4 +17,4 @@ For a [journaled run](../../crates/runvil-journal/README.md), pass either setup 
 
 Replay delivers recorded answers in order. Only after history permits a live round and binds its exact model does the Harness await `LiveServices::resolve_broker` for a deferred source. It calls `infer` directly on the returned broker. A lookup failure answers the round with that error. Cancellation during lookup prevents dispatch. Recorded and stopped rounds skip both operations.
 
-Deferred services also prepare live tools and renders. `RunSetup::live_services` overrides `prepare_tool` and `prepare_render` independently of the broker source. See [shared inference](../../docs/inference.md) for the caller and Gateway contracts.
+Deferred services also prepare live tools and renders. `RunSetup::live_services` overrides `prepare_tool` and `prepare_render` independently of the broker source. See [shared inference](../../docs/inference.md) for model calls, tool turns and replay.

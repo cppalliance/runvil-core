@@ -26,7 +26,7 @@ The seed is 32 bytes, and the Engine derives from it, with SHA-256, the nonce of
 
 The Engine receives each tool as a `ToolInfo`, each Pack prelude as Lua source, and each model reply as an `InferenceResponse`. `runvil-plugin`, the crate with the `Pack` trait, depends on Engine crates, and the Engine crates are independent of it. The Engine sees only a Pack's descriptors, preludes, and ids. A Pack whose tool calls the Harness performs is a catalog Pack in Engine code. The name leaves the Harness out, because Engine crates name the Harness only to assign it a responsibility.
 
-The Harness's gateway client parses SSE streams and OpenAI bodies, because the Engine is neutral about the transport.
+The provider clients parse SSE streams and response bodies, because the Engine is neutral about the transport.
 
 ## 2. Parsing a prompt
 

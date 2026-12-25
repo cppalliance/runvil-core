@@ -19,7 +19,7 @@ use tokio::time::Instant;
 pub use self::brave::{canonicalize_web_url, clean_web_url};
 use self::resource::BackendKind;
 pub use self::resource::{DEFAULT_BRAVE_BASE_URL, WEB_SEARCH_RESOURCE, WebSearchResource};
-use crate::gateway::SecretString;
+use crate::SecretString;
 use crate::retry::{MAX_RETRY_BODY_BYTES, extract_retry_delay, search_retry_delay};
 
 /// Maximum accepted `query` length in characters (Brave's documented cap).

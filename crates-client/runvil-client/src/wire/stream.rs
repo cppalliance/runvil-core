@@ -32,13 +32,13 @@ use super::parse::{SignatureField, Span, normalize, response_metadata};
 ///
 /// Use it for a body the transport decodes whole, such as the error body
 /// of a status outside the 2xx range or a JSON document like the
-/// gateway's model list. `label` names the body in limit errors (for example,
+/// provider's model list. `label` names the body in limit errors (for example,
 /// `"response body"` or `"model list body"`).
 ///
 /// `content_length` is the length the response advertises, when the
 /// transport knows it. An advertised length over `cap` fails at once,
 /// before any chunk is read. The function also counts bytes as the chunks
-/// arrive, so a gateway that omits or misstates the length still cannot
+/// arrive, so a server that omits or misstates the length still cannot
 /// force an unbounded allocation before the body is decoded.
 ///
 /// # Errors
@@ -436,7 +436,7 @@ impl StreamAccumulator {
         else {
             return Err(Error::malformed("expected a completion stream object"));
         };
-        // A mid-stream `error` envelope is how the gateway (and llama.cpp)
+        // A mid-stream `error` envelope is how servers such as llama.cpp
         // report a failure after the 200 has already been sent: the
         // completion died in flight, so it is a transport failure unless
         // the bounded, control-escaped message names a known cause.

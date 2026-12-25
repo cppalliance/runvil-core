@@ -1,6 +1,6 @@
-//! Run one model turn through a direct provider or the Runvil Gateway.
+//! Run one model turn through a provider endpoint.
 //! Use [`InferenceRequest::prompt`] for a question, or [`InferenceRequest::new`]
-//! for a conversation with tools. Both routes implement [`InferenceBroker::infer`].
+//! for a conversation with tools. Send it with [`InferenceBroker::infer`].
 //! Read [`InferenceResponse::visible_text`] for the answer. Authorize only
 //! [`InferenceResponse::pending_calls`] and use [`InferenceResponse::exchange`]
 //! to append the complete reply and its matching tool results to history.
@@ -8,9 +8,8 @@
 //! For a configured set of direct models, build a [`Broker`] from
 //! [`BrokerConfig`]. It supplies the selected model and role bindings to
 //! ordinary and journaled runs. Its catalog is local. Use [`DirectClient`]
-//! for one endpoint or explicit provider discovery, [`GatewayClient`] for
-//! a Gateway and [`OfflineBroker`] when model access is disabled. All four
-//! implement [`InferenceBroker`].
+//! for one model or explicit provider discovery and [`OfflineBroker`] when
+//! model access is disabled. All implement [`InferenceBroker`].
 //!
 //! ```text
 //! let config = BrokerConfig::new(endpoints)
@@ -19,23 +18,6 @@
 //! let broker = Arc::new(Broker::new(config)?);
 //! let setup = RunSetup::new(recorder, broker.clone(), timer);
 //! ```
-//!
-//! [`GatewayClient`] sends one round to one server URL and presents the
-//! server's shared bearer key when built with one. Inference uses
-//! `POST /v1/infer`. The optional callback receives previews while
-//! the client waits for one validated final response. A broken stream fails
-//! the round, even when the previews looked complete.
-//! Both Gateway discovery calls use `GET /v1/models`.
-//! [`GatewayClient::fetch_models`] retains sparse entries for display.
-//! [`InferenceBroker::models`] skips entries without a context window and
-//! rejects a zero window or a missing thinking mode on the remaining entries.
-//!
-//! [`Gateway`] says where a Gateway is and how to log in. A program that knows
-//! the address builds one with [`Gateway::new`]. A program configured through
-//! the environment calls [`Gateway::find_env`]. With the `discovery` feature,
-//! which is on by default, `Gateway::find` reads the file that a Gateway on
-//! this machine writes. [`Gateway::client`] makes the [`GatewayClient`] for it.
-//! [`GatewayEndpoint`] is an alias for [`BaseUrl`].
 //!
 //! [`DirectClient::from_endpoint`] selects a model on a local or cloud
 //! [`Endpoint`]. Each endpoint has an ID for routing, a shared [`ProviderSpec`]
@@ -85,11 +67,6 @@
 //!   its SHA-256 fingerprint and keeps authentication on each request.
 //! - A [`DirectClient`] sends requests without authentication when the
 //!   caller supplies a keyless [`Endpoint`].
-//! - A Gateway client sends requests without a key only when built with
-//!   [`GatewayClient::keyless`], which accepts any endpoint address,
-//!   or when [`Gateway::find_env`] finds no key for a loopback URL. A client
-//!   built with [`GatewayClient::disabled`] holds no key and sends no
-//!   requests.
 //! - Each decoder enforces the response byte cap and its protocol's terminal
 //!   signal. Validation rejects partial calls before a tool can run.
 
@@ -109,10 +86,6 @@ pub use runvil_types::{
 
 mod broker;
 mod direct;
-#[cfg(feature = "discovery")]
-mod discovery;
-mod gateway;
-pub mod gateway_protocol;
 mod pacer;
 mod pool;
 mod retry;
@@ -121,16 +94,15 @@ mod transport;
 mod wire;
 
 pub use runvil_providers::{
-    ALL_PROVIDERS, BaseUrl, Dialect, Endpoint, ProviderSpec, provider_by_name, resolve_model_slug,
+    ALL_PROVIDERS, BaseUrl, BaseUrl as GatewayEndpoint, Dialect, Endpoint, ProviderSpec,
+    SecretString, provider_by_name, resolve_model_slug,
 };
 
 pub use crate::broker::{Broker, BrokerConfig};
 pub use crate::direct::DirectClient;
-pub use crate::gateway::{Gateway, GatewayEndpoint, SecretString};
 pub use crate::pool::BrokerPool;
 pub use crate::search::{
     DEFAULT_BRAVE_BASE_URL, RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult,
     SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource, canonicalize_web_url,
     clean_web_url,
 };
-pub use crate::transport::GatewayClient;

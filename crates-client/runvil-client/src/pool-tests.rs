@@ -430,16 +430,3 @@ async fn direct_pacer_lifetimes_follow_clients_and_send_gates() {
         check_lifetimes(count, client, DirectClient::pacer).await;
     }
 }
-
-#[tokio::test(start_paused = true)]
-async fn gateway_pacer_lifetimes_follow_handles_and_send_gates() {
-    for count in [3, 80] {
-        let models = crate::pacer::ModelPacers::default();
-        check_lifetimes(
-            count,
-            |index| models.get(format!("m-{index}").into()),
-            Arc::as_ref,
-        )
-        .await;
-    }
-}

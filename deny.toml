@@ -59,13 +59,10 @@ crate = "serde_json"
 deny = ["preserve_order"]
 
 [sources]
-# Only crates.io is an allowed registry. The git sources are the C Plugin
-# contract's own repository and the Gateway client's, and Cargo.toml pins each
-# by commit.
+# Cargo.toml pins the C Plugin contract by commit.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     "https://github.com/cppalliance/runvil-plugin-api",
-    "https://github.com/cppalliance/gateway-client",
 ]

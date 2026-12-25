@@ -1,5 +1,5 @@
 //! Direct inference client speaking OpenAI, Anthropic Messages, and
-//! Google Gemini dialects without a Runvil Gateway.
+//! Google Gemini dialects.
 //!
 //! [`DirectClient`] applies HTTP limits and pacing to provider wire bytes.
 //! Each dialect validates its own terminal signal before returning a turn.
@@ -271,8 +271,8 @@ impl DirectClient {
     /// snapshot. Install the matching entry with [`Self::with_model_info`].
     ///
     /// # Errors
-    /// Returns an [`Error`] classified with the same status, retry, and body
-    /// rules as [`crate::GatewayClient::fetch_models`].
+    /// Returns an [`Error`] if the request fails, a page exceeds the configured
+    /// limits or the provider returns a malformed listing.
     pub async fn fetch_models(&self) -> Result<Vec<ModelInfo>, Error> {
         const MAX_PAGES: usize = 32;
 

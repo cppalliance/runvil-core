@@ -971,7 +971,6 @@ name = "harness-client"
 version = "0.3.0"
 dependencies = [
  "axum",
- "reqwest",
  "runvil",
  "runvil-client",
  "runvil-engine",
@@ -2166,18 +2165,14 @@ dependencies = [
  "axum",
  "bytes",
  "httpdate",
- "libc",
  "reqwest",
  "runvil-providers",
  "runvil-types",
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
- "thiserror",
  "tokio",
  "url",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

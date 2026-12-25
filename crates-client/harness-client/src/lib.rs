@@ -3,7 +3,7 @@
 //! Use [`Broker`] for configured direct models and roles. Build it once
 //! from [`BrokerConfig`] and pass the same `Arc` to ordinary and journaled
 //! runs. Both inherit its choices. [`DirectClient`] is for one model or
-//! explicit discovery. [`GatewayClient`] uses a Gateway. All implement
+//! explicit provider discovery. Both implement
 //! [`runvil::harness::InferenceBroker`]. Pass the configured client in an
 //! `Arc` to [`runvil::RunSetup::new`]. Clone the `Arc` to share the same
 //! connection pool and rate limits across runs.
@@ -44,19 +44,12 @@
 //! }
 //! ```
 //!
-//! A direct client lists only its configured model. Gateway discovery
-//! (`GET /v1/models`) can list more models than the Harness can use.
-//! [`GatewayClient::fetch_models`] keeps sparse entries. The Gateway's
-//! [`runvil::harness::InferenceBroker::models`] skips entries without a
-//! context window and requires a positive window and a thinking mode for
-//! the rest. To choose a Gateway model instead of the first catalog entry, call
-//! [`setup.selected_model(ModelId::gateway(name)?)`](runvil::RunSetup::selected_model).
+//! A direct client lists its configured model. For a multi-model broker,
+//! choose an exact ID with [`runvil::RunSetup::selected_model`].
 //! An explicit `default` in [`runvil::RunSetup::role_models`] takes precedence.
 //!
 //! The Harness sends each round through [`runvil::harness::InferenceBroker::infer`].
-//! A direct client speaks the provider's protocol. A Gateway client sends a
-//! versioned request to `/v1/infer` and expects the public model selector in
-//! the final reply. [`runvil::RunSetup::streaming`] gives the Host live text
+//! [`runvil::RunSetup::streaming`] gives the Host live text
 //! and reasoning previews. Only the final reply determines which tools run.
 //!
 //! [`runvil::Harness::run`] returns recording or history errors directly.
@@ -93,10 +86,9 @@ use runvil::harness::{HostResources, Timer};
 use runvil::{BoxFuture, Error};
 pub use runvil_client::{
     ALL_PROVIDERS, BaseUrl, Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Dialect,
-    DirectClient, Endpoint, GatewayClient, GatewayEndpoint, ModelSelection, ProviderSpec,
-    RateLimit, SafeSearch, SearchFreshness, SearchRequest, SearchResult, SearchResults,
-    SecretString, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource, provider_by_name,
-    resolve_model_slug,
+    DirectClient, Endpoint, GatewayEndpoint, ModelSelection, ProviderSpec, RateLimit, SafeSearch,
+    SearchFreshness, SearchRequest, SearchResult, SearchResults, SecretString, WEB_SEARCH_RESOURCE,
+    WebSearchClient, WebSearchResource, provider_by_name, resolve_model_slug,
 };
 use serde_json::Value;
 
@@ -134,8 +126,7 @@ fn web_search_entry(current: &impl Fn() -> Option<WebSearchResource>) -> Option<
 /// Offers `resources` everything the Gateway serves to Plugins.
 ///
 /// `current` is asked as each tool call of a Plugin starts. It returns
-/// the Gateway to use right now, as the API root and the bearer key that
-/// [`GatewayClient::new`] takes, or `None` when there is none right now,
+/// the current API root and bearer key, or `None` to skip search,
 /// which leaves the Gateway's resources out of that call. The Harness asks
 /// on the task that polls the run, so `current` returns at once.
 ///

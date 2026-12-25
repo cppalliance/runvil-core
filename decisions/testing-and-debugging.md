@@ -64,7 +64,7 @@ A public scripted broker would be test API that only the Harness's own tests use
 
 The clippy configuration bans sleeps, clock reads, timed waits, and `RandomState::new` in `runvil-engine`, `runvil-plugin`, and the internal Engine crates, tests included. The test runner, nextest, ends a hung test after three 60-second periods.
 
-The owner's rule: "my instinct tells me that no runvil test should ever sleep or be non-deterministic". The rule covers the Engine crates only, because some Gateway tests are timing-based by nature. The Engine's own determinism rules are on [The Engine](engine.md) and [Tasks and fanout](tasks-and-fanout.md).
+The owner's rule: "my instinct tells me that no runvil test should ever sleep or be non-deterministic". The rule covers the Engine crates only, because tests that use real sockets depend on real time. The Engine's own determinism rules are on [The Engine](engine.md) and [Tasks and fanout](tasks-and-fanout.md).
 
 ### Random test input uses a fixed seed, and a temp folder is named after the test and the process id
 
@@ -72,7 +72,7 @@ The owner's rule: "my instinct tells me that no runvil test should ever sleep or
 
 ### Some async tests outside the Engine crates pause tokio's clock, and tests on real sockets wait in real time
 
-Some async tests run with tokio's clock paused: in the Harness runner and the Gateway client, in Workshop, and in the Gateway. A test that uses a real socket, a subprocess, or an operating-system thread waits in real time, because paused time with real sockets fires the timeouts of the code under test early.
+Some async tests run with tokio's clock paused: including tests of the Harness runner and model client. A test that uses a real socket, a subprocess, or an operating-system thread waits in real time, because paused time with real sockets fires the timeouts of the code under test early.
 
 ### A test checks behavior, and its pass condition is a true-or-false property
 
@@ -126,4 +126,4 @@ Each of these items is still to be built.
 
 - **A CI job with the Windows symlink privilege.** A job on a Windows runner that has the privilege to create a file link. Today Windows runs skip the file-link tests of `runvil-vfs`.
 - **Retiring `tools.call_as_model`.** `tools.call_as_model` is a test hook through which a fixture section calls a tool as a model would. Today test support installs it, and the Lua shim has a function that exists only for it.
-- **The determinism rule for Harness, Gateway, and Workshop tests.** An extension to these tests of the rule that a test supplies every clock value, seed, and answer, which depends on deterministic drivers for those crates. Today the rule covers the Engine crates only.
+- **The determinism rule for Harness and client tests.** An extension to these tests of the rule that a test supplies every clock value, seed, and answer, which depends on deterministic drivers for those crates. Today the rule covers the Engine crates only.

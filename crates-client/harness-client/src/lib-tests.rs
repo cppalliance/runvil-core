@@ -6,9 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::body::Bytes;
 use axum::http::{HeaderMap, header};
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use runvil::harness::{
     BrokerSource, Delta, FindTextPrompt, HostResources, InferenceBroker, MemoryRecorder,
@@ -16,14 +15,13 @@ use runvil::harness::{
 };
 use runvil::model::ModelId;
 use runvil::{ErrorCode, ErrorFact, Harness, Host, RunSetup};
-use runvil_client::{BlockIndex, InferenceEvent, InferenceResponse, gateway_protocol};
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 use tokio::time::Instant;
 
 use super::{
-    BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectClient, Endpoint, GatewayClient, GatewayEndpoint,
-    RateLimit, SecretString, TokioTimer, WEB_SEARCH, WebSearchResource, gateway_search,
+    BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectClient, Endpoint, GatewayEndpoint, RateLimit,
+    SecretString, TokioTimer, WEB_SEARCH, WebSearchResource, gateway_search,
     provide_gateway_resources, provide_web_search, provider_by_name, web_search_entry,
 };
 use crate::test_support::{openai_body, serve};
@@ -31,34 +29,6 @@ use crate::test_support::{openai_body, serve};
 const MODEL: &str = "vendor/family/model";
 const BYTE_LIMIT: NonZeroU64 = NonZeroU64::new(512).unwrap();
 const TIMEOUT: Duration = Duration::from_secs(10);
-
-#[tokio::test]
-async fn configured_direct_client_serves_two_hosts() {
-    shared_client(ModelId::new("office", MODEL).unwrap(), |root| {
-        let endpoint = Endpoint::new(
-            "office",
-            provider_by_name("openrouter").unwrap(),
-            BaseUrl::new(root).unwrap(),
-            None,
-        )
-        .unwrap();
-        Arc::new(
-            DirectClient::from_endpoint(endpoint, MODEL)
-                .unwrap()
-                .with_context_window(NonZeroU32::new(8192).unwrap())
-                .with_request_limits(TIMEOUT, BYTE_LIMIT),
-        )
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn configured_keyless_gateway_client_serves_two_hosts() {
-    shared_client(ModelId::gateway(MODEL).unwrap(), |root| {
-        Arc::new(GatewayClient::keyless(endpoint(root)).with_request_limits(TIMEOUT, BYTE_LIMIT))
-    })
-    .await;
-}
 
 fn chat(setup: RunSetup, text: &str, pieces: &Arc<Mutex<Vec<Delta>>>) -> Harness {
     let source = format!(
@@ -78,86 +48,54 @@ fn chat(setup: RunSetup, text: &str, pieces: &Arc<Mutex<Vec<Delta>>>) -> Harness
     )
 }
 
-fn gateway_body(reply: &str) -> String {
-    let mut body = String::new();
-    for text in [reply, "!"] {
-        let event = InferenceEvent::BlockDelta {
-            at: BlockIndex {
-                message: 0,
-                block: 0,
-            },
-            piece: Delta::Text(text.into()),
-        };
-        body.push_str(&gateway_protocol::event(&event).unwrap());
-    }
-    let response = InferenceResponse::text(MODEL, format!("{reply}!")).unwrap();
-    body.push_str(&gateway_protocol::response(&response).unwrap());
-    body
-}
-
-fn request_text(gateway: bool, body: &[u8]) -> String {
-    if gateway {
-        let request = gateway_protocol::decode_request(body).unwrap();
-        assert_eq!(request.model(), &ModelId::gateway(MODEL).unwrap());
-        request.messages().last().unwrap().visible_text()
-    } else {
-        let body: Value = serde_json::from_slice(body).unwrap();
-        assert_eq!(body["model"], MODEL);
-        body["messages"].as_array().unwrap().last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    }
-}
-
-async fn shared_client(model: ModelId, configure: impl FnOnce(&str) -> Arc<dyn InferenceBroker>) {
+#[tokio::test]
+async fn configured_direct_client_serves_two_hosts() {
+    let model = ModelId::new("office", MODEL).unwrap();
     let pending = Arc::new(Barrier::new(3));
     let release = Arc::new(Notify::new());
-    let gateway = model.server() == ModelId::GATEWAY;
-    let route = if gateway {
-        "/v1/infer"
-    } else {
-        "/v1/chat/completions"
-    };
-    let app = Router::new()
-        .route(
-            "/v1/models",
-            get(|headers: HeaderMap| async move {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post({
+            let pending = Arc::clone(&pending);
+            let release = Arc::clone(&release);
+            move |headers: HeaderMap, Json(body): Json<Value>| async move {
                 assert!(!headers.contains_key("authorization"));
-                Json(json!({"data": [{"id": MODEL, "context": 8192, "thinking": "never"}]}))
-            }),
-        )
-        .route(
-            route,
-            post({
-                let pending = Arc::clone(&pending);
-                let release = Arc::clone(&release);
-                move |headers: HeaderMap, body: Bytes| async move {
-                    assert!(!headers.contains_key("authorization"));
-                    let text = request_text(gateway, &body);
-                    let reply = match text.as_str() {
-                        "large" => "x".repeat(513),
-                        "hold" => {
-                            pending.wait().await;
-                            std::future::pending().await
-                        }
-                        "right" => {
-                            pending.wait().await;
-                            release.notified().await;
-                            text
-                        }
-                        _ => text,
-                    };
-                    let stream = if gateway {
-                        gateway_body(&reply)
-                    } else {
-                        openai_body(MODEL, &[&reply, "!"])
-                    };
-                    ([(header::CONTENT_TYPE, "text/event-stream")], stream)
-                }
-            }),
-        );
-    let client = configure(&serve(app).await);
+                assert_eq!(body["model"], MODEL);
+                let text = body["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let reply = match text.as_str() {
+                    "large" => "x".repeat(513),
+                    "hold" => {
+                        pending.wait().await;
+                        std::future::pending().await
+                    }
+                    "right" => {
+                        pending.wait().await;
+                        release.notified().await;
+                        text
+                    }
+                    _ => text,
+                };
+                let stream = openai_body(MODEL, &[&reply, "!"]);
+                ([(header::CONTENT_TYPE, "text/event-stream")], stream)
+            }
+        }),
+    );
+    let endpoint = Endpoint::new(
+        "office",
+        provider_by_name("openrouter").unwrap(),
+        BaseUrl::new(&serve(app).await).unwrap(),
+        None,
+    )
+    .unwrap();
+    let client: Arc<dyn InferenceBroker> = Arc::new(
+        DirectClient::from_endpoint(endpoint, MODEL)
+            .unwrap()
+            .with_context_window(NonZeroU32::new(8192).unwrap())
+            .with_request_limits(TIMEOUT, BYTE_LIMIT),
+    );
     assert!(client.supports_streaming());
     let [limited, left, right] = std::array::from_fn(|_| {
         let setup = RunSetup::new(

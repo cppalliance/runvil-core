@@ -186,18 +186,21 @@ impl BaseUrl {
         let parsed = Url::parse(trimmed).map_err(|error| {
             Error::setup(
                 "invalid_config",
-                format!("gateway URL is not a valid URL: {error}"),
+                format!("base URL is not a valid URL: {error}"),
             )
         })?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(Error::setup(
                 "invalid_config",
-                "gateway URL must use the http or https scheme",
+                "base URL must use the http or https scheme",
             ));
         }
         let loopback = match parsed.host() {
             None | Some(Host::Domain("")) => {
-                return Err(Error::setup("invalid_config", "gateway URL names no host"));
+                return Err(Error::setup(
+                    "invalid_config",
+                    "base URL requires a server name or address",
+                ));
             }
             // The parser lowercases HTTP(S) domain names, including `LOCALHOST`.
             Some(Host::Domain(domain)) => domain == "localhost",
@@ -207,13 +210,13 @@ impl BaseUrl {
         if !parsed.username().is_empty() || parsed.password().is_some() {
             return Err(Error::setup(
                 "invalid_config",
-                "gateway URL must not embed credentials (user:pass@)",
+                "base URL must not embed credentials (user:pass@)",
             ));
         }
         if parsed.query().is_some() || parsed.fragment().is_some() {
             return Err(Error::setup(
                 "invalid_config",
-                "gateway URL must not include a query or fragment",
+                "base URL must not include a query or fragment",
             ));
         }
         // Trim in place so request paths join cleanly without a second allocation.
@@ -307,8 +310,35 @@ mod tests {
     }
 
     #[test]
+    fn base_url_validates_the_scheme_and_address() {
+        for input in ["", "http://", "ftp://example.com/v1"] {
+            let error = BaseUrl::new(input).expect_err("invalid base URL");
+            assert_eq!(error.code, ErrorCode::InvalidValue);
+            assert_eq!(error.facts[&ErrorFact::Reason], "invalid_config");
+            assert_eq!(error.message, error.prose);
+        }
+        let error = BaseUrl::new("not a url").expect_err("malformed URL");
+        assert_eq!(
+            error.message,
+            format!(
+                "base URL is not a valid URL: {}",
+                url::ParseError::RelativeUrlWithoutBase
+            )
+        );
+        for address in ["127.0.0.1", "[::1]"] {
+            let root = format!("http://{address}:8081/v1");
+            let url = BaseUrl::new(&format!("  {root}/  ")).unwrap();
+            assert!(url.is_loopback());
+            assert_eq!(url.url(), root);
+        }
+    }
+
+    #[test]
     fn rejected_urls_keep_credentials_out_of_diagnostics() {
         for url in [
+            "not a URL private-key",
+            "ftp://user:private-key@example.com",
+            "https://private-key@example.com",
             "https://user:private-key@example.com",
             "https://example.com?key=private-key",
             "https://example.com#private-key",
@@ -335,6 +365,12 @@ mod tests {
             "<redacted> SecretString(<redacted>)"
         );
         let error = SecretString::new("").expect_err("empty key");
+        assert_eq!(error.code, ErrorCode::InvalidValue);
         assert_eq!(error.facts[&ErrorFact::Reason], "empty_secret");
+        assert_eq!(error.message, "secret must not be empty");
+        assert_eq!(
+            error.prose,
+            "The secret is empty. Supply a non-empty secret."
+        );
     }
 }

@@ -5,8 +5,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axum::body::Bytes;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use harness_client::TokioTimer;
 use runvil::event::Event;
@@ -15,13 +14,11 @@ use runvil::harness::{
 };
 use runvil::model::ModelId;
 use runvil::{BoxFuture, Error, Harness, Host, RunSetup};
-use runvil_client::gateway_protocol::{decode_request, error, event, response};
-use runvil_client::{Dialect, DirectClient, GatewayClient, GatewayEndpoint, SecretString};
+use runvil_client::{Dialect, DirectClient, SecretString};
 use runvil_journal::{ForkPoint, Journal, Launch, RecordObserver, RunStatus, StopCondition};
 use serde_json::{Value, json};
 
 const MODEL: &str = "claude-sonnet-4-5";
-const SELECTOR: &str = "writer";
 const PROMPT: &str = "version.md";
 const SOURCE: &str = r#"---
 name: version
@@ -189,46 +186,6 @@ fn direct(root: &str) -> DirectClient {
     .unwrap()
 }
 
-async fn gateway(client: DirectClient) -> GatewayClient {
-    let app = Router::new()
-        .route(
-            "/v1/models",
-            get(|| async {
-                Json(json!({"data":[{
-                    "id":SELECTOR, "context":200_000, "thinking":"switchable", "provider":"anthropic"
-                }]}))
-            }),
-        )
-        .route(
-            "/v1/infer",
-            post(move |body: Bytes| async move {
-                let request = decode_request(&body).unwrap();
-                assert_eq!(request.model(), &ModelId::gateway(SELECTOR).unwrap());
-                let request = request.with_model(client.model_id().clone()).unwrap();
-                let frames = Arc::new(Mutex::new(String::new()));
-                let sink = frames.clone();
-                let reply = client
-                    .infer(
-                        request,
-                        Some(Arc::new(move |preview| {
-                            sink.lock().unwrap().push_str(&event(&preview).unwrap());
-                        })),
-                    )
-                    .await
-                    .and_then(|reply| reply.with_model(SELECTOR));
-                let terminal = match reply {
-                    Ok(reply) => response(&reply),
-                    Err(failure) => error(&failure),
-                }
-                .unwrap();
-                let mut stream = std::mem::take(&mut *frames.lock().unwrap());
-                stream.push_str(&terminal);
-                (SSE, stream)
-            }),
-        );
-    GatewayClient::keyless(GatewayEndpoint::new(&serve(app).await).unwrap())
-}
-
 fn program(setup: RunSetup) -> Harness {
     let host = Host::builder(FindTextPrompt::new(PROMPT, SOURCE)).build();
     let prompt = host.parse(PROMPT).unwrap();
@@ -255,38 +212,19 @@ async fn finish(mut setup: RunSetup, streaming: bool, expected: &[&str]) -> RunI
     report.run_id
 }
 
-async fn uninterrupted(broker: Arc<dyn InferenceBroker>, model: ModelId, streaming: bool) {
-    let setup = RunSetup::new(
-        Arc::new(MemoryRecorder::new()),
-        broker,
-        Arc::new(TokioTimer),
-    )
-    .selected_model(model);
-    finish(setup, streaming, &["I'll check VERSION.", "Version 1.2.3."]).await;
-}
-
 #[tokio::test]
 async fn direct_preserves_the_signed_exchange() {
     for streaming in [false, true] {
         let native = Arc::new(Anthropic::default());
         let client = direct(&native.start().await);
         let model = client.model_id().clone();
-        uninterrupted(Arc::new(client), model, streaming).await;
-        native.check();
-    }
-}
-
-#[tokio::test]
-async fn gateway_preserves_the_signed_exchange() {
-    for streaming in [false, true] {
-        let native = Arc::new(Anthropic::default());
-        let client = gateway(direct(&native.start().await)).await;
-        uninterrupted(
+        let setup = RunSetup::new(
+            Arc::new(MemoryRecorder::new()),
             Arc::new(client),
-            ModelId::gateway(SELECTOR).unwrap(),
-            streaming,
+            Arc::new(TokioTimer),
         )
-        .await;
+        .selected_model(model);
+        finish(setup, streaming, &["I'll check VERSION.", "Version 1.2.3."]).await;
         native.check();
     }
 }

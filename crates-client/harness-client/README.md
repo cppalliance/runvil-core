@@ -28,7 +28,7 @@ On a key or role change, `broker.reconfigured(config)?` prepares a replacement. 
 
 HTTP 401 and 403 set the error reason to `provider_rejected_key`, with the key variable in `Name` and the selector in `Path`. Correct the credential for subsequent runs. A live failure may follow tools that already changed data.
 
-## Choose a client
+## Configure a single model
 
 For a direct connection, give `DirectClient::from_endpoint` an `Endpoint` and the upstream model name. The endpoint supplies the routing ID, provider, API root and optional key. For a built-in provider at its usual address, `DirectClient::from_slug("provider/model", key)?` takes a provider slug and a `SecretString`.
 
@@ -43,13 +43,9 @@ let broker = Arc::new(client);
 let setup = RunSetup::new(recorder, broker.clone(), Arc::new(TokioTimer));
 ```
 
-For a Gateway, use `GatewayClient::new(endpoint, key)` or `GatewayClient::keyless(endpoint)` for a loopback Gateway that accepts keyless requests. The API root includes `/v1`. The server must support [the inference protocol](../../docs/inference.md#gateway-wire-contract) at `POST /v1/infer`.
+`with_request_limits` takes a `Duration` and a `NonZeroU64`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. `RunSetup::streaming` receives live text and reasoning deltas with the local round. The Harness waits for `infer` to succeed before the Engine acts on any calls.
 
-Discovery uses `GET /v1/models`. `GatewayClient::fetch_models` keeps entries with sparse metadata. Select models for the Harness from `InferenceBroker::models`, which skips entries that omit `context` and requires a positive `context` and a `thinking` mode for the rest.
-
-Both clients take a `Duration` and a `NonZeroU64` in `with_request_limits`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. `RunSetup::streaming` receives live text and reasoning deltas with the local round. The Harness waits for `infer` to succeed before the Engine acts on any calls.
-
-The direct client lists one model, `broker.model_id()` in the example. The Gateway lists its catalog. To pick a Gateway model, call `setup.selected_model(ModelId::gateway(name)?)` with `runvil::model::ModelId`. The Harness resolves each explicit `role_models` binding by exact ID. For `default` it uses the explicit binding first, then `selected_model`, then the first catalog entry. A missing ID fails the run only if the Harness looks it up. An explicit `default` makes the Harness skip the selected ID.
+The direct client lists one model, `broker.model_id()` in the example. For a broker with several models, use `setup.selected_model(id)` to choose an exact `runvil::model::ModelId`. The Harness resolves each explicit `role_models` binding by exact ID. For `default` it uses the explicit binding first, then `selected_model`, then the first catalog entry. A missing ID fails the run only if the Harness looks it up. An explicit `default` makes the Harness skip the selected ID.
 
 ## Test direct inference
 
@@ -59,11 +55,9 @@ The required `live` job runs [hello.md](../../prompts/hello.md) through the Harn
 cargo nextest run --locked -p harness-client --test live --run-ignored only --no-tests fail -E 'test(=a_host_runs_hello_directly_against_cheapseek)'
 ```
 
-The [Gateway tests](tests/live.rs) run separately on request against a server supporting `POST /v1/infer`. The local-and-cloud test can incur provider charges.
-
 ## Restore a run before opening connections
 
-Use `session.setup(broker.clone(), timer)?` when a broker is ready. A fresh run or a fork at record zero takes the broker's selection and discovers its catalog. `Launch.model` replaces the selected ID with a Gateway name and preserves explicit roles. For direct inference leave it unset and use the broker's selection or an exact ID on the setup.
+Use `session.setup(broker.clone(), timer)?` when a broker is ready. A fresh run or a fork at record zero takes the broker's selection and discovers its catalog. Leave `Launch.model` unset and use the broker's selection or an exact ID on the setup.
 
 On resume the journal restores the requested choices and skips `model_selection()`. If the run stopped before the journal saved the catalog, supply a ready broker so the Harness can call `models()` again. This can happen before the first record.
 

@@ -1,23 +1,23 @@
-//! Sends one question to the server that `RUNVIL_GATEWAY_URL` names, prints
-//! progress on an interactive terminal, and reports the token counts.
-//! Redirect stdout to capture just the validated answer.
-//!
-//! Set `RUNVIL_GATEWAY_URL` to the server's API root, for example
-//! `http://127.0.0.1:8081/v1`, and `RUNVIL_GATEWAY_API_KEY` to its key when it
-//! needs one. Pass the model name as the first argument.
+//! Ask an OpenAI model one question. Set `OPENAI_API_KEY` and pass the
+//! upstream model name as the first argument. Redirect stdout to capture
+//! just the validated answer.
 
 use std::io::{IsTerminal as _, stderr};
 use std::sync::Arc;
 
-use runvil_client::{Delta, EventSink, Gateway, InferenceBroker, InferenceRequest, ModelId};
+use runvil_client::{
+    Delta, DirectClient, EventSink, InferenceBroker, InferenceRequest, SecretString,
+};
 
 #[tokio::main]
-async fn main() -> Result<(), runvil_client::Error> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "default".to_owned());
-    let client = Gateway::find_env()?.client();
-    let request = InferenceRequest::prompt(ModelId::gateway(model)?, "Why is the sky blue?");
+        .ok_or("expected an OpenAI model name")?;
+    let key =
+        SecretString::new(std::env::var("OPENAI_API_KEY").map_err(|_| "set OPENAI_API_KEY")?)?;
+    let client = DirectClient::from_slug(&format!("openai/{model}"), key)?;
+    let request = InferenceRequest::prompt(client.model_id().clone(), "Why is the sky blue?");
     let interactive = stderr().is_terminal();
     let sink: Option<EventSink> = if interactive {
         Some(Arc::new(|event| {

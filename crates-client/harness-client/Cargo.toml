@@ -7,13 +7,12 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# The direct and Gateway clients implement `InferenceBroker` and are
-# re-exported here alongside the web search client and its resources.
+# Model clients and web search resources re-exported for Hosts.
 runvil-client.workspace = true
 # The one crate a Host depends on: `Timer`, `BoxFuture`, `Error`, and the
-# `HostResources` in which a Host offers the Gateway to its Plugins.
+# `HostResources` in which a Host offers web search to its Plugins.
 runvil.workspace = true
-# The entry that offers the Gateway to a Host's Plugins is JSON.
+# The entry that offers web search to a Host's Plugins is JSON.
 serde_json.workspace = true
 # The sleeps of `TokioTimer`. Non-test code spawns no task.
 tokio = { workspace = true, features = ["time"] }
@@ -21,18 +20,14 @@ tokio = { workspace = true, features = ["time"] }
 [dev-dependencies]
 # The loopback servers the client tests send rounds to.
 axum.workspace = true
-# The live test reads the Gateway's `/admin/config` settings, which the
-# client does not fetch.
-reqwest.workspace = true
 # The Engine's stepping items: the request tests step a real run to get
 # a system message and an assistant tool-call message, which have no
 # public constructor.
 runvil-engine.workspace = true
 # Exercise the same configured broker through a journaled Harness run.
 runvil-journal.workspace = true
-# The raw-socket mocks write truncated responses by hand, and the timer's
-# tests pause tokio's clock.
-tokio = { workspace = true, features = ["io-util", "test-util"] }
+# Timer tests pause tokio's clock.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

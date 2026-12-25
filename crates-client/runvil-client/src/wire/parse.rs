@@ -632,7 +632,7 @@ mod tests {
             .and_then(Value::as_str)
     }
 
-    /// Wraps one assistant message in the gateway's one-choice envelope.
+    /// Wraps one assistant message in a Chat Completions response with one choice.
     fn one_choice(message: impl Into<Value>) -> Value {
         let message = message.into();
         json!({ "choices": [{ "message": message }] })

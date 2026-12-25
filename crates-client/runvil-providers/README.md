@@ -4,7 +4,7 @@ Shared provider types, dialect translation, and Server-Sent Events framing for `
 
 - `ProviderSpec` describes a provider's defaults and wire dialect. `provider_by_name` returns the shared built-in specification. Custom providers use the same type.
 - `Endpoint` pairs a routing ID with an `Arc<ProviderSpec>`, an effective `BaseUrl` and an optional `SecretString`. Two Unsloth installations can use the same specification but different IDs and ports. In `lab/qwen3`, `lab` selects the endpoint and `qwen3` selects the upstream model.
-- `BaseUrl` validates HTTP and HTTPS API roots, strips trailing slashes, and recognizes loopback addresses. `runvil-client` also exports it as `GatewayEndpoint`.
+- `BaseUrl` validates HTTP and HTTPS API roots, strips trailing slashes, and recognizes loopback addresses.
 - `SecretString` wraps a non-empty credential. Equality compares its contents, while `Debug` and `Display` redact them. Use `expose_secret` to borrow the raw credential.
 - For an actual deployment use `Endpoint::encode_request(&info, request)`. It checks the profile and resolves effort, budgets and output limits before building the native body. `DirectClient` does this automatically. `gemini_address` selects the Gemini method and validates the model path.
 - `apply_profile` supplies pinned facts by canonical provider, API and exact model name. Verified deployment facts and local caps take precedence. The source and refresh procedure are in [profiles.rs](src/profiles.rs).

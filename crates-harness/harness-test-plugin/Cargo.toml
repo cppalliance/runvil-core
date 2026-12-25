@@ -18,7 +18,7 @@ crate-type = ["cdylib", "rlib"]
 # the built library, the Plugin contract crate for `PackRegistry::new`,
 # `libloading` to open the library the loader already holds and read its
 # counters, the Harness facade with tokio to run a prompt that calls the
-# fixture's tools, the Gateway client for the stock tokio timer that each
+# fixture's tools, `harness-client` for the stock tokio timer that each
 # test run sleeps on, and `serde_json` to read the payloads of a run's
 # records.
 [dev-dependencies]

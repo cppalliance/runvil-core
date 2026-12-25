@@ -1700,9 +1700,6 @@ impl Drop for PacerPermit<'_> {
     }
 }
 
-/// Gateway clones share one registry keyed by public model name.
-pub(crate) type ModelPacers = PacerRegistry<Arc<str>>;
-
 /// Each owner chooses the identity that shares a send budget.
 pub(crate) struct PacerRegistry<K> {
     entries: Mutex<BTreeMap<K, Arc<TokenRatePacer>>>,

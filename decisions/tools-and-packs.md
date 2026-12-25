@@ -44,7 +44,7 @@ The Engine reserves the Pack ids `adhoc`, `dynamic`, and `engine` for its own to
 
 The Engine provides `store`, `var`, `log`, and `models` in every section. A Pack provides a feature that works on something outside the run, such as the web or an MCP server.
 
-The test for a feature is whether it works on something outside the run. The store is part of the language because it is how a prompt moves data between sections and handles fanout. A Pack for budget, compaction, request shaping, or model routing would duplicate work that the Engine, the prompt's Lua, the Gateway, or the Harness owns, in that order.
+The test for a feature is whether it works on something outside the run. The store is part of the language because it is how a prompt moves data between sections and handles fanout. A Pack for budget, compaction, request shaping, or model routing would duplicate work that the Engine, the prompt's Lua, the provider client, or the Harness owns, in that order.
 
 ## 2. Requiring Packs with `uses:`
 

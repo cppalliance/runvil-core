@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::*;
-use crate::gateway::{GatewayEndpoint, SecretString};
 use crate::transport::tests::spawn_mock;
+use crate::{GatewayEndpoint, SecretString};
 
 const SECRET_KEY: &str = "bsa-secret-key-99+/=";
 

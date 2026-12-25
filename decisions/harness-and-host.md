@@ -36,7 +36,7 @@ With `KeyStore`, saving a built-in URL makes the choice explicit even when the U
 
 ### A Host can pass a configured client directly to the Harness
 
-`harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool`, `DirectClient` and `GatewayClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `BrokerConfig`. Pass `Arc::new(Broker::new(config)?)` to each setup by cloning the `Arc`. A Host can also use `DirectClient` for one model or `GatewayClient` for a Gateway.
+`harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool` and `DirectClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `BrokerConfig`. Pass `Arc::new(Broker::new(config)?)` to each setup by cloning the `Arc`. A Host can also use `DirectClient` for one model.
 
 The direct broker resolves each selector to an exact endpoint and upstream model. It rejects two deployments with the same model identity because a round could not distinguish them. It lists the configured models locally. The Host requests live discovery separately.
 
@@ -234,7 +234,7 @@ Lookup and inference belong to the same cancelable round. The Harness checks can
 
 `runvil::harness` has a stock broker, `OfflineBroker`. Its `models()` lists an empty catalog, and its `infer` fails every round with the code `Unavailable`. The Harness passes the Engine an empty role map by default. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). A run that selects any `ModelId` ends with `RequirementsUnmet`, because the list lacks the selection.
 
-The Harness exports the broker because Hosts run prompts without a model: a tool that runs a prompt whose Lua does all the work, and a Host whose Gateway is not configured yet. Each would otherwise write the same broker and import the chat vocabulary of a round to do it. The Host still passes the broker to `RunSetup::new`, so a run without a model is a choice that the Host's code states.
+The Harness exports the broker because Hosts run prompts without a model: a tool that runs a prompt whose Lua does all the work, and a Host waiting for the user to configure a provider. Each would otherwise write the same broker and import the chat vocabulary of a round to do it. The Host still passes the broker to `RunSetup::new`, so a run without a model is a choice that the Host's code states.
 
 ### A Host streams through a callback on its setup, and each Host owns its queue
 

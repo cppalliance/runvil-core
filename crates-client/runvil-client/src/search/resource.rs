@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use super::RateLimit;
-use crate::gateway::{GatewayEndpoint, SecretString};
+use crate::{GatewayEndpoint, SecretString};
 
 /// Resource key in `HostResources` naming the web search backend.
 pub const WEB_SEARCH_RESOURCE: &str = "runvil/web-search";

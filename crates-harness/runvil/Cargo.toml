@@ -18,7 +18,7 @@ runvil-plugin.workspace = true
 
 # The suite and the `run-prompt` example run a Host on tokio, as a real
 # Host does, and each of their runs sleeps on the stock tokio timer of
-# the Gateway client; the facade's own items name no tokio type.
+# `harness-client`; the facade's own items name no tokio type.
 [dev-dependencies]
 harness-client.workspace = true
 serde_json.workspace = true
