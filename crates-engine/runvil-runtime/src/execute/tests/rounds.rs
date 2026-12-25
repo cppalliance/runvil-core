@@ -6,7 +6,10 @@
 use runvil_engine_types::event::{Event, ReplyOrigin};
 use runvil_engine_types::ids::RoundId;
 use runvil_prompt::test_support::one_section;
-use runvil_types::{Completion, CompletionResult, ToolCall};
+use runvil_types::{
+    Block, BlockKind, CallMetrics, Executor, InferenceRequest, InferenceResponse, ProviderData,
+    StopReason, ToolCall, ToolResult, Usage,
+};
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
@@ -34,10 +37,21 @@ fn round(id: u64, origin: ReplyOrigin) -> Round {
 
 /// A round's answer from the test model: `result`, with `thought` as its
 /// reasoning side channel.
-fn thinking(result: CompletionResult, thought: &str) -> EffectAnswer {
-    let completion = Completion::from_result(result, "test-model")
-        .expect("a scripted result is accepted")
-        .with_reasoning_content(thought);
+fn thinking(result: Block, thought: &str) -> EffectAnswer {
+    let completion = InferenceResponse::new(
+        "test-model",
+        vec![Message::new(
+            Role::Assistant,
+            vec![
+                Block::new(BlockKind::Reasoning {
+                    text: Some(thought.to_owned()),
+                }),
+                result,
+            ],
+        )],
+        StopReason::Stop,
+    )
+    .expect("a scripted result is accepted");
     EffectAnswer::Chat(Ok(Box::new(completion)))
 }
 
@@ -78,9 +92,9 @@ fn a_rounds_thinking_reply_and_tool_call_events_hold_the_id_its_chat_effect_held
     let call = ToolCall::from_parts("call_1", "echo", json!({ "value": "hi" }))
         .expect("a scripted call is whole");
     let mut answers = vec![
-        thinking(CompletionResult::Text("a".to_owned()), "infer thought"),
-        thinking(CompletionResult::ToolCalls(vec![call]), "call thought"),
-        thinking(CompletionResult::Text("b".to_owned()), "reply thought"),
+        thinking(Block::text("a"), "infer thought"),
+        thinking(Block::tool_call(call), "call thought"),
+        thinking(Block::text("b"), "reply thought"),
     ]
     .into_iter();
     let mut issued = Vec::new();
@@ -139,18 +153,30 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
          return seen .. '|' .. messages[#messages].content",
     );
     let run = loop_scenario(prompt).offer("echo", echo_tool()).into_run();
-    let call_1 = ToolCall::from_parts("call_0", "echo", json!({ "value": "one" }))
-        .expect("call 1")
-        .with_thought_signature("c2lnXzA=");
+    let call_1 = ToolCall::from_parts("call_0", "echo", json!({ "value": "one" })).expect("call 1");
+    let signature = ProviderData {
+        provider: "gemini".into(),
+        format: "thought_signature.v1".into(),
+        payload: json!("c2lnXzA="),
+    };
     let call_2 = ToolCall::from_parts("call_1", "echo", json!({ "value": "two" })).expect("call 2");
     let mut answers = vec![
         EffectAnswer::Chat(Ok(Box::new(
-            Completion::from_result(CompletionResult::ToolCalls(vec![call_1, call_2]), "gemini")
-                .expect("round 1"),
+            InferenceResponse::new(
+                "gemini",
+                vec![Message::new(
+                    Role::Assistant,
+                    vec![
+                        Block::tool_call(call_1).with_replay(signature.clone()),
+                        Block::tool_call(call_2),
+                    ],
+                )],
+                StopReason::ToolCalls,
+            )
+            .expect("round 1"),
         ))),
         EffectAnswer::Chat(Ok(Box::new(
-            Completion::from_result(CompletionResult::Text("done".to_owned()), "gemini")
-                .expect("round 2"),
+            InferenceResponse::text("gemini", "done").expect("round 2"),
         ))),
     ]
     .into_iter();
@@ -171,10 +197,244 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
     );
     assert!(output.ends_with("|done"), "unexpected output: {output}");
     assert_eq!(chat_messages.len(), 2);
-    let round2_calls = chat_messages[1][1]
-        .tool_calls
-        .as_ref()
-        .expect("assistant tool_calls in round 2");
-    assert_eq!(round2_calls[0]["thought_signature"], "c2lnXzA=");
-    assert!(round2_calls[1].get("thought_signature").is_none());
+    let round2_calls = &chat_messages[1][1].blocks;
+    assert_eq!(round2_calls[0].replay.as_ref(), Some(&signature));
+    assert!(round2_calls[1].replay.is_none());
+}
+
+fn signed_turn() -> InferenceResponse {
+    serde_json::from_str(include_str!(
+        "../../../../../crates/runvil-types/tests/fixtures/signed-turn.json"
+    ))
+    .expect("valid signed turn")
+}
+
+#[test]
+fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits() {
+    let mut output = signed_turn().output().to_vec();
+    let mut more = Message::new(
+        Role::Assistant,
+        vec![
+            Block::new(BlockKind::Reasoning {
+                text: Some("checking".into()),
+            }),
+            Block::tool_call(
+                ToolCall::from_parts("remote", "provider_search", json!({}))
+                    .expect("valid call")
+                    .with_executor(Executor::Provider),
+            ),
+            Block::text(" Next."),
+            Block::tool_call(
+                ToolCall::from_parts("another", "read_file", json!({"path":"README"}))
+                    .expect("valid call"),
+            ),
+        ],
+    );
+    more.replay = Some(ProviderData {
+        provider: "anthropic".into(),
+        format: "item.v1".into(),
+        payload: json!("private-item"),
+    });
+    output.push(more);
+    let metrics = CallMetrics::new().with_usage(Some(Usage::new(33, 11, 44)));
+    let turn = InferenceResponse::new("claude", output.clone(), StopReason::Stop)
+        .expect("mixed turn")
+        .with_metrics(metrics.clone());
+    assert_eq!(
+        EffectAnswer::Chat(Ok(Box::new(turn.clone()))).record(),
+        json!({"Chat":{"Ok":{
+            "model":"claude", "finish_reason":"stop",
+            "reply":"I'll check VERSION. Next.", "tool_calls":["read_file","read_file"]
+        }}})
+    );
+    let gateway = ScriptedChat::new(vec![
+        ScriptedReply::Turn(Box::new(turn.clone())),
+        ScriptedReply::Turn(Box::new(turn)),
+        text("finished"),
+        text("done"),
+    ]);
+    let source = one_section(
+        r#"
+        local ran = 0
+        tools.offer(tools.adhoc({name='read_file',description='read',parameters={path='string'}}, function(args)
+            ran = ran + 1
+            assert(#messages == (ran <= 2 and 1 or 4))
+            return args.path
+        end))
+        messages:user('go', {secret='local-only'})
+        models.loop()
+        assert(ran == 4 and #messages == 8)
+        assert(messages[2].content == "I'll check VERSION. Next.")
+        assert(#messages[2].tool_calls == 2 and messages[5].tool_calls[1].id == 'toolu_7_2')
+        assert(messages[6].tool_call_id == 'toolu_7_2' and messages[7].tool_call_id == 'another_2')
+        local assistant, first, second = messages[5], messages[6], messages[7]
+        assert(not assistant.replay and not assistant.output and not assistant.blocks)
+        local fields = {}
+        for key, value in pairs(assistant) do fields[key] = value end
+        local view = json.encode(fields)
+        assert(fields.content == assistant.content and #fields.tool_calls == 2)
+        assert(not pcall(function() assistant.content = 'new' end))
+        fields.tool_calls[1].id = 'mutated'
+        for _, private in ipairs({'private-item','checking','provider_search','sig-A'}) do
+            assert(not view:find(private,1,true))
+        end
+        messages:replace(2,4, messages[2], messages[3], messages[4])
+        messages:replace(5,8)
+        messages:append(assistant):append(first):append(second)
+        messages:append({role='user',content='next',replay='forged',output='forged'})
+        models.loop()
+        return messages[#messages].content
+    "#,
+    );
+    let run = loop_scenario(source).into_run();
+    let (result, events) = drive(run, |_, effect| match effect {
+        Effect::Chat {
+            messages,
+            binding,
+            tools,
+            ..
+        } => {
+            InferenceRequest::from_binding(binding, messages.clone(), tools)
+                .expect("valid request");
+            EffectAnswer::Chat(gateway.infer_now(messages, tools, binding).map(Box::new))
+        }
+        other => panic!("only adhoc tools: {other:?}"),
+    });
+    assert_eq!(text_of(result), "done");
+    let requests = gateway.requests();
+    assert_eq!(requests.len(), 4);
+    let mut expected = vec![Message::user("go")];
+    for request in &requests[1..3] {
+        expected.extend_from_slice(&output);
+        expected.extend([
+            Message::tool("toolu_7", "VERSION"),
+            Message::tool("another", "README"),
+        ]);
+        assert_eq!(request.messages, expected);
+    }
+    expected.push(Message::user("next"));
+    assert_eq!(requests[3].messages, expected);
+    let mixed_replies: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::AssistantReply {
+                text,
+                metrics: Some(observed),
+                ..
+            } => Some((text.as_str(), observed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mixed_replies, [("I'll check VERSION. Next.", &metrics); 2]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Thinking {text, ..} if text == "checking"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn provider_only_turns_are_replayed_without_local_dispatch() {
+    let remote = ToolCall::from_parts("r", "provider_only", json!({}))
+        .expect("valid call")
+        .with_executor(Executor::Provider);
+    let response = InferenceResponse::tool_calls("m", vec![remote]).expect("provider turn");
+    let original = response.output()[0].clone();
+    let gateway = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response)), text("done")]);
+    let source = one_section(
+        "messages:user('go')
+         models.loop()
+         assert(#messages == 2 and messages[2].tool_calls == nil)
+         messages:user('again')
+         models.loop()
+         return messages[4].content",
+    );
+    let trace = loop_scenario(source).chat(&gateway).run();
+    assert_eq!(trace.text(), "done");
+    assert_eq!(
+        gateway.requests()[1].messages,
+        [Message::user("go"), original, Message::user("again")]
+    );
+}
+
+#[test]
+fn interrupted_batches_never_reach_the_handler_or_the_list() {
+    for reason in [StopReason::Length, StopReason::ContentFilter] {
+        let source = one_section(
+            "local ran = false
+             tools.offer(tools.adhoc({name='read_file',description='read'}, function() ran = true end))
+             messages:user('go')
+             local ok = pcall(models.loop)
+             assert(not ok and not ran and #messages == 1)
+             return 'refused'",
+        );
+        let mut answer = Some(InferenceResponse::new(
+            "claude",
+            signed_turn().output().to_vec(),
+            reason,
+        ));
+        let (result, events) = drive(loop_scenario(source).into_run(), |_, effect| match effect {
+            Effect::Chat { .. } => {
+                EffectAnswer::Chat(answer.take().expect("one round").map(Box::new))
+            }
+            other => panic!("an interrupted round issued {other:?}"),
+        });
+        assert_eq!(text_of(result), "refused");
+        assert!(answer.is_none());
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::AssistantToolCalls { .. }))
+        );
+    }
+}
+
+#[test]
+fn a_rogue_call_in_the_last_item_refuses_the_entire_mixed_turn() {
+    let mut output = signed_turn().output().to_vec();
+    let rogue = ToolCall::from_parts("late", "unoffered", json!({})).expect("valid call");
+    output.push(Message::new(Role::Assistant, vec![Block::tool_call(rogue)]));
+    let response =
+        InferenceResponse::new("model", output, StopReason::ToolCalls).expect("valid batch");
+    let gateway = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response))]);
+    let source = one_section(
+        "local ran = false
+         tools.offer(tools.adhoc({name='read_file',description='read'}, function() ran = true end))
+         messages:user('go')
+         local ok, err = pcall(models.loop)
+         assert(not ok and not ran and #messages == 1)
+         return err.kind",
+    );
+    let trace = loop_scenario(source).chat(&gateway).run();
+    assert_eq!(trace.text(), "out_of_scope_tool");
+}
+
+#[test]
+fn failed_tool_results_keep_the_error_flag_after_view_copy() {
+    let gateway = ScriptedChat::new(vec![
+        ScriptedReply::Turn(Box::new(signed_turn())),
+        text("done"),
+        text("again"),
+    ]);
+    let source = one_section(
+        r"
+        tools.offer(tools.adhoc({name='read_file',description='read',parameters={path='number'}}, function() error('invalid arguments must not run') end))
+        messages:user('go')
+        models.loop()
+        messages:replace(2,3,messages[2],messages[3])
+        messages:user('again')
+        models.loop()
+        return messages[3].content
+    ",
+    );
+    let trace = loop_scenario(source).chat(&gateway).run();
+    let detail = trace.text();
+    assert!(detail.contains("Invalid arguments"), "{detail}");
+    let turn = signed_turn();
+    let expected = Message::tool_result(ToolResult::error(turn.pending_calls()[0], detail));
+    for request in &gateway.requests()[1..] {
+        assert_eq!(request.messages[2], expected);
+    }
 }

@@ -162,8 +162,17 @@ impl MessageList {
 
     /// Projects the list's records under the lock without deep-cloning
     /// [`MessageRecord`] values.
-    pub(crate) fn project(&self) -> Result<Vec<Message>> {
+    ///
+    /// # Errors
+    /// Returns a Lua error if calls and results do not pair.
+    pub fn project(&self) -> Result<Vec<Message>> {
         project_messages(&self.state().records)
+    }
+
+    /// Whether a loop would start without any messages.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// How many records the list holds.
@@ -226,12 +235,27 @@ impl MessageList {
     /// Appends an already-shared record, refusing a system record after any
     /// non-system record.
     pub(crate) fn push_shared(&self, record: Arc<MessageRecord>) -> Result<()> {
+        self.extend_shared(vec![record])
+    }
+
+    /// Publish the complete exchange under one lock, after checking every
+    /// record. A refused append never leaves a partial assistant turn.
+    pub(crate) fn extend_shared(&self, records: Vec<Arc<MessageRecord>>) -> Result<()> {
         let mut state = self.state();
-        if record.role == Role::System && state.records.iter().any(|held| held.role != Role::System)
-        {
-            return Err(make_late_system_error(state.records.len() + 1));
+        if records.iter().any(|record| record.role == Role::System) {
+            let mut leading = state
+                .records
+                .iter()
+                .all(|record| record.role == Role::System);
+            for (offset, record) in records.iter().enumerate() {
+                if record.role != Role::System {
+                    leading = false;
+                } else if !leading {
+                    return Err(make_late_system_error(state.records.len() + offset + 1));
+                }
+            }
         }
-        state.records.push(record);
+        state.records.extend(records);
         Ok(())
     }
 
@@ -280,6 +304,23 @@ impl MessageList {
     fn parsed(lua: &Lua, index: usize, entry: &Json) -> mlua::Result<MessageRecord> {
         let budget = WalkBudget::for_vm(lua);
         parse_record(index, entry, budget.values(), budget.bytes()).map_err(author_refusal)
+    }
+
+    /// Charge the same conversion limits for views as for tables. Only the
+    /// actual userdata can restore private replay data, never a JSON copy.
+    fn copy_record(lua: &Lua, index: usize, value: Value) -> mlua::Result<MessageRecord> {
+        let original = match &value {
+            Value::UserData(data) => data
+                .borrow::<RecordView>()
+                .ok()
+                .map(|view| Arc::clone(&view.0)),
+            _ => None,
+        };
+        let entry = json(lua, value, |reason| {
+            format!("messages[{index}] must be a JSON-representable message table: {reason}")
+        })?;
+        let parsed = Self::parsed(lua, index, &entry)?;
+        Ok(original.map_or(parsed, |record| (*record).clone()))
     }
 
     /// Appends the record a builder makes from `role` and `fields`, leaving
@@ -575,10 +616,7 @@ impl UserData for MessageList {
         methods.add_function("append", |lua, (this, record): (AnyUserData, Value)| {
             let list = this.borrow::<MessageList>()?.clone();
             let index = list.len() + 1;
-            let entry = json(lua, record, |reason| {
-                format!("messages[{index}] must be a JSON-representable message table: {reason}")
-            })?;
-            let parsed = Self::parsed(lua, index, &entry)?;
+            let parsed = Self::copy_record(lua, index, record)?;
             list.push(parsed).map_err(mlua::Error::external)?;
             Ok(this)
         });
@@ -605,16 +643,7 @@ impl UserData for MessageList {
                 let records = records
                     .into_iter()
                     .enumerate()
-                    .map(|(offset, value)| {
-                        let index = first + offset;
-                        let entry = json(lua, value, |reason| {
-                            format!(
-                                "messages[{index}] must be a JSON-representable message table: \
-                                 {reason}"
-                            )
-                        })?;
-                        Self::parsed(lua, index, &entry)
-                    })
+                    .map(|(offset, value)| Self::copy_record(lua, first + offset, value))
                     .collect::<mlua::Result<Vec<_>>>()?;
                 target
                     .replace(first, last, records)

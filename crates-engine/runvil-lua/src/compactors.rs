@@ -20,8 +20,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use runvil_engine_types::metrics::Usage;
-use runvil_types::{Message, ModelBinding, Role};
-use serde_json::{Value, json};
+use runvil_types::{BlockKind, Message, ModelBinding, ResultPart, Role};
+use serde_json::json;
 
 #[cfg(test)]
 pub(crate) use self::prompt::{
@@ -271,23 +271,27 @@ impl CompactionBudget {
 /// for them plus the reply.
 #[derive(Debug, Clone)]
 pub struct UsageAnchor {
-    sent: Vec<Message>,
-    reply: Message,
+    prefix: Vec<Message>,
     tokens: u64,
 }
 
 impl UsageAnchor {
-    /// Anchors on `sent`, the messages a round carried, `reply`, the projected
-    /// assistant message that round produced, and the `usage` the provider
+    /// Anchors on `sent`, every original output item, and the `usage` the provider
     /// reported for that round.
     #[must_use]
-    pub fn new(sent: Vec<Message>, reply: Message, usage: &Usage) -> UsageAnchor {
-        let completion = u64::from(usage.completion_tokens)
-            .saturating_sub(u64::from(usage.reasoning_tokens.unwrap_or(0)));
+    pub fn new(mut sent: Vec<Message>, reply: &[Message], usage: &Usage) -> UsageAnchor {
+        let replayed_reasoning = reply
+            .iter()
+            .flat_map(|item| &item.blocks)
+            .any(|block| matches!(block.kind, BlockKind::Reasoning { .. }));
+        let mut completion = u64::from(usage.completion_tokens);
+        if !replayed_reasoning {
+            completion = completion.saturating_sub(u64::from(usage.reasoning_tokens.unwrap_or(0)));
+        }
         let tokens = u64::from(usage.prompt_tokens) + completion;
+        sent.extend_from_slice(reply);
         UsageAnchor {
-            sent,
-            reply,
+            prefix: sent,
             tokens,
         }
     }
@@ -303,12 +307,8 @@ impl UsageAnchor {
     /// the request does not extend the sent messages with the exact anchored
     /// assistant reply.
     fn count(&self, messages: &[Message]) -> Option<u64> {
-        let sent = self.sent.len();
-        let reply = messages.get(sent)?;
-        if *reply != self.reply || messages[..sent] != self.sent[..] {
-            return None;
-        }
-        Some(self.tokens + estimate_tokens(&messages[sent + 1..]))
+        let suffix = messages.strip_prefix(self.prefix.as_slice())?;
+        Some(self.tokens + estimate_tokens(suffix))
     }
 }
 
@@ -410,30 +410,42 @@ impl io::Write for ByteCounter {
     }
 }
 
-/// One wire message's estimated character weight: its text plus its
-/// serialized tool calls.
+/// Count visible and reasoning text, tool payloads and private replay
+/// data. Image and document token costs are provider dependent.
 fn message_chars(message: &Message) -> u64 {
-    let content = match &message.content {
-        Value::String(text) => text.len() as u64,
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .map(|text| text.len() as u64)
-            .sum(),
-        _ => 0,
-    };
-    let calls = message.tool_calls.as_deref().map_or(0, |calls| {
-        let mut counter = ByteCounter(0);
-        for call in calls {
-            let _ = serde_json::to_writer(&mut counter, call);
+    let mut counter = ByteCounter(0);
+    if let Some(data) = &message.replay {
+        let _ = serde_json::to_writer(&mut counter, data);
+    }
+    for block in &message.blocks {
+        if let Some(data) = &block.replay {
+            let _ = serde_json::to_writer(&mut counter, data);
         }
-        counter.0
-    });
-    content + calls
+        match &block.kind {
+            BlockKind::Text { text, .. }
+            | BlockKind::Refusal { text }
+            | BlockKind::Reasoning { text: Some(text) } => counter.0 += text.len() as u64,
+            BlockKind::ToolResult(result) => {
+                for part in &result.content {
+                    if let ResultPart::Text { text } = part {
+                        counter.0 += text.len() as u64;
+                    }
+                }
+            }
+            BlockKind::ToolCall(_) | BlockKind::Opaque(_) => {
+                let _ = serde_json::to_writer(&mut counter, &block.kind);
+            }
+            BlockKind::Reasoning { text: None } | BlockKind::Image(_) | BlockKind::Document(_) => {}
+        }
+    }
+    counter.0
 }
 
 /// One [`MessageRecord`]'s estimated character weight.
 pub(crate) fn record_chars(record: &MessageRecord) -> u64 {
+    if !record.output.is_empty() {
+        return record.output.iter().map(message_chars).sum();
+    }
     let content = match &record.content {
         MessageContent::Text(text) => text.len() as u64,
         MessageContent::Parts(parts) => parts
@@ -515,6 +527,8 @@ impl SummaryPlan {
             tool_calls: Vec::new(),
             tool_call_id: None,
             meta: Some(json!({ "summary": true })),
+            output: Vec::new(),
+            is_error: false,
         }));
         out.extend(self.pinned);
         out.extend(self.tail);

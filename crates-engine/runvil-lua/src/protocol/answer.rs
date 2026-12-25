@@ -3,9 +3,8 @@
 
 use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::ids::TaskId;
+use runvil_types::{InferenceResponse, ToolResult};
 use runvil_vfs::VfsOutcome;
-
-use super::record::ToolCallRecord;
 
 use crate::compactors::OverflowReason;
 use crate::error::{Error, Result};
@@ -21,6 +20,8 @@ pub enum ToolCallOutcome {
     /// A plain binding's output text, resumed as a Lua string -
     /// byte-identical to the tool loop's echo.
     Plain(String),
+    /// A model call's result, including its provider id and failure status.
+    Model(ToolResult),
     /// A structured binding's parsed JSON output, resumed as a Lua table.
     Structured(serde_json::Value),
     /// An adhoc tool's call, resumed as `(true, nil, handler, args, stop)`:
@@ -69,11 +70,8 @@ pub enum ChatOutcome {
     /// pre-dispatch precheck or the provider; the loop's state machine
     /// (`models_loop`) compacts the conversation and retries once.
     Overflow(OverflowReason),
-    /// The round completed with reply text. A completion the caller builds
-    /// can deliver an empty string, which the loop reads as no reply.
-    Reply(String),
-    /// The round completed requesting these tool calls, unexecuted.
-    ToolCalls(Vec<ToolCallRecord>),
+    /// The complete ordered output, including any pending client calls.
+    Reply(Box<InferenceResponse>),
     /// The round completed with neither text nor tool calls, holding the
     /// client's fixed phrase naming the empty product when it named one.
     /// The loop's state machine (`models_loop`) applies its exit rules
@@ -285,11 +283,11 @@ pub enum Answer {
     Chat(Box<ChatResult>),
     /// The classified output for a `tools.call` request.
     ToolCallResult(ToolCallOutcome),
-    /// The texts of a `tool_calls` request's issued calls in call order;
+    /// The results of a `tool_calls` request's issued calls in call order;
     /// the first failure in call order fails the request instead. Fewer
     /// texts than calls means the scheduler stopped at the call after the
     /// last one answered.
-    ToolCallsResult(Vec<String>),
+    ToolCallsResult(Vec<ToolResult>),
     /// The outcome of a `store` request, which the call returns: nil for
     /// an operation that changes the store, the text of a read, the paths
     /// of a glob, or the answer of an existence check.

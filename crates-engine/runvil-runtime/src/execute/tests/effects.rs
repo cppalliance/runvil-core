@@ -49,7 +49,7 @@ fn models_infer_issues_exactly_one_chat_effect_over_one_user_message() {
             alias: "default".to_owned(),
             after: None,
             keep: 0,
-            messages: vec![json!({ "role": "user", "content": "ask" })],
+            messages: vec![json!({ "role": "user", "blocks": [{"type":"text", "text":"ask"}] })],
             tools: Vec::new(),
             temperature: None,
             max_tokens: None,
@@ -136,7 +136,9 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
          {messages:?}"
     );
     assert!(
-        messages[0]["tool_calls"].is_array() && messages[1]["tool_call_id"] == json!("call_1"),
+        messages[0]["blocks"][0]["type"] == "tool_call"
+            && messages[0]["blocks"][0]["id"] == "call_1"
+            && messages[1]["blocks"][0]["call_id"] == json!("call_1"),
         "the logged pair is the call and its result: {messages:?}"
     );
     assert_round_trips(records);

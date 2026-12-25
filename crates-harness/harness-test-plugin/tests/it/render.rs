@@ -10,13 +10,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harness_client::TokioTimer;
-use runvil::effect::Round;
-use runvil::harness::{FindTextPrompt, InferenceBroker, MemoryRecorder, PieceSink};
+use runvil::harness::{EventSink, FindTextPrompt, InferenceBroker, MemoryRecorder};
 use runvil::model::{
-    Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode, ToolCall,
+    InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo, ThinkingMode, ToolCall,
 };
-use runvil::{BoxFuture, Error, Harness, Host, RunReport, RunSetup, ToolInfo};
+use runvil::{BoxFuture, Error, Harness, Host, RunReport, RunSetup};
 use serde_json::json;
 
 use crate::support::{copy_fixture, remove, scratch};
@@ -61,26 +59,24 @@ impl InferenceBroker for ModelBroker {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        _options: CompletionOptions,
-        _round: Round,
-        _on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        request: InferenceRequest,
+        _on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let first = self.rounds.fetch_add(1, Ordering::SeqCst) == 0;
         {
             let mut shown = self.shown.lock().expect("the lock holds");
             shown.tools.push(
-                tools
+                request
+                    .tools()
                     .iter()
-                    .map(|tool| tool.effective_wire_name().into_owned())
+                    .map(|tool| tool.name.clone())
                     .collect(),
             );
             shown.last.push(
-                messages
+                request
+                    .messages()
                     .last()
                     .map(|message| message.content().to_owned())
                     .unwrap_or_default(),
@@ -88,13 +84,12 @@ impl InferenceBroker for ModelBroker {
         }
         let (model, wire, args) = (self.model, self.wire, self.args.clone());
         Box::pin(async move {
-            let result = if first {
+            if first {
                 let call = ToolCall::from_parts("call-1", wire, args)?;
-                CompletionResult::ToolCalls(vec![call])
+                InferenceResponse::tool_calls(model, vec![call])
             } else {
-                CompletionResult::Text("done".to_owned())
-            };
-            Completion::from_result(result, model).map(Box::new)
+                InferenceResponse::text(model, "done")
+            }
         })
     }
 }

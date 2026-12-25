@@ -4,16 +4,12 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use runvil_engine::effect::Round;
-use runvil_engine::model::{
-    Completion, CompletionOptions, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo,
-    ThinkingMode, phrase,
-};
-use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp, ToolInfo};
+use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ThinkingMode, phrase};
+use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp};
 use serde_json::json;
 
 use super::*;
-use crate::performers::{OfflineBroker, PieceSink};
+use crate::performers::{EventSink, InferenceRequest, InferenceResponse, OfflineBroker};
 use crate::recorder::MemoryRecorder;
 
 async fn current_model(
@@ -39,7 +35,7 @@ impl Timer for Pinned {
     }
 }
 
-/// Test broker that runs an async closure for `models()` and delegates `chat` to [`OfflineBroker`].
+/// Test broker that runs an async closure for `models()` and delegates `infer` to [`OfflineBroker`].
 struct ModelsBroker<F>(F);
 
 impl<F, Fut> InferenceBroker for ModelsBroker<F>
@@ -55,16 +51,12 @@ where
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        options: CompletionOptions,
-        round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        OfflineBroker.chat(binding, messages, tools, options, round, on_piece)
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        OfflineBroker.infer(request, on_event)
     }
 }
 
@@ -82,7 +74,7 @@ fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
     let erased = RunSetup::new(recorder.clone(), broker.clone(), timer.clone());
     for setup in [&concrete, &erased] {
         assert!(Arc::ptr_eq(&setup.recorder, &recorder));
-        assert!(Arc::ptr_eq(&setup.broker, &broker));
+        assert!(matches!(&setup.broker, BrokerSource::Ready(ready) if Arc::ptr_eq(ready, &broker)));
         assert!(Arc::ptr_eq(&setup.timer, &timer));
         assert_eq!(setup.timer.now(), INSTANT);
     }
@@ -110,7 +102,10 @@ async fn a_broker_without_a_selection_still_defaults_to_its_first_listed_model()
     );
     assert!(setup.selected_model.is_none());
     assert!(setup.role_models.is_empty());
-    let selected = current_model(setup.selected_model.as_ref(), &*setup.broker)
+    let BrokerSource::Ready(broker) = setup.broker else {
+        panic!("new receives a ready broker")
+    };
+    let selected = current_model(setup.selected_model.as_ref(), broker.as_ref())
         .await
         .unwrap()
         .unwrap();

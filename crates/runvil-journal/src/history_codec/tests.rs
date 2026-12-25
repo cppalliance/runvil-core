@@ -9,10 +9,10 @@ use runvil::effect::{
 use runvil::event::ReplyOrigin;
 use runvil::harness::{Record, RecordKind};
 use runvil::ids::RoundId;
-use runvil::metrics::{CallMetrics, ClientTiming};
+use runvil::metrics::{CallMetrics, ClientTiming, Usage};
 use runvil::model::{
-    Completion, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo,
-    ModelInvocation, ModelKind, ModelRole, Temperature, ThinkingMode, ToolCall,
+    InferenceResponse, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation,
+    ModelKind, ModelRole, RawExchange, Temperature, ThinkingMode, ToolResult,
 };
 use runvil::packs::PackId;
 use runvil::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
@@ -120,12 +120,45 @@ fn tool() -> ToolInfo {
         .with_survives_stop(true)
 }
 
+fn signed_turn() -> InferenceResponse {
+    let mut fixture: Value = serde_json::from_str(include_str!(
+        "../../../runvil-types/tests/fixtures/signed-turn.json"
+    ))
+    .unwrap();
+    fixture["output"].as_array_mut().unwrap().push(json!({
+        "role": "assistant",
+        "replay": {"provider":"anthropic", "format":"item.v1", "payload":"item-2"},
+        "blocks": [
+            {"type":"tool_call", "executor":"provider", "id":"remote", "name":"search", "arguments":{}},
+            {"type":"text", "text":"Checking."}
+        ]
+    }));
+    serde_json::from_value::<InferenceResponse>(fixture)
+        .unwrap()
+        .with_metrics(
+            CallMetrics::new()
+                .with_usage(Some(Usage::new(7, 3, 10)))
+                .with_client(Some(ClientTiming::new(23.75))),
+        )
+        .with_metadata_diagnostics(vec!["notice".into()])
+        .with_raw(RawExchange::new(
+            json!({"model":"claude"}),
+            json!({"id":"turn"}),
+        ))
+}
+
 #[test]
 fn complete_model_and_tools_link_to_the_compact_message_delta() {
     let frozen = json!({"static_set": [tool()], "dynamic_set": []});
+    let reply = signed_turn();
+    let delta = reply
+        .exchange(vec![ToolResult::error(reply.pending_calls()[0], "missing")])
+        .unwrap();
+    let mut messages = vec![Message::user("old")];
+    messages.extend_from_slice(&delta);
     let effect = Effect::Chat {
         binding: binding(),
-        messages: vec![Message::user("old"), Message::assistant("new")],
+        messages,
         after: Some((RoundId::new(3), 1)),
         tools: vec![Arc::new(tool())],
         round: Round::new(RoundId::new(5), ReplyOrigin::Chat),
@@ -136,7 +169,11 @@ fn complete_model_and_tools_link_to_the_compact_message_delta() {
     assert_eq!(chat["binding"]["id"]["server"], "second");
     assert_eq!(chat["binding"]["description"], "local");
     assert_eq!(chat["binding"]["render_info"]["description"], "model");
-    assert_eq!(chat["binding"]["options"]["thinking"], false);
+    assert_eq!(
+        chat["binding"]["options"]["thinking"],
+        json!({"type":"disabled"})
+    );
+    assert!(chat["binding"]["options"].get("model").is_none());
     assert_eq!(chat["binding"]["options"]["max_tokens"], 60);
     assert_eq!(chat["binding"]["options"]["temperature"], 1.25);
     assert_eq!(chat["origin"], "chat");
@@ -146,10 +183,7 @@ fn complete_model_and_tools_link_to_the_compact_message_delta() {
     let compact = effect.record();
     assert_eq!(compact["Chat"]["after"], 3);
     assert_eq!(compact["Chat"]["keep"], 1);
-    assert_eq!(
-        compact["Chat"]["messages"],
-        json!([Message::assistant("new")])
-    );
+    assert_eq!(compact["Chat"]["messages"], json!(delta));
 }
 
 #[test]
@@ -216,26 +250,53 @@ fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
 }
 
 #[test]
-fn compact_records_must_agree_with_full_results() {
-    let call = ToolCall::from_parts("call", "alias", json!({"x": [null, 3]}))
-        .unwrap()
-        .with_thought_signature("signed");
-    let completion = Completion::from_result(CompletionResult::ToolCalls(vec![call]), "shared")
-        .unwrap()
-        .with_reasoning_content("reason")
-        .with_metrics(CallMetrics::new().with_client(Some(ClientTiming::new(23.75))))
-        .with_metadata_diagnostics(vec!["notice".into()]);
-    let mut row = stored(&EffectAnswer::Chat(Ok(Box::new(completion))), None);
-    let restored = restore(&row).unwrap();
-    assert_eq!(answer(&restored, None).unwrap(), row.answer);
-    row.record.payload["Chat"]["Ok"]["tool_calls"][0] = json!("different");
+fn signed_mixed_output_preserves_every_item_and_local_measurement() {
+    let response = signed_turn();
+    let mut row = stored(&EffectAnswer::Chat(Ok(Box::new(response.clone()))), None);
+    assert_eq!(row.metrics().as_ref(), response.metrics());
+    let EffectAnswer::Chat(Ok(restored)) = restore(&row).unwrap() else {
+        panic!("expected a successful model turn");
+    };
+    assert_eq!(*restored, response);
+    assert_eq!(restored.reasoning_content().as_deref(), Some(""));
+    assert_eq!(restored.pending_calls().len(), 1);
+    assert_eq!(restored.pending_calls()[0].id(), "toolu_7");
+    let saved = row.answer.clone().unwrap();
+    for (path, invalid) in [
+        ("/Ok/output/0/blocks/0/replay/format", json!("")),
+        ("/Ok/output/0/blocks/1/text", json!("changed")),
+        ("/Ok/output/1/replay/provider", json!("")),
+        ("/Ok/output/1/blocks/0/executor", json!("client")),
+        ("/Ok/stop_reason", json!("stop")),
+    ] {
+        let mut corrupt = saved.clone();
+        *corrupt.pointer_mut(path).unwrap() = invalid;
+        row.answer = Some(corrupt);
+        assert_eq!(
+            restore(&row).unwrap_err().code,
+            ErrorCode::RecorderFailed,
+            "{path}"
+        );
+    }
+    row.answer = Some(saved.clone());
+    row.answer.as_mut().unwrap()["Ok"]["raw"]["unexpected"] = json!(true);
     assert!(restore(&row).is_err());
-    row.record.payload = restored.record();
-    row.answer.as_mut().unwrap()["Ok"]["reply"] = json!("also text");
+    row.answer.as_mut().unwrap()["Ok"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    row.answer.as_mut().unwrap()["Ok"]["raw"] = saved["Ok"]["raw"].clone();
     assert!(restore(&row).is_err());
+    row.answer = Some(saved);
+    row.record.payload["Chat"]["Ok"]["model"] = json!("changed");
+    assert!(restore(&row).is_err());
+    row.record.payload = EffectAnswer::Chat(Ok(restored)).record();
     row.answer = None;
     assert!(restore(&row).is_err());
+}
 
+#[test]
+fn compact_tool_records_must_agree_with_full_results() {
     let mut row = stored(
         &EffectAnswer::ToolCall(Ok(ToolOutput::trusted("value"))),
         None,
@@ -247,11 +308,11 @@ fn compact_records_must_agree_with_full_results() {
 
 #[test]
 fn invalid_timing_is_an_explicit_capture_error() {
-    let completion = Completion::from_result(CompletionResult::Text("ok".into()), "shared")
+    let response = InferenceResponse::text("shared", "ok")
         .unwrap()
         .with_metrics(CallMetrics::new().with_client(Some(ClientTiming::new(f64::NAN))));
     assert_eq!(
-        answer(&EffectAnswer::Chat(Ok(Box::new(completion))), None)
+        answer(&EffectAnswer::Chat(Ok(Box::new(response))), None)
             .unwrap_err()
             .code,
         ErrorCode::RecorderFailed

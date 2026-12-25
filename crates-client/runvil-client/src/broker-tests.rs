@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::transport::tests::spawn_mock;
-use crate::{ModelInvocation, ReplyOrigin, RoundId, SecretString, provider_by_name};
+use crate::{SecretString, provider_by_name};
 
 fn endpoint(id: &str, url: &str, key: Option<&str>) -> Endpoint {
     let mut provider = (*provider_by_name("openai").unwrap()).clone();
@@ -25,23 +25,9 @@ fn request(
     broker: &Broker,
     server: &str,
     name: &str,
-) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-    let binding = ModelBinding::new(
-        "default",
-        "",
-        ModelId::new(server, name).unwrap(),
-        ModelInvocation::new(),
-        None,
-    );
-    let options = binding.completion_options();
-    broker.chat(
-        binding,
-        vec![Message::user("hi")],
-        vec![],
-        options,
-        Round::new(RoundId::new(0), ReplyOrigin::Chat),
-        None,
-    )
+) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+    let model = ModelId::new(server, name).unwrap();
+    broker.infer(InferenceRequest::prompt(model, "hi"), None)
 }
 
 #[test]

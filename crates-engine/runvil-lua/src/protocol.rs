@@ -237,10 +237,33 @@ pub(crate) fn render_envelope(
         }
         Answer::Ready(ready) => vec![Value::Boolean(true), Value::Boolean(ready)],
         Answer::Send(queued) => vec![Value::Boolean(true), Value::Boolean(queued)],
-        Answer::Arrivals(texts) | Answer::ToolCallsResult(texts) => {
+        Answer::Arrivals(texts) => {
             vec![
                 Value::Boolean(true),
                 Value::Table(marked_sequence(lua, texts)?),
+            ]
+        }
+        Answer::ToolCallsResult(results) => {
+            let entries = lua.create_table_with_capacity(results.len(), 0)?;
+            entries.set_metatable(Some(lua.array_metatable()))?;
+            for (i, result) in results.into_iter().enumerate() {
+                entries.raw_set(i + 1, lua.create_userdata(ModelResult(result))?)?;
+            }
+            vec![Value::Boolean(true), Value::Table(entries)]
+        }
+        Answer::ToolCallResult(ToolCallOutcome::Model(result)) => {
+            // The script shim reads the text. The loop also takes the
+            // typed result in the slot following the absent adhoc handler.
+            let [runvil_types::ResultPart::Text { text }] = result.content.as_slice() else {
+                return Err(mlua::Error::external(crate::error::make_internal_error(
+                    "a local tool returns one text part",
+                )));
+            };
+            vec![
+                Value::Boolean(true),
+                Value::String(lua.create_string(text)?),
+                Value::Nil,
+                Value::UserData(lua.create_userdata(ModelResult(result))?),
             ]
         }
         Answer::Status(status) => vec![
@@ -276,3 +299,7 @@ pub(crate) fn render_envelope(
     };
     Ok((MultiValue::from_vec(envelope), retained))
 }
+
+/// Preserves the original id and error status through the Lua trampoline.
+pub(crate) struct ModelResult(pub(crate) runvil_types::ToolResult);
+impl mlua::UserData for ModelResult {}

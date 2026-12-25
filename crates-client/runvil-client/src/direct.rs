@@ -1,31 +1,26 @@
 //! Direct inference client speaking OpenAI, Anthropic Messages, and
 //! Google Gemini dialects without a Runvil Gateway.
 //!
-//! [`DirectClient`] translates OpenAI-shaped request bodies and upstream SSE
-//! streams through [`runvil_providers`] and feeds every translated stream into
-//! the same [`read_completion_stream`] pipeline that [`crate::GatewayClient`]
-//! uses, so timeouts, byte caps, `[DONE]` validation, tool-call truncation
-//! checks, and error classification follow one rule set across every backend.
+//! [`DirectClient`] applies HTTP limits and pacing to provider wire bytes.
+//! Each dialect validates its own terminal signal before returning a turn.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use reqwest::{Client, RequestBuilder};
 use runvil_providers::{
-    AnthropicStream, BaseUrl, Dialect, Endpoint, GeminiStream, Provider, ProviderSpec,
-    ProviderStream, SecretString, anthropic_request, gemini_address, gemini_request,
-    provider_by_name, resolve_model_slug,
+    BaseUrl, Dialect, Endpoint, NativeStream, ProviderSpec, SecretString, encode_request,
+    gemini_address, provider_by_name, resolve_model_slug,
 };
 use runvil_types::{
-    BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, ErrorFact, InferenceBroker,
-    Message, ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round,
-    ThinkingMode, ToolInfo, build_request_body, classify_http_failure, with_fact,
+    BlockType, BoxFuture, ClientTiming, Error, ErrorCode, ErrorFact, EventSink, InferenceBroker,
+    InferenceEvent, InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo,
+    ModelKind, RawExchange, ThinkingMode, classify_http_failure, with_fact,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::time;
 
@@ -348,7 +343,8 @@ impl DirectClient {
         );
         let (thinking, max_output) = match provider.dialect {
             Dialect::Gemini => (ThinkingMode::Switchable, Some(GEMINI_MAX_OUTPUT)),
-            Dialect::OpenAi | Dialect::Anthropic => (ThinkingMode::Never, None),
+            Dialect::Anthropic => (ThinkingMode::Switchable, None),
+            Dialect::OpenAi => (ThinkingMode::Never, None),
         };
         ModelInfo::new(self.model_id.clone(), desc, self.context_window, thinking)
             .with_kind(Some(ModelKind::Chat))
@@ -374,60 +370,32 @@ impl DirectClient {
         &self.pacer
     }
 
-    /// Sends one streaming chat round to the configured provider and
-    /// reassembles the reply into a [`Completion`]. An empty model in
-    /// `options` selects the client's configured upstream model.
-    ///
-    /// # Errors
-    /// Returns an [`Error`] classified with the same rules as
-    /// [`crate::GatewayClient::complete`]. HTTP 401 and 403 set
-    /// [`ErrorFact::Reason`] to `provider_rejected_key` and [`ErrorFact::Name`]
-    /// to the provider's key environment variable.
-    pub async fn complete<M: Serialize + Sync>(
+    async fn send(
         &self,
-        messages: &[M],
-        tools: Option<&[Arc<ToolInfo>]>,
-        options: &CompletionOptions,
-        on_delta: impl Fn(Delta),
-    ) -> Result<Completion, Error> {
-        let defaults;
-        let options = if options.model().is_empty() {
-            defaults = options.clone().with_model(self.model_id.name());
-            &defaults
-        } else {
-            options
-        };
-        let model_name = options.model();
-        let request_body = build_request_body(messages, tools, options)?;
-        let Some(chat_map) = request_body.as_object() else {
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> Result<InferenceResponse, Error> {
+        if request.model() != self.model_id() {
             return Err(Error::specific(
-                ErrorCode::InvalidValue,
-                "built chat request body was not a JSON object",
+                ErrorCode::Unavailable,
+                format!(
+                    "direct client serves `{}/{}`, requested `{}/{}`",
+                    self.model_id.server(),
+                    self.model_id.name(),
+                    request.model().server(),
+                    request.model().name()
+                ),
             ));
-        };
-
+        }
+        let request_body = encode_request(self.dialect(), &request)?;
         let base_url = self.endpoint.base_url().url();
-        let (url, raw_json) = match self.dialect() {
-            Dialect::OpenAi => {
-                let body = strip_openai_provider_fields(&request_body);
-                (
-                    format!("{base_url}/chat/completions"),
-                    serde_json::to_vec(body.as_ref()),
-                )
-            }
-            Dialect::Anthropic => {
-                let body = Value::Object(anthropic_request(chat_map, model_name));
-                (format!("{base_url}/messages"), serde_json::to_vec(&body))
-            }
-            Dialect::Gemini => {
-                let body = Value::Object(gemini_request(chat_map));
-                (
-                    gemini_address(base_url, model_name, true)?,
-                    serde_json::to_vec(&body),
-                )
-            }
+        let url = match self.dialect() {
+            Dialect::OpenAi => format!("{base_url}/chat/completions"),
+            Dialect::Anthropic => format!("{base_url}/messages"),
+            Dialect::Gemini => gemini_address(base_url, request.model().name(), true)?,
         };
-        let body_bytes = Bytes::from(raw_json.map_err(|err| {
+        drop(request);
+        let body_bytes = Bytes::from(serde_json::to_vec(&request_body).map_err(|err| {
             Error::specific(
                 ErrorCode::InvalidValue,
                 "failed to serialize outbound request body",
@@ -437,7 +405,7 @@ impl DirectClient {
         let est_prompt_tokens = estimate_prompt_tokens(body_bytes.len());
 
         let timeout = self.receive_timeout;
-        let (response, started, mut permit) = {
+        let (mut response, started, mut permit) = {
             let mut attempt = 0;
             loop {
                 let mut permit = self.pacer.acquire(est_prompt_tokens).await;
@@ -526,56 +494,45 @@ impl DirectClient {
             }
         };
 
-        let created = unix_seconds();
-        let result = match self.dialect() {
+        // An accepted stream can already have exposed previews. Read it
+        // outside the retry loop, including when no callback was requested.
+        let next_chunk = async move || {
+            time::timeout(timeout, response.chunk())
+                .await
+                .map_err(from_elapsed)?
+                .map_err(direct_http_error)
+        };
+        let emit = move |event| {
+            if let Some(sink) = &on_event {
+                sink(event);
+            }
+        };
+        let reply = match self.dialect() {
             Dialect::OpenAi => {
-                let mut response = response;
                 read_completion_stream(
-                    async move || {
-                        time::timeout(timeout, response.chunk())
-                            .await
-                            .map_err(from_elapsed)?
-                            .map_err(direct_http_error)
-                    },
+                    next_chunk,
                     request_body,
                     self.max_response_bytes,
-                    on_delta,
+                    emit,
                     started,
                     Instant::now,
                 )
-                .await
+                .await?
             }
-            Dialect::Anthropic => {
-                read_translated_stream::<AnthropicStream>(
-                    response,
+            dialect @ (Dialect::Anthropic | Dialect::Gemini) => {
+                read_native_stream(
+                    next_chunk,
+                    NativeStream::new(dialect, self.model_id.name())?,
                     request_body,
-                    model_name,
-                    created,
-                    timeout,
                     self.max_response_bytes,
-                    on_delta,
+                    emit,
                     started,
                 )
-                .await
-            }
-            Dialect::Gemini => {
-                read_translated_stream::<GeminiStream>(
-                    response,
-                    request_body,
-                    model_name,
-                    created,
-                    timeout,
-                    self.max_response_bytes,
-                    on_delta,
-                    started,
-                )
-                .await
+                .await?
             }
         };
-        if let Ok(completion) = &result {
-            permit.reconcile_completion(completion);
-        }
-        result
+        permit.reconcile_completion(&reply);
+        Ok(reply)
     }
 }
 
@@ -583,92 +540,60 @@ fn direct_http_error(error: reqwest::Error) -> Error {
     from_reqwest(error.without_url())
 }
 
-async fn read_translated_stream<P: Provider>(
-    mut response: reqwest::Response,
+async fn read_native_stream(
+    mut next_chunk: impl AsyncFnMut() -> Result<Option<Bytes>, Error>,
+    mut decoder: NativeStream,
     request_body: Value,
-    model: &str,
-    created: u64,
-    timeout: Duration,
     max_bytes: u64,
-    on_delta: impl Fn(Delta),
+    emit: impl Fn(InferenceEvent),
     started: Instant,
-) -> Result<Completion, Error> {
-    let mut translator = ProviderStream::<P>::start(model, created, true);
-    let mut eof = false;
-    read_completion_stream(
-        async move || {
-            loop {
-                if eof {
-                    return Ok(None);
-                }
-                if let Some(raw) = time::timeout(timeout, response.chunk())
-                    .await
-                    .map_err(from_elapsed)?
-                    .map_err(direct_http_error)?
-                {
-                    let (_, events) = translator.push(&raw)?;
-                    if !events.is_empty() {
-                        return Ok(Some(events.concat().into_bytes()));
+) -> Result<InferenceResponse, Error> {
+    let mut raw = Vec::new();
+    let mut first = None;
+    let mut last = None;
+    let mut pieces = 0_u32;
+    while !decoder.finished() {
+        let Some(chunk) = next_chunk().await? else {
+            break;
+        };
+        if (raw.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+            return Err(Error::malformed(format!(
+                "response stream exceeds the {max_bytes}-byte limit"
+            )));
+        }
+        raw.extend_from_slice(&chunk);
+        let arrived = Instant::now();
+        for event in decoder.push(&chunk)? {
+            if matches!(
+                event,
+                InferenceEvent::BlockDelta { .. }
+                    | InferenceEvent::BlockStart {
+                        kind: BlockType::ToolCall,
+                        ..
                     }
-                } else {
-                    eof = true;
-                    let tail = translator.end()?;
-                    if tail.is_empty() {
-                        return Ok(None);
-                    }
-                    return Ok(Some(tail.concat().into_bytes()));
-                }
+            ) {
+                first.get_or_insert(arrived);
+                last = Some(arrived);
+                pieces += 1;
             }
-        },
-        request_body,
-        max_bytes,
-        on_delta,
-        started,
-        Instant::now,
-    )
-    .await
-}
-
-fn strip_openai_provider_fields(request_body: &Value) -> Cow<'_, Value> {
-    let has_provider_fields = request_body
-        .get("messages")
-        .and_then(Value::as_array)
-        .is_some_and(|messages| {
-            messages.iter().any(|message| {
-                message
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .is_some_and(|calls| {
-                        calls.iter().any(|call| {
-                            call.get("thought_signature").is_some()
-                                || call.get("extra_content").is_some()
-                        })
-                    })
-            })
-        });
-    if !has_provider_fields {
-        return Cow::Borrowed(request_body);
-    }
-    let mut cleaned = request_body.clone();
-    if let Some(messages) = cleaned.get_mut("messages").and_then(Value::as_array_mut) {
-        for message in messages {
-            if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
-                for call in calls {
-                    if let Some(map) = call.as_object_mut() {
-                        map.remove("thought_signature");
-                        map.remove("extra_content");
-                    }
-                }
-            }
+            emit(event);
         }
     }
-    Cow::Owned(cleaned)
-}
-
-fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
+    let mut reply = decoder.finish()?;
+    let millis = |duration: Duration| (duration.as_secs_f64() * 1_000_000.0).round() / 1000.0;
+    let timing = ClientTiming::new(millis(started.elapsed()))
+        .with_ttft_ms(first.map(|at| millis(at.duration_since(started))))
+        .with_mean_itl_ms(match (first, last) {
+            (Some(start), Some(end)) if pieces > 1 => {
+                Some(millis(end.duration_since(start) / (pieces - 1)))
+            }
+            _ => None,
+        });
+    reply.metrics.get_or_insert_default().client = Some(timing);
+    // Keep the native SSE for local debug capture, including signed blocks.
+    let response_body = String::from_utf8(raw)
+        .map_err(|err| Error::malformed("provider stream was not UTF-8").with_cause(&err))?;
+    Ok(reply.with_raw(RawExchange::new(request_body, Value::String(response_body))))
 }
 
 #[derive(Deserialize)]
@@ -680,6 +605,8 @@ struct AnthropicModelWire {
     max_input_tokens: Option<u32>,
     #[serde(default)]
     max_tokens: Option<u32>,
+    #[serde(default)]
+    capabilities: Value,
 }
 
 #[derive(Deserialize)]
@@ -773,8 +700,12 @@ fn parse_direct_models_body(
                     .or(Some(DEFAULT_CONTEXT_WINDOW));
                 let max_out = item.max_tokens.and_then(NonZeroU32::new);
                 let desc = item.display_name.unwrap_or_else(|| item.id.clone());
+                let thinking = match item.capabilities.pointer("/thinking/supported") {
+                    Some(Value::Bool(false)) => ThinkingMode::Never,
+                    _ => ThinkingMode::Switchable,
+                };
                 models.push(
-                    ModelInfo::new(id, desc, context, Some(ThinkingMode::Never))
+                    ModelInfo::new(id, desc, context, Some(thinking))
                         .with_kind(Some(ModelKind::Chat))
                         .with_provider(provider.clone())
                         .with_max_output(max_out)
@@ -855,27 +786,13 @@ impl InferenceBroker for DirectClient {
         true
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        options: CompletionOptions,
-        _round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let client = self.clone();
-        Box::pin(async move {
-            let tools_slice = (!tools.is_empty()).then_some(tools.as_slice());
-            client
-                .complete(&messages, tools_slice, &options, move |delta| {
-                    if let Some(sink) = &on_piece {
-                        sink(delta);
-                    }
-                })
-                .await
-                .map(Box::new)
-        })
+        Box::pin(async move { client.send(request, on_event).await })
     }
 }
 

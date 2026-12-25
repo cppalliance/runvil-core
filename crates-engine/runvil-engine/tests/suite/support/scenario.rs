@@ -22,7 +22,7 @@ use runvil_engine::ToolCatalog;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
 use runvil_engine::ids::Provenance;
-use runvil_engine::model::{Completion, ModelInfo, ModelRole};
+use runvil_engine::model::{InferenceResponse, ModelInfo, ModelRole};
 use runvil_engine::{Error, ErrorCode};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
 use serde_json::{Value, json};
@@ -376,7 +376,7 @@ impl Driver {
                     .ok_or("the run asked for a model reply after the chat script ran out")?;
                 let served = binding.id().name();
                 let completion = match reply {
-                    Reply::Completion(result) => Completion::from_result(result, served),
+                    Reply::Output(output, stop) => InferenceResponse::new(served, output, stop),
                     Reply::Failure(error) => Err(error),
                 };
                 EffectAnswer::Chat(completion.map(Box::new))

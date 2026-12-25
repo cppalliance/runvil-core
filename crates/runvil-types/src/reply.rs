@@ -1,47 +1,37 @@
-//! Chat-completions reply vocabulary: [`ToolCall`], [`ToolArguments`],
-//! [`ArgumentNames`], [`CompletionResult`], [`RawExchange`], [`Completion`],
-//! and [`Delta`].
-//!
-//! Validating constructors ([`ToolCall::from_parts`] and
-//! [`Completion::from_result`]) enforce the neutral reply checks, so a
-//! completion decoded from the wire and one built by hand are judged by the
-//! same rules.
+//! Validated model output and the exchange that extends its conversation.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Map, Value};
 
 use crate::error::{Error, make_invalid_parts_error};
-use crate::metrics::CallMetrics;
+use crate::message::nonblank;
+use crate::{Block, BlockKind, CallMetrics, Executor, Message, Role, ToolResult, Usage};
 
 #[cfg(test)]
 #[path = "reply-tests.rs"]
 mod tests;
 
-/// A tool call the model asked for: a call id, a tool name, and arguments.
-///
-/// `OpenAI` sends a call's `function.arguments` as a JSON-encoded string.
-/// A decoded `ToolCall` holds that string parsed into a JSON object.
-/// Decoding fails with an error when the arguments are missing, are not a
-/// string, are not valid JSON, or do not parse to an object.
+/// A tool call with parsed arguments. Signatures belong to the enclosing block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolCall {
     /// The id the model assigned to this call, echoed back with its result.
+    #[serde(deserialize_with = "nonblank")]
     pub id: String,
     /// The name of the tool to invoke.
+    #[serde(deserialize_with = "nonblank")]
     pub name: String,
     /// The parsed arguments for the call, as a JSON object.
     pub arguments: Map<String, Value>,
-    /// Opaque reasoning signature attached by the backend for multi-turn
-    /// tool-call replay, when the backend supplied one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thought_signature: Option<String>,
+    /// Who executes the call.
+    pub executor: Executor,
 }
 
 impl ToolCall {
-    /// Builds a tool call from its id, tool name, and arguments.
+    /// Builds a client tool call from its id, tool name, and arguments.
     ///
     /// `arguments` is the parsed argument payload, already decoded from
     /// JSON text.
@@ -55,32 +45,35 @@ impl ToolCall {
         name: impl Into<String>,
         arguments: Value,
     ) -> Result<ToolCall, Error> {
-        let id = id.into();
-        let name = name.into();
-        if id.trim().is_empty() {
-            return Err(make_invalid_parts_error("tool call id was blank"));
-        }
-        if name.trim().is_empty() {
-            return Err(make_invalid_parts_error("tool call name was blank"));
-        }
         let Value::Object(arguments) = arguments else {
             return Err(make_invalid_parts_error(
                 "tool call arguments were not a JSON object",
             ));
         };
-        Ok(ToolCall {
-            id,
-            name,
+        let call = Self {
+            id: id.into(),
+            name: name.into(),
             arguments,
-            thought_signature: None,
-        })
+            executor: Executor::Client,
+        };
+        call.validate()?;
+        Ok(call)
     }
 
-    /// Returns the tool call with `thought_signature` attached when non-empty.
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.id.trim().is_empty() {
+            return Err(make_invalid_parts_error("tool call id was blank"));
+        }
+        if self.name.trim().is_empty() {
+            return Err(make_invalid_parts_error("tool call name was blank"));
+        }
+        Ok(())
+    }
+
+    /// Sets the party that executes this call.
     #[must_use]
-    pub fn with_thought_signature(mut self, thought_signature: impl Into<String>) -> ToolCall {
-        let signature = thought_signature.into();
-        self.thought_signature = (!signature.is_empty()).then_some(signature);
+    pub fn with_executor(mut self, executor: Executor) -> Self {
+        self.executor = executor;
         self
     }
 
@@ -94,13 +87,6 @@ impl ToolCall {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    /// Returns the opaque reasoning signature attached to this call, when the
-    /// backend supplied one.
-    #[must_use]
-    pub fn thought_signature(&self) -> Option<&str> {
-        self.thought_signature.as_deref()
     }
 
     /// Returns a borrowed view of the call's arguments.
@@ -176,34 +162,46 @@ impl<'a> Iterator for ArgumentNames<'a> {
     }
 }
 
-/// What the model returned for one completion: a final text reply or a
-/// request to call tools.
-///
-/// For a tool request, read each call through [`ToolCall::id`],
-/// [`ToolCall::name`], and [`ToolCall::arguments`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompletionResult {
-    /// The model returned a final text reply.
-    Text(String),
-    /// The model asked to call one or more tools.
-    ToolCalls(Vec<ToolCall>),
+/// Why the provider ended this turn. Only normal stops and explicit tool
+/// stops establish that a client call batch is complete.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// The model stopped normally, possibly after emitting calls.
+    Stop,
+    /// The model requested tools.
+    ToolCalls,
+    /// Output reached a token limit.
+    Length,
+    /// A content filter interrupted the reply.
+    ContentFilter,
+    /// A provider-specific ending without a neutral interpretation.
+    Unknown(String),
+}
+
+impl StopReason {
+    /// Returns the normalized label or the provider's unknown label.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Stop => "stop",
+            Self::ToolCalls => "tool_calls",
+            Self::Length => "length",
+            Self::ContentFilter => "content_filter",
+            Self::Unknown(value) => value,
+        }
+    }
 }
 
 /// The raw JSON request and response of one model call, kept for debug
 /// capture.
 ///
-/// The caller that sends a request in a JSON wire format can attach the
-/// pair to the [`Completion`] it returns, so the application's debug
-/// capture shows exactly what was sent and received.
-/// Build one with [`RawExchange::new`]. [`Completion::from_result`] builds a
-/// completion with `raw` set to `None`, and the caller attaches one with
-/// [`Completion::with_raw`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// [`InferenceResponse::with_raw`] attaches it locally. Wire responses omit it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawExchange {
     /// The request as it left for the backend.
     pub request: Value,
-    /// The response as the backend returned it, reassembled into the
-    /// buffered chat-completion shape when it streamed.
+    /// The response as the client captured it.
     pub response: Value,
 }
 
@@ -229,25 +227,16 @@ impl RawExchange {
     }
 }
 
-/// The parsed result of one chat-completions call, with its metadata.
-///
-/// The [`CompletionResult`] is what the tool loop matches on. Beside it, a
-/// completion carries the backend's `finish_reason` and reasoning text, so
-/// observers can report them straight from the completion. It also
-/// carries the name of the model that served the call and the
-/// [`CallMetrics`] the call measured, for attribution and accounting. The
-/// caller may also attach the call's [`RawExchange`] for debug capture.
+/// A validated turn. The ordered output is the sole source of the text,
+/// reasoning, and pending-call views. Only usage crosses the wire from the
+/// local metadata. A journal can store [`Self::output`], [`Self::model`],
+/// [`Self::stop_reason`] and the local fields, then restore with [`Self::new`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct Completion {
-    /// The text reply or tool-call batch.
-    pub result: CompletionResult,
-    /// Model identifier that served the completion.
-    pub model: String,
-    /// Stop reason reported by the backend, if any.
-    pub finish_reason: Option<String>,
-    /// Reasoning/thinking text returned by the backend, if any.
-    pub reasoning_content: Option<String>,
-    /// Usage and timing metrics reported for the call, if any.
+pub struct InferenceResponse {
+    model: String,
+    output: Vec<Message>,
+    stop_reason: StopReason,
+    /// Usage, backend measurements and local timings.
     pub metrics: Option<CallMetrics>,
     /// Diagnostic warnings collected while normalizing metadata.
     pub metadata_diagnostics: Vec<String>,
@@ -255,71 +244,198 @@ pub struct Completion {
     pub raw: Option<RawExchange>,
 }
 
-impl Completion {
-    /// Builds a completion from a result alone.
-    ///
-    /// `model` is the model name the completion reports. Every optional
-    /// field is absent, so `metrics` and `raw` are `None`. A text result is
-    /// accepted as given. [`with_metrics`](Completion::with_metrics),
-    /// [`with_raw`](Completion::with_raw),
-    /// [`with_finish_reason`](Completion::with_finish_reason),
-    /// [`with_reasoning_content`](Completion::with_reasoning_content),
-    /// [`with_metadata_diagnostics`](Completion::with_metadata_diagnostics),
-    /// and [`with_model`](Completion::with_model) add what the caller knows
-    /// beyond the result.
+impl Serialize for InferenceResponse {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            model: &'a str,
+            output: &'a [Message],
+            stop_reason: &'a StopReason,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            usage: Option<&'a Usage>,
+        }
+        Wire {
+            model: self.model(),
+            output: self.output(),
+            stop_reason: self.stop_reason(),
+            usage: self.usage(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for InferenceResponse {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            model: String,
+            output: Vec<Message>,
+            stop_reason: StopReason,
+            usage: Option<Usage>,
+        }
+        let wire = Wire::deserialize(de)?;
+        let mut reply =
+            Self::new(wire.model, wire.output, wire.stop_reason).map_err(de::Error::custom)?;
+        reply.metrics = wire
+            .usage
+            .map(|usage| CallMetrics::new().with_usage(Some(usage)));
+        Ok(reply)
+    }
+}
+
+impl InferenceResponse {
+    /// Checks every output item before making any calls available.
     ///
     /// # Errors
-    /// Returns an [`Error`] with code `EmptyReply` for an empty tool-call
-    /// batch. Returns one with code `InvalidParts` when two calls in the
-    /// batch share an id. Neither is retryable: the same parts fail the same
-    /// way.
-    pub fn from_result(
-        result: CompletionResult,
+    /// Rejects a blank model, empty output, invalid assistant blocks, duplicate
+    /// ids, interrupted call batches, and a tool stop without calls.
+    pub fn new(
         model: impl Into<String>,
-    ) -> Result<Completion, Error> {
-        Self::from_result_inner(result, model.into())
-    }
-
-    fn from_result_inner(result: CompletionResult, model: String) -> Result<Completion, Error> {
-        if let CompletionResult::ToolCalls(calls) = &result {
-            if calls.is_empty() {
-                return Err(Error::empty_reply(false));
+        output: Vec<Message>,
+        stop_reason: StopReason,
+    ) -> Result<Self, Error> {
+        let model = model.into();
+        validate_model(&model)?;
+        if output.is_empty() {
+            return Err(Error::empty_reply(false));
+        }
+        let mut seen = HashMap::new();
+        for message in &output {
+            if message.role != Role::Assistant {
+                return Err(make_invalid_parts_error(
+                    "model output requires assistant messages",
+                ));
             }
-            if calls.len() > 1 {
-                let mut seen = HashMap::with_capacity(calls.len());
-                for (index, call) in calls.iter().enumerate() {
-                    let position = index + 1;
-                    match seen.entry(call.id.as_str()) {
-                        Entry::Occupied(entry) => {
-                            return Err(make_invalid_parts_error(format!(
-                                "duplicate tool call id at call {position} (matches call {}) within one turn",
-                                entry.get()
-                            )));
-                        }
-                        Entry::Vacant(entry) => {
-                            entry.insert(position);
-                        }
+            message.validate()?;
+            for call in message.tool_calls() {
+                let position = seen.len() + 1;
+                match seen.entry(call.id()) {
+                    Entry::Occupied(entry) => {
+                        return Err(make_invalid_parts_error(format!(
+                            "duplicate tool call id at call {position} (matches call {}) within one turn",
+                            entry.get()
+                        )));
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(position);
                     }
                 }
             }
         }
-        Ok(Completion {
-            result,
+        if stop_reason == StopReason::ToolCalls && seen.is_empty() {
+            return Err(Error::empty_reply(false));
+        }
+        if !seen.is_empty() && !matches!(stop_reason, StopReason::Stop | StopReason::ToolCalls) {
+            return Err(make_invalid_parts_error(
+                "tool calls require a normal stop or a tool stop",
+            ));
+        }
+        Ok(Self {
             model,
-            finish_reason: None,
-            reasoning_content: None,
+            output,
+            stop_reason,
             metrics: None,
             metadata_diagnostics: Vec::new(),
             raw: None,
         })
     }
 
-    /// Returns the completion with `metrics` set to what the model call
-    /// measured. Only a caller with measurements to report calls it.
-    /// Otherwise the completion stays as
-    /// [`from_result`](Completion::from_result) built it.
+    /// Constructs a normally stopped text reply.
+    ///
+    /// # Errors
+    /// Rejects an invalid model name.
+    pub fn text(model: impl Into<String>, text: impl Into<String>) -> Result<Self, Error> {
+        Self::new(model, vec![Message::assistant(text)], StopReason::Stop)
+    }
+
+    /// Constructs a tool-only turn.
+    ///
+    /// # Errors
+    /// Rejects an empty batch and violations of [`Self::new`].
+    pub fn tool_calls(model: impl Into<String>, calls: Vec<ToolCall>) -> Result<Self, Error> {
+        if calls.is_empty() {
+            return Err(Error::empty_reply(false));
+        }
+        let blocks = calls.into_iter().map(Block::tool_call).collect();
+        Self::new(
+            model,
+            vec![Message::new(Role::Assistant, blocks)],
+            StopReason::ToolCalls,
+        )
+    }
+
+    /// Original output items in provider order, including replay data.
     #[must_use]
-    pub fn with_metrics(mut self, metrics: CallMetrics) -> Completion {
+    pub fn output(&self) -> &[Message] {
+        &self.output
+    }
+
+    /// Why this turn ended.
+    #[must_use]
+    pub fn stop_reason(&self) -> &StopReason {
+        &self.stop_reason
+    }
+
+    /// Joins all visible text in order, excluding reasoning.
+    #[must_use]
+    pub fn visible_text(&self) -> String {
+        self.output.iter().map(Message::visible_text).collect()
+    }
+
+    /// Joins reasoning text separately. A signed empty string stays `Some("")`.
+    #[must_use]
+    pub fn reasoning_content(&self) -> Option<String> {
+        let mut text = None;
+        for block in self.output.iter().flat_map(|item| &item.blocks) {
+            if let BlockKind::Reasoning { text: Some(piece) } = &block.kind {
+                text.get_or_insert_with(String::new).push_str(piece);
+            }
+        }
+        text
+    }
+
+    /// Client calls in provider order. The caller decides which to authorize.
+    #[must_use]
+    pub fn pending_calls(&self) -> Vec<&ToolCall> {
+        self.output
+            .iter()
+            .flat_map(Message::tool_calls)
+            .filter(|call| call.executor == Executor::Client)
+            .collect()
+    }
+
+    /// Appends one result message per pending call after the original output.
+    /// Results may arrive in any order. The returned messages are ready to
+    /// extend history in one operation.
+    ///
+    /// # Errors
+    /// Rejects malformed, duplicate, missing, and unrequested results,
+    /// including answers to provider-executed calls.
+    pub fn exchange(&self, results: Vec<ToolResult>) -> Result<Vec<Message>, Error> {
+        let mut by_id = HashMap::with_capacity(results.len());
+        for result in results {
+            result.validate()?;
+            if by_id.insert(result.call_id.clone(), result).is_some() {
+                return Err(make_invalid_parts_error("duplicate tool result"));
+            }
+        }
+        let mut messages = self.output.clone();
+        for call in self.pending_calls() {
+            let result = by_id
+                .remove(call.id())
+                .ok_or_else(|| make_invalid_parts_error("missing result for a client tool call"))?;
+            messages.push(Message::tool_result(result));
+        }
+        if !by_id.is_empty() {
+            return Err(make_invalid_parts_error("unexpected tool result"));
+        }
+        Ok(messages)
+    }
+
+    /// Attaches measurements, including token usage.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: CallMetrics) -> Self {
         self.metrics = Some(metrics);
         self
     }
@@ -330,24 +446,8 @@ impl Completion {
     /// Only a caller that has the request and response attaches them.
     /// Debug capture runs only when the application turns it on.
     #[must_use]
-    pub fn with_raw(mut self, raw: RawExchange) -> Completion {
+    pub fn with_raw(mut self, raw: RawExchange) -> Self {
         self.raw = Some(raw);
-        self
-    }
-
-    /// Returns the completion with `finish_reason` as the stop label the
-    /// backend supplied.
-    #[must_use]
-    pub fn with_finish_reason(mut self, finish_reason: impl Into<String>) -> Completion {
-        self.finish_reason = Some(finish_reason.into());
-        self
-    }
-
-    /// Returns the completion with `reasoning_content` as the reasoning side
-    /// channel the backend supplied. It stays separate from the answer.
-    #[must_use]
-    pub fn with_reasoning_content(mut self, reasoning_content: impl Into<String>) -> Completion {
-        self.reasoning_content = Some(reasoning_content.into());
         self
     }
 
@@ -357,7 +457,7 @@ impl Completion {
     /// Each diagnostic is one line about a metadata section of the response
     /// that was present but malformed.
     #[must_use]
-    pub fn with_metadata_diagnostics(mut self, diagnostics: Vec<String>) -> Completion {
+    pub fn with_metadata_diagnostics(mut self, diagnostics: Vec<String>) -> Self {
         self.metadata_diagnostics = diagnostics;
         self
     }
@@ -368,30 +468,20 @@ impl Completion {
     /// A caller that routed the round to a model labels the completion with
     /// that model's name. The round's reply and thinking events and its
     /// answer record report this name.
-    #[must_use]
-    pub fn with_model(mut self, model: impl Into<String>) -> Completion {
-        self.model = model.into();
-        self
+    ///
+    /// # Errors
+    /// Rejects a blank name or one containing control characters.
+    pub fn with_model(mut self, model: impl Into<String>) -> Result<Self, Error> {
+        let model = model.into();
+        validate_model(&model)?;
+        self.model = model;
+        Ok(self)
     }
 
-    /// Returns the text or tool-call outcome the tool loop consumes.
+    /// Token accounting shared with the wire response.
     #[must_use]
-    pub fn result(&self) -> &CompletionResult {
-        &self.result
-    }
-
-    /// Returns the `finish_reason` the backend gave for the reply, when it
-    /// supplied one.
-    #[must_use]
-    pub fn finish_reason(&self) -> Option<&str> {
-        self.finish_reason.as_deref()
-    }
-
-    /// Returns the reasoning text the backend sent beside the reply, when it
-    /// sent any. It stays separate from the answer.
-    #[must_use]
-    pub fn reasoning_content(&self) -> Option<&str> {
-        self.reasoning_content.as_deref()
+    pub fn usage(&self) -> Option<&Usage> {
+        self.metrics.as_ref()?.usage.as_ref()
     }
 
     /// Returns one line for each metadata section of the response that was
@@ -403,12 +493,6 @@ impl Completion {
     }
 
     /// Returns the name of the model that served the call.
-    ///
-    /// That is the name last set through
-    /// [`with_model`](Completion::with_model), or else the name the
-    /// completion was built with. A completion decoded from a response is
-    /// labeled with the model the request body named, or, when the request
-    /// body named none, with the model the response body named.
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model
@@ -431,15 +515,11 @@ impl Completion {
     }
 }
 
-/// One live piece of a model reply: a fragment of the answer text or of
-/// the model's reasoning text.
-///
-/// A client or broker hands each piece to its callback as the model produces
-/// it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Delta {
-    /// A fragment of the answer text.
-    Text(String),
-    /// A fragment of the model's reasoning text.
-    Reasoning(String),
+fn validate_model(model: &str) -> Result<(), Error> {
+    if model.trim().is_empty() || model.chars().any(char::is_control) {
+        return Err(make_invalid_parts_error(
+            "expected a non-blank model name without control characters",
+        ));
+    }
+    Ok(())
 }

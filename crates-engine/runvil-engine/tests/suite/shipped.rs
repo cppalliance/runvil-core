@@ -39,7 +39,7 @@ fn rounds(trace: &Trace) -> Vec<(&Value, &Value)> {
 /// only message was `prose`, and that the run returned `reply`.
 fn assert_one_round(trace: &Trace, role: ModelRole, prose: &str, reply: &str) -> TestResult {
     let alias = json!(role.as_str());
-    let messages = json!([{ "role": "user", "content": prose }]);
+    let messages = json!([{ "role": "user", "blocks": [{ "type": "text", "text": prose }] }]);
     assert_eq!(rounds(trace), [(&alias, &messages)]);
     assert_eq!(trace.text()?, reply);
     Ok(())

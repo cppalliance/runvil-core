@@ -3,7 +3,7 @@
 use runvil_engine_types::models::ThinkingMode;
 use runvil_engine_types::tools::ToolOutput;
 use runvil_prompt::test_support::prompt;
-use runvil_types::{Completion, CompletionResult, ToolCall};
+use runvil_types::{InferenceResponse, ToolCall};
 use runvil_vfs::VfsOutcome;
 use serde_json::json;
 
@@ -48,7 +48,7 @@ fn last_sent(effect: &Effect) -> &str {
 fn one_call() -> EffectAnswer {
     let call = ToolCall::from_parts("c1", "tools_echo", json!({ "value": "v" }))
         .expect("a scripted call is whole");
-    let completion = Completion::from_result(CompletionResult::ToolCalls(vec![call]), "test-model")
+    let completion = InferenceResponse::tool_calls("test-model", vec![call])
         .expect("a scripted batch is accepted");
     EffectAnswer::Chat(Ok(Box::new(completion)))
 }

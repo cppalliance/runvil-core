@@ -1,17 +1,15 @@
-//! Parse OpenAI-shaped chat-completions JSON into a turn outcome and call
-//! metadata.
+//! Parse Chat Completions JSON into ordered output and call metadata.
 //!
 //! The wire canonicalization and the empty-response invariant live here so the
 //! rest of the crate can stay protocol-agnostic. A normalized turn must yield
-//! either non-empty tool calls or non-empty text; anything else is an
+//! non-empty tool calls or non-empty visible text; anything else is an
 //! `EmptyReply` failure, holding the choice's `finish_reason` under
 //! [`ErrorFact::FinishReason`] so the caller can classify the empty turn.
-//! Reasoning fields are a side channel only and are never promoted into the
-//! answer.
+//! Reasoning stays on its own block, separate from the answer.
 //!
 //! Each parsed call is built with [`ToolCall::from_parts`], so the neutral
 //! checks (blank id, blank name, non-object arguments) run on every decoded
-//! call, and [`parse_openai_tool_calls`] checks that no two calls in the batch
+//! call, and [`InferenceResponse::new`] checks that no two calls in the batch
 //! share an id. Either refusal of decoded parts is reported as a
 //! `MalformedResponse`.
 //!
@@ -20,11 +18,11 @@
 //! and vLLM `metrics`. Metadata never fails a reply: a malformed section
 //! degrades to `None` with a bounded, control-escaped diagnostic naming it.
 
-use std::collections::HashSet;
+use std::ops::Range;
 
 use runvil_types::{
-    CompletionResult, Error, ErrorCode, ErrorFact, LlamaTimings, ToolCall, Usage, VllmMetrics,
-    phrase,
+    Block, BlockKind, Error, ErrorCode, ErrorFact, InferenceResponse, LlamaTimings, Message,
+    ProviderData, Role, StopReason, ToolCall, Usage, VllmMetrics, phrase,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -33,20 +31,19 @@ use serde_json::Value;
 /// Maximum Unicode scalar count kept for one metadata diagnostic line.
 const MAX_DIAGNOSTIC_CHARS: usize = 2000;
 
-/// A parsed assistant turn: outcome plus payload-free metadata.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct NormalizedTurn {
-    /// The text or tool-call product the caller consumes.
-    pub(super) outcome: CompletionResult,
-    /// The choice's `finish_reason`, when the backend supplied one.
-    pub(super) finish_reason: Option<String>,
-    /// Reasoning text from the wire, never used as the answer.
-    pub(super) reasoning_content: Option<String>,
+/// The buffered JSON has one string per field. Remember where each run
+/// occurred so a text block after a call stays after it in the output.
+#[derive(Debug)]
+pub(super) enum Span {
+    Text(Range<usize>),
+    Reasoning(Range<usize>),
+    Refusal(Range<usize>),
+    Call,
 }
 
 /// Converts a validating constructor's `InvalidParts` refusal of decoded wire
 /// parts into the `MalformedResponse` a bad reply earns, keeping its specific.
-pub(super) fn decoded_parts(error: Error) -> Error {
+fn decoded_parts(error: Error) -> Error {
     let code = ErrorCode::InvalidParts;
     if error.code != code {
         return error;
@@ -116,13 +113,17 @@ pub(super) fn parse_section<T: DeserializeOwned>(
     }
 }
 
-/// Turns a chat-completions response body into a [`NormalizedTurn`].
+/// Turns one Chat Completions choice into a validated response.
 ///
 /// # Errors
 /// Returns a `MalformedResponse` failure when the body has no usable choice
 /// shape, and an `EmptyReply` failure when the choice has neither non-empty
 /// tool calls nor non-empty text.
-pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
+pub(super) fn normalize(
+    body: &Value,
+    model: String,
+    mut order: Vec<Span>,
+) -> Result<InferenceResponse, Error> {
     let choices = match body.get("choices") {
         None => return Err(Error::malformed("no choices in response")),
         Some(Value::Array(choices)) => choices,
@@ -138,77 +139,135 @@ pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
     }
     let finish_reason = match choice.get("finish_reason") {
         None | Some(Value::Null) => None,
-        Some(Value::String(reason)) => Some(reason.clone()),
+        Some(Value::String(reason)) => Some(reason.as_str()),
         Some(_) => {
             return Err(Error::malformed(
                 "`finish_reason` was present but not a string",
             ));
         }
     };
-    if let Some(reason @ ("malformed_function_call" | "unexpected_tool_call")) =
-        finish_reason.as_deref()
-    {
-        return Err(Error::malformed(format!(
-            "model turn aborted with finish_reason {reason:?}"
-        )));
-    }
+    let stop = match finish_reason {
+        Some("stop") => StopReason::Stop,
+        Some("tool_calls") => StopReason::ToolCalls,
+        Some("length") => StopReason::Length,
+        Some("content_filter") => StopReason::ContentFilter,
+        Some(reason @ ("malformed_function_call" | "unexpected_tool_call")) => {
+            return Err(Error::malformed(format!(
+                "model turn aborted with finish_reason {reason:?}"
+            )));
+        }
+        other => StopReason::Unknown(other.unwrap_or_default().to_owned()),
+    };
     let message = choice
         .get("message")
         .ok_or_else(|| Error::malformed("choice had no message"))?;
     if !message.is_object() {
         return Err(Error::malformed("`message` was present but not an object"));
     }
-    let reasoning_content = extract_reasoning(message)?;
-
-    // `tool_calls`, when present, must be an array; a present non-array is a
-    // malformed shape, not an absence.
+    let reasoning = extract_reasoning(message)?;
+    let content = string_field(message, "content")?;
+    let refusal = string_field(message, "refusal")?;
     let tool_calls = match message.get("tool_calls") {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(calls)) => Some(calls),
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(calls)) => calls.as_slice(),
         Some(_) => {
             return Err(Error::malformed(
                 "`tool_calls` was present but not an array",
             ));
         }
     };
-    if let Some(raw_calls) = tool_calls.filter(|calls| !calls.is_empty()) {
-        let calls = parse_openai_tool_calls(raw_calls)?;
-        return Ok(NormalizedTurn {
-            outcome: CompletionResult::ToolCalls(calls),
-            finish_reason,
-            reasoning_content,
-        });
+    // Even syntactically complete arguments may be a prefix of a batch.
+    if !tool_calls.is_empty() && matches!(stop, StopReason::Length | StopReason::ContentFilter) {
+        return Err(Error::malformed(format!(
+            "tool-call batch truncated by finish_reason {:?}: partial arguments must not execute",
+            stop.as_str()
+        )));
     }
-
-    // `content`, when present, must be a string or JSON null; a present
-    // value of any other type is a malformed shape.
-    let content = match message.get("content") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(text.as_str()),
-        Some(_) => {
-            return Err(Error::malformed("`content` was present but not a string"));
+    if tool_calls.is_empty()
+        && (stop == StopReason::ToolCalls
+            || (content.trim().is_empty() && refusal.trim().is_empty()))
+    {
+        let mut error = Error::empty_reply(!reasoning.trim().is_empty());
+        if let Some(reason) = finish_reason {
+            error
+                .facts
+                .insert(ErrorFact::FinishReason, Value::from(reason));
         }
-    };
-    // Whitespace-only content is not a product; classify with `trim`, but
-    // preserve the original nonblank payload verbatim.
-    if let Some(text) = content.filter(|text| !text.trim().is_empty()) {
-        return Ok(NormalizedTurn {
-            outcome: CompletionResult::Text(text.to_owned()),
-            finish_reason,
-            reasoning_content,
+        return Err(error);
+    }
+    // A buffered choice groups the fields. A streamed choice also tells
+    // us where text runs began relative to each other and to the calls.
+    if order.is_empty() {
+        if !reasoning.trim().is_empty() {
+            order.push(Span::Reasoning(0..reasoning.len()));
+        }
+        if !content.is_empty() {
+            order.push(Span::Text(0..content.len()));
+        }
+        if !refusal.is_empty() {
+            order.push(Span::Refusal(0..refusal.len()));
+        }
+        order.extend((0..tool_calls.len()).map(|_| Span::Call));
+    }
+    let mut calls = tool_calls.iter();
+    let mut blocks = Vec::with_capacity(order.len());
+    for span in order {
+        blocks.push(match span {
+            Span::Text(range) => Block::text(&content[range]),
+            Span::Reasoning(range) => Block::new(BlockKind::Reasoning {
+                text: Some(reasoning[range].to_owned()),
+            }),
+            Span::Refusal(range) => Block::new(BlockKind::Refusal {
+                text: refusal[range].to_owned(),
+            }),
+            Span::Call => parse_openai_tool_call(
+                calls
+                    .next()
+                    .ok_or_else(|| Error::malformed("missing tool call"))?,
+            )?,
         });
     }
-
-    let mut error = Error::empty_reply(reasoning_content.is_some());
-    if let Some(reason) = finish_reason {
-        error
-            .facts
-            .insert(ErrorFact::FinishReason, Value::from(reason));
+    if calls.next().is_some() {
+        return Err(Error::malformed("unexpected tool call"));
     }
-    Err(error)
+    InferenceResponse::new(model, vec![Message::new(Role::Assistant, blocks)], stop)
+        .map_err(decoded_parts)
 }
 
-/// Parses the OpenAI `message.tool_calls` array into [`ToolCall`]s.
+fn string_field<'a>(message: &'a Value, key: &str) -> Result<&'a str, Error> {
+    match message.get(key) {
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::String(text)) => Ok(text),
+        Some(_) => Err(Error::malformed(format!(
+            "`{key}` was present but not a string"
+        ))),
+    }
+}
+
+// Google's compatibility API nests the signature. Other Chat Completions
+// endpoints use a flat field. Neither shape is a native Gemini part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SignatureField {
+    Flat,
+    Google,
+}
+
+impl SignatureField {
+    pub(super) fn read(call: &Value) -> Result<Option<(Self, &str)>, Error> {
+        let flat = &call["thought_signature"];
+        let google = &call["extra_content"]["google"]["thought_signature"];
+        match (flat, google) {
+            (Value::Null, Value::Null) => Ok(None),
+            (Value::String(sig), Value::Null) => Ok(Some((Self::Flat, sig))),
+            (Value::Null, Value::String(sig)) => Ok(Some((Self::Google, sig))),
+            _ => Err(Error::malformed(
+                "expected one string thought_signature per tool call",
+            )),
+        }
+    }
+}
+
+/// Parses one OpenAI `message.tool_calls` entry into a call block.
 ///
 /// Each call must be an object with `"type": "function"`, a string `id`,
 /// and an object `function` containing a string `name` and an `arguments`
@@ -216,81 +275,71 @@ pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
 /// null arguments are rejected rather than coerced. [`ToolCall::from_parts`]
 /// then refuses a blank id, a blank name, and arguments that do not decode
 /// to an object.
-fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> {
-    let mut calls = Vec::with_capacity(raw_calls.len());
-    for raw in raw_calls {
-        if !raw.is_object() {
-            return Err(Error::malformed("tool call was not an object"));
-        }
-        // `type` must be present and name a function call: the OpenAI protocol
-        // invariant requires `"type": "function"`, so a missing, null,
-        // non-string, or other value is a malformed shape, not an absence.
-        match raw.get("type") {
-            Some(Value::String(kind)) if kind == "function" => {}
-            _ => {
-                return Err(Error::malformed(
-                    "tool call `type` must be the string \"function\"",
-                ));
-            }
-        }
-        let id = raw
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::malformed("tool call had no string id"))?;
-        let function = raw
-            .get("function")
-            .ok_or_else(|| Error::malformed("tool call had no function"))?;
-        if !function.is_object() {
-            return Err(Error::malformed("tool call `function` was not an object"));
-        }
-        let name = function
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::malformed("tool call had no string name"))?;
-        // OpenAI encodes `function.arguments` as a JSON string. It must be
-        // present, a string, and valid JSON; missing, null, non-string, and
-        // invalid-JSON values are all rejected rather than coerced.
-        let arguments = match function.get("arguments") {
-            Some(Value::String(raw_args)) => {
-                serde_json::from_str::<Value>(raw_args).map_err(|error| {
-                    Error::malformed("tool call arguments were not valid JSON").with_cause(&error)
-                })?
-            }
-            None | Some(Value::Null) => {
-                return Err(Error::malformed("tool call arguments were missing"));
-            }
-            Some(_) => {
-                return Err(Error::malformed(
-                    "tool call arguments were not a JSON-encoded string",
-                ));
-            }
-        };
-        let thought_signature = match raw.get("thought_signature") {
-            None | Some(Value::Null) => raw
-                .pointer("/extra_content/google/thought_signature")
-                .and_then(Value::as_str)
-                .filter(|sig| !sig.is_empty())
-                .map(str::to_owned),
-            Some(Value::String(sig)) => (!sig.is_empty()).then(|| sig.clone()),
-            Some(_) => {
-                return Err(Error::malformed(
-                    "tool call `thought_signature` was not a string",
-                ));
-            }
-        };
-        let mut call = ToolCall::from_parts(id, name, arguments).map_err(decoded_parts)?;
-        if let Some(sig) = thought_signature {
-            call = call.with_thought_signature(sig);
-        }
-        calls.push(call);
+fn parse_openai_tool_call(raw: &Value) -> Result<Block, Error> {
+    if !raw.is_object() {
+        return Err(Error::malformed("tool call was not an object"));
     }
-    let mut seen = HashSet::with_capacity(calls.len());
-    for call in &calls {
-        if !seen.insert(call.id.as_str()) {
-            return Err(Error::malformed("duplicate tool call id within one turn"));
+    // `type` must be present and name a function call: the OpenAI protocol
+    // invariant requires `"type": "function"`, so a missing, null,
+    // non-string, or other value is a malformed shape, not an absence.
+    match raw.get("type") {
+        Some(Value::String(kind)) if kind == "function" => {}
+        _ => {
+            return Err(Error::malformed(
+                "tool call `type` must be the string \"function\"",
+            ));
         }
     }
-    Ok(calls)
+    let id = raw
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::malformed("tool call had no string id"))?;
+    let function = raw
+        .get("function")
+        .ok_or_else(|| Error::malformed("tool call had no function"))?;
+    if !function.is_object() {
+        return Err(Error::malformed("tool call `function` was not an object"));
+    }
+    let name = function
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::malformed("tool call had no string name"))?;
+    // OpenAI encodes `function.arguments` as a JSON string. It must be
+    // present, a string, and valid JSON; missing, null, non-string, and
+    // invalid-JSON values are all rejected rather than coerced.
+    let arguments = match function.get("arguments") {
+        Some(Value::String(raw_args)) => {
+            serde_json::from_str::<Value>(raw_args).map_err(|error| {
+                Error::malformed("tool call arguments were not valid JSON").with_cause(&error)
+            })?
+        }
+        None | Some(Value::Null) => {
+            return Err(Error::malformed("tool call arguments were missing"));
+        }
+        Some(_) => {
+            return Err(Error::malformed(
+                "tool call arguments were not a JSON-encoded string",
+            ));
+        }
+    };
+    let call = ToolCall::from_parts(id, name, arguments).map_err(decoded_parts)?;
+    let mut block = Block::tool_call(call);
+    if let Some((field, signature)) = SignatureField::read(raw)? {
+        let payload = serde_json::json!({"signature": signature});
+        if signature.trim().is_empty() || payload.to_string().len() > 1024 * 1024 {
+            return Err(Error::malformed("invalid or oversized tool call signature"));
+        }
+        block = block.with_replay(ProviderData {
+            provider: runvil_providers::Dialect::OpenAi.as_str().into(),
+            format: match field {
+                SignatureField::Flat => "thought_signature.v1",
+                SignatureField::Google => "google_thought_signature.v1",
+            }
+            .into(),
+            payload,
+        });
+    }
+    Ok(block)
 }
 
 /// First nonblank string among the known reasoning field synonyms.
@@ -301,14 +350,16 @@ fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> 
 /// # Errors
 /// Returns a `MalformedResponse` failure when a present reasoning field is not
 /// a string or null.
-fn extract_reasoning(message: &Value) -> Result<Option<String>, Error> {
+fn extract_reasoning(message: &Value) -> Result<&str, Error> {
+    let mut fallback = "";
     for key in ["reasoning_content", "reasoning", "thinking"] {
         match message.get(key) {
             None | Some(Value::Null) => {}
             Some(Value::String(text)) => {
                 if !text.trim().is_empty() {
-                    return Ok(Some(text.clone()));
+                    return Ok(text);
                 }
+                fallback = text;
             }
             Some(_) => {
                 return Err(Error::malformed(format!(
@@ -317,7 +368,7 @@ fn extract_reasoning(message: &Value) -> Result<Option<String>, Error> {
             }
         }
     }
-    Ok(None)
+    Ok(fallback)
 }
 
 /// Call metadata parsed from a chat-completions body: the serving model,
@@ -425,6 +476,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn normalize(body: &Value) -> Result<InferenceResponse, Error> {
+        super::normalize(body, "model".into(), Vec::new())
+    }
 
     const EMPTY_REPLY_PHRASE: &str = "the model replied with no text and no tool calls";
     const EMPTY_REPLY_IGNORED_REASONING: &str = "the model replied with no text and no tool calls: \
@@ -577,11 +632,9 @@ mod tests {
     /// Wraps one raw tool call in a null-content assistant message.
     fn one_tool_call(call: impl Into<Value>) -> Value {
         let call = call.into();
-        one_choice(json!({
-            "role": "assistant",
-            "content": null,
-            "tool_calls": [call]
-        }))
+        json!({"choices": [{"finish_reason":"tool_calls", "message": {
+            "role": "assistant", "content": null, "tool_calls": [call]
+        }}]})
     }
 
     #[test]
@@ -598,12 +651,10 @@ mod tests {
         });
 
         let turn = normalize(&body).unwrap();
-        assert_eq!(turn.finish_reason.as_deref(), Some("stop"));
-        assert_eq!(turn.reasoning_content.as_deref(), Some("scratch work"));
-        match turn.outcome {
-            CompletionResult::Text(text) => assert_eq!(text, "answer"),
-            other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
-        }
+        assert_eq!(turn.stop_reason(), &StopReason::Stop);
+        assert_eq!(turn.reasoning_content().as_deref(), Some("scratch work"));
+        assert_eq!(turn.visible_text(), "answer");
+        assert!(turn.pending_calls().is_empty());
     }
 
     #[test]
@@ -628,19 +679,15 @@ mod tests {
         });
 
         let turn = normalize(&body).unwrap();
-        assert_eq!(turn.finish_reason.as_deref(), Some("tool_calls"));
-        match turn.outcome {
-            CompletionResult::ToolCalls(calls) => {
-                assert_eq!(calls.len(), 1);
-                assert_eq!(calls[0].id, "call_1");
-                assert_eq!(calls[0].name, "web_search");
-                assert_eq!(
-                    serde_json::to_string(&calls[0].arguments).unwrap(),
-                    json!({ "query": "rust", "count": 3 }).to_string()
-                );
-            }
-            other @ CompletionResult::Text(_) => panic!("expected tool calls, got {other:?}"),
-        }
+        assert_eq!(turn.stop_reason(), &StopReason::ToolCalls);
+        let calls = turn.pending_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "web_search");
+        assert_eq!(
+            calls[0].arguments().to_json_string(),
+            json!({ "query": "rust", "count": 3 }).to_string()
+        );
     }
 
     #[test]
@@ -652,15 +699,10 @@ mod tests {
         }));
 
         let turn = normalize(&body).unwrap();
-        match turn.outcome {
-            CompletionResult::ToolCalls(calls) => {
-                assert_eq!(
-                    serde_json::to_string(&calls[0].arguments).unwrap(),
-                    json!({ "url": "https://example.com" }).to_string()
-                );
-            }
-            other @ CompletionResult::Text(_) => panic!("expected tool calls, got {other:?}"),
-        }
+        assert_eq!(
+            turn.pending_calls()[0].arguments().to_json_string(),
+            json!({ "url": "https://example.com" }).to_string()
+        );
     }
 
     #[test]
@@ -688,12 +730,7 @@ mod tests {
         }));
         let error = normalize(&body).expect_err("a duplicate id");
         assert_eq!(error.code, ErrorCode::MalformedResponse);
-        assert!(
-            error
-                .prose
-                .ends_with("duplicate tool call id within one turn"),
-            "{error:?}"
-        );
+        assert!(error.prose.contains("duplicate tool call id"), "{error:?}");
         assert!(!error.prose.contains("dup_id_99"));
     }
 
@@ -736,11 +773,9 @@ mod tests {
         }));
 
         let turn = normalize(&body).unwrap();
-        assert_eq!(turn.reasoning_content.as_deref(), Some("via synonym"));
-        match turn.outcome {
-            CompletionResult::Text(text) => assert_eq!(text, "answer"),
-            other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
-        }
+        assert_eq!(turn.reasoning_content().as_deref(), Some("via synonym"));
+        assert_eq!(turn.visible_text(), "answer");
+        assert!(turn.pending_calls().is_empty());
     }
 
     #[test]
@@ -753,7 +788,7 @@ mod tests {
         }));
 
         let turn = normalize(&body).unwrap();
-        assert_eq!(turn.reasoning_content.as_deref(), Some("from thinking"));
+        assert_eq!(turn.reasoning_content().as_deref(), Some("from thinking"));
     }
 
     #[test]
@@ -766,12 +801,8 @@ mod tests {
                 }]
             });
             let turn = normalize(&body).unwrap_or_else(|error| panic!("{label}: {error:?}"));
-            match turn.outcome {
-                CompletionResult::Text(text) => assert_eq!(text, content, "{label}"),
-                other @ CompletionResult::ToolCalls(_) => {
-                    panic!("{label}: OpenAI normalizer must not parse content fences: {other:?}")
-                }
-            }
+            assert_eq!(turn.visible_text(), content, "{label}");
+            assert!(turn.pending_calls().is_empty(), "{label}");
         }
     }
 

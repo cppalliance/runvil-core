@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use runvil::effect::Round;
 use runvil::event::Event;
-use runvil::harness::{FindTextPrompt, InferenceBroker, PieceSink, Record, RunId, Timer};
-use runvil::model::{
-    Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode,
+use runvil::harness::{
+    EventSink, FindTextPrompt, InferenceBroker, LiveServices, Record, RunId, Timer,
 };
-use runvil::{BoxFuture, Error, Harness, Host, RunReport, ToolInfo};
+use runvil::model::{
+    InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId, ModelInfo, ThinkingMode,
+};
+use runvil::{BoxFuture, Error, Harness, Host, RunReport};
 use runvil_journal::{ForkPoint, Journal, Launch, RecordObserver, Session};
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -24,6 +24,20 @@ struct Gate {
     started: Notify,
     release: Arc<Notify>,
     calls: AtomicUsize,
+    lookups: AtomicUsize,
+}
+
+struct Resolver(Arc<Gate>);
+
+impl LiveServices for Resolver {
+    fn resolve_broker<'a>(
+        &'a self,
+        _: &'a ModelId,
+    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
+        self.0.lookups.fetch_add(1, Ordering::SeqCst);
+        let broker: Arc<dyn InferenceBroker> = self.0.clone();
+        Box::pin(std::future::ready(Ok(broker)))
+    }
 }
 
 impl Timer for Gate {
@@ -56,15 +70,11 @@ impl InferenceBroker for Gate {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _: ModelBinding,
-        messages: Vec<Message>,
-        _: Vec<Arc<ToolInfo>>,
-        _: CompletionOptions,
-        _: Round,
-        _: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        request: InferenceRequest,
+        _: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
         let release = Arc::clone(&self.release);
         self.started.notify_one();
@@ -73,9 +83,12 @@ impl InferenceBroker for Gate {
                 release.notified().await;
                 "first".to_owned()
             } else {
-                format!("re: {}", messages.last().map_or("", Message::content))
+                format!(
+                    "re: {}",
+                    request.messages().last().map_or("", Message::content)
+                )
             };
-            Completion::from_result(CompletionResult::Text(reply), "stub").map(Box::new)
+            InferenceResponse::text("stub", reply)
         })
     }
 }
@@ -88,7 +101,12 @@ fn harness(session: &Session, gate: &Arc<Gate>, script: &str) -> Result<Harness,
     let host = Host::builder(FindTextPrompt::new("input.md", source)).build();
     let prompt = host.parse("input.md")?;
     session.set_observer(gate.clone());
-    let setup = session.setup(gate.clone(), gate.clone())?.has_user(true);
+    let setup = if session.recorded_models()?.is_some() {
+        session.setup_deferred(Arc::new(Resolver(gate.clone())), gate.clone())?
+    } else {
+        session.setup(gate.clone(), gate.clone())?
+    }
+    .has_user(true);
     Ok(Harness::new(host, prompt, setup))
 }
 
@@ -148,6 +166,7 @@ async fn replay_twice(
         assert_eq!(replay.result, original.result);
         assert_eq!(replay.unread, original.unread);
         assert_eq!(gate.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(gate.lookups.load(Ordering::SeqCst), 0);
         assert_eq!(journal.stored_records(replay.run_id).await?, records);
         parent = replay.run_id;
     }
@@ -167,7 +186,11 @@ async fn a_send_taken_beside_a_ready_reply_steers_the_next_round_on_replay() -> 
     let rows = journal.stored_records(report.run_id).await?;
     let answer = rows
         .iter()
-        .position(|row| row.record.payload["Chat"]["Ok"]["reply"] == "first")
+        .position(|row| {
+            row.answer
+                .as_ref()
+                .is_some_and(|answer| answer["Ok"]["output"][0]["blocks"][0]["text"] == "first")
+        })
         .ok_or("missing first completion")?;
     let inbox = rows
         .iter()

@@ -11,7 +11,7 @@ use runvil_engine_types::tools::ToolId;
 use serde_json::json;
 
 use super::super::{HandlerReturn, Machine, Phase, ReportKind, Then, UNEXPECTED_INPUT};
-use super::{echo_call, round};
+use super::round;
 use crate::bindings::{RenderedTools, ToolBinding};
 use crate::compactors::OverflowReason;
 use crate::error;
@@ -19,6 +19,7 @@ use crate::error_value::error_kind;
 use crate::hardening::CancelHook;
 use crate::messages::MessageList;
 use crate::protocol::{ChatOutcome, ChatResult, MessageContent, MessageRecord};
+use runvil_types::{InferenceResponse, ResultPart, ToolCall, ToolResult};
 
 #[path = "machine-tests-compaction.rs"]
 mod compaction;
@@ -86,11 +87,23 @@ impl<V: Clone> Machine<V> {
                 },
                 Input::Summarized(outcome),
             ) => self.on_compacted(reason, snapshot, plan, outcome),
-            (Phase::Batching, Input::Batched(Ok(texts))) => self.take_batch(texts),
-            (Phase::Calling, Input::Dispatched(Ok(text))) => {
-                self.results.push(text);
-                self.next_call()
+            (Phase::Batching, Input::Batched(Ok(texts))) => {
+                let results = texts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(offset, text)| ToolResult {
+                        call_id: self
+                            .calls
+                            .get(self.results.len() + offset)
+                            .map(|call| call.id.clone())
+                            .unwrap_or_default(),
+                        is_error: false,
+                        content: vec![ResultPart::Text { text }],
+                    })
+                    .collect();
+                self.take_batch(results)
             }
+            (Phase::Calling, Input::Dispatched(Ok(text))) => self.take_text(text),
             (
                 Phase::Calling,
                 Input::Adhoc {
@@ -173,10 +186,26 @@ fn answered(round: ChatResult) -> Input<V> {
     Input::Answered(Ok(Box::new(round)))
 }
 
+fn tool_turn(ids: &[&str]) -> ChatOutcome {
+    let calls = ids
+        .iter()
+        .map(|&id| ToolCall::from_parts(id, "echo", json!({ "id": id })).expect("valid call"))
+        .collect();
+    ChatOutcome::Reply(Box::new(
+        InferenceResponse::tool_calls("model", calls).expect("valid batch"),
+    ))
+}
+
+fn text_turn(text: &str) -> ChatOutcome {
+    ChatOutcome::Reply(Box::new(
+        InferenceResponse::text("model", text).expect("valid reply"),
+    ))
+}
+
 /// A round requesting one call per id, in order.
 fn batch(ids: &[&str]) -> Input<V> {
     answered(ChatResult {
-        outcome: ChatOutcome::ToolCalls(ids.iter().copied().map(echo_call).collect()),
+        outcome: tool_turn(ids),
         ..round()
     })
 }
@@ -184,7 +213,7 @@ fn batch(ids: &[&str]) -> Input<V> {
 /// A round replying `text`.
 fn reply(text: &str) -> Input<V> {
     answered(ChatResult {
-        outcome: ChatOutcome::Reply(text.to_owned()),
+        outcome: text_turn(text),
         ..round()
     })
 }
@@ -296,17 +325,14 @@ fn each_round_outcome_is_judged_overflow_calls_reply_or_empty() {
             finished(ChatOutcome::Overflow(OverflowReason::Precheck)),
             "new context_exhausted|context exhausted: the request precheck overflowed the model's context window",
         ),
+        (finished(tool_turn(&["c1"])), "tool_calls c1@7"),
+        (finished(text_turn("text")), "arrivals"),
         (
-            finished(ChatOutcome::ToolCalls(vec![echo_call("c1")])),
-            "tool_calls c1@7",
-        ),
-        (finished(ChatOutcome::Reply("text".to_owned())), "arrivals"),
-        (
-            finished(ChatOutcome::Reply(String::new())),
+            finished(text_turn("")),
             "new empty_model_reply|the model replied with no text and no tool calls|stop",
         ),
         (
-            finished(ChatOutcome::Reply("  \n\t".to_owned())),
+            finished(text_turn("  \n\t")),
             "new empty_model_reply|the model replied with no text and no tool calls|stop",
         ),
         (
@@ -344,6 +370,38 @@ fn a_batch_dispatches_in_order_and_appends_its_records_only_once_complete() {
             "tool two||c2",
             "assistant done||"
         ]
+    );
+}
+
+#[test]
+fn typed_results_are_paired_before_the_list_changes() {
+    let answer = |id: &str| ToolResult {
+        call_id: id.into(),
+        content: vec![ResultPart::Text {
+            text: format!("result {id}"),
+        }],
+        is_error: id == "c2",
+    };
+    let list = MessageList::default();
+    let mut machine = chatting(3, &list);
+    machine.step(batch(&["c1", "c2"]));
+    let rejected = machine.take_batch(vec![answer("c1"), answer("c1")]);
+    assert!(
+        matches!(rejected, Then::RaiseNew(error) if error.code == runvil_types::ErrorCode::InvalidParts)
+    );
+    assert!(list.is_empty());
+    let mut machine = chatting(3, &list);
+    machine.step(batch(&["c1", "c2"]));
+    let next = machine.take_batch(vec![answer("c2"), answer("c1")]);
+    assert!(matches!(next, Then::Chat { .. }));
+    let projected = list.project().expect("paired results");
+    assert_eq!(
+        projected[1],
+        runvil_types::Message::tool_result(answer("c1"))
+    );
+    assert_eq!(
+        projected[2],
+        runvil_types::Message::tool_result(answer("c2"))
     );
 }
 

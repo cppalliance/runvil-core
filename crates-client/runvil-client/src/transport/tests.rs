@@ -3,7 +3,7 @@
 //! the bearer on the wire, the streamed round, the catalog fetch, and the
 //! bounds.
 
-use runvil_types::{CompletionOptions, Error, ErrorCode, ErrorFact};
+use runvil_types::{BlockIndex, Delta, Error, ErrorCode, ErrorFact, InferenceEvent};
 use serde_json::Value;
 
 use super::*;
@@ -62,32 +62,34 @@ async fn client_for(app: axum::Router) -> GatewayClient {
     keyed_client(&serve(app).await)
 }
 
-/// Renders `events` as SSE `data:` lines without the closing `[DONE]` sentinel.
-pub(crate) fn sse_events(events: &[Value]) -> String {
-    let mut body = String::new();
-    for event in events {
-        body.push_str("data: ");
-        body.push_str(&event.to_string());
-        body.push_str("\n\n");
+fn prompt(model: &str, text: &str) -> InferenceRequest {
+    InferenceRequest::prompt(ModelId::gateway(model).expect("public selector"), text)
+}
+
+fn preview(text: &str) -> InferenceEvent {
+    InferenceEvent::BlockDelta {
+        at: BlockIndex {
+            message: 0,
+            block: 0,
+        },
+        piece: Delta::Text(text.into()),
     }
-    body
 }
 
-/// Renders `events` as SSE `data:` lines closed by the `[DONE]` sentinel.
-pub(crate) fn sse_body(events: &[Value]) -> String {
-    let mut body = sse_events(events);
-    body.push_str("data: [DONE]\n\n");
-    body
+fn text_frame(model: &str, text: &str) -> String {
+    let reply = InferenceResponse::text(model, text).expect("text reply");
+    gateway_protocol::response(&reply).expect("response frame")
 }
 
-/// A mock gateway that answers every completion with the given SSE body.
-pub(crate) fn sse_app(body: String) -> axum::Router {
-    use axum::Router;
-    use axum::routing::post;
+fn ok_stream() -> String {
+    text_frame("m", "ok")
+}
 
-    Router::new().route(
-        "/v1/chat/completions",
-        post(move || {
+/// Serve one SSE body per request and close it after the last frame.
+async fn sse_client(body: String) -> GatewayClient {
+    let app = axum::Router::new().route(
+        "/v1/infer",
+        axum::routing::post(move || {
             let body = body.clone();
             async move {
                 (
@@ -96,47 +98,17 @@ pub(crate) fn sse_app(body: String) -> axum::Router {
                 )
             }
         }),
-    )
+    );
+    client_for(app).await
 }
 
-/// A client pointed at a mock gateway that answers every completion with
-/// the given SSE body.
-async fn sse_client(body: String) -> GatewayClient {
-    client_for(sse_app(body)).await
-}
-
-/// One streamed chunk with a content fragment.
-pub(crate) fn content_chunk(text: &str) -> Value {
-    serde_json::json!({
-        "model": "qwen3-30b",
-        "choices": [{ "index": 0, "delta": { "content": text }, "finish_reason": null }]
-    })
-}
-
-/// The minimal stop-finished stream: one content chunk and a finish chunk.
-fn ok_stream() -> String {
-    sse_body(&[
-        content_chunk("ok"),
-        serde_json::json!({
-            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
-        }),
-    ])
-}
-
-fn openai_options() -> CompletionOptions {
-    CompletionOptions::new("m")
-}
-
-/// Spawns a gateway that answers `/v1/chat/completions` with a fixed status
+/// Spawns a gateway that answers `/v1/infer` with a fixed status
 /// and raw body, returning its `/v1` base.
 async fn spawn_raw_gateway(status: axum::http::StatusCode, body: &'static str) -> String {
     use axum::Router;
     use axum::routing::post;
 
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move || async move { (status, body) }),
-    );
+    let app = Router::new().route("/v1/infer", post(move || async move { (status, body) }));
     serve(app).await
 }
 

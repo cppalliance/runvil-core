@@ -97,6 +97,8 @@ fn projection(c: &mut Criterion) {
         tool_calls: Vec::new(),
         tool_call_id: None,
         meta: None,
+        output: Vec::new(),
+        is_error: false,
     };
     let messages = vec![
         text(Role::System, "you are careful"),

@@ -5,10 +5,9 @@
 //! leading model handle, and a model handle's fields and lack of methods.
 
 use runvil_lua::{
-    AdhocToolOutcome, Answer, ChatOutcome, ChatResult, Request, ToolCallOutcome, ToolCallRecord,
-    YieldParse,
+    AdhocToolOutcome, Answer, ChatOutcome, ChatResult, Request, ToolCallOutcome, YieldParse,
 };
-use runvil_types::ModelSet;
+use runvil_types::{InferenceResponse, ModelSet, ToolCall, ToolResult};
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::json;
 
@@ -299,9 +298,14 @@ fn the_loops_tool_call_yields_carry_the_turn_of_the_requesting_round() {
     let vm = scheduler_vm_with_tools(&test_models(), &test_tools(), None);
     let (thread, yielded) = start(&vm, "messages:user('hi')\nmodels.loop()\nreturn #messages");
     assert!(matches!(parse_request(&vm, yielded), Request::Chat { .. }));
-    let call = |id: &str| ToolCallRecord::new(id, "tools_echo", json!({ "value": id }));
+    let call = |id: &str| {
+        ToolCall::from_parts(id, "tools_echo", json!({ "value": id })).expect("valid call")
+    };
     let round = ChatResult {
-        outcome: ChatOutcome::ToolCalls(vec![call("c1"), call("c2")]),
+        outcome: ChatOutcome::Reply(Box::new(
+            InferenceResponse::tool_calls("model", vec![call("c1"), call("c2")])
+                .expect("valid batch"),
+        )),
         finish_reason: Some("tool_calls".to_owned()),
         turn: 7,
     };
@@ -320,7 +324,10 @@ fn the_loops_tool_call_yields_carry_the_turn_of_the_requesting_round() {
     let yielded = resume_with(
         &vm,
         &thread,
-        Answer::ToolCallsResult(vec!["echoed".to_owned(), "echoed".to_owned()]),
+        Answer::ToolCallsResult(vec![
+            ToolResult::text(&call("c1"), "echoed"),
+            ToolResult::text(&call("c2"), "echoed"),
+        ]),
     );
     assert!(matches!(parse_request(&vm, yielded), Request::Chat { .. }));
 }

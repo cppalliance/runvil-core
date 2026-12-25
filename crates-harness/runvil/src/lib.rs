@@ -18,7 +18,7 @@
 //! prompt its `prompts:` lists reach, which are the prompts a run of it
 //! may execute, and returns it behind an `Arc` that every run of it
 //! shares. For each run the launcher builds a [`RunSetup`] with the
-//! run's recorder, inference broker, and [`harness::Timer`], which also
+//! run's recorder, [`harness::BrokerSource`], and [`harness::Timer`], which also
 //! stamps the run's start as a [`Timestamp`], and with its filesystem,
 //! model selection, [`RunLimits`], tool-call cap, arguments, whether
 //! a user answers it, and the seed and the stops of a run it resumes, and
@@ -101,13 +101,16 @@ pub mod harness {
     //! notes back through `RunSetup::stops`.
     //! [`crate::RunSetup::new`] takes the recorder, broker, and timer
     //! as `Arc` handles. A Host can pass `broker.clone()` to share one
-    //! configured broker across runs. Each setup takes its own
+    //! configured broker across runs. This constructor takes the run's
     //! [`ModelSelection`] from [`InferenceBroker::model_selection`].
-    //! A broker that streams hands each live piece of a reply, a
-    //! [`Delta`], to the [`PieceSink`] of its round. A Host that sets
-    //! `RunSetup::streaming` receives each piece of a section's own model
-    //! rounds with its round, through a [`HostSink`], which returns at
-    //! once and never calls into the Harness.
+    //! [`crate::RunSetup::restored`] takes a [`BrokerSource`] instead.
+    //! With [`BrokerSource::Deferred`], the Harness asks [`LiveServices`]
+    //! for the saved model's broker only when a round needs live inference.
+    //! A streaming broker sends [`InferenceEvent`] previews to the
+    //! [`EventSink`] passed to [`InferenceBroker::infer`]. A Host that sets
+    //! [`crate::RunSetup::streaming`] receives each displayable [`Delta`]
+    //! of a section's own model rounds with its round, through a [`HostSink`],
+    //! which returns at once and never calls into the Harness.
     //! [`HostResources`] supplies JSON values under `vendor/name` names.
     //! A run can replace the Host defaults through [`crate::RunSetup::resources`].
     //! Each tool call reads its run's resources when the call starts.
@@ -123,20 +126,21 @@ pub mod harness {
     pub use harness_plugin_loader::load_plugin;
     pub use harness_plugin_loader::load_plugin_dir;
     pub use harness_plugin_loader::load_plugin_file;
+    pub use harness_runner::BrokerSource;
     pub use harness_runner::FindFilePrompt;
     pub use harness_runner::FindTextPrompt;
     pub use harness_runner::HostSink;
     pub use harness_runner::LiveServices;
-    pub use harness_runner::LiveTarget;
     pub use harness_runner::PromptSet;
     pub use harness_runner::Replay;
     pub use harness_runner::RunHistory;
     pub use harness_runner::RunModels;
     pub use harness_runner::performers::Delta;
+    pub use harness_runner::performers::EventSink;
     pub use harness_runner::performers::InferenceBroker;
+    pub use harness_runner::performers::InferenceEvent;
     pub use harness_runner::performers::ModelSelection;
     pub use harness_runner::performers::OfflineBroker;
-    pub use harness_runner::performers::PieceSink;
     pub use harness_runner::performers::Timer;
     pub use harness_runner::recorder::MemoryRecorder;
     pub use harness_runner::recorder::Record;
@@ -206,12 +210,20 @@ pub mod ids {
 
 pub mod model {
     //! Model descriptions and catalogs, the models a prompt's roles are
-    //! bound to, and the chat vocabulary of a model round.
+    //! bound to, and the request and ordered output of a model round.
 
     pub use runvil_engine::model::ArgumentNames;
-    pub use runvil_engine::model::Completion;
-    pub use runvil_engine::model::CompletionOptions;
-    pub use runvil_engine::model::CompletionResult;
+    pub use runvil_engine::model::Block;
+    pub use runvil_engine::model::BlockIndex;
+    pub use runvil_engine::model::BlockKind;
+    pub use runvil_engine::model::BlockType;
+    pub use runvil_engine::model::Citation;
+    pub use runvil_engine::model::Document;
+    pub use runvil_engine::model::Executor;
+    pub use runvil_engine::model::Image;
+    pub use runvil_engine::model::InferenceOptions;
+    pub use runvil_engine::model::InferenceRequest;
+    pub use runvil_engine::model::InferenceResponse;
     pub use runvil_engine::model::Message;
     pub use runvil_engine::model::ModelBinding;
     pub use runvil_engine::model::ModelCatalog;
@@ -220,12 +232,18 @@ pub mod model {
     pub use runvil_engine::model::ModelInvocation;
     pub use runvil_engine::model::ModelKind;
     pub use runvil_engine::model::ModelRole;
+    pub use runvil_engine::model::ProviderData;
     pub use runvil_engine::model::RawExchange;
+    pub use runvil_engine::model::ResultPart;
     pub use runvil_engine::model::Role;
+    pub use runvil_engine::model::StopReason;
     pub use runvil_engine::model::Temperature;
+    pub use runvil_engine::model::Thinking;
     pub use runvil_engine::model::ThinkingMode;
     pub use runvil_engine::model::ToolArguments;
     pub use runvil_engine::model::ToolCall;
+    pub use runvil_engine::model::ToolDefinition;
+    pub use runvil_engine::model::ToolResult;
     pub use runvil_engine::model::make_context_overflow_error;
     pub use runvil_engine::model::phrase;
 }

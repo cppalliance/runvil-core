@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use runvil::event::Event;
 use runvil::harness::{
-    InferenceBroker, Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer,
-    make_recorder_error,
+    BrokerSource, InferenceBroker, LiveServices, Record, RecordKind, RunId, RunMeta, StopAt,
+    StopCheck, Timer, make_recorder_error,
 };
 use runvil::model::ModelId;
 use runvil::plugin::PackRegistry;
@@ -57,8 +57,8 @@ impl Session {
     /// selected model with a Gateway ID. Use [`RunSetup::selected_model`]
     /// to supply an exact ID instead.
     ///
-    /// On resume or a fork with a prefix, both selection fields start
-    /// empty. At startup the journal checks explicit overrides against
+    /// On resume or a fork with a prefix, setup skips the broker's selection
+    /// and leaves both fields empty. At startup the journal checks overrides against
     /// the saved choices and restores the original selection and roles.
     ///
     /// # Errors
@@ -69,25 +69,52 @@ impl Session {
         broker: Arc<dyn InferenceBroker>,
         timer: Arc<dyn Timer>,
     ) -> Result<RunSetup, Error> {
-        let mut setup = RunSetup {
+        let recorder = Arc::new(JournalRecorder::new(Arc::clone(&self.shared)));
+        if self.shared.restores_config() {
+            return Ok(self.configure(RunSetup::restored(
+                recorder,
+                BrokerSource::Ready(broker),
+                timer,
+            )));
+        }
+        let mut setup = RunSetup::new(recorder, broker, timer);
+        if let Some(name) = &self.shared.launch.model {
+            setup.selected_model = Some(ModelId::gateway(name)?);
+        }
+        Ok(self.configure(setup))
+    }
+
+    /// Restore saved models and resolve a broker only for live inference.
+    /// The same services prepare live tools and renders.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if the saved catalog is missing or invalid. For
+    /// fresh discovery, including a fork at record zero, use [`Self::setup`].
+    pub fn setup_deferred(
+        &self,
+        services: Arc<dyn LiveServices>,
+        timer: Arc<dyn Timer>,
+    ) -> Result<RunSetup, Error> {
+        if self.recorded_models()?.is_none() {
+            return Err(make_recorder_error(
+                "deferred setup requires saved models; use setup with a ready broker for model discovery",
+            ));
+        }
+        Ok(self.configure(RunSetup::restored(
+            Arc::new(JournalRecorder::new(Arc::clone(&self.shared))),
+            BrokerSource::Deferred(services),
+            timer,
+        )))
+    }
+
+    fn configure(&self, setup: RunSetup) -> RunSetup {
+        RunSetup {
             args: self.shared.launch.args.clone(),
             seed: self.shared.seed,
             stops: self.shared.stops.clone(),
-            ..RunSetup::new(
-                Arc::new(JournalRecorder::new(Arc::clone(&self.shared))),
-                broker,
-                timer,
-            )
-            .history(self.shared.clone())
-        };
-        if self.shared.restores_config() {
-            // Only choices made after setup are explicit replay overrides.
-            setup.selected_model = None;
-            setup.role_models.clear();
-        } else if let Some(name) = &self.shared.launch.model {
-            setup.selected_model = Some(ModelId::gateway(name)?);
+            ..setup.history(self.shared.clone())
         }
-        Ok(setup)
     }
 
     /// True when the terminal transaction committed but the WAL could not
@@ -1355,21 +1382,20 @@ mod tests {
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
-    use runvil::effect::{Effect, EffectAnswer, Round, ToolCallOrigin, ToolCaller, VfsReceipt};
+    use runvil::effect::{Effect, EffectAnswer, ToolCallOrigin, ToolCaller, VfsReceipt};
     use runvil::event::Event;
     use runvil::harness::{
-        FindTextPrompt, InferenceBroker, MemoryRecorder, OfflineBroker, PieceSink, Record,
+        EventSink, FindTextPrompt, InferenceBroker, MemoryRecorder, OfflineBroker, Record,
         RecordKind, Replay, RunHistory, RunId, RunMeta, RunRecorder, StopAt, StopCheck, Timer,
     };
     use runvil::ids::{ChainId, Provenance};
     use runvil::model::{
-        Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog,
-        ModelId, ModelInfo, ThinkingMode,
+        InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo, ThinkingMode,
     };
     use runvil::vfs::VfsOutcome;
     use runvil::{
         BoxFuture, Error, Harness, Host, RunControl, RunSeed, RunSetup, Timestamp, ToolId,
-        ToolInfo, ToolOutput,
+        ToolOutput,
     };
     use serde_json::{Value, json};
     use tokio::sync::Notify;
@@ -2162,19 +2188,12 @@ return models.infer('hello')
             false
         }
 
-        fn chat(
+        fn infer(
             &self,
-            _binding: ModelBinding,
-            _messages: Vec<Message>,
-            _tools: Vec<Arc<ToolInfo>>,
-            _options: CompletionOptions,
-            _round: Round,
-            _on_piece: Option<PieceSink>,
-        ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-            Box::pin(async move {
-                Completion::from_result(CompletionResult::Text(String::from("ok")), "stub-model")
-                    .map(Box::new)
-            })
+            request: InferenceRequest,
+            _: Option<EventSink>,
+        ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+            Box::pin(async move { InferenceResponse::text(request.model().name(), "ok") })
         }
     }
 
@@ -2191,15 +2210,11 @@ return models.infer('hello')
             false
         }
 
-        fn chat(
+        fn infer(
             &self,
-            _binding: ModelBinding,
-            _messages: Vec<Message>,
-            _tools: Vec<Arc<ToolInfo>>,
-            _options: CompletionOptions,
-            _round: Round,
-            _on_piece: Option<PieceSink>,
-        ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+            _: InferenceRequest,
+            _: Option<EventSink>,
+        ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
             let entered = Arc::clone(&self.entered);
             Box::pin(async move {
                 entered.notify_waiters();

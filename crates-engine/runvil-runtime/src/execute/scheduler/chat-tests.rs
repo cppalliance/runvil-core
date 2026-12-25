@@ -17,7 +17,11 @@ use crate::test_support::scenario::ChatAnswerRecord;
 /// `model` and finished by `stop`, holding one diagnostic line per
 /// metadata section it degraded and `metrics` when it measured any, with
 /// the request it sent and the response it rebuilt as the raw exchange.
-fn completion(model: &str, metrics: Option<CallMetrics>, diagnostics: &[&str]) -> Completion {
+fn completion(
+    model: &str,
+    metrics: Option<CallMetrics>,
+    diagnostics: &[&str],
+) -> InferenceResponse {
     let response = json!({
         "model": model,
         "choices": [{
@@ -26,9 +30,8 @@ fn completion(model: &str, metrics: Option<CallMetrics>, diagnostics: &[&str]) -
             "finish_reason": "stop",
         }],
     });
-    let completion = Completion::from_result(CompletionResult::Text("hi".to_owned()), model)
+    let completion = InferenceResponse::text(model, "hi")
         .expect("a text result is accepted")
-        .with_finish_reason("stop")
         .with_metadata_diagnostics(diagnostics.iter().map(|&line| line.to_owned()).collect())
         .with_raw(RawExchange::new(json!({ "messages": [] }), response));
     match metrics {
@@ -49,13 +52,13 @@ fn usage_metrics(prompt_tokens: u32, completion_tokens: u32) -> CallMetrics {
 
 /// Reports `completion` as chat turn 3, round 5, and returns the events it
 /// pushed.
-fn report(completion: Completion) -> Vec<Event> {
+fn report(completion: InferenceResponse) -> Vec<Event> {
     report_with(completion, false)
 }
 
 /// Reports `completion` as chat turn 3, round 5, capturing debug bodies
 /// when `debug` is set, and returns the events it pushed.
-fn report_with(completion: Completion, debug: bool) -> Vec<Event> {
+fn report_with(mut completion: InferenceResponse, debug: bool) -> Vec<Event> {
     let sink = EventSink::default();
     let emitter = Emitter::root(sink.clone(), debug);
     let _ = report_model_turn(
@@ -63,7 +66,7 @@ fn report_with(completion: Completion, debug: bool) -> Vec<Event> {
         "Chat",
         3,
         RoundId::new(5),
-        completion,
+        &mut completion,
         ReplyOrigin::Chat,
     );
     sink.take()
@@ -71,9 +74,26 @@ fn report_with(completion: Completion, debug: bool) -> Vec<Event> {
 
 /// A text completion built without a transport: it carries no metrics and
 /// no raw exchange until a builder adds them.
-fn canned() -> Completion {
-    Completion::from_result(CompletionResult::Text("hi".to_owned()), "canned-model")
-        .expect("a text result is accepted")
+fn canned() -> InferenceResponse {
+    InferenceResponse::text("canned-model", "hi").expect("a text result is accepted")
+}
+
+fn thinking() -> InferenceResponse {
+    use runvil_types::{Block, BlockKind, Role};
+    InferenceResponse::new(
+        "canned-model",
+        vec![Message::new(
+            Role::Assistant,
+            vec![
+                Block::new(BlockKind::Reasoning {
+                    text: Some("hmm".into()),
+                }),
+                Block::text("hi"),
+            ],
+        )],
+        StopReason::Stop,
+    )
+    .expect("valid reasoning turn")
 }
 
 /// The metrics every `AssistantReply` in `events` carries, in order.
@@ -172,10 +192,10 @@ fn a_malformed_metadata_section_reports_a_degraded_event_after_the_completed_tur
 #[test]
 fn each_malformed_section_and_a_missing_model_report_once_each() {
     let events = report(completion(
-        "",
+        "fallback-model",
         None,
         &[
-            "completion response named no string `model`; recorded as empty",
+            "completion response named no string `model`; using the requested name",
             "malformed `usage` in completion response ignored: not an object",
             "malformed `metrics` in completion response ignored: not an object",
         ],
@@ -187,7 +207,7 @@ fn each_malformed_section_and_a_missing_model_report_once_each() {
     assert_eq!(messages.len(), 3, "{events:?}");
     assert_eq!(
         messages[0],
-        "completion response named no string `model`; recorded as empty"
+        "completion response named no string `model`; using the requested name"
     );
     assert!(messages[1].starts_with("malformed `usage`"), "{messages:?}");
     assert!(
@@ -223,9 +243,7 @@ fn a_completion_with_no_metrics_reports_none_on_the_reply_event() {
 fn debug_capture_emits_the_request_and_response_from_the_raw_exchange() {
     let request = json!({ "model": "m", "messages": [{ "role": "user", "content": "ask" }] });
     let response = json!({ "choices": [{ "message": { "content": "hi" } }] });
-    let completion = canned()
-        .with_raw(RawExchange::new(request.clone(), response.clone()))
-        .with_finish_reason("stop");
+    let completion = canned().with_raw(RawExchange::new(request.clone(), response.clone()));
     let events = report_with(completion, true);
     assert_eq!(requests(&events), vec![request]);
     assert_eq!(
@@ -258,7 +276,7 @@ fn a_completion_with_no_raw_exchange_still_reports_its_pair_with_null_bodies() {
         responses(&events),
         vec![Captured {
             body: Value::Null,
-            finish_reason: None,
+            finish_reason: Some("stop".to_owned()),
             reasoning_content: None,
         }],
         "{events:?}"
@@ -267,7 +285,7 @@ fn a_completion_with_no_raw_exchange_still_reports_its_pair_with_null_bodies() {
 
 #[test]
 fn the_thinking_and_reply_events_carry_the_round_they_were_reported_under() {
-    let events = report(canned().with_reasoning_content("hmm"));
+    let events = report(thinking());
     let rounds: Vec<RoundId> = events
         .iter()
         .filter_map(|event| match event {
@@ -280,9 +298,9 @@ fn the_thinking_and_reply_events_carry_the_round_they_were_reported_under() {
 
 #[test]
 fn the_content_events_and_the_answer_record_name_the_model_the_completion_names() {
-    let completion = canned()
-        .with_reasoning_content("hmm")
-        .with_model("routed-model");
+    let completion = thinking()
+        .with_model("routed-model")
+        .expect("valid routed model");
     let record = ChatAnswerRecord::from(&completion);
     let events = report(completion);
     let models: Vec<&str> = events
@@ -319,10 +337,8 @@ fn an_infer_round_answered_with_tool_calls_fails_as_a_retryable_malformed_reply(
 
     use crate::test_support::recording::null_emitter;
 
-    let calls = CompletionResult::ToolCalls(vec![
-        ToolCall::from_parts("call-1", "grab", json!({})).expect("a whole call"),
-    ]);
-    let completion = Completion::from_result(calls, "test-model").expect("a whole result");
+    let calls = vec![ToolCall::from_parts("call-1", "grab", json!({})).expect("a whole call")];
+    let completion = InferenceResponse::tool_calls("test-model", calls).expect("a whole result");
     let error = accept_infer(
         Ok(Box::new(completion)),
         RoundId::new(0),

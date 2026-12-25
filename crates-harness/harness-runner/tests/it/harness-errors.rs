@@ -8,7 +8,7 @@ use std::task::Poll;
 use harness_runner::performers::{Delta, OfflineBroker};
 use harness_runner::recorder::{MemoryRecorder, RunId};
 use harness_runner::{Harness, RunReport, RunSetup};
-use runvil_engine::model::{Completion, phrase};
+use runvil_engine::model::{InferenceResponse, phrase};
 use runvil_engine::{Error, ErrorCode, ErrorFact};
 
 use super::{
@@ -178,7 +178,7 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
     });
     let in_the_round = ScriptedBroker::new(|_round, _messages| {
         Box::pin(std::future::poll_fn(
-            |_cx| -> Poll<Result<Box<Completion>, Error>> {
+            |_cx| -> Poll<Result<InferenceResponse, Error>> {
                 panic!("the broker panics in its round")
             },
         ))

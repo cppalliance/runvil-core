@@ -16,7 +16,7 @@ use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck,
     make_recorder_error,
 };
-use runvil_engine::model::{Completion, CompletionResult, ToolCall};
+use runvil_engine::model::{InferenceResponse, ToolCall};
 use runvil_engine::{BoxFuture, Error};
 use serde_json::json;
 
@@ -56,10 +56,10 @@ fn loops_offering(tools: &[&str]) -> String {
 /// A broker whose first round calls each of `wire_names` in order, as
 /// `c1` onward, and whose every later round replies with text.
 fn calls_once(wire_names: Vec<&'static str>) -> ScriptedBroker {
-    ScriptedBroker::new(move |round, _messages| {
+    ScriptedBroker::new(move |index, _messages| {
         let wire_names = wire_names.clone();
         Box::pin(async move {
-            if round.id.get() > 0 {
+            if index > 0 {
                 return reply("done");
             }
             let calls = wire_names
@@ -69,7 +69,7 @@ fn calls_once(wire_names: Vec<&'static str>) -> ScriptedBroker {
                     ToolCall::from_parts(format!("c{}", index + 1), name, json!({}))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
+            InferenceResponse::tool_calls(MODEL, calls)
         })
     })
 }
@@ -432,12 +432,12 @@ async fn a_stop_during_commit_events_on_withdrawn_survivor_never_starts_it() {
         }
     });
     let watched = Arc::clone(&held);
-    let broker = ScriptedBroker::new(move |round, _messages| {
+    let broker = ScriptedBroker::new(move |index, _messages| {
         let watched = Arc::clone(&watched);
         Box::pin(async move {
-            if round.id.get() == 0 {
+            if index == 0 {
                 until("HoldA is in flight", || watched.started() >= 1).await;
-            } else if round.id.get() == 1 {
+            } else if index == 1 {
                 settle().await;
             }
             reply("go")

@@ -98,7 +98,7 @@ fn every_later_round_sends_the_same_tool_bytes_across_a_model_change() {
         .run();
     assert_eq!(trace.text(), "second");
     let bodies = gateway.requests();
-    let served: Vec<&str> = bodies.iter().map(|body| body.options.model()).collect();
+    let served: Vec<&str> = bodies.iter().map(|body| body.model.name()).collect();
     assert_eq!(
         served,
         ["test-model", "test-model", "other-model", "other-model"]

@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use mlua::{HookTriggers, MultiValue, Value, VmState};
 use serde_json::json;
 
-use runvil_lua::{Answer, ChatOutcome, ChatResult, Request, ToolCallRecord};
+use runvil_lua::{Answer, ChatOutcome, ChatResult, Request};
+use runvil_types::{InferenceResponse, ToolCall, ToolResult};
 
 use super::{parse_request, resume_with, scheduler_vm_with_tools, test_models, test_tools};
 
@@ -34,14 +35,16 @@ const ROUND_INSTRUCTION_FLOOR: u64 = 2;
 /// cost rather than the one-time argument decode.
 const MEASURED_ROUNDS: i64 = 3;
 
+fn echo() -> ToolCall {
+    ToolCall::from_parts("call_1", "tools_echo", json!({ "value": "hi" })).expect("valid call")
+}
+
 /// A completed round that requested one `tools_echo` call.
 fn tool_call_round() -> Answer {
     Answer::Chat(Box::new(ChatResult {
-        outcome: ChatOutcome::ToolCalls(vec![ToolCallRecord::new(
-            "call_1",
-            "tools_echo",
-            json!({ "value": "hi" }),
-        )]),
+        outcome: ChatOutcome::Reply(Box::new(
+            InferenceResponse::tool_calls("model", vec![echo()]).expect("valid batch"),
+        )),
         finish_reason: Some("tool_calls".to_owned()),
         turn: 1,
     }))
@@ -50,7 +53,9 @@ fn tool_call_round() -> Answer {
 /// A completed round that produced the terminal reply.
 fn reply_round(text: &str) -> Answer {
     Answer::Chat(Box::new(ChatResult {
-        outcome: ChatOutcome::Reply(text.to_owned()),
+        outcome: ChatOutcome::Reply(Box::new(
+            InferenceResponse::text("model", text).expect("valid reply"),
+        )),
         finish_reason: Some("stop".to_owned()),
         turn: 2,
     }))
@@ -111,7 +116,7 @@ fn a_models_loop_round_costs_the_trampoline_a_few_lua_instructions_per_yield() {
         let yielded = resume_with(
             &vm,
             &thread,
-            Answer::ToolCallsResult(vec!["echoed".to_owned()]),
+            Answer::ToolCallsResult(vec![ToolResult::text(&echo(), "echoed")]),
         );
         assert!(
             matches!(parse_request(&vm, yielded), Request::Chat { .. }),

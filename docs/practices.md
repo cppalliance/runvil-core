@@ -82,4 +82,4 @@ runvil digest.md --input-file input.json --stop-after Summarize
 runvil replay 1 --until-before Format
 ```
 
-Keep the original model configuration available. Replay can check the model catalog even when every inference result comes from the journal.
+The journal restores the saved catalog and roles on resume or when replaying a recorded prefix. Recorded rounds use their saved answers. Keep the original deployment available for any new model calls after the cutoff. A fork at record zero starts with fresh model discovery.

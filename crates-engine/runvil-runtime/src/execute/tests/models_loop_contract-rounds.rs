@@ -229,7 +229,7 @@ fn the_scheduler_reports_the_whole_trace_of_a_bound_round_an_adhoc_round_and_a_r
         "Only: Tool call succeeded",
         "Only: tool_result turn=2 id=call_2 alias=grab trust=Trusted content=grabbed b",
         "Only: Model turn completed",
-        "Only: reply turn=3 origin=Chat finish=None text=done",
+        "Only: reply turn=3 origin=Chat finish=Some(\"stop\") text=done",
         "Only: Lua chunk succeeded",
         "Only: Lua teardown started",
         "Only: Lua teardown succeeded",

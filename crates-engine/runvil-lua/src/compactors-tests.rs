@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use runvil_engine_types::error::{ErrorCode, ErrorFact};
 use runvil_engine_types::metrics::Usage;
-use runvil_types::{Message, Role};
+use runvil_types::{Block, Message, ProviderData, Role, ToolCall};
 use serde_json::{Value, json};
 
 use super::{
@@ -91,6 +91,8 @@ fn plan_compaction_keeps_system_and_last_two_user_turns_and_summarizes_earlier_t
         tool_calls: Vec::new(),
         tool_call_id: None,
         meta: Some(json!({ "summary": true })),
+        output: Vec::new(),
+        is_error: false,
     };
     assert_eq!(
         compacted.iter().map(|r| (**r).clone()).collect::<Vec<_>>(),
@@ -357,7 +359,7 @@ fn the_anchor_counts_the_reported_total_and_not_the_reply_twice() {
     // anchor is 1050 and already covers the 4000-character reply. The
     // 40-character tail adds 10 + 4, so the count is 1064; counting the
     // reply again would add 1004 and refuse the 1064-token window.
-    let anchor = UsageAnchor::new(sent_request(), reply_of(4000), &usage(1000, 50, None));
+    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(1000, 50, None));
     assert_eq!(anchor.tokens(), 1050);
     let next = next_request(4000, 40);
     assert!(admits(&next, 1064, Some(&anchor)));
@@ -371,7 +373,7 @@ fn the_anchor_counts_the_reported_total_and_not_the_reply_twice() {
 
 #[test]
 fn the_anchor_leaves_the_reserve_on_top_of_its_count() {
-    let anchor = UsageAnchor::new(sent_request(), reply_of(4000), &usage(1000, 50, None));
+    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(1000, 50, None));
     let next = next_request(4000, 40);
     precheck(&next, window(1164), 100, Some(&anchor))
         .expect("an anchored count plus the reserve equal to the window is admitted");
@@ -384,12 +386,17 @@ fn the_anchor_leaves_the_reserve_on_top_of_its_count() {
 fn reported_reasoning_tokens_come_off_the_anchor() {
     // The history never resends reasoning, so 30 of the 50 completion
     // tokens do not count: 1000 + 50 - 30 = 1020, and the count is 1034.
-    let anchor = UsageAnchor::new(sent_request(), reply_of(4000), &usage(1000, 50, Some(30)));
+    let anchor = UsageAnchor::new(
+        sent_request(),
+        &[reply_of(4000)],
+        &usage(1000, 50, Some(30)),
+    );
     assert_eq!(anchor.tokens(), 1020);
     let next = next_request(4000, 40);
     assert!(admits(&next, 1034, Some(&anchor)));
     assert!(!admits(&next, 1033, Some(&anchor)));
-    let more_than_all = UsageAnchor::new(sent_request(), reply_of(4000), &usage(5, 5, Some(100)));
+    let more_than_all =
+        UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(5, 5, Some(100)));
     assert_eq!(
         more_than_all.tokens(),
         5,
@@ -402,7 +409,7 @@ fn an_anchor_fits_a_request_the_full_estimate_would_refuse() {
     // A provider that counts far fewer tokens than chars/4 lets a long
     // conversation through: the tiny anchor admits where the estimate
     // of 1121 tokens refuses a 200-token window.
-    let anchor = UsageAnchor::new(sent_request(), reply_of(4000), &usage(10, 5, None));
+    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(10, 5, None));
     let next = next_request(4000, 40);
     assert!(admits(&next, 200, Some(&anchor)));
     assert!(!admits(&next, 200, None));
@@ -410,7 +417,7 @@ fn an_anchor_fits_a_request_the_full_estimate_would_refuse() {
 
 #[test]
 fn a_different_prefix_falls_back_to_the_full_estimate() {
-    let anchor = UsageAnchor::new(sent_request(), reply_of(4000), &usage(10, 5, None));
+    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(10, 5, None));
     let matching = next_request(4000, 40);
     assert!(admits(&matching, 200, Some(&anchor)), "the control anchors");
 
@@ -443,7 +450,7 @@ fn a_different_prefix_falls_back_to_the_full_estimate() {
 
 #[test]
 fn a_request_with_no_reply_after_the_prefix_falls_back_to_the_full_estimate() {
-    let anchor = UsageAnchor::new(sent_request(), reply_of(4000), &usage(10, 5, None));
+    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(10, 5, None));
     // Exactly the sent request again: nothing follows the prefix, so
     // message `n` does not exist. Its estimate of 103 tokens is refused by
     // a 100-token window, while the anchor alone (15) would pass.
@@ -452,7 +459,7 @@ fn a_request_with_no_reply_after_the_prefix_falls_back_to_the_full_estimate() {
     // the request holds one.
     let longer = UsageAnchor::new(
         next_request(4000, 40),
-        Message::assistant("ok"),
+        &[Message::assistant("ok")],
         &usage(10, 5, None),
     );
     assert!(!admits(&sent_request(), 100, Some(&longer)));
@@ -460,7 +467,7 @@ fn a_request_with_no_reply_after_the_prefix_falls_back_to_the_full_estimate() {
 
 #[test]
 fn a_message_after_the_prefix_that_is_not_the_assistants_reply_falls_back() {
-    let anchor = UsageAnchor::new(sent_request(), reply_of(4000), &usage(10, 5, None));
+    let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(10, 5, None));
     let user_after = vec![
         Message::user("x".repeat(396)),
         Message::user("y".repeat(4000)),
@@ -479,27 +486,43 @@ fn precheck_counts_tool_call_arguments_and_part_text() {
     let context = window(16);
     // An assistant tool-call turn whose visible text is empty still sends
     // its arguments onto the wire; the estimate must count them.
-    let calls = vec![Message::from_parts(
-        Role::Assistant,
-        Value::String(String::new()),
-        None,
-        Some(vec![json!({
-            "id": "call_1",
-            "name": "echo",
-            "arguments": "x".repeat(4096),
-        })]),
-    )];
+    let call = ToolCall::from_parts("call_1", "echo", json!({"text":"x".repeat(4096)}))
+        .expect("valid call");
+    let calls = vec![Message::new(Role::Assistant, vec![Block::tool_call(call)])];
     let reason = precheck(&calls, context, 0, None)
         .expect_err("tool-call arguments count toward the estimate");
     assert_eq!(reason, OverflowReason::Precheck);
     // A multimodal parts array contributes its text parts.
-    let parts = vec![Message::from_parts(
+    let parts = vec![Message::new(
         Role::User,
-        json!([{ "type": "text", "text": "x".repeat(4096) }]),
-        None,
-        None,
+        vec![Block::text("x".repeat(4096)), Block::text("more")],
     )];
     let reason =
         precheck(&parts, context, 0, None).expect_err("part text counts toward the estimate");
     assert_eq!(reason, OverflowReason::Precheck);
+}
+
+#[test]
+fn usage_requires_the_complete_ordered_reply_including_its_replay_data() {
+    let first = Message::assistant("checking");
+    let second = Message::new(
+        Role::Assistant,
+        vec![Block::text("x".repeat(4096)).with_replay(ProviderData {
+            provider: "test".into(),
+            format: "item.v1".into(),
+            payload: json!("private"),
+        })],
+    );
+    let reply = vec![first, second];
+    let anchor = UsageAnchor::new(sent_request(), &reply, &usage(10, 5, None));
+    let mut next = sent_request();
+    next.push(reply[0].clone());
+    assert_eq!(anchor.count(&next), None);
+    next.push(reply[1].clone());
+    assert_eq!(anchor.count(&next), Some(15));
+    next.push(Message::user("more"));
+    assert_eq!(anchor.count(&next), Some(20));
+    next[2].blocks[0].replay = None;
+    assert_eq!(anchor.count(&next), None);
+    assert!(!admits(&next, 200, Some(&anchor)));
 }

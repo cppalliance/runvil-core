@@ -124,12 +124,12 @@ fn assert_rebuilds(trace: &Trace, sent: &[Sent]) {
 
 /// The wire message a user record with `content` projects to.
 fn user(content: &str) -> Value {
-    json!({ "role": "user", "content": content })
+    json!({ "role": "user", "blocks": [{"type":"text", "text":content}] })
 }
 
 /// The wire message an assistant reply with `content` projects to.
 fn assistant(content: &str) -> Value {
-    json!({ "role": "assistant", "content": content })
+    json!({ "role": "assistant", "blocks": [{"type":"text", "text":content}] })
 }
 
 #[test]

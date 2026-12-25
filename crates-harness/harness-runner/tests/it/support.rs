@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
 
-use harness_runner::performers::{InferenceBroker, OfflineBroker, PieceSink, Timer};
+use harness_runner::performers::{EventSink, InferenceBroker, OfflineBroker, Timer};
 use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, make_recorder_error,
 };
 use harness_runner::{Harness, Host, PromptSet, RunControl, RunSetup};
-use runvil_engine::effect::Round;
-use runvil_engine::model::{Completion, CompletionOptions, Message, ModelBinding, ModelCatalog};
+use runvil_engine::model::{InferenceRequest, InferenceResponse, ModelCatalog};
 use runvil_engine::{BoxFuture, Error, ErrorCode};
 use runvil_engine::{Prompt, PromptFinder, RunSeed};
 use runvil_engine::{ToolId, ToolInfo, ToolOutput};
@@ -303,15 +302,11 @@ impl InferenceBroker for Unused {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        _messages: Vec<Message>,
-        _tools: Vec<Arc<ToolInfo>>,
-        _options: CompletionOptions,
-        _round: Round,
-        _on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        _request: InferenceRequest,
+        _on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         unreachable!("no test issues a Chat effect")
     }
 }

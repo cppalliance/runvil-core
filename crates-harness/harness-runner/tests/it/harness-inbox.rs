@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
 use runvil_engine::ErrorCode;
+use runvil_engine::model::{InferenceResponse, Message, ToolCall};
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -12,7 +13,9 @@ use super::{
     FIRST_RUN, answers_to, bare_host, hooked_recorder, is_event, is_store_write, launch,
     lua_prompt, main_waits, plain_harness, prompt_using, run_beside, settle, setup, until,
 };
-use crate::scripted::{Held, ScriptedBroker, calls_hold_once, held_broker, hold_host, reply};
+use crate::scripted::{
+    Held, MODEL, ScriptedBroker, calls_hold_once, held_broker, hold_host, recorded_reply, reply,
+};
 use crate::support::{FailingRecorder, assert_canceled};
 
 fn messages(records: &[Record]) -> Vec<String> {
@@ -33,9 +36,8 @@ fn position(records: &[Record], what: &str, wanted: impl Fn(&Record) -> bool) ->
 
 fn gated_broker(gate: &Arc<Notify>) -> ScriptedBroker {
     let gate = Arc::clone(gate);
-    let calls = AtomicUsize::new(0);
-    ScriptedBroker::new(move |_round, messages| {
-        if calls.fetch_add(1, Ordering::SeqCst) > 0 {
+    ScriptedBroker::new(move |index, messages| {
+        if index > 0 {
             let asked = messages
                 .last()
                 .map(|message| message.content().to_owned())
@@ -425,12 +427,18 @@ async fn sends_during_streaming_or_as_final_reply_lands_steer_and_record_in_orde
         .filter_map(|r| r.payload.get("Chat"))
         .collect();
     assert_eq!(requests.len(), 2);
-    let last = requests[1]["messages"]
-        .as_array()
-        .and_then(|m| m.last())
-        .and_then(|m| m["content"].as_str())
-        .unwrap_or_default();
-    assert!(last.ends_with("This message arrived while you were working:\n\nsteer"));
+    let last: Message = serde_json::from_value(
+        requests[1]["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .expect("the reissued request includes a message")
+            .clone(),
+    )
+    .expect("the recorded message decodes");
+    assert!(
+        last.visible_text()
+            .ends_with("This message arrived while you were working:\n\nsteer")
+    );
 
     // 2. Send once a round's answer has landed keeps that answer, records InboxMessage after
     //    AssistantReply, and asks again with the message
@@ -457,7 +465,7 @@ async fn sends_during_streaming_or_as_final_reply_lands_steer_and_record_in_orde
     let records = recorder.records(report.run_id);
     let chats = answers_to(&records, "Chat");
     assert_eq!(chats.len(), 2);
-    assert_eq!(chats[0]["Chat"]["Ok"]["reply"], "first");
+    assert_eq!(chats[0], recorded_reply("first"));
     let replied = position(&records, "the first reply", |r| {
         is_event(r, "assistant_reply") && r.payload["text"] == "first"
     });
@@ -590,14 +598,15 @@ async fn a_stop_after_same_step_chat_issue_and_withdraw_drops_the_reissue() {
         Arc::clone(&arrived),
         Arc::clone(&loop_calls),
     );
-    let broker = ScriptedBroker::new(move |round, messages| {
-        if round.origin == runvil_engine::event::ReplyOrigin::Chat {
-            loop_b.fetch_add(1, Ordering::SeqCst);
-            return Box::pin(async { reply("unwanted") });
-        }
-        let is_child = messages
-            .last()
-            .is_some_and(|message| message.content().contains("child_gate"));
+    let broker = ScriptedBroker::new(move |_index, messages| {
+        let is_child = match messages.last().map(Message::content) {
+            Some("child_gate") => true,
+            Some("main_gate") => false,
+            _ => {
+                loop_b.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { reply("unwanted") });
+            }
+        };
         let gate = if is_child {
             Arc::clone(&cg_b)
         } else {
@@ -613,9 +622,9 @@ async fn a_stop_after_same_step_chat_issue_and_withdraw_drops_the_reissue() {
 
     let records = Arc::new(MemoryRecorder::new());
     let mg_hook = Arc::clone(&main_gate);
+    let child_answer = recorded_reply("child-ok");
     let (recorder, slot) = hooked_recorder(&records, move |record, control| {
-        if record.kind == RecordKind::Answer && record.payload["Chat"]["Ok"]["reply"] == "child-ok"
-        {
+        if record.kind == RecordKind::Answer && record.payload == child_answer {
             mg_hook.notify_one();
         }
         if is_event(record, "inbox_message") && record.task_id == "0.0" {
@@ -709,8 +718,8 @@ async fn stops_after_render_lands_drop_chat_rounds_unstarted() {
         Arc::clone(&ping_entered),
         Arc::clone(&loop_calls),
     );
-    let broker = ScriptedBroker::new(move |round, _messages| {
-        if round.origin == runvil_engine::event::ReplyOrigin::Chat {
+    let broker = ScriptedBroker::new(move |_index, messages| {
+        if messages.last().map(Message::content) != Some("ping") {
             lc.fetch_add(1, Ordering::SeqCst);
             return Box::pin(async { reply("unwanted") });
         }
@@ -827,16 +836,14 @@ async fn a_stop_that_drops_a_held_round_after_a_render_landed_still_drops_the_ch
         Arc::clone(&ping_entered),
         Arc::clone(&loop_calls),
     );
-    let broker = ScriptedBroker::new(move |round, messages| {
-        if round.origin == runvil_engine::event::ReplyOrigin::Chat {
-            lc.fetch_add(1, Ordering::SeqCst);
-            return Box::pin(async { reply("unwanted") });
-        }
-        if messages
-            .last()
-            .is_some_and(|message| message.content() == "held")
-        {
-            return Box::pin(std::future::pending());
+    let broker = ScriptedBroker::new(move |_index, messages| {
+        match messages.last().map(Message::content) {
+            Some("held") => return Box::pin(std::future::pending()),
+            Some("ping") => (),
+            _ => {
+                lc.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { reply("unwanted") });
+            }
         }
         let pg = Arc::clone(&pg);
         let pe = Arc::clone(&pe);
@@ -949,19 +956,9 @@ fn yielding_landed_broker(
             return Box::pin(async move {
                 crg.notified().await;
                 let calls = (1..=3)
-                    .map(|i| {
-                        runvil_engine::model::ToolCall::from_parts(
-                            format!("c{i}"),
-                            "yield_hold",
-                            json!({}),
-                        )
-                    })
+                    .map(|i| ToolCall::from_parts(format!("c{i}"), "yield_hold", json!({})))
                     .collect::<Result<Vec<_>, _>>()?;
-                runvil_engine::model::Completion::from_result(
-                    runvil_engine::model::CompletionResult::ToolCalls(calls),
-                    crate::scripted::MODEL,
-                )
-                .map(Box::new)
+                InferenceResponse::tool_calls(MODEL, calls)
             });
         }
         if last == "hi" {
@@ -1040,5 +1037,5 @@ async fn a_send_behind_two_yielding_effects_does_not_drop_a_ready_chat_completio
         .map(|record| record.payload)
         .collect();
     assert_eq!(main_chats.len(), 2);
-    assert_eq!(main_chats[0]["Chat"]["Ok"]["reply"], "first");
+    assert_eq!(main_chats[0], recorded_reply("first"));
 }

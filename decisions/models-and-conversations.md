@@ -22,7 +22,7 @@ The caller passes a map from `ModelRole` to `ModelInfo` to `RunParams::with_mode
 
 ### The run's first step checks each declared requirement against the model that fills the role
 
-A role's `min_context` fails on a model with a smaller context window. `thinking: true` fails on a model whose mode is `Never`, and `thinking: false` fails on one whose mode is `Always`. A `Switchable` model passes both, and each round on the role sends the switch as the request field `chat_template_kwargs.enable_thinking`. A failed check, or a map that has entries and lacks `default`, ends the run at its first step with the code `requirements_unmet`.
+A role's `min_context` fails on a model with a smaller context window. `thinking: true` fails on a model whose mode is `Never`, and `thinking: false` fails on one whose mode is `Always`. A `Switchable` model passes both. Each round on the role requests the chosen thinking mode in the provider's own format. A failed check, or a map that has entries and lacks `default`, ends the run at its first step with the code `requirements_unmet`.
 
 A `Switchable` model passes `thinking: false` because it can honor the requirement: the role's binding asks for thinking off.
 
@@ -76,11 +76,13 @@ Every request is an explicit call because a loop that the Engine started implici
 
 ### `models.infer` sends one prompt as one round, on a fresh conversation with an empty tool list
 
-`models.infer(prompt)` runs on the chain's current model, and `models.infer(model, prompt)` runs on a handle. The Engine issues one `Effect::Chat` with a single user message and returns the reply text. The call leaves `messages` untouched, so it works inside a tool handler. A reply with tool calls fails with the code `MalformedResponse`, which a Host may retry.
+`models.infer(prompt)` runs on the chain's current model, and `models.infer(model, prompt)` runs on a handle. The Engine issues one `Effect::Chat` with a single user message and returns the visible text. The call leaves `messages` untouched, so it works inside a tool handler. A request for the caller to run a tool fails with `MalformedResponse` because this round offered none.
 
 ### `models.loop` runs model rounds over the section's `messages` and returns nil or a stop tool's value
 
-`models.loop()` sends the section's `messages` to the chain's current model, and `models.loop(model)` sends every round to the model handle's binding. When the model asks for tools, the loop runs the calls ([Tools and Packs](tools-and-packs.md)), appends an assistant record and the tool results, and sends the next round. When no `stop = true` tool sits in the section's Static Set and the model replies with text, the loop appends one assistant record and returns nil, so the caller reads the reply as `messages[#messages].content`. When the Static Set includes an adhoc tool with `stop = true`, `models.loop` exits only through an accepted call to a `stop = true` tool and returns that handler's scalar return value (or nil on a bare `return`).
+`models.loop()` sends the section's `messages` to the chain's current model, and `models.loop(model)` sends every round to the model handle's binding. A reply can mix visible text, reasoning and calls. The Engine checks the whole batch of client calls against the section's frozen tools before running any handler ([Tools and Packs](tools-and-packs.md)). It commits the complete assistant turn and its results together in call order, then continues. Provider-executed calls stay in the reply because the provider already performed them.
+
+An ordinary final reply appends one assistant record and returns nil, so the caller reads the reply as `messages[#messages].content`. When the Static Set includes an adhoc tool with `stop = true`, `models.loop` exits only through an accepted call to a `stop = true` tool and returns that handler's scalar return value (or nil on a bare `return`).
 
 The call leaves the list implicit because a section has exactly one, so a list argument would have one legal value.
 
@@ -112,13 +114,13 @@ A conversation with a person is a Lua loop in one section: `messages:user(tasks.
 
 ### The loop judges each answer in a fixed order
 
-The loop reads a round's answer in this order. For an overflow, the loop runs the built-in compactor. For tool calls, it starts a batch of calls. For a text reply, it appends an assistant record and returns. For an empty reply that finished with `stop`, after this call answered a tool call, it returns as well. For any other answer, it raises an error of kind `empty_model_reply`.
+The loop handles overflow by compacting. Pending client calls take priority over any text in the same reply. Otherwise, visible text or a provider-executed call finishes the reply, subject to the stop tool and inbox rules.
 
-A reply with tool calls starts a tool round whatever its finish reason, because llama.cpp and vLLM routinely finish a tool-call round with `stop`.
+Calls require a complete turn ending in `stop` or `tool_calls`. Some models finish complete calls with `stop`. A length limit, filter or unknown ending can interrupt a batch even when the arguments already parse, so the entire batch fails.
 
 ### An empty reply raises `empty_model_reply`, except after an answered tool call
 
-A reply is empty when its text is blank and its list of tool calls is empty, even when it has reasoning text. The Gateway client fails such a round with the code `EmptyReply` and adds the provider's finish reason. The loop accepts the round as its normal end when the finish reason is `stop` and this loop call has answered a tool call. It then appends an assistant record with empty content.
+A reply is empty when its visible text is blank and its list of tool calls is empty, even when it has reasoning text. The loop accepts an empty reply or `EmptyReply` failure when the finish reason is `stop` and this loop call has answered a tool call. It then appends an assistant record with empty content.
 
 A reply with only reasoning text is empty because the client refuses to promote reasoning into the answer. The exception exists because a prompt may ask only for tool calls: the model then does all its work through the calls and legally exits the loop with an empty reply.
 
@@ -168,7 +170,7 @@ The methods `system`, `user`, `assistant`, `tool`, and `append` add one record a
 
 ### Lua reads a record as a read-only view
 
-`#messages` is the record count. `messages[i]`, `pairs`, and `ipairs` return each record as a view, a userdata with the fields `role`, `content`, `tool_calls`, `tool_call_id`, and `meta`. A write to a view raises an error. A view converts to the record's JSON form when Lua appends it or passes it to a tool.
+`#messages` is the record count. `messages[i]`, `pairs`, and `ipairs` return each record as a view, a userdata with the fields `role`, `content`, `tool_calls`, `tool_call_id`, and `meta`. A write to a view raises an error. A model turn exposes visible text and client calls. Copying the view directly within `messages` preserves the private output. Converting it to JSON exposes only the Lua fields, so a tool cannot read or forge provider replay data.
 
 The view is a userdata because a proxy table in its place would convert to JSON as an empty table.
 
@@ -180,19 +182,21 @@ The owner's reason: "Because of prefix cache invalidation, changes to the prefix
 
 ### The list checks a record when Lua adds it, and the projection checks the whole list before each request
 
-At the builder call, the list checks one record's role, content, and tool fields, and drops any field outside a record's own fields. It refuses a record whose data nests more than 127 arrays and objects deep, with the record's own object and the arrays and objects around a field's value counted, so a `meta` nests at most 126 deep and the arguments of a tool call at most 124. It refuses a record whose data holds more values than one conversion to data may hold, which is one eighth of the VM's memory limit, with the record's own object and its `role` counted. It refuses a record whose data holds more bytes of text than one conversion may hold, which is the VM's memory limit in bytes, with the keys of its objects counted. Before each request, the projection checks the rules that span records: every tool call id is unique, and one result for each call follows an assistant record's tool calls directly. When a model repeats a tool call id from an earlier round, the loop stores the repeated call and its result under a numeric suffix (`_2`, `_3`, and so on) so the list keeps unique ids while the run events keep the id the provider sent. It then builds the request's messages. It joins consecutive user records into one message, and it joins consecutive assistant records that hold text alone into one message. A text-only assistant record also joins the assistant record with tool calls that follows it.
+At the builder call, the list checks one record's role, content, and tool fields, and drops any field outside a record's own fields. It refuses a record whose data nests more than 127 arrays and objects deep, with the record's own object and the arrays and objects around a field's value counted, so a `meta` nests at most 126 deep and the arguments of a tool call at most 124. It refuses a record whose data holds more values than one conversion to data may hold, which is one eighth of the VM's memory limit, with the record's own object and its `role` counted. It refuses a record whose data holds more bytes of text than one conversion may hold, which is the VM's memory limit in bytes, with the keys of its objects counted.
+
+Before each request, the Engine checks that local call ids are unique and that one result for each client call follows its batch directly. When a model reuses an earlier id, the loop adds a numeric suffix (`_2`, `_3`, and so on) to the local call and result. Run events and the next request use the provider's original id. The Engine can join consecutive user records or combine Lua-authored assistant text with the following assistant record. It preserves model output item by item, including tool error status and signatures, so the next request reproduces the exchange.
 
 The first check runs at the builder call so that a malformed record fails there, before `models.loop` runs. The depth rule is for the whole record because a view converts to the record's data, and data nests at most 127 deep ([The prompt language](prompt-language.md)): a deeper record would be one that Lua reads and cannot append again. The size rules are for the whole record for the same reason: a builder converts each field by itself, so each field can be within a limit and the record past it. The loop appends the tool calls of a model as the model gave them, with no such check, so a record of the loop can nest deeper, hold more values, or hold more text, and a view of that record does not convert. The projection enforces the pairing because OpenAI-shaped models reject unanswered tool calls.
 
 ### A record can have `meta`, which Lua reads and the projection omits
 
-`meta` is any JSON value of at most 8192 bytes as compact JSON. Lua sets it as the last argument of a builder or as a field of an appended record, and reads it from a view. When `meta` is an object with a `compact` field, the list checks at the builder call that `meta.compact` is `"pin"` or `"discard"` (or `null`). The projection sends `role`, `content`, `tool_call_id`, and `tool_calls` to the model. The records that the loop appends have plain text content and omit `meta`.
+`meta` is any JSON value of at most 8192 bytes as compact JSON. Lua sets it as the last argument of a builder or as a field of an appended record, and reads it from a view. When `meta` is an object with a `compact` field, the list checks at the builder call that `meta.compact` is `"pin"` or `"discard"` (or `null`). The field stays local to Lua. Model replies retain their own replay data separately.
 
 The field exists so that a prompt can attach metadata and compaction hints (`meta.compact`) that survive in the list, while each read of a record returns a new view.
 
 ### A Chat record logs the messages that are new since the list's previous send
 
-When the Engine issues a round, it compares the request with the list's previous one. The effect's record names the earlier round as `after`, counts the equal leading messages as `keep`, and logs the messages that follow them ([The Engine](engine.md)). The Engine does this after the check against the context window passes, so the log contains only rounds that passed that check.
+When the Engine issues a round, it compares the request with the list's previous one, including ordered blocks and replay data. The effect's record names the earlier round as `after`, counts the equal leading messages as `keep`, and logs the messages that follow them ([The Engine](engine.md)). The Engine does this after the check against the context window passes, so the log contains only rounds that passed that check.
 
 A record of the whole list for every round would make the run log grow with the square of the number of turns. The form with `after` and `keep` is less complex than exact deltas, and its price is a little extra log at each compaction.
 
@@ -202,11 +206,13 @@ A record of the whole list for every round would make the run log grow with the 
 
 This check is the precheck. It estimates four characters per token plus four tokens for each message, adds a reserve for the reply, and compares the sum with the model's context window. When the binding sets `max_tokens`, the reserve is `max_tokens` clamped to the model's catalog `max_output` limit when one is known. When the binding omits `max_tokens`, the reserve is the model's catalog `max_output` capped at 20,000 tokens (and at one quarter of the window down to 8192 tokens), or one eighth of the window up to 8192 tokens when `max_output` is unknown, and at most half the window in every case. When the chain's previous round reported token usage and the request extends that round, the count starts from the provider's numbers. Before hitting the hard window limit, a request past 85 percent of the usable input budget (`context` minus the output reserve) that holds compactable history also triggers compaction before dispatch, while a request with nothing older to compact passes through until the hard precheck limit. A `models.infer` request skips the precheck and goes to the provider as written, and when the provider refuses it as too large, the call raises an error of kind `model_failure`.
 
-The estimate omits tool schemas and image parts. A count for both is planned work.
+The estimate includes reasoning and private replay data. Reusing a previous token count requires the same model and an exact prefix including the original output, because two replies with the same visible text can take different amounts of context. Tool schemas and image token costs fall outside the estimate.
 
 ### The Engine runs deterministic pruning steps first and summarizes through `infer` only when needed
 
 When the precheck or the near-limit gate triggers, or when the provider rejects a request as too large, the loop takes a snapshot of the records and runs the built-in Rust compactor over `messages`. The compactor keeps the leading `system` block in place and groups each `assistant` tool-call record with its `tool` result records as an atomic unit. It climbs a deterministic pruning ladder before calling the model: first dropping any record or unit outside the leading `system` block marked `meta.compact = "discard"` (unless a member of the unit is marked `meta.compact = "pin"`), then eliding oversized string argument leaves on completed tool calls outside the recent tool batches while keeping file path and identifier keys, and finally clipping oversized `tool` result texts on those older batches to head and tail excerpts on UTF-8 character boundaries. Whenever a deterministic step frees at least 15 percent of the usable input budget and brings the estimated conversation to or below 75 percent of that budget (or leaves nothing summarizable before the kept tail), the Engine rewrites `messages` in place and retries the round without issuing an `infer` call.
+
+An exchange with provider replay data or opaque blocks stays intact until the compactor summarizes or discards the whole unit. Trimming an argument or result inside it could invalidate a signature.
 
 Deterministic pruning runs first on both small and large models because avoiding a model round preserves exact failure signals, keeps latency low, and avoids rewriting the whole conversation prefix when trimming old tool payloads suffices.
 
@@ -234,35 +240,25 @@ For a direct provider, the Host builds `DirectClient::from_endpoint(endpoint, mo
 
 `runvil-types` defines `InferenceBroker`, `OfflineBroker` and the shared request and reply types. `runvil::harness` re-exports the trait and offline broker. Both HTTP clients implement the trait in `runvil-client`, and `harness-client` re-exports the clients for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
 
-### A Host that sets `RunSetup::streaming` receives pieces as they form
+### One request selects one model
 
-Both clients stream live replies. The Harness forwards pieces of a section's own round to the Host's callback ([The Harness and the Host API](harness-and-host.md)). With or without a callback, `InferenceBroker::chat` returns the finished reply. The Harness records that reply for replay.
+`InferenceBroker::infer(request, on_event)` runs one turn. `InferenceRequest::prompt(model, text)` asks a question. `InferenceRequest::new` accepts the full conversation, tool definitions and options. A tool advertises its effective wire name, description and input schema. The caller decides which tools it will run.
 
-### A Host swaps models during a run by sending a round to another model
+The request's `ModelId` is the only selection. The options describe how to run it, so a second model name cannot override the binding. A direct client targets an endpoint and upstream model. The Gateway resolves a public catalog name and reports that name on the reply. Both routes preserve the same conversation. A route that cannot replay it fails before contacting the provider.
 
-The broker sets another model name on a round's options with `CompletionOptions::with_model`, and Workshop's broker reads the model dropdown's pick for each round. The Engine's binding is the one from the run's start, so the precheck uses the first model's window. Reply events and the answer record name the model that the broker sent the round to, and the effect record names the role.
+### Previews are for display, and only a finished reply permits dispatch
 
-The swap happens inside the run because a separate run for each pick would cost the conversation.
+An optional callback receives indexed previews while a reply forms. Dropping the future ends callbacks. With or without a callback, each client requires its protocol's completion signal. The Gateway requires a single final response followed by the end of the stream. A broken stream fails the turn because even complete-looking arguments may be the start of a longer batch. The client never retries an accepted stream or falls back to a less expressive protocol.
 
-### The Gateway client sends tools in the OpenAI function-calling format
+### The original output is the conversation
 
-The Gateway client writes each tool as an object of type `function` with a name, a description, and JSON Schema parameters, and sets `tool_choice` to `auto`. A reply is text or a list of tool calls: `CompletionResult::Text` or `CompletionResult::ToolCalls`. The Gateway handles provider-specific formats for its callers. For direct connections, `runvil-providers` translates requests and replies for Anthropic and Gemini.
+`InferenceResponse` keeps the ordered assistant messages. `visible_text()` joins text and refusals, `reasoning_content()` reports reasoning separately, and `pending_calls()` lists only work for the caller. Construction and decoding enforce the same rules: call ids and names must be nonblank, arguments must be objects and ids must be unique within the turn.
 
-### One function normalizes every reply, and reasoning text is separate from the answer
-
-One function in the client reads the assembled reply and returns text or tool calls, the finish reason, and reasoning text. It reads reasoning from the first non-empty field among `reasoning_content`, `reasoning`, and `thinking`.
-
-The function's module concentrates the wire quirks so that the rest of Runvil works the same across models. A new special case belongs in this module. Its growth is acceptable, and scattered special cases are the risk.
-
-### Shared constructors check every reply, whichever broker built it
-
-`ToolCall::from_parts` and `Completion::from_result` refuse a blank call id, a blank name, arguments of any JSON type other than an object, and two calls with one id. Checks of the wire format are in the client: the `[DONE]` sentinel, the byte cap, and a batch of tool calls cut off by a `length` or `content_filter` finish.
-
-The checks that are independent of the wire format are in `runvil-types` so that they run for every broker. The client fails a cut-off batch so that only calls with complete JSON arguments run.
+`reply.exchange(results)` checks one result per pending call and returns the original output followed by the results in call order. The caller appends that exchange and sends the full history next time. Rebuilding a turn from its text and calls would lose their positions, provider work and signatures on otherwise empty blocks.
 
 ### The receive timeout restarts with each chunk, and the client owns the request limits
 
-By default both clients wait at most 120 seconds for the response headers and then for each next chunk, and accept at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The Host can set both limits with `with_request_limits(receive_timeout, max_response_bytes)`. The Gateway client uses these limits for model discovery as well as chat.
+By default both clients wait at most 120 seconds for the response headers and then for each next chunk, and accept at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The Host can set both limits with `with_request_limits(receive_timeout, max_response_bytes)`. The Gateway client uses these limits for model discovery as well as inference.
 
 The timeout restarts with each chunk because a cap of 120 seconds on the whole reply would end a long thinking turn.
 
@@ -278,9 +274,9 @@ A failed round is an `Error` with a model code such as `Overloaded`, `Timeout`, 
 
 Lua has these kinds because a single kind, `internal`, would cover unrelated conditions, and a model that reads a caught 503 would see `internal`.
 
-### Gateway authentication applies to discovery and chat
+### Gateway authentication applies to discovery and inference
 
-`GatewayClient::new` uses a `SecretString` bearer key for both model discovery and chat. `GatewayClient::keyless` omits the `Authorization` header for both. A Host that opts into `runvil_client::Gateway::find_env()` reads `RUNVIL_GATEWAY_URL` and `RUNVIL_GATEWAY_API_KEY`. This lookup accepts a missing key for a loopback URL. `Gateway::client()` builds the client with the resulting settings.
+`GatewayClient::new` uses a `SecretString` bearer key for both model discovery and inference. `GatewayClient::keyless` omits the `Authorization` header for both. A Host that opts into `runvil_client::Gateway::find_env()` reads `RUNVIL_GATEWAY_URL` and `RUNVIL_GATEWAY_API_KEY`. This lookup accepts a missing key for a loopback URL. `Gateway::client()` builds the client with the resulting settings.
 
 The Gateway keeps the model provider's key. The client redacts its Gateway key in debug output and escapes control characters in backend errors to prevent forged log lines.
 
@@ -288,7 +284,6 @@ The Host offers Gateway web search to contract Plugins separately through `provi
 
 ## 8. Planned work
 
-- **A model swap that the Engine knows about.** A swap that also changes the Engine's binding for the role. After a swap by the broker, the Engine's precheck, `sys.model`, and the request's thinking switch and token cap describe the first model.
 - **A scoped model switch.** A Lua form that switches the model for one block of work and restores it afterward. `models.use` switches the model for the rest of the chain, and a prompt restores the earlier model with a handle saved from `models.current()`.
 - **A role for compaction.** A role beside the fixed set that names the model for compaction. Compaction runs its summary `infer` round on the loop's model or on the handle passed to `models.compact`, and the item waits for evidence of what compaction needs.
 - **Tool schemas and images in the precheck.** A token count for tool schemas and image parts. The estimate omits both, and the item waits until retries overflow at the provider or image summaries fail the shrink rule.

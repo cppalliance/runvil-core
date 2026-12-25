@@ -18,9 +18,7 @@ pub use runvil_engine_types::tools::{ToolCallOrigin, ToolCaller};
 use runvil_engine_types::tools::{ToolId, ToolInfo, ToolOutput};
 use runvil_prompt::Prompt;
 pub use runvil_types::Round;
-use runvil_types::{
-    Completion, CompletionResult, Message, ModelBinding, ModelInfo, Temperature, ToolCall,
-};
+use runvil_types::{InferenceResponse, Message, ModelBinding, ModelInfo, Temperature, ToolCall};
 use runvil_vfs::{Access, FileType, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -768,7 +766,7 @@ impl Effect {
 #[derive(Debug)]
 pub enum EffectAnswer {
     /// The model round's completion or its failure.
-    Chat(std::result::Result<Box<Completion>, runvil_engine_types::error::Error>),
+    Chat(std::result::Result<Box<InferenceResponse>, runvil_engine_types::error::Error>),
     /// Each offered Pack's rendered tools for each set, in the order the
     /// render asked.
     Render(Vec<PackToolSets<ToolInfo>>),
@@ -795,17 +793,18 @@ impl EffectAnswer {
     pub fn record(&self) -> Value {
         match self {
             EffectAnswer::Chat(Ok(completion)) => {
-                let (reply, tool_calls): (Option<&str>, Vec<&str>) = match completion.result() {
-                    CompletionResult::Text(text) => (Some(text.as_str()), Vec::new()),
-                    CompletionResult::ToolCalls(calls) => {
-                        (None, calls.iter().map(ToolCall::name).collect())
-                    }
-                };
+                let text = completion.visible_text();
+                let tool_calls: Vec<_> = completion
+                    .pending_calls()
+                    .into_iter()
+                    .map(ToolCall::name)
+                    .collect();
+                let reply = (!text.is_empty() || tool_calls.is_empty()).then_some(text);
                 json!({
                     "Chat": {
                         "Ok": {
                             "model": completion.model(),
-                            "finish_reason": completion.finish_reason(),
+                            "finish_reason": completion.stop_reason().as_str(),
                             "reply": reply,
                             "tool_calls": tool_calls,
                         }

@@ -1,5 +1,5 @@
 //! The per-dispatch context projection: cross-record validation and
-//! provider-shape healing over a validated message list.
+//! projection of local records into shared conversation items.
 //!
 //! The section's `messages` list validates each record's own fields once,
 //! as it adds the record, and the protocol parse ([`crate::protocol`])
@@ -15,27 +15,20 @@
 //! - Tool-call IDs are unique across the whole list, and every assistant
 //!   tool-call batch is answered atomically: the records immediately
 //!   following the batch are its results, one per call, each exactly once.
-//! - Provider-required alternation is healed, not rejected: multiple leading
+//! - Author fragments compose locally: multiple leading
 //!   system messages compose into one (without mutating the source array),
 //!   consecutive same-role user records coalesce into one message, and
 //!   consecutive text-only assistant records - streaming fragments an author
 //!   appended as they arrived - coalesce into one assistant result.
-//! - Metadata is stripped: the wire message holds exactly `role`,
-//!   `content`, `tool_call_id`, and `tool_calls`, so a record's `meta`
-//!   (a copied credential, say) can never reach the provider.
-//!
-//! The output is the OpenAI wire shape the gateway speaks: replayed
-//! assistant `tool_calls` render as the function-call
-//! `{id, type, function: {name, arguments}}` object, the same shape a
-//! reply's tool calls arrive in, so records stay neutral while the wire
-//! dogfoods the gateway's ingress contract. The projection is recomputed per
-//! dispatch and is the same for every model.
+//! - Model output is replayed item for item. Local ids and `meta` stay
+//!   in the list. The provider translator owns its wire format.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use runvil_types::{Message, Role};
-use serde_json::Value;
+use runvil_types::{
+    Block, BlockKind, Executor, Image, Message, ResultPart, Role, ToolCall, ToolResult,
+};
 
 use crate::error::{Result, make_lua_runtime_error};
 use crate::protocol::{ContentPart, MessageContent, MessageRecord, NonEmpty};
@@ -69,6 +62,8 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 meta: None,
+                output: Vec::new(),
+                is_error: false,
             }));
         }
     }
@@ -117,6 +112,9 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
     for item in &messages[system_len..] {
         let record = item.as_ref();
         match projected.last_mut() {
+            Some(last) if !last.output.is_empty() || !record.output.is_empty() => {
+                projected.push(Cow::Borrowed(record));
+            }
             Some(last)
                 if last.role == record.role
                     && last.tool_calls.is_empty()
@@ -138,32 +136,62 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
             _ => projected.push(Cow::Borrowed(record)),
         }
     }
-    Ok(projected
-        .into_iter()
-        .map(|record| {
-            let content = record.content.to_json();
-            let tool_calls = (!record.tool_calls.is_empty()).then(|| {
-                record
-                    .tool_calls
+    let mut history = Vec::with_capacity(projected.len());
+    let mut original_ids = BTreeMap::new();
+    for record in projected {
+        if !record.output.is_empty() {
+            let calls = record
+                .output
+                .iter()
+                .flat_map(Message::tool_calls)
+                .filter(|call| call.executor == Executor::Client);
+            for (local, original) in record.tool_calls.iter().zip(calls) {
+                if local.id != original.id {
+                    original_ids.insert(local.id.clone(), original.id.clone());
+                }
+            }
+            history.extend_from_slice(&record.output);
+        } else if let Some(id) = &record.tool_call_id {
+            let content = match &record.content {
+                MessageContent::Text(text) => vec![ResultPart::Text { text: text.clone() }],
+                MessageContent::Parts(parts) => parts
                     .iter()
-                    .map(|call| {
-                        wire_tool_call(
-                            &call.id,
-                            &call.name,
-                            &call.arguments,
-                            call.thought_signature.as_deref(),
-                        )
+                    .map(|part| match part {
+                        ContentPart::Text(text) => ResultPart::Text { text: text.clone() },
+                        ContentPart::ImageUrl(url) => ResultPart::Image(Image { url: url.clone() }),
                     })
-                    .collect()
-            });
-            Message::from_parts(
-                record.role,
+                    .collect(),
+            };
+            history.push(Message::tool_result(ToolResult {
+                call_id: original_ids.remove(id).unwrap_or_else(|| id.clone()),
                 content,
-                record.tool_call_id.clone(),
-                tool_calls,
-            )
-        })
-        .collect())
+                is_error: record.is_error,
+            }));
+        } else {
+            let mut blocks = match &record.content {
+                MessageContent::Text(text) if text.is_empty() && !record.tool_calls.is_empty() => {
+                    Vec::new()
+                }
+                MessageContent::Text(text) => vec![Block::text(text)],
+                MessageContent::Parts(parts) => parts
+                    .iter()
+                    .map(|part| match part {
+                        ContentPart::Text(text) => Block::text(text),
+                        ContentPart::ImageUrl(url) => {
+                            Block::new(BlockKind::Image(Image { url: url.clone() }))
+                        }
+                    })
+                    .collect(),
+            };
+            for call in &record.tool_calls {
+                let call = ToolCall::from_parts(&call.id, &call.name, call.arguments.clone())
+                    .map_err(|error| make_lua_runtime_error(error.message))?;
+                blocks.push(Block::tool_call(call));
+            }
+            history.push(Message::new(record.role, blocks));
+        }
+    }
+    Ok(history)
 }
 
 /// The cross-record validation pass: every rule that rejects a list, each
@@ -255,67 +283,6 @@ fn leading_system_len<R: AsRef<MessageRecord>>(messages: &[R]) -> usize {
         .iter()
         .take_while(|item| item.as_ref().role == Role::System)
         .count()
-}
-
-/// Renders one tool call as the OpenAI function-call wire object, keeping
-/// any provider `thought_signature` attached for multi-turn replay.
-fn wire_tool_call(
-    id: &str,
-    name: &str,
-    arguments: &Value,
-    thought_signature: Option<&str>,
-) -> Value {
-    let mut call = serde_json::json!({
-        "id": id,
-        "type": "function",
-        "function": {
-            "name": name,
-            "arguments": arguments.to_string(),
-        },
-    });
-    if let Some(sig) = thought_signature.filter(|sig| !sig.is_empty()) {
-        call["thought_signature"] = Value::String(sig.to_owned());
-    }
-    call
-}
-
-/// Builds the projected assistant [`Message`] that `outcome` appends to a
-/// conversation, for [`UsageAnchor`](crate::compactors::UsageAnchor) to verify
-/// that the next round's message at index `sent.len()` is still that reply.
-#[must_use]
-pub fn reply_message(outcome: &crate::protocol::ChatOutcome) -> Option<Message> {
-    match outcome {
-        crate::protocol::ChatOutcome::Reply(text) => {
-            let stored = if text.trim().is_empty() {
-                String::new()
-            } else {
-                text.clone()
-            };
-            Some(Message::assistant(stored))
-        }
-        crate::protocol::ChatOutcome::ToolCalls(calls) => {
-            let tool_calls = (!calls.is_empty()).then(|| {
-                calls
-                    .iter()
-                    .map(|call| {
-                        wire_tool_call(
-                            &call.id,
-                            &call.name,
-                            &call.arguments,
-                            call.thought_signature.as_deref(),
-                        )
-                    })
-                    .collect()
-            });
-            Some(Message::from_parts(
-                Role::Assistant,
-                Value::String(String::new()),
-                None,
-                tool_calls,
-            ))
-        }
-        crate::protocol::ChatOutcome::Empty(_) | crate::protocol::ChatOutcome::Overflow(_) => None,
-    }
 }
 
 #[cfg(test)]

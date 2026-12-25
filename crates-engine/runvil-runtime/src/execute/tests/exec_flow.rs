@@ -147,13 +147,13 @@ fn fanout_arm_model_infer_works_inside_an_arm() {
     let body = gateway
         .last_request()
         .expect("infer must reach the gateway");
-    assert_eq!(body.options.model(), "claude-sonnet-4-6");
+    assert_eq!(body.model.name(), "claude-sonnet-4-6");
     let messages = body.messages_json();
     let content = messages
         .as_array()
         .expect("messages array")
         .last()
-        .expect("a user turn")["content"]
+        .expect("a user turn")["blocks"][0]["text"]
         .as_str()
         .expect("content string");
     assert!(

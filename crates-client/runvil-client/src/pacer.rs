@@ -18,7 +18,7 @@
 //!    (`anthropic-ratelimit-*`) response headers on both `200 OK` and error
 //!    replies.
 //! 5. A sliding 60-second uncached prompt-token and request ledger reconciled
-//!    against streamed [`Completion`] usage (`prompt_tokens - cached_tokens`),
+//!    against [`InferenceResponse`] usage (`prompt_tokens - cached_tokens`),
 //!    rewinding overestimated `tat` slots down to `last_send + adaptive_min_gap`.
 //!
 //! Every in-flight reservation is held by a [`PacerPermit`]. Dropping a permit
@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::HeaderMap;
-use runvil_types::Completion;
+use runvil_types::InferenceResponse;
 use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::time::{self, Instant};
@@ -1680,15 +1680,11 @@ impl PacerPermit<'_> {
         }
     }
 
-    /// Reconciles the reservation against a finished [`Completion`], replacing
+    /// Reconciles the reservation against a finished [`InferenceResponse`], replacing
     /// the byte-based estimate with uncached ITPM tokens
     /// (`prompt_tokens.saturating_sub(cached_tokens)`) when `prompt_tokens > 0`.
-    pub(crate) fn reconcile_completion(&mut self, completion: &Completion) {
-        if let Some(usage) = completion
-            .metrics()
-            .and_then(|metrics| metrics.usage.as_ref())
-            .filter(|usage| usage.prompt_tokens > 0)
-        {
+    pub(crate) fn reconcile_completion(&mut self, reply: &InferenceResponse) {
+        if let Some(usage) = reply.usage().filter(|usage| usage.prompt_tokens > 0) {
             let uncached = usage
                 .prompt_tokens
                 .saturating_sub(usage.cached_tokens.unwrap_or(0));

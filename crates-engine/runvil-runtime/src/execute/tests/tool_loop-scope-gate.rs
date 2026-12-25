@@ -148,7 +148,7 @@ fn model_calling_a_dynamic_set_tool_by_its_wire_name_gets_text_and_issues_no_cal
                 .expect("a round's messages serialize to an array")
                 .iter()
                 .filter(|message| message["role"] == "tool")
-                .filter_map(|message| message["content"].as_str())
+                .filter_map(|message| message["blocks"][0]["content"][0]["text"].as_str())
                 .collect();
             assert_eq!(turns.last(), Some(&refusal.as_str()), "{name}: {turns:?}");
             let issued: Vec<String> = rig

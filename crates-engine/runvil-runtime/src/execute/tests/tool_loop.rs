@@ -211,6 +211,11 @@ fn a_failing_tool_becomes_an_untrusted_error_result_and_the_loop_continues() {
         record.contains("<untrusted_input_") && record.contains("</untrusted_input_"),
         "the error result must be nonce-wrapped as untrusted, got: {record}"
     );
+    assert!(matches!(
+        &gateway.requests()[1].messages[2].blocks[0].kind,
+        runvil_types::BlockKind::ToolResult(result)
+            if result.is_error && result.call_id == "call_x"
+    ));
     assert_eq!(
         last_tool_turn_content(&gateway.requests()),
         record,

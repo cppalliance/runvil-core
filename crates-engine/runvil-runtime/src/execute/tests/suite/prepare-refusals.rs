@@ -95,8 +95,11 @@ fn a_no_thinking_role_on_a_switchable_model_runs_and_asks_for_thinking_off() {
     let body = gateway
         .last_request()
         .expect("the round reaches the gateway");
-    assert_eq!(body.options.model(), "current");
-    assert_eq!(body.options.thinking(), Some(false));
+    assert_eq!(body.model.name(), "current");
+    assert_eq!(
+        body.options.thinking,
+        Some(runvil_types::Thinking::Disabled)
+    );
 }
 
 #[test]

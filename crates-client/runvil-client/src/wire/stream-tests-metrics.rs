@@ -1,21 +1,10 @@
 //! Tests for the usage, backend timings, client timing, and raw exchange that
-//! `finish` attaches to a [`Completion`].
+//! `finish` attaches to an [`InferenceResponse`].
 
-use runvil_types::{CallMetrics, ClientTiming, CompletionResult, LlamaTimings, Usage, VllmMetrics};
+use runvil_types::{CallMetrics, ClientTiming, LlamaTimings, Usage, VllmMetrics};
 use serde_json::{Value, json};
 
-use super::super::*;
-
-/// Feeds every payload into a fresh accumulator, as the read loop does.
-fn accumulate(payloads: &[Value]) -> StreamAccumulator {
-    let mut accumulator = StreamAccumulator::new();
-    for payload in payloads {
-        accumulator
-            .apply(&payload.to_string(), &|_| {})
-            .expect("fixture payloads are well-formed");
-    }
-    accumulator
-}
+use super::accumulate;
 
 fn text_and_stop() -> [Value; 2] {
     [
@@ -141,7 +130,8 @@ fn malformed_metadata_sections_degrade_independently_with_bounded_diagnostics() 
     ])
     .finish(json!({ "model": "m" }), None)
     .expect("metadata never fails a usable turn");
-    assert_eq!(quad.result(), &CompletionResult::Text("Hello!".to_owned()));
+    assert_eq!(quad.visible_text(), "Hello!");
+    assert!(quad.pending_calls().is_empty());
     assert_eq!(quad.metadata_diagnostics().len(), 4);
     assert!(quad.metadata_diagnostics()[0].contains("model"));
     assert!(quad.metadata_diagnostics()[1].contains("usage"));

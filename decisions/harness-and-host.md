@@ -86,13 +86,13 @@ A run that has started holds its parsed prompt and every prompt that one links, 
 
 The other defaults are an empty in-memory file system in `vfs`, the empty object `{}` in `args`, the default `RunLimits` in `limits`, 10 in `max_tool_calls_in_flight`, `false` in `has_user`, no callback in `streaming`, no seed in `seed`, so the Harness draws one, and no stops in `stops`. The default limits include 24 loop rounds and 8 concurrent tasks. `resources` defaults to `None`, so the run inherits the Host's resources.
 
-`RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. Journaling uses `RunSetup::history`. After replay drains the recorded prefix, `LiveServices::prepare` receives a `LiveTarget::Model` or `LiveTarget::Tool` before the corresponding live operation.
+`RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. Journaling uses `RunSetup::history`. `RunSetup::live_services` sets the `prepare_tool` and `prepare_render` hooks independently of model resolution, so a Host can prepare tools even with a ready broker.
 
 `RunSetup::new` takes `Arc<dyn RunRecorder>`, `Arc<dyn InferenceBroker>` and `Arc<dyn Timer>`. The Host chooses when to create a service and which runs share it. It passes `Arc::new(MemoryRecorder::new())` for a fresh recorder or `recorder.clone()` to keep a handle for reading the records after the run. A concrete `Arc` and an `Arc` of the trait both refer to the original service.
 
 The default of `args` is `{}`, which is what a caller sends when it leaves every argument out. A Host that leaves the field alone therefore starts a valid run of every prompt whose arguments are all optional.
 
-The broker and timer are required because a run can reach live work after replay. A Host that runs prompts without a model passes `Arc::new(OfflineBroker)`. `RunSetup::live_services` lets the Host defer setup such as credential lookup until dispatch of a live model request or tool call.
+A Host that runs prompts without a model passes `Arc::new(OfflineBroker)`. When history supplies the catalog and roles, `RunSetup::restored` accepts either a ready broker or deferred services. The timer remains available because a run can reach live work after replay.
 
 ### A journal session uses the ordinary Harness
 
@@ -100,7 +100,9 @@ Pass the same broker and timer handles to `session.setup(broker.clone(), timer)?
 
 For a fresh run or a fork at record zero, `Launch.model` set to `None` keeps the broker's choices. A name selects a Gateway model and leaves the role bindings in place. For a direct model, keep `Launch.model` unset and use the broker's selection or set a typed `ModelId` on the setup.
 
-On resume or a fork with a recorded prefix, `Session::setup` leaves both selection fields empty so the journal can distinguish the Host's explicit overrides from the current broker's defaults. At startup the journal rejects conflicting overrides and restores the saved choices. A resume uses the saved configuration even when the only recorded action was a stop before the first step.
+On resume or a fork with a recorded prefix, `Session::setup` skips `model_selection()` and leaves both selection fields empty so the journal can distinguish the Host's explicit overrides from the current broker's defaults. At startup the journal rejects conflicting overrides and restores the saved choices. A resume uses the saved configuration even when the only recorded action was a stop before the first step.
+
+`session.setup_deferred(services, timer)?` restores the same choices and postpones broker lookup until a model round runs live. The services also prepare tools and renders unless the Host overrides those hooks. Deferred setup rejects a fresh run or a fork at record zero because discovery needs a ready broker.
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
@@ -110,7 +112,7 @@ On resume or a fork with a recorded prefix, `Session::setup` leaves both selecti
 
 Each field that `RunSetup::new` starts at a default has a method of the same name, which takes the setup, sets the field, and returns the setup. A Host writes a setup as one expression, as in `RunSetup::new(recorder, broker, timer).args(text).has_user(true)`. The method `selected_model` takes a `ModelId`, and the method `streaming` takes the Host's callback for the live pieces of a reply (see Inference, the clock, and what a Host hands its Plugins). The fields are public too, so a Host that holds a setup assigns a field directly.
 
-The methods let a Host name only the fields it changes. The recorder, the broker, and the timer are set by `RunSetup::new` alone, because they are its required arguments.
+The methods let a Host name only the fields it changes. The constructor supplies the recorder, broker source and timer.
 
 ### Live tool calls share the file system in `RunSetup`
 
@@ -204,7 +206,7 @@ When the main chain, the run's root task, waits on its inbox of sent messages, `
 
 `InferenceBroker::model_selection()` returns a `ModelSelection` from memory. Its default leaves both fields empty. A broker can select Pro and bind `fast` to Flash even if Flash sorts first in its catalog. The Host sets those choices once, and taking them for a run never reads credentials, contacts a provider or starts a transport.
 
-`InferenceBroker::models()` lists the models the Host offers. `supports_streaming()` says whether the broker hands the pieces of a reply to `on_piece` as the reply forms. For each live `Chat` effect, the Harness calls `chat(binding, messages, tools, options, round, on_piece)` to run one round and return the finished reply.
+`InferenceBroker::models()` lists the models the Host offers. `supports_streaming()` says whether the broker can send previews. For each live `Chat` effect, the Harness calls `infer(request, on_event)` on the ready or resolved broker. The request takes its model and settings from the binding. The round identity stays with the Harness so the same broker also works for a standalone caller.
 
 The Host chooses the endpoint, credentials and request limits when configuring the client. Sharing the client keeps its pacing across runs while each run uses its own callback and `RunControl`. [Model calls and conversations](models-and-conversations.md) covers the request a round sends.
 
@@ -212,17 +214,23 @@ The Host chooses the endpoint, credentials and request limits when configuring t
 
 For a fresh run or zero-record fork, the Harness awaits `models()` until the broker answers or the Host cancels. It resolves `RunSetup.role_models` by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
 
-For a recorded prefix, the Harness restores the saved catalog and role map instead of calling `models()`. It delivers recorded answers in order and waits until the prefix matches before preparing live services or calling `chat`. A Host can use `RunSetup::live_services` to defer credential lookup to that point.
+On restoration the Harness uses the saved catalog and role map instead of calling `models()`. It delivers recorded answers in order. Recorded rounds, stopped rounds and replay mismatches skip broker lookup and inference, so a fully recorded run can replay without model credentials.
+
+### A deferred broker resolves only for a live round
+
+Once history permits live work and binds the round's exact `ModelId`, the Harness awaits `LiveServices::resolve_broker` for that ID. The Host checks the deployment, resolves credentials and returns the `Arc<dyn InferenceBroker>` that will answer this request. Concurrent rounds can share initialization without depending on which request runs first.
+
+Lookup and inference belong to the same cancelable round. A failed lookup answers the round with the error. Canceling during lookup prevents dispatch. A ready broker bypasses lookup.
 
 ### `OfflineBroker` is the stock broker of a Host that runs prompts without a model
 
-`runvil::harness` has a stock broker, `OfflineBroker`. Its `models()` lists an empty catalog, and its `chat` fails every round with the code `Unavailable`. A run over it that selects no model picks none, and the Harness passes the Engine an empty role map. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). A run that selects any `ModelId` ends with `RequirementsUnmet`, because the list lacks the selection.
+`runvil::harness` has a stock broker, `OfflineBroker`. Its `models()` lists an empty catalog, and its `infer` fails every round with the code `Unavailable`. The Harness passes the Engine an empty role map by default. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). A run that selects any `ModelId` ends with `RequirementsUnmet`, because the list lacks the selection.
 
 The Harness exports the broker because Hosts run prompts without a model: a tool that runs a prompt whose Lua does all the work, and a Host whose Gateway is not configured yet. Each would otherwise write the same broker and import the chat vocabulary of a round to do it. The Host still passes the broker to `RunSetup::new`, so a run without a model is a choice that the Host's code states.
 
 ### A Host streams through a callback on its setup, and each Host owns its queue
 
-A Host that shows a reply as it forms sets `RunSetup::streaming` to a callback. The Harness hands the callback each piece of a section's own model round, with the round, in the order the model produced the pieces. A round that a nested `models.infer` runs hands the Host its finished reply alone. The Harness passes every piece on, and it neither buffers nor skips one. A broker that streams calls the `on_piece` callback of `InferenceBroker::chat` once for each piece, never after the round ends, and `supports_streaming()` tells a Host whether its broker does, for its display. The record contains the finished reply, as an `assistant_reply` event, and omits the pieces.
+A Host that shows a reply as it forms sets `RunSetup::streaming` to a callback. The Harness forwards text and reasoning deltas from a section's own live loop rounds as `(Round, Delta)` in order. Argument fragments and interim usage stay out of this display. A nested `models.infer` supplies only its finished reply. Callbacks end when the future ends or is dropped. The journal records the final answer, so replay uses the same output even when the Host ignored all previews.
 
 The callback is the simpler primitive, and each Host owns its queue. The Host chooses the queue's type, its capacity, what happens when it is full, and how much memory it may use, where a stream from the Harness would choose one answer for every Host. A Host that lags stops taking pieces in its own code, keeps the first part of the reply, and takes the rest from the finished reply.
 
@@ -299,7 +307,7 @@ Events exist to show a run's progress: a run that reported only its result would
 
 ### A reply from `models.infer` is an `assistant_reply` event with `origin` set to `infer`
 
-Every model reply produces one `assistant_reply` event. Its `origin` field is `chat` for a chat turn and `infer` for a `models.infer` call, so a Host reads one event kind and uses `origin` to separate the two.
+The `origin` of an `assistant_reply` event is `chat` for a loop turn and `infer` for a `models.infer` call. A mixed turn can report thinking, an `assistant_reply` and `assistant_tool_calls` under the same round id. The reply reports final usage once. A client-call-only turn without metrics can report just the calls.
 
 A second event kind for `models.infer` replies would duplicate the reply payload, and every Host would have to learn it.
 

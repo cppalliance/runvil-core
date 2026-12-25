@@ -394,7 +394,7 @@ fn a_handle_round_renders_and_then_chats_on_the_handles_binding() {
         "the round keeps the handle's binding, never the section's model"
     );
     assert_eq!(
-        gateway.requests()[0].options.model(),
+        gateway.requests()[0].model.name(),
         loop_model_name("strong")
     );
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use harness_runner::RunReport;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
 use runvil_engine::ErrorCode;
-use runvil_engine::model::{Completion, CompletionResult, Role, ToolCall};
+use runvil_engine::model::{InferenceResponse, Role, ToolCall};
 use runvil_engine::vfs::{Origin, VfsRef};
 use serde_json::json;
 
@@ -64,7 +64,7 @@ fn obeying() -> ScriptedBroker {
             let (tool, path, text) = (word(), word(), word());
             let args = json!({ "path": path, "text": text });
             let call = ToolCall::from_parts(format!("call-{text}"), tool, args)?;
-            Completion::from_result(CompletionResult::ToolCalls(vec![call]), MODEL).map(Box::new)
+            InferenceResponse::tool_calls(MODEL, vec![call])
         })
     })
 }

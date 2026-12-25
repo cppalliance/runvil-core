@@ -13,9 +13,7 @@ use std::sync::Arc;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
-use runvil_engine::model::{
-    Completion, CompletionResult, ModelId, ModelInfo, ModelRole, ThinkingMode,
-};
+use runvil_engine::model::{InferenceResponse, ModelId, ModelInfo, ModelRole, ThinkingMode};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
 use runvil_engine::{ToolCatalog, ToolId, ToolOutput};
 
@@ -58,8 +56,7 @@ pub fn answer(effect: Effect) -> EffectAnswer {
             }
         }
         Effect::Chat { .. } => {
-            let reply = CompletionResult::Text("hi there".to_owned());
-            EffectAnswer::Chat(Completion::from_result(reply, "canned").map(Box::new))
+            EffectAnswer::Chat(InferenceResponse::text("canned", "hi there").map(Box::new))
         }
         Effect::Render { offered, .. } => EffectAnswer::Render(offered),
         Effect::ToolCall { .. } => EffectAnswer::ToolCall(Ok(ToolOutput::trusted("HI THERE"))),

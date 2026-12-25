@@ -12,7 +12,7 @@ use std::time::Duration;
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
 use harness_runner::{Harness, Host, PromptSet, RunControl, RunSetup};
 use runvil_engine::Error;
-use runvil_engine::model::{Completion, CompletionResult, ToolCall};
+use runvil_engine::model::{InferenceResponse, ToolCall};
 use runvil_engine::{BoxFuture, Prompt};
 use runvil_engine::{ToolId, ToolInfo, ToolOutput};
 use runvil_plugin::{Pack, PackId, PackInfo, ToolContext};
@@ -149,7 +149,10 @@ impl Drop for TornDown {
 
 /// Plays each round through `script`, handed the round's last message.
 fn answering(
-    script: impl Fn(&str) -> BoxFuture<'static, Result<Box<Completion>, Error>> + Send + Sync + 'static,
+    script: impl Fn(&str) -> BoxFuture<'static, Result<InferenceResponse, Error>>
+    + Send
+    + Sync
+    + 'static,
 ) -> ScriptedBroker {
     ScriptedBroker::new(move |_round, messages| {
         let last = messages
@@ -160,14 +163,14 @@ fn answering(
     })
 }
 
-/// A completion asking for [`TOOL`] once per entry of `names`, each
+/// A response asking for [`TOOL`] once per entry of `names`, each
 /// call's id and `name` argument the entry.
-fn parks(names: &[&str]) -> Result<Box<Completion>, Error> {
+fn parks(names: &[&str]) -> Result<InferenceResponse, Error> {
     let calls = names
         .iter()
         .map(|name| ToolCall::from_parts(*name, WIRE, json!({ "name": name })))
         .collect::<Result<Vec<_>, _>>()?;
-    Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
+    InferenceResponse::tool_calls(MODEL, calls)
 }
 
 /// One run's recorder, tool-call cap, and parking tool, shared by the

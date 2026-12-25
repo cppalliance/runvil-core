@@ -1,19 +1,16 @@
 //! Async inference broker vocabulary: [`BoxFuture`], [`RoundId`],
-//! [`ReplyOrigin`], [`Round`], [`PieceSink`], [`ModelSelection`],
+//! [`ReplyOrigin`], [`Round`], [`EventSink`], [`ModelSelection`],
 //! [`InferenceBroker`], and [`OfflineBroker`].
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{ModelCatalog, ModelId, ModelRole};
 use crate::error::Error;
-use crate::reply::{Completion, Delta};
-use crate::request::{CompletionOptions, Message, ModelBinding};
-use crate::tool::ToolInfo;
+use crate::{EventSink, InferenceRequest, InferenceResponse};
 
 /// A boxed, `Send` future that may borrow for `'a`, the same type as
 /// `futures::future::BoxFuture`.
@@ -93,13 +90,6 @@ impl Round {
     }
 }
 
-/// The callback a broker calls with each [`Delta`] of a reply as it forms.
-///
-/// The callback returns at once, and it calls neither the broker nor the
-/// Harness. It is an `Arc` so that a broker which wraps another broker
-/// can hand the same callback to the one it wraps.
-pub type PieceSink = Arc<dyn Fn(Delta) + Send + Sync>;
-
 /// The resolved model choices a broker supplies for a new run.
 ///
 /// The Harness uses the [`ModelRole::Default`] binding first, then
@@ -113,16 +103,16 @@ pub struct ModelSelection {
     pub role_models: BTreeMap<ModelRole, ModelId>,
 }
 
-/// The model inference the Host supplies to the Harness.
+/// One interface for a standalone caller and the Harness.
 ///
 /// A broker lists the models it serves, says whether it streams, and
 /// performs each `Chat` effect as one model round.
 ///
 /// The Harness polls each round inside the run's own future, so a broker
 /// must not block while polled. A broker sends blocking or CPU-heavy work
-/// to the Host's own runtime.
+/// to the caller's own runtime.
 ///
-/// `models` and `chat` return a [`BoxFuture`] for the Harness to poll.
+/// `models` and `infer` return a [`BoxFuture`] for the caller to poll.
 /// The future is `Send` and `'static`. It can move between threads, and
 /// it owns the data it uses.
 pub trait InferenceBroker: Send + Sync {
@@ -139,39 +129,23 @@ pub trait InferenceBroker: Send + Sync {
     /// Lists the models the broker serves.
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>>;
 
-    /// Tells whether the broker calls `on_piece` while a reply forms.
-    ///
-    /// The answer is a hint for a Host's display: a Host that shows live
-    /// text can tell the person using it that this broker streams nothing.
-    /// The Harness passes `on_piece` to `chat` whatever the answer is.
+    /// Tells whether the broker can deliver previews while a reply forms.
     fn supports_streaming(&self) -> bool;
 
     /// Runs one model round and returns the finished reply.
     ///
-    /// The round runs under `binding`. It sends `messages` to the model
-    /// with `tools` advertised, using `options`, the fixed request settings
-    /// built from `binding`. `round` holds the round's run-wide id and the
-    /// path that dispatched it.
-    ///
-    /// `on_piece` is the callback for the reply's live pieces. A broker
-    /// that streams calls it once for each piece, in the order the model
-    /// produced the pieces, one call at a time, inline from the round's
-    /// future, and never after that future has ended or been dropped. The
-    /// callback returns at once, and it calls neither the broker nor the
-    /// Harness. A broker that cannot stream leaves it unused. The
-    /// finished reply is whole either way.
-    fn chat(
+    /// A streaming broker delivers previews inline, one at a time, in order
+    /// and only until the future ends or is dropped. The callback returns
+    /// promptly without re-entering the broker. Only a successful final
+    /// response provides actionable calls. Round identity stays local.
+    fn infer(
         &self,
-        binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        options: CompletionOptions,
-        round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>>;
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>>;
 }
 
-/// The broker of a Host that runs prompts without a model.
+/// A broker for callers that run prompts without a model.
 ///
 /// It lists an empty catalog. A run over it whose setup selects no model
 /// therefore binds none: a prompt that asks no model runs to its end, and
@@ -187,7 +161,7 @@ pub trait InferenceBroker: Send + Sync {
 ///
 /// It streams nothing: it answers `false` to
 /// [`supports_streaming`](InferenceBroker::supports_streaming) and leaves
-/// each round's `on_piece` unused.
+/// each round's `on_event` unused.
 ///
 /// Both futures are ready at the first poll, on any executor.
 #[derive(Debug)]
@@ -202,15 +176,11 @@ impl InferenceBroker for OfflineBroker {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        _messages: Vec<Message>,
-        _tools: Vec<Arc<ToolInfo>>,
-        _options: CompletionOptions,
-        _round: Round,
-        _on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        _request: InferenceRequest,
+        _on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         Box::pin(async { Err(Error::unavailable()) })
     }
 }
@@ -221,12 +191,10 @@ mod tests {
     //! the offline broker's two futures is ready at the first poll, the list
     //! empty and the round refused, and the broker says it does not stream.
 
-    use std::num::NonZeroU32;
     use std::task::{Context, Poll, Waker};
 
     use super::*;
     use crate::error::ErrorCode;
-    use crate::request::ModelInvocation;
 
     fn poll_ready<T>(mut future: BoxFuture<'static, T>) -> T {
         let waker = Waker::noop();
@@ -252,24 +220,12 @@ mod tests {
 
     #[test]
     fn the_offline_broker_refuses_a_round_as_unavailable_at_the_first_poll() {
-        let binding = ModelBinding::new(
-            "default",
-            "the round's model",
+        let request = InferenceRequest::prompt(
             ModelId::gateway("m").expect("a literal model name is valid"),
-            ModelInvocation::new(),
-            NonZeroU32::new(4096).expect("4096 is non-zero"),
+            "hi",
         );
-        let options = binding.completion_options();
-        let round = Round::new(RoundId::new(0), ReplyOrigin::Chat);
-        let error = poll_ready(OfflineBroker.chat(
-            binding,
-            vec![Message::user("hi")],
-            Vec::new(),
-            options,
-            round,
-            None,
-        ))
-        .expect_err("the offline broker refuses every round");
+        let error = poll_ready(OfflineBroker.infer(request, None))
+            .expect_err("the offline broker refuses every round");
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert_eq!(error.prose, crate::error::phrase(ErrorCode::Unavailable));
     }

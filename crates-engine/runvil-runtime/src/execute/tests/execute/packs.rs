@@ -201,19 +201,19 @@ fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts
     }
     let trace = scenario.run();
     assert_eq!(trace.text(), "a1 b1 b2 a2");
-    let rounds: Vec<(String, Option<bool>)> = gateway
+    let rounds: Vec<_> = gateway
         .requests()
         .iter()
-        .map(|body| (body.options.model().to_owned(), body.options.thinking()))
+        .map(|body| (body.model.name().to_owned(), body.options.thinking))
         .collect();
     let round = |model: &str, thinking| (model.to_owned(), thinking);
     assert_eq!(
         rounds,
         [
-            round("big", Some(true)),
+            round("big", Some(runvil_types::Thinking::Enabled)),
             round("base", None),
-            round("big", Some(false)),
-            round("big", Some(true)),
+            round("big", Some(runvil_types::Thinking::Disabled)),
+            round("big", Some(runvil_types::Thinking::Enabled)),
         ],
         "the executed prompt starts on its own `default`, its `strong` has its own switch, \
          and its `models.use` leaves its caller's current model alone"

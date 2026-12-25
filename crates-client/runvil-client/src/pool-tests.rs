@@ -8,14 +8,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
+use runvil_types::{InferenceBroker, InferenceRequest, InferenceResponse};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{self, Instant};
 
 use crate::transport::tests::spawn_mock;
 use crate::{
-    BaseUrl, BrokerPool, Completion, CompletionOptions, DirectClient, Endpoint, Error, ErrorCode,
-    Message, SecretString, provider_by_name,
+    BaseUrl, BrokerPool, DirectClient, Endpoint, Error, ErrorCode, SecretString, provider_by_name,
 };
 
 const OK: &str = concat!(
@@ -33,13 +33,11 @@ fn endpoint(id: &str, root: &str, key: Option<&str>) -> Endpoint {
     .expect("endpoint")
 }
 
-async fn send(client: &DirectClient) -> Result<Completion, Error> {
+async fn send(client: &DirectClient) -> Result<InferenceResponse, Error> {
     client
-        .complete(
-            &[Message::user("Hello")],
+        .infer(
+            InferenceRequest::prompt(client.model_id().clone(), "Hello"),
             None,
-            &CompletionOptions::new(""),
-            |_| {},
         )
         .await
 }

@@ -3,7 +3,7 @@
 //! the metadata the projection never sends, plus the per-record
 //! validation the list's builders run as they add a record.
 
-use runvil_types::Role;
+use runvil_types::{Message, Role, ToolCall};
 
 use super::NonEmpty;
 use crate::compactors::ByteCounter;
@@ -31,10 +31,7 @@ pub enum MessageContent {
     Parts(NonEmpty<ContentPart>),
 }
 
-/// One normalized tool call an assistant message holds: the
-/// provider-neutral `{id, name, arguments}` record every later component
-/// consumes, plus any opaque reasoning signature preserved for multi-turn
-/// replay.
+/// One client call as exposed to the loop and Lua.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallRecord {
     /// The call identifier tool results correlate against.
@@ -44,13 +41,10 @@ pub struct ToolCallRecord {
     /// The call arguments; always an object, normalized to `{}` when the
     /// record had none.
     pub arguments: serde_json::Value,
-    /// Opaque reasoning signature carried across rounds for providers that
-    /// validate replayed tool calls; omitted from Lua record views.
-    pub thought_signature: Option<String>,
 }
 
 impl ToolCallRecord {
-    /// Builds a normalized tool-call record with no provider signature.
+    /// Builds a normalized tool-call record.
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -61,16 +55,17 @@ impl ToolCallRecord {
             id: id.into(),
             name: name.into(),
             arguments,
-            thought_signature: None,
         }
     }
+}
 
-    /// Attaches an opaque reasoning signature when `thought_signature` is
-    /// `Some` and non-empty.
-    #[must_use]
-    pub fn with_thought_signature(mut self, thought_signature: Option<String>) -> ToolCallRecord {
-        self.thought_signature = thought_signature.filter(|sig| !sig.is_empty());
-        self
+impl From<&ToolCall> for ToolCallRecord {
+    fn from(call: &ToolCall) -> Self {
+        Self::new(
+            &call.id,
+            &call.name,
+            serde_json::Value::Object(call.arguments.clone()),
+        )
     }
 }
 
@@ -101,6 +96,11 @@ pub struct MessageRecord {
     pub tool_call_id: Option<String>,
     /// Metadata the projection never sends; `None` when absent or JSON null.
     pub meta: Option<serde_json::Value>,
+    /// The original assistant items behind one loop record. Only genuine
+    /// views preserve them. Lua tables and JSON cannot supply replay data.
+    pub output: Vec<Message>,
+    /// Whether this result reports a failed call, independent of trust.
+    pub is_error: bool,
 }
 
 impl AsRef<MessageRecord> for MessageRecord {
@@ -508,6 +508,8 @@ pub(crate) fn parse_record(
         tool_calls,
         tool_call_id,
         meta,
+        output: Vec::new(),
+        is_error: false,
     };
     let size = record.json_size();
     if size.depth > DEPTH_LIMIT {

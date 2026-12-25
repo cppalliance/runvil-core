@@ -2,6 +2,7 @@
 //! ordering and cancellation. A history supplies inputs, never performers.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use runvil_engine::effect::{Effect, EffectAnswer};
 use runvil_engine::ids::Provenance;
@@ -11,6 +12,7 @@ use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{BoxFuture, Error, Prompt, Timestamp, ToolId};
 use serde_json::Value;
 
+use crate::performers::InferenceBroker;
 use crate::recorder::{RunId, StopAt};
 use crate::{RunControl, RunSetup};
 
@@ -33,18 +35,20 @@ pub enum Replay {
 /// Catalog in provider order and the actual role assignments for a run.
 pub type RunModels = (BTreeMap<ModelRole, ModelInfo>, ModelCatalog);
 
-/// The one operation whose live resources the Harness is about to use.
-#[derive(Clone, Copy, Debug)]
-pub enum LiveTarget<'a> {
-    /// A model round, identified by the resolved server and model.
-    Model(&'a ModelId),
-    /// A tool invocation, identified by its Pack and tool name.
-    Tool(&'a ToolId),
-}
-
 /// Initializes application resources only when the driver needs a live
 /// model or tool. A recorded answer never invokes this service.
 pub trait LiveServices: Send + Sync {
+    /// Return the broker for the exact saved model after replay and binding.
+    /// Concurrent rounds may share initialization. Dropping the future
+    /// cancels this lookup. An error answers the round before inference.
+    /// Ready brokers bypass this hook, so tool-only services can omit it.
+    fn resolve_broker<'a>(
+        &'a self,
+        _model: &'a ModelId,
+    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
+        Box::pin(async { Err(Error::unavailable()) })
+    }
+
     /// Check the complete set of Packs before the first live render.
     /// This check must be synchronous and free of external effects.
     ///
@@ -54,10 +58,11 @@ pub trait LiveServices: Send + Sync {
         Ok(())
     }
 
-    /// Prepare `target` after the recorded prefix and its stops have settled.
-    /// Concurrent calls can share initialization. A failure answers that
-    /// effect with the error before invoking the broker or tool.
-    fn prepare<'a>(&'a self, target: LiveTarget<'a>) -> BoxFuture<'a, Result<(), Error>>;
+    /// Prepare the tool after the recorded prefix and its stops have settled.
+    /// An error answers the effect before invoking the tool.
+    fn prepare_tool<'a>(&'a self, _tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// A history paired with the run's recorder. Record callbacks are serialized

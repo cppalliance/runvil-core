@@ -1,5 +1,4 @@
-//! Tests for messages, tool validation, model bindings, and request-body
-//! construction.
+//! Tests for messages, tool validation, model bindings, and request construction.
 
 use std::num::NonZeroU32;
 
@@ -110,28 +109,35 @@ fn window(tokens: u32) -> NonZeroU32 {
 }
 
 #[test]
-fn from_parts_serializes_role_and_content_verbatim() {
-    let parts = json!([
+fn ordered_multimodal_blocks_survive_the_wire() {
+    use crate::{Block, Image};
+    let multimodal = Message::new(
+        Role::User,
+        vec![
+            Block::text("look at this"),
+            Block::new(BlockKind::Image(Image {
+                url: "data:image/png;base64,AAAA".into(),
+            })),
+        ],
+    );
+    let wire = json!({"role": "user", "blocks": [
         { "type": "text", "text": "look at this" },
-        { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
-    ]);
-    let multimodal = Message::from_parts(Role::User, parts.clone(), None, None);
-    assert_json(&multimodal, &json!({ "role": "user", "content": parts }));
+        { "type": "image", "url": "data:image/png;base64,AAAA" },
+    ]});
+    assert_json(&multimodal, &wire);
     assert_eq!(
-        multimodal.content(),
-        "",
-        "parts content has no text form; the accessor reports empty"
+        serde_json::from_value::<Message>(wire).expect("image and text"),
+        multimodal
     );
-    let system = Message::from_parts(
-        Role::System,
-        Value::String("be terse".to_owned()),
-        None,
-        None,
-    );
-    assert_json(&system, &json!({ "role": "system", "content": "be terse" }));
+    assert_eq!(multimodal.content(), "");
+    assert_eq!(multimodal.visible_text(), "look at this");
+    let system = Message::system("be terse");
     assert_eq!(system.content(), "be terse");
     let plain = Message::user("hello");
-    assert_json(&plain, &json!({ "role": "user", "content": "hello" }));
+    assert_json(
+        &plain,
+        &json!({ "role": "user", "blocks": [{"type":"text","text":"hello"}] }),
+    );
 }
 
 #[test]
@@ -238,27 +244,24 @@ fn validate_tool_schema_checks_wire_name_and_object_schema() {
 }
 
 #[test]
-fn build_request_body_uses_effective_wire_name_and_validates_tool_schemas() {
+fn binding_uses_effective_wire_name_and_validates_tool_schemas() {
+    let request = |tools: &[Arc<ToolInfo>]| {
+        InferenceRequest::from_binding(&binding("m"), vec![Message::user("hi")], tools)
+    };
     let custom = Arc::new(
         ToolInfo::new("fetch", "Fetch a URL.", json_object())
             .with_pack("web")
+            .with_changes_files(true)
             .with_wire_name("WebFetch"),
     );
-    let body = build_request_body(
-        &[Message::user("hi")],
-        Some(&[custom]),
-        &CompletionOptions::new("m"),
-    )
-    .expect("valid explicit wire name builds");
-    assert_eq!(body["tools"][0]["function"]["name"], "WebFetch");
+    let body = request(&[custom]).expect("valid explicit wire name builds");
+    assert_json(
+        &body.tools()[0],
+        &json!({"name":"WebFetch","description":"Fetch a URL.","input_schema":json_object()}),
+    );
 
     let bad_name = Arc::new(ToolInfo::new("1search", "d", json_object()));
-    let error = build_request_body(
-        &[Message::user("hi")],
-        Some(&[bad_name]),
-        &CompletionOptions::new("m"),
-    )
-    .expect_err("invalid effective wire name must fail");
+    let error = request(&[bad_name]).expect_err("invalid effective wire name must fail");
     assert_eq!(error.code, ErrorCode::ToolSchemaInvalid);
     assert_eq!(
         error.facts.get(&ErrorFact::Reason),
@@ -266,12 +269,7 @@ fn build_request_body_uses_effective_wire_name_and_validates_tool_schemas() {
     );
 
     let bad_schema = Arc::new(ToolInfo::new("search", "d", json!("scalar")));
-    let error = build_request_body(
-        &[Message::user("hi")],
-        Some(&[bad_schema]),
-        &CompletionOptions::new("m"),
-    )
-    .expect_err("non-object input_schema must fail");
+    let error = request(&[bad_schema]).expect_err("non-object input_schema must fail");
     assert_eq!(error.code, ErrorCode::ToolSchemaInvalid);
     assert_eq!(
         error.facts.get(&ErrorFact::Reason),
@@ -280,12 +278,8 @@ fn build_request_body_uses_effective_wire_name_and_validates_tool_schemas() {
 
     let packed = Arc::new(ToolInfo::new("fetch", "Fetch.", json_object()).with_pack("web"));
     let colliding = Arc::new(ToolInfo::new("web_fetch", "Other.", json_object()));
-    let error = build_request_body(
-        &[Message::user("hi")],
-        Some(&[Arc::clone(&packed), colliding]),
-        &CompletionOptions::new("m"),
-    )
-    .expect_err("duplicate effective wire name must fail");
+    let error = request(&[Arc::clone(&packed), colliding])
+        .expect_err("duplicate effective wire name must fail");
     assert_eq!(error.code, ErrorCode::ToolSchemaInvalid);
     assert_eq!(
         error.facts.get(&ErrorFact::Name),
@@ -299,14 +293,10 @@ fn build_request_body_uses_effective_wire_name_and_validates_tool_schemas() {
     let disambiguated = Arc::new(
         ToolInfo::new("web_fetch", "Other.", json_object()).with_wire_name("DirectWebFetch"),
     );
-    let body = build_request_body(
-        &[Message::user("hi")],
-        Some(&[packed, disambiguated]),
-        &CompletionOptions::new("m"),
-    )
-    .expect("distinct explicit wire_name resolves collision");
-    assert_eq!(body["tools"][0]["function"]["name"], "web_fetch");
-    assert_eq!(body["tools"][1]["function"]["name"], "DirectWebFetch");
+    let body =
+        request(&[packed, disambiguated]).expect("distinct explicit wire_name resolves collision");
+    assert_eq!(body.tools()[0].name, "web_fetch");
+    assert_eq!(body.tools()[1].name, "DirectWebFetch");
 }
 
 #[track_caller]
@@ -520,42 +510,41 @@ fn provider_prefers_the_catalog_and_falls_back_to_the_field() {
 }
 
 #[test]
-fn completion_options_and_invocation_builders_read_back_every_field() {
+fn inference_options_and_invocation_builders_read_back_every_field() {
     let bare = ModelInvocation::new();
     assert_eq!(bare, ModelInvocation::default());
     assert_eq!(
         (bare.temperature, bare.max_tokens, bare.thinking),
         (None, None, None)
     );
-    let bare_opts = CompletionOptions::new("analyst");
-    assert_eq!(bare_opts.model(), "analyst");
-    assert_eq!(bare_opts.invocation(), &bare);
-
+    assert_eq!(InferenceOptions::from(&bare), InferenceOptions::default());
     let cap = NonZeroU32::new(256).expect("256 is non-zero");
-    let set = CompletionOptions::new("analyst")
-        .with_temperature(0.2)
-        .expect("0.2 is valid")
-        .with_max_tokens(cap)
-        .with_thinking(true);
     let expected_inv = ModelInvocation::new()
         .with_temperature(Some(Temperature::new(0.2).expect("0.2 is valid")))
         .with_max_tokens(Some(cap))
         .with_thinking(Some(true));
-    assert_eq!(set.invocation(), &expected_inv);
-    assert_eq!(set.temperature(), expected_inv.temperature);
-    assert_eq!(set.max_tokens(), expected_inv.max_tokens);
-    assert_eq!(set.thinking(), expected_inv.thinking);
-
-    let picked = set.with_thinking(false).with_model("picked");
-    assert_eq!(picked.model(), "picked");
-    assert_eq!(picked.temperature().map(Temperature::get), Some(0.2));
-    assert_eq!(picked.max_tokens(), Some(cap));
-    assert_eq!(picked.thinking(), Some(false));
+    let bound = binding("analyst").with_invocation(expected_inv.clone());
+    let set =
+        InferenceRequest::from_binding(&bound, vec![Message::user("hello")], &[]).expect("binding");
+    assert_eq!(set.model(), bound.id());
+    assert_eq!(set.options().temperature, expected_inv.temperature);
+    assert_eq!(set.options().max_tokens, expected_inv.max_tokens);
+    assert_eq!(set.options().thinking, Some(Thinking::Enabled));
+    let picked = set.with_model(gateway_id("picked"));
+    assert_eq!(picked.model().name(), "picked");
+    assert_eq!(
+        picked.options().temperature.map(Temperature::get),
+        Some(0.2)
+    );
+    assert_eq!(picked.options().max_tokens, Some(cap));
+    assert_eq!(
+        InferenceOptions::from(&expected_inv.with_thinking(Some(false))).thinking,
+        Some(Thinking::Disabled)
+    );
 }
 
 #[test]
 fn with_temperature_rejects_non_finite_and_out_of_range() {
-    let base = || CompletionOptions::new("m");
     for (bad, reason) in [
         (f64::NAN, "not_finite"),
         (f64::INFINITY, "not_finite"),
@@ -563,9 +552,7 @@ fn with_temperature_rejects_non_finite_and_out_of_range() {
         (-0.1, "out_of_range"),
         (2.5, "out_of_range"),
     ] {
-        let error = base()
-            .with_temperature(bad)
-            .expect_err("the temperature must be rejected");
+        let error = Temperature::new(bad).expect_err("the temperature must be rejected");
         assert_eq!(error.code, ErrorCode::InvalidValue);
         assert_eq!(
             error.facts.get(&ErrorFact::Name),
@@ -578,21 +565,13 @@ fn with_temperature_rejects_non_finite_and_out_of_range() {
         assert!(!error.prose.contains(&error.message), "{error:?}");
     }
     assert_eq!(
-        base()
-            .with_temperature(2.5)
+        Temperature::new(2.5)
             .expect_err("2.5 is out of range")
             .message,
         "temperature 2.5 is outside the supported range [0.0, 2.0]"
     );
     for valid in [0.0, 0.7, TEMPERATURE_MAX] {
-        assert_eq!(
-            base()
-                .with_temperature(valid)
-                .expect("valid temperature")
-                .temperature()
-                .map(Temperature::get),
-            Some(valid)
-        );
+        assert_eq!(Temperature::new(valid).map(Temperature::get), Ok(valid));
     }
 }
 
@@ -627,7 +606,7 @@ fn same_weights_different_invocation_compare_unequal_and_binding_keeps_context()
         ModelInvocation::new(),
         ctx(64_000),
     );
-    assert_eq!(remote.completion_options().model(), "remote");
+    assert_eq!(remote.id().name(), "remote");
     assert_eq!(remote.context().map(NonZeroU32::get), Some(64_000));
 }
 
@@ -657,348 +636,99 @@ fn a_model_set_grows_by_push_and_finds_a_binding_by_alias() {
     assert_eq!(set, expected);
 }
 
-/// What a second round sends, after one tool round.
-struct RoundFixture {
-    messages: Vec<Value>,
-    tools: Vec<Arc<ToolInfo>>,
-    options: CompletionOptions,
-}
-
-/// One tool a round offers: its name, description, and parameters schema.
-type Offered = (&'static str, &'static str, Value);
-
-/// Builds the second round of one tool round: the messages that replay the
-/// first, the offered tools as the model sees them (`example_test_<name>`),
-/// and the options.
-fn tool_round(offered: &[Offered]) -> RoundFixture {
-    let first_wire_name = format!("example_test_{}", offered[0].0);
-    let messages = vec![
-        json!({ "role": "user", "content": "echo once" }),
-        json!({
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{
-                "id": "call_1",
-                "type": "function",
-                "function": { "name": first_wire_name, "arguments": "{\"value\":\"one\"}" },
-            }],
-        }),
-        json!({ "role": "tool", "content": "echoed: one", "tool_call_id": "call_1" }),
-    ];
-    let tools = offered
-        .iter()
-        .map(|(name, description, schema)| {
-            Arc::new(ToolInfo::new(*name, *description, schema.clone()).with_pack("example_test"))
-        })
-        .collect();
-    RoundFixture {
-        messages,
-        tools,
-        options: CompletionOptions::new("m"),
-    }
-}
-
-/// The `echo` tool with a one-string-field schema.
-fn echo() -> Offered {
-    (
-        "echo",
-        "Echo a value.",
-        json!({
-            "type": "object",
-            "properties": { "value": { "type": "string" } },
-            "required": ["value"],
-        }),
-    )
-}
-
-/// Checks every `messages[].tool_calls[]` entry against the OpenAI
-/// function-call schema a strict endpoint enforces, returning the
-/// offending path for the first violation.
-fn check_openai_tool_calls(body: &Value) -> Result<(), String> {
-    let messages = body
-        .get("messages")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "request body had no messages array".to_owned())?;
-    for (message_index, message) in messages.iter().enumerate() {
-        let Some(calls) = message.get("tool_calls").filter(|calls| !calls.is_null()) else {
-            continue;
-        };
-        let calls = calls.as_array().ok_or_else(|| {
-            format!("messages[{message_index}].tool_calls was present but not an array")
-        })?;
-        for (call_index, call) in calls.iter().enumerate() {
-            let path = format!("messages[{message_index}].tool_calls[{call_index}]");
-            if !call.is_object() {
-                return Err(format!("{path} was not an object"));
-            }
-            if call.get("type") != Some(&Value::String("function".to_owned())) {
-                return Err(format!("{path}.type must be the string \"function\""));
-            }
-            let id = call
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("{path} had no string id"))?;
-            if id.trim().is_empty() {
-                return Err(format!("{path}.id was blank"));
-            }
-            let function = call
-                .get("function")
-                .filter(|function| function.is_object())
-                .ok_or_else(|| format!("{path}.function was not an object"))?;
-            let name = function
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("{path}.function had no string name"))?;
-            if name.trim().is_empty() {
-                return Err(format!("{path}.function.name was blank"));
-            }
-            let raw = function
-                .get("arguments")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    format!("{path}.function.arguments was not a JSON-encoded string")
-                })?;
-            // lint-allow(flattened-error): test helper returns diagnostic String
-            let decoded = serde_json::from_str::<Value>(raw).map_err(|error| {
-                format!("{path}.function.arguments was not valid JSON: {error}")
-            })?;
-            if !decoded.is_object() {
-                return Err(format!(
-                    "{path}.function.arguments did not decode to a JSON object"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 #[test]
-fn a_text_message_writes_only_role_and_content() {
-    let value = serde_json::to_value(Message::text(Role::User, "hi")).expect("serializes");
-    assert_eq!(value, json!({ "role": "user", "content": "hi" }));
-}
-
-#[test]
-fn each_role_writes_its_lowercase_name() {
-    for (role, name) in [
-        (Role::System, "system"),
-        (Role::User, "user"),
-        (Role::Assistant, "assistant"),
-        (Role::Tool, "tool"),
-    ] {
-        let value = serde_json::to_value(Message::text(role, "x")).expect("serializes");
-        assert_eq!(value["role"], name);
-    }
-}
-
-#[test]
-fn a_tool_message_names_the_call_it_answers() {
-    let value = serde_json::to_value(Message::tool("call_1", "42")).expect("serializes");
-    assert_eq!(
-        value,
-        json!({ "role": "tool", "content": "42", "tool_call_id": "call_1" })
+fn only_the_public_selector_crosses_the_wire() {
+    let local = ModelId::new("private-deployment", "analyst").expect("model");
+    let prompt = InferenceRequest::prompt(local.clone(), "hi");
+    assert_json(
+        &prompt,
+        &json!({"model":"analyst","messages":[{"role":"user","blocks":[{"type":"text","text":"hi"}]}]}),
     );
+    let request = prompt.with_options(InferenceOptions {
+        temperature: Some(Temperature::new(0.2).expect("valid sampling")),
+        max_tokens: NonZeroU32::new(128),
+        thinking: Some(Thinking::Adaptive),
+    });
+    let wire = serde_json::to_value(&request).expect("encode");
+    assert_eq!(
+        wire["options"],
+        json!({"temperature":0.2,"max_tokens":128,"thinking":{"type":"adaptive"}})
+    );
+    let decoded: InferenceRequest = serde_json::from_value(wire).expect("decode");
+    assert_eq!(decoded.model(), &gateway_id("analyst"));
+    assert_eq!(decoded.with_model(local), request);
 }
 
 #[test]
-fn a_replayed_tool_call_turn_serializes_in_the_openai_function_shape() {
-    let round = tool_round(&[echo()]);
-    let body = build_request_body(&round.messages, None, &round.options).expect("the body builds");
-    assert_eq!(check_openai_tool_calls(&body), Ok(()), "{body}");
-    let call = &body["messages"][1]["tool_calls"][0];
-    assert_eq!(call["id"], "call_1");
-    assert_eq!(call["type"], "function");
-    assert_eq!(call["function"]["name"], "example_test_echo");
-    assert_eq!(call["function"]["arguments"], "{\"value\":\"one\"}");
-    assert_eq!(body["messages"][2]["role"], "tool");
-    assert_eq!(body["messages"][2]["tool_call_id"], "call_1");
-    assert_eq!(body["messages"][2]["content"], "echoed: one");
-}
-
-#[test]
-fn the_openai_check_names_each_way_a_replayed_call_breaks_the_schema() {
-    let round = tool_round(&[echo()]);
-    let replayed =
-        build_request_body(&round.messages, None, &round.options).expect("the body builds");
-    let cases = [
-        (
-            json!({ "id": "call_1", "function": { "name": "echo", "arguments": "{}" } }),
-            ".type must be the string \"function\"",
-        ),
-        (
-            json!({ "id": " ", "type": "function", "function": { "name": "echo", "arguments": "{}" } }),
-            ".id was blank",
-        ),
-        (
-            json!({ "type": "function", "function": { "name": "echo", "arguments": "{}" } }),
-            " had no string id",
-        ),
-        (
-            json!({ "id": "call_1", "type": "function", "name": "echo", "arguments": "{}" }),
-            ".function was not an object",
-        ),
-        (
-            json!({ "id": "call_1", "type": "function", "function": { "name": "", "arguments": "{}" } }),
-            ".function.name was blank",
-        ),
-        (
-            json!({ "id": "call_1", "type": "function", "function": { "name": "echo", "arguments": { "value": "one" } } }),
-            ".function.arguments was not a JSON-encoded string",
-        ),
-        (
-            json!({ "id": "call_1", "type": "function", "function": { "name": "echo", "arguments": "{oops" } }),
-            ".function.arguments was not valid JSON",
-        ),
-        (
-            json!({ "id": "call_1", "type": "function", "function": { "name": "echo", "arguments": "[1]" } }),
-            ".function.arguments did not decode to a JSON object",
-        ),
-    ];
-    for (call, expected) in cases {
-        let mut body = replayed.clone();
-        body["messages"][1]["tool_calls"][0] = call;
-        let violation = check_openai_tool_calls(&body).expect_err("the call breaks the schema");
+fn wire_requests_reject_invalid_selectors_settings_tools_and_messages() {
+    let tool = json!({"name":"echo","input_schema":{}});
+    for fields in [
+        json!({"model":""}),
+        json!({"model":{"server":"private","name":"m"}}),
+        json!({"options":{"temperature":2.01}}),
+        json!({"options":{"max_tokens":0}}),
+        json!({"options":{"model":"override"}}),
+        json!({"tools":[tool,tool]}),
+        json!({"tools":[{"name":"echo","input_schema":true}]}),
+        json!({"tools":[{"name":"bad.name","input_schema":{}}]}),
+        json!({"messages":["hi"]}),
+        json!({"messages":[{"blocks":[]}]}),
+        json!({"messages":[{"role":"user","blocks":[]}]}),
+        json!({"messages":[{"role":"user","content":"old"}]}),
+    ] {
+        let mut body = json!({"model":"m","messages":[Message::user("hi")]});
+        body.as_object_mut()
+            .expect("body")
+            .extend(fields.as_object().expect("patch").clone());
         assert!(
-            violation.starts_with("messages[1].tool_calls[0]") && violation.contains(expected),
-            "expected {expected:?}, got {violation:?}"
+            serde_json::from_value::<InferenceRequest>(body.clone()).is_err(),
+            "{body}"
         );
     }
 }
 
 #[test]
-fn messages_go_out_verbatim_in_order() {
-    let messages = [
-        Message::text(Role::User, "draft text"),
-        Message::text(Role::Assistant, "done"),
-        Message::tool("call_1", "echoed: one"),
-    ];
-    let body =
-        build_request_body(&messages, None, &CompletionOptions::new("m")).expect("the body builds");
-    assert_eq!(
-        body["messages"],
-        json!([
-            { "role": "user", "content": "draft text" },
-            { "role": "assistant", "content": "done" },
-            { "role": "tool", "content": "echoed: one", "tool_call_id": "call_1" },
-        ])
+fn history_requires_exact_local_results_but_allows_reused_ids_in_later_turns() {
+    use crate::{Block, ToolCall};
+    let call = ToolCall::from_parts("a", "echo", json!({})).expect("valid call");
+    let assistant = Message::new(Role::Assistant, vec![Block::tool_call(call.clone())]);
+    let answer = Message::tool("a", "42");
+    let build = |messages| {
+        InferenceRequest::new(
+            gateway_id("m"),
+            messages,
+            vec![],
+            InferenceOptions::default(),
+        )
+    };
+    let provider = Message::new(
+        Role::Assistant,
+        vec![Block::tool_call(call.with_executor(Executor::Provider))],
     );
-}
-
-#[test]
-fn each_tool_is_wrapped_as_a_function_with_its_schema_in_order() {
-    let (_, _, schema) = echo();
-    let round = tool_round(&[
-        echo(),
-        ("grab", "Grab a value", json!({ "type": "object" })),
-    ]);
-    let body = build_request_body(
-        &[Message::text(Role::User, "hi")],
-        Some(&round.tools),
-        &CompletionOptions::new("m"),
-    )
-    .expect("the body builds");
-    assert_eq!(
-        body["tools"],
-        json!([
-            {
-                "type": "function",
-                "function": {
-                    "name": "example_test_echo",
-                    "description": "Echo a value.",
-                    "parameters": schema,
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "example_test_grab",
-                    "description": "Grab a value",
-                    "parameters": { "type": "object" },
-                },
-            },
-        ])
-    );
-}
-
-#[test]
-fn unset_options_send_no_option_fields() {
-    let body = build_request_body(
-        &[Message::text(Role::User, "hi")],
-        None,
-        &CompletionOptions::new("analyst"),
-    )
-    .expect("the body builds");
-    assert_eq!(body["model"], "analyst");
-    for field in ["temperature", "max_tokens", "chat_template_kwargs"] {
-        assert!(body.get(field).is_none(), "{field} is absent: {body}");
+    for messages in [
+        vec![answer.clone()],
+        vec![assistant.clone()],
+        vec![assistant.clone(), Message::tool("other", "42")],
+        vec![assistant.clone(), answer.clone(), answer.clone()],
+        vec![
+            assistant.clone(),
+            Message::user("interrupted"),
+            answer.clone(),
+        ],
+        vec![assistant.clone(), assistant.clone(), answer.clone()],
+        vec![provider, answer.clone()],
+        vec![Message::text(Role::Tool, "missing call id")],
+        vec![Message::new(Role::User, assistant.blocks.clone())],
+    ] {
+        let wire = json!({"model":"m","messages":messages});
+        assert!(build(messages).is_err(), "{wire}");
+        assert!(serde_json::from_value::<InferenceRequest>(wire).is_err());
     }
-}
-
-#[test]
-fn the_body_always_streams_and_asks_for_usage() {
-    let body = build_request_body(
-        &[Message::text(Role::User, "hi")],
-        None,
-        &CompletionOptions::new("analyst"),
-    )
-    .expect("the body builds");
-    assert_eq!(body["model"], "analyst");
-    assert_eq!(body["stream"], true);
-    assert_eq!(body["stream_options"]["include_usage"], true);
-    assert!(body.get("tools").is_none(), "no tools field without tools");
-    assert!(body.get("temperature").is_none());
-}
-
-#[test]
-fn options_and_tools_reach_the_body() {
-    let options = CompletionOptions::new("analyst")
-        .with_temperature(0.0)
-        .expect("0.0 is valid")
-        .with_max_tokens(NonZeroU32::new(128).expect("128 is non-zero"))
-        .with_thinking(false);
-    let round = tool_round(&[("echo", "Echo.", json!({ "type": "object" }))]);
-    let body = build_request_body(
-        &[Message::text(Role::User, "hi")],
-        Some(&round.tools),
-        &options,
-    )
-    .expect("the body builds");
-    assert_eq!(body["temperature"], 0.0);
-    assert_eq!(body["max_tokens"], 128);
-    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
-    assert_eq!(body["tool_choice"], "auto");
-    assert_eq!(body["tools"][0]["type"], "function");
-    assert_eq!(body["tools"][0]["function"]["name"], "example_test_echo");
-}
-
-#[test]
-fn an_empty_tool_list_sends_no_tools_field() {
-    let body = build_request_body(
-        &[Message::text(Role::User, "hi")],
-        Some(&[]),
-        &CompletionOptions::new("m"),
-    )
-    .expect("the body builds");
-    assert!(body.get("tools").is_none());
-    assert!(body.get("tool_choice").is_none());
-}
-
-#[test]
-fn messages_that_do_not_write_as_chat_messages_are_an_invalid_request() {
-    let options = CompletionOptions::new("m");
-    let not_an_array = build_request_body(&[json!("hello")], None, &options);
-    assert_eq!(
-        not_an_array.expect_err("a bare string has no role").code,
-        ErrorCode::InvalidValue
-    );
-    let no_role = build_request_body(&[json!({ "content": "hi" })], None, &options);
-    let error = no_role.expect_err("a message needs a role");
-    assert_eq!(error.code, ErrorCode::InvalidValue);
-    assert!(
-        error.prose.ends_with("message 0 has no string `role`"),
-        "{}",
-        error.prose
-    );
+    let history = vec![assistant.clone(), answer.clone(), assistant, answer];
+    let request = build(history.clone()).expect("ids are scoped to one exchange");
+    assert_eq!(request.messages(), history);
+    let decoded: InferenceRequest = serde_json::from_value(json!(request)).expect("paired history");
+    assert_eq!(decoded, request);
 }
 
 #[test]

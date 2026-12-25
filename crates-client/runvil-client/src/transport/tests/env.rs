@@ -1,13 +1,12 @@
 //! The bearer on the wire, and the credential and endpoint guards.
 
-use runvil_types::{ErrorCode, ErrorFact, Message, Role};
+use runvil_types::{ErrorCode, ErrorFact};
 use serde_json::Value;
 
 use super::*;
 
 /// Spawns a gateway that records the `Authorization` header of each
-/// completion request (as `Some(value)` or `None`) and answers a minimal
-/// stop-finished stream, returning its `/v1` base and the capture slot.
+/// inference request and answers with a single response frame.
 async fn spawn_auth_capturing_gateway() -> (
     String,
     std::sync::Arc<std::sync::Mutex<Option<Option<String>>>>,
@@ -21,7 +20,7 @@ async fn spawn_auth_capturing_gateway() -> (
     let captured: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&captured);
     let app = Router::new().route(
-        "/v1/chat/completions",
+        "/v1/infer",
         post(move |headers: HeaderMap| {
             let slot = Arc::clone(&slot);
             async move {
@@ -48,12 +47,7 @@ async fn keyless_client_sends_no_authorization_header() {
     let (base, captured) = spawn_auth_capturing_gateway().await;
     let client = GatewayClient::keyless(GatewayEndpoint::new(&base).expect("valid endpoint"));
     client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect("the keyless completion succeeds");
     let seen = captured
@@ -72,12 +66,7 @@ async fn keyed_client_still_sends_the_bearer_header() {
     let (base, captured) = spawn_auth_capturing_gateway().await;
     let client = keyed_client(&base);
     client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect("the keyed completion succeeds");
     let seen = captured

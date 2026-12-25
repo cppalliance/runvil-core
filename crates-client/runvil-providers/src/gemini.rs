@@ -1,51 +1,197 @@
-//! An OpenAI-style chat translated to Google's Gemini format and back:
-//! the request ([`request`], [`address`]),
-//! the plain reply ([`reply`]) and the stream ([`GeminiStream`]).
-//!
-//! The request: `system` and `developer` turns are joined into
-//! `systemInstruction`; assistant turns become `model` entries with their
-//! text and their tool calls as `functionCall` parts; `tool` turns become
-//! `functionResponse` parts in a user entry, named by the earlier call;
-//! other turns are user entries. Text and `data:` pictures become parts,
-//! other parts are dropped, and an empty text is left out (question 2's
-//! recommendation). Entries left without parts are skipped, and
-//! neighbours of the same role are merged unless implicit-cache boundary
-//! shaping applies. `temperature`, `top_p`, the
-//! reply length and `stop` go into `generationConfig`; `tools` and
-//! `tool_choice` are carried over in Gemini's terms with the schema
-//! cleaned; every other field (`model` and `stream` included) is left out.
-//!
-//! ## Implicit KV Prefix Cache Shaping
-//!
-//! Google's Gemini `generateContent` implicit cache indexer checkpoints a
-//! request prefix only when `contents` contains at least one completed
-//! `user -> model` turn pair ahead of the trailing `user` turn. Payloads
-//! below `CACHE_CHECKPOINT_MIN_BYTES` (`4,096` UTF-8 bytes, roughly `1,024`
-//! tokens) stay untouched; at or above `4,096` bytes:
-//!
-//! - When an accumulated plain `user` entry (carrying no `functionResponse`
-//!   parts) already holds at least `4,096` text bytes and another plain `user`
-//!   turn follows, [`request`] inserts `{"role": "model", "parts": [{"text": " "}]}`
-//!   between them instead of merging them into one open turn. Consecutive
-//!   `tool` (`functionResponse`) turns always merge into one `user` entry so
-//!   parallel tool responses stay paired with the preceding `functionCall`
-//!   batch.
-//! - When `systemInstruction` holds at least `4,096` UTF-8 bytes and
-//!   `contents` has only a single plain `user` turn (`contents.len() == 1`),
-//!   [`request`] prepends a minimal `user(" ") -> model(" ")` turn pair ahead
-//!   of `contents[0]` so Gemini checkpoints `systemInstruction` on the first
-//!   call.
+//! Gemini content parts, generation settings and implicit cache boundaries.
 
-use crate::sse::{DONE, SseEvent};
-use crate::translate::{
-    CACHE_CHECKPOINT_MIN_BYTES, Provider, chunk, given, malformed_event, stream_error, texts,
-    usage_chunk,
+use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
+use runvil_types::{
+    Block, BlockKind, Error, ErrorCode, Executor, InferenceRequest, ResultPart, Role, Thinking,
+    ToolResult,
 };
-use runvil_types::{Error, ErrorCode};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use url::Url;
+
+pub(crate) use crate::gemini_reply::Decoder;
+
+#[derive(Default)]
+struct Entry {
+    role: &'static str,
+    parts: Vec<Value>,
+    has_response: bool,
+    text_bytes: usize,
+}
+
+impl Entry {
+    fn blank(role: &'static str) -> Self {
+        Self {
+            role,
+            parts: vec![json!({"text":" "})],
+            ..Self::default()
+        }
+    }
+}
+
+pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
+    let mut system = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut names = HashMap::new();
+    for message in req.messages() {
+        let role = match message.role {
+            Role::System => {
+                system.push(message.visible_text());
+                continue;
+            }
+            Role::Assistant => "model",
+            Role::Tool | Role::User => "user",
+        };
+        let mut parts = Vec::new();
+        for block in &message.blocks {
+            if matches!(&block.kind, BlockKind::Text {text,..} if text.is_empty() && block.replay.is_none())
+            {
+                continue;
+            }
+            parts.push(encode_part(block, &mut names)?);
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        // Keep parallel responses together even when they exceed the cache threshold.
+        if message.role == Role::User
+            && entries.last().is_some_and(|last| {
+                last.role == "user"
+                    && !last.has_response
+                    && last.text_bytes >= CACHE_CHECKPOINT_MIN_BYTES
+            })
+        {
+            entries.push(Entry::blank("model"));
+        }
+        if entries.last().is_none_or(|last| last.role != role) {
+            entries.push(Entry {
+                role,
+                ..Entry::default()
+            });
+        }
+        if let Some(last) = entries.last_mut() {
+            last.has_response |= message.role == Role::Tool;
+            for part in parts {
+                last.text_bytes += part["text"].as_str().map_or(0, str::len);
+                last.parts.push(part);
+            }
+        }
+    }
+    let mut body = json!({});
+    if !system.is_empty() {
+        let text = system.join("\n\n");
+        if text.len() >= CACHE_CHECKPOINT_MIN_BYTES
+            && matches!(entries.as_slice(), [one] if one.role == "user" && !one.has_response)
+        {
+            entries.splice(..0, [Entry::blank("user"), Entry::blank("model")]);
+        }
+        body["systemInstruction"] = json!({"parts":[{"text":text}]});
+    }
+    body["contents"] = entries
+        .into_iter()
+        .map(|entry| json!({"role":entry.role,"parts":entry.parts}))
+        .collect();
+    let options = req.options();
+    if let Some(value) = options.temperature {
+        body["generationConfig"]["temperature"] = json!(value);
+    }
+    if let Some(value) = options.max_tokens {
+        body["generationConfig"]["maxOutputTokens"] = json!(value);
+    }
+    if let Some(thinking) = options.thinking {
+        body["generationConfig"]["thinkingConfig"] = match thinking {
+            Thinking::Enabled => json!({"includeThoughts":true}),
+            Thinking::Disabled => json!({"thinkingBudget":0}),
+            Thinking::Adaptive => json!({"thinkingBudget":-1,"includeThoughts":true}),
+        };
+    }
+    if !req.tools().is_empty() {
+        let declarations: Vec<_> = req.tools().iter().map(|tool| json!({
+            "name":tool.name,"description":tool.description,"parametersJsonSchema":cleaned(&tool.input_schema)
+        })).collect();
+        body["tools"] = json!([{"functionDeclarations":declarations}]);
+    }
+    Ok(body)
+}
+
+fn media(url: &str) -> Result<Value, Error> {
+    Ok(match inline_data(url)? {
+        Some((mime, bytes)) => json!({"inlineData":{"mimeType":mime,"data":bytes}}),
+        None => json!({"fileData":{"fileUri":url}}),
+    })
+}
+
+fn response(result: &ToolResult, name: &str, has_id: bool) -> Result<Value, Error> {
+    let mut texts = Vec::new();
+    let mut media_parts = Vec::new();
+    for part in &result.content {
+        match part {
+            ResultPart::Text { text } => texts.push(text.as_str()),
+            ResultPart::Image(image) => media_parts.push(media(&image.url)?),
+        }
+    }
+    let key = if result.is_error { "error" } else { "content" };
+    let mut value = json!({"name":name,"response":{(key):texts.join("\n")}});
+    if has_id {
+        value["id"] = json!(result.call_id);
+    }
+    if !media_parts.is_empty() {
+        value["parts"] = Value::Array(media_parts);
+    }
+    Ok(json!({"functionResponse":value}))
+}
+
+fn encode_part<'a>(
+    block: &'a Block,
+    names: &mut HashMap<&'a str, (&'a str, bool)>,
+) -> Result<Value, Error> {
+    let mut part = match &block.kind {
+        BlockKind::Text { text, .. } | BlockKind::Refusal { text } => json!({"text":text}),
+        BlockKind::Reasoning { text: Some(text) } => json!({"thought":true,"text":text}),
+        BlockKind::Reasoning { text: None } => {
+            return Err(Error::invalid_request("Gemini thought requires text"));
+        }
+        BlockKind::ToolCall(call) if call.executor == Executor::Provider => {
+            if call.name != "executableCode"
+                || !call.arguments.get("code").is_some_and(Value::is_string)
+                || !call.arguments.get("language").is_some_and(Value::is_string)
+            {
+                return Err(Error::invalid_request("unsupported Gemini provider tool"));
+            }
+            json!({"executableCode":call.arguments})
+        }
+        BlockKind::ToolCall(call) => {
+            let has_id = block
+                .replay
+                .as_ref()
+                .is_some_and(|r| r.format == "function_call.v1");
+            names.insert(call.id(), (call.name(), has_id));
+            let mut value = json!({"functionCall":{"name":call.name,"args":call.arguments}});
+            if has_id {
+                value["functionCall"]["id"] = json!(call.id);
+            }
+            value
+        }
+        BlockKind::ToolResult(result) => {
+            let (name, has_id) = names.remove(result.call_id.as_str()).ok_or_else(|| {
+                Error::invalid_request("Gemini result requires a matching function call")
+            })?;
+            response(result, name, has_id)?
+        }
+        BlockKind::Image(image) => media(&image.url)?,
+        BlockKind::Document(doc) => media(&doc.url)?,
+        BlockKind::Opaque(data) => data.payload.clone(),
+    };
+    if let Some(signature) = block
+        .replay
+        .as_ref()
+        .and_then(|r| r.payload.get("signature"))
+    {
+        part["thoughtSignature"] = signature.clone();
+    }
+    Ok(part)
+}
 
 /// Non-keyword or draft metadata keys stripped from schema objects before
 /// sending `parametersJsonSchema` to Gemini.
@@ -118,261 +264,6 @@ pub fn address(base_url: &str, upstream: &str, stream: bool) -> Result<String, E
         Err(outside())
     }
 }
-
-/// The request's body for Gemini.
-#[must_use]
-pub fn request(chat: &Map<String, Value>) -> Map<String, Value> {
-    let (system, mut contents) = contents(chat.get("messages"));
-    let mut body = Map::new();
-    if let Some(system) = system {
-        if system.len() >= CACHE_CHECKPOINT_MIN_BYTES
-            && contents.len() == 1
-            && is_plain_user_entry(&contents[0])
-        {
-            contents.splice(
-                0..0,
-                [
-                    json!({"role": "user", "parts": [{"text": " "}]}),
-                    json!({"role": "model", "parts": [{"text": " "}]}),
-                ],
-            );
-        }
-        body.insert(
-            "systemInstruction".to_owned(),
-            json!({"parts": [{"text": system}]}),
-        );
-    }
-    body.insert("contents".to_owned(), Value::Array(contents));
-    let mut config = Map::new();
-    for (field, name) in [("temperature", "temperature"), ("top_p", "topP")] {
-        if let Some(value) = given(chat, field) {
-            config.insert(name.to_owned(), value.clone());
-        }
-    }
-    if let Some(length) = given(chat, "max_completion_tokens").or_else(|| given(chat, "max_tokens"))
-    {
-        config.insert("maxOutputTokens".to_owned(), length.clone());
-    }
-    match chat.get("stop") {
-        Some(Value::String(stop)) => {
-            config.insert("stopSequences".to_owned(), json!([stop]));
-        }
-        Some(Value::Array(stops)) => {
-            config.insert("stopSequences".to_owned(), Value::Array(stops.clone()));
-        }
-        _ => {}
-    }
-    if let Some(enable_thinking) = chat
-        .get("chat_template_kwargs")
-        .and_then(|kwargs| kwargs.get("enable_thinking"))
-        .and_then(Value::as_bool)
-    {
-        let thinking_config = if enable_thinking {
-            json!({"includeThoughts": true})
-        } else {
-            json!({"thinkingBudget": 0})
-        };
-        config.insert("thinkingConfig".to_owned(), thinking_config);
-    }
-    if !config.is_empty() {
-        body.insert("generationConfig".to_owned(), Value::Object(config));
-    }
-    let declarations: Vec<Value> = chat
-        .get("tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(declaration)
-        .collect();
-    // With no function tools, neither `tools` nor `toolConfig` is sent.
-    if declarations.is_empty() {
-        return body;
-    }
-    body.insert(
-        "tools".to_owned(),
-        json!([{"functionDeclarations": declarations}]),
-    );
-    if let Some(mode) = chat.get("tool_choice").and_then(tool_config) {
-        body.insert(
-            "toolConfig".to_owned(),
-            json!({"functionCallingConfig": mode}),
-        );
-    }
-    body
-}
-
-/// One accumulated `contents` turn before JSON assembly.
-struct ContentEntry {
-    role: &'static str,
-    parts: Vec<Value>,
-    has_tool_response: bool,
-}
-
-/// The system text and the contents, skipped and merged.
-fn contents(turns: Option<&Value>) -> (Option<String>, Vec<Value>) {
-    let mut system: Vec<String> = Vec::new();
-    let mut out: Vec<ContentEntry> = Vec::new();
-    // Each tool call's name, by its id, for the tool turns after it.
-    let mut names: HashMap<&str, &Value> = HashMap::new();
-    for turn in turns.and_then(Value::as_array).into_iter().flatten() {
-        let content = turn.get("content");
-        let (role, parts, is_tool) = match turn.get("role").and_then(Value::as_str) {
-            Some("system" | "developer") => {
-                system.push(texts(content));
-                continue;
-            }
-            Some("assistant") => ("model", assistant(turn, &mut names), false),
-            Some("tool") => {
-                let id = turn.get("tool_call_id").and_then(Value::as_str);
-                let name = id.and_then(|id| names.get(id).copied());
-                let response = json!({
-                    "name": name.cloned().unwrap_or_else(|| json!("")),
-                    "response": {"content": texts(content)},
-                });
-                ("user", vec![json!({"functionResponse": response})], true)
-            }
-            _ => ("user", parts(content), false),
-        };
-        if parts.is_empty() {
-            continue;
-        }
-        match out.last_mut() {
-            Some(last)
-                if last.role == "user"
-                    && role == "user"
-                    && !last.has_tool_response
-                    && !is_tool
-                    && text_bytes(&last.parts) >= CACHE_CHECKPOINT_MIN_BYTES =>
-            {
-                out.push(ContentEntry {
-                    role: "model",
-                    parts: vec![json!({"text": " "})],
-                    has_tool_response: false,
-                });
-                out.push(ContentEntry {
-                    role,
-                    parts,
-                    has_tool_response: false,
-                });
-            }
-            Some(last) if last.role == role => {
-                last.parts.extend(parts);
-                last.has_tool_response |= is_tool;
-            }
-            _ => out.push(ContentEntry {
-                role,
-                parts,
-                has_tool_response: is_tool,
-            }),
-        }
-    }
-    let contents = out
-        .into_iter()
-        .map(|entry| json!({"role": entry.role, "parts": entry.parts}))
-        .collect();
-    ((!system.is_empty()).then(|| system.join("\n\n")), contents)
-}
-
-/// Total UTF-8 byte length across `"text"` parts in `parts`.
-fn text_bytes(parts: &[Value]) -> usize {
-    parts
-        .iter()
-        .filter_map(|part| part.get("text").and_then(Value::as_str))
-        .map(str::len)
-        .fold(0_usize, usize::saturating_add)
-}
-
-/// Whether `entry` is a `"user"` turn carrying no `functionResponse` parts.
-fn is_plain_user_entry(entry: &Value) -> bool {
-    entry.get("role").and_then(Value::as_str) == Some("user")
-        && entry
-            .get("parts")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                parts
-                    .iter()
-                    .all(|part| part.get("functionResponse").is_none())
-            })
-}
-
-/// A content's parts: a string as one text part (an empty one left out),
-/// list parts as [`part`] says.
-fn parts(content: Option<&Value>) -> Vec<Value> {
-    match content {
-        Some(Value::String(text)) if !text.is_empty() => vec![json!({"text": text})],
-        Some(Value::Array(parts)) => parts.iter().filter_map(part).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// An assistant turn's parts: its content, then each tool call as
-/// `functionCall`, its name kept in `names` by its id.
-fn assistant<'a>(turn: &'a Value, names: &mut HashMap<&'a str, &'a Value>) -> Vec<Value> {
-    let mut out = parts(turn.get("content"));
-    for call in turn
-        .get("tool_calls")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let function = call.get("function");
-        let field = |name: &str| function.and_then(|f| f.get(name));
-        let name = field("name").unwrap_or(&Value::Null);
-        if let Some(id) = call.get("id").and_then(Value::as_str) {
-            names.insert(id, name);
-        }
-        let args = field("arguments")
-            .and_then(Value::as_str)
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .unwrap_or_else(|| json!({}));
-        let mut part = json!({"functionCall": {"name": name, "args": args}});
-        if let Some(sig) = call
-            .get("thought_signature")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                call.pointer("/extra_content/google/thought_signature")
-                    .and_then(Value::as_str)
-            })
-            .filter(|sig| !sig.is_empty())
-        {
-            part["thoughtSignature"] = Value::String(sig.to_owned());
-        }
-        out.push(part);
-    }
-    out
-}
-
-/// A content part in Gemini's terms: text, and pictures given as
-/// `data:<type>;base64,<data>` in `image_url.url`; other parts dropped.
-fn part(part: &Value) -> Option<Value> {
-    match part.get("type").and_then(Value::as_str)? {
-        "text" => Some(json!({"text": part.get("text").cloned()?})),
-        "image_url" => {
-            let url = part.get("image_url")?.get("url")?.as_str()?;
-            let (mime_type, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-            Some(json!({"inline_data": {"mime_type": mime_type, "data": data}}))
-        }
-        _ => None,
-    }
-}
-
-/// A `function` tool as a function declaration; `None` for other kinds.
-fn declaration(tool: &Value) -> Option<Value> {
-    if tool.get("type").and_then(Value::as_str) != Some("function") {
-        return None;
-    }
-    let function = tool.get("function");
-    let field = |name: &str| function.and_then(|f| f.get(name));
-    let mut out = json!({
-        "name": field("name").cloned().unwrap_or(Value::Null),
-        "description": field("description").and_then(Value::as_str).unwrap_or_default(),
-    });
-    if let Some(parameters) = field("parameters").filter(|p| p.is_object()) {
-        out["parametersJsonSchema"] = cleaned(parameters);
-    }
-    Some(out)
-}
-
 /// `schema` without [`REFUSED_KEYS`] at schema-keyword positions, preserving
 /// user-defined entry names inside [`PROPERTY_MAP_KEYS`] maps and literal JSON
 /// values under [`LITERAL_VALUE_KEYS`].
@@ -402,324 +293,6 @@ fn cleaned(schema: &Value) -> Value {
         ),
         Value::Array(items) => Value::Array(items.iter().map(cleaned).collect()),
         other => other.clone(),
-    }
-}
-
-/// `tool_choice` as `functionCallingConfig`; `None` for `"auto"` and any other
-/// value.
-fn tool_config(choice: &Value) -> Option<Value> {
-    match choice {
-        Value::String(choice) => match choice.as_str() {
-            "none" => Some(json!({"mode": "NONE"})),
-            "required" => Some(json!({"mode": "ANY"})),
-            _ => None,
-        },
-        Value::Object(choice) if choice.get("type") == Some(&json!("function")) => {
-            let name = choice.get("function")?.get("name")?;
-            Some(json!({"mode": "ANY", "allowedFunctionNames": [name]}))
-        }
-        _ => None,
-    }
-}
-
-/// One function call read from a Gemini candidate part.
-#[derive(Debug)]
-struct GeminiCall {
-    name: Value,
-    arguments: String,
-    thought_signature: Option<String>,
-}
-
-/// One reply's or event's parts, read.
-#[derive(Debug, Default)]
-struct Parts {
-    text: String,
-    thought: String,
-    calls: Vec<GeminiCall>,
-}
-
-fn reply_parts(answer: &Value) -> Parts {
-    let mut out = Parts::default();
-    for part in candidate(answer)
-        .and_then(|c| c.get("content"))
-        .and_then(|content| content.get("parts"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(call) = part.get("functionCall") {
-            let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
-            let name = call.get("name").cloned().unwrap_or(Value::Null);
-            let thought_signature = part
-                .get("thoughtSignature")
-                .and_then(Value::as_str)
-                .filter(|sig| !sig.is_empty())
-                .map(str::to_owned);
-            out.calls.push(GeminiCall {
-                name,
-                arguments: args.to_string(),
-                thought_signature,
-            });
-        } else if let Some(text) = part.get("text").and_then(Value::as_str) {
-            if part.get("thought") == Some(&Value::Bool(true)) {
-                out.thought.push_str(text);
-            } else {
-                out.text.push_str(text);
-            }
-        }
-    }
-    out
-}
-
-fn candidate(answer: &Value) -> Option<&Value> {
-    answer.get("candidates")?.get(0)
-}
-
-fn tool_call(
-    index: usize,
-    name: &Value,
-    arguments: &str,
-    thought_signature: Option<&str>,
-) -> Value {
-    let mut call = json!({
-        "id": format!("call_{index}"),
-        "type": "function",
-        "function": {"name": name, "arguments": arguments},
-    });
-    if let Some(sig) = thought_signature.filter(|sig| !sig.is_empty()) {
-        call["thought_signature"] = Value::String(sig.to_owned());
-    }
-    call
-}
-
-fn usage_of(metadata: Option<&Value>) -> Value {
-    let count = |name: &str| metadata.and_then(|m| m.get(name)).and_then(Value::as_u64);
-    let prompt = count("promptTokenCount").unwrap_or(0);
-    let candidates = count("candidatesTokenCount").unwrap_or(0);
-    let thoughts = count("thoughtsTokenCount");
-    let cached = count("cachedContentTokenCount");
-    let completion = candidates.saturating_add(thoughts.unwrap_or(0));
-    let mut out = json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "total_tokens": prompt.saturating_add(completion),
-    });
-    if let Some(cached) = cached {
-        out["prompt_tokens_details"] = json!({"cached_tokens": cached});
-    }
-    if let Some(thoughts) = thoughts {
-        out["completion_tokens_details"] = json!({"reasoning_tokens": thoughts});
-    }
-    out
-}
-
-fn id(created: u64) -> String {
-    format!("chatcmpl-gemini-{created}")
-}
-
-/// Gemini's reply `answer` as a chat completion for the public model `model`,
-/// made at `created` (Unix seconds).
-pub(crate) fn reply(answer: &Value, model: &str, created: u64) -> Value {
-    let Parts {
-        text,
-        thought,
-        calls,
-    } = reply_parts(answer);
-    let mut message = Map::new();
-    message.insert("role".to_owned(), json!("assistant"));
-    let content = if text.is_empty() && !calls.is_empty() {
-        Value::Null
-    } else {
-        Value::String(text)
-    };
-    message.insert("content".to_owned(), content);
-    if !thought.is_empty() {
-        message.insert("reasoning_content".to_owned(), Value::String(thought));
-    }
-    let mapped = finish_reason(
-        candidate(answer)
-            .and_then(|c| c.get("finishReason"))
-            .and_then(Value::as_str),
-    );
-    let finish = match mapped {
-        "stop" if !calls.is_empty() => "tool_calls",
-        other => other,
-    };
-    if !calls.is_empty() {
-        let calls = calls.into_iter().enumerate().map(|(index, call)| {
-            tool_call(
-                index,
-                &call.name,
-                &call.arguments,
-                call.thought_signature.as_deref(),
-            )
-        });
-        message.insert("tool_calls".to_owned(), calls.collect());
-    }
-    json!({
-        "id": id(created),
-        "object": "chat.completion",
-        "created": created,
-        "model": model,
-        "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-        "usage": usage_of(answer.get("usageMetadata")),
-    })
-}
-
-/// The `finish_reason` for Gemini's `finishReason`.
-pub(crate) fn finish_reason(reason: Option<&str>) -> &'static str {
-    match reason {
-        Some("MAX_TOKENS") => "length",
-        Some("SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII") => {
-            "content_filter"
-        }
-        Some("MALFORMED_FUNCTION_CALL") => "malformed_function_call",
-        Some("UNEXPECTED_TOOL_CALL") => "unexpected_tool_call",
-        _ => "stop",
-    }
-}
-
-/// Translates one Gemini SSE stream into OpenAI chunks; all fields are private.
-#[derive(Debug)]
-pub struct GeminiStream {
-    id: String,
-    created: u64,
-    model: String,
-    usage: bool,
-    started: bool,
-    metadata: Option<Value>,
-    finish: Option<&'static str>,
-    calls: usize,
-    finished: bool,
-}
-
-impl GeminiStream {
-    /// A stream for the public model `model`, started at `created` (Unix
-    /// seconds); `usage` when the chat asked for the usage chunk.
-    #[must_use]
-    pub fn new(model: &str, created: u64, usage: bool) -> Self {
-        Self {
-            id: id(created),
-            created,
-            model: model.to_owned(),
-            usage,
-            started: false,
-            metadata: None,
-            finish: None,
-            calls: 0,
-            finished: false,
-        }
-    }
-
-    /// What `event` sends, each an event written out.
-    pub fn event(&mut self, event: &SseEvent) -> Vec<String> {
-        if self.finished {
-            return Vec::new();
-        }
-        let Some(raw) = event.data.as_deref() else {
-            return Vec::new();
-        };
-        let data = match serde_json::from_str::<Value>(raw) {
-            Ok(data) => data,
-            Err(err) => {
-                self.finished = true;
-                return vec![malformed_event(&format!(
-                    "Gemini stream data was not valid JSON: {err}"
-                ))];
-            }
-        };
-        if let Some(error) = data.get("error").filter(|e| e.is_object()) {
-            self.finished = true;
-            return vec![stream_error(Some(error))];
-        }
-        let raw_reason = candidate(&data)
-            .and_then(|c| c.get("finishReason"))
-            .and_then(Value::as_str);
-        if let Some(reason @ ("MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL")) = raw_reason {
-            self.finished = true;
-            return vec![malformed_event(&format!(
-                "Gemini aborted turn with finishReason {reason}"
-            ))];
-        }
-        let mut out = Vec::new();
-        if !std::mem::replace(&mut self.started, true) {
-            out.push(self.chunk(&json!({"role": "assistant", "content": ""}), None));
-        }
-        let read = reply_parts(&data);
-        if !read.thought.is_empty() {
-            out.push(self.chunk(&json!({"reasoning_content": read.thought}), None));
-        }
-        if !read.text.is_empty() {
-            out.push(self.chunk(&json!({"content": read.text}), None));
-        }
-        for read_call in read.calls {
-            let mut call = tool_call(
-                self.calls,
-                &read_call.name,
-                &read_call.arguments,
-                read_call.thought_signature.as_deref(),
-            );
-            call["index"] = json!(self.calls);
-            self.calls = self.calls.saturating_add(1);
-            out.push(self.chunk(&json!({"tool_calls": [call]}), None));
-        }
-        if let Some(reason) = raw_reason {
-            self.finish = Some(finish_reason(Some(reason)));
-        }
-        if let Some(metadata) = data.get("usageMetadata") {
-            self.metadata = Some(metadata.clone());
-        }
-        out
-    }
-
-    /// The provider's stream ended: the ending, unless already sent.
-    pub fn end(&mut self) -> Vec<String> {
-        if std::mem::replace(&mut self.finished, true) {
-            return Vec::new();
-        }
-        let finish = match self.finish {
-            Some("stop") | None if self.calls > 0 => "tool_calls",
-            Some(reason) => reason,
-            None => "stop",
-        };
-        let mut out = vec![self.chunk(&json!({}), Some(finish))];
-        if self.usage
-            && let Some(metadata) = &self.metadata
-        {
-            let usage = usage_of(Some(metadata));
-            out.push(usage_chunk(&self.id, self.created, &self.model, &usage));
-        }
-        out.push(DONE.to_owned());
-        out
-    }
-
-    /// Whether the stream is over (ended, or ended by an error), so nothing
-    /// more from the provider is read.
-    #[must_use]
-    pub fn finished(&self) -> bool {
-        self.finished
-    }
-
-    fn chunk(&self, delta: &Value, finish: Option<&str>) -> String {
-        chunk(&self.id, self.created, &self.model, delta, finish)
-    }
-}
-
-impl Provider for GeminiStream {
-    fn start(model: &str, created: u64, usage: bool) -> Self {
-        Self::new(model, created, usage)
-    }
-    fn reply(answer: &Value, model: &str, created: u64) -> Value {
-        reply(answer, model, created)
-    }
-    fn event(&mut self, event: &SseEvent) -> Vec<String> {
-        Self::event(self, event)
-    }
-    fn end(&mut self) -> Vec<String> {
-        Self::end(self)
-    }
-    fn finished(&self) -> bool {
-        Self::finished(self)
     }
 }
 

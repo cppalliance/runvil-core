@@ -7,14 +7,13 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 
-use runvil::effect::Round;
-use runvil::harness::{Delta, FindTextPrompt, InferenceBroker, PieceSink};
+use runvil::harness::{Delta, EventSink, FindTextPrompt, InferenceBroker, InferenceEvent};
 use runvil::model::{
-    Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode,
+    BlockIndex, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId, ModelInfo,
+    ThinkingMode,
 };
 use runvil::plugin::PackRegistry;
-use runvil::{BoxFuture, Error, Harness, Host, RunSetup, ToolInfo};
+use runvil::{BoxFuture, Error, Harness, Host, RunSetup};
 
 /// The name every suite Host finds its prompt by.
 const PROMPT: &str = "prompt.md";
@@ -85,10 +84,10 @@ enum BrokerMode {
 }
 
 /// Unified test broker supporting non-streaming echo, two-piece streaming,
-/// and hanging/stuck rounds while recording dispatched [`Round`]s.
+/// and stuck rounds while recording the requested model ids.
 pub(crate) struct SuiteBroker {
     catalog: ModelCatalog,
-    pub(crate) rounds: Mutex<Vec<Round>>,
+    pub(crate) requested: Mutex<Vec<ModelId>>,
     mode: BrokerMode,
 }
 
@@ -96,7 +95,7 @@ impl SuiteBroker {
     pub(crate) fn echo(id: ModelId, model_label: &'static str) -> Arc<Self> {
         Arc::new(Self {
             catalog: catalog_of(id),
-            rounds: Mutex::new(Vec::new()),
+            requested: Mutex::new(Vec::new()),
             mode: BrokerMode::Echo(model_label),
         })
     }
@@ -104,7 +103,7 @@ impl SuiteBroker {
     pub(crate) fn streaming(id: ModelId, model_label: &'static str) -> Arc<Self> {
         Arc::new(Self {
             catalog: catalog_of(id),
-            rounds: Mutex::new(Vec::new()),
+            requested: Mutex::new(Vec::new()),
             mode: BrokerMode::Stream(model_label),
         })
     }
@@ -113,7 +112,7 @@ impl SuiteBroker {
         let started = Arc::new(Started(Mutex::new((false, None))));
         let broker = Arc::new(Self {
             catalog: catalog_of(id),
-            rounds: Mutex::new(Vec::new()),
+            requested: Mutex::new(Vec::new()),
             mode: BrokerMode::Stuck(Arc::clone(&started)),
         });
         (broker, started)
@@ -130,30 +129,24 @@ impl InferenceBroker for SuiteBroker {
         matches!(self.mode, BrokerMode::Stream(_))
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        messages: Vec<Message>,
-        _tools: Vec<Arc<ToolInfo>>,
-        _options: CompletionOptions,
-        round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        self.rounds
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        self.requested
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(round);
-        let asked = messages
+            .push(request.model().clone());
+        let asked = request
+            .messages()
             .last()
-            .map(|message| message.content().to_owned())
+            .map(Message::visible_text)
             .unwrap_or_default();
         match &self.mode {
             BrokerMode::Echo(model) => {
                 let model = *model;
-                Box::pin(async move {
-                    Completion::from_result(CompletionResult::Text(format!("re: {asked}")), model)
-                        .map(Box::new)
-                })
+                Box::pin(async move { InferenceResponse::text(model, format!("re: {asked}")) })
             }
             BrokerMode::Stream(model) => {
                 let model = *model;
@@ -161,11 +154,17 @@ impl InferenceBroker for SuiteBroker {
                     let mut reply = String::new();
                     for piece in ["You said: ".to_owned(), asked] {
                         reply.push_str(&piece);
-                        if let Some(on_piece) = &on_piece {
-                            on_piece(Delta::Text(piece));
+                        if let Some(on_event) = &on_event {
+                            on_event(InferenceEvent::BlockDelta {
+                                at: BlockIndex {
+                                    message: 0,
+                                    block: 0,
+                                },
+                                piece: Delta::Text(piece),
+                            });
                         }
                     }
-                    Completion::from_result(CompletionResult::Text(reply), model).map(Box::new)
+                    InferenceResponse::text(model, reply)
                 })
             }
             BrokerMode::Stuck(started) => {

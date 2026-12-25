@@ -6,7 +6,7 @@
 //! caller-supplied async chunk closure. [`SseScanner`] splits the raw byte
 //! stream into `data:` payloads, and [`StreamAccumulator`] folds those
 //! payloads back into the buffered chat-completion body shape, then
-//! [`finishes`](StreamAccumulator::finish) it into a [`Completion`]. The strict
+//! [`finishes`](StreamAccumulator::finish) it into an [`InferenceResponse`]. The strict
 //! turn rules stay in [`super::parse`]: the accumulator only reassembles, so
 //! streamed and buffered turns are judged by one rule set.
 //!
@@ -18,12 +18,12 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use runvil_types::{
-    CallMetrics, ClientTiming, Completion, Delta, Error, RawExchange, escape_controls,
-    make_classify_stream_error,
+    BlockIndex, BlockType, CallMetrics, ClientTiming, Delta, Error, InferenceEvent,
+    InferenceResponse, RawExchange, Role, escape_controls, make_classify_stream_error,
 };
 use serde_json::{Map, Value, json};
 
-use crate::wire::parse::{decoded_parts, normalize, response_metadata};
+use super::parse::{SignatureField, Span, normalize, response_metadata};
 
 /// Reads a whole response body from `next_chunk`, refusing it once it would
 /// exceed `cap` bytes.
@@ -73,16 +73,14 @@ pub(crate) async fn read_body_capped<C: AsRef<[u8]>>(
 }
 
 /// Reads a streamed model reply from `next_chunk` and assembles it into a
-/// [`Completion`].
+/// [`InferenceResponse`].
 ///
 /// The reply arrives as server-sent events (SSE). The function reads
 /// events until the `[DONE]` sentinel and fails if the stream exceeds
-/// `max_bytes` bytes. It passes each [`Delta`] to `on_delta` as soon
-/// as it is decoded, so a caller can show the reply as it arrives. The
-/// returned completion holds the whole turn either way.
+/// `max_bytes` bytes. It sends indexed previews as the reply arrives.
+/// Only the validated response establishes which calls the caller can run.
 ///
-/// `request_body` is the body the transport sent, as
-/// [`build_request_body`](runvil_types::build_request_body) returned it.
+/// `request_body` is the body the transport sent.
 /// The completion holds it in its [`RawExchange`], so a caller that records a
 /// round has exactly what was sent. The completion is labeled with the model
 /// that `request_body` names.
@@ -103,10 +101,10 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     mut next_chunk: impl AsyncFnMut() -> Result<Option<C>, Error>,
     request_body: Value,
     max_bytes: u64,
-    on_delta: impl Fn(Delta),
+    on_event: impl Fn(InferenceEvent),
     started: Instant,
     now: impl Fn() -> Instant,
-) -> Result<Completion, Error> {
+) -> Result<InferenceResponse, Error> {
     let mut scanner = SseScanner::new();
     let mut accumulator = StreamAccumulator::new();
     let mut received: u64 = 0;
@@ -123,8 +121,8 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
             )));
         }
         scanner.extend(bytes);
-        while let Some(data) = scanner.next_data() {
-            match accumulator.apply(&data, &on_delta)? {
+        while let Some(data) = scanner.next_data()? {
+            match accumulator.apply(&data, &on_event)? {
                 Applied::Done => {
                     done = true;
                     break 'read;
@@ -158,7 +156,12 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     // The truncation rule, the strict turn normalizer, and the lenient
     // metadata parser all run inside `finish`: one rule set for every
     // transport.
-    accumulator.finish(request_body, Some(client_timing))
+    let response = accumulator.finish(request_body, Some(client_timing))?;
+    if let Some(usage) = response.usage() {
+        on_event(InferenceEvent::Usage(usage.clone()));
+    }
+    on_event(InferenceEvent::MessageEnd { index: 0 });
+    Ok(response)
 }
 
 /// A duration as fractional milliseconds, rounded to a whole microsecond
@@ -204,26 +207,25 @@ impl SseScanner {
 
     /// Returns the next complete `data:` payload, or `None` until one is
     /// fully buffered.
-    fn next_data(&mut self) -> Option<String> {
+    fn next_data(&mut self) -> Result<Option<String>, Error> {
         loop {
             let Some(offset) = self.buffer[self.scanned..]
                 .iter()
                 .position(|byte| *byte == b'\n')
             else {
                 self.scanned = self.buffer.len();
-                return None;
+                return Ok(None);
             };
             let end = self.scanned + offset;
             self.scanned = 0;
-            let payload = self.buffer[..end].strip_prefix(b"data:").map(|rest| {
-                String::from_utf8_lossy(rest)
-                    .trim_end_matches('\r')
-                    .trim_start()
-                    .to_owned()
-            });
+            let line = std::str::from_utf8(&self.buffer[..end])
+                .map_err(|e| Error::malformed("invalid completion stream UTF-8").with_cause(&e))?;
+            let payload = line
+                .strip_prefix("data:")
+                .map(|rest| rest.trim_end_matches('\r').trim_start().to_owned());
             self.buffer.drain(..=end);
-            if let Some(payload) = payload {
-                return Some(payload);
+            if payload.is_some() {
+                return Ok(payload);
             }
         }
     }
@@ -248,10 +250,20 @@ enum Applied {
 /// as fragments arrive, per the `OpenAI` streaming contract.
 #[derive(Debug, Default)]
 struct ToolCallParts {
+    at: Option<BlockIndex>,
     id: String,
     name: String,
     arguments: String,
-    thought_signature: String,
+    thought_signature: Option<(SignatureField, String)>,
+}
+
+/// Argument fragments belong to the indexed tool block. Only the
+/// completed, validated call contributes to the pending-call view.
+fn argument_preview(at: BlockIndex, fragment: &str) -> InferenceEvent {
+    InferenceEvent::ArgumentDelta {
+        at,
+        fragment: fragment.to_owned(),
+    }
 }
 
 /// Accumulates streamed chunks into the buffered chat-completion shape.
@@ -271,11 +283,93 @@ struct StreamAccumulator {
     content: Option<String>,
     /// Reasoning side-channel text; `None` until the first fragment.
     reasoning: Option<String>,
+    refusal: Option<String>,
+    previews: Previews,
     tool_calls: BTreeMap<u64, ToolCallParts>,
+    /// Next native call index that can start in provider order.
+    next_call: u64,
     finish_reason: Option<String>,
     model: Option<String>,
     /// Raw top-level metadata sections, latest occurrence wins.
     sections: Map<String, Value>,
+}
+
+/// Text runs close when a new block starts. Parallel calls may receive
+/// additional arguments right up to the sentinel.
+#[derive(Debug, Default)]
+struct Previews {
+    started: bool,
+    order: Vec<Span>,
+    open_text: Option<BlockIndex>,
+}
+
+impl Previews {
+    fn start_message(&mut self, emit: &impl Fn(InferenceEvent)) {
+        if !self.started {
+            self.started = true;
+            emit(InferenceEvent::MessageStart {
+                index: 0,
+                role: Role::Assistant,
+            });
+        }
+    }
+
+    fn close_text(&mut self, emit: &impl Fn(InferenceEvent)) {
+        if let Some(at) = self.open_text.take() {
+            emit(InferenceEvent::BlockEnd { at });
+        }
+    }
+
+    fn start(
+        &mut self,
+        span: Span,
+        kind: BlockType,
+        emit: &impl Fn(InferenceEvent),
+    ) -> Result<BlockIndex, Error> {
+        let block = u32::try_from(self.order.len())
+            .map_err(|_| Error::malformed("too many output blocks"))?;
+        let at = BlockIndex { message: 0, block };
+        self.start_message(emit);
+        self.close_text(emit);
+        self.order.push(span);
+        emit(InferenceEvent::BlockStart { at, kind });
+        Ok(at)
+    }
+
+    fn text(
+        &mut self,
+        kind: BlockType,
+        text: String,
+        end: usize,
+        emit: &impl Fn(InferenceEvent),
+    ) -> Result<(), Error> {
+        let at = match (self.open_text, self.order.last_mut(), kind) {
+            (Some(at), Some(Span::Text(range)), BlockType::Text)
+            | (Some(at), Some(Span::Reasoning(range)), BlockType::Reasoning)
+            | (Some(at), Some(Span::Refusal(range)), BlockType::Refusal) => {
+                range.end = end;
+                at
+            }
+            _ => {
+                let range = end - text.len()..end;
+                let span = match kind {
+                    BlockType::Reasoning => Span::Reasoning(range),
+                    BlockType::Refusal => Span::Refusal(range),
+                    _ => Span::Text(range),
+                };
+                let at = self.start(span, kind, emit)?;
+                self.open_text = Some(at);
+                at
+            }
+        };
+        let piece = if kind == BlockType::Reasoning {
+            Delta::Reasoning(text)
+        } else {
+            Delta::Text(text)
+        };
+        emit(InferenceEvent::BlockDelta { at, piece });
+        Ok(())
+    }
 }
 
 impl StreamAccumulator {
@@ -285,8 +379,7 @@ impl StreamAccumulator {
         StreamAccumulator::default()
     }
 
-    /// Applies one `data:` payload, invoking `on_delta` for each text or
-    /// reasoning fragment it contains.
+    /// Applies one `data:` payload and emits its indexed previews.
     ///
     /// # Errors
     /// Returns an [`Error`] with code `MalformedResponse` when the
@@ -294,15 +387,22 @@ impl StreamAccumulator {
     /// shape, and the [`make_classify_stream_error`] result when the payload is
     /// a mid-stream error envelope (`Transport` unless its text names a
     /// known cause).
-    fn apply(&mut self, data: &str, on_delta: &impl Fn(Delta)) -> Result<Applied, Error> {
+    fn apply(&mut self, data: &str, emit: &impl Fn(InferenceEvent)) -> Result<Applied, Error> {
         if data == "[DONE]" {
+            self.previews.close_text(emit);
+            for parts in self.tool_calls.values() {
+                let at = parts
+                    .at
+                    .ok_or_else(|| Error::malformed("missing tool call index in stream"))?;
+                emit(InferenceEvent::BlockEnd { at });
+            }
             return Ok(Applied::Done);
         }
         let Value::Object(mut chunk) = serde_json::from_str::<Value>(data).map_err(|error| {
             Error::malformed("stream chunk was not valid JSON").with_cause(&error)
         })?
         else {
-            return Ok(Applied::Chunk { delta: false });
+            return Err(Error::malformed("expected a completion stream object"));
         };
         // A mid-stream `error` envelope is how the gateway (and llama.cpp)
         // report a failure after the 200 has already been sent: the
@@ -347,7 +447,7 @@ impl StreamAccumulator {
         };
         let mut held_delta = false;
         for choice in choices {
-            if self.apply_choice(choice, on_delta)? {
+            if self.apply_choice(choice, emit)? {
                 held_delta = true;
             }
         }
@@ -355,7 +455,11 @@ impl StreamAccumulator {
     }
 
     /// Applies one streamed choice, returning whether it held content.
-    fn apply_choice(&mut self, choice: Value, on_delta: &impl Fn(Delta)) -> Result<bool, Error> {
+    fn apply_choice(
+        &mut self,
+        choice: Value,
+        emit: &impl Fn(InferenceEvent),
+    ) -> Result<bool, Error> {
         let Value::Object(mut choice) = choice else {
             return Err(Error::malformed("stream choice had no integer index"));
         };
@@ -365,6 +469,11 @@ impl StreamAccumulator {
         // Mirror the buffered normalizer: the first choice is the turn.
         if index != 0 {
             return Ok(false);
+        }
+        if self.finish_reason.is_some() {
+            return Err(Error::malformed(
+                "stream choice continued after its finish reason",
+            ));
         }
         match choice.remove("finish_reason") {
             None | Some(Value::Null) => {}
@@ -385,26 +494,44 @@ impl StreamAccumulator {
                 ));
             }
         };
-        let mut held = false;
-        if let Some(text) = append_string_fragment(&mut delta, "content", &mut self.content)?
-            && !text.is_empty()
+        if delta.get("thought_signature").is_some_and(|v| !v.is_null())
+            || delta
+                .get("extra_content")
+                .is_some_and(|v| !v["google"]["thought_signature"].is_null())
         {
-            held = true;
-            on_delta(Delta::Text(text));
+            return Err(Error::malformed(
+                "Chat Completions requires thought_signature on a tool call",
+            ));
         }
-        for key in ["reasoning_content", "reasoning", "thinking"] {
-            if let Some(text) = append_string_fragment(&mut delta, key, &mut self.reasoning)?
+        if delta.get("role").and_then(Value::as_str) == Some("assistant") {
+            self.previews.start_message(emit);
+        }
+        let mut held = false;
+        for key in [
+            "reasoning_content",
+            "reasoning",
+            "thinking",
+            "content",
+            "refusal",
+        ] {
+            let (kind, slot) = match key {
+                "content" => (BlockType::Text, &mut self.content),
+                "refusal" => (BlockType::Refusal, &mut self.refusal),
+                _ => (BlockType::Reasoning, &mut self.reasoning),
+            };
+            if let Some(text) = append_string_fragment(&mut delta, key, slot)?
                 && !text.is_empty()
             {
                 held = true;
-                on_delta(Delta::Reasoning(text));
+                self.previews
+                    .text(kind, text, slot.as_ref().map_or(0, String::len), emit)?;
             }
         }
         match delta.get("tool_calls") {
             None | Some(Value::Null) => {}
             Some(Value::Array(fragments)) => {
                 for fragment in fragments {
-                    self.apply_tool_fragment(fragment)?;
+                    self.apply_tool_fragment(fragment, emit)?;
                 }
                 if !fragments.is_empty() {
                     held = true;
@@ -420,12 +547,22 @@ impl StreamAccumulator {
     }
 
     /// Merges one tool-call fragment into its index-keyed buffer.
-    fn apply_tool_fragment(&mut self, fragment: &Value) -> Result<(), Error> {
+    fn apply_tool_fragment(
+        &mut self,
+        fragment: &Value,
+        emit: &impl Fn(InferenceEvent),
+    ) -> Result<(), Error> {
         let Some(index) = fragment.get("index").and_then(Value::as_u64) else {
             return Err(Error::malformed(
                 "stream tool-call fragment had no integer index",
             ));
         };
+        if let Some(kind) = fragment.get("type")
+            && !kind.is_null()
+            && kind != "function"
+        {
+            return Err(Error::malformed("stream tool call must be a function"));
+        }
         let parts = self.tool_calls.entry(index).or_default();
         match fragment.get("id") {
             None | Some(Value::Null) => {}
@@ -436,24 +573,19 @@ impl StreamAccumulator {
                 ));
             }
         }
-        match fragment.get("thought_signature") {
-            None | Some(Value::Null) => {
-                if let Some(sig) = fragment
-                    .pointer("/extra_content/google/thought_signature")
-                    .and_then(Value::as_str)
-                {
-                    parts.thought_signature.push_str(sig);
-                }
-            }
-            Some(Value::String(sig)) => parts.thought_signature.push_str(sig),
-            Some(_) => {
+        if let Some((field, piece)) = SignatureField::read(fragment)? {
+            let (previous, signature) = parts
+                .thought_signature
+                .get_or_insert_with(|| (field, String::new()));
+            if *previous != field {
                 return Err(Error::malformed(
-                    "stream tool-call fragment `thought_signature` was not a string",
+                    "tool call changed thought_signature field during streaming",
                 ));
             }
+            signature.push_str(piece);
         }
         let function = match fragment.get("function") {
-            None | Some(Value::Null) => return Ok(()),
+            None | Some(Value::Null) => &Value::Null,
             Some(function @ Value::Object(_)) => function,
             Some(_) => {
                 return Err(Error::malformed(
@@ -467,7 +599,15 @@ impl StreamAccumulator {
         ] {
             match function.get(key) {
                 None | Some(Value::Null) => {}
-                Some(Value::String(piece)) => slot.push_str(piece),
+                Some(Value::String(piece)) => {
+                    slot.push_str(piece);
+                    if key == "arguments"
+                        && !piece.is_empty()
+                        && let Some(at) = parts.at
+                    {
+                        emit(argument_preview(at, piece));
+                    }
+                }
                 Some(_) => {
                     return Err(Error::malformed(format!(
                         "stream tool-call fragment `{key}` was not a string"
@@ -475,12 +615,21 @@ impl StreamAccumulator {
                 }
             }
         }
+        // A parallel stream can introduce a later call first. Wait for
+        // the missing index so previews and the final batch agree.
+        while let Some(parts) = self.tool_calls.get_mut(&self.next_call) {
+            let at = self.previews.start(Span::Call, BlockType::ToolCall, emit)?;
+            parts.at = Some(at);
+            self.next_call += 1;
+            if !parts.arguments.is_empty() {
+                emit(argument_preview(at, &parts.arguments));
+            }
+        }
         Ok(())
     }
 
-    /// Finishes the accumulation into the [`Completion`] the turn produced:
-    /// the truncation rule, the strict turn normalizer, and the lenient
-    /// metadata parser, in that order. `request_body` is the body the
+    /// Builds the [`InferenceResponse`] with validated output and any
+    /// available measurements. `request_body` is the body the
     /// transport sent; the completion is labeled with the model it names, in
     /// place of the name the response gave, and holds both bodies, the request
     /// and the reassembled response, in its [`RawExchange`].
@@ -494,29 +643,18 @@ impl StreamAccumulator {
     /// non-empty text), and the refusal of a batch that repeats a call id,
     /// reported as a `MalformedResponse`.
     fn finish(
-        self,
+        mut self,
         request_body: Value,
         client_timing: Option<ClientTiming>,
-    ) -> Result<Completion, Error> {
-        // The truncation rule runs before normalization: a tool-call batch
-        // cut short by `length` or `content_filter` may hold partial JSON
-        // arguments, and partial arguments must not execute.
-        if !self.tool_calls.is_empty()
-            && let Some(reason @ ("length" | "content_filter")) = self.finish_reason.as_deref()
-        {
-            return Err(Error::malformed(format!(
-                "tool-call batch truncated by finish_reason {reason:?}: \
-                 partial arguments must not execute"
-            )));
-        }
+    ) -> Result<InferenceResponse, Error> {
+        let order = std::mem::take(&mut self.previews.order);
         let response_body = self.into_body();
-        let turn = normalize(&response_body)?;
         let metadata = response_metadata(&response_body);
         let model = match request_body.get("model") {
             Some(Value::String(model)) => model.clone(),
             _ => metadata.model,
         };
-        let mut completion = Completion::from_result(turn.outcome, model).map_err(decoded_parts)?;
+        let mut completion = normalize(&response_body, model, order)?;
         let measured = metadata.usage.is_some()
             || metadata.llama.is_some()
             || metadata.vllm.is_some()
@@ -527,12 +665,6 @@ impl StreamAccumulator {
             .with_vllm(metadata.vllm)
             .with_client(client_timing);
         completion = completion.with_metadata_diagnostics(metadata.diagnostics);
-        if let Some(reason) = turn.finish_reason {
-            completion = completion.with_finish_reason(reason);
-        }
-        if let Some(reasoning) = turn.reasoning_content {
-            completion = completion.with_reasoning_content(reasoning);
-        }
         if measured {
             completion = completion.with_metrics(metrics);
         }
@@ -546,6 +678,9 @@ impl StreamAccumulator {
         let mut message = Map::new();
         message.insert("role".to_owned(), Value::String("assistant".to_owned()));
         message.insert("content".to_owned(), Value::from(self.content));
+        if let Some(refusal) = self.refusal {
+            message.insert("refusal".to_owned(), Value::String(refusal));
+        }
         if let Some(reasoning) = self.reasoning.filter(|text| !text.is_empty()) {
             message.insert("reasoning_content".to_owned(), Value::String(reasoning));
         }
@@ -559,8 +694,12 @@ impl StreamAccumulator {
                         "type": "function",
                         "function": { "name": parts.name, "arguments": parts.arguments },
                     });
-                    if !parts.thought_signature.is_empty() {
-                        call["thought_signature"] = Value::String(parts.thought_signature);
+                    if let Some((field, signature)) = parts.thought_signature {
+                        let target = match field {
+                            SignatureField::Flat => &mut call,
+                            SignatureField::Google => &mut call["extra_content"]["google"],
+                        };
+                        target["thought_signature"] = Value::String(signature);
                     }
                     call
                 })

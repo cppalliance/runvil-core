@@ -7,6 +7,8 @@ The Rust libraries that run [Runvil](https://github.com/cppalliance/runvil) prom
 
 The Engine parses a prompt and steps through it. Whenever the run needs a model reply, a tool's result, a timer, or a file, the Engine asks its caller for one and waits. The Harness answers each of those requests and records the run. A Host is any application that runs prompts through the Harness.
 
+For a model call on its own, use `runvil-client`. Both `DirectClient` and `GatewayClient` accept `InferenceRequest::prompt(model, text)` through `infer(request, None)`. Read `reply.visible_text()` for the answer. See [shared inference](docs/inference.md) for streaming, tool turns, restoring a run, the Gateway wire format and deployment order.
+
 ## Crates
 
 The workspace is grouped into four flat top-level directories with directory-scoped guardrails:
@@ -48,7 +50,7 @@ let text = report.result?;
 
 `run().await?` checks whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation.
 
-The direct client lists its configured model, so it becomes the default automatically. For a Gateway, pass a configured `GatewayClient` in the same slot and use `.selected_model(id)` to choose a model instead of the first listed one. For offline work, pass `Arc::new(runvil::harness::OfflineBroker)`. All three implement `runvil::harness::InferenceBroker`. See [client configuration](crates-client/harness-client/README.md) and [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+The direct client lists its configured model, so it becomes the default automatically. For a Gateway, pass a configured `GatewayClient` in the same slot and use `.selected_model(id)` to choose a model instead of the first listed one. For offline work, pass `Arc::new(runvil::harness::OfflineBroker)`. All three implement `runvil::harness::InferenceBroker`. For a journal session with saved models, `session.setup_deferred(services, timer)?` postpones broker lookup until a live round. See [client configuration](crates-client/harness-client/README.md) and [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
 
 The Harness loads library Plugins through the C contract in [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), which this workspace pins by commit as `runvil-plugin-sys`. That crate sets `links`, so Cargo refuses two commits of the contract in one build. A Host whose build also names `runvil-plugin-sdk`, or a Plugin built on it, pins that same commit.
 

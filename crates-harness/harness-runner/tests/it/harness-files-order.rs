@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
-use runvil_engine::model::{Completion, CompletionResult, ToolCall};
+use runvil_engine::model::{InferenceResponse, ToolCall};
 use runvil_engine::vfs::{Origin, VfsRef};
 use serde_json::{Value, json};
 
@@ -37,10 +37,10 @@ const APPEND: &str = "files_append";
 /// tool's wire name beside its arguments, and replies with text in every
 /// later round.
 fn asking(calls: Vec<(&'static str, Value)>) -> ScriptedBroker {
-    ScriptedBroker::new(move |round, _messages| {
+    ScriptedBroker::new(move |index, _messages| {
         let calls = calls.clone();
         Box::pin(async move {
-            if round.id.get() > 0 {
+            if index > 0 {
                 return reply("done");
             }
             let calls = calls
@@ -48,7 +48,7 @@ fn asking(calls: Vec<(&'static str, Value)>) -> ScriptedBroker {
                 .enumerate()
                 .map(|(index, (name, args))| ToolCall::from_parts(format!("c{index}"), name, args))
                 .collect::<Result<Vec<_>, _>>()?;
-            Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
+            InferenceResponse::tool_calls(MODEL, calls)
         })
     })
 }

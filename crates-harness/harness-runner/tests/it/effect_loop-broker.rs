@@ -1,6 +1,6 @@
 //! The effect loop answers every `Chat` effect through the inference
-//! broker: the broker receives each round's `Round`, options, and tool
-//! schemas, and streams pieces to the Host's callback for `Chat` rounds
+//! broker: the broker receives the model, messages, options and tools.
+//! The Harness streams pieces to the Host's callback for `Chat` rounds
 //! without changing the run's records.
 
 use std::num::NonZeroU32;
@@ -12,11 +12,11 @@ use harness_runner::{HostSink, RunSetup};
 use runvil_engine::effect::Round;
 use runvil_engine::event::ReplyOrigin;
 use runvil_engine::ids::RoundId;
-use runvil_engine::model::Temperature;
-use serde_json::{Value, json};
+use runvil_engine::model::{ModelId, Temperature, Thinking};
+use serde_json::Value;
 
 use super::FIRST_RUN;
-use crate::scripted::{Kept, ScriptedBroker};
+use crate::scripted::{Kept, ScriptedBroker, recorded_reply};
 use crate::support::{Unused, drive_prompt, lua_prompt, parsed};
 
 const TUNED_ROUND: &str = "---\nname: runner-broker-tuned\ndescription: one tuned round\n\
@@ -41,71 +41,64 @@ fn infers_then_chats() -> String {
 }
 
 #[tokio::test]
-async fn broker_receives_rounds_options_and_tool_schemas_and_resumes_with_completions() {
+async fn broker_receives_messages_options_and_tool_schemas_and_resumes_with_responses() {
     let recorder = Arc::new(MemoryRecorder::new());
     let broker = ScriptedBroker::replying();
-    let asked = broker.asked();
+    let asked = broker.rounds();
     let setup = RunSetup::new(recorder.clone(), Arc::new(broker), Arc::new(Unused));
 
     let result = drive_prompt(parsed(&infers_then_chats()), setup, Unused).await;
     assert_eq!(result, Ok("re: infer round|re: chat round".to_owned()));
 
-    let seen: Vec<(String, Round)> = asked
+    let seen: Vec<String> = asked
         .lock()
         .unwrap()
         .iter()
-        .map(|(last, round, _, _)| (last.clone(), *round))
+        .map(|request| request.messages().last().unwrap().visible_text())
         .collect();
-    assert_eq!(
-        seen,
-        vec![
-            (
-                "infer round".to_owned(),
-                Round::new(RoundId::new(0), ReplyOrigin::Infer)
-            ),
-            (
-                "chat round".to_owned(),
-                Round::new(RoundId::new(1), ReplyOrigin::Chat)
-            ),
-        ]
-    );
+    assert_eq!(seen, ["infer round", "chat round"]);
 
     let replies: Vec<Value> = recorder
         .records(FIRST_RUN)
         .iter()
         .filter(|record| record.kind == RecordKind::Answer)
-        .map(|record| record.payload["Chat"]["Ok"]["reply"].clone())
+        .map(|record| record.payload.clone())
         .collect();
     assert_eq!(
         replies,
-        vec![json!("re: infer round"), json!("re: chat round")]
+        [
+            recorded_reply("re: infer round"),
+            recorded_reply("re: chat round")
+        ]
     );
 
     // Tuned round options and tool schema advertisement
     let recorder = Arc::new(MemoryRecorder::new());
     let broker = ScriptedBroker::replying();
-    let asked = broker.asked();
+    let asked = broker.rounds();
     let setup = RunSetup::new(recorder, Arc::new(broker), Arc::new(Unused));
     drive_prompt(parsed(TUNED_ROUND), setup, Unused)
         .await
         .unwrap();
     let guard = asked.lock().unwrap();
     assert_eq!(guard.len(), 1);
-    let (_, _, options, advertised) = &guard[0];
+    let request = &guard[0];
+    assert_eq!(request.model(), &ModelId::gateway("m").unwrap());
+    let options = request.options();
     assert_eq!(
         (
-            options.model(),
-            options.thinking(),
-            options.temperature().map(Temperature::get),
-            options.max_tokens().map(NonZeroU32::get),
+            options.thinking,
+            options.temperature.map(Temperature::get),
+            options.max_tokens.map(NonZeroU32::get),
         ),
-        ("m", Some(false), Some(0.25), Some(64))
+        (Some(Thinking::Disabled), Some(0.25), Some(64))
     );
-    assert_eq!(advertised, &["grab"]);
-}
-
-fn infer_round() -> Round {
-    Round::new(RoundId::new(0), ReplyOrigin::Infer)
+    let [grab] = request.tools() else {
+        panic!("expected one advertised tool")
+    };
+    assert_eq!(grab.name, "grab");
+    assert_eq!(grab.description, "Grab a value");
+    assert_eq!(grab.input_schema["type"], "object");
 }
 
 fn chat_round() -> Round {
@@ -168,10 +161,7 @@ async fn streaming_callbacks_receive_chat_round_pieces_only_and_leave_records_un
             .map(|piece| (chat_round(), piece))
             .collect::<Vec<_>>()
     );
-    assert_eq!(
-        *handed.lock().unwrap(),
-        vec![(infer_round(), false), (chat_round(), true)]
-    );
+    assert_eq!(*handed.lock().unwrap(), [false, true]);
 
     // 2. Streaming unset: no round receives a callback
     let recorder = Arc::new(MemoryRecorder::new());
@@ -181,10 +171,7 @@ async fn streaming_callbacks_receive_chat_round_pieces_only_and_leave_records_un
     drive_prompt(parsed(&prompt_str), setup, Unused)
         .await
         .unwrap();
-    assert_eq!(
-        *handed_off.lock().unwrap(),
-        vec![(infer_round(), false), (chat_round(), false)]
-    );
+    assert_eq!(*handed_off.lock().unwrap(), [false, false]);
 
     // 3. Records are identical across off, full-streaming, and partial-keeping callbacks
     let off = recorded(None).await;

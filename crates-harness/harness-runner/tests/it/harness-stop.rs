@@ -13,7 +13,7 @@ use std::sync::Arc;
 use harness_runner::RunSetup;
 use harness_runner::recorder::MemoryRecorder;
 use runvil_engine::Error;
-use runvil_engine::model::{Completion, CompletionResult, ToolCall};
+use runvil_engine::model::{InferenceResponse, ToolCall};
 use serde_json::json;
 
 use super::{
@@ -162,16 +162,16 @@ async fn an_uncaught_stopped_round_ends_the_run_canceled() {
 /// calls its wire name `harness_hold` as `c1` and `c2`, and every later
 /// round replies with text.
 fn calls_hold_twice() -> ScriptedBroker {
-    ScriptedBroker::new(|round, _messages| {
+    ScriptedBroker::new(|index, _messages| {
         Box::pin(async move {
-            if round.id.get() > 0 {
+            if index > 0 {
                 return reply("done");
             }
             let calls = vec![
                 ToolCall::from_parts("c1", "harness_hold", json!({}))?,
                 ToolCall::from_parts("c2", "harness_hold", json!({}))?,
             ];
-            Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
+            InferenceResponse::tool_calls(MODEL, calls)
         })
     })
 }

@@ -184,6 +184,8 @@ pub(crate) fn text(role: Role, content: &str) -> MessageRecord {
         tool_calls: Vec::new(),
         tool_call_id: None,
         meta: None,
+        output: Vec::new(),
+        is_error: false,
     }
 }
 

@@ -1,6 +1,6 @@
 //! The `default` role as the baseline a section starts on.
 
-use runvil_types::CompletionOptions;
+use runvil_types::{InferenceOptions, Thinking};
 
 use super::*;
 
@@ -17,8 +17,14 @@ fn a_section_starts_on_the_default_role_without_use() {
         section_vm_with_models(&models, &null_emitter(), "Section").expect("the section VM builds");
     let model = resolve_section_model(&vm).expect("the resolution reads the shared set");
     assert_eq!(model.as_ref().map(ModelBinding::alias), Some("default"));
-    let opts = model.as_ref().map(ModelBinding::completion_options);
-    let expected = CompletionOptions::new("small").with_thinking(false);
+    assert_eq!(model.as_ref().map(|m| m.id().name()), Some("small"));
+    let opts = model
+        .as_ref()
+        .map(|m| InferenceOptions::from(m.invocation()));
+    let expected = InferenceOptions {
+        thinking: Some(Thinking::Disabled),
+        ..InferenceOptions::default()
+    };
     assert_eq!(opts, Some(expected));
     vm.teardown(&null_emitter(), "Section");
 }

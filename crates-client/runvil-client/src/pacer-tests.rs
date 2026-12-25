@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, HeaderValue};
-use runvil_types::{CallMetrics, Completion, CompletionResult, Usage};
+use runvil_types::{CallMetrics, Usage};
 use tokio::time::{self, Instant};
 
 use super::*;
@@ -15,10 +15,10 @@ fn header_map(entries: &[(&'static str, &str)]) -> HeaderMap {
     map
 }
 
-fn completion_with_usage(prompt_tokens: u32, cached_tokens: Option<u32>) -> Completion {
+fn completion_with_usage(prompt_tokens: u32, cached_tokens: Option<u32>) -> InferenceResponse {
     let usage = Usage::new(prompt_tokens, 12, prompt_tokens + 12).with_cached_tokens(cached_tokens);
     let metrics = CallMetrics::new().with_usage(Some(usage));
-    Completion::from_result(CompletionResult::Text("ok".to_owned()), "m")
+    InferenceResponse::text("m", "ok")
         .expect("valid completion")
         .with_metrics(metrics)
 }

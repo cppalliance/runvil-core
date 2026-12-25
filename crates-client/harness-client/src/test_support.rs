@@ -1,17 +1,9 @@
 #![cfg(test)]
-//! The mock-gateway helpers the request round-trip tests share: a loopback
-//! server, shared `GatewayClient` and `ModelBinding` constructors, and SSE
-//! helpers.
+//! Loopback servers for both clients and OpenAI-compatible stream fixtures.
 
-use std::num::NonZeroU32;
+use std::fmt::Write as _;
 
-use runvil::model::{ModelBinding, ModelId, ModelInvocation};
-use serde_json::{Value, json};
-
-use crate::{GatewayClient, GatewayEndpoint, SecretString};
-
-/// The bearer key every mock gateway here is keyed with.
-pub(crate) const TEST_KEY: &str = "tok";
+use serde_json::json;
 
 /// Serves `app` on a loopback port and returns its `/v1` root.
 pub(crate) async fn serve(app: axum::Router) -> String {
@@ -23,42 +15,19 @@ pub(crate) async fn serve(app: axum::Router) -> String {
     format!("http://{addr}/v1")
 }
 
-/// Serves `app` on a loopback port and returns a [`GatewayClient`] keyed for its `/v1` root.
-pub(crate) async fn client_for(app: axum::Router) -> GatewayClient {
-    GatewayClient::new(
-        GatewayEndpoint::new(&serve(app).await).expect("valid test endpoint"),
-        SecretString::new(TEST_KEY).expect("non-empty test key"),
-    )
-}
-
-/// A binding for a test round; the client runs the round under the effect's
-/// frozen options, so the binding's own fields are inert.
-pub(crate) fn binding() -> ModelBinding {
-    ModelBinding::new(
-        "writer",
-        "the round's model",
-        ModelId::gateway("m").expect("a literal model name is valid"),
-        ModelInvocation::new(),
-        NonZeroU32::new(4096).expect("4096 is non-zero"),
-    )
-}
-
-/// Renders `events` as SSE `data:` lines closed by the `[DONE]` sentinel.
-pub(crate) fn sse_body(events: &[Value]) -> String {
+/// Streams the text fragments, a stop chunk and OpenAI's `[DONE]` sentinel.
+pub(crate) fn openai_body(model: &str, pieces: &[&str]) -> String {
     let mut body = String::new();
-    for event in events {
-        body.push_str("data: ");
-        body.push_str(&event.to_string());
-        body.push_str("\n\n");
+    for text in pieces {
+        let event = json!({
+            "model": model,
+            "choices": [{ "index": 0, "delta": { "content": text }, "finish_reason": null }]
+        });
+        write!(body, "data: {event}\n\n").unwrap();
     }
-    body.push_str("data: [DONE]\n\n");
+    let stop = json!({
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
+    });
+    write!(body, "data: {stop}\n\ndata: [DONE]\n\n").unwrap();
     body
-}
-
-/// One streamed chunk with a content fragment.
-pub(crate) fn content_chunk(text: &str) -> Value {
-    json!({
-        "model": "qwen3-30b",
-        "choices": [{ "index": 0, "delta": { "content": text }, "finish_reason": null }]
-    })
 }

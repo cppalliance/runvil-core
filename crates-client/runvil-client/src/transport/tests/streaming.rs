@@ -1,121 +1,107 @@
-//! The streamed round end to end: what goes on the wire, how the stream comes
-//! back as one completion, and how `InferenceBroker` dispatches rounds.
+//! Public selectors, provisional events and the one authoritative reply.
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
+use axum::Router;
+use axum::http::{HeaderMap, Method, Uri, header};
+use axum::routing::post;
 use runvil_types::{
-    CompletionOptions, CompletionResult, Delta, InferenceBroker, Message, ModelBinding, ModelId,
-    ModelInvocation, PieceSink, ReplyOrigin, Role, Round, RoundId,
+    CallMetrics, InferenceOptions, LlamaTimings, Message, StopReason, Thinking, ToolDefinition,
+    Usage, VllmMetrics,
 };
+use serde_json::json;
 
 use super::*;
 
 #[tokio::test]
-async fn complete_sends_completion_options_and_stream_flags_on_the_wire() {
-    use axum::Router;
-    use axum::extract::Json;
-    use axum::routing::post;
-
-    let captured: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+async fn infer_posts_the_versioned_public_request_and_accepts_sse() {
+    let captured = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&captured);
     let app = Router::new().route(
-        "/v1/chat/completions",
-        post(move |Json(body): Json<Value>| {
+        "/v1/infer",
+        post(move |headers: HeaderMap, body: Bytes| {
             let slot = Arc::clone(&slot);
             async move {
-                *slot.lock().expect("capture lock") = Some(body);
+                *slot.lock().expect("capture lock") = Some((headers, body));
                 (
-                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
-                    ok_stream(),
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    text_frame("analyst", "ok"),
                 )
             }
         }),
     );
     let client = client_for(app).await;
-    let options = CompletionOptions::new("analyst")
-        .with_temperature(0.0)
-        .expect("0.0 is valid")
-        .with_max_tokens(NonZeroU32::new(128).expect("128 is non-zero"))
-        .with_thinking(false);
-    let tools = [Arc::new(
-        runvil_types::ToolInfo::new(
-            "fetch",
-            "Fetch a URL.",
-            serde_json::json!({ "type": "object", "properties": {} }),
-        )
-        .with_pack("web"),
-    )];
-    client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            Some(&tools),
-            &options,
-            |_| {},
-        )
-        .await
-        .unwrap();
-    let body = captured.lock().expect("capture lock").clone().unwrap();
-    assert_eq!(body["model"], "analyst");
-    assert_eq!(body["temperature"], 0.0);
-    assert_eq!(body["max_tokens"], 128);
-    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
-    assert_eq!(body["stream"], true);
-    assert_eq!(body["stream_options"]["include_usage"], true);
-    assert_eq!(body["tool_choice"], "auto");
-    assert_eq!(body["tools"][0]["function"]["name"], "web_fetch");
+    let request = InferenceRequest::new(
+        ModelId::gateway("analyst").unwrap(),
+        vec![Message::user("hi")],
+        vec![ToolDefinition {
+            name: "web_fetch".into(),
+            description: "Fetch a URL.".into(),
+            input_schema: json!({"type": "object", "properties": {}}),
+        }],
+        InferenceOptions {
+            temperature: Some(Temperature::new(0.0).unwrap()),
+            max_tokens: NonZeroU32::new(128),
+            thinking: Some(Thinking::Disabled),
+        },
+    )
+    .unwrap();
+    let reply = client.infer(request.clone(), None).await.unwrap();
+    let (headers, bytes) = captured.lock().unwrap().take().expect("posted request");
+    assert_eq!(headers[header::ACCEPT], "text/event-stream");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(gateway_protocol::decode_request(&bytes).unwrap(), request);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "version": "1",
+            "model": "analyst",
+            "messages": [{"role": "user", "blocks": [{"type": "text", "text": "hi"}]}],
+            "options": {"temperature": 0.0, "max_tokens": 128, "thinking": {"type": "disabled"}},
+            "tools": [{
+                "name": "web_fetch", "description": "Fetch a URL.",
+                "input_schema": {"type": "object", "properties": {}}
+            }]
+        })
+    );
+    assert_eq!(reply.raw().unwrap().request(), &body);
+}
+
+fn record_events() -> (EventSink, Arc<Mutex<Vec<InferenceEvent>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    (Arc::new(move |event| log.lock().unwrap().push(event)), seen)
 }
 
 #[tokio::test]
-async fn a_streamed_round_returns_text_usage_llama_timings_and_client_timing() {
-    let client = sse_client(sse_body(&[
-        content_chunk("Hel"),
-        content_chunk("lo!"),
-        serde_json::json!({
-            "model": "qwen3-30b",
-            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
-        }),
-        serde_json::json!({
-            "model": "qwen3-30b",
-            "choices": [],
-            "usage": { "completion_tokens": 3, "prompt_tokens": 7, "total_tokens": 10 },
-            "timings": {
-                "prompt_n": 7, "prompt_ms": 12.5, "prompt_per_second": 560.0,
-                "predicted_n": 3, "predicted_ms": 30.5, "predicted_per_second": 98.5
-            }
-        }),
-    ]))
-    .await;
-    let seen = Mutex::new(Vec::new());
+async fn streamed_usage_and_client_timing_keep_backend_measurements_private() {
+    let metrics = CallMetrics::new()
+        .with_usage(Some(Usage::new(7, 3, 10)))
+        .with_llama(Some(LlamaTimings::new(7, 12.5, 560.0, 3, 30.5, 98.5)))
+        .with_vllm(Some(
+            VllmMetrics::new().with_time_to_first_token_ms(Some(42.0)),
+        ));
+    let reply = InferenceResponse::text("m", "Hello!")
+        .unwrap()
+        .with_metrics(metrics);
+    let mut body = gateway_protocol::event(&preview("Hel")).unwrap();
+    body.push_str(&gateway_protocol::event(&preview("lo!")).unwrap());
+    body.push_str(&gateway_protocol::response(&reply).unwrap());
+    let client = sse_client(body).await;
+    let (sink, seen) = record_events();
     let completion = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |delta| {
-                seen.lock().expect("delta log").push(delta);
-            },
-        )
+        .infer(prompt("m", "hi"), Some(sink))
         .await
         .expect("a streamed text turn completes");
-    match completion.result() {
-        CompletionResult::Text(text) => assert_eq!(text, "Hello!"),
-        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
-    }
-    assert_eq!(
-        *seen.lock().expect("delta log"),
-        vec![Delta::Text("Hel".to_owned()), Delta::Text("lo!".to_owned()),],
-        "each content fragment reaches the callback live, in order"
-    );
-    assert_eq!(completion.finish_reason(), Some("stop"));
-    assert_eq!(
-        completion.model(),
-        "m",
-        "the label is the requested model, not the body's `qwen3-30b`"
-    );
-    let metrics = completion.metrics().expect("metrics from final chunk");
-    assert_eq!(metrics.usage.as_ref().expect("usage").total_tokens, 10);
-    assert_eq!(metrics.llama.as_ref().expect("timings").predicted_n, 3);
+    assert_eq!(completion.visible_text(), "Hello!");
+    assert_eq!(*seen.lock().unwrap(), [preview("Hel"), preview("lo!")]);
+    assert_eq!(completion.stop_reason(), &StopReason::Stop);
+    assert_eq!(completion.model(), "m");
+    assert_eq!(completion.usage(), Some(&Usage::new(7, 3, 10)));
+    let metrics = completion.metrics().expect("client measurements");
+    assert!(metrics.llama.is_none() && metrics.vllm.is_none());
     let timing = metrics
         .client
         .as_ref()
@@ -130,63 +116,113 @@ async fn a_streamed_round_returns_text_usage_llama_timings_and_client_timing() {
     );
     assert!(timing.e2e_ms >= 0.0);
     let raw = completion.raw().expect("raw exchange");
-    assert_eq!(raw.request()["messages"][0]["content"], "hi");
-    assert_eq!(raw.request()["stream"], true);
-    assert_eq!(
-        raw.response()["choices"][0]["message"]["content"],
-        "Hello!",
-        "the response is the reassembled buffered body"
-    );
+    assert_eq!(raw.request()["version"], "1");
+    assert_eq!(raw.response(), &serde_json::to_value(&reply).unwrap());
+    assert_eq!(raw.response()["output"][0]["blocks"][0]["text"], "Hello!");
 }
 
 #[tokio::test]
-async fn inference_broker_chat_streams_pieces_and_returns_whole_completion() {
-    let broker = sse_client(sse_body(&[
-        serde_json::json!({
-            "choices": [{ "index": 0, "delta": { "reasoning_content": "hmm" }, "finish_reason": null }]
-        }),
-        content_chunk("one "),
-        content_chunk("two "),
-        content_chunk("three"),
-        serde_json::json!({
-            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
-        }),
-    ]))
-    .await;
+async fn broker_forwards_previews_but_only_the_response_decides_the_answer() {
+    let events = [
+        InferenceEvent::BlockDelta {
+            at: BlockIndex {
+                message: 0,
+                block: 0,
+            },
+            piece: Delta::Reasoning("hmm".into()),
+        },
+        InferenceEvent::BlockDelta {
+            at: BlockIndex {
+                message: 0,
+                block: 1,
+            },
+            piece: Delta::Text("draft".into()),
+        },
+        InferenceEvent::ArgumentDelta {
+            at: BlockIndex {
+                message: 0,
+                block: 2,
+            },
+            fragment: "{}".into(),
+        },
+    ];
+    let mut body = String::new();
+    for event in &events {
+        body.push_str(&gateway_protocol::event(event).unwrap());
+    }
+    body.push_str(&text_frame("m", "final"));
+    let client = sse_client(body).await;
+    let broker: &dyn InferenceBroker = &client;
     assert!(broker.supports_streaming());
+    let (sink, seen) = record_events();
+    let reply = broker.infer(prompt("m", "hi"), Some(sink)).await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), events);
+    assert_eq!(reply.visible_text(), "final");
+    assert!(reply.pending_calls().is_empty());
+}
 
-    let kept: Arc<Mutex<Vec<Delta>>> = Arc::default();
-    let sink = Arc::clone(&kept);
-    let on_piece: PieceSink = Arc::new(move |piece| sink.lock().unwrap().push(piece));
-    let binding = ModelBinding::new(
-        "writer",
-        "the round's model",
-        ModelId::gateway("m").expect("valid model id"),
-        ModelInvocation::new(),
-        NonZeroU32::new(4096).expect("non-zero"),
-    );
-    let completion = broker
-        .chat(
-            binding,
-            vec![Message::user("hi")],
-            Vec::new(),
-            CompletionOptions::new("m"),
-            Round::new(RoundId::new(0), ReplyOrigin::Chat),
-            Some(on_piece),
-        )
-        .await
-        .expect("broker round completes");
-    assert_eq!(
-        completion.result(),
-        &CompletionResult::Text("one two three".to_owned())
-    );
-    assert_eq!(
-        *kept.lock().unwrap(),
-        vec![
-            Delta::Reasoning("hmm".to_owned()),
-            Delta::Text("one ".to_owned()),
-            Delta::Text("two ".to_owned()),
-            Delta::Text("three".to_owned()),
-        ]
-    );
+#[tokio::test]
+async fn accepted_stream_failures_after_visible_previews_never_resubmit_or_fall_back() {
+    let failure = Error::phrased(ErrorCode::RateLimited).with_detail("internal provider detail");
+    let error = gateway_protocol::error(&failure).unwrap();
+    assert!(!error.contains("internal provider detail"));
+    for (ending, expected) in [
+        (String::new(), ErrorCode::MalformedResponse),
+        (error, ErrorCode::RateLimited),
+    ] {
+        let mut body = gateway_protocol::event(&preview("visible")).unwrap();
+        body.push_str(&ending);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&requests);
+        // Record every URL, including any attempt to use a legacy endpoint.
+        let app = Router::new().fallback(move |method: Method, uri: Uri| {
+            let mut requests = log.lock().unwrap();
+            requests.push(format!("{method} {uri}"));
+            let body = if requests.len() == 1 {
+                body.clone()
+            } else {
+                ok_stream()
+            };
+            async move { ([(header::CONTENT_TYPE, "text/event-stream")], body) }
+        });
+        let client = client_for(app).await;
+        let (sink, seen) = record_events();
+        let err = client
+            .infer(prompt("m", "hi"), Some(sink))
+            .await
+            .expect_err("failed stream");
+        assert_eq!(err.code, expected);
+        assert_eq!(*seen.lock().unwrap(), [preview("visible")]);
+        assert_eq!(*requests.lock().unwrap(), ["POST /v1/infer"]);
+    }
+}
+
+#[tokio::test]
+async fn infer_rejects_wrong_versions_selectors_and_invalid_terminal_frames() {
+    let reply = ok_stream();
+    let wrong_version = reply.replace(r#""version":"1""#, r#""version":"2""#);
+    let event = gateway_protocol::event(&preview("late")).unwrap();
+    let error = gateway_protocol::error(&Error::phrased(ErrorCode::Overloaded)).unwrap();
+    for (case, body) in [
+        ("unsupported version", wrong_version),
+        ("wrong selector", text_frame("other", "ok")),
+        ("incomplete frame", reply.trim_end().to_owned()),
+        (
+            "invalid output",
+            reply.replace(r#""assistant""#, r#""user""#),
+        ),
+        ("multiple responses", format!("{reply}{reply}")),
+        ("preview after response", format!("{reply}{event}")),
+        ("error after response", format!("{reply}{error}")),
+        (
+            "unknown failure",
+            error.replace("overloaded", "unknown_code"),
+        ),
+        ("corrupt tail", format!("{reply}data: {{\n\n")),
+        ("legacy sentinel", format!("{reply}data: [DONE]\n\n")),
+    ] {
+        let client = sse_client(body).await;
+        let err = client.infer(prompt("m", "hi"), None).await.expect_err(case);
+        assert_eq!(err.code, ErrorCode::MalformedResponse, "{case}: {err:?}");
+    }
 }

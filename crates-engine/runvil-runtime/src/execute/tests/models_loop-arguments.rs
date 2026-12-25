@@ -55,7 +55,7 @@ fn every_argument_form_runs_over_the_sections_list() {
     let models: Vec<String> = gateway
         .requests()
         .iter()
-        .map(|body| body.options.model().to_owned())
+        .map(|body| body.model.name().to_owned())
         .collect();
     assert_eq!(
         models,
