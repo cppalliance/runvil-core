@@ -165,6 +165,7 @@ pub mod plugin {
     //! Host's own dependencies.
 
     pub use runvil_plugin::Pack;
+    pub use runvil_plugin::PackDescriptor;
     pub use runvil_plugin::PackFactory;
     pub use runvil_plugin::PackInfo;
     pub use runvil_plugin::PackRegistry;

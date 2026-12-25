@@ -9,7 +9,7 @@ use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
 use runvil_engine_types::packs::PackId;
 use serde_json::Value;
 
-use crate::{PackFactory, PackInfo};
+use crate::{PackDescriptor, PackFactory};
 
 #[cfg(test)]
 #[path = "registry-tests.rs"]
@@ -34,12 +34,12 @@ mod tests;
 /// instance.
 #[derive(Default)]
 pub struct PackRegistry {
-    entries: BTreeMap<&'static str, Entry>,
+    entries: BTreeMap<Arc<str>, Entry>,
 }
 
 /// One Pack the registry holds: its info, its Pack id, and its factory or
 /// the reason it was inserted unavailable.
-type Entry = (PackInfo, PackId, Result<Arc<dyn PackFactory>, Error>);
+type Entry = (PackDescriptor, PackId, Result<Arc<dyn PackFactory>, Error>);
 
 impl PackRegistry {
     /// A registry holding no Pack.
@@ -49,6 +49,7 @@ impl PackRegistry {
     }
 
     /// Adds the Pack `info` names as a Plugin's Pack, made by `factory`.
+    /// Accepts a const [`PackInfo`](crate::PackInfo) or a loaded descriptor.
     ///
     /// The Pack id is the FQN's second segment, so `runvil/web` is `web`.
     /// The registry holds one Pack per Pack id, so it holds `runvil/web`
@@ -73,7 +74,7 @@ impl PackRegistry {
     /// holds the Pack as unavailable instead.
     pub fn insert(
         &mut self,
-        info: PackInfo,
+        info: impl Into<PackDescriptor>,
         factory: impl PackFactory + 'static,
     ) -> Result<(), Error> {
         self.insert_shared(info, Arc::new(factory))
@@ -86,10 +87,10 @@ impl PackRegistry {
     /// Applies the same name and duplicate checks as [`insert`](Self::insert).
     pub fn insert_shared(
         &mut self,
-        info: PackInfo,
+        info: impl Into<PackDescriptor>,
         factory: Arc<dyn PackFactory>,
     ) -> Result<(), Error> {
-        self.add(info, Ok(factory))
+        self.add(info.into(), Ok(factory))
     }
 
     /// Adds the Pack `info` names as a Plugin's Pack that is unavailable for
@@ -99,18 +100,22 @@ impl PackRegistry {
     /// # Errors
     /// Refuses what [`insert`](PackRegistry::insert) refuses, with the
     /// same errors.
-    pub fn insert_unavailable(&mut self, info: PackInfo, reason: Error) -> Result<(), Error> {
-        self.add(info, Err(reason))
+    pub fn insert_unavailable(
+        &mut self,
+        info: impl Into<PackDescriptor>,
+        reason: Error,
+    ) -> Result<(), Error> {
+        self.add(info.into(), Err(reason))
     }
 
     /// Adds `info` as a Plugin's Pack with `factory`, or refuses it as
     /// [`insert`](PackRegistry::insert) documents.
     fn add(
         &mut self,
-        info: PackInfo,
+        info: PackDescriptor,
         factory: Result<Arc<dyn PackFactory>, Error>,
     ) -> Result<(), Error> {
-        let fqn = info.fqn;
+        let fqn = info.fqn.as_ref();
         let id = pack_id(fqn).ok_or_else(|| {
             make_refusal_error(
                 "invalid_fqn",
@@ -152,12 +157,13 @@ impl PackRegistry {
                 fqn,
             ));
         }
-        self.entries.insert(info.fqn, (info, id, factory));
+        self.entries
+            .insert(Arc::clone(&info.fqn), (info, id, factory));
         Ok(())
     }
 
     /// Every Pack the registry holds, in FQN order.
-    pub fn list(&self) -> impl Iterator<Item = &PackInfo> {
+    pub fn list(&self) -> impl Iterator<Item = &PackDescriptor> {
         self.entries.values().map(|(info, _, _)| info)
     }
 
@@ -166,7 +172,7 @@ impl PackRegistry {
     /// Host builds its Packs from.
     pub fn into_entries(
         self,
-    ) -> impl Iterator<Item = (PackInfo, PackId, Result<Arc<dyn PackFactory>, Error>)> {
+    ) -> impl Iterator<Item = (PackDescriptor, PackId, Result<Arc<dyn PackFactory>, Error>)> {
         self.entries.into_values()
     }
 }
@@ -179,7 +185,7 @@ impl fmt::Debug for PackRegistry {
                 "entries",
                 &fmt::from_fn(|f| {
                     f.debug_list()
-                        .entries(self.entries.values().map(|(info, id, _)| (info.fqn, id)))
+                        .entries(self.entries.values().map(|(info, id, _)| (&info.fqn, id)))
                         .finish()
                 }),
             )

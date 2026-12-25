@@ -45,7 +45,7 @@ fn pick_includes_all_installed_packs_with_declared_first_and_consistent_roster()
         ),
     ] {
         let (made, unresolved) = make(&host, &prompt(uses), false);
-        let picked_fqns: Vec<&str> = made.iter().map(|m| m.info.fqn).collect();
+        let picked_fqns: Vec<&str> = made.iter().map(|m| m.info.fqn.as_ref()).collect();
         assert_eq!(picked_fqns, fqns, "{uses:?}");
         assert!(unresolved.is_empty(), "{unresolved:?}");
     }
@@ -165,7 +165,7 @@ fn check_declared_reports_uninstalled_and_inserted_unavailable_packs_only() {
     );
 }
 
-fn waits(host: &PackSet, prompt: &Prompt) -> Option<BTreeMap<&'static str, String>> {
+fn waits<'a>(host: &'a PackSet, prompt: &Prompt) -> Option<BTreeMap<&'a str, String>> {
     let (mut made, _) = make(host, prompt, false);
     let ready = wait_ready(&mut made, &CancelHandle::new())
         .now_or_never()
@@ -173,8 +173,8 @@ fn waits(host: &PackSet, prompt: &Prompt) -> Option<BTreeMap<&'static str, Strin
     let _ = ready;
     Some(
         made.into_iter()
-            .filter(|m| m.info.fqn != "runvil/user")
-            .filter_map(|m| Some((m.info.fqn, m.pack.err()?)))
+            .filter(|m| m.info.fqn.as_ref() != "runvil/user")
+            .filter_map(|m| Some((m.info.fqn.as_ref(), m.pack.err()?)))
             .collect(),
     )
 }

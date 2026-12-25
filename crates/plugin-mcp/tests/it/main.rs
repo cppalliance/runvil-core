@@ -35,7 +35,7 @@ async fn install_adds_runvil_mcp_with_no_prelude() {
     let [(info, id, factory)] = inserted.as_slice() else {
         panic!("install inserts one Pack");
     };
-    assert_eq!(info.fqn, "runvil/mcp");
+    assert_eq!(info.fqn.as_ref(), "runvil/mcp");
     assert_eq!(id.to_string(), "mcp");
     assert!(factory.is_ok(), "no servers is a usable Pack");
     assert!(info.prelude.is_none());

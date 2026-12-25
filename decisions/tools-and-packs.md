@@ -299,6 +299,10 @@ The two crates are separate APIs over one design. The Rust API has abilities tha
 
 Rust checks the installer's arguments at compile time. The builder freezes the accepted entries when it builds the set, so every Host sharing the set uses the same Rust factories.
 
+### Pack listings share text independently of a Plugin's lifetime
+
+A Rust installer can keep its `PackInfo` declaration in a constant. The registry converts it to a `PackDescriptor`. For a C Plugin the loader copies the text during the load, treating an empty Lua prelude as omitted. The registry, Plugin, Plugin set and Host list these descriptors. A reader can clone one to keep the text after unload without keeping the library open. Each string is released when its last owner drops, including for a load that the caller discards or the registry rejects.
+
 ### The Harness makes one Pack instance for each run
 
 The Harness calls `PackFactory::new_pack` once for each Pack in a run. The instance drops when the run ends, and its `Drop` does the cleanup. The factory owns the state that runs share, such as MCP connections and HTTP clients.

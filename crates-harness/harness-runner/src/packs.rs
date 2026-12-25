@@ -57,7 +57,8 @@ use runvil_engine::packs::{PackRef, Prelude, RosterEntry};
 use runvil_engine::{BoxFuture, Error, ErrorCode};
 use runvil_engine::{ToolCatalog, ToolId, ToolInfo, ToolOutput};
 use runvil_plugin::{
-    Pack, PackFactory, PackId, PackInfo, PackRegistry, RenderContext, ToolContext, ToolFiles,
+    Pack, PackDescriptor, PackFactory, PackId, PackInfo, PackRegistry, RenderContext, ToolContext,
+    ToolFiles,
 };
 use runvil_plugin_sys::{RV_API_MAJOR, RV_API_MINOR};
 use serde_json::{Value, json};
@@ -172,7 +173,7 @@ impl Creation<'_> {
                     .get_or_insert_with(|| host.begin_run(self.resources.clone()))
                     .as_ref()
                     .map_err(Clone::clone)?;
-                run.new_pack(installed.info.fqn, id)
+                run.new_pack(&installed.info.fqn, id)
             }
         }
     }
@@ -180,14 +181,14 @@ impl Creation<'_> {
 
 /// Frozen definitions shared by every Host using one Plugin set.
 pub(crate) struct PackSet {
-    installed: BTreeMap<&'static str, Installed>,
+    installed: BTreeMap<Arc<str>, Installed>,
 }
 
-/// One installed Pack: its Pack id, its `PackInfo`, and its factory or
+/// One installed Pack: its Pack id, its descriptor, and its factory or
 /// the reason it was inserted unavailable.
 pub(crate) struct Installed {
     pub(crate) id: PackId,
-    pub(crate) info: PackInfo,
+    pub(crate) info: PackDescriptor,
     pub(crate) binding: Result<PackBinding, String>,
 }
 
@@ -225,10 +226,10 @@ fn declared(prompt: &Prompt) -> Vec<Declared<'_>> {
 }
 
 /// One of a run's Packs as the run made it: its Pack id and
-/// `PackInfo`, with the run's instance or the reason the run has none.
+/// descriptor, with the run's instance or its refusal reason.
 struct Made<'a> {
     id: &'a PackId,
-    info: PackInfo,
+    info: &'a PackDescriptor,
     pack: Result<Arc<dyn Pack>, String>,
     stage: PackStage,
 }
@@ -268,7 +269,7 @@ impl PackSet {
             let factory = factory.map_err(|error| {
                 tracing::warn!(
                     pack = %id,
-                    fqn = info.fqn,
+                    fqn = info.fqn.as_ref(),
                     %error,
                     "Pack was inserted unavailable"
                 );
@@ -283,17 +284,17 @@ impl PackSet {
                     None => PackBinding::Rust(factory),
                 }
             });
-            (info.fqn, Installed { id, info, binding })
+            (Arc::clone(&info.fqn), Installed { id, info, binding })
         });
         let builtins = BUILTIN.into_iter().filter_map(|info| {
             let (_, name) = info.fqn.split_once('/')?;
             let id = PackId::parse(name).ok()?;
             let installed = Installed {
                 id,
-                info,
+                info: info.into(),
                 binding: Ok(PackBinding::Builtin),
             };
-            Some((info.fqn, installed))
+            Some((Arc::clone(&installed.info.fqn), installed))
         });
         Self {
             installed: inserted.chain(builtins).collect(),
@@ -302,7 +303,7 @@ impl PackSet {
 
     /// Every installed Pack, the built-ins and one inserted unavailable
     /// included, in FQN order.
-    pub(crate) fn list(&self) -> impl Iterator<Item = &PackInfo> {
+    pub(crate) fn list(&self) -> impl Iterator<Item = &PackDescriptor> {
         self.installed.values().map(|installed| &installed.info)
     }
 
@@ -378,12 +379,13 @@ impl PackSet {
         // drop.
         fqns.retain(|fqn| {
             self.installed
-                .get(fqn)
+                .get(*fqn)
                 .is_some_and(|installed| !unresolved.contains_key(&installed.id))
         });
         let declared_len = fqns.len();
         fqns.reserve(self.installed.len().saturating_sub(declared_len));
-        for (&fqn, installed) in &self.installed {
+        for (fqn, installed) in &self.installed {
+            let fqn = fqn.as_ref();
             if !fqns[..declared_len].contains(&fqn) && !unresolved.contains_key(&installed.id) {
                 fqns.push(fqn);
             }
@@ -399,7 +401,7 @@ impl PackSet {
                 };
                 Some(Made {
                     id: &installed.id,
-                    info: installed.info,
+                    info: &installed.info,
                     pack,
                     stage,
                 })
@@ -461,9 +463,9 @@ impl PackSet {
     /// not install is unavailable naming the other vendor's Pack of that
     /// id, or simply missing, with no reason, when no vendor has one; a
     /// `vendor/name` the Host did not install is unavailable.
-    fn find(&self, entry: &PackRef) -> Result<(&'static str, &Installed), Option<String>> {
-        let mut other: Option<&'static str> = None;
-        for (&fqn, installed) in &self.installed {
+    fn find(&self, entry: &PackRef) -> Result<(&str, &Installed), Option<String>> {
+        let mut other = None;
+        for (fqn, installed) in &self.installed {
             if installed.id == *entry.id() {
                 if fqn
                     .split_once('/')
@@ -499,7 +501,7 @@ impl fmt::Debug for PackSet {
                 } else {
                     "unavailable"
                 };
-                list.entry(&(*fqn, &installed.id, state));
+                list.entry(&(fqn, &installed.id, state));
             }
             list.finish()
         });
@@ -522,7 +524,7 @@ fn new_pack(
         Ok(Err(error)) => {
             tracing::debug!(
                 pack = %id,
-                fqn = installed.info.fqn,
+                fqn = installed.info.fqn.as_ref(),
                 %error,
                 "Pack factory refused this run; the Pack is unavailable to it"
             );
@@ -531,7 +533,7 @@ fn new_pack(
         Err(panic) => {
             tracing::error!(
                 pack = %id,
-                fqn = installed.info.fqn,
+                fqn = installed.info.fqn.as_ref(),
                 panic = panic_message(&*panic),
                 "Pack factory panicked; the Pack is unavailable to this run"
             );
@@ -546,7 +548,7 @@ fn new_pack(
 async fn wait_ready(made: &mut [Made<'_>], cancel: &CancelHandle) -> bool {
     let waits = made.iter_mut().filter_map(|made| {
         let pack = Arc::clone(made.pack.as_ref().ok()?);
-        let fqn = made.info.fqn;
+        let fqn = made.info.fqn.as_ref();
         // A Pack's `ready` must not panic, and one that does leaves only
         // its own Pack unavailable rather than unwinding through the run's
         // setup future. The call is inside the guarded future, because
@@ -620,7 +622,7 @@ pub(crate) struct RunPacks {
     pub(crate) roster: BTreeMap<PackId, RosterEntry>,
     pub(crate) catalog: ToolCatalog,
     pub(crate) preludes: Vec<Prelude>,
-    refusals: BTreeMap<&'static str, PackStage>,
+    refusals: BTreeMap<Arc<str>, PackStage>,
     prelude_kinds: Vec<PreludeKinds>,
     // Drop after the usable Packs and preludes. Pending calls also retain
     // their own parents through the loader's Pack handles.
@@ -643,7 +645,7 @@ impl RunPacks {
     ) -> RunPacks {
         let mut seen = BTreeSet::new();
         let mut usable_tools: BTreeMap<&PackId, Vec<ToolInfo>> = BTreeMap::new();
-        let mut usable_infos: BTreeMap<&PackId, PackInfo> = BTreeMap::new();
+        let mut usable_infos: BTreeMap<&PackId, &PackDescriptor> = BTreeMap::new();
         let mut usable: BTreeMap<PackId, Arc<dyn Pack>> = BTreeMap::new();
         let mut roster: BTreeMap<PackId, RosterEntry> = BTreeMap::new();
         let mut refusals = BTreeMap::new();
@@ -662,13 +664,13 @@ impl RunPacks {
                         .info
                         .fqn
                         .split_once('/')
-                        .map_or(made.info.fqn, |(vendor, _)| vendor);
+                        .map_or(made.info.fqn.as_ref(), |(vendor, _)| vendor);
                     RosterEntry::Usable {
                         vendor: vendor.to_owned(),
                     }
                 }
                 Err(reason) => {
-                    refusals.insert(made.info.fqn, made.stage);
+                    refusals.insert(Arc::clone(&made.info.fqn), made.stage);
                     RosterEntry::Unavailable { reason }
                 }
             };
@@ -705,7 +707,7 @@ impl RunPacks {
                     lua: info.prelude.is_some(),
                     native: native.is_some(),
                 };
-                let prelude = match (native, info.prelude) {
+                let prelude = match (native, info.prelude.as_deref()) {
                     (None, None) => return None,
                     (None, Some(source)) => Prelude::new(entry.id().clone(), source),
                     (Some(native), source) => runvil_plugin::detail::with_native(
@@ -737,13 +739,17 @@ impl RunPacks {
                 PluginSource::Library(_) => "library",
                 _ => "unknown",
             };
-            let offered: Vec<_> = plugin.packs().iter().map(|info| info.fqn).collect();
+            let offered: Vec<_> = plugin
+                .packs()
+                .iter()
+                .map(|info| info.fqn.as_ref())
+                .collect();
             let winning: Vec<_> = offered
                 .iter()
                 .copied()
                 .filter(|fqn| {
                     matches!(
-                        set.packs.installed.get(fqn).map(|pack| &pack.binding),
+                        set.packs.installed.get(*fqn).map(|pack| &pack.binding),
                         Some(Ok(PackBinding::Plugin(PluginSlot(winner)))) if *winner == slot
                     )
                 })
@@ -761,7 +767,7 @@ impl RunPacks {
         let installed: BTreeMap<_, _> = set.packs.entries().map(|pack| (&pack.id, pack)).collect();
         let roster = self.roster.iter().map(|(id, entry)| {
             let pack = installed.get(id);
-            let fqn = pack.map(|pack| pack.info.fqn);
+            let fqn = pack.map(|pack| pack.info.fqn.as_ref());
             let (kind, slot) = match pack.map(|pack| &pack.binding) {
                 Some(Ok(PackBinding::Builtin)) => ("builtin", None),
                 Some(Ok(PackBinding::Plugin(PluginSlot(slot)))) => ("plugin", Some(*slot)),

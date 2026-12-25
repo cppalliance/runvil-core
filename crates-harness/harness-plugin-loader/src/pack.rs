@@ -38,12 +38,12 @@ const HELP_TEXT: Field = field!("the help text", 131_072, RV_MAX_HELP);
 /// Each invocation starts a private run; help only needs the Plugin.
 pub(crate) struct EntryPackFactory {
     plugin: Arc<Plugin>,
-    fqn: &'static str,
+    fqn: Arc<str>,
     resources: HostResources,
 }
 
 impl EntryPackFactory {
-    pub(crate) fn new(plugin: Arc<Plugin>, fqn: &'static str, resources: HostResources) -> Self {
+    pub(crate) fn new(plugin: Arc<Plugin>, fqn: Arc<str>, resources: HostResources) -> Self {
         Self {
             plugin,
             fqn,
@@ -57,22 +57,22 @@ impl PackFactory for EntryPackFactory {
         self.plugin
             .attach()?
             .begin_run(self.resources.clone())?
-            .new_pack(self.fqn, id)
+            .new_pack(&self.fqn, id)
     }
 
     fn tool_info(&self, id: &PackId) -> Result<Vec<ToolInfo>, Error> {
-        self.plugin.tool_info(self.fqn, id)
+        self.plugin.tool_info(&self.fqn, id)
     }
 
     fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
         self.plugin
-            .help(self.fqn, "")
+            .help(&self.fqn, "")
             .map(|text| text.map(Cow::Owned))
     }
 
     fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
         self.plugin
-            .help(self.fqn, tool)
+            .help(&self.fqn, tool)
             .map(|text| text.map(Cow::Owned))
     }
 }
@@ -479,7 +479,7 @@ unsafe extern "C" fn set_help(ctx: *mut c_void, help: RvStr) -> RvStatus {
 
 impl Plugin {
     fn check_pack(&self, fqn: &str) -> Result<(), Error> {
-        if self.packs().iter().any(|info| info.fqn == fqn) {
+        if self.packs().iter().any(|info| info.fqn.as_ref() == fqn) {
             Ok(())
         } else {
             Err(Error::from_text(

@@ -19,6 +19,58 @@ const _: () = {
 };
 
 #[test]
+fn discarded_and_duplicate_loads_release_descriptor_text() {
+    fake!(metadata, |call| {
+        describe(call, "metadata", "1");
+        insert_pack(call, "acme/plain", "");
+        let mut info = pack_info(rv_str("acme/kit"), rv_str("Kit tools"));
+        info.lua_prelude = rv_str("local kit = ...");
+        insert_pack_info(call, &raw const info)
+    });
+
+    let mut packs = PackRegistry::new();
+    let resources = HostResources::new();
+    let first = crate::insert_plugin(&mut packs, metadata::entry, &resources);
+    assert!(first.failures().is_empty());
+    let retained = packs.list().next().unwrap().clone();
+    let name = Arc::downgrade(&retained.fqn);
+    let description = Arc::downgrade(&retained.description);
+    let prelude = Arc::downgrade(retained.prelude.as_ref().unwrap());
+
+    for attempt in 1..=4 {
+        let plugin = loaded(metadata::entry);
+        assert!(plugin.packs()[0].prelude.is_none());
+        let info = &plugin.packs()[1];
+        let text = [
+            Arc::downgrade(&info.fqn),
+            Arc::downgrade(&info.description),
+            Arc::downgrade(info.prelude.as_ref().unwrap()),
+        ];
+        if attempt == 1 {
+            drop(plugin);
+        } else {
+            let report = super::register(&mut packs, [Ok(plugin)], &resources);
+            assert_eq!(report.failures().len(), 2);
+            assert_eq!(report.failures()[1].facts[&ErrorFact::Name], "acme/kit");
+            assert_eq!(report.plugins()[0].name(), "metadata");
+        }
+        assert_eq!(metadata::UNLOADS.load(Ordering::SeqCst), attempt);
+        assert!(text.iter().all(|weak| weak.upgrade().is_none()));
+    }
+
+    drop(packs);
+    assert_eq!(metadata::UNLOADS.load(Ordering::SeqCst), 5);
+    assert_eq!(first.plugins()[0].name(), "metadata");
+    assert_eq!(retained.fqn.as_ref(), "acme/kit");
+    assert_eq!(retained.description.as_ref(), "Kit tools");
+    assert_eq!(retained.prelude.as_deref(), Some("local kit = ..."));
+    drop(retained);
+    assert!(name.upgrade().is_none());
+    assert!(description.upgrade().is_none());
+    assert!(prelude.upgrade().is_none());
+}
+
+#[test]
 fn a_plugin_loads_with_or_without_instance_and_formats_debug_without_instance() {
     let plugin = loaded(script_load(|call| {
         set_plugin(call, instance(0x1000));

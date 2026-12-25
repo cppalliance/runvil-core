@@ -8,7 +8,7 @@ use harness_plugin_loader::{
     Plugin, PluginReport, PluginSource, load_plugin, load_plugin_dir, load_plugin_file, make_report,
 };
 use runvil_engine::{Error, ErrorCode, ErrorFact};
-use runvil_plugin::{Pack, PackFactory, PackId, PackInfo, PackRegistry};
+use runvil_plugin::{Pack, PackDescriptor, PackFactory, PackId, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
 use serde_json::Value;
 
@@ -38,7 +38,7 @@ impl PluginSet {
 
     /// Accepted Packs in fully qualified name order, including unavailable
     /// entries and the two Harness built-ins.
-    pub fn packs(&self) -> impl Iterator<Item = &PackInfo> {
+    pub fn packs(&self) -> impl Iterator<Item = &PackDescriptor> {
         self.packs.list()
     }
 
@@ -205,11 +205,14 @@ impl Installation {
                 self.plugins.push(Arc::clone(plugin));
                 index
             });
-        for &info in plugin.packs() {
+        for info in plugin.packs() {
             let factory: Arc<dyn PackFactory> = Arc::new(ScopedRegistration);
-            match self.registry.insert_shared(info, Arc::clone(&factory)) {
+            match self
+                .registry
+                .insert_shared(info.clone(), Arc::clone(&factory))
+            {
                 Ok(()) => self.registrations.push((factory, PluginSlot(index))),
-                Err(error) => failures.push(pack_failure(plugin, info.fqn, &error)),
+                Err(error) => failures.push(pack_failure(plugin, &info.fqn, &error)),
             }
         }
     }

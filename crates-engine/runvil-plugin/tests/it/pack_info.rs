@@ -123,7 +123,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 fn factory_of(packs: PackRegistry, fqn: &str) -> Result<Arc<dyn PackFactory>, Error> {
     let (_info, _id, factory) = packs
         .into_entries()
-        .find(|(info, _, _)| info.fqn == fqn)
+        .find(|(info, _, _)| info.fqn.as_ref() == fqn)
         .expect("the registry holds the Pack");
     factory
 }

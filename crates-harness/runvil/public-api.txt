@@ -132,6 +132,7 @@ auto runvil::model::ToolResult: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unwind
 auto runvil::packs::GlobalName: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::packs::PackId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::plugin::PackDescriptor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -269,6 +270,7 @@ derives runvil::model::ToolResult: Clone, Debug, Deserialize, Eq, PartialEq, Ser
 derives runvil::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil::packs::PackId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil::plugin::PackDescriptor: Clone, Debug
 derives runvil::plugin::PackInfo: Clone, Copy, Debug
 derives runvil::plugin::PackRegistry: Debug, Default
 derives runvil::plugin::RenderContext: Debug
@@ -306,6 +308,7 @@ impl core::convert::From<&runvil::model::ModelInvocation> for runvil::model::Inf
 impl core::convert::From<&str> for runvil::model::Effort
 impl core::convert::From<alloc::string::String> for runvil::model::Effort
 impl core::convert::From<runvil::ids::ChainId> for runvil::ids::TaskId
+impl core::convert::From<runvil::plugin::PackInfo> for runvil::plugin::PackDescriptor
 impl core::convert::From<runvil::vfs::VfsPath> for runvil::vfs::VfsPathBuf
 impl core::error::Error for runvil::Error
 impl core::error::Error for runvil::vfs::VfsError
@@ -451,7 +454,7 @@ pub fn runvil::Harness::control(&self) -> runvil::RunControl
 pub fn runvil::Harness::new(host: alloc::sync::Arc<runvil::Host>, prompt: alloc::sync::Arc<runvil::Prompt>, setup: runvil::RunSetup) -> runvil::Harness
 pub fn runvil::Host::builder(prompts: alloc::sync::Arc<dyn runvil::PromptFinder>) -> runvil::HostBuilder
 pub fn runvil::Host::help(&self, scopes: &[runvil::HelpScope<'_>]) -> core::result::Result<alloc::string::String, runvil::Error>
-pub fn runvil::Host::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackInfo>
+pub fn runvil::Host::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackDescriptor>
 pub fn runvil::Host::parse(&self, name: &str) -> core::result::Result<alloc::sync::Arc<runvil::Prompt>, runvil::Error>
 pub fn runvil::Host::parse_with(&self, finder: &dyn runvil::PromptFinder, name: &str) -> core::result::Result<alloc::sync::Arc<runvil::Prompt>, runvil::Error>
 pub fn runvil::Host::plugin_reports(&self) -> &[runvil::harness::PluginReport]
@@ -464,7 +467,7 @@ pub fn runvil::HostBuilder::with_resources(self, resources: runvil::harness::Hos
 pub fn runvil::HostBuilder::with_rust_plugin(self, install: impl core::ops::function::FnOnce(&mut runvil::plugin::PackRegistry) -> core::result::Result<(), runvil::Error> + core::marker::Send + 'static) -> runvil::HostBuilder
 pub fn runvil::PluginSet::builder() -> runvil::PluginSetBuilder
 pub fn runvil::PluginSet::help(&self, scopes: &[runvil::HelpScope<'_>]) -> core::result::Result<alloc::string::String, runvil::Error>
-pub fn runvil::PluginSet::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackInfo>
+pub fn runvil::PluginSet::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackDescriptor>
 pub fn runvil::PluginSet::plugins(&self) -> &[alloc::sync::Arc<runvil::harness::Plugin>]
 pub fn runvil::PluginSetBuilder::build(self) -> (alloc::sync::Arc<runvil::PluginSet>, alloc::vec::Vec<runvil::harness::PluginReport>)
 pub fn runvil::PluginSetBuilder::with_loaded_plugin(self, plugin: alloc::sync::Arc<runvil::harness::Plugin>) -> Self
@@ -575,7 +578,7 @@ pub fn runvil::harness::Plugin::attach(self: &alloc::sync::Arc<Self>) -> core::r
 pub fn runvil::harness::Plugin::help(&self, fqn: &str, tool: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil::Error>
 pub fn runvil::harness::Plugin::info(&self) -> runvil::harness::PluginInfo
 pub fn runvil::harness::Plugin::name(&self) -> &str
-pub fn runvil::harness::Plugin::packs(&self) -> &[runvil::plugin::PackInfo]
+pub fn runvil::harness::Plugin::packs(&self) -> &[runvil::plugin::PackDescriptor]
 pub fn runvil::harness::Plugin::source(&self) -> &runvil::harness::PluginSource
 pub fn runvil::harness::Plugin::tool_info(&self, fqn: &str, id: &runvil::packs::PackId) -> core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error>
 pub fn runvil::harness::Plugin::version(&self) -> &str
@@ -790,11 +793,11 @@ pub fn runvil::plugin::PackFactory::help(&self, id: &runvil::packs::PackId) -> c
 pub fn runvil::plugin::PackFactory::new_pack(&self, id: &runvil::packs::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
 pub fn runvil::plugin::PackFactory::tool_help(&self, id: &runvil::packs::PackId, tool: &str) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil::Error> { .. }
 pub fn runvil::plugin::PackFactory::tool_info(&self, _id: &runvil::packs::PackId) -> core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error> { .. }
-pub fn runvil::plugin::PackRegistry::insert(&mut self, info: runvil::plugin::PackInfo, factory: impl runvil::plugin::PackFactory + 'static) -> core::result::Result<(), runvil::Error>
-pub fn runvil::plugin::PackRegistry::insert_shared(&mut self, info: runvil::plugin::PackInfo, factory: alloc::sync::Arc<dyn runvil::plugin::PackFactory>) -> core::result::Result<(), runvil::Error>
-pub fn runvil::plugin::PackRegistry::insert_unavailable(&mut self, info: runvil::plugin::PackInfo, reason: runvil::Error) -> core::result::Result<(), runvil::Error>
-pub fn runvil::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil::plugin::PackInfo, runvil::packs::PackId, core::result::Result<alloc::sync::Arc<dyn runvil::plugin::PackFactory>, runvil::Error>)>
-pub fn runvil::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackInfo>
+pub fn runvil::plugin::PackRegistry::insert(&mut self, info: impl core::convert::Into<runvil::plugin::PackDescriptor>, factory: impl runvil::plugin::PackFactory + 'static) -> core::result::Result<(), runvil::Error>
+pub fn runvil::plugin::PackRegistry::insert_shared(&mut self, info: impl core::convert::Into<runvil::plugin::PackDescriptor>, factory: alloc::sync::Arc<dyn runvil::plugin::PackFactory>) -> core::result::Result<(), runvil::Error>
+pub fn runvil::plugin::PackRegistry::insert_unavailable(&mut self, info: impl core::convert::Into<runvil::plugin::PackDescriptor>, reason: runvil::Error) -> core::result::Result<(), runvil::Error>
+pub fn runvil::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil::plugin::PackDescriptor, runvil::packs::PackId, core::result::Result<alloc::sync::Arc<dyn runvil::plugin::PackFactory>, runvil::Error>)>
+pub fn runvil::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackDescriptor>
 pub fn runvil::plugin::PackRegistry::new() -> runvil::plugin::PackRegistry
 pub fn runvil::plugin::RenderContext::new(entry: &'a str, model: &'a runvil::model::ModelInfo) -> Self
 pub fn runvil::plugin::ToolContext::files(&self) -> &'a dyn runvil::plugin::ToolFiles
@@ -1535,6 +1538,10 @@ pub runvil::model::ToolDefinition::name: alloc::string::String
 pub runvil::model::ToolResult::call_id: alloc::string::String
 pub runvil::model::ToolResult::content: alloc::vec::Vec<runvil::model::ResultPart>
 pub runvil::model::ToolResult::is_error: bool
+pub runvil::plugin::PackDescriptor::description: alloc::sync::Arc<str>
+pub runvil::plugin::PackDescriptor::fqn: alloc::sync::Arc<str>
+pub runvil::plugin::PackDescriptor::help: core::option::Option<alloc::sync::Arc<str>>
+pub runvil::plugin::PackDescriptor::prelude: core::option::Option<alloc::sync::Arc<str>>
 pub runvil::plugin::PackInfo::description: &'static str
 pub runvil::plugin::PackInfo::fqn: &'static str
 pub runvil::plugin::PackInfo::help: core::option::Option<&'static str>
@@ -1770,6 +1777,7 @@ pub struct runvil::model::ToolDefinition { .. }
 pub struct runvil::model::ToolResult { .. }
 pub struct runvil::packs::GlobalName { /* private fields */ }
 pub struct runvil::packs::PackRef { /* private fields */ }
+pub struct runvil::plugin::PackDescriptor { .. }
 pub struct runvil::plugin::PackRegistry { /* private fields */ }
 pub struct runvil::plugin::ToolContext<'a> { /* private fields */ }
 pub struct runvil::prompt::Frontmatter { /* private fields */ }

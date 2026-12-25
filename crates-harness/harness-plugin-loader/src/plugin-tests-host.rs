@@ -421,8 +421,8 @@ fn boundary_lengths_refusal_precedence_and_host_table_shape_hold() {
     let fqn = format!("{}/{}", "v".repeat(64), "p".repeat(64));
     let description = packs
         .list()
-        .find(|info| info.fqn == fqn)
-        .map(|info| info.description);
+        .find(|info| info.fqn.as_ref() == fqn)
+        .map(|info| info.description.as_ref());
     assert_eq!(description, Some("d".repeat(1024).as_str()));
     assert!(scripted_counts().3);
 

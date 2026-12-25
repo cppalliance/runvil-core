@@ -38,8 +38,8 @@ fn builder() -> HostBuilder {
 
 /// The name of each of `host`'s Packs, in the order `Host::packs` lists
 /// them.
-fn fqns(host: &Host) -> Vec<&'static str> {
-    host.packs().map(|info| info.fqn).collect()
+fn fqns(host: &Host) -> Vec<&str> {
+    host.packs().map(|info| info.fqn.as_ref()).collect()
 }
 
 /// The name with the version, and the source, of the one Plugin that the
@@ -211,7 +211,8 @@ fn a_library_named_by_its_file_loads_as_one_found_in_a_directory_does() {
     let dir = scratch("a_library_named_by_its_file");
     let file = copy_fixture(&dir, "plugin");
     let from_dir = builder().with_plugin_dir(&dir).build();
-    let (found, found_packs) = (one_plugin(&from_dir), fqns(&from_dir));
+    let found = one_plugin(&from_dir);
+    let found_packs: Vec<_> = from_dir.packs().cloned().collect();
     drop(from_dir);
 
     let from_file = builder().with_plugin_file(&file).build();
@@ -221,7 +222,8 @@ fn a_library_named_by_its_file_loads_as_one_found_in_a_directory_does() {
         found,
         "the same Plugin from the same library"
     );
-    assert_eq!(fqns(&from_file), found_packs);
+    let names: Vec<_> = found_packs.iter().map(|info| info.fqn.as_ref()).collect();
+    assert_eq!(fqns(&from_file), names);
     drop(from_file);
     remove(&dir);
 }

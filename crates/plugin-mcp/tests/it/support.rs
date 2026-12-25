@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use runvil_plugin::testing::TestCall;
 use runvil_plugin::{
-    Error, OutputTrust, Pack, PackFactory, PackId, PackInfo, PackRegistry, ToolCaller, ToolId,
-    ToolOutput,
+    Error, OutputTrust, Pack, PackDescriptor, PackFactory, PackId, PackRegistry, ToolCaller,
+    ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -22,7 +22,7 @@ pub(crate) const SECRET: &str = "ghp_secret_token_value_0042";
 
 pub(crate) type Inserted = Result<Arc<dyn PackFactory>, Error>;
 
-pub(crate) fn inserted(servers: Value) -> Vec<(PackInfo, PackId, Inserted)> {
+pub(crate) fn inserted(servers: Value) -> Vec<(PackDescriptor, PackId, Inserted)> {
     let mut packs = PackRegistry::new();
     plugin_mcp::install(&mut packs, servers, Handle::current())
         .expect("a fresh registry takes the Pack");

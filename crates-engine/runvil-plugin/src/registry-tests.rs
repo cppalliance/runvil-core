@@ -89,7 +89,7 @@ fn a_new_registry_is_empty_and_lists_every_pack_in_fqn_order() {
     assert_eq!(packs.list().count(), 0, "a new registry holds no Pack");
     packs.insert(fixture("tests/zeta"), idle).unwrap();
     packs.insert(fixture("acme/alpha"), idle).unwrap();
-    let listed: Vec<&str> = packs.list().map(|info| info.fqn).collect();
+    let listed: Vec<&str> = packs.list().map(|info| info.fqn.as_ref()).collect();
     assert_eq!(listed, ["acme/alpha", "tests/zeta"]);
 }
 
@@ -140,7 +140,7 @@ fn add_refuses_a_pack_taking_a_builtins_pack_id() {
             )
         );
         assert!(
-            !packs.list().any(|info| info.fqn == fqn),
+            !packs.list().any(|info| info.fqn.as_ref() == fqn),
             "the refused {fqn} is not in the registry"
         );
     }
@@ -163,7 +163,7 @@ fn add_refuses_a_pack_taking_a_reserved_pack_id_from_any_vendor() {
             "{message}"
         );
         assert!(
-            !packs.list().any(|info| info.fqn == fqn),
+            !packs.list().any(|info| info.fqn.as_ref() == fqn),
             "the refused {fqn} is not in the registry"
         );
     }
@@ -179,14 +179,14 @@ fn add_refuses_a_pack_whose_id_another_vendor_holds_naming_the_holder() {
             message,
             format!("Pack `{second}` cannot take the Pack id web, which `{first}` holds")
         );
-        let ids: Vec<(&'static str, String)> = packs
+        let ids: Vec<(Arc<str>, String)> = packs
             .into_entries()
             .map(|(info, id, _factory)| (info.fqn, id.to_string()))
             .filter(|(_, id)| id == "web")
             .collect();
         assert_eq!(
             ids,
-            [(first, "web".to_owned())],
+            [(Arc::from(first), "web".to_owned())],
             "the first Pack inserted keeps the Pack id, its FQN's second segment"
         );
     }
@@ -232,7 +232,7 @@ fn the_registry_hands_each_packs_factory_on_with_its_pack_id() {
         )
         .unwrap();
     packs.insert(fixture("tests/idle"), idle).unwrap();
-    let made: Vec<(&'static str, PackId, Option<String>)> = packs
+    let made: Vec<(Arc<str>, PackId, Option<String>)> = packs
         .into_entries()
         .map(|(info, id, factory)| {
             let made = factory.unwrap().new_pack(&id);
@@ -243,11 +243,11 @@ fn the_registry_hands_each_packs_factory_on_with_its_pack_id() {
         made,
         [
             (
-                "acme/kit",
+                Arc::from("acme/kit"),
                 name("kit"),
                 Some("kit refuses at depth 2".to_owned())
             ),
-            ("tests/idle", name("idle"), None),
+            (Arc::from("tests/idle"), name("idle"), None),
         ],
         "each factory is the one inserted, and makes its Pack under the Pack id handed on"
     );
@@ -324,13 +324,16 @@ fn insert_unavailable_refuses_a_bad_fqn_and_a_duplicate_and_hands_on_its_reason(
         "duplicate_pack",
         "acme/kit",
     );
-    let entries: Vec<(&str, Option<String>)> = packs
+    let entries: Vec<(Arc<str>, Option<String>)> = packs
         .into_entries()
         .map(|(info, _id, factory)| (info.fqn, factory.err().map(|error| error.to_string())))
         .collect();
     assert_eq!(
         entries,
-        [("acme/kit", Some("kit takes no configuration".to_owned()))],
+        [(
+            Arc::from("acme/kit"),
+            Some("kit takes no configuration".to_owned())
+        )],
         "the Pack inserted unavailable keeps its reason"
     );
 }

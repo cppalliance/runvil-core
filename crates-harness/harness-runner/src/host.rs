@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use harness_plugin_loader::{HostResources, PluginReport};
 use runvil_engine::{Error, Prompt, PromptFinder};
-use runvil_plugin::{PackInfo, PackRegistry};
+use runvil_plugin::{PackDescriptor, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
 
 use crate::help::HelpScope;
@@ -82,7 +82,8 @@ impl Host {
     /// Every Pack of the Host, in the order of their names: each Pack
     /// its Plugins inserted, one inserted as unavailable included, and
     /// the two built-in Packs, `runvil/subagents` and `runvil/user`.
-    pub fn packs(&self) -> impl Iterator<Item = &PackInfo> {
+    /// Clone a descriptor to retain its text independently of the Host.
+    pub fn packs(&self) -> impl Iterator<Item = &PackDescriptor> {
         self.plugins.packs()
     }
 

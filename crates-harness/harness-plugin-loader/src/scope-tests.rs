@@ -122,7 +122,11 @@ fn two_hosts_four_runs_eight_packs_keep_their_own_pointers_and_resources() {
     let plugin = loaded(entry);
     let report = PluginReport::new(vec![plugin.info()], Vec::new());
     assert_eq!(
-        plugin.packs().iter().map(|p| p.fqn).collect::<Vec<_>>(),
+        plugin
+            .packs()
+            .iter()
+            .map(|p| p.fqn.as_ref())
+            .collect::<Vec<_>>(),
         [FAKE_PACK, SECOND]
     );
     let a = plugin.attach().expect("first Host");

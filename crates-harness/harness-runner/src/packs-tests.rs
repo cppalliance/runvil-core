@@ -208,14 +208,10 @@ fn make<'a>(
     )
 }
 
-fn begin(
-    host: &PackSet,
-    mut failures: BTreeMap<&'static str, String>,
-    prompt: &Prompt,
-) -> RunPacks {
+fn begin(host: &PackSet, mut failures: BTreeMap<&str, String>, prompt: &Prompt) -> RunPacks {
     let (mut made, unresolved) = make(host, prompt, false);
     for item in &mut made {
-        if let Some(reason) = failures.remove(item.info.fqn) {
+        if let Some(reason) = failures.remove(item.info.fqn.as_ref()) {
             item.pack = Err(reason);
         }
     }

@@ -312,6 +312,13 @@ async fn dropping_a_pending_run_releases_only_its_host_and_its_packs() {
     assert_eq!(set.plugins().len(), 1);
     let a = host(&set);
     let b = host(&set);
+    let retained = a
+        .packs()
+        .find(|p| p.fqn.as_ref() == "acme/left")
+        .unwrap()
+        .clone();
+    assert!(Arc::ptr_eq(&retained.fqn, &plugin.packs()[0].fqn));
+    let name = Arc::downgrade(&retained.fqn);
     let prompt = a.parse("check.md").unwrap();
     drop(original);
     drop(set);
@@ -328,6 +335,9 @@ async fn dropping_a_pending_run_releases_only_its_host_and_its_packs() {
     drop(b);
     let c = t.lock().unwrap();
     assert_eq!((c.deletes, c.ends, c.detaches, c.unloads), (4, 2, 2, 1));
+    assert_eq!(retained.fqn.as_ref(), "acme/left");
+    drop(retained);
+    assert!(name.upgrade().is_none());
 }
 
 #[tokio::test]

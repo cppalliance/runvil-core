@@ -323,3 +323,39 @@ impl fmt::Debug for PackInfo {
             .finish_non_exhaustive()
     }
 }
+
+/// Pack metadata shared by a load, its registries and their readers.
+/// Cloning a descriptor keeps the text readable after the Plugin unloads.
+#[derive(Clone)]
+pub struct PackDescriptor {
+    /// Fully qualified `vendor/name`, with the Pack id after the slash.
+    pub fqn: Arc<str>,
+    /// Optional Lua source for prompts that declare this Pack.
+    pub prelude: Option<Arc<str>>,
+    /// One line for the Pack listing.
+    pub description: Arc<str>,
+    /// Nonempty Pack notes take precedence over [`PackFactory::help`].
+    pub help: Option<Arc<str>>,
+}
+
+impl From<PackInfo> for PackDescriptor {
+    fn from(info: PackInfo) -> Self {
+        Self {
+            fqn: info.fqn.into(),
+            prelude: info.prelude.map(Arc::from),
+            description: info.description.into(),
+            help: info.help.map(Arc::from),
+        }
+    }
+}
+
+impl fmt::Debug for PackDescriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PackDescriptor")
+            .field("fqn", &self.fqn)
+            .field("description", &self.description)
+            .field("prelude", &self.prelude.is_some())
+            .field("help", &self.help.is_some())
+            .finish_non_exhaustive()
+    }
+}

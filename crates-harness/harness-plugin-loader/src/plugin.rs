@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fmt, io, mem, ptr};
 
-use runvil_plugin::{Error, ErrorCode, ErrorFact, PackId, PackInfo, PackRegistry};
+use runvil_plugin::{Error, ErrorCode, ErrorFact, PackDescriptor, PackId, PackRegistry};
 use runvil_plugin_sys::{
     PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_TOOL_TEXT, RV_OK,
     RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RvCall, RvHost, RvLoadArgs, RvPackInfo, RvPluginInfo,
@@ -589,17 +589,13 @@ unsafe fn load(
             "RV_PLUGIN_LOAD returned without describing the Plugin".to_owned(),
         ));
     };
-    // PackInfo is Copy and borrows static text. Give the validated copies
-    // that lifetime once per load, regardless of how many sets reuse them.
     let packs = mem::take(&mut session.packs)
         .into_iter()
-        .map(|(name, description, prelude)| {
-            let info = PackInfo::new(name.leak()).description(description.leak());
-            if prelude.is_empty() {
-                info
-            } else {
-                info.prelude(prelude.leak())
-            }
+        .map(|(name, description, prelude)| PackDescriptor {
+            fqn: name.into(),
+            description: description.into(),
+            prelude: (!prelude.is_empty()).then(|| prelude.into()),
+            help: None,
         })
         .collect();
     Ok(Arc::new(Plugin {
@@ -691,11 +687,14 @@ fn register(
             }
         };
         report.plugins.push(plugin.info());
-        for &info in plugin.packs() {
-            let fqn = info.fqn;
-            let factory =
-                crate::pack::EntryPackFactory::new(Arc::clone(&plugin), fqn, resources.clone());
-            if let Err(refusal) = packs.insert(info, factory) {
+        for info in plugin.packs() {
+            let fqn = info.fqn.as_ref();
+            let factory = crate::pack::EntryPackFactory::new(
+                Arc::clone(&plugin),
+                Arc::clone(&info.fqn),
+                resources.clone(),
+            );
+            if let Err(refusal) = packs.insert(info.clone(), factory) {
                 let mut error = make_load_error(
                     "pack",
                     format!(
@@ -763,7 +762,7 @@ impl PluginInfo {
 /// at.
 pub struct Plugin {
     info: PluginInfo,
-    packs: Vec<PackInfo>,
+    packs: Vec<PackDescriptor>,
     /// Its drop sends RV_PLUGIN_UNLOAD and then closes the library.
     pub(crate) instance: Instance,
     /// What the `ctx` of each tool call's waker points at. Fields drop
@@ -781,8 +780,9 @@ impl Plugin {
     }
 
     /// The validated Packs offered at load, in declaration order.
+    /// A cloned descriptor shares the text without retaining the load.
     #[must_use]
-    pub fn packs(&self) -> &[PackInfo] {
+    pub fn packs(&self) -> &[PackDescriptor] {
         &self.packs
     }
 

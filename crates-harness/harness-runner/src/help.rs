@@ -68,7 +68,7 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
     // sections) and unknown topics fail cleanly.
     let mut wants_all = false;
     let mut wants_engine = false;
-    let mut requested_packs: BTreeSet<&'static str> = BTreeSet::new();
+    let mut requested_packs: BTreeSet<&str> = BTreeSet::new();
     let mut resolved = Vec::with_capacity(effective.len());
     for &scope in effective {
         match scope {
@@ -88,7 +88,7 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
                 } else if let Some((name, body)) = find_engine_topic(topic) {
                     resolved.push(ResolvedScope::EngineTopic(name, body));
                 } else if let Some(installed) = find_pack(packs, topic) {
-                    requested_packs.insert(installed.info.fqn);
+                    requested_packs.insert(installed.info.fqn.as_ref());
                     resolved.push(ResolvedScope::Pack(installed));
                 } else if topic == "practices" {
                     resolved.push(ResolvedScope::Practices);
@@ -107,7 +107,7 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
     let mut emitted_practices = false;
     let mut emitted_engine = false;
     let mut emitted_engine_topics: BTreeSet<&'static str> = BTreeSet::new();
-    let mut emitted_packs: BTreeSet<&'static str> = BTreeSet::new();
+    let mut emitted_packs: BTreeSet<&str> = BTreeSet::new();
     let mut emitted_tools: BTreeSet<String> = BTreeSet::new();
 
     for item in resolved {
@@ -151,7 +151,7 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
                 write_engine_topic(name, body, 1, &mut out);
             }
             ResolvedScope::Pack(installed) => {
-                if wants_all || !emitted_packs.insert(installed.info.fqn) {
+                if wants_all || !emitted_packs.insert(installed.info.fqn.as_ref()) {
                     continue;
                 }
                 push_section_break(&mut out);
@@ -160,7 +160,7 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
             ResolvedScope::Tool(installed, tool) => {
                 let key = format!("{}/{}", installed.id, tool.name);
                 if wants_all
-                    || requested_packs.contains(installed.info.fqn)
+                    || requested_packs.contains(installed.info.fqn.as_ref())
                     || !emitted_tools.insert(key)
                 {
                     continue;
@@ -319,8 +319,8 @@ fn write_engine_topic(name: &str, body: &str, heading_level: u8, out: &mut Strin
 }
 
 /// A bare name in prompt frontmatter resolves under the runvil vendor.
-fn declaration_name(installed: &Installed) -> &'static str {
-    let fqn = installed.info.fqn;
+fn declaration_name(installed: &Installed) -> &str {
+    let fqn = installed.info.fqn.as_ref();
     fqn.strip_prefix("runvil/").unwrap_or(fqn)
 }
 
@@ -477,7 +477,7 @@ fn estimate_engine_bytes() -> usize {
 /// Finds an installed Pack by exact FQN (`"runvil/web"`) or Pack id (`"web"`).
 fn find_pack<'a>(packs: &'a PluginSet, topic: &str) -> Option<&'a Installed> {
     packs.packs.entries().find(|installed| {
-        installed.info.fqn == topic
+        installed.info.fqn.as_ref() == topic
             || installed
                 .info
                 .fqn
@@ -532,7 +532,7 @@ fn pack_tools(packs: &PluginSet, installed: &Installed) -> Result<Vec<ToolInfo>,
         Ok(PackBinding::Builtin) => Ok(Vec::new()),
         Ok(PackBinding::Rust(factory)) => factory.tool_info(&installed.id),
         Ok(PackBinding::Plugin(slot)) => {
-            packs.plugins()[slot.0].tool_info(installed.info.fqn, &installed.id)
+            packs.plugins()[slot.0].tool_info(&installed.info.fqn, &installed.id)
         }
     }))
     .unwrap_or_else(|_| {
@@ -544,9 +544,9 @@ fn pack_tools(packs: &PluginSet, installed: &Installed) -> Result<Vec<ToolInfo>,
 }
 
 /// An empty tool name requests general Pack prose.
-fn pack_help(packs: &PluginSet, installed: &Installed, tool: &str) -> Option<Cow<'static, str>> {
+fn pack_help<'a>(packs: &PluginSet, installed: &'a Installed, tool: &str) -> Option<Cow<'a, str>> {
     if tool.is_empty()
-        && let Some(help) = installed.info.help
+        && let Some(help) = installed.info.help.as_deref()
         && !help.is_empty()
     {
         return Some(Cow::Borrowed(help));
@@ -557,7 +557,7 @@ fn pack_help(packs: &PluginSet, installed: &Installed, tool: &str) -> Option<Cow
         PackBinding::Rust(factory) if tool.is_empty() => factory.help(&installed.id),
         PackBinding::Rust(factory) => factory.tool_help(&installed.id, tool),
         PackBinding::Plugin(slot) => packs.plugins()[slot.0]
-            .help(installed.info.fqn, tool)
+            .help(&installed.info.fqn, tool)
             .map(|notes| notes.map(Cow::Owned)),
     })) {
         Ok(Ok(Some(text))) if !text.is_empty() => Some(text),
@@ -696,6 +696,20 @@ mod tests {
             .with_rust_plugin(move |packs| packs.insert(info, DemoFactory))
             .build()
             .0
+    }
+
+    #[test]
+    fn descriptor_help_overrides_factory_pack_notes_only_when_nonempty() {
+        for notes in ["# Declared notes", ""] {
+            let info = PackInfo::new("acme/demo").help(notes);
+            let (set, _) = PluginSet::builder()
+                .with_rust_plugin(move |packs| packs.insert(info, DemoFactory))
+                .build();
+            let text = set.help(&[HelpScope::from("demo")]).unwrap();
+            assert_eq!(text.contains("Declared notes"), !notes.is_empty());
+            assert_eq!(text.contains("Demo Prelude"), notes.is_empty());
+            assert!(text.contains("Returns the exact input string."));
+        }
     }
 
     #[test]

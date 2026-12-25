@@ -48,7 +48,7 @@ fn the_fixture_is_loaded_invoked_unloaded_once_and_closed() {
     );
     let inserted: Vec<(&str, &str)> = packs
         .list()
-        .map(|info| (info.fqn, info.description))
+        .map(|info| (info.fqn.as_ref(), info.description.as_ref()))
         .collect();
     assert_eq!(
         inserted,

@@ -50,7 +50,7 @@ fn a_plugins_pack_goes_into_the_registry_and_makes_instances_with_tools_and_flag
     assert_eq!(plugin.name(), "fake");
     let listed: Vec<(&str, &str)> = packs
         .list()
-        .map(|info| (info.fqn, info.description))
+        .map(|info| (info.fqn.as_ref(), info.description.as_ref()))
         .collect();
     assert_eq!(listed, [(FAKE_PACK, "A fake Pack")]);
 
@@ -144,7 +144,7 @@ fn pack_instances_keep_plugin_loaded_delete_once_with_pointer_and_unload_last() 
     assert_eq!(kept::UNLOADS.load(Ordering::SeqCst), 0);
     let (_info, id, factory) = packs
         .into_entries()
-        .find(|(info, _, _)| info.fqn == FAKE_PACK)
+        .find(|(info, _, _)| info.fqn.as_ref() == FAKE_PACK)
         .expect("the Plugin inserted its Pack");
     let factory = factory.expect("the Pack is usable");
     let first = factory.new_pack(&id).expect("the first run's instance");

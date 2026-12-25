@@ -35,8 +35,9 @@
 //! refuses a Pack whose Pack id another Pack holds, whatever the vendor
 //! of either, and a Pack that takes the Pack id of a built-in.
 //!
-//! Each Pack is a [`PackInfo`], built with [`PackInfo::new`]: its FQN, an
-//! optional Lua prelude, and a one-line description. Its [`PackFactory`]
+//! A Rust Plugin declares a Pack with [`PackInfo::new`]. The registry
+//! converts the declaration into a [`PackDescriptor`] that shares the
+//! Pack's name, description, Lua source and help text. Its [`PackFactory`]
 //! makes each run's [`Pack`] instance: the Harness calls
 //! [`PackFactory::new_pack`] for each Pack a run holds, and the instance
 //! drops when the run ends. [`Pack::call`] performs one tool call with the
@@ -130,7 +131,7 @@ mod registry;
 pub mod testing;
 
 pub use context::{RenderContext, ToolContext, ToolFiles};
-pub use pack::{Pack, PackFactory, PackInfo};
+pub use pack::{Pack, PackDescriptor, PackFactory, PackInfo};
 pub use registry::PackRegistry;
 
 pub use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, SourceLoc};

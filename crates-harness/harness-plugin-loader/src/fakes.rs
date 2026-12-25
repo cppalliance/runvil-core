@@ -411,7 +411,7 @@ pub(crate) fn new_pack(entry: PluginEntry) -> Result<Arc<dyn Pack>, Error> {
     drop(insert_into(&mut packs, entry, &HostResources::new()).expect("the Plugin loads"));
     let (_info, id, factory) = packs
         .into_entries()
-        .find(|(info, _, _)| info.fqn == FAKE_PACK)
+        .find(|(info, _, _)| info.fqn.as_ref() == FAKE_PACK)
         .expect("the Plugin inserted its Pack");
     factory.expect("the Pack is usable").new_pack(&id)
 }

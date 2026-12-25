@@ -77,8 +77,8 @@ fn builder() -> HostBuilder {
     Host::builder(Arc::new(PromptSet::new()))
 }
 
-fn fqns(host: &Host) -> Vec<&'static str> {
-    host.packs().map(|info| info.fqn).collect()
+fn fqns(host: &Host) -> Vec<&str> {
+    host.packs().map(|info| info.fqn.as_ref()).collect()
 }
 
 fn missing_prompt(name: &str) -> Error {
