@@ -30,13 +30,12 @@
 //! launcher sends its main chain messages and steers it through the
 //! [`RunControl`] it took from `Harness::control` before the run started.
 //!
-//! Every run gets a record and ends with its result: the final text, or
-//! the error that ended it, where a cancel is the error whose code is
-//! `canceled`. The record begins before anything else, so a run canceled
-//! before it starts, or one whose model cannot be resolved, is recorded
-//! too. The only error [`Harness::run`] returns is a `RecorderFailed`
-//! refusal: a recorder that refuses a write, or a resumed run whose stops
-//! differ from the ones its setup gave it. A prompt that fails to parse
+//! History can refuse startup before recording begins. Once the recorder
+//! opens the run, early cancellation and model lookup failures count as
+//! run results, just like final text or an error from the prompt.
+//! A recorder or history refusal or a mismatch with the setup's stop
+//! notes can interrupt recording. These return `RecorderFailed`, the
+//! only error [`Harness::run`] returns. A prompt that fails to parse
 //! is the caller's error from [`Host::parse`] and leaves no run record.
 //!
 //! The crate's `run-prompt` example runs one prompt from start to end.

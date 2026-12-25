@@ -251,6 +251,71 @@ fn a_waiter_re_polled_with_a_new_waker_is_woken_through_the_new_waker_only() {
 }
 
 #[test]
+fn a_child_waiter_can_be_woken_by_both_cancels_before_its_next_poll() {
+    let parent = CancelHandle::new();
+    let child = parent.child();
+    let counter = Arc::new(Counter::default());
+    let waker = Waker::from(Arc::clone(&counter));
+    let mut cx = Context::from_waker(&waker);
+    let mut waiting = pin!(child.canceled());
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+    child.cancel();
+    parent.cancel();
+    assert_eq!(counter.wakes(), 2);
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(()));
+}
+
+struct CancelOnDrop(CancelHandle);
+
+impl Wake for CancelOnDrop {
+    fn wake(self: Arc<Self>) {
+        panic!("the removed waker must not receive the cancellation");
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        // Skip reentry on a locked node so a regression fails instead of hanging.
+        if self.0.inner.wakers.try_lock().is_ok() {
+            self.0.cancel();
+        }
+    }
+}
+
+#[test]
+fn replacing_a_waker_can_cancel_during_registration() {
+    let handle = CancelHandle::new();
+    let waker = Waker::from(Arc::new(CancelOnDrop(handle.clone())));
+    let mut waiting = pin!(handle.canceled());
+    assert!(
+        waiting
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    let counter = Arc::new(Counter::default());
+    let next = Waker::from(Arc::clone(&counter));
+    assert!(waiting.poll(&mut Context::from_waker(&next)).is_ready());
+    assert_eq!(counter.wakes(), 1);
+}
+
+#[test]
+fn removing_a_waker_can_cancel_the_same_handle() {
+    let handle = CancelHandle::new();
+    let waker = Waker::from(Arc::new(CancelOnDrop(handle.clone())));
+    let mut waiting = handle.canceled();
+    assert!(
+        Pin::new(&mut waiting)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    drop(waker);
+    drop(waiting);
+    assert!(handle.is_canceled());
+}
+
+#[test]
 fn a_waiter_on_a_canceled_handle_is_ready_at_its_first_poll() {
     let handle = CancelHandle::new();
     handle.cancel();

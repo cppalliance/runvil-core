@@ -92,7 +92,8 @@
 //! step's effects start the loop steps again instead of awaiting an
 //! answer. A Vfs effect is never in flight at a cancel or a stop: it is
 //! answered before the loop waits again. A drop is an answer, recorded
-//! like any other, so every effect record has exactly one answer record.
+//! like any other, so a completed run records one answer per effect.
+//! A refusal or interruption can leave a recorded effect unanswered.
 //! Tool calls beyond the setup's cap wait unstarted, oldest first, so none
 //! starves, and a cancel, a stop, or a withdrawal reaches them by the same
 //! reach as the effects in flight. Chat, render, and timer effects never
@@ -1005,6 +1006,7 @@ impl Driver<'_> {
                 ..
             } => {
                 let source = self.setup.broker.clone();
+                let cancel = self.control.cancel.clone();
                 let model = binding.id().clone();
                 // An Infer round uses only the finished reply, so it gets None.
                 let on_event: Option<EventSink> = match (&self.setup.streaming, round.origin) {
@@ -1020,11 +1022,21 @@ impl Driver<'_> {
                 };
                 // Dispatch polls this only after history releases and binds the round.
                 let round = async move {
-                    let request = InferenceRequest::from_binding(&binding, messages, &tools)?;
-                    let broker = source.resolve(request.model()).await?;
-                    broker.infer(request, on_event).await.map(Box::new)
+                    let request = match InferenceRequest::from_binding(&binding, messages, &tools) {
+                        Ok(request) => request,
+                        Err(error) => return EffectAnswer::Chat(Err(error)),
+                    };
+                    let broker = source.resolve(request.model()).await;
+                    // The resolver can cancel in the same poll that returns the broker.
+                    if cancel.is_canceled() {
+                        return EffectAnswer::Dropped;
+                    }
+                    EffectAnswer::Chat(match broker {
+                        Ok(broker) => broker.infer(request, on_event).await.map(Box::new),
+                        Err(error) => Err(error),
+                    })
                 };
-                (Target::Chat(model), Box::pin(round.map(EffectAnswer::Chat)))
+                (Target::Chat(model), Box::pin(round))
             }
             Effect::Render {
                 entry,

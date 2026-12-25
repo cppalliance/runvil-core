@@ -28,11 +28,11 @@
 //! answer to the run's recorder, and ends the run there with its result,
 //! the final text or the error that ended it, all inside the one future
 //! [`Harness::run`] returns. A cancel is
-//! the error whose code is `canceled`. A recorder
-//! that refuses a write and a resumed run whose stops differ from the
-//! ones its setup gave it are the only ways a run ends without a recorded
-//! result, and either refusal, a `RecorderFailed` error, is the only error
-//! [`Harness::run`] returns. A prompt that fails to parse is its caller's
+//! the error whose code is `canceled`. A recorder or history refusal
+//! or a mismatch with the setup's stop notes returns `RecorderFailed`,
+//! the only error [`Harness::run`] returns. History can refuse startup
+//! before recording begins or interrupt an open recording.
+//! A prompt that fails to parse is its caller's
 //! error and leaves no run record.
 //!
 //! ## Invariants
@@ -70,8 +70,8 @@
 //!   the answers of the effects it drops, and each sent message's
 //!   `InboxMessage` event as the loop delivers it, after the events of
 //!   the answers resumed before it and before the step that applies it.
-//!   Every effect record has exactly one answer record; a dropped
-//!   effect's answer is `Dropped`.
+//!   A completed run records one answer per effect, including `Dropped`.
+//!   An interruption can leave effects unanswered.
 //! - The loop never reads an event to decide anything; control comes
 //!   from the run's own word (`Step` and the effects it withdraws), the
 //!   cancel flag, the Host's stop, the messages the Host sends, and the

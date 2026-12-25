@@ -1,7 +1,7 @@
 //! The recorder seam: where the Harness writes a run's history, and the
 //! values it writes.
 //!
-//! The Harness hands a [`RunRecorder`] each run's start, then every
+//! Once history accepts startup, the Harness hands a [`RunRecorder`] the start, then every
 //! effect, answer, and event in effect-loop order, with a note of each
 //! stop the loop acts on, then its end. The
 //! Host supplies the recorder, so the Harness holds no database and no
@@ -72,16 +72,15 @@ pub(crate) fn refused(run: RunId, mut error: Error) -> Error {
 
 /// The storage that the Harness writes each run's history to.
 ///
-/// For each run, the Harness calls [`begin_run`](Self::begin_run) once,
+/// History can refuse startup before the first recorder call.
+/// Otherwise the Harness calls [`begin_run`](Self::begin_run) once,
 /// then [`append`](Self::append) for the record of every effect and
 /// answer, [`append_event`](Self::append_event) for every event, and
 /// [`record_stop`](Self::record_stop) for every stop the loop acts on,
-/// then [`end_run`](Self::end_run) once, unless the run is refused: a
-/// write the recorder refused, or a resumed run whose stops differ from
-/// `RunSetup::stops`. The recorder issues each run's [`RunId`]. If a
-/// write returns an error, the Harness stops the run it belongs to and
-/// hands the error on as a `RecorderFailed` refusal, whatever code the
-/// recorder gave it.
+/// then [`end_run`](Self::end_run) once on completion. A recorder or
+/// history refusal or a mismatch with `RunSetup::stops` stops further
+/// calls and returns `RecorderFailed`. The error includes the [`RunId`]
+/// if `begin_run` succeeded.
 ///
 /// Each method returns a [`BoxFuture`] that can be sent between threads
 /// and borrows the recorder.
@@ -145,9 +144,8 @@ pub trait RunRecorder: Send + Sync {
 
     /// Closes a run with its result: the run's final text, or the error
     /// that ended it, where a cancel is the error whose code is
-    /// `canceled`. The Harness calls it once for each run it began, unless
-    /// the run is refused: a write the recorder refused, or a resumed run
-    /// whose stops differ from `RunSetup::stops`.
+    /// `canceled`. The Harness calls it once on completion. A refusal
+    /// before completion or a dropped run future can leave the run open.
     ///
     /// # Errors
     ///

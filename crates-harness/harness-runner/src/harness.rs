@@ -388,9 +388,8 @@ pub struct RunReport {
 }
 
 /// The failure that stops a run before `Harness::run` can record its
-/// result: the recorder refused a write for run `run`, or refused to
-/// begin it when `run` is `None`, or a resumed run's stops differ from
-/// [`RunSetup::stops`].
+/// result: the recorder or history refused the run, or a resumed run's
+/// stops differ from [`RunSetup::stops`].
 ///
 /// It is `RecorderFailed`, with the refusal after `the run could not be
 /// recorded: ` in its message, the refusal's facts, the refusal's prose
@@ -465,9 +464,9 @@ impl Harness {
     /// its Host canceled that ends with the `canceled` error is not refused
     /// for the notes it left. Either way the code is `RecorderFailed`, and
     /// the run is not recorded to its end. Its message holds the refusal
-    /// after `the run could not be recorded: `, and its `Run` fact is the
-    /// run the recorder issued, absent when the recorder refused to begin
-    /// the run.
+    /// after `the run could not be recorded: `. The `Run` fact appears
+    /// only after the recorder issues an id. History can refuse startup
+    /// before the Harness even asks the recorder to begin.
     pub async fn run(self) -> Result<RunReport, Error> {
         Box::pin(self.run_to_end()).await
     }
@@ -724,10 +723,16 @@ mod startup_tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum RefuseAt {
+        Start,
+        Prepared,
+    }
+
     struct Startup {
         recorder: Arc<MemoryRecorder>,
         prepared: OnceLock<Value>,
-        reject: bool,
+        reject: Option<RefuseAt>,
     }
 
     const SEED: RunSeed = RunSeed::from_bytes([23; 32]);
@@ -741,6 +746,9 @@ mod startup_tests {
         ) -> Result<Option<Timestamp>, Error> {
             assert_eq!(prompt.file(), "demo");
             assert!(self.recorder.meta(RunId::from_raw(1)).is_none());
+            if matches!(self.reject, Some(RefuseAt::Start)) {
+                return Err(Error::from_text(ErrorCode::RecorderFailed, "start refused"));
+            }
             setup.seed = Some(SEED);
             setup.has_user = true;
             Ok(Some(Timestamp::UNIX_EPOCH))
@@ -768,7 +776,7 @@ mod startup_tests {
                 assert_eq!(models.0[&ModelRole::Default], models.1.models()[0]);
                 assert_eq!(models.1.models()[0].id().server(), "saved");
                 self.prepared.set(packs).unwrap();
-                if self.reject {
+                if matches!(self.reject, Some(RefuseAt::Prepared)) {
                     return Err(Error::from_text(ErrorCode::RecorderFailed, "Pack mismatch"));
                 }
                 Ok(())
@@ -808,7 +816,7 @@ mod startup_tests {
                       ## Only\n\n```lua\nreturn 'done'\n```\n";
         let host = Host::builder(FindTextPrompt::new("demo", source)).build();
         let prompt = host.parse("demo").unwrap();
-        for reject in [false, true] {
+        for reject in [None, Some(RefuseAt::Start), Some(RefuseAt::Prepared)] {
             let startup = Arc::new(Startup {
                 recorder: Arc::new(MemoryRecorder::new()),
                 prepared: OnceLock::new(),
@@ -826,6 +834,14 @@ mod startup_tests {
             let result = Harness::new(host.clone(), prompt.clone(), setup)
                 .run()
                 .await;
+            if matches!(reject, Some(RefuseAt::Start)) {
+                let error = result.unwrap_err();
+                assert_eq!(error.code, ErrorCode::RecorderFailed);
+                assert!(!error.facts.contains_key(&ErrorFact::Run));
+                assert!(startup.recorder.meta(RunId::from_raw(1)).is_none());
+                assert!(startup.prepared.get().is_none());
+                continue;
+            }
             let manifest = startup.prepared.get().unwrap();
             assert!(
                 manifest["roster"]
@@ -834,7 +850,7 @@ mod startup_tests {
                     .iter()
                     .any(|pack| pack["id"] == "user" && pack["available"] == true)
             );
-            if reject {
+            if reject.is_some() {
                 let error = result.unwrap_err();
                 assert_eq!(error.code, ErrorCode::RecorderFailed);
                 assert_eq!(error.facts[&ErrorFact::Run], 1);

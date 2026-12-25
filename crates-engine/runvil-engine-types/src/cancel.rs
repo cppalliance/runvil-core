@@ -66,8 +66,7 @@ struct Node {
     /// The wakers of the [`Canceled`] futures waiting on this node or on
     /// a descendant, one per waiter key: a waiter registers on every node
     /// up its chain, since a cancel anywhere on the chain completes it,
-    /// and a node holds wakers (never handles), so the tree still has no
-    /// reference cycles. Drained by the cancel that fires them; a waiter
+    /// and a waker may itself own a handle. A cancel drains this node; a waiter
     /// dropped first removes its own entries.
     wakers: Mutex<Vec<(u64, Waker)>>,
 }
@@ -91,31 +90,30 @@ impl Node {
         }
     }
 
-    /// Registers `waker` for waiter `key`, replacing that waiter's earlier
-    /// waker unless the two wake the same task, so a future polled many
-    /// times leaves one entry and is woken through its latest waker.
+    /// Registers the latest `waker` for waiter `key`.
     ///
     /// Entries are keyed by waiter rather than deduplicated by
     /// `will_wake`: two waiters polled by one task hand in equivalent
     /// wakers, and dropping one must not remove the entry the other needs.
     fn register(&self, key: u64, waker: &Waker) {
+        // Clone and drop can reenter this node. Declare the spare first
+        // so the guard drops before the waker we swap out.
+        let mut spare = waker.clone();
         let mut wakers = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
         match wakers.iter_mut().find(|(known, _)| *known == key) {
-            Some((_, known)) => {
-                if !known.will_wake(waker) {
-                    known.clone_from(waker);
-                }
-            }
-            None => wakers.push((key, waker.clone())),
+            Some((_, known)) => std::mem::swap(known, &mut spare),
+            None => wakers.push((key, spare)),
         }
     }
 
     /// Removes waiter `key`'s entry; a no-op once a cancel drained it.
     fn deregister(&self, key: u64) {
-        self.wakers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(known, _)| *known != key);
+        let mut wakers = self.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = wakers.iter().position(|(known, _)| *known == key) {
+            let removed = wakers.remove(index);
+            drop(wakers);
+            drop(removed);
+        }
     }
 }
 
@@ -123,8 +121,8 @@ impl Node {
 ///
 /// Returned by [`CancelHandle::canceled`]. The future is `Unpin` and owns
 /// its handle, so the caller can hold it across awaits or select over it
-/// alongside other event sources. It waits for as long as the cancel takes,
-/// and the cancel that sets the flag is its one wake-up.
+/// alongside other event sources. Each registered node can wake the waiter:
+/// canceling a child and its parent can wake it twice before the next poll.
 #[derive(Debug)]
 #[must_use = "futures do nothing unless polled"]
 pub struct Canceled {

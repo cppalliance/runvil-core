@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
@@ -630,6 +630,7 @@ impl InferenceBroker for RoundBroker {
 enum Lookup {
     Return,
     Refuse,
+    Cancel(OnceLock<RunControl>),
     Hold(tokio::sync::Notify),
 }
 
@@ -652,6 +653,10 @@ impl LiveServices for Resolver {
             match &self.lookup {
                 Lookup::Return => Ok(self.broker.clone() as Arc<dyn InferenceBroker>),
                 Lookup::Refuse => Err(Error::from_text(ErrorCode::Unavailable, "lookup refused")),
+                Lookup::Cancel(control) => {
+                    control.get().unwrap().cancel();
+                    Ok(self.broker.clone() as Arc<dyn InferenceBroker>)
+                }
                 Lookup::Hold(entered) => {
                     entered.notify_one();
                     std::future::pending().await
@@ -774,6 +779,28 @@ async fn resolution_failure_answers_the_round_before_inference() {
     );
     assert_eq!(*resolver.lookups.lock().unwrap(), [archived_model()]);
     assert!(resolver.broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_in_the_poll_that_returns_the_broker_drops_the_round() {
+    let resolver = Resolver::new(Replay::Live, Lookup::Cancel(OnceLock::new()));
+    let harness = resolver.harness();
+    let Lookup::Cancel(control) = &resolver.lookup else {
+        unreachable!()
+    };
+    control.set(harness.control()).unwrap();
+    let report = harness.run().await.unwrap();
+    assert!(report.result.unwrap_err().is_canceled());
+    assert_eq!(*resolver.lookups.lock().unwrap(), [archived_model()]);
+    assert!(resolver.broker.calls.lock().unwrap().is_empty());
+    let records = resolver.history.recorder.records(report.run_id);
+    let mut effects = records.iter().filter(|r| r.kind == RecordKind::Effect);
+    let mut answers = records.iter().filter(|r| r.kind == RecordKind::Answer);
+    let effect = effects.next().unwrap();
+    let answer = answers.next().unwrap();
+    assert_eq!(answer.effect_id, effect.effect_id);
+    assert_eq!(answer.payload, EffectAnswer::Dropped.record());
+    assert!(effects.next().is_none() && answers.next().is_none());
 }
 
 #[tokio::test]

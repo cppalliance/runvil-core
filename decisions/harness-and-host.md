@@ -220,7 +220,7 @@ On restoration the Harness uses the saved catalog and role map instead of callin
 
 Once history permits live work and binds the round's exact `ModelId`, the Harness awaits `LiveServices::resolve_broker` for that ID. The Host checks the deployment, resolves credentials and returns the `Arc<dyn InferenceBroker>` that will answer this request. Concurrent rounds can share initialization without depending on which request runs first.
 
-Lookup and inference belong to the same cancelable round. A failed lookup answers the round with the error. Canceling during lookup prevents dispatch. A ready broker bypasses lookup.
+Lookup and inference belong to the same cancelable round. The Harness checks cancellation again when lookup returns. Even if the resolver cancels and returns a broker in the same poll, the Harness answers `Dropped` and skips inference. Otherwise a failed lookup answers the round with the error. A ready broker bypasses lookup.
 
 ### `OfflineBroker` is the stock broker of a Host that runs prompts without a model
 
@@ -286,6 +286,8 @@ Both helpers register `runvil/web-search` once per `HostResources`. The search t
 `begin_run` returns a `RunId`, `append` adds the record of one effect or one answer, `append_event` adds the record of one event, `record_stop` notes a stop the loop acts on, and `end_run` closes the run.
 The Host chooses the storage: `MemoryRecorder` stores runs in memory, and Workshop's recorder writes a Turso database.
 Calls for different runs may overlap, so each recorder locks its own state.
+
+History checks startup before `begin_run`. A refusal there skips the recorder. The Harness stops calling the recorder if history or the recorder refuses the run or the saved stops differ. It returns `RecorderFailed` with the run id if the recorder issued one. Only a run that reaches completion calls `end_run`.
 
 A Host sees a run's events through its recorder: `append_event` is the one call in which the Harness passes an event to the Host. The call hands over the event's record and the event itself. Its default stores the record through `append`, so a recorder that only stores a run implements `append` and leaves `append_event` as it is. A recorder that wraps another recorder passes the call on to the `append_event` of that recorder.
 
@@ -383,6 +385,8 @@ Breakpoints match live records only. A match inside a tool call, a file operatio
 `cancel` sets the run's `CancelHandle`. The loop answers every effect `Dropped`, including calls that survive stops and calls that wait for a slot, and steps the run to `Step::Done`. The Engine reads the same flag, and its `pcall` raises a caught error again while the flag is set, because a cancel is the only way to stop a runaway loop.
 
 `CancelHandle::child()` returns a handle that its parent also cancels. A caller of the Engine can give each of several runs a child of one parent, so that one cancel of the parent ends them all. The Harness creates one handle for each run. Every task of a run shares the run's handle, so the handle cancels the run as a whole, and the owner of a single task stops it with `tasks.cancel`.
+
+Each waiter on `CancelHandle::canceled()` registers separately on the handle and each ancestor before checking the flag. Canceling both a child and its parent can wake the same waiter twice before its next poll. The flag stays set.
 
 ### `PluginSet::help` works before a Host attaches
 
