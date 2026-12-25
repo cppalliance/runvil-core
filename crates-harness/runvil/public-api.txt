@@ -16,7 +16,7 @@
 #[non_exhaustive] pub struct runvil::ToolId(/* private fields */)
 #[non_exhaustive] pub struct runvil::ToolOutput { /* private fields */ }
 #[non_exhaustive] pub struct runvil::effect::PackToolSets<T> { .. }
-#[non_exhaustive] pub struct runvil::effect::ToolCallOrigin { .. }
+#[non_exhaustive] pub struct runvil::effect::ToolCallOrigin { /* private fields */ }
 #[non_exhaustive] pub struct runvil::ids::Provenance { .. }
 #[non_exhaustive] pub struct runvil::metrics::ToolCallEvent { .. }
 #[non_exhaustive] pub struct runvil::packs::PackId(/* private fields */)
@@ -552,9 +552,11 @@ pub fn runvil::effect::Effect::record(&self) -> serde_json::value::Value
 pub fn runvil::effect::EffectAnswer::record(&self) -> serde_json::value::Value
 pub fn runvil::effect::PackToolSets::new(pack: runvil::packs::PackId, static_set: alloc::vec::Vec<T>, dynamic_set: alloc::vec::Vec<T>) -> runvil::effect::PackToolSets<T>
 pub fn runvil::effect::Round::new(id: runvil::ids::RoundId, origin: runvil::event::ReplyOrigin) -> runvil::effect::Round
+pub fn runvil::effect::ToolCallOrigin::caller(&self) -> runvil::effect::ToolCaller
+pub fn runvil::effect::ToolCallOrigin::model(&self) -> core::option::Option<&str>
 pub fn runvil::effect::ToolCallOrigin::new(section: impl core::convert::Into<alloc::string::String>, caller: runvil::effect::ToolCaller) -> runvil::effect::ToolCallOrigin
 pub fn runvil::effect::ToolCallOrigin::with_entry(self, entry: impl core::convert::Into<alloc::string::String>) -> runvil::effect::ToolCallOrigin
-pub fn runvil::effect::ToolCallOrigin::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> runvil::effect::ToolCallOrigin
+pub fn runvil::effect::ToolCallOrigin::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil::Error>
 pub fn runvil::effect::VfsReceipt::of(outcome: &runvil::vfs::VfsOutcome) -> runvil::effect::VfsReceipt
 pub fn runvil::event::Event::provenance(&self) -> &runvil::ids::Provenance
 pub fn runvil::event::Event::section(&self) -> &str
@@ -808,7 +810,7 @@ pub fn runvil::plugin::ToolContext::model(&self) -> core::option::Option<&'a run
 pub fn runvil::plugin::ToolContext::new(tool: &'a runvil::ToolId, origin: &'a runvil::effect::ToolCallOrigin, files: &'a dyn runvil::plugin::ToolFiles) -> Self
 pub fn runvil::plugin::ToolContext::origin(&self) -> &'a runvil::effect::ToolCallOrigin
 pub fn runvil::plugin::ToolContext::tool(&self) -> &'a runvil::ToolId
-pub fn runvil::plugin::ToolContext::with_model(self, model: &'a runvil::model::ModelInfo) -> Self
+pub fn runvil::plugin::ToolContext::with_model(self, model: &'a runvil::model::ModelInfo) -> core::result::Result<Self, runvil::Error>
 pub fn runvil::plugin::ToolFiles::request(&self, op: runvil::vfs::VfsOp) -> runvil::BoxFuture<'_, core::result::Result<runvil::vfs::VfsOutcome, runvil::vfs::VfsError>>
 pub fn runvil::prompt::Frontmatter::description(&self) -> &str
 pub fn runvil::prompt::Frontmatter::max_tool_iterations(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
@@ -1088,9 +1090,7 @@ pub runvil::effect::PackToolSets::pack: runvil::packs::PackId
 pub runvil::effect::PackToolSets::static_set: alloc::vec::Vec<T>
 pub runvil::effect::Round::id: runvil::ids::RoundId
 pub runvil::effect::Round::origin: runvil::event::ReplyOrigin
-pub runvil::effect::ToolCallOrigin::caller: runvil::effect::ToolCaller
 pub runvil::effect::ToolCallOrigin::entry: core::option::Option<alloc::string::String>
-pub runvil::effect::ToolCallOrigin::model: core::option::Option<alloc::string::String>
 pub runvil::effect::ToolCallOrigin::section: alloc::string::String
 pub runvil::effect::ToolCaller::Model
 pub runvil::effect::ToolCaller::Script

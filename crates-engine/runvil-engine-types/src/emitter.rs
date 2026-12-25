@@ -283,11 +283,11 @@ impl Emitter {
         });
     }
 
-    /// Reports the result of one dispatched tool call. `tool` is the tool
-    /// `alias` resolved to. `vendor` is the vendor of the Pack that
-    /// answered it, or `None` for an adhoc tool or when the caller reported
-    /// none. The event records `trust` as its `trusted` flag: `true` only
-    /// for [`OutputTrust::Trusted`].
+    /// Reports the result of one dispatched tool call. `tool_call_id` is
+    /// empty for a script call. `tool` is the tool `alias` resolved to.
+    /// Pass `runvil` for discovery tools and the Pack's roster vendor
+    /// when known for other tools. The event records `trusted` as `true`
+    /// only for [`OutputTrust::Trusted`].
     pub fn tool_result(
         &self,
         section: &str,

@@ -4,6 +4,7 @@
 //! it, which the section's message list recorded when the round was sent.
 //! A script call names no model.
 
+use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::{one_section, prompt};
 
 use super::fixtures::echo_tool;
@@ -46,7 +47,7 @@ fn origins(rig: &RigTrace) -> Vec<ToolCallOrigin> {
 fn models(rig: &RigTrace) -> Vec<Option<String>> {
     origins(rig)
         .into_iter()
-        .map(|origin| origin.model)
+        .map(|origin| origin.model().map(str::to_owned))
         .collect()
 }
 
@@ -94,12 +95,23 @@ fn a_model_calls_origin_names_its_rounds_model_and_a_script_calls_names_none() {
         ],
     );
     assert_eq!(rig.trace().text(), "echoed: script");
+    let ids: Vec<_> = rig
+        .trace()
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["call_1", ""], "only the model supplies a call id");
     assert_eq!(
         origins(&rig),
         vec![
             ToolCallOrigin::new("Only", ToolCaller::Model)
                 .with_entry("0.0")
-                .with_model(loop_model_name("default")),
+                .with_model(loop_model_name("default"))
+                .unwrap(),
             script_call("Only", "0.0"),
         ],
         "the model call names its round's model, and the script call after that round names none"

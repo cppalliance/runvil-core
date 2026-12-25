@@ -321,7 +321,7 @@ impl<'a> Steps<'a> {
         // comes to be gives no slot back.
         let resources = pack.run.resources.text();
         let origin = cx.origin();
-        let (caller, model) = match origin.caller {
+        let (caller, model) = match origin.caller() {
             ToolCaller::Script => (RV_CALLER_SCRIPT, String::new()),
             _ => (
                 RV_CALLER_MODEL,

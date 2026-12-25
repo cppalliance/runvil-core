@@ -364,7 +364,8 @@ fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
         args: json!({"answer": 9}),
         origin: ToolCallOrigin::new("Ask", ToolCaller::Model)
             .with_entry("begin")
-            .with_model("shared"),
+            .with_model("shared")
+            .unwrap(),
         model: Some(model()),
         survives_stop: true,
     };

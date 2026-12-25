@@ -82,7 +82,7 @@ impl Pack for Record {
             let stored = files.request(exists).await.map_err(refused)?;
             Ok(ToolOutput::trusted(format!(
                 "{:?}|{}",
-                cx.origin().caller,
+                cx.origin().caller(),
                 stored == VfsOutcome::Bool(true)
             )))
         })

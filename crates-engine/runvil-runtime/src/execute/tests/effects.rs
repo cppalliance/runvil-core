@@ -109,7 +109,9 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
             tool: ToolId::parse("tools/echo").expect("a valid id"),
             alias: "echo".to_owned(),
             args: json!({ "value": "hi" }),
-            origin: origin("Only", "0.0", ToolCaller::Model).with_model(loop_model_name("default")),
+            origin: origin("Only", "0.0", ToolCaller::Model)
+                .with_model(loop_model_name("default"))
+                .unwrap(),
         },
         "the model's call is one tool_call effect naming the bound identity and the model"
     );

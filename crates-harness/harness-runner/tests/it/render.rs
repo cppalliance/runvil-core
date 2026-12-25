@@ -190,15 +190,15 @@ impl Pack for RenderPack {
         let origin = cx.origin();
         assert_eq!(
             cx.model().map(|model| model.id().name()),
-            origin.model.as_deref(),
+            origin.model(),
             "the call's model info matches the origin's model name"
         );
         self.seen.calls.lock().unwrap().push(Called {
             tool: cx.tool().to_string(),
             entry: origin.entry.clone(),
-            model: origin.model.clone(),
+            model: origin.model().map(str::to_owned),
         });
-        let model = origin.model.clone().unwrap_or_default();
+        let model = origin.model().unwrap_or_default().to_owned();
         let value = args["value"].as_str().unwrap_or_default();
         let text = format!("{} {value} on {model}", cx.tool());
         if args["hold"] != true {

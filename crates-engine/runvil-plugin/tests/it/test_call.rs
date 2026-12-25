@@ -93,7 +93,7 @@ fn a_test_call_lends_its_tool_a_script_origin_and_a_working_filesystem() {
     let call = TestCall::new(inspect());
     let cx = call.context();
     assert_eq!(cx.tool(), &inspect());
-    assert_eq!(cx.origin().caller, ToolCaller::Script);
+    assert_eq!(cx.origin().caller(), ToolCaller::Script);
     // A test seeds a file before the call and reads what the call left
     // after it, each through a context of its own.
     assert_eq!(
@@ -112,7 +112,7 @@ fn a_test_call_with_a_caller_lends_that_caller() {
     let call = TestCall::new(inspect()).with_caller(ToolCaller::Model);
     let cx = call.context();
     assert_eq!(cx.tool(), &inspect());
-    assert_eq!(cx.origin().caller, ToolCaller::Model);
+    assert_eq!(cx.origin().caller(), ToolCaller::Model);
     assert_eq!(cx.origin().section, "Test");
     assert_eq!(cx.model(), None);
 
@@ -122,11 +122,23 @@ fn a_test_call_with_a_caller_lends_that_caller() {
         NonZeroU32::new(4_096).expect("a non-zero context window"),
         ThinkingMode::Never,
     );
-    let call = TestCall::new(inspect()).with_model(model.clone());
+    let call = call.with_model(model.clone());
     let cx = call.context();
-    assert_eq!(cx.origin().caller, ToolCaller::Model);
-    assert_eq!(cx.origin().model.as_deref(), Some("fast"));
+    assert_eq!(cx.origin().caller(), ToolCaller::Model);
+    assert_eq!(cx.origin().model(), Some("fast"));
     assert_eq!(cx.model(), Some(&model));
+
+    let call = call.with_caller(ToolCaller::Model);
+    assert_eq!(call.context().origin().model(), Some("fast"));
+    assert_eq!(call.context().model(), Some(&model));
+    let call = call.with_caller(ToolCaller::Script);
+    assert_eq!(call.context().origin().caller(), ToolCaller::Script);
+    assert_eq!(call.context().origin().model(), None);
+    assert_eq!(call.context().model(), None);
+    let call = call.with_model(model.clone());
+    assert_eq!(call.context().origin().caller(), ToolCaller::Model);
+    assert_eq!(call.context().origin().model(), Some("fast"));
+    assert_eq!(call.context().model(), Some(&model));
 }
 
 #[test]

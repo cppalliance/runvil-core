@@ -1289,7 +1289,7 @@ pub(crate) fn context_over<'a>(call: &'a TestCall, files: &'a dyn ToolFiles) -> 
     let lent = call.context();
     let cx = ToolContext::new(lent.tool(), lent.origin(), files);
     match lent.model() {
-        Some(model) => cx.with_model(model),
+        Some(model) => cx.with_model(model).expect("same origin and model"),
         None => cx,
     }
 }

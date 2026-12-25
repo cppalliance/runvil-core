@@ -272,7 +272,7 @@ impl Pack for Mcp {
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         Box::pin(async move {
             let tool = cx.tool();
-            let caller = cx.origin().caller;
+            let caller = cx.origin().caller();
             if *tool == self.get_id {
                 self.list(args).map(ToolOutput::untrusted)
             } else if *tool == self.call_id {

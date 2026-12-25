@@ -340,16 +340,16 @@ events! {
         ToolResult {
             /// The model-turn counter the call was dispatched under.
             turn: u32,
-            /// The provider-issued tool-call id the result answers;
-            /// providers recycle ids across rounds, so scope it by turn.
+            /// Empty for a script call. For a model call, the provider's
+            /// tool-call id. Scope it by turn because providers reuse ids.
             tool_call_id: String,
             /// The alias the call named.
             alias: String,
             /// The tool `alias` resolved to.
             tool: ToolId,
-            /// The vendor of the Pack that answered `tool`, as the caller
-            /// reported it; `None` for an adhoc tool or a run given no
-            /// roster.
+            /// The Engine reports `runvil` for its discovery tools even
+            /// without a roster. Other tools use their Pack's roster
+            /// vendor, or `None` for an adhoc tool or a missing vendor.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             vendor: Option<String>,
             /// The tool's output: untrusted unless `trusted`.

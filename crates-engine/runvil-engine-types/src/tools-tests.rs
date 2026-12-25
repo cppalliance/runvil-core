@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::{ToolCatalog, ToolId, ToolInfo};
+use super::{ToolCallOrigin, ToolCaller, ToolCatalog, ToolId, ToolInfo};
 use crate::packs::PackId;
 use crate::test_support::{assert_send_sync, assert_wire, round_trip};
 
@@ -138,16 +138,30 @@ fn tool_info_flags_and_wire_name_round_trip_through_serde() {
 }
 
 #[test]
+fn a_script_origin_rejects_a_model_at_construction_and_on_the_wire() {
+    let script = ToolCallOrigin::new("Chat", ToolCaller::Script);
+    assert_eq!(
+        script.with_model("fast").unwrap_err().code,
+        crate::error::ErrorCode::InvalidValue
+    );
+    let line = r#"{"section":"Chat","caller":"script","model":"fast"}"#;
+    assert!(serde_json::from_str::<ToolCallOrigin>(line).is_err());
+}
+
+#[test]
 fn tool_call_origin_serializes_and_deserializes_in_canonical_shape() {
-    use super::{ToolCallOrigin, ToolCaller};
     let bare_model = ToolCallOrigin::new("Chat", ToolCaller::Model);
     assert_wire(&bare_model, r#"{"section":"Chat","caller":"model"}"#);
+    assert_eq!(
+        (bare_model.caller(), bare_model.model()),
+        (ToolCaller::Model, None)
+    );
 
     let line = r#"{"section":"Chat","caller":"script"}"#;
     let bare_script: ToolCallOrigin =
         serde_json::from_str(line).expect("an origin without entry or model deserializes");
     assert_eq!(
-        (bare_script.entry.as_deref(), bare_script.model.as_deref()),
+        (bare_script.entry.as_deref(), bare_script.model()),
         (None, None)
     );
     assert_wire(&bare_script, line);
@@ -161,7 +175,8 @@ fn tool_call_origin_serializes_and_deserializes_in_canonical_shape() {
 
     let full = ToolCallOrigin::new("Chat", ToolCaller::Model)
         .with_entry("0.1")
-        .with_model("test-model");
+        .with_model("test-model")
+        .unwrap();
     assert_wire(
         &full,
         r#"{"section":"Chat","caller":"model","entry":"0.1","model":"test-model"}"#,

@@ -246,6 +246,7 @@ fn model_origin(section: &str) -> ToolCallOrigin {
     ToolCallOrigin::new(section, ToolCaller::Model)
         .with_entry("0.0")
         .with_model(loop_model_name("default"))
+        .unwrap()
 }
 
 /// A model call of `id` under `alias` with `value`, from the one section.

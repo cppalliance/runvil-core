@@ -122,6 +122,7 @@ fn model_origin() -> ToolCallOrigin {
     ToolCallOrigin::new("Only", ToolCaller::Model)
         .with_entry("0.0")
         .with_model(loop_model_name("default"))
+        .unwrap()
 }
 
 /// A model call of the catalog tool `id` under `alias` with `value`.

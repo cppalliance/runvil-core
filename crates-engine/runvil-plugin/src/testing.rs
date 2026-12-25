@@ -65,29 +65,49 @@ impl TestCall {
         }
     }
 
-    /// Returns the call with `caller` as the origin's caller, keeping its
-    /// section.
+    /// Switching to a script clears the model. Selecting the current
+    /// caller again preserves its attribution.
     #[must_use]
     pub fn with_caller(mut self, caller: ToolCaller) -> TestCall {
-        self.origin = ToolCallOrigin::new("Test", caller);
+        if self.origin.caller() != caller {
+            self.origin = ToolCallOrigin::new("Test", caller);
+            self.model = None;
+        }
         self
     }
 
     /// Returns the call with `model` as the round's model, and its
     /// origin naming `model`'s name under [`ToolCaller::Model`].
+    ///
+    /// # Panics
+    /// Panics if a model origin rejects the model's own name.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixture creates a model origin here"
+    )]
     pub fn with_model(mut self, model: ModelInfo) -> TestCall {
-        self.origin = ToolCallOrigin::new("Test", ToolCaller::Model).with_model(model.id().name());
+        self.origin = ToolCallOrigin::new("Test", ToolCaller::Model)
+            .with_model(model.id().name())
+            .expect("a model origin accepts a model name");
         self.model = Some(model);
         self
     }
 
     /// Lends the context to one call.
+    ///
+    /// # Panics
+    /// Panics if the fixture's model disagrees with its origin. The
+    /// builders update both together.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixture sets the origin and model together"
+    )]
     pub fn context(&self) -> ToolContext<'_> {
         let cx = ToolContext::new(&self.tool, &self.origin, &self.files);
         match &self.model {
-            Some(model) => cx.with_model(model),
+            Some(model) => cx.with_model(model).expect("the origin names this model"),
             None => cx,
         }
     }

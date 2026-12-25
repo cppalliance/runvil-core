@@ -670,6 +670,10 @@ mod tests {
         );
         for discovery in ["dynamic/search", "dynamic/call"] {
             assert_eq!(
+                ToolSet::default().vendor_for(&id(discovery)),
+                Some("runvil")
+            );
+            assert_eq!(
                 set.vendor_for(&id(discovery)),
                 Some("runvil"),
                 "the Engine's discovery tool {discovery} reports runvil"

@@ -22,7 +22,7 @@ pub use runvil_types::ToolInfo;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::Error;
+use crate::error::{Error, ErrorCode};
 use crate::names::{GlobalName, make_invalid_id_error};
 use crate::packs::PackId;
 
@@ -315,24 +315,43 @@ impl ToolOutput {
 /// script or a model round asked for the call, with that round's model. A
 /// log uses it to attribute the call. The application can use it to
 /// apply different policy to the same tool depending on who called it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct ToolCallOrigin {
     /// The name of the section that made the call.
     pub section: String,
-    /// Which kind of code asked for the call.
-    pub caller: ToolCaller,
+    caller: ToolCaller,
     /// The section entry that made the call: the value its Lua reads as
     /// `sys.id`, which differs between two entries of one section. An
     /// origin serialized without the field reads as `None`, and a `None` is
     /// left out when serializing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
-    /// The name of the model whose round requested the call, without the
-    /// server namespace its id also holds; `None` for a script call. It
-    /// serializes as `entry` does.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for ToolCallOrigin {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename = "ToolCallOrigin")]
+        struct Wire {
+            section: String,
+            caller: ToolCaller,
+            #[serde(default)]
+            entry: Option<String>,
+            #[serde(default)]
+            model: Option<String>,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        let mut origin = Self::new(wire.section, wire.caller);
+        origin.entry = wire.entry;
+        match wire.model {
+            Some(name) => origin.with_model(name).map_err(serde::de::Error::custom),
+            None => Ok(origin),
+        }
+    }
 }
 
 impl ToolCallOrigin {
@@ -355,11 +374,32 @@ impl ToolCallOrigin {
         self
     }
 
-    /// Names `model` as the model whose round requested the call.
+    /// Which kind of code asked for the call.
     #[must_use]
-    pub fn with_model(mut self, model: impl Into<String>) -> ToolCallOrigin {
+    pub fn caller(&self) -> ToolCaller {
+        self.caller
+    }
+
+    /// The requesting model's name without its server namespace.
+    /// Script calls and unnamed model calls return `None`.
+    #[must_use]
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// Names the model whose round requested the call.
+    ///
+    /// # Errors
+    /// Returns [`ErrorCode::InvalidValue`] if a script requested the call.
+    pub fn with_model(mut self, model: impl Into<String>) -> Result<Self, Error> {
+        if self.caller != ToolCaller::Model {
+            return Err(Error::from_text(
+                ErrorCode::InvalidValue,
+                "only a model tool call can name a requesting model",
+            ));
+        }
         self.model = Some(model.into());
-        self
+        Ok(self)
     }
 }
 

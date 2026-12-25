@@ -211,6 +211,10 @@ The Engine has each Pack tool's id, schema, and description, and the Pack has th
 
 This split defines the Engine and the Harness. The Engine returns the work it needs, and its caller performs that work. The Engine is therefore independent of any async runtime, and it is a deterministic function of its inputs.
 
+`ToolCallOrigin::caller()` distinguishes script calls from model calls even when the model name is unknown. `ToolCallOrigin::with_model` and deserialization reject a script origin that names a model. `ToolContext::with_model` accepts model information only for a model call and checks the name when the origin supplies one. A Pack can therefore apply caller-specific policy without guessing from a name.
+
+In a `ToolResult` event, `tool_call_id` is empty for a script and identifies the provider's call within the turn for a model. The Engine reports `runvil` as the vendor of its discovery tools in both requests and results, even when the caller supplies no roster.
+
 ### The model calls offered tools, and Lua calls any Pack tool
 
 The model calls the tools in its section's Static Set and Dynamic Set, by wire name. Lua calls any tool in the run's catalog by id with `tools.call`. A Pack can flag a tool `model_only_call`, and a script's call of such a tool raises an error of kind `model_only_tool`. The flag is part of the catalog entry because Lua must be able to name the tool when it offers it.

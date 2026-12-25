@@ -6,8 +6,10 @@ use std::fmt;
 
 use runvil_engine_types::future::BoxFuture;
 use runvil_engine_types::models::ModelInfo;
-use runvil_engine_types::tools::{ToolCallOrigin, ToolId};
+use runvil_engine_types::tools::{ToolCallOrigin, ToolCaller, ToolId};
 use runvil_vfs::{VfsError, VfsOp, VfsOutcome};
+
+use crate::{Error, ErrorCode};
 
 /// The files of one tool call: the call asks for a file operation and
 /// waits for its outcome.
@@ -97,11 +99,31 @@ impl<'a> ToolContext<'a> {
         }
     }
 
-    /// Sets `model` as the model of the round that asked for the call.
-    #[must_use]
-    pub fn with_model(mut self, model: &'a ModelInfo) -> Self {
+    /// Supplies the requesting round's model, even for an unnamed model origin.
+    ///
+    /// # Errors
+    /// Returns [`ErrorCode::InvalidValue`] for a script call or if the
+    /// origin names a different model.
+    pub fn with_model(mut self, model: &'a ModelInfo) -> Result<Self, Error> {
+        if self.origin.caller() != ToolCaller::Model {
+            return Err(Error::from_text(
+                ErrorCode::InvalidValue,
+                "a script tool call cannot have a requesting model",
+            ));
+        }
+        if let Some(expected) = self.origin.model()
+            && expected != model.id().name()
+        {
+            return Err(Error::from_text(
+                ErrorCode::InvalidValue,
+                format!(
+                    "tool call origin names model `{expected}`, got `{}`",
+                    model.id().name()
+                ),
+            ));
+        }
         self.model = Some(model);
-        self
+        Ok(self)
     }
 
     /// The tool that was called. A Pack with several tools matches on
@@ -124,8 +146,7 @@ impl<'a> ToolContext<'a> {
         self.origin
     }
 
-    /// Returns the model of the round that asked for the call, or `None`
-    /// for a script call.
+    /// Returns the supplied model information. Script calls always return `None`.
     #[must_use]
     pub fn model(&self) -> Option<&'a ModelInfo> {
         self.model
@@ -197,7 +218,7 @@ mod tests {
         assert!(std::ptr::eq(cx.origin(), &raw const origin));
         assert!(std::ptr::addr_eq(cx.files(), &raw const files));
         assert_eq!(cx.tool().name(), "fetch");
-        assert_eq!(cx.origin().caller, ToolCaller::Model);
+        assert_eq!(cx.origin().caller(), ToolCaller::Model);
         assert_eq!(cx.model(), None);
 
         let model = ModelInfo::new(
@@ -206,8 +227,16 @@ mod tests {
             NonZeroU32::new(8_192).expect("a non-zero context window"),
             ThinkingMode::Switchable,
         );
-        let cx = cx.with_model(&model);
+        let cx = cx.with_model(&model).unwrap();
         assert_eq!(cx.model(), Some(&model));
+        let script = ToolCallOrigin::new("Fetch", ToolCaller::Script);
+        let other = model_origin().with_model("other").unwrap();
+        for invalid in [&script, &other] {
+            let error = ToolContext::new(&tool, invalid, &files)
+                .with_model(&model)
+                .unwrap_err();
+            assert_eq!(error.code, crate::ErrorCode::InvalidValue);
+        }
     }
 
     #[test]

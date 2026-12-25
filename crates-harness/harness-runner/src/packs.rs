@@ -842,7 +842,7 @@ impl RunPacks {
             };
             let cx = ToolContext::new(&tool, &origin, files.as_ref());
             let cx = match &model {
-                Some(model) => cx.with_model(model),
+                Some(model) => cx.with_model(model)?,
                 None => cx,
             };
             pack.call(cx, args).await

@@ -34,9 +34,9 @@ pub struct ToolCallEvent {
     /// scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolId>,
-    /// The vendor of the Pack that answers `tool`, as the caller reported
-    /// it, such as `runvil`; `None` for an adhoc tool, a name outside the
-    /// round's scope, or a run given no roster. A vendor is one segment,
+    /// `runvil` for the Engine's discovery tools even without a roster.
+    /// Otherwise the Pack's roster vendor, or `None` for an adhoc tool,
+    /// an out-of-scope name or a missing vendor. A vendor is one segment,
     /// so `vendor/tool` is the vendor-qualified name, such as
     /// `runvil/web/fetch`, and only when `vendor` is present.
     #[serde(default, skip_serializing_if = "Option::is_none")]

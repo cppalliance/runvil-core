@@ -300,7 +300,7 @@ fn the_shipped_research_prompt_offers_its_web_tools_by_id_and_runs_end_to_end() 
         }
         if let Some(call) = logged.effect_of("ToolCall") {
             let origin: ToolCallOrigin = serde_json::from_value(call["origin"].clone())?;
-            tool_calls.push((call["tool"].clone(), call["alias"].clone(), origin.caller));
+            tool_calls.push((call["tool"].clone(), call["alias"].clone(), origin.caller()));
         }
     }
     let wire_names = vec!["web_search".to_owned(), "web_fetch".to_owned()];

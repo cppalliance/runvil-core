@@ -790,7 +790,9 @@ impl Scheduler {
             };
             let mut origin =
                 ToolCallOrigin::new(chain.section_name(), caller).with_entry(frame.entry_id());
-            origin.model = model.as_ref().map(|info| info.id().name().to_owned());
+            if let Some(info) = &model {
+                origin = origin.with_model(info.id().name())?;
+            }
             let spawner_access = Arc::clone(chain.access()?);
             let prompt = chain.ctx.prompt();
             let blocks = chain

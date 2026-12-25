@@ -183,9 +183,11 @@ fn every_step_of_a_call_is_lent_its_caller_section_entry_and_model() {
     .with_provider("acme");
     let model_origin = ToolCallOrigin::new("Ask", ToolCaller::Model)
         .with_entry("0.2")
-        .with_model("m");
+        .with_model("m")
+        .unwrap();
     let model_cx = ToolContext::new(call.context().tool(), &model_origin, call.context().files())
-        .with_model(&model);
+        .with_model(&model)
+        .unwrap();
     block_on(pack.call(model_cx, json!({}))).expect("the model call succeeds");
 
     let script_origin = ToolCallOrigin::new("Only", ToolCaller::Script).with_entry("0.0");
