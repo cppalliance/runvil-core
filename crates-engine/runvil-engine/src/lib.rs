@@ -199,6 +199,8 @@ pub mod vfs {
     pub use runvil_vfs::VfsRef;
     pub use runvil_vfs::VfsRefBuilder;
     pub use runvil_vfs::Writability;
+    pub use runvil_vfs::canonical_range_reason;
+    pub use runvil_vfs::validate_store_path;
 }
 
 pub mod cancel {

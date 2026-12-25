@@ -709,7 +709,9 @@ pub fn runvil_engine::vfs::VfsRefBuilder::build(self) -> runvil_engine::vfs::Vfs
 pub fn runvil_engine::vfs::VfsRefBuilder::mount(self, prefix: &str, backend: impl runvil_engine::vfs::Vfs + 'static) -> runvil_engine::vfs::VfsRefBuilder
 pub fn runvil_engine::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::function::Fn(runvil_engine::vfs::OpEvent<'_>) + core::marker::Send + core::marker::Sync + 'static) -> runvil_engine::vfs::VfsRefBuilder
 pub fn runvil_engine::vfs::VfsRefBuilder::policy(self, policy: impl runvil_engine::vfs::Policy + core::marker::Sync + 'static) -> runvil_engine::vfs::VfsRefBuilder
+pub fn runvil_engine::vfs::canonical_range_reason(value: &str) -> core::option::Option<&'static str>
 pub fn runvil_engine::vfs::make_store_error(error: &runvil_engine::vfs::VfsError) -> runvil_engine::Error
+pub fn runvil_engine::vfs::validate_store_path(raw: &str) -> core::result::Result<(), runvil_engine::vfs::VfsError>
 pub mod runvil_engine::cancel
 pub mod runvil_engine::effect
 pub mod runvil_engine::event

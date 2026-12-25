@@ -312,6 +312,8 @@ pub mod vfs {
     pub use runvil_engine::vfs::VfsRef;
     pub use runvil_engine::vfs::VfsRefBuilder;
     pub use runvil_engine::vfs::Writability;
+    pub use runvil_engine::vfs::canonical_range_reason;
+    pub use runvil_engine::vfs::validate_store_path;
 }
 
 pub mod metrics {

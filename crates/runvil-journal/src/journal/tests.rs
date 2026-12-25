@@ -451,7 +451,7 @@ async fn abandonment_checkpoints_and_the_standalone_reader_cannot_create_sidecar
             &[
                 effect(
                     1,
-                    json!({"Vfs":{"store":"0","op":{"Write":{"path":"note","contents":"ok"}}}}),
+                    json!({"Vfs":{"store":"0","op":{"Write":{"path":"CONIN$.txt","contents":"ok"}}}}),
                 ),
                 answer(1, json!({"Vfs":{"Ok":"Unit"}})),
             ],
@@ -475,7 +475,7 @@ async fn abandonment_checkpoints_and_the_standalone_reader_cannot_create_sidecar
         assert_eq!(entry, "entry.md");
         assert_eq!(sources.find(&entry).unwrap(), ARCHIVED);
         let files = reader.outputs(run).await.unwrap().unwrap();
-        assert_eq!(files.stores["0"]["note"], b"ok");
+        assert_eq!(files.stores["0"]["CONIN$.txt"], b"ok");
         assert!(reader.abandon(run, "again").await.is_err());
         assert!(reader.checkpoint().await.is_err());
         assert!(reader.resume(run).await.is_err());

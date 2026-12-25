@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry};
 
 use runvil::harness::{Record, RecordKind};
-use runvil::vfs::{Access, FileType, Origin, VfsError, VfsOp, VfsRef};
+use runvil::vfs::{Access, FileType, Origin, VfsError, VfsOp, VfsRef, validate_store_path};
 use serde_json::Value;
 
-use super::{MaterializedFiles, sanitize_relative};
+use super::MaterializedFiles;
 use crate::error::JournalError;
 use crate::vfs;
 
@@ -87,7 +87,7 @@ impl Materializer {
                         | VfsOp::Append { path, .. }
                         | VfsOp::StrReplace { path, .. }
                         | VfsOp::Delete { path } => {
-                            sanitize_relative(path)?;
+                            validate_store_path(path).map_err(reconstruction)?;
                         }
                         _ => return Err(invalid()),
                     }

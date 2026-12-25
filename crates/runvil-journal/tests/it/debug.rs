@@ -1084,6 +1084,47 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
 }
 
 #[tokio::test]
+async fn store_names_need_to_be_portable_only_at_export() {
+    let path = journal_path("store_names");
+    let journal = Journal::open(&path).await.unwrap();
+    let session = journal.start(Launch {
+        prompt: String::from("store.md"),
+        args: String::from("{}"),
+        model: None,
+    });
+    let (broker, _) = CountingBroker::new();
+    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let source = r#"---
+name: store
+description: Save a virtual file
+runvil: 0
+---
+
+## Write
+
+```lua
+store.write("CONIN$.txt", "hello")
+return store.read("CONIN$.txt")
+```
+"#;
+    let report = program("store.md", source, setup).run().await.unwrap();
+    assert_eq!(report.result.unwrap(), "hello");
+    let files = journal.materialize(report.run_id, None).await.unwrap();
+    assert_eq!(files.stores["0"]["CONIN$.txt"], b"hello");
+    assert_eq!(
+        journal.outputs(report.run_id).await.unwrap().as_ref(),
+        Some(&files)
+    );
+    assert!(matches!(
+        files.export(&path.with_extension("export")),
+        Err(runvil_journal::JournalError::Corrupt(_))
+    ));
+    drop(session);
+    drop(journal);
+    remove(&path);
+}
+
+#[tokio::test]
 async fn materializes_stores_exports_to_disk_and_reports_run_info_and_timeline() {
     let path = journal_path("debug_materialize_and_inspect");
     let journal = Journal::open(&path).await.unwrap();

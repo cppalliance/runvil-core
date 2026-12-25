@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 
 use runvil::Error;
 use runvil::harness::make_recorder_error;
-use runvil::vfs::{PathReason, VfsError};
+use runvil::vfs::{PathReason, VfsError, canonical_range_reason};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -165,17 +165,8 @@ fn path_reason(tag: &str) -> Result<PathReason, Error> {
     .ok_or_else(|| make_recorder_error("unknown VFS path rule"))
 }
 
-// InvalidRange holds &'static str. Resolve only the exact field values
-// emitted by runvil-vfs's line reader, never arbitrary database strings.
 fn range_reason(value: &str) -> Result<&'static str, Error> {
-    [
-        "start is required when end is given",
-        "start must be at least 1",
-        "end must not be before start",
-    ]
-    .into_iter()
-    .find(|reason| *reason == value)
-    .ok_or_else(|| make_recorder_error("unknown VFS range rule"))
+    canonical_range_reason(value).ok_or_else(|| make_recorder_error("unknown VFS range rule"))
 }
 
 // The OS code is optional and platform-dependent. Keep the actual kind

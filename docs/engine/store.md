@@ -2,7 +2,7 @@
 
 An in-memory filesystem shared by sections, calls and tasks in one prompt. Each `execute` starts with an empty store. Tools such as `std/read` use a separate filesystem. All eight store operations suspend.
 
-Use relative UTF-8 paths up to 1,024 bytes with `/` separators. Avoid leading slashes, `.` or `..` segments, backslashes, control characters and Windows device names.
+Use relative UTF-8 paths up to 1,024 bytes with `/` separators. Avoid leading slashes, `.` or `..` segments, backslashes, control characters and Windows device names. The journal can save and inspect a virtual file such as `CONIN$.txt`, but export to disk rejects that name on every platform.
 
 ## Read and edit
 

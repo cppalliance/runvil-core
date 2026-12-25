@@ -866,6 +866,18 @@ fn strip_line_ending(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+const START_REQUIRED: &str = "start is required when end is given";
+const START_TOO_LOW: &str = "start must be at least 1";
+const END_BEFORE_START: &str = "end must not be before start";
+
+/// Returns the exact static reason for a recorded line range failure.
+#[must_use]
+pub fn canonical_range_reason(value: &str) -> Option<&'static str> {
+    [START_REQUIRED, START_TOO_LOW, END_BEFORE_START]
+        .into_iter()
+        .find(|reason| *reason == value)
+}
+
 /// Reads the file at `path` through `access` under optional line bounds,
 /// numbering the lines as `numbers` says.
 fn read_lines(
@@ -879,7 +891,7 @@ fn read_lines(
         None if end.is_some() => {
             return Err(VfsError::InvalidRange {
                 path: path.to_owned(),
-                reason: "start is required when end is given",
+                reason: START_REQUIRED,
             });
         }
         None if numbers == LineNumbers::Omitted => return access.read_string(path),
@@ -890,7 +902,7 @@ fn read_lines(
     if start == 0 {
         return Err(VfsError::InvalidRange {
             path: path.to_owned(),
-            reason: "start must be at least 1",
+            reason: START_TOO_LOW,
         });
     }
     let mut line_count = 0usize;
@@ -915,7 +927,7 @@ fn read_lines(
     if effective_end < start {
         return Err(VfsError::InvalidRange {
             path: path.to_owned(),
-            reason: "end must not be before start",
+            reason: END_BEFORE_START,
         });
     }
     let slice = &contents[start_byte..end_byte];
@@ -947,7 +959,12 @@ fn strip_root(matched: &str) -> Option<String> {
 
 const MAX_STORE_PATH_BYTES: usize = 1024;
 
-fn validate_store_path(raw: &str) -> Result<(), VfsError> {
+/// Checks a relative path under the same rules as a store view.
+///
+/// # Errors
+///
+/// Returns [`VfsError::InvalidPath`] with the first rule the path breaks.
+pub fn validate_store_path(raw: &str) -> Result<(), VfsError> {
     let reject = |reason| {
         Err(VfsError::InvalidPath {
             path: raw.to_owned(),

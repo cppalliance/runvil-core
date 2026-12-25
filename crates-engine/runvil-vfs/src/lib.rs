@@ -39,7 +39,7 @@ mod vfs_op;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use error::{PathReason, VfsError};
-pub use handle::{Access, ScopeHandle, Store, VfsRef};
+pub use handle::{Access, ScopeHandle, Store, VfsRef, canonical_range_reason, validate_store_path};
 pub use memory::MemoryBackend;
 pub use observe::{OpEvent, Origin};
 pub use path::{VfsPath, VfsPathBuf};

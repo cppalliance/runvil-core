@@ -595,6 +595,7 @@ fn invalid_success_or_cutoff_rolls_back_status_and_snapshot() {
         json!({"Write":{"path":"out","contents_hex":"ff0"}}),
         json!({"StrReplace":{"path":"absent","old":"x","new":"y"}}),
         json!({"Append":{"path":"../escape","contents":"bad"}}),
+        json!({"Write":{"path":"x".repeat(1025),"contents":"bad"}}),
     ] {
         let run = start(&mut db, &manifest(), None).unwrap();
         file_pair(&mut db, run, Some("0"), &op);

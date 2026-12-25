@@ -538,6 +538,30 @@ fn receipt_only_or_disagreeing_file_evidence_fails_closed() {
 }
 
 #[test]
+fn range_failures_round_trip_only_the_line_readers_reasons() {
+    use runvil::vfs::{Origin, VfsOp, VfsRef};
+
+    let access = VfsRef::default()
+        .acquire(Origin::new("range codec"))
+        .unwrap();
+    access.write("/file", b"line").unwrap();
+    for (start, end) in [(None, Some(1)), (Some(0), None), (Some(1), Some(0))] {
+        let failure = access
+            .perform(&VfsOp::Read {
+                path: "/file".into(),
+                start,
+                end,
+            })
+            .unwrap_err();
+        assert!(matches!(failure, VfsError::InvalidRange { .. }));
+        let mut raw = super::failure::encode(&failure).unwrap();
+        assert_eq!(super::failure::decode(&raw).unwrap(), failure);
+        raw["reason"] = json!("unknown backend rule");
+        assert!(super::failure::decode(&raw).is_err());
+    }
+}
+
+#[test]
 fn nested_failures_keep_structured_fields_even_when_display_omits_them() {
     let path = || "/private".to_owned();
     for failure in [

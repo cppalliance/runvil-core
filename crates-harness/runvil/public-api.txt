@@ -891,6 +891,8 @@ pub fn runvil::vfs::VfsRefBuilder::build(self) -> runvil::vfs::VfsRef
 pub fn runvil::vfs::VfsRefBuilder::mount(self, prefix: &str, backend: impl runvil::vfs::Vfs + 'static) -> runvil::vfs::VfsRefBuilder
 pub fn runvil::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::function::Fn(runvil::vfs::OpEvent<'_>) + core::marker::Send + core::marker::Sync + 'static) -> runvil::vfs::VfsRefBuilder
 pub fn runvil::vfs::VfsRefBuilder::policy(self, policy: impl runvil::vfs::Policy + core::marker::Sync + 'static) -> runvil::vfs::VfsRefBuilder
+pub fn runvil::vfs::canonical_range_reason(value: &str) -> core::option::Option<&'static str>
+pub fn runvil::vfs::validate_store_path(raw: &str) -> core::result::Result<(), runvil::vfs::VfsError>
 pub mod runvil::effect
 pub mod runvil::event
 pub mod runvil::harness

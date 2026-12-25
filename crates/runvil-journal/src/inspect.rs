@@ -340,7 +340,8 @@ impl MaterializedFiles {
     /// # Errors
     ///
     /// Returns [`JournalError::Io`] if a file conflicts or file I/O fails,
-    /// or [`JournalError::Corrupt`] if a recorded path escapes `dir`.
+    /// or [`JournalError::Corrupt`] if a recorded path breaks the portable
+    /// export rules, even if the original store accepted it.
     pub fn export(&self, dir: &Path) -> Result<Vec<PathBuf>, JournalError> {
         let mut entries = BTreeMap::new();
         for (chain_id, files) in &self.stores {
@@ -680,7 +681,7 @@ pub fn summarize_usage(
 }
 
 fn sanitize_relative(raw: &str) -> Result<PathBuf, JournalError> {
-    // Apply the same portable constraints even when inspecting a database
+    // Apply the same portable constraints even when exporting a database
     // created on a different OS. In particular, disallow Windows data streams.
     for part in raw.split('/') {
         let stem = part

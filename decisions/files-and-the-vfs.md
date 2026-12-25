@@ -218,6 +218,8 @@ The journal saves the observed tool file result alongside the receipt. Replay ke
 
 `Journal::outputs` reads files saved at the end or clean pause. `Journal::materialize` applies confirmed changes through a chosen record count, even inside a call. Prompt stores start empty and are indexed by chain. Tool output is evidence of changes, not a copy of a mounted directory. For example, an append to an unknown existing file can leave its contents unavailable. New operations on a real mount see the files there now.
 
+The journal checks confirmed store changes with the same path rules as the live store. It accepts only the line reader's exact reasons for `invalid_range` when restoring a recorded failure. Export to disk applies additional portable naming rules because the destination may interpret a virtual name as a device. For example, `CONIN$.txt` survives completion, inspection and abandonment, but export refuses it on every platform.
+
 ### A run's store ends with the run, and the files of its tools last as long as the Host's mounts
 
 A run's store is memory: it is empty when the run starts and is gone when the run ends, so a run's store holds only the files that the run itself wrote. The store of an executed prompt is gone sooner, when that prompt ends. A prompt that built a file returns the file's text, as in `return store.read('report.md')`. The files of a run's tools are in the mounts of the run's handle: a `MemoryBackend` drops with its handle, and the files below a `RealBackend::rooted` mount are in a real directory, which outlasts the run. Workshop builds a default `VfsRef` for each run, so the files of a Workshop run's tools exist in memory until the run ends, and Workshop's workspace document is a separate file.
