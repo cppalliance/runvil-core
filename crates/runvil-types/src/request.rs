@@ -119,7 +119,8 @@ pub fn validate_tool_schema(name: &str, parameters: &Value) -> Result<(), Error>
 
 /// The error for a refused tool schema: a `ToolSchemaInvalid` that names the
 /// tool, with the broken rule as its reason.
-fn make_schema_error(reason: &'static str, message: String, name: &str) -> Error {
+#[must_use]
+pub fn make_schema_error(reason: &'static str, message: String, name: &str) -> Error {
     let mut error = Error::new(
         ErrorCode::ToolSchemaInvalid,
         message,

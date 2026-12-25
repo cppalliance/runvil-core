@@ -46,6 +46,7 @@ zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 # Buffer type `reqwest` yields per body chunk in `runvil-client`.
 bytes = "1"
+percent-encoding = "2"
 url = "2"
 # Optional `discovery` feature of `runvil-client` derives its error type with
 # `thiserror` and queries process paths via `libc` / `windows-sys`.

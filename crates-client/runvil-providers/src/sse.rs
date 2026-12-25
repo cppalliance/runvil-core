@@ -285,7 +285,7 @@ impl SseReader {
                     '\r' | '\n' => events.extend(self.line_end()),
                     other => {
                         self.line.push(other);
-                        if self.buffered_bytes() > self.max_event_bytes {
+                        if self.decoded_bytes() > self.max_event_bytes {
                             let limit = self.max_event_bytes;
                             self.reset();
                             return Err(event_too_large(limit));
@@ -293,7 +293,9 @@ impl SseReader {
                     }
                 }
             }
-            if self.buffered_bytes() > self.max_event_bytes {
+            // The partial character follows every decoded line break in this
+            // piece. Only the last unfinished event owns those bytes.
+            if self.decoded_bytes() + self.held.len() > self.max_event_bytes {
                 let limit = self.max_event_bytes;
                 self.reset();
                 return Err(event_too_large(limit));
@@ -318,9 +320,8 @@ impl SseReader {
         Ok(events)
     }
 
-    fn buffered_bytes(&self) -> usize {
-        self.held.len()
-            + self.line.len()
+    fn decoded_bytes(&self) -> usize {
+        self.line.len()
             + self.event.name.as_ref().map_or(0, String::len)
             + self.event.data.as_ref().map_or(0, String::len)
     }

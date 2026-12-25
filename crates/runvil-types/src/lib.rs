@@ -118,7 +118,7 @@ pub use crate::reply::{
 };
 pub use crate::request::{
     InferenceOptions, InferenceRequest, ModelBinding, ModelInvocation, ModelSet, Role, Temperature,
-    Thinking, ToolDefinition, is_alias, validate_tool_schema,
+    Thinking, ToolDefinition, is_alias, make_schema_error, validate_tool_schema,
 };
 pub use crate::resolution::{Effort, is_active_effort_name};
 pub use crate::tool::ToolInfo;

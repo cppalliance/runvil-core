@@ -65,6 +65,8 @@ For an ongoing exchange use `request.clone().with_messages(history)?` to retain 
 
 Tool compatibility depends on the API. For example, GPT-5.4 mini accepts `xhigh` for a text review, but OpenAI Chat Completions requires reasoning off when using function tools. Use `Thinking::Disabled` for that exchange if the task permits it. Runvil reports `conflicting_settings` before dispatch instead of silently changing the requested effort.
 
+For Gemini, inline tool parameter schemas that refer to local `$defs`. The encoder strips `$defs` and rejects references into them before dispatch with `tool_schema_invalid`, reason `unsupported_reference`, and the tool name. Property names and literal values such as examples and defaults keep their original spelling.
+
 ## Supply deployment facts
 
 `client.model_info()` and a configured broker's local catalog use reviewed profiles keyed by provider, API and exact upstream ID. `fetch_models()` is explicit discovery. Install a matching verified snapshot with `DirectClient::with_model_info` or `BrokerConfig::with_model_info`. Provider listings can omit fields or describe models your account cannot call. Unknown models still accept plain requests.
@@ -80,6 +82,8 @@ Only after verifying both values of `chat_template_kwargs.enable_thinking` for a
 ## Show progress and handle interruption
 
 Pass `Some(sink)` instead of `None` to receive indexed `InferenceEvent` previews. The [streaming example](../crates-client/runvil-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
+
+For Anthropic and Gemini streams, the event size limit applies to the current unfinished event. If a chunk ends partway through a UTF-8 character, its bytes count toward the event where the character starts, even when the same chunk finishes an earlier event.
 
 Wait for `infer` to succeed before acting, even if an argument fragment parses or a block has ended. An interrupted stream fails the turn. Discard the previews and keep the previous history. The clients can retry transient HTTP refusals before accepting a stream. They never resubmit a partial stream, even with `None`.
 

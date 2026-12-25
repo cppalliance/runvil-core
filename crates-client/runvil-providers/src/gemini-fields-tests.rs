@@ -2,7 +2,8 @@ use super::address;
 use crate::test_support::request;
 use crate::{Dialect::Gemini, encode_request};
 use runvil_types::{
-    InferenceOptions, InferenceRequest, Message, Temperature, Thinking, ToolDefinition,
+    ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, Message, Temperature, Thinking,
+    ToolDefinition,
 };
 use serde_json::json;
 use std::num::NonZeroU32;
@@ -30,13 +31,44 @@ fn generation_settings_and_streaming_url_are_independent() {
 }
 
 #[test]
+fn function_schemas_reject_references_into_stripped_definitions() {
+    for schema in [
+        json!({"$defs":{"Part":{"type":"string"}},"$ref":"#/$defs/Part"}),
+        json!({"properties":{"p":{"items":{"anyOf":[{"$ref":"#/$defs/Part"}]}}}}),
+        json!({"properties":{"p":{"$defs":{"Part":{}},"$ref":"#/properties/p/$defs/Part"}}}),
+        json!({"dependentSchemas":{"a":{"$ref":"#/$defs"}}}),
+        json!({"allOf":[{"$ref":"#/%24defs/Part"}]}),
+    ] {
+        let req = InferenceRequest::new(
+            request(vec![]).model().clone(),
+            vec![],
+            vec![ToolDefinition {
+                name: "find".into(),
+                description: String::new(),
+                input_schema: schema,
+            }],
+            InferenceOptions::default(),
+        )
+        .unwrap();
+        let error = encode_request(Gemini, &req).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ToolSchemaInvalid);
+        assert_eq!(error.facts[&ErrorFact::Name], "find");
+        assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_reference");
+    }
+}
+
+#[test]
 fn function_schemas_strip_keywords_but_keep_literal_data_and_property_names() {
-    let literal = json!({"strict":true,"$id":"data","$defs":{"key":1}});
+    let literal = json!({"strict":true,"$id":"data","$defs":{"key":1},"$ref":"#/$defs/Part"});
     let schema = json!({
         "$schema":"draft","$id":"root","$defs":{},"strict":true,"type":"object","additionalProperties":false,
         "properties":{
             "strict":{"type":"boolean","$id":"inner"},
             "$id":{"type":"string"},
+            "$defs":{"type":"string"},
+            "$ref":{"$ref":"#/properties/$defs"},
+            "kept":{"$ref":"#/definitions/strict"},
+            "external":{"$ref":"other.json#/$defs/Part"},
             "list":{"items":[{"$schema":"x","type":"object"}]},
             "choice":{"const":literal,"examples":[literal],"enum":[literal],"default":literal}
         },
@@ -66,6 +98,8 @@ fn function_schemas_strip_keywords_but_keep_literal_data_and_property_names() {
             {"name":"find","description":"Finds.","parametersJsonSchema":{
                 "type":"object","additionalProperties":false,
                 "properties":{"strict":{"type":"boolean"},"$id":{"type":"string"},"list":{"items":[{"type":"object"}]},
+                "$defs":{"type":"string"},"$ref":{"$ref":"#/properties/$defs"},
+                "kept":{"$ref":"#/definitions/strict"},"external":{"$ref":"other.json#/$defs/Part"},
                 "choice":{"const":literal,"examples":[literal],"enum":[literal],"default":literal}},
                 "definitions":{"strict":{"type":"object"},"$id":{"type":"string"}}
             }},

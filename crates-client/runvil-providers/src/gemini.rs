@@ -1,9 +1,10 @@
 //! Gemini content parts, generation settings and implicit cache boundaries.
 
 use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
+use percent_encoding::percent_decode_str;
 use runvil_types::{
     Block, BlockKind, Error, ErrorCode, Executor, InferenceRequest, ResultPart, Role, Thinking,
-    ToolResult,
+    ToolResult, make_schema_error,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -120,9 +121,13 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
         body["generationConfig"]["thinkingConfig"] = config;
     }
     if !req.tools().is_empty() {
-        let declarations: Vec<_> = req.tools().iter().map(|tool| json!({
-            "name":tool.name,"description":tool.description,"parametersJsonSchema":cleaned(&tool.input_schema)
-        })).collect();
+        let mut declarations = Vec::with_capacity(req.tools().len());
+        for tool in req.tools() {
+            let schema = cleaned(&tool.input_schema, &tool.name)?;
+            declarations.push(json!({
+                "name":tool.name,"description":tool.description,"parametersJsonSchema":schema
+            }));
+        }
         body["tools"] = json!([{"functionDeclarations":declarations}]);
     }
     Ok(body)
@@ -213,16 +218,34 @@ const REFUSED_KEYS: [&str; 4] = ["$schema", "$id", "$defs", "strict"];
 /// Schema keywords whose object entries map caller-defined names (such as
 /// parameter or definition names) to sub-schemas, so their entry keys must
 /// never be filtered against [`REFUSED_KEYS`].
-const PROPERTY_MAP_KEYS: [&str; 4] = [
+const PROPERTY_MAP_KEYS: [&str; 5] = [
     "properties",
     "patternProperties",
     "dependentSchemas",
+    "dependencies",
     "definitions",
 ];
 
-/// Schema keywords whose values are literal JSON data rather than sub-schemas,
-/// so their contents must be copied verbatim without stripping keys.
-const LITERAL_VALUE_KEYS: [&str; 4] = ["const", "default", "enum", "examples"];
+/// Only descend through schema positions. An annotation or extension can
+/// contain arbitrary data that looks exactly like a schema.
+const SUBSCHEMA_KEYS: &[&str] = &[
+    "additionalProperties",
+    "unevaluatedProperties",
+    "propertyNames",
+    "items",
+    "prefixItems",
+    "additionalItems",
+    "unevaluatedItems",
+    "contains",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contentSchema",
+];
 
 /// The address for the model `upstream` at `base_url`, streamed when
 /// `stream`. What an address can't carry in its path is percent-encoded, `/`
@@ -277,36 +300,64 @@ pub fn address(base_url: &str, upstream: &str, stream: bool) -> Result<String, E
         Err(outside())
     }
 }
-/// `schema` without [`REFUSED_KEYS`] at schema-keyword positions, preserving
-/// user-defined entry names inside [`PROPERTY_MAP_KEYS`] maps and literal JSON
-/// values under [`LITERAL_VALUE_KEYS`].
-fn cleaned(schema: &Value) -> Value {
-    match schema {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .filter(|(key, _)| !REFUSED_KEYS.contains(&key.as_str()))
-                .map(|(key, value)| {
-                    let next = if LITERAL_VALUE_KEYS.contains(&key.as_str()) {
-                        value.clone()
-                    } else if let Value::Object(entries) = value
-                        && PROPERTY_MAP_KEYS.contains(&key.as_str())
-                    {
-                        Value::Object(
-                            entries
-                                .iter()
-                                .map(|(prop, sub)| (prop.clone(), cleaned(sub)))
-                                .collect(),
-                        )
-                    } else {
-                        cleaned(value)
-                    };
-                    (key.clone(), next)
-                })
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(cleaned).collect()),
-        other => other.clone(),
+
+fn references_definitions(reference: &str) -> bool {
+    let Some(fragment) = reference.strip_prefix('#') else {
+        return false;
+    };
+    let pointer = percent_decode_str(fragment).decode_utf8_lossy();
+    let Some(path) = pointer.strip_prefix('/') else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    while let Some(key) = parts.next() {
+        if key == "$defs" {
+            return true;
+        }
+        if PROPERTY_MAP_KEYS.contains(&key) {
+            // A property named `$defs` is retained.
+            let _ = parts.next();
+        } else if !SUBSCHEMA_KEYS.contains(&key) && key.parse::<usize>().is_err() {
+            return false;
+        }
     }
+    false
+}
+
+fn cleaned(schema: &Value, tool: &str) -> Result<Value, Error> {
+    let map = match schema {
+        Value::Object(map) => map,
+        Value::Array(items) => return items.iter().map(|item| cleaned(item, tool)).collect(),
+        other => return Ok(other.clone()),
+    };
+    let mut out = serde_json::Map::new();
+    for (key, value) in map {
+        let next = match (key.as_str(), value) {
+            (key, _) if REFUSED_KEYS.contains(&key) => continue,
+            ("$ref" | "$dynamicRef" | "$recursiveRef", Value::String(reference))
+                if references_definitions(reference) =>
+            {
+                return Err(make_schema_error(
+                    "unsupported_reference",
+                    format!(
+                        "tool {tool:?} references $defs that Gemini removes; inline the schema"
+                    ),
+                    tool,
+                ));
+            }
+            (key, Value::Object(properties)) if PROPERTY_MAP_KEYS.contains(&key) => {
+                let mut entries = serde_json::Map::new();
+                for (name, sub) in properties {
+                    entries.insert(name.clone(), cleaned(sub, tool)?);
+                }
+                Value::Object(entries)
+            }
+            (key, _) if SUBSCHEMA_KEYS.contains(&key) => cleaned(value, tool)?,
+            _ => value.clone(),
+        };
+        out.insert(key.clone(), next);
+    }
+    Ok(Value::Object(out))
 }
 
 #[cfg(test)]

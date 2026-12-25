@@ -180,6 +180,40 @@ fn sse_splitter_handles_cr_cr_mixed_blank_lines_and_mid_utf8_splits() {
 }
 
 #[test]
+fn held_utf8_counts_after_the_completed_event_for_every_partition() {
+    // Preload nine bytes so the next piece can both reach the ten-byte cap
+    // and include the first bytes of the following event's character.
+    let tail = "4\n\ndata:🦀".as_bytes();
+    for cuts in 0..(1_usize << (tail.len() - 1)) {
+        let mut reader = SseReader::new().with_max_event_bytes(10);
+        assert!(reader.push(b"data: 123").unwrap().is_empty());
+        let mut events = Vec::new();
+        let mut start = 0;
+        for end in 1..=tail.len() {
+            if end == tail.len() || cuts & (1 << (end - 1)) != 0 {
+                events.extend(reader.push(&tail[start..end]).unwrap());
+                start = end;
+            }
+        }
+        events.extend(reader.finish().unwrap());
+        assert_eq!(
+            events,
+            [event(None, Some("1234")), event(None, Some("🦀"))],
+            "{cuts:b}"
+        );
+    }
+
+    let mut reader = SseReader::new().with_max_event_bytes(10);
+    reader.push(b"data: 1234").unwrap();
+    let error = reader.push(&[0xf0]).unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Limit], 10);
+    assert_eq!(
+        reader.push(b"data: ok\n\n").unwrap(),
+        [event(None, Some("ok"))]
+    );
+}
+
+#[test]
 fn sse_splitter_and_reader_enforce_max_event_bytes_cap() {
     let assert_too_large = |err: runvil_types::Error| {
         assert_eq!(err.code, ErrorCode::MalformedResponse);

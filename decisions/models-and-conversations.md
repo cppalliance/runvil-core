@@ -256,6 +256,8 @@ The endpoint uses those same facts when deciding whether to send a reasoning swi
 
 `InferenceBroker::infer(request, on_event)` runs one turn. `InferenceRequest::prompt(model, text)` asks a question. `InferenceRequest::new` accepts the full conversation, tool definitions and options. A tool advertises its effective wire name, description and input schema. The caller decides which tools it will run.
 
+The Gemini route removes `$defs` from tool schemas. It rejects a local reference into those definitions before sending the request because the provider would receive a reference without its target. A property name or example that looks like a reference remains data.
+
 The request's `ModelId` is the only selection. The options describe how to run it, so a second model name cannot override the binding. A direct client targets an endpoint and upstream model. The Gateway resolves a public catalog name and reports that name on the reply. Both routes preserve the same conversation. A route that cannot replay it fails before contacting the provider.
 
 Model names must contain a non-whitespace character and be free of control characters, so the reply can name the same model verbatim. An exact effort must name an active level. Serialization rejects an exact `highest` or `lowest` because decoding would turn it into a relative choice.
@@ -265,6 +267,8 @@ Model names must contain a non-whitespace character and be free of control chara
 ### Previews are for display, and only a finished reply permits dispatch
 
 An optional callback receives indexed previews while a reply forms. Dropping the future ends callbacks. With or without a callback, each client requires its protocol's completion signal. The Gateway requires a single final response followed by the end of the stream. A broken stream fails the turn because even complete-looking arguments may be the start of a longer batch. The client never retries an accepted stream or falls back to a less expressive protocol.
+
+The Anthropic and Gemini stream readers charge a partial UTF-8 character to the unfinished event after processing earlier event boundaries. A network chunk split cannot cause a completed event at the size limit to fail because the next character started in the same chunk.
 
 ### The original output is the conversation
 
