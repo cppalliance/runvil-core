@@ -9,7 +9,7 @@ use crate::execute::tests::fixtures::echo_tool;
 
 #[test]
 fn a_switch_in_one_section_is_still_in_effect_in_the_next() {
-    let gateway = ScriptedChat::new(vec![text("r")]);
+    let scripted = ScriptedChat::new(vec![text("r")]);
     let md = sections(&[
         ("## One", "models.use('strong')"),
         (
@@ -17,9 +17,9 @@ fn a_switch_in_one_section_is_still_in_effect_in_the_next() {
             "local label = models.current().label\nreturn label .. '|' .. models.infer('go')",
         ),
     ]);
-    let trace = chain_scenario(&md).chat(&gateway).run();
+    let trace = chain_scenario(&md).chat(&scripted).run();
     assert_eq!(trace.text(), "strong|r");
-    assert_eq!(gateway.requested_models(), ["model-b"]);
+    assert_eq!(scripted.requested_models(), ["model-b"]);
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn a_queued_task_keeps_the_model_its_parent_had_when_it_spawned_it() {
     // `tasks.concurrency(1)` admits the first child, which parks on its model
     // round, so the second stays queued while the parent switches to `fast`.
     // The second child reads the model the parent had at the spawn.
-    let gateway = ScriptedChat::new(vec![text("r1"), text("r2")]);
+    let scripted = ScriptedChat::new(vec![text("r1"), text("r2")]);
     let md = sections(&[
         (
             "## Main",
@@ -177,9 +177,9 @@ fn a_queued_task_keeps_the_model_its_parent_had_when_it_spawned_it() {
             "local label = models.current().label\nreturn label .. ':' .. models.infer('x')",
         ),
     ]);
-    let trace = chain_scenario(&md).limits(ceiling(4)).chat(&gateway).run();
+    let trace = chain_scenario(&md).limits(ceiling(4)).chat(&scripted).run();
     assert_eq!(trace.text(), "strong:r1|strong:r2");
-    assert_eq!(gateway.requested_models(), ["model-b", "model-b"]);
+    assert_eq!(scripted.requested_models(), ["model-b", "model-b"]);
 }
 
 #[test]

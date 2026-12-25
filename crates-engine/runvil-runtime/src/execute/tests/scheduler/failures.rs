@@ -92,7 +92,7 @@ fn fatal_arm_aborts_queued_siblings() {
 
 #[test]
 fn fatal_arm_aborts_an_in_flight_sibling() {
-    let gateway = ScriptedChat::new(vec![text("boom-answer")]);
+    let scripted = ScriptedChat::new(vec![text("boom-answer")]);
     let md = sections(&[
         ("Parent", "tasks.fanout('Worker', {'boom', 'slow'})"),
         (
@@ -102,7 +102,7 @@ fn fatal_arm_aborts_an_in_flight_sibling() {
              return a",
         ),
     ]);
-    let rig = Rig::run(scheduler_scenario(md).chat(&gateway).hold(asks("slow:1")));
+    let rig = Rig::run(scheduler_scenario(md).chat(&scripted).hold(asks("slow:1")));
     let error = rig.trace().error();
 
     assert_ne!(error.code, ErrorCode::Canceled);
@@ -126,7 +126,7 @@ fn fatal_arm_aborts_an_in_flight_sibling() {
 
 #[test]
 fn a_caught_fanout_failure_lets_the_caller_continue() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         text("boom-answer"),
         text("slow-answer"),
         text("after-answer"),
@@ -146,10 +146,13 @@ fn a_caught_fanout_failure_lets_the_caller_continue() {
              return a",
         ),
     ]);
-    let trace = scheduler_scenario(md).chat(&gateway).run();
+    let trace = scheduler_scenario(md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "caught:after-answer");
-    assert_eq!(request_prompts(&gateway), vec!["boom:1", "slow:1", "after"]);
+    assert_eq!(
+        request_prompts(&scripted),
+        vec!["boom:1", "slow:1", "after"]
+    );
 }
 
 #[test]
@@ -182,7 +185,7 @@ fn cancellation_while_suspended_in_a_fanout_arm_cancels_the_run() {
 
 #[test]
 fn a_spawn_failure_mid_fanout_cancels_the_queued_arms() {
-    let gateway = ScriptedChat::new(vec![text("after-answer")]);
+    let scripted = ScriptedChat::new(vec![text("after-answer")]);
     let md = sections(&[
         (
             "Parent",
@@ -192,12 +195,12 @@ fn a_spawn_failure_mid_fanout_cancels_the_queued_arms() {
         ),
         ("### Worker", "return 'worked:' .. item"),
     ]);
-    let mut rig = Rig::start(scheduler_scenario(md).chat(&gateway));
+    let mut rig = Rig::start(scheduler_scenario(md).chat(&scripted));
     rig.scheduler_for_test().set_max_chains_for_test(2);
     let mut rig = rig.finish();
 
     assert_eq!(rig.trace().text(), "caught:after-answer");
-    assert_eq!(request_prompts(&gateway), vec!["after"]);
+    assert_eq!(request_prompts(&scripted), vec!["after"]);
     assert_eq!(
         rig.task_state_for_test(&task("0.0")),
         Some(TaskState::Canceled)

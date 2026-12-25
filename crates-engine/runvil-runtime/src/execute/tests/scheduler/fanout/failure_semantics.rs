@@ -101,12 +101,12 @@ fn an_exhausted_arm_becomes_the_incomplete_stub_and_its_sibling_still_lands() {
     // `make_tool_loop_exhausted_error`; the shim turns that arm's slot into the
     // incomplete stub (`ok = false`, `exhausted = true`) and the fanout
     // continues, so the sibling's plain result lands beside it. Only the
-    // looping arm touches the gateway, so the scripted replies serve one
+    // looping arm touches the scripted model, so the scripted replies serve one
     // arm and the run is deterministic. The exhausted arm still reports
     // `TaskFailed` (the stub is the fanout's recovery, not the arm's), and
     // the sibling `TaskSucceeded`.
     let cap = 2;
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_0", "echo", "{\"value\":\"x\"}")]),
         calls(&[("call_1", "echo", "{\"value\":\"x\"}")]),
     ]);
@@ -135,7 +135,7 @@ fn an_exhausted_arm_becomes_the_incomplete_stub_and_its_sibling_still_lands() {
     );
     let trace = loop_scenario(md)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(
@@ -144,7 +144,7 @@ fn an_exhausted_arm_becomes_the_incomplete_stub_and_its_sibling_still_lands() {
         "the exhausted slot is the stub and the sibling's result lands"
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         cap,
         "the looping arm made exactly `cap` round trips before exhausting"
     );

@@ -11,8 +11,8 @@ use runvil_engine_types::metrics::{CallMetrics, Usage};
 use runvil_prompt::test_support::one_section;
 
 use super::fixtures::echo_tool;
-use super::gateway::overflowing;
 use super::models_loop::loop_scenario;
+use super::scripted::overflowing;
 use super::*;
 
 /// A text reply with everything a round can report: a model name, a
@@ -41,7 +41,7 @@ fn position(events: &[Event], missing: &str, matches: impl Fn(&Event) -> bool) -
 
 #[test]
 fn a_text_round_reports_its_reply_and_the_loop_appends_it() {
-    let gateway = ScriptedChat::new(vec![rich_text_reply("final answer")]);
+    let scripted = ScriptedChat::new(vec![rich_text_reply("final answer")]);
     let source = one_section(
         "tools.offer('tools/echo')
          messages:user('hello')
@@ -53,7 +53,7 @@ fn a_text_round_reports_its_reply_and_the_loop_appends_it() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "ok");
     let events = trace.events();
@@ -89,7 +89,7 @@ fn a_text_round_reports_its_reply_and_the_loop_appends_it() {
     );
     assert!(thinking < reply, "thinking precedes the reply: {events:?}");
     assert_eq!(
-        gateway.requests()[0].tools[0].effective_wire_name(),
+        scripted.requests()[0].tools[0].effective_wire_name(),
         "echo",
         "the round advertises the section's scope"
     );
@@ -97,7 +97,7 @@ fn a_text_round_reports_its_reply_and_the_loop_appends_it() {
 
 #[test]
 fn a_tool_round_reports_the_batch_before_the_shim_dispatches_it() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", "{\"value\":\"hi\"}")]),
         text("done"),
     ]);
@@ -114,10 +114,14 @@ fn a_tool_round_reports_the_batch_before_the_shim_dispatches_it() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "ok");
-    assert_eq!(gateway.call_count(), 2, "one tool round, one closing round");
+    assert_eq!(
+        scripted.call_count(),
+        2,
+        "one tool round, one closing round"
+    );
     let events = trace.events();
     let batch = position(events, "the requested calls are reported", |event| {
         matches!(
@@ -144,7 +148,7 @@ fn a_tool_round_reports_the_batch_before_the_shim_dispatches_it() {
 
 #[test]
 fn a_batch_names_the_tool_behind_each_wire_name_an_adhoc_one_included() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[
             ("call_1", "grab", "{\"value\":\"x\"}"),
             ("call_2", "echo", "{\"value\":\"y\"}"),
@@ -162,7 +166,7 @@ fn a_batch_names_the_tool_behind_each_wire_name_an_adhoc_one_included() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "ok");
     let events = trace.events();
@@ -185,7 +189,7 @@ fn a_batch_names_the_tool_behind_each_wire_name_an_adhoc_one_included() {
 fn an_out_of_scope_tool_name_fails_the_round_with_out_of_scope_tool() {
     // Readable at the call site as the `make_out_of_scope_tool_error` kind with the
     // loop's exact message, and typed when it escapes the section.
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
     let source = one_section(
         "tools.offer('tools/echo')
          messages:user('go rogue')
@@ -195,7 +199,7 @@ fn an_out_of_scope_tool_name_fails_the_round_with_out_of_scope_tool() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
@@ -210,7 +214,7 @@ fn an_out_of_scope_tool_name_fails_the_round_with_out_of_scope_tool() {
         "the rejected call reports a failed tool call: {events:?}"
     );
 
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
     let source = one_section(
         "tools.offer('tools/echo')
          messages:user('go rogue')
@@ -219,7 +223,7 @@ fn an_out_of_scope_tool_name_fails_the_round_with_out_of_scope_tool() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     // Rogue is bound nowhere, and the section offers only echo. The
     // refusal is placed on the loop's line.
@@ -237,7 +241,7 @@ fn an_empty_reply_is_a_completed_round_the_loop_raises_as_empty_model_reply() {
     // The arm resumes the empty round with the reply absent and its finish
     // reason; with no answered tool call before it, the loop's exit rules
     // raise `empty_model_reply` carrying that finish reason.
-    let gateway = ScriptedChat::new(vec![text_finish("", "stop")]);
+    let scripted = ScriptedChat::new(vec![text_finish("", "stop")]);
     let source = one_section(
         "messages:user('say nothing')
          local ok, err = pcall(models.loop)
@@ -245,7 +249,7 @@ fn an_empty_reply_is_a_completed_round_the_loop_raises_as_empty_model_reply() {
          assert(#messages == 1, 'the empty round appends nothing')
          return err.kind .. '|' .. tostring(err.finish_reason)",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "empty_model_reply|stop");
     let events = trace.events();
     assert!(
@@ -261,15 +265,15 @@ fn a_context_overflow_resumes_with_its_reason_for_exhaustion() {
     let check_overflow = "local ok, err = pcall(models.loop)
          assert(not ok, 'an uncompactable overflow raises')
          return err.reason";
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(&format!(
         "messages:user(string.rep('x', 100000))
          {check_overflow}"
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "precheck");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         0,
         "the precheck fires before dispatch"
     );

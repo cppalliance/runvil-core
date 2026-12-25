@@ -22,11 +22,7 @@ fn run_asking(reply: Reply) -> TestResult<Trace> {
 fn a_failed_model_round_fails_the_run_with_the_rounds_code() -> TestResult {
     let fast = model("fast", 32_000, ThinkingMode::Never)?;
     let catalog = ModelCatalog::new([fast])?;
-    assert!(
-        catalog
-            .get(&ModelId::new(ModelId::GATEWAY, "fast")?)
-            .is_some()
-    );
+    assert!(catalog.get(&ModelId::new("test", "fast")?).is_some());
 
     let trace = run_asking(fail(ErrorCode::Overloaded))?;
     let error = trace.error()?;

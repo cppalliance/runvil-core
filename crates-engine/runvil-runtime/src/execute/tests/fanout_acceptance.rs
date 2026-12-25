@@ -57,7 +57,7 @@ fn a_queued_arm_is_admitted_when_any_arm_frees_its_slot() {
 
 #[test]
 fn a_fatal_arm_gives_every_started_arm_exactly_one_terminal() {
-    let gateway = ScriptedChat::new(vec![text("boom-answer")]);
+    let scripted = ScriptedChat::new(vec![text("boom-answer")]);
     let md = sections_prompt(&[
         (
             "Parent",
@@ -73,7 +73,7 @@ fn a_fatal_arm_gives_every_started_arm_exactly_one_terminal() {
     let rig = Rig::run(
         scheduler_scenario(md)
             .limits(ceiling(2))
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(asks("slow:1")),
     );
     let error = rig.trace().error();
@@ -210,7 +210,7 @@ fn ids_are_identical_across_runs_whose_arms_finish_in_different_orders() {
 
 #[test]
 fn three_arms_running_models_loop_hold_three_model_rounds_in_flight_at_once() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_a", "echo", "{\"value\":\"a\"}")]),
         calls(&[("call_b", "echo", "{\"value\":\"b\"}")]),
         calls(&[("call_c", "echo", "{\"value\":\"c\"}")]),
@@ -233,13 +233,13 @@ fn three_arms_running_models_loop_hold_three_model_rounds_in_flight_at_once() {
              return messages[#messages].content",
         ),
     ]);
-    let rig = Rig::run(loop_scenario(md).offer("echo", echo_tool()).chat(&gateway));
+    let rig = Rig::run(loop_scenario(md).offer("echo", echo_tool()).chat(&scripted));
 
     assert_eq!(rig.trace().text(), "final|final|final");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     let message_counts: Vec<usize> = bodies.iter().map(|body| body.messages.len()).collect();
     assert_eq!(message_counts, vec![1, 1, 1, 3, 3, 3]);
-    let mut first_round_prompts = gateway.user_prompts()[..3].to_vec();
+    let mut first_round_prompts = scripted.user_prompts()[..3].to_vec();
     first_round_prompts.sort_unstable();
     assert_eq!(first_round_prompts, vec!["a", "b", "c"]);
     for body in &bodies[3..] {

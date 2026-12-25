@@ -154,7 +154,7 @@ pub(super) fn canned() -> TestResult<ModelInfo> {
 
 pub(super) fn model(name: &str, window: u32, thinking: ThinkingMode) -> TestResult<ModelInfo> {
     Ok(ModelInfo::new(
-        ModelId::gateway(name)?,
+        ModelId::new("test", name)?,
         "A model the facade suite describes.",
         NonZeroU32::new(window).ok_or("a context window is never zero")?,
         thinking,

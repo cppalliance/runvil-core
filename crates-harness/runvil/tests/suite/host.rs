@@ -57,7 +57,7 @@ const CHATS_AGAIN: &str = concat!(
 );
 
 fn stub_id() -> ModelId {
-    let Ok(id) = ModelId::gateway("stub-model") else {
+    let Ok(id) = ModelId::new("test", "stub-model") else {
         panic!("valid model id");
     };
     id

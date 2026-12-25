@@ -9,7 +9,7 @@ use super::*;
 
 #[test]
 fn nested_call_and_inference_run_end_to_end_on_a_current_thread_runtime() {
-    let gateway = ScriptedChat::new(vec![text("inner answer"), text("outer answer")]);
+    let scripted = ScriptedChat::new(vec![text("inner answer"), text("outer answer")]);
     let md = sections(&[
         (
             "Outer",
@@ -18,23 +18,23 @@ fn nested_call_and_inference_run_end_to_end_on_a_current_thread_runtime() {
         ),
         ("Inner", "return models.infer('inner ask')"),
     ]);
-    let trace = scheduler_scenario(md).chat(&gateway).run();
+    let trace = scheduler_scenario(md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "outer answer");
-    assert_eq!(gateway.call_count(), 2);
+    assert_eq!(scripted.call_count(), 2);
     assert_eq!(
-        gateway.user_prompts(),
+        scripted.user_prompts(),
         ["inner ask", "outer saw: inner answer"]
     );
 }
 
 #[test]
 fn cancellation_while_suspended_on_infer_cancels_the_run() {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let md = sections(&[("Only", "return models.infer('hang')")]);
     let is_round = |effect: &Effect| matches!(effect, Effect::Chat { .. });
     let trace = scheduler_scenario(md)
-        .chat(&gateway)
+        .chat(&scripted)
         .hold(is_round)
         .cancel_when(is_round)
         .run();
@@ -68,18 +68,18 @@ fn call_depth_cap_reads_the_chain_field() {
 
 #[test]
 fn a_lua_infer_of_prose_uses_the_run_configured_client() {
-    let gateway = ScriptedChat::new(vec![text("prose answer")]);
+    let scripted = ScriptedChat::new(vec![text("prose answer")]);
     let md = PromptSource::new()
         .prose(
             "Only",
             "Say something.\n\n```lua\nreturn models.infer(prose)\n```",
         )
         .build();
-    let trace = scheduler_scenario(md).chat(&gateway).run();
+    let trace = scheduler_scenario(md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "prose answer");
-    assert_eq!(gateway.call_count(), 1);
-    assert!(gateway.user_prompts()[0].contains("Say something."));
+    assert_eq!(scripted.call_count(), 1);
+    assert!(scripted.user_prompts()[0].contains("Say something."));
 }
 
 #[test]

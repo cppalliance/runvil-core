@@ -16,7 +16,7 @@ fn bound_role(label: &str, model: &str) -> ModelBinding {
     ModelBinding::new(
         label,
         "A general model for tests",
-        ModelId::gateway(model).expect("a static model id is valid"),
+        ModelId::new("test", model).expect("a static model id is valid"),
         ModelInvocation::new(),
         std::num::NonZeroU32::new(8192).expect("8192 is non-zero"),
     )
@@ -44,7 +44,7 @@ fn current_label(vm: &BuiltVm) -> Option<String> {
 fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
     let mut models = ModelSet::default();
     let info = ModelInfo::new(
-        ModelId::gateway("m1").expect("id"),
+        ModelId::new("test", "m1").expect("id"),
         "",
         NonZeroU32::new(8192),
         ThinkingMode::Switchable,
@@ -444,7 +444,7 @@ fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_han
 
 fn reasoning_vm() -> BuiltVm {
     let info = ModelInfo::new(
-        ModelId::gateway("review").expect("id"),
+        ModelId::new("test", "review").expect("id"),
         "",
         NonZeroU32::new(8192),
         ThinkingMode::Switchable,
@@ -473,7 +473,7 @@ fn reasoning_vm() -> BuiltVm {
         .with_catalog_info(info),
     );
     let independent = ModelInfo::new(
-        ModelId::gateway("independent").expect("id"),
+        ModelId::new("test", "independent").expect("id"),
         "",
         NonZeroU32::new(8192),
         ThinkingMode::Always,

@@ -27,7 +27,7 @@ fn wide_models() -> ModelSet {
     models.push(ModelBinding::new(
         "creative",
         "A model with a wide window",
-        ModelId::gateway("wide-model").expect("the test model id is valid"),
+        ModelId::new("test", "wide-model").expect("the test model id is valid"),
         ModelInvocation::new(),
         NonZeroU32::new(131_072).expect("the window is non-zero"),
     ));
@@ -41,7 +41,7 @@ fn tool_bytes(bodies: &[ScriptedCall]) -> Vec<String> {
 
 #[test]
 fn a_first_round_the_precheck_refuses_still_fixes_the_tool_list() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "tools.offer('tools/echo')
          messages:user(string.rep('x', 20000))
@@ -58,13 +58,13 @@ fn a_first_round_the_precheck_refuses_still_fixes_the_tool_list() {
     let trace = loop_scenario(source)
         .models(wide_models())
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
         format!("lua:{}", refused(14, &format!("tools.offer: {FIXED}")))
     );
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 1, "only the round on the wide model left");
     assert_eq!(
         bodies[0].tool_names(),
@@ -75,7 +75,7 @@ fn a_first_round_the_precheck_refuses_still_fixes_the_tool_list() {
 
 #[test]
 fn every_later_round_sends_the_same_tool_bytes_across_a_model_change() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", r#"{"value":"one"}"#)]),
         text("first"),
         calls(&[("call_2", "grab", r#"{"value":"two"}"#)]),
@@ -94,10 +94,10 @@ fn every_later_round_sends_the_same_tool_bytes_across_a_model_change() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "second");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     let served: Vec<&str> = bodies.iter().map(|body| body.model.name()).collect();
     assert_eq!(
         served,
@@ -113,7 +113,7 @@ fn every_later_round_sends_the_same_tool_bytes_across_a_model_change() {
 
 #[test]
 fn after_the_render_every_offer_raises_even_an_identical_one_while_defining_still_works() {
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{}")]), text("done")]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{}")]), text("done")]);
     let source = prompt(
         "uses: [tools]",
         &[
@@ -144,7 +144,10 @@ fn after_the_render_every_offer_raises_even_an_identical_one_while_defining_stil
             ("offers", "tools.offer('tools/echo')"),
         ],
     );
-    let trace = loop_scenario(source).tool(echo_tool()).chat(&gateway).run();
+    let trace = loop_scenario(source)
+        .tool(echo_tool())
+        .chat(&scripted)
+        .run();
     let lines: Vec<&str> = trace.text().lines().collect();
     let offer = |line| format!("lua:{}", refused(line, &format!("tools.offer: {FIXED}")));
     assert_eq!(
@@ -170,7 +173,7 @@ fn after_the_render_every_offer_raises_even_an_identical_one_while_defining_stil
         lines[5]
     );
     assert_eq!(lines[6], "true", "the tool defined after the render exists");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies[0].tool_names(), ["tools_echo", "grab"]);
     assert_eq!(tool_bytes(&bodies)[0], tool_bytes(&bodies)[1]);
 }
@@ -178,7 +181,7 @@ fn after_the_render_every_offer_raises_even_an_identical_one_while_defining_stil
 #[test]
 fn dynamic_offers_add_exactly_the_two_discovery_schemas_at_the_end_of_the_list() {
     let run = |dynamic: &str| {
-        let gateway = ScriptedChat::new(vec![text("done")]);
+        let scripted = ScriptedChat::new(vec![text("done")]);
         let source = one_section(&format!(
             "{dynamic}tools.offer('tools/echo')
              tools.offer(tools.adhoc({{ name = 'grab', description = 'Local grab' }}, function() return '' end))
@@ -188,9 +191,9 @@ fn dynamic_offers_add_exactly_the_two_discovery_schemas_at_the_end_of_the_list()
         loop_scenario(source)
             .offer("echo", echo_tool())
             .offer("lookup", scoped_tool("lookup", "Look up a value.").0)
-            .chat(&gateway)
+            .chat(&scripted)
             .run();
-        gateway.requests().remove(0).tools
+        scripted.requests().remove(0).tools
     };
     let bytes = |tools: &[Arc<ToolInfo>]| {
         let refs: Vec<&ToolInfo> = tools.iter().map(Arc::as_ref).collect();
@@ -213,7 +216,7 @@ fn dynamic_offers_add_exactly_the_two_discovery_schemas_at_the_end_of_the_list()
 
 #[test]
 fn a_first_round_refused_over_an_empty_list_renders_nothing() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "local ok, err = pcall(models.loop)
          assert(not ok, 'an empty list is refused')
@@ -224,10 +227,10 @@ fn a_first_round_refused_over_an_empty_list_renders_nothing() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), refused(10, "messages must not be empty"));
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 1, "the refused round never left");
     assert_eq!(
         bodies[0].tool_names(),
@@ -238,7 +241,7 @@ fn a_first_round_refused_over_an_empty_list_renders_nothing() {
 
 #[test]
 fn a_first_round_refused_for_a_missing_model_renders_nothing() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "messages:user('go')
          local ok, err = pcall(models.loop)
@@ -256,14 +259,14 @@ fn a_first_round_refused_for_a_missing_model_renders_nothing() {
     let trace = loop_scenario(source)
         .models(unset)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
         format!("prompt:11: {}", ErrorCode::ModelRequired.prose()),
         "a missing model keeps its remedy prose"
     );
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 1, "the refused round never left");
     assert_eq!(bodies[0].tool_names(), ["echo"]);
 }
@@ -280,7 +283,7 @@ fn scalar_schema_tool() -> FnTool {
 
 #[test]
 fn a_first_round_whose_tool_build_fails_renders_nothing() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "tools.offer('tools/shape')
          messages:user('go')
@@ -294,7 +297,7 @@ fn a_first_round_whose_tool_build_fails_renders_nothing() {
     let trace = loop_scenario(source)
         .offer("shape", scalar_schema_tool())
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
@@ -303,7 +306,7 @@ fn a_first_round_whose_tool_build_fails_renders_nothing() {
             ErrorCode::ToolSchemaInvalid.prose()
         )
     );
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 1, "the failed round never left");
     assert_eq!(
         bodies[0].tool_names(),
@@ -315,7 +318,7 @@ fn a_first_round_whose_tool_build_fails_renders_nothing() {
 
 #[test]
 fn one_sections_render_never_reaches_another() {
-    let gateway = ScriptedChat::new(vec![text("first"), text("second")]);
+    let scripted = ScriptedChat::new(vec![text("first"), text("second")]);
     let source = prompt(
         "",
         &[
@@ -331,10 +334,10 @@ fn one_sections_render_never_reaches_another() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "two|2", "the second section has its own list");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert!(
         bodies[0].tools.is_empty(),
         "the first section offered nothing"
@@ -348,7 +351,7 @@ fn one_sections_render_never_reaches_another() {
 
 #[test]
 fn models_infer_sends_no_tools_and_leaves_messages_untouched_either_side_of_the_render() {
-    let gateway = ScriptedChat::new(vec![text("before"), text("looped"), text("after")]);
+    let scripted = ScriptedChat::new(vec![text("before"), text("looped"), text("after")]);
     let source = one_section(
         "messages:user('go')
          local before = models.infer('ask before')
@@ -361,10 +364,10 @@ fn models_infer_sends_no_tools_and_leaves_messages_untouched_either_side_of_the_
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "before|looped|after");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 3);
     assert!(bodies[0].tools.is_empty() && bodies[2].tools.is_empty());
     assert_eq!(

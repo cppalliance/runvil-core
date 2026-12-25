@@ -4,7 +4,6 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::future::{Future, poll_fn};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
-use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,12 +16,11 @@ use runvil::harness::{
     BrokerSource, InferenceBroker, LiveServices, Record, RecordKind, RunId, RunMeta, StopAt,
     StopCheck, Timer, make_recorder_error,
 };
-use runvil::model::ModelId;
 use runvil::plugin::PackRegistry;
 use runvil::{Error, Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp};
 use serde_json::Value;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Notify, OnceCell, watch};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, watch};
 use tokio::task::unconstrained;
 use tokio::time::{Instant, Sleep, sleep};
 
@@ -53,36 +51,22 @@ impl Session {
     /// Use this setup directly with [`Harness::new`]. The Harness binds
     /// control, records typed answers, and gates live work on this history.
     /// A fresh run or a fork at record zero inherits the broker's model
-    /// selection and roles. A name in [`Launch::model`] replaces only the
-    /// selected model with a Gateway ID. Use [`RunSetup::selected_model`]
-    /// to supply an exact ID instead.
+    /// selection and roles. Use [`RunSetup::selected_model`] to override
+    /// the selection. [`Launch::model`] is a display label.
     ///
     /// On resume or a fork with a prefix, setup skips the broker's selection
     /// and leaves both fields empty. At startup the journal checks overrides against
     /// the saved choices and restores the original selection and roles. If
     /// interrupted before saving the catalog, the run lists models again.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error`] if the configured model identifier is invalid.
-    pub fn setup(
-        &self,
-        broker: Arc<dyn InferenceBroker>,
-        timer: Arc<dyn Timer>,
-    ) -> Result<RunSetup, Error> {
+    #[must_use]
+    pub fn setup(&self, broker: Arc<dyn InferenceBroker>, timer: Arc<dyn Timer>) -> RunSetup {
         let recorder = Arc::new(JournalRecorder::new(Arc::clone(&self.shared)));
-        if self.shared.restores_config() {
-            return Ok(self.configure(RunSetup::restored(
-                recorder,
-                BrokerSource::Ready(broker),
-                timer,
-            )));
-        }
-        let mut setup = RunSetup::new(recorder, broker, timer);
-        if let Some(name) = &self.shared.launch.model {
-            setup.selected_model = Some(ModelId::gateway(name)?);
-        }
-        Ok(self.configure(setup))
+        let setup = if self.shared.restores_config() {
+            RunSetup::restored(recorder, BrokerSource::Ready(broker), timer)
+        } else {
+            RunSetup::new(recorder, broker, timer)
+        };
+        self.configure(setup)
     }
 
     /// Use when [`Self::recorded_models`] returns `Some`. Restore saved
@@ -266,7 +250,6 @@ impl Session {
             armed: false,
             diverged: false,
         });
-        let bound = OnceCell::new_with(launch.model.is_some().then_some(()));
         Session {
             shared: Arc::new(Shared {
                 db,
@@ -278,7 +261,6 @@ impl Session {
                 resume_stamp,
                 unread: Mutex::default(),
                 checkpoint_pending: AtomicBool::new(false),
-                bound,
                 seed,
                 fork_parent,
                 replayed_prefix_len: u64::try_from(total).unwrap_or(u64::MAX),
@@ -340,7 +322,6 @@ pub(crate) struct Resumed {
 #[derive(Debug)]
 pub(crate) struct DbLock {
     mutex: AsyncMutex<Db>,
-    released: Notify,
     closing: watch::Sender<usize>,
 }
 
@@ -374,55 +355,21 @@ impl Drop for DeferredClose {
     }
 }
 
-struct NotifyOnDrop<'a>(&'a Notify);
-
-impl Drop for NotifyOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.notify_waiters();
-    }
-}
-
-pub(crate) struct DbGuard<'a> {
-    guard: AsyncMutexGuard<'a, Db>,
-    _notify: NotifyOnDrop<'a>,
-}
-
-impl Deref for DbGuard<'_> {
-    type Target = Db;
-
-    fn deref(&self) -> &Db {
-        &self.guard
-    }
-}
-
-impl DerefMut for DbGuard<'_> {
-    fn deref_mut(&mut self) -> &mut Db {
-        &mut self.guard
-    }
-}
-
 impl DbLock {
     pub(crate) fn new(db: Db) -> Self {
         let (closing, _) = watch::channel(0);
         DbLock {
             mutex: AsyncMutex::new(db),
-            released: Notify::new(),
             closing,
         }
     }
 
-    pub(crate) async fn lock(&self) -> DbGuard<'_> {
-        DbGuard {
-            guard: self.mutex.lock().await,
-            _notify: NotifyOnDrop(&self.released),
-        }
+    pub(crate) async fn lock(&self) -> AsyncMutexGuard<'_, Db> {
+        self.mutex.lock().await
     }
 
-    pub(crate) fn blocking_lock(&self) -> DbGuard<'_> {
-        DbGuard {
-            guard: self.mutex.blocking_lock(),
-            _notify: NotifyOnDrop(&self.released),
-        }
+    pub(crate) fn blocking_lock(&self) -> AsyncMutexGuard<'_, Db> {
+        self.mutex.blocking_lock()
     }
 
     pub(crate) async fn settled(&self) {
@@ -431,20 +378,6 @@ impl DbLock {
         }
         let mut closing = self.closing.subscribe();
         let _ = closing.wait_for(|&pending| pending == 0).await;
-    }
-
-    pub(crate) async fn lock_unfair(&self) -> DbGuard<'_> {
-        loop {
-            let mut notified = pin!(self.released.notified());
-            notified.as_mut().enable();
-            if let Ok(guard) = self.mutex.try_lock() {
-                return DbGuard {
-                    guard,
-                    _notify: NotifyOnDrop(&self.released),
-                };
-            }
-            notified.await;
-        }
     }
 }
 
@@ -458,7 +391,6 @@ pub(crate) struct Shared {
     lock: LockFile,
     owned: Mutex<Option<Arc<Owned>>>,
     claimed: AtomicBool,
-    bound: OnceCell<()>,
     seed: Option<RunSeed>,
     fork_parent: Option<i64>,
     replayed_prefix_len: u64,
@@ -735,22 +667,6 @@ impl Shared {
             progress.armed = true;
             first
         });
-    }
-
-    pub(crate) async fn bind(&self, model: &ModelId) {
-        if model.server() != ModelId::GATEWAY {
-            return;
-        }
-        let _ = self
-            .bound
-            .get_or_try_init(|| async {
-                let Some(run) = self.state().run else {
-                    return Err(());
-                };
-                let mut db = self.db.lock_unfair().await;
-                db.bind(run, model.name()).map_err(|_| ())
-            })
-            .await;
     }
 
     pub(crate) fn ending(&self, result: &Result<String, Error>) -> Result<(), String> {
@@ -1378,14 +1294,13 @@ fn effects(count: u32) -> String {
 mod tests {
     use std::env;
     use std::fs;
-    use std::future::{Future, poll_fn};
+    use std::future::Future;
     use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
-    use std::pin::pin;
     use std::process;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::task::{Context, Poll, Waker};
+    use std::task::{Context, Waker};
     use std::time::Duration;
 
     use runvil::effect::{Effect, EffectAnswer, ToolCallOrigin, ToolCaller, VfsReceipt};
@@ -1415,41 +1330,6 @@ mod tests {
     use crate::inspect::RunStatus;
     use crate::journal::{ForkPoint, Journal, Launch};
     use crate::recorder::JournalRecorder;
-
-    #[tokio::test]
-    async fn a_binding_round_never_waits_in_line_for_the_journal_ahead_of_the_loop() {
-        let db = Arc::new(DbLock::new(Db::open(Path::new(":memory:")).unwrap()));
-        let session = Session::new(
-            Arc::clone(&db),
-            LockFile {
-                path: None,
-                id: None,
-            },
-            Launch {
-                prompt: "desk.md".to_owned(),
-                args: "{}".to_owned(),
-                model: None,
-            },
-            None,
-        );
-        session.shared.state().run = Some(1);
-        let model = ModelId::gateway("stub-model").unwrap();
-        let reader = db.lock().await;
-        let mut binding = pin!(session.shared.bind(&model));
-        let mut appending = pin!(async { drop(db.lock().await) });
-        let first = poll_fn(|cx| {
-            Poll::Ready((
-                binding.as_mut().poll(cx).is_pending(),
-                appending.as_mut().poll(cx).is_pending(),
-            ))
-        })
-        .await;
-        drop(reader);
-
-        let appended = timeout(Duration::from_secs(1), appending).await;
-
-        assert_eq!((first, appended), ((true, true), Ok(())));
-    }
 
     fn replay_session(records: Vec<Stored>, stops: Vec<StopAt>) -> Session {
         Session::new(
@@ -1806,46 +1686,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bind_retries_after_an_earlier_attempt_could_not_persist() {
-        let mut db = Db::open(Path::new(":memory:")).expect("in-memory db opens");
-        let launch = Launch {
-            prompt: String::from("desk.md"),
-            args: String::from("{}"),
-            model: None,
-        };
-        let run = db
-            .begin(
-                &launch,
-                RunSeed::from_bytes([0; 32]),
-                Timestamp::from_unix_millis(1_000),
-                None,
-                0,
-            )
-            .expect("run inserts");
-        let db = Arc::new(DbLock::new(db));
-        let session = Session::new(
-            Arc::clone(&db),
-            LockFile {
-                path: None,
-                id: None,
-            },
-            launch,
-            None,
-        );
-        let model = ModelId::new(ModelId::GATEWAY, "gpt-5").expect("gateway model id");
-
-        session.shared.bind(&model).await;
-        session
-            .shared
-            .begin(RunId::from_raw(run))
-            .expect("run begins");
-        session.shared.bind(&model).await;
-
-        let stored = db.lock().await.run(run).expect("run reloads").launch.model;
-        assert_eq!(stored, Some(String::from("gpt-5")));
-    }
-
-    #[tokio::test]
     async fn dropping_an_in_flight_own_releases_the_lock_before_returning() {
         // lint-allow(fixed-temp-path): AGENTS.md requires temp paths named from test label and pid
         let path = env::temp_dir().join(format!("run-journal-cancel-own-{}.db-lck", process::id()));
@@ -1880,9 +1720,7 @@ mod tests {
         });
         let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT)).build();
         let prompt = host.parse("one.md").unwrap();
-        let mut setup = session
-            .setup(Arc::new(ReplyBroker), Arc::new(StubTimer))
-            .unwrap();
+        let mut setup = session.setup(Arc::new(ReplyBroker), Arc::new(StubTimer));
         session
             .shared
             .start_program(test_control(), &prompt, &mut setup)
@@ -1908,9 +1746,7 @@ mod tests {
             .set_manifest(run.get(), &updated)
             .unwrap();
 
-        let setup = stale
-            .setup(Arc::new(ReplyBroker), Arc::new(StubTimer))
-            .unwrap();
+        let setup = stale.setup(Arc::new(ReplyBroker), Arc::new(StubTimer));
         let error = Harness::new(host, prompt, setup).run().await.unwrap_err();
         assert!(
             error
@@ -1982,14 +1818,12 @@ mod tests {
             .unwrap();
         let observer = Arc::new(EndCounter::default());
         fork_session.set_observer(Arc::clone(&observer) as Arc<dyn RecordObserver>);
-        let setup = fork_session
-            .setup(
-                Arc::new(PendingChatBroker {
-                    entered: Arc::clone(&entered),
-                }),
-                Arc::new(FixedTimer(Timestamp::from_unix_millis(2_000))),
-            )
-            .unwrap();
+        let setup = fork_session.setup(
+            Arc::new(PendingChatBroker {
+                entered: Arc::clone(&entered),
+            }),
+            Arc::new(FixedTimer(Timestamp::from_unix_millis(2_000))),
+        );
         let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT)).build();
         let parsed = host.parse("one.md").unwrap();
         let harness = Harness::new(host, parsed, setup);
@@ -2065,9 +1899,7 @@ mod tests {
 
         // A recorder used without its history must fail before acquiring
         // ownership, even while another child is waiting on this guard.
-        let setup = unbound
-            .setup(Arc::new(ReplyBroker), Arc::new(StubTimer))
-            .unwrap();
+        let setup = unbound.setup(Arc::new(ReplyBroker), Arc::new(StubTimer));
         let refused = timeout(
             Duration::from_secs(1),
             setup.recorder.begin_run(RunMeta {
@@ -2141,12 +1973,10 @@ return models.infer('hello')
 
     async fn run_one_step(journal: &Journal, launch: &Launch) -> RunId {
         let session = journal.start(launch.clone());
-        let setup = session
-            .setup(
-                Arc::new(ReplyBroker),
-                Arc::new(FixedTimer(Timestamp::from_unix_millis(1_000))),
-            )
-            .unwrap();
+        let setup = session.setup(
+            Arc::new(ReplyBroker),
+            Arc::new(FixedTimer(Timestamp::from_unix_millis(1_000))),
+        );
         let host = Host::builder(FindTextPrompt::new("one.md", ONE_STEP_PROMPT)).build();
         let parsed = host.parse("one.md").unwrap();
         let harness = Harness::new(host, parsed, setup);
@@ -2182,7 +2012,7 @@ return models.infer('hello')
         fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
             let window = NonZeroU32::new(131_072).unwrap();
             let catalog = ModelCatalog::new([ModelInfo::new(
-                ModelId::gateway("stub-model").unwrap(),
+                ModelId::new("test", "stub-model").unwrap(),
                 "stub",
                 window,
                 ThinkingMode::Never,

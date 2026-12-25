@@ -506,9 +506,7 @@ async fn abandonment_checkpoints_and_the_standalone_reader_cannot_create_sidecar
         assert!(reader.resume(run).await.is_err());
         assert!(reader.fork(run, ForkPoint::Record(0), None).await.is_err());
         let session = reader.start(launch());
-        let setup = session
-            .setup(Arc::new(OfflineBroker), Arc::new(NoTimer))
-            .unwrap();
+        let setup = session.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
         let meta = RunMeta {
             seed: RunSeed::from_bytes([0; 32]),
             started_at: Timestamp::from_unix_millis(50),

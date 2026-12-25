@@ -73,20 +73,20 @@ fn a_preamble_chains_into_the_next_section_with_no_jump() {
 
 #[test]
 fn preamble_prose_inferred_explicitly_is_the_run_result() {
-    let gateway = ScriptedChat::new(vec![text("preamble reply")]);
+    let scripted = ScriptedChat::new(vec![text("preamble reply")]);
     let md = PromptSource::new()
         .preamble_prose("say something")
         .preamble("return models.infer(prose)")
         .build();
-    let trace = preamble_scenario(&md).chat(&gateway).run();
+    let trace = preamble_scenario(&md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "preamble reply");
-    assert_eq!(request_prompts(&gateway), ["say something"]);
+    assert_eq!(request_prompts(&scripted), ["say something"]);
 }
 
 #[test]
 fn preamble_prose_and_section_prose_each_infer_explicitly_in_source_order() {
-    let gateway = ScriptedChat::new(vec![text("preamble reply"), text("section reply")]);
+    let scripted = ScriptedChat::new(vec![text("preamble reply"), text("section reply")]);
     let md = PromptSource::new()
         .preamble_prose("preamble prose turn")
         .preamble("var.first = models.infer(prose)")
@@ -95,11 +95,11 @@ fn preamble_prose_and_section_prose_each_infer_explicitly_in_source_order() {
             "section prose turn\n\n```lua\nreturn models.infer(prose)\n```",
         )
         .build();
-    let trace = preamble_scenario(&md).chat(&gateway).run();
+    let trace = preamble_scenario(&md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "section reply");
-    assert_eq!(gateway.call_count(), 2);
-    let prompts = request_prompts(&gateway);
+    assert_eq!(scripted.call_count(), 2);
+    let prompts = request_prompts(&scripted);
     assert!(prompts[0].contains("preamble prose turn"));
     assert!(prompts[1].contains("section prose turn"));
 }
@@ -123,14 +123,14 @@ fn unread_preamble_prose_stays_inert_and_explicit_infer_requires_a_model() {
 
 #[test]
 fn preamble_prose_infers_explicitly_and_var_accumulates_into_the_next_section() {
-    let gateway = ScriptedChat::new(vec![text("final answer")]);
+    let scripted = ScriptedChat::new(vec![text("final answer")]);
     let md = PromptSource::new()
         .preamble("var.executions = (var.executions or 0) + 1")
         .preamble_prose("Ask for one round.")
         .preamble("var.first = models.infer(prose)\nvar.executions = var.executions + 1")
         .section("Result", "return var.first .. ':' .. var.executions")
         .build();
-    let trace = preamble_scenario(&md).chat(&gateway).run();
+    let trace = preamble_scenario(&md).chat(&scripted).run();
     assert_eq!(trace.text(), "final answer:2");
 }
 

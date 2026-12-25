@@ -78,13 +78,13 @@ fn each_broken_structural_rule_raises_at_replace_and_leaves_messages_unchanged()
         ),
     ];
     for (rule, body, refusal) in cases {
-        let gateway = ScriptedChat::new(vec![]);
-        let trace = loop_scenario(section_with(body)).chat(&gateway).run();
+        let scripted = ScriptedChat::new(vec![]);
+        let trace = loop_scenario(section_with(body)).chat(&scripted).run();
         assert_eq!(
             trace.text(),
             format!("{refusal}|5|q2"),
             "{rule} raises its error and leaves the records"
         );
-        assert_eq!(gateway.call_count(), 0, "{rule}: no request leaves");
+        assert_eq!(scripted.call_count(), 0, "{rule}: no request leaves");
     }
 }

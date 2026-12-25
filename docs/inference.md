@@ -132,8 +132,8 @@ Text can accompany calls. `pending_calls()` lists only client work. `exchange` c
 
 ## Restore a journaled run
 
-Use `session.recorded_models()?` to choose setup. `Some` means the journal can restore the catalog and roles, so `session.setup_deferred(services, timer)?` can wait to open a connection. `None` means discovery needs `session.setup(broker, timer)?` with a ready broker. This includes fresh runs, forks at record zero and resumes interrupted before the journal saved the models.
+Use `session.recorded_models()?` to choose setup. `Some` means the journal can restore the catalog and roles, so `session.setup_deferred(services, timer)?` can wait to open a connection. `None` means discovery needs `session.setup(broker, timer)` with a ready broker. This includes fresh runs, forks at record zero and resumes interrupted before the journal saved the models.
 
 The journal saves models before the first record. A resume at record zero can fall on either side of that save. `session.replayed().await` reports whether the recorded entries and stops matched. An empty prefix with no stops settles even before startup.
 
-Implement `runvil::harness::LiveServices::resolve_broker(&ModelId)` to check the saved deployment and return the actual `Arc<dyn InferenceBroker>` for that ID. The Harness waits for replay and binding before resolving a live round. Recorded answers, stops and replay mismatches skip lookup. Failure or cancellation during lookup prevents inference. See [journal setup](../decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+Implement `runvil::harness::LiveServices::resolve_broker(&ModelId)` to check the saved deployment and return the actual `Arc<dyn InferenceBroker>` for that ID. The Harness waits for replay before resolving a live round. Recorded answers, stops and replay mismatches skip lookup. Failure or cancellation during lookup prevents inference. See [journal setup](../decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).

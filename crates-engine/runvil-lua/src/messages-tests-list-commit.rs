@@ -13,7 +13,7 @@ use crate::test_vm::TestVm;
 /// The model named `name` that a send goes to.
 fn model(name: &str) -> ModelInfo {
     ModelInfo::new(
-        ModelId::gateway(name).expect("a valid model id"),
+        ModelId::new("test", name).expect("a valid model id"),
         "A test model",
         NonZeroU32::new(8192).expect("a non-zero context window"),
         ThinkingMode::Never,

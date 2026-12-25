@@ -25,7 +25,7 @@ const BOTH_CALLERS: &str = "tools.offer('tools/echo')
 /// The run of [`BOTH_CALLERS`] with `tools/echo` in the catalog, its
 /// params edited by `roster`.
 fn both_callers(roster: impl FnOnce(RunParams) -> RunParams + 'static) -> Trace {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[
             ("call_1", "grab", r#"{"value":"x"}"#),
             ("call_2", "tools_echo", r#"{"value":"y"}"#),
@@ -35,7 +35,7 @@ fn both_callers(roster: impl FnOnce(RunParams) -> RunParams + 'static) -> Trace 
     let trace = loop_scenario(one_section(BOTH_CALLERS))
         .tool(echo_tool())
         .params(roster)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "echoed: script");
     trace

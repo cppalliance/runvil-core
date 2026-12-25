@@ -1,4 +1,4 @@
-//! Tests for live `models.infer` against a scripted gateway, including preamble blocks and required libraries.
+//! Tests for live `models.infer` against a scripted model, including preamble blocks and required libraries.
 
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_prompt::test_support::PromptSource;
@@ -23,16 +23,16 @@ fn preamble_handle_infer() -> String {
 fn the_callers_client_serves_a_run_the_params_never_name() {
     // The params are the Engine's input; the scripted model lives on the
     // scenario, which answers the run's completions with it. Nothing about
-    // the gateway crosses the Engine's boundary.
-    let gateway = ScriptedChat::new(vec![text("canned answer")]);
+    // the scripted model crosses the Engine's boundary.
+    let scripted = ScriptedChat::new(vec![text("canned answer")]);
     let trace = Scenario::new(preamble_handle_infer())
         .bound()
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "canned answer");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         1,
         "the completion must have gone to the scenario's model"
     );
@@ -159,7 +159,7 @@ fn nested_lua_infer_emits_a_model_turn_observation() {
     // A nested Lua infer must surface its model-turn observation to the
     // run's observer, proving owned-observer propagation reaches the nested
     // inference path.
-    let gateway = ScriptedChat::new(vec![text("pong")]);
+    let scripted = ScriptedChat::new(vec![text("pong")]);
     let source = PromptSource::new()
         .preamble(
             "
@@ -167,7 +167,7 @@ fn nested_lua_infer_emits_a_model_turn_observation() {
             var.answer = models.infer(writer, 'ping')",
         )
         .section("Result", "return var.answer");
-    let trace = Scenario::new(source.build()).bound().chat(&gateway).run();
+    let trace = Scenario::new(source.build()).bound().chat(&scripted).run();
 
     assert_eq!(trace.text(), "pong");
     let details: Vec<String> = trace
@@ -193,7 +193,7 @@ fn nested_lua_infer_emits_a_model_turn_observation() {
 
 #[test]
 fn canceled_nested_infer_does_not_report_model_turn_failed() {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = PromptSource::new().preamble(
         "
         local writer = models.get('default')
@@ -203,7 +203,7 @@ fn canceled_nested_infer_does_not_report_model_turn_failed() {
     let canceller = cancel.clone();
     let mut driving = Scenario::new(source.build())
         .bound()
-        .chat(&gateway)
+        .chat(&scripted)
         .params(move |ctx| ctx.with_cancel(canceller))
         .hold(|effect| matches!(effect, Effect::Chat { .. }))
         .start();
@@ -234,13 +234,13 @@ fn canceled_nested_infer_does_not_report_model_turn_failed() {
 
 #[test]
 fn handle_infer_tool_call_violation_uses_entry_point_neutral_wording() {
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "ghost", "{}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "ghost", "{}")])]);
     let source = PromptSource::new().preamble(
         "
         local writer = models.get('default')
         return models.infer(writer, 'answer without tools')",
     );
-    let trace = Scenario::new(source.build()).bound().chat(&gateway).run();
+    let trace = Scenario::new(source.build()).bound().chat(&scripted).run();
     let rendered = trace.error().to_string();
     assert!(
         rendered.contains("the round sent tool calls, but no tools were advertised"),
@@ -257,7 +257,7 @@ fn preamble_prose_infers_explicitly_and_var_accumulates_into_the_next_section() 
     // The preamble reads its pending buffer only through an explicit
     // infer, and `var` writes accumulate across its blocks into the next
     // section.
-    let gateway = ScriptedChat::new(vec![text("final answer")]);
+    let scripted = ScriptedChat::new(vec![text("final answer")]);
     let source = PromptSource::new()
         .preamble("var.executions = (var.executions or 0) + 1")
         .preamble_prose("Ask for one round.")
@@ -267,17 +267,17 @@ fn preamble_prose_infers_explicitly_and_var_accumulates_into_the_next_section() 
             var.executions = var.executions + 1",
         )
         .section("Result", "return var.first .. ':' .. var.executions");
-    let trace = Scenario::new(source.build()).bound().chat(&gateway).run();
+    let trace = Scenario::new(source.build()).bound().chat(&scripted).run();
 
     assert_eq!(trace.text(), "final answer:2");
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 }
 
 #[test]
 fn the_preamble_and_the_next_section_each_infer_their_own_prose_in_source_order() {
     // The preamble and the section after it each read their own pending
     // buffer into an explicit infer: two completions, in source order.
-    let gateway = ScriptedChat::new(vec![text("preamble reply"), text("section reply")]);
+    let scripted = ScriptedChat::new(vec![text("preamble reply"), text("section reply")]);
     let source = PromptSource::new()
         .preamble_prose("preamble prose turn")
         .preamble("var.first = models.infer(prose)")
@@ -290,15 +290,15 @@ fn the_preamble_and_the_next_section_each_infer_their_own_prose_in_source_order(
             return models.infer(prose)
             ```",
         );
-    let trace = Scenario::new(source.build()).bound().chat(&gateway).run();
+    let trace = Scenario::new(source.build()).bound().chat(&scripted).run();
 
     assert_eq!(trace.text(), "section reply");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         2,
         "the preamble prose and the section prose each drive exactly one completion"
     );
-    let requests = gateway.requests();
+    let requests = scripted.requests();
     let first_prose = requests[0].messages[0].content();
     let second_prose = requests[1].messages[0].content();
     assert!(

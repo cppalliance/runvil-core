@@ -54,33 +54,33 @@ pub(crate) use super::scenario_serial::{
 pub(crate) const TEST_SEED: RunSeed = RunSeed::from_bytes([1; 32]);
 pub(crate) const TEST_STARTED_AT: Timestamp = Timestamp::from_unix_millis(1_700_000_000_000);
 
-/// The gateway model a bound scenario's `default` role resolves to.
+/// The test model a bound scenario's `default` role resolves to.
 pub(crate) const TEST_MODEL: &str = "claude-sonnet-4-6";
 
 /// The name a scenario's parse finds its run's own prompt under, which is
 /// the file its failures are placed in.
 pub(crate) const MAIN_PROMPT: &str = "prompt";
 
-/// The gateway model `id` as the tests bind it: a 131072-token window and
+/// The test model `id` as the tests bind it: a 131072-token window and
 /// switchable thinking.
 #[track_caller]
 pub(crate) fn test_model(id: &str) -> ModelInfo {
     test_model_with(id, 131_072, ThinkingMode::Switchable)
 }
 
-/// The gateway model `id` on a `window`-token context window, with
+/// The test model `id` on a `window`-token context window, with
 /// `thinking`.
 #[track_caller]
 pub(crate) fn test_model_with(id: &str, window: u32, thinking: ThinkingMode) -> ModelInfo {
     ModelInfo::new(
-        ModelId::gateway(id).expect("the test model id is valid"),
+        ModelId::new("test", id).expect("the test model id is valid"),
         "A general model for tests",
         NonZeroU32::new(window).expect("the test model's window is non-zero"),
         thinking,
     )
 }
 
-/// The binding `alias` to the gateway model `model` as a test fills a
+/// The binding `alias` to the test model `model` as a test fills a
 /// model set by hand: described as `description`, on a 4096-token window,
 /// and with no request settings.
 #[track_caller]
@@ -88,7 +88,7 @@ pub(crate) fn test_binding(alias: &str, description: &str, model: &str) -> Model
     ModelBinding::new(
         alias,
         description,
-        ModelId::gateway(model).expect("the test model id is valid"),
+        ModelId::new("test", model).expect("the test model id is valid"),
         ModelInvocation::new(),
         NonZeroU32::new(4096).expect("4096 is non-zero"),
     )

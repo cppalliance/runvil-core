@@ -37,9 +37,9 @@ fn origin(section: &str, entry: &str, caller: ToolCaller) -> ToolCallOrigin {
 
 #[test]
 fn models_infer_issues_exactly_one_chat_effect_over_one_user_message() {
-    let gateway = ScriptedChat::new(vec![text("answer")]);
+    let scripted = ScriptedChat::new(vec![text("answer")]);
     let source = one_section("return models.infer('ask')");
-    let rig = Rig::run(loop_scenario(source).chat(&gateway));
+    let rig = Rig::run(loop_scenario(source).chat(&scripted));
     assert_eq!(rig.trace().text(), "answer");
 
     assert_eq!(
@@ -61,7 +61,7 @@ fn models_infer_issues_exactly_one_chat_effect_over_one_user_message() {
 
 #[test]
 fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", r#"{"value":"hi"}"#)]),
         text("done"),
     ]);
@@ -74,7 +74,7 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
     let rig = Rig::run(
         loop_scenario(source)
             .offer("echo", echo_tool())
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "done");
 
@@ -346,13 +346,13 @@ fn a_timed_wait_issues_exactly_one_timer_effect() {
 
 #[test]
 fn a_sections_round_is_the_runs_first_with_the_chat_origin() {
-    let gateway = ScriptedChat::new(vec![text("answer")]);
+    let scripted = ScriptedChat::new(vec![text("answer")]);
     let source = one_section(
         "messages:user('hello')\n\
          models.loop()\n\
          return messages[#messages].content",
     );
-    let rig = Rig::run(loop_scenario(source).chat(&gateway));
+    let rig = Rig::run(loop_scenario(source).chat(&scripted));
     assert_eq!(rig.trace().text(), "answer");
     assert_eq!(
         rig.rounds(),
@@ -366,9 +366,9 @@ fn a_sections_round_is_the_runs_first_with_the_chat_origin() {
 
 #[test]
 fn a_nested_infer_round_is_the_runs_first_with_the_infer_origin() {
-    let gateway = ScriptedChat::new(vec![text("answer")]);
+    let scripted = ScriptedChat::new(vec![text("answer")]);
     let source = one_section("return models.infer('ask')");
-    let rig = Rig::run(loop_scenario(source).chat(&gateway));
+    let rig = Rig::run(loop_scenario(source).chat(&scripted));
     assert_eq!(rig.trace().text(), "answer");
     assert_eq!(
         rig.rounds(),

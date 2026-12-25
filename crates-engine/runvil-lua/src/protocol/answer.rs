@@ -228,7 +228,7 @@ pub struct TaskStatus {
 ///
 /// The error is the universal [`Error`], and
 /// only a [`TaskDelivery`] holds one: a `join_any` member's failure is part
-/// of a successful wait, so a member's dispatch failure (a gateway
+/// of a successful wait, so a member's dispatch failure (a model
 /// completion error, a binding failure) round-trips typed.
 #[derive(Debug)]
 pub enum Answer {

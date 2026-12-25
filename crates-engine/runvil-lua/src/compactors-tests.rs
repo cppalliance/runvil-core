@@ -242,7 +242,7 @@ fn window(tokens: u32) -> NonZeroU32 {
 /// The reserve for a `context`-token window whose binding sets `max_tokens`.
 fn reserve(context: u32, max_tokens: Option<u32>) -> u32 {
     let info = ModelInfo::new(
-        ModelId::gateway("test").expect("valid id"),
+        ModelId::new("test", "test").expect("valid id"),
         "test",
         window(context),
         None,

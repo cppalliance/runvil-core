@@ -285,7 +285,7 @@ fn a_one_byte_limit_fails_value_injection_with_teardown_observations() {
 
 #[test]
 fn the_records_span_the_complete_runtime_lifecycle() {
-    let gateway = ScriptedChat::new(vec![text("aliased final")]);
+    let scripted = ScriptedChat::new(vec![text("aliased final")]);
     let (tool, called) = scoped_tool("echo", "Echo a test value.");
     let source = "---\nname: lifecycle\ndescription: Correlated lifecycle fixture\nrunvil: 0\nuses:\n  - tools\n---\n\n\
          ## Gather\n\n```lua\ntools.offer('tools/echo')\nstore.write('state.txt', 'before')\n```\n\n\
@@ -299,7 +299,7 @@ fn the_records_span_the_complete_runtime_lifecycle() {
     let trace = Scenario::new(source)
         .bound()
         .tool(tool)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "aliased final");
@@ -331,14 +331,14 @@ fn the_records_span_the_complete_runtime_lifecycle() {
 
 #[test]
 fn the_tool_loop_reports_each_turn_and_each_tool_call() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", "{\"value\":\"hi\"}")]),
         text("final answer"),
     ]);
     let source = one_section(&format!("tools.offer('tools/echo')\n{LOOP_TO_TEXT}"));
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "final answer");
 

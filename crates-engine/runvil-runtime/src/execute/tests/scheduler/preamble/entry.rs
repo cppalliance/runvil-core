@@ -13,7 +13,7 @@ use crate::execute::tests::context::sequence;
 
 #[test]
 fn a_preamble_infer_on_a_model_handle_runs_one_round() {
-    let gateway = ScriptedChat::new(vec![text("preamble answer")]);
+    let scripted = ScriptedChat::new(vec![text("preamble answer")]);
     let md = sections(&[
         (
             "",
@@ -22,15 +22,15 @@ fn a_preamble_infer_on_a_model_handle_runs_one_round() {
         ),
         ("Result", "return var.answer"),
     ]);
-    let trace = preamble_scenario(&md).chat(&gateway).run();
+    let trace = preamble_scenario(&md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "preamble answer");
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 }
 
 #[test]
 fn a_preamble_models_infer_resolves_the_default_model_without_touching_sys() {
-    let gateway = ScriptedChat::new(vec![text("preamble answer")]);
+    let scripted = ScriptedChat::new(vec![text("preamble answer")]);
     let md = sections(&[
         (
             "",
@@ -42,13 +42,13 @@ fn a_preamble_models_infer_resolves_the_default_model_without_touching_sys() {
             "return var.answer .. ':' .. tostring(var.sys_untouched)",
         ),
     ]);
-    let trace = preamble_scenario(&md).chat(&gateway).run();
+    let trace = preamble_scenario(&md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "preamble answer:true");
-    assert_eq!(gateway.call_count(), 1);
-    let body = gateway
+    assert_eq!(scripted.call_count(), 1);
+    let body = scripted
         .last_request()
-        .expect("infer must reach the gateway");
+        .expect("infer must reach the scripted model");
     assert_eq!(body.model.name(), "claude-sonnet-4-6");
     assert!(body.tools.is_empty(), "{body:?}");
     assert_eq!(body.messages.len(), 1, "{body:?}");

@@ -105,7 +105,7 @@ fn join_any_returns_the_first_finished_member_and_the_rest_keep_running() {
 
 #[test]
 fn status_reads_a_queued_a_parked_and_a_finished_task() {
-    let gateway = ScriptedChat::new(vec![text("slow answer")]);
+    let scripted = ScriptedChat::new(vec![text("slow answer")]);
     let scenario = main_with_tasks(
         "local function sorted_keys(tbl)\n\
            local keys = {}\n\
@@ -151,7 +151,7 @@ fn status_reads_a_queued_a_parked_and_a_finished_task() {
             ("Leaf", "return 'leaf'"),
         ],
     );
-    let mut rig = Rig::start(scenario.chat(&gateway).hold(asks("slow please")));
+    let mut rig = Rig::start(scenario.chat(&scripted).hold(asks("slow please")));
     rig.settle();
     rig.release(asks("slow please"));
     let rig = rig.finish();
@@ -172,7 +172,7 @@ fn status_reads_a_queued_a_parked_and_a_finished_task() {
 
 #[test]
 fn status_reports_no_block_for_a_task_whose_answer_arrived() {
-    let gateway = ScriptedChat::new(vec![text("slow answer")]);
+    let scripted = ScriptedChat::new(vec![text("slow answer")]);
     let scenario = main_with_tasks(
         "local t = tasks.spawn('../Child')\n\
          local first = tasks.join_any({ t }, { timeout = 30 })\n\
@@ -188,7 +188,7 @@ fn status_reports_no_block_for_a_task_whose_answer_arrived() {
     let slow = asks("slow please");
     let mut rig = Rig::start(
         scenario
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(move |effect| is_timer(effect) || slow(effect)),
     );
     rig.settle();

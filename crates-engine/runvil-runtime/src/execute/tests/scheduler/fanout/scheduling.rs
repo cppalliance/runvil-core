@@ -10,7 +10,7 @@ fn fanout_results_follow_collection_order_not_finish_order() {
     // Arm "two" finishes first (one infer) while arm "one" is still parked
     // on its second; the packed sequence must follow collection order. A
     // join that keyed results by completion order would return "r2|r1:r3".
-    let gateway = ScriptedChat::new(vec![text("r1"), text("r2"), text("r3")]);
+    let scripted = ScriptedChat::new(vec![text("r1"), text("r2"), text("r3")]);
     let md = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
         ## Parent\n\n\
         ```lua\n\
@@ -25,11 +25,11 @@ fn fanout_results_follow_collection_order_not_finish_order() {
         end\n\
         return first\n\
         ```\n";
-    let trace = scheduler_scenario(md).chat(&gateway).run();
+    let trace = scheduler_scenario(md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "r1:r3|r2");
     assert_eq!(
-        request_prompts(&gateway),
+        request_prompts(&scripted),
         vec!["one:1", "two:1", "one:2"],
         "both arms start before either completes, and arm one finishes last"
     );
@@ -38,11 +38,11 @@ fn fanout_results_follow_collection_order_not_finish_order() {
 #[test]
 fn fanout_arms_interleave_at_io_points_on_one_thread() {
     // The interleaving proof: both arms reach their first infer before
-    // either resumes, so the gateway logs `one:1` then `two:1` - arms
+    // either resumes, so the scripted model logs `one:1` then `two:1` - arms
     // driven sequentially would log `one:1`, `one:2` first. Each arm
     // returns its first answer, so the result is deterministic regardless
     // of which arm's second answer lands first.
-    let gateway = ScriptedChat::new(vec![text("r1"), text("r2"), text("r3"), text("r4")]);
+    let scripted = ScriptedChat::new(vec![text("r1"), text("r2"), text("r3"), text("r4")]);
     let md = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
         ## Parent\n\n\
         ```lua\n\
@@ -55,10 +55,10 @@ fn fanout_arms_interleave_at_io_points_on_one_thread() {
         local b = models.infer(item .. ':2')\n\
         return a\n\
         ```\n";
-    let trace = scheduler_scenario(md).chat(&gateway).run();
+    let trace = scheduler_scenario(md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "r1|r2");
-    let prompts = request_prompts(&gateway);
+    let prompts = request_prompts(&scripted);
     assert_eq!(prompts.len(), 4, "both arms run both infers: {prompts:?}");
     assert_eq!(
         prompts[..2],
@@ -74,7 +74,7 @@ fn the_admission_limit_gates_the_arms_a_fanout_runs_at_once() {
     // arms overlap would interleave the requests (x:a, y:a, ...). The
     // fanout spawns every arm up front, so the later arms wait queued,
     // holding no Lua VM, until the ceiling admits them.
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         text("r1"),
         text("r2"),
         text("r3"),
@@ -96,12 +96,12 @@ fn the_admission_limit_gates_the_arms_a_fanout_runs_at_once() {
         ```\n";
     let trace = scheduler_scenario(md)
         .limits(ceiling(1))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "r1r2|r3r4|r5r6");
     assert_eq!(
-        request_prompts(&gateway),
+        request_prompts(&scripted),
         vec!["x:a", "x:b", "y:a", "y:b", "z:a", "z:b"],
         "with the ceiling at 1 each arm finishes before the next is admitted"
     );
@@ -162,7 +162,7 @@ fn fanout_over_a_large_collection_admits_arms_under_the_ceiling() {
     // builds a VM per queued arm at spawn - all 1025 would complete
     // regardless - but the tally's peak sees it, because every VM would be
     // live at once.
-    let gateway = ScriptedChat::new(vec![text("r"); 1025]);
+    let scripted = ScriptedChat::new(vec![text("r"); 1025]);
     let md = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
         ## Parent\n\n\
         ```lua\n\
@@ -177,7 +177,7 @@ fn fanout_over_a_large_collection_admits_arms_under_the_ceiling() {
         return item\n\
         ```\n";
     runvil_lua::test_support::reset_section_vm_peak();
-    let trace = scheduler_scenario(md).chat(&gateway).run();
+    let trace = scheduler_scenario(md).chat(&scripted).run();
 
     assert_eq!(trace.text(), "1025:1:1025");
     let ceiling = RunLimits::default().max_concurrency.get();
@@ -195,7 +195,7 @@ fn nested_fanout_keeps_live_section_vms_bounded_under_concurrency_one() {
     // admission finishes one outer arm's inner arms (and drops that outer
     // arm's Lua VM) before admitting the next outer arm, so peak live VMs
     // stays at 3 (parent + 1 outer + 1 inner) instead of growing with N.
-    let gateway = ScriptedChat::new(vec![text("ok"); 20]);
+    let scripted = ScriptedChat::new(vec![text("ok"); 20]);
     let md = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
         ## Parent\n\n\
         ```lua\n\
@@ -219,7 +219,7 @@ fn nested_fanout_keeps_live_section_vms_bounded_under_concurrency_one() {
         ..RunLimits::default()
     };
     runvil_lua::test_support::reset_section_vm_peak();
-    let trace = scheduler_scenario(md).limits(limits).chat(&gateway).run();
+    let trace = scheduler_scenario(md).limits(limits).chat(&scripted).run();
 
     assert_eq!(trace.text(), "10:1:ab:10:ab");
     let peak = runvil_lua::test_support::section_vm_peak();

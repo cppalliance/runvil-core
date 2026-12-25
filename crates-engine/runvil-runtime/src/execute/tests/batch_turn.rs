@@ -137,8 +137,8 @@ fn with_run_loop(body: &str) -> String {
 /// turn reports.
 #[track_caller]
 fn run_turns(scenario: Scenario, replies: Vec<ScriptedReply>) -> (String, Turns) {
-    let gateway = ScriptedChat::new(replies);
-    let trace = scenario.chat(&gateway).run();
+    let scripted = ScriptedChat::new(replies);
+    let trace = scenario.chat(&scripted).run();
     (trace.text().to_owned(), Turns::of(&trace))
 }
 
@@ -173,7 +173,7 @@ fn a_later_bound_result_reports_the_batch_turn_after_a_handler_infers() {
 
 #[test]
 fn a_handlers_loop_during_a_loop_raises_loop_running_as_a_lua_error() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "grab", "{\"value\":\"a\"}")]),
         text("final answer"),
     ]);
@@ -187,13 +187,13 @@ fn a_handlers_loop_during_a_loop_raises_loop_running_as_a_lua_error() {
          local final = run_loop('Use the tools.')\n\
          return refusal .. '|' .. final",
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         format!("false|lua|{}|final answer", refused(17, LOOP_RUNNING))
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         2,
         "the refused loop sends nothing and the outer loop goes on"
     );
@@ -201,28 +201,28 @@ fn a_handlers_loop_during_a_loop_raises_loop_running_as_a_lua_error() {
 
 #[test]
 fn a_loop_after_an_earlier_loop_returned_runs_normally() {
-    let gateway = ScriptedChat::new(vec![text("first"), text("second")]);
+    let scripted = ScriptedChat::new(vec![text("first"), text("second")]);
     let source = one_section(&with_run_loop(
         "return run_loop('one') .. '|' .. run_loop('two')",
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "first|second");
-    assert_eq!(gateway.call_count(), 2);
+    assert_eq!(scripted.call_count(), 2);
 }
 
 #[test]
 fn a_loop_after_an_earlier_loop_raised_under_pcall_runs_normally() {
     // The section's list is still empty at the first loop, so its round is
     // refused and the loop raises without leaving a record behind.
-    let gateway = ScriptedChat::new(vec![text("after")]);
+    let scripted = ScriptedChat::new(vec![text("after")]);
     let source = one_section(&with_run_loop(
         "local ok, err = pcall(models.loop)\n\
          return tostring(ok) .. '|' .. err.kind .. '|' .. run_loop('small')",
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "false|lua|after");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         1,
         "only the loop after the raise sends"
     );
@@ -230,16 +230,16 @@ fn a_loop_after_an_earlier_loop_raised_under_pcall_runs_normally() {
 
 #[test]
 fn a_handlers_loop_runs_normally_when_tools_call_reaches_it_outside_any_loop() {
-    let gateway = ScriptedChat::new(vec![text("inner reply")]);
+    let scripted = ScriptedChat::new(vec![text("inner reply")]);
     let source = one_section(&with_run_loop(
         "tools.offer(tools.adhoc({ name = 'grab', description = 'Grab a value', parameters = { value = 'string' } }, function(args)\n\
            return run_loop(args.value)\n\
          end))\n\
          return tools.call('adhoc/grab', { value = 'inner' })",
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "inner reply");
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 }
 
 #[test]

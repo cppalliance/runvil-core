@@ -32,7 +32,7 @@ fn only_estimated_reserves_are_clamped() {
         let binding = ModelBinding::new(
             "default",
             "test",
-            ModelId::gateway("test").expect("valid id"),
+            ModelId::new("test", "test").expect("valid id"),
             ModelInvocation::new().with_max_tokens(cap.map(window)),
             window(context),
         )
@@ -50,7 +50,7 @@ fn compaction_budget_classifies_small_and_large_window_tiers() {
     let small_binding = ModelBinding::new(
         "small",
         "16k local model",
-        ModelId::gateway("qwen3-16k").expect("valid id"),
+        ModelId::new("test", "qwen3-16k").expect("valid id"),
         ModelInvocation::new(),
         window(16_384),
     )

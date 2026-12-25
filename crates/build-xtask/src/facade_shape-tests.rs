@@ -14,12 +14,12 @@ fn workspace_root() -> PathBuf {
 }
 
 /// The dependency crates the source fixtures may re-export from.
-const FIXTURE_CRATES: [&str; 3] = ["runvil_runtime", "gateway_types", "runvil_types"];
+const FIXTURE_CRATES: [&str; 3] = ["runvil_runtime", "runvil_engine_types", "runvil_types"];
 
 /// A facade manifest declaring exactly [`FIXTURE_CRATES`].
 const FIXTURE_MANIFEST: &str = "[package]\nname = \"runvil-engine\"\n\n[dependencies]\n\
     runvil-runtime.workspace = true\n\
-    gateway-types.workspace = true\n\
+    runvil-engine-types.workspace = true\n\
     runvil-types.workspace = true\n";
 
 fn check(text: &str) -> Vec<String> {
@@ -114,7 +114,7 @@ fn every_allowed_form_passes() {
     let text = r#"#![doc = include_str!("lib.md")]
 
 pub use runvil_runtime::Run;
-pub use gateway_types::CompletionOptions as ModelOptions;
+pub use runvil_engine_types::CompletionOptions as ModelOptions;
 pub use ::runvil_runtime::Step;
 
 /// The effects a run issues.

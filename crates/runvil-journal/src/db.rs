@@ -187,12 +187,6 @@ impl Db {
         self.end_archive(run, status, result, cutoff, &[], None)
     }
 
-    pub(crate) fn bind(&mut self, run: i64, model: &str) -> Result<(), JournalError> {
-        let conn = self.lock_conn();
-        conn.execute(UPDATE_RUN_MODEL, params![run, model])?;
-        Ok(())
-    }
-
     pub(crate) fn stop(&mut self, run: i64, stop: StopAt) -> Result<(), JournalError> {
         let conn = self.lock_conn();
         let inserted = conn.execute(
@@ -516,9 +510,6 @@ const INSERT_RECORD: &str = "INSERT INTO records \
 const UPDATE_RUN_ENDED: &str = "UPDATE runs SET \
     ended_at = ?2, status = ?3, result = ?4, paused_at_seq = ?5 \
     WHERE run_id = ?1 AND ended_at IS NULL";
-
-const UPDATE_RUN_MODEL: &str = "UPDATE runs SET model = ?2 \
-    WHERE run_id = ?1 AND model IS NULL AND ended_at IS NULL";
 
 const SELECT_LATEST_RUN: &str = "SELECT \
     run_id, prompt, args, model, started_at, ended_at, seed, paused_at_seq \

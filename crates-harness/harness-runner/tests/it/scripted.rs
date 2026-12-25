@@ -156,7 +156,7 @@ impl InferenceBroker for ScriptedBroker {
 
 fn listed_model(id: &str, description: &str) -> ModelInfo {
     ModelInfo::new(
-        ModelId::gateway(id).expect("the model id is valid"),
+        ModelId::new("test", id).expect("the model id is valid"),
         description,
         NonZeroU32::new(131_072).expect("131072 is non-zero"),
         ThinkingMode::Never,

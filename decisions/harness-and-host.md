@@ -104,9 +104,9 @@ A Host that runs prompts without a model passes `Arc::new(OfflineBroker)`. When 
 
 ### A journal session uses the ordinary Harness
 
-Pass the same broker and timer handles to `session.setup(broker.clone(), timer)?` and give the returned setup to `Harness::new` with the Host and parsed prompt. The session supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use.
+Pass the same broker and timer handles to `session.setup(broker.clone(), timer)` and give the returned setup to `Harness::new` with the Host and parsed prompt. The session supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use.
 
-For a fresh run or a fork at record zero, `Launch.model` set to `None` keeps the broker's choices. A name selects a Gateway model and leaves the role bindings in place. For a direct model, keep `Launch.model` unset and use the broker's selection or set a typed `ModelId` on the setup.
+A fresh run or a fork at record zero takes the broker's choices. Use `RunSetup::selected_model` for an explicit model ID. `Launch.model` is a display label. The journal saves the exact model identities and role bindings separately for replay.
 
 On resume or a fork with a recorded prefix, `Session::setup` skips `model_selection()` and leaves both selection fields empty so the journal can distinguish the Host's explicit overrides from the current broker's defaults. At startup the journal rejects conflicting overrides and restores the saved choices. A resume uses the saved configuration even when the only recorded action was a stop before the first step.
 

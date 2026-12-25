@@ -175,7 +175,7 @@ fn every_step_of_a_call_is_lent_its_caller_section_entry_and_model() {
 
     let call = test_call("tool");
     let model = ModelInfo::new(
-        ModelId::gateway("m").expect("a valid model id"),
+        ModelId::new("test", "m").expect("a valid model id"),
         "The round's model",
         NonZeroU32::new(4096).expect("a non-zero context window"),
         ThinkingMode::Never,
@@ -202,7 +202,7 @@ fn every_step_of_a_call_is_lent_its_caller_section_entry_and_model() {
         RV_CALLER_MODEL,
         "Ask".to_owned(),
         "0.2".to_owned(),
-        r#"{"context":4096,"description":"The round's model","name":"m","provider":"acme","server":"gateway","thinking":"never"}"#.to_owned(),
+        r#"{"context":4096,"description":"The round's model","name":"m","provider":"acme","server":"test","thinking":"never"}"#.to_owned(),
     );
     let expected_script = (
         RV_CALLER_SCRIPT,

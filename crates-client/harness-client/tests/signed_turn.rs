@@ -288,7 +288,6 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
         let model = client.model_id().clone();
         let setup = session
             .setup(Arc::new(client), Arc::new(TokioTimer))
-            .unwrap()
             .selected_model(model);
         let report = program(setup).run().await.unwrap();
         assert!(report.result.is_err());

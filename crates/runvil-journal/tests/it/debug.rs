@@ -56,7 +56,7 @@ fn two_models() -> Result<ModelCatalog, Error> {
     let window = NonZeroU32::new(131_072).unwrap();
     ModelCatalog::new([MODEL, OTHER_MODEL].map(|name| {
         ModelInfo::new(
-            ModelId::gateway(name).unwrap(),
+            ModelId::new("test", name).unwrap(),
             "stub",
             window,
             ThinkingMode::Never,
@@ -187,7 +187,7 @@ fn pipeline(setup: RunSetup) -> Harness {
 }
 
 #[tokio::test]
-async fn fresh_session_distinguishes_gateway_names_from_direct_ids() {
+async fn a_launch_label_does_not_select_a_model_or_trigger_discovery() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let (broker, _) = CountingBroker::new();
     let setup = |model| {
@@ -198,14 +198,8 @@ async fn fresh_session_distinguishes_gateway_names_from_direct_ids() {
                 model,
             })
             .setup(broker.clone(), Arc::new(FixedTimer))
-            .unwrap()
     };
-    let gateway = setup(Some(MODEL.into()));
-    assert_eq!(
-        gateway.selected_model,
-        Some(ModelId::gateway(MODEL).unwrap())
-    );
-    let direct = setup(None);
+    let direct = setup(Some(MODEL.into()));
     assert!(direct.selected_model.is_none());
     let id = ModelId::new("office", MODEL).unwrap();
     let direct = direct.selected_model(id.clone());
@@ -229,7 +223,7 @@ async fn replay_complete(journal: &Journal, parent: RunId) -> RunId {
     let observer = Arc::new(RecordingObserver::default());
     replay.set_observer(observer.clone());
     let (broker, calls) = CountingBroker::new();
-    let setup = replay.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
+    let setup = replay.setup(broker.clone(), Arc::new(FixedTimer));
     let report = Harness::new(host, prompt, setup).run().await.unwrap();
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -369,7 +363,7 @@ async fn stop_before_and_after_section_halt_before_next_llm_call() {
     first_session.set_observer(Arc::clone(&observer) as Arc<dyn RecordObserver>);
 
     let (broker, llm_calls) = CountingBroker::new();
-    let setup = first_session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = first_session.setup(broker, Arc::new(FixedTimer));
     let report = pipeline(setup).run().await.unwrap();
     assert!(report.result.is_err());
     assert_eq!(llm_calls.load(Ordering::SeqCst), 2);
@@ -399,9 +393,7 @@ async fn stop_before_and_after_section_halt_before_next_llm_call() {
         task_id: None,
     });
     let (second_broker, second_calls) = CountingBroker::new();
-    let second_setup = second_session
-        .setup(second_broker, Arc::new(FixedTimer))
-        .unwrap();
+    let second_setup = second_session.setup(second_broker, Arc::new(FixedTimer));
     let second_report = pipeline(second_setup).run().await.unwrap();
     assert!(second_report.result.is_err());
     assert_eq!(second_calls.load(Ordering::SeqCst), 1);
@@ -432,7 +424,7 @@ async fn fanout_task_filter_breakpoint_targets_specific_arm() {
     });
 
     let (broker, _llm_calls) = CountingBroker::new();
-    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = session.setup(broker, Arc::new(FixedTimer));
     let report = program("fan.md", FANOUT_PROMPT, setup).run().await.unwrap();
     assert!(report.result.is_err());
     let hit = session
@@ -469,9 +461,7 @@ async fn shared_host_records_and_replays_concurrent_sessions_independently() {
         .build();
     let prompt = host.parse("tool.md").unwrap();
     let run = |session: &Session| {
-        let setup = session
-            .setup(CountingBroker::new().0, Arc::new(FixedTimer))
-            .unwrap();
+        let setup = session.setup(CountingBroker::new().0, Arc::new(FixedTimer));
         assert!(setup.history.is_some());
         Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup).run()
     };
@@ -572,7 +562,7 @@ return tools.call('echo/say', { v = item })
         .build();
     let prompt = host.parse("tool.md").unwrap();
     let (broker, chats) = CountingBroker::new();
-    let setup = session.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
+    let setup = session.setup(broker.clone(), Arc::new(FixedTimer));
     let harness = Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup);
     let report = timeout(Duration::from_secs(10), async {
         let release = async {
@@ -612,7 +602,6 @@ return tools.call('echo/say', { v = item })
     let guard = Arc::new(RefuseFreshCounter::default());
     let setup = fork
         .setup(broker.clone(), Arc::new(FixedTimer))
-        .unwrap()
         .live_services(guard.clone());
     let replay = timeout(
         Duration::from_secs(10),
@@ -658,7 +647,7 @@ async fn an_installed_pack_keeps_its_help_and_archives_its_catalog_and_calls() {
     assert!(tool_help.contains("Notes for say"));
 
     let (broker, _) = CountingBroker::new();
-    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = session.setup(broker, Arc::new(FixedTimer));
     let parsed = host.parse("tool.md").unwrap();
     let harness = Harness::new(host, parsed, setup);
     let report = harness.run().await.unwrap();
@@ -717,7 +706,7 @@ async fn next_effect_identifies_a_prompt_store_write() {
     });
     session.set_stop_condition(StopCondition::NextEffect { task_id: None });
     let (broker, _) = CountingBroker::new();
-    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = session.setup(broker, Arc::new(FixedTimer));
     let source = r#"---
 name: store
 description: Step a write
@@ -756,7 +745,7 @@ async fn next_effect_breakpoint_stops_after_first_live_answer() {
     session.set_stop_condition(StopCondition::NextEffect { task_id: None });
 
     let (broker, llm_calls) = CountingBroker::new();
-    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = session.setup(broker, Arc::new(FixedTimer));
     let report = pipeline(setup).run().await.unwrap();
     assert!(report.result.is_err());
     assert_eq!(llm_calls.load(Ordering::SeqCst), 1);
@@ -781,9 +770,7 @@ async fn fork_replays_steps_1_and_2_then_runs_edited_step_3_live() {
     });
     let (broker1, calls1) = CountingBroker::new();
     let shared: Arc<dyn InferenceBroker> = broker1.clone();
-    let setup1 = session1
-        .setup(shared.clone(), Arc::new(FixedTimer))
-        .unwrap();
+    let setup1 = session1.setup(shared.clone(), Arc::new(FixedTimer));
     assert!(
         matches!(&setup1.broker, runvil::harness::BrokerSource::Ready(broker) if Arc::ptr_eq(broker, &shared))
     );
@@ -854,9 +841,7 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
     session2.set_observer(Arc::clone(&observer2) as Arc<dyn RecordObserver>);
 
     let (broker2, calls2) = CountingBroker::new();
-    let setup2 = session2
-        .setup(broker2.clone(), Arc::new(FixedTimer))
-        .unwrap();
+    let setup2 = session2.setup(broker2.clone(), Arc::new(FixedTimer));
     let report2 = program("pipe.md", edited_pipeline, setup2)
         .run()
         .await
@@ -931,10 +916,9 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
     let (broker, calls) = CountingBroker::new();
     let setup = session
         .setup(broker, Arc::new(FixedTimer))
-        .unwrap()
         .role_models(BTreeMap::from([(
             ModelRole::Strong,
-            ModelId::gateway(OTHER_MODEL).unwrap(),
+            ModelId::new("test", OTHER_MODEL).unwrap(),
         )]));
     let original = host(draft);
     let prompt = original.parse("parent.md").unwrap();
@@ -990,7 +974,7 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
         .await
         .unwrap();
     let (broker, calls) = CountingBroker::new();
-    let setup = fork.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
+    let setup = fork.setup(broker.clone(), Arc::new(FixedTimer));
     let report = Harness::new(edited, prompt, setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "reply-1:publish:B:reply-1:draft");
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
@@ -1019,7 +1003,7 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
     });
     s1.set_stop_condition(StopCondition::NextSection { task_id: None });
     let (b1, c1) = CountingBroker::new();
-    let setup1 = s1.setup(b1, Arc::new(FixedTimer)).unwrap();
+    let setup1 = s1.setup(b1, Arc::new(FixedTimer));
     let r1 = pipeline(setup1).run().await.unwrap();
     assert!(r1.result.is_err());
     assert_eq!(c1.load(Ordering::SeqCst), 1);
@@ -1035,7 +1019,7 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
         .unwrap();
     s2.set_stop_condition(StopCondition::NextSection { task_id: None });
     let (b2, c2) = CountingBroker::new();
-    let setup2 = s2.setup(b2, Arc::new(FixedTimer)).unwrap();
+    let setup2 = s2.setup(b2, Arc::new(FixedTimer));
     let r2 = pipeline(setup2).run().await.unwrap();
     assert!(r2.result.is_err());
     assert_eq!(c2.load(Ordering::SeqCst), 1);
@@ -1050,7 +1034,7 @@ async fn step_section_by_section_through_pipeline_with_zero_reexecution() {
         .await
         .unwrap();
     let (b3, c3) = CountingBroker::new();
-    let setup3 = s3.setup(b3, Arc::new(FixedTimer)).unwrap();
+    let setup3 = s3.setup(b3, Arc::new(FixedTimer));
     let r3 = pipeline(setup3).run().await.unwrap();
     assert_eq!(c3.load(Ordering::SeqCst), 1);
     assert_eq!(r3.result.unwrap(), "reply-1:s3:reply-1:s2:reply-1:s1");
@@ -1089,7 +1073,7 @@ async fn store_names_need_to_be_portable_only_at_export() {
         model: None,
     });
     let (broker, _) = CountingBroker::new();
-    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = session.setup(broker, Arc::new(FixedTimer));
     let source = r#"---
 name: store
 description: Save a virtual file
@@ -1175,7 +1159,7 @@ return store.read('child_note.md')
         model: None,
     });
     let (broker, _) = CountingBroker::new();
-    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = session.setup(broker, Arc::new(FixedTimer));
     let host = Host::builder(Arc::new(prompts)).build();
     let parsed = host.parse("parent.md").unwrap();
     let harness = Harness::new(host, parsed, setup);
@@ -1253,7 +1237,7 @@ impl InferenceBroker for PendingLiveBroker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = ModelCatalog::new([ModelInfo::new(
-            ModelId::gateway(MODEL).unwrap(),
+            ModelId::new("test", MODEL).unwrap(),
             "stub",
             window,
             ThinkingMode::Never,
@@ -1309,7 +1293,7 @@ async fn run_pipeline(journal: &Journal) -> runvil::RunReport {
         model: None,
     });
     let (broker, _) = CountingBroker::new();
-    let setup = session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = session.setup(broker, Arc::new(FixedTimer));
     pipeline(setup).run().await.unwrap()
 }
 
@@ -1339,7 +1323,7 @@ async fn fork_that_diverges_mid_replay_closes_as_failed_and_unblocks_next_start(
     fork_session.set_observer(Arc::clone(&observer) as Arc<dyn RecordObserver>);
 
     let (broker, calls) = CountingBroker::new();
-    let setup = fork_session.setup(broker, Arc::new(FixedTimer)).unwrap();
+    let setup = fork_session.setup(broker, Arc::new(FixedTimer));
     let harness = program("pipe.md", &diverged_step1, setup);
     let err = harness.run().await.unwrap_err();
     assert_eq!(err.code, ErrorCode::RecorderFailed);
@@ -1385,7 +1369,7 @@ async fn cancel_before_the_first_replay_record_fails_the_fork_and_releases_its_w
         .await
         .unwrap();
     let (broker, calls) = CountingBroker::new();
-    let setup = fork.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
+    let setup = fork.setup(broker.clone(), Arc::new(FixedTimer));
     let harness = pipeline(setup);
     harness.control().cancel();
     let error = harness.run().await.unwrap_err();
@@ -1420,9 +1404,7 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
         .await
         .unwrap();
     let (broker, calls) = CountingBroker::new();
-    let setup_ending = fork_ending
-        .setup(broker.clone(), Arc::new(FixedTimer))
-        .unwrap();
+    let setup_ending = fork_ending.setup(broker.clone(), Arc::new(FixedTimer));
     let extra = EchoFactory {
         calls: Arc::new(AtomicUsize::new(0)),
         barrier: Arc::new(Barrier::new(1)),
@@ -1461,7 +1443,7 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
     });
     fork_stop.set_observer(Arc::clone(&stop_observer) as Arc<dyn RecordObserver>);
     let (broker_stop, _) = CountingBroker::new();
-    let setup_stop = fork_stop.setup(broker_stop, Arc::new(FixedTimer)).unwrap();
+    let setup_stop = fork_stop.setup(broker_stop, Arc::new(FixedTimer));
     let harness_stop = pipeline(setup_stop);
     *stop_observer.control.lock().unwrap() = Some(harness_stop.control());
 
@@ -1495,14 +1477,12 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
         )
         .await
         .unwrap();
-    let setup_drop = fork_drop
-        .setup(
-            Arc::new(PendingLiveBroker {
-                entered: Arc::clone(&entered),
-            }),
-            Arc::new(FixedTimer),
-        )
-        .unwrap();
+    let setup_drop = fork_drop.setup(
+        Arc::new(PendingLiveBroker {
+            entered: Arc::clone(&entered),
+        }),
+        Arc::new(FixedTimer),
+    );
     let harness_drop = pipeline(setup_drop);
 
     let task = tokio::spawn(async move { harness_drop.run().await });
@@ -1542,9 +1522,7 @@ async fn fork_aborted_by_early_ending_stop_divergence_stops_differ_or_drop_close
         .await
         .unwrap();
     let (broker_differ, _) = CountingBroker::new();
-    let setup_differ = fork_differ
-        .setup(broker_differ, Arc::new(FixedTimer))
-        .unwrap();
+    let setup_differ = fork_differ.setup(broker_differ, Arc::new(FixedTimer));
     let err_differ = pipeline(setup_differ).run().await.unwrap_err();
     assert_eq!(err_differ.code, ErrorCode::RecorderFailed);
     assert!(
@@ -1591,7 +1569,7 @@ impl InferenceBroker for MetricsBroker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = ModelCatalog::new([ModelInfo::new(
-            ModelId::gateway(MODEL).unwrap(),
+            ModelId::new("test", MODEL).unwrap(),
             "stub",
             window,
             ThinkingMode::Switchable,
@@ -1675,7 +1653,7 @@ return models.infer('arm:' .. item)
         model: None,
     });
     let (b1, calls1) = MetricsBroker::new();
-    let setup1 = s1.setup(b1, Arc::new(FixedTimer)).unwrap();
+    let setup1 = s1.setup(b1, Arc::new(FixedTimer));
     let rep1 = program("fan_synth.md", prompt_v1, setup1)
         .run()
         .await
@@ -1726,7 +1704,7 @@ return models.infer('arm:' .. item)
         .await
         .unwrap();
     let (b2, calls2) = MetricsBroker::new();
-    let setup2 = s2.setup(b2, Arc::new(FixedTimer)).unwrap();
+    let setup2 = s2.setup(b2, Arc::new(FixedTimer));
     let rep2 = program("fan_synth.md", &prompt_v2, setup2)
         .run()
         .await

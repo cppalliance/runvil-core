@@ -28,7 +28,7 @@ fn failing_round(offer: &str) -> String {
 
 #[test]
 fn two_catalog_tools_whose_default_names_clash_fail_only_the_section_that_offers_both() {
-    let gateway = ScriptedChat::new(vec![text("one")]);
+    let scripted = ScriptedChat::new(vec![text("one")]);
     let both = format!(
         "{}\n\
          .. '|' .. tostring(tools.get('dup/a/b') ~= nil) .. tostring(tools.get('dup/a.b') ~= nil)",
@@ -48,7 +48,7 @@ fn two_catalog_tools_whose_default_names_clash_fail_only_the_section_that_offers
         loop_scenario(source)
             .tool(offered_tool("dup/a.b"))
             .tool(offered_tool("dup/a/b"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     let (refusal, catalog) = rig
         .trace()
@@ -67,7 +67,7 @@ fn two_catalog_tools_whose_default_names_clash_fail_only_the_section_that_offers
 
 #[test]
 fn a_catalog_tool_whose_default_name_is_invalid_fails_only_the_sections_that_offer_it() {
-    let gateway = ScriptedChat::new(vec![text("plain")]);
+    let scripted = ScriptedChat::new(vec![text("plain")]);
     let offers = format!(
         "{} .. '|' .. tools.call('9lives/fetch', {{ value = 'x' }})",
         failing_round("9lives/fetch")
@@ -86,7 +86,7 @@ fn a_catalog_tool_whose_default_name_is_invalid_fails_only_the_sections_that_off
         loop_scenario(source)
             .tool(echo_tool())
             .tool(offered_tool("9lives/fetch"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(
         rig.trace().text(),
@@ -102,7 +102,7 @@ fn a_catalog_tool_whose_default_name_is_invalid_fails_only_the_sections_that_off
 
 #[test]
 fn a_catalog_tool_is_advertised_and_called_under_its_own_wire_name() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", r#"{"value":"hi"}"#)]),
         text("done"),
     ]);
@@ -115,7 +115,7 @@ fn a_catalog_tool_is_advertised_and_called_under_its_own_wire_name() {
     let rig = Rig::run(
         loop_scenario(source)
             .tool(echo_tool().wire_name("echo"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "echoed: hi");
     let (advertised, calls) = rounds_and_calls(rig.issued());
@@ -155,12 +155,12 @@ fn the_offer_hint_names_a_catalog_tool_by_its_own_wire_name_only() {
 #[test]
 fn the_scope_gate_says_a_name_exists_only_for_a_catalog_tools_own_wire_name() {
     let refused = |name: &str| {
-        let gateway = ScriptedChat::new(vec![calls(&[("call_1", name, "{}")])]);
+        let scripted = ScriptedChat::new(vec![calls(&[("call_1", name, "{}")])]);
         let source = one_section("tools.offer('gh/search')\nmessages:user('go')\nmodels.loop()");
         let trace = loop_scenario(source)
             .tool(echo_tool().wire_name("echo"))
             .tool(offered_tool("gh/search"))
-            .chat(&gateway)
+            .chat(&scripted)
             .run();
         // The section holds no Dynamic Set tool and offers only gh_search,
         // so the refusal differs only in whether the name exists. It is
@@ -194,7 +194,7 @@ fn the_scope_gate_says_a_name_exists_only_for_a_catalog_tools_own_wire_name() {
 
 #[test]
 fn the_scope_validation_events_bracket_the_merge_whether_it_holds_or_fails() {
-    let gateway = ScriptedChat::new(vec![text("fine")]);
+    let scripted = ScriptedChat::new(vec![text("fine")]);
     let source = prompt(
         "",
         &[
@@ -208,7 +208,7 @@ fn the_scope_validation_events_bracket_the_merge_whether_it_holds_or_fails() {
     let trace = loop_scenario(source)
         .tool(offered_tool("dup/a.b"))
         .tool(offered_tool("dup/a/b"))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), dup_clash());
     let validation = [
@@ -238,7 +238,7 @@ fn the_scope_validation_events_bracket_the_merge_whether_it_holds_or_fails() {
 
 #[test]
 fn a_section_that_interleaves_two_packs_offers_sees_each_packs_tools_together() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "tools.offer('kit/b')\n\
          tools.offer('web/fetch')\n\
@@ -251,7 +251,7 @@ fn a_section_that_interleaves_two_packs_offers_sees_each_packs_tools_together() 
             .tool(offered_tool("kit/a"))
             .tool(offered_tool("kit/b"))
             .tool(offered_tool("web/fetch"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     let (advertised, _) = rounds_and_calls(rig.issued());
     assert_eq!(

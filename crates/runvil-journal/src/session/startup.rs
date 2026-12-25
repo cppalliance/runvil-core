@@ -523,9 +523,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             })
             .build();
         let prompt = host.parse("files").unwrap();
-        let mut options = session
-            .setup(Arc::new(OfflineBroker), Arc::new(Clock))
-            .unwrap();
+        let mut options = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
         if let Some(vfs) = vfs {
             options.vfs = vfs;
         }
@@ -769,9 +767,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         );
 
         let resume = journal.resume(run).await.unwrap();
-        let mut options = resume
-            .setup(Arc::new(OfflineBroker), Arc::new(Clock))
-            .unwrap();
+        let mut options = resume.setup(Arc::new(OfflineBroker), Arc::new(Clock));
         let control = Harness::new(host, Arc::clone(&prompt), setup()).control();
         let restored = resume
             .shared
@@ -810,7 +806,6 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             .unwrap();
         let setup = session
             .setup(Arc::new(OfflineBroker), Arc::new(Clock))
-            .unwrap()
             .resources(resources);
         let (host, prompt) = program(LEAF);
         let report = Harness::new(host, prompt, setup).run().await.unwrap();
@@ -841,9 +836,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             child.recorded_models().unwrap(),
             Some((BTreeMap::new(), ModelCatalog::empty()))
         );
-        let options = child
-            .setup(Arc::new(OfflineBroker), Arc::new(Clock))
-            .unwrap();
+        let options = child.setup(Arc::new(OfflineBroker), Arc::new(Clock));
         let replay = Harness::new(host, prompt, options).run().await.unwrap();
         replay.result.unwrap();
         let copy = journal.manifest(replay.run_id).await.unwrap().unwrap();

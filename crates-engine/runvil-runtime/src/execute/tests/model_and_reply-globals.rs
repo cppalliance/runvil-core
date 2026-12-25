@@ -145,13 +145,13 @@ fn fanout_item_substitution_renders_a_table_member_as_compact_json() {
             return models.infer(prose)
             ```",
         );
-    let gateway = ScriptedChat::new(vec![text("hello from the mock")]);
-    let trace = Scenario::new(source.build()).bound().chat(&gateway).run();
+    let scripted = ScriptedChat::new(vec![text("hello from the mock")]);
+    let trace = Scenario::new(source.build()).bound().chat(&scripted).run();
     assert_eq!(trace.text(), "hello from the mock");
 
-    let body = gateway
+    let body = scripted
         .last_request()
-        .expect("complete must reach the gateway");
+        .expect("complete must reach the scripted model");
     let user_content = body
         .messages
         .first()

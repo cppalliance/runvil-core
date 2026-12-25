@@ -14,7 +14,7 @@ use crate::test_support::rig::Rig;
 
 #[test]
 fn join_any_returns_nil_when_the_timer_wins_and_the_member_keeps_running() {
-    let gateway = ScriptedChat::new(vec![text("slow answer")]);
+    let scripted = ScriptedChat::new(vec![text("slow answer")]);
     let scenario = main_with_tasks(
         "local t = tasks.spawn('../Child')\n\
          local first, ok, result = tasks.join_any({ t }, { timeout = 0.05 })\n\
@@ -27,7 +27,7 @@ fn join_any_returns_nil_when_the_timer_wins_and_the_member_keeps_running() {
          return 'done'",
         &[("Child", "return models.infer('slow please')")],
     );
-    let mut rig = Rig::start(scenario.chat(&gateway).hold(asks("slow please")));
+    let mut rig = Rig::start(scenario.chat(&scripted).hold(asks("slow please")));
     rig.settle();
     rig.release(asks("slow please"));
     let mut rig = rig.finish();
@@ -84,7 +84,7 @@ fn a_send_to_the_internal_timer_of_a_timed_join_any_raises_task_not_owned() {
         Some(TaskState::Canceled)
     );
 
-    let gateway = ScriptedChat::new(vec![text("slow answer")]);
+    let scripted = ScriptedChat::new(vec![text("slow answer")]);
     let scenario = main_with_tasks(
         &format!(
             "local t = tasks.spawn('../Child')\n\
@@ -95,7 +95,7 @@ fn a_send_to_the_internal_timer_of_a_timed_join_any_raises_task_not_owned() {
         ),
         &[("Child", "return models.infer('slow please')")],
     );
-    let mut rig = Rig::start(scenario.chat(&gateway).hold(asks("slow please")));
+    let mut rig = Rig::start(scenario.chat(&scripted).hold(asks("slow please")));
     rig.settle();
     rig.release(asks("slow please"));
     let mut rig = rig.finish();
@@ -108,7 +108,7 @@ fn a_send_to_the_internal_timer_of_a_timed_join_any_raises_task_not_owned() {
 
 #[test]
 fn join_returns_timed_out_with_the_unfinished_members_absent() {
-    let gateway = ScriptedChat::new(vec![text("slow answer")]);
+    let scripted = ScriptedChat::new(vec![text("slow answer")]);
     let scenario = main_with_tasks(
         "local q = tasks.spawn('../Quick')\n\
          local s = tasks.spawn('../Slow')\n\
@@ -125,7 +125,7 @@ fn join_returns_timed_out_with_the_unfinished_members_absent() {
             ("Slow", "return models.infer('slow please')"),
         ],
     );
-    let mut rig = Rig::start(scenario.chat(&gateway).hold(asks("slow please")));
+    let mut rig = Rig::start(scenario.chat(&scripted).hold(asks("slow please")));
     rig.settle();
     rig.release(asks("slow please"));
     let rig = rig.finish();
@@ -161,7 +161,7 @@ fn join_cancels_the_timer_when_every_member_finishes() {
 
 #[test]
 fn the_timer_is_invisible_to_pending_and_to_a_status_tasks_list() {
-    let gateway = ScriptedChat::new(vec![text("slow answer")]);
+    let scripted = ScriptedChat::new(vec![text("slow answer")]);
     let scenario = main_with_tasks(
         "local c = tasks.spawn('../Child')\n\
          store.write('park', 'x')\n\
@@ -184,7 +184,7 @@ fn the_timer_is_invisible_to_pending_and_to_a_status_tasks_list() {
     let slow = asks("slow please");
     let mut rig = Rig::start(
         scenario
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(move |effect| is_timer(effect) || slow(effect)),
     );
     rig.settle();
@@ -255,7 +255,7 @@ fn a_wait_with_an_option_it_does_not_take_is_refused_and_starts_no_timer() {
 
 #[test]
 fn timed_wait_inside_a_task_under_concurrency_one_wakes_and_cancels_slow_child() {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let scenario = main_with_tasks(
         "local outer = tasks.spawn('../Outer')\n\
          local _, ok, result = tasks.join_any({ outer })\n\
@@ -282,7 +282,7 @@ fn timed_wait_inside_a_task_under_concurrency_one_wakes_and_cancels_slow_child()
     let mut rig = Rig::start(
         scenario
             .limits(limits)
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(|effect| asks("slow child")(effect) || is_timer(effect)),
     );
     rig.settle();
@@ -310,7 +310,7 @@ fn dropped_timer_recovery_waits_for_the_childs_slot_before_starting_another_roun
 }
 
 fn assert_recovery_waits_for_slot(dropped: bool) {
-    let gateway = ScriptedChat::new(vec![text("child"), text("second"), text("fresh")]);
+    let scripted = ScriptedChat::new(vec![text("child"), text("second"), text("fresh")]);
     let scenario = main_with_tasks(
         "local outer = tasks.spawn('../Outer')\n\
              local fresh = tasks.spawn('../Fresh')\n\
@@ -340,7 +340,7 @@ fn assert_recovery_waits_for_slot(dropped: bool) {
     let mut rig = Rig::start(
         scenario
             .limits(ceiling(1))
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(|effect| asks("child")(effect) || is_timer(effect)),
     );
     rig.settle();
@@ -351,7 +351,7 @@ fn assert_recovery_waits_for_slot(dropped: bool) {
     }
     rig.settle();
     assert!(
-        gateway.requests().is_empty(),
+        scripted.requests().is_empty(),
         "the only slot belongs to the child"
     );
     rig.release(asks("child"));
@@ -362,7 +362,7 @@ fn assert_recovery_waits_for_slot(dropped: bool) {
 
 #[test]
 fn a_nested_timeout_can_cancel_and_return_before_its_caller_needs_the_slot() {
-    let gateway = ScriptedChat::new(vec![text("held"), text("next")]);
+    let scripted = ScriptedChat::new(vec![text("held"), text("next")]);
     let scenario = main_with_tasks(
         "local outer = tasks.spawn('../Outer')\n\
          local other = tasks.spawn('../Other')\n\
@@ -392,7 +392,7 @@ fn a_nested_timeout_can_cancel_and_return_before_its_caller_needs_the_slot() {
     let mut rig = Rig::start(
         scenario
             .limits(ceiling(1))
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(|effect| asks("held")(effect) || is_timer(effect)),
     );
     rig.settle();
@@ -403,7 +403,7 @@ fn a_nested_timeout_can_cancel_and_return_before_its_caller_needs_the_slot() {
             .task_state_for_test(&task("0.0.0.0.0")),
         Some(TaskState::Canceled)
     );
-    assert!(gateway.requests().is_empty());
+    assert!(scripted.requests().is_empty());
     rig.release(asks("held"));
     let rig = rig.finish();
     assert_eq!(issued_prompts(&rig), ["held", "next"]);
@@ -412,7 +412,7 @@ fn a_nested_timeout_can_cancel_and_return_before_its_caller_needs_the_slot() {
 
 #[test]
 fn aborting_recovery_discards_the_queued_request() {
-    let gateway = ScriptedChat::new(vec![text("go")]);
+    let scripted = ScriptedChat::new(vec![text("go")]);
     let scenario = main_with_tasks(
         "local outer = tasks.spawn('../Outer')\n\
          models.infer('gate')\n\
@@ -435,7 +435,7 @@ fn aborting_recovery_discards_the_queued_request() {
     let mut rig = Rig::start(
         scenario
             .limits(ceiling(1))
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(|effect| asks("child")(effect) || asks("gate")(effect) || is_timer(effect)),
     );
     rig.settle();
@@ -458,7 +458,7 @@ fn fired_timer_between_join_rounds_preserves_the_delivered_result() {
 }
 
 fn assert_timer_between_join_rounds(dropped: bool) {
-    let gateway = ScriptedChat::new(vec![text("go"), text("fast-done"), text("watcher-done")]);
+    let scripted = ScriptedChat::new(vec![text("go"), text("fast-done"), text("watcher-done")]);
     let scenario = main_with_tasks(
         "local watcher = tasks.spawn('../Watcher')\n\
          local outer = tasks.spawn('../Outer')\n\
@@ -487,7 +487,7 @@ fn assert_timer_between_join_rounds(dropped: bool) {
         max_concurrency: NonZeroUsize::MIN,
         ..RunLimits::default()
     };
-    let mut rig = Rig::start(scenario.limits(limits).chat(&gateway).hold(|effect| {
+    let mut rig = Rig::start(scenario.limits(limits).chat(&scripted).hold(|effect| {
         asks("ready_to_send")(effect)
             || asks("fast")(effect)
             || asks("watcher")(effect)

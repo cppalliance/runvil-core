@@ -42,7 +42,7 @@ fn only_exact_chat_routes_are_changed() {
         apply_profile(provider, dialect, &mut info);
         assert_eq!(info, original);
     }
-    let original = ModelInfo::new(ModelId::gateway("gpt-5.4").unwrap(), "", None, None)
+    let original = ModelInfo::new(ModelId::new("test", "gpt-5.4").unwrap(), "", None, None)
         .with_kind(ModelKind::Embedding);
     let mut info = original.clone();
     apply_profile("openai", Dialect::OpenAi, &mut info);

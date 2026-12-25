@@ -170,7 +170,7 @@ fn tools_packs_marks_the_running_prompts_own_packs_as_required_and_lists_the_res
 
 #[test]
 fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts_on_default() {
-    let gateway = ScriptedChat::new(vec![text("a1"), text("b1"), text("b2"), text("a2")]);
+    let scripted = ScriptedChat::new(vec![text("a1"), text("b1"), text("b2"), text("a2")]);
     let main = listing("t", &["child.md"])
         .front("models: { strong: { thinking: true } }")
         .section(
@@ -192,7 +192,9 @@ fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts
         )
         .build();
     let roles = BTreeMap::from([(ModelRole::Default, "base"), (ModelRole::Strong, "big")]);
-    let mut scenario = Scenario::new(main).prompt("child.md", child).chat(&gateway);
+    let mut scenario = Scenario::new(main)
+        .prompt("child.md", child)
+        .chat(&scripted);
     for (role, name) in roles {
         scenario = scenario.role_model(
             role,
@@ -201,7 +203,7 @@ fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts
     }
     let trace = scenario.run();
     assert_eq!(trace.text(), "a1 b1 b2 a2");
-    let rounds: Vec<_> = gateway
+    let rounds: Vec<_> = scripted
         .requests()
         .iter()
         .map(|body| (body.model.name().to_owned(), body.options.thinking))

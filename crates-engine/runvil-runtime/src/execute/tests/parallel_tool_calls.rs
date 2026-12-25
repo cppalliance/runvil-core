@@ -75,8 +75,8 @@ fn calls_reply(calls: &[(&str, &str, Value)]) -> EffectAnswer {
             ToolCall::from_parts(*id, *name, arguments.clone()).expect("a scripted call is whole")
         })
         .collect();
-    let completion =
-        InferenceResponse::tool_calls("test-model", calls).expect("a scripted batch is accepted");
+    let completion = InferenceResponse::tool_calls("test-model", calls)
+        .expect("a scripted model batch is accepted");
     EffectAnswer::Chat(Ok(Box::new(completion)))
 }
 

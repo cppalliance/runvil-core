@@ -83,7 +83,7 @@ async fn broker_receives_messages_options_and_tool_schemas_and_resumes_with_resp
     let guard = asked.lock().unwrap();
     assert_eq!(guard.len(), 1);
     let request = &guard[0];
-    assert_eq!(request.model(), &ModelId::gateway("m").unwrap());
+    assert_eq!(request.model(), &ModelId::new("test", "m").unwrap());
     let options = request.options();
     assert_eq!(
         (

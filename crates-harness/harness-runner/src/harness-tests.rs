@@ -89,12 +89,12 @@ fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
 
 #[tokio::test]
 async fn a_broker_without_a_selection_still_defaults_to_its_first_listed_model() {
-    let broker = ModelsBroker(|| async {
-        ModelCatalog::new(
-            ["z", "a"]
-                .map(|name| ModelInfo::new(ModelId::gateway(name).unwrap(), "test", None, None)),
-        )
-    });
+    let broker =
+        ModelsBroker(|| async {
+            ModelCatalog::new(["z", "a"].map(|name| {
+                ModelInfo::new(ModelId::new("test", name).unwrap(), "test", None, None)
+            }))
+        });
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(broker),
@@ -138,8 +138,8 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
     );
     assert_eq!(error.prose, expected_phrase);
 
-    // 3. Non-gateway model selection resolves when present
-    let local_id = ModelId::new("local", "llama").expect("valid non-gateway id");
+    // 3. Local model selection resolves when present
+    let local_id = ModelId::new("local", "llama").expect("valid local id");
     let local_info = ModelInfo::new(
         local_id.clone(),
         "local model",
@@ -159,9 +159,9 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
     .expect("model selected");
     assert_eq!(resolved.id(), &local_id);
 
-    // 4. Absent gateway and non-gateway selections report `model_absent` with full `server/name`
+    // 4. Missing selections on either endpoint report `model_absent` with full `server/name`
     let gw_info = ModelInfo::new(
-        ModelId::gateway("present").expect("valid id"),
+        ModelId::new("test", "present").expect("valid id"),
         "gw model",
         NonZeroU32::new(4096).expect("non-zero"),
         ThinkingMode::Never,
@@ -172,7 +172,10 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
         async move { Ok(catalog) }
     });
     for (absent_id, expected_label) in [
-        (ModelId::gateway("absent").expect("valid"), "gateway/absent"),
+        (
+            ModelId::new("test", "absent").expect("valid"),
+            "test/absent",
+        ),
         (local_id, "local/llama"),
     ] {
         let error = current_model(Some(&absent_id), &gw_broker)
@@ -198,7 +201,7 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
     let mut roles = std::collections::BTreeMap::new();
     roles.insert(
         runvil_types::ModelRole::Strong,
-        ModelId::gateway("absent-strong").expect("valid"),
+        ModelId::new("test", "absent-strong").expect("valid"),
     );
     let role_err = super::resolve_run_models(None, &roles, &gw_broker)
         .await
@@ -206,7 +209,7 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
     assert_eq!(role_err.code, ErrorCode::RequirementsUnmet);
     assert_eq!(
         role_err.message,
-        "the model `gateway/absent-strong` requested for role `strong` is absent from the fetched catalog"
+        "the model `test/absent-strong` requested for role `strong` is absent from the fetched catalog"
     );
 
     // 5. Synchronous and in-future panics inside `models()` become `Internal` errors

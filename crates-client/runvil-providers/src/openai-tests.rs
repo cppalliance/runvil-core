@@ -255,7 +255,7 @@ fn typed_multimodal_parts_use_openai_content_arrays() {
 #[test]
 fn effort_only_routes_require_a_level_unless_the_default_is_known_active() {
     let encode = |provider, model| {
-        let req = InferenceRequest::prompt(ModelId::gateway(model).unwrap(), "hi")
+        let req = InferenceRequest::prompt(ModelId::new("test", model).unwrap(), "hi")
             .with_options(InferenceOptions::default().with_thinking(Thinking::Enabled));
         crate::encode_for_provider(provider, OpenAi, &req)
     };
@@ -281,7 +281,7 @@ fn options_and_ordered_tool_definitions_use_effective_names() {
         .with_wire_name("WebFetch");
     let echo = ToolInfo::new("echo", "Echo.", json!({"type":"object"})).with_pack("example/test");
     let req = InferenceRequest::new(
-        ModelId::gateway("m").unwrap(),
+        ModelId::new("test", "m").unwrap(),
         vec![Message::user("go")],
         vec![ToolDefinition::from(&fetch), ToolDefinition::from(&echo)],
         InferenceOptions {
@@ -319,7 +319,7 @@ fn invalid_wire_names_schemas_and_collisions_fail_at_request_construction() {
     let direct = ToolInfo::new("web_fetch", "Fetch.", schema.clone());
     let build = |tools: Vec<ToolInfo>| {
         InferenceRequest::new(
-            ModelId::gateway("m").unwrap(),
+            ModelId::new("test", "m").unwrap(),
             vec![Message::user("go")],
             tools.iter().map(ToolDefinition::from).collect(),
             InferenceOptions::default(),

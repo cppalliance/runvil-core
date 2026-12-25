@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
 use crate::catalog::{ModelId, ModelInfo};
@@ -636,19 +636,13 @@ impl ModelSet {
     }
 }
 
-/// A single validated invocation. Serialization sends the model name alone;
-/// deserialization places that public selector in the Gateway namespace.
-/// Resolve it locally and use [`Self::with_model`] to select a deployment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// A validated model turn addressed to one endpoint and model.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferenceRequest {
-    #[serde(serialize_with = "selector")]
     model: ModelId,
     messages: Vec<Message>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ToolDefinition>,
-    #[serde(skip_serializing_if = "default_options")]
     options: InferenceOptions,
-    #[serde(skip)]
     frozen: Option<Arc<FrozenSelection>>,
 }
 
@@ -657,32 +651,6 @@ pub struct InferenceRequest {
 struct FrozenSelection {
     requested: InferenceOptions,
     info: Arc<ModelInfo>,
-}
-
-fn selector<S: Serializer>(model: &ModelId, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(model.name())
-}
-
-fn default_options(options: &InferenceOptions) -> bool {
-    options == &InferenceOptions::default()
-}
-
-impl<'de> Deserialize<'de> for InferenceRequest {
-    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            model: String,
-            messages: Vec<Message>,
-            #[serde(default)]
-            tools: Vec<ToolDefinition>,
-            #[serde(default)]
-            options: InferenceOptions,
-        }
-        let wire = Wire::deserialize(de)?;
-        let model = ModelId::gateway(wire.model).map_err(de::Error::custom)?;
-        Self::new(model, wire.messages, wire.tools, wire.options).map_err(de::Error::custom)
-    }
 }
 
 /// Whether the round advertises tools or continues a tool exchange.
@@ -822,8 +790,7 @@ impl InferenceRequest {
         Ok(self)
     }
 
-    /// Selects a deployment for an unresolved request, for example after
-    /// decoding a public selector at the Gateway.
+    /// Selects a deployment for an unresolved request.
     ///
     /// # Errors
     /// Changing a frozen selection returns `requirement_conflict`. To start

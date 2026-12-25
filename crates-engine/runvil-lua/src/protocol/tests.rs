@@ -31,7 +31,7 @@ fn test_binding() -> ModelBinding {
     ModelBinding::new(
         "fast",
         "a fast model",
-        ModelId::gateway("test-model").expect("a static model id is valid"),
+        ModelId::new("test", "test-model").expect("a static model id is valid"),
         ModelInvocation::new(),
         NonZeroU32::new(4096).expect("4096 is non-zero"),
     )

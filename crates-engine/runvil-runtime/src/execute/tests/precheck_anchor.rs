@@ -39,20 +39,20 @@ fn reply_with_usage(
 }
 
 /// Runs `lua` as the one section of a loop run over `models` against
-/// `replies`, and returns what it returned, beside the gateway that served
+/// `replies`, and returns what it returned, beside the scripted model that served
 /// its rounds.
 #[track_caller]
 fn run_over(models: ModelSet, lua: &str, replies: Vec<ScriptedReply>) -> (String, ScriptedChat) {
-    let gateway = ScriptedChat::new(replies);
+    let scripted = ScriptedChat::new(replies);
     let trace = loop_scenario(one_section(lua))
         .models(models)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
-    (trace.text().to_owned(), gateway)
+    (trace.text().to_owned(), scripted)
 }
 
 /// Runs `lua` as the section of a loop prompt on the 4096-token window and
-/// returns what it returned, beside the gateway that served its rounds.
+/// returns what it returned, beside the scripted model that served its rounds.
 #[track_caller]
 fn run_rounds(lua: &str, replies: Vec<ScriptedReply>) -> (String, ScriptedChat) {
     run_over(loop_models(), lua, replies)
@@ -79,13 +79,13 @@ fn an_anchored_count_refuses_a_second_round_the_estimate_would_pass() {
     // in). The 100 tokens of new text bring the count to 3604, and the
     // 512-token reserve (an eighth of the window) tips it over 4096. The
     // plain estimate of the second request is about 113 tokens.
-    let (out, gateway) = run_rounds(
+    let (out, scripted) = run_rounds(
         &two_rounds(5, 400),
         vec![reply_with_usage("ok", 3400, 100, None)],
     );
     assert_eq!(out, "context_exhausted:precheck");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         1,
         "the second request never leaves; only the first round ran"
     );
@@ -97,7 +97,7 @@ fn an_anchored_count_admits_a_second_round_the_estimate_would_refuse() {
     // 3584 that fit beside the reserve. The provider counted 105 tokens
     // for the first round and its reply, so the anchored count is about
     // 1109 and the request leaves.
-    let (out, gateway) = run_rounds(
+    let (out, scripted) = run_rounds(
         &two_rounds(11_000, 4000),
         vec![
             reply_with_usage("ok", 100, 5, None),
@@ -105,7 +105,7 @@ fn an_anchored_count_admits_a_second_round_the_estimate_would_refuse() {
         ],
     );
     assert_eq!(out, "sent");
-    assert_eq!(gateway.call_count(), 2, "both rounds left");
+    assert_eq!(scripted.call_count(), 2, "both rounds left");
 }
 
 #[test]
@@ -113,9 +113,9 @@ fn a_round_with_no_reported_usage_leaves_the_second_round_on_the_estimate() {
     // The same conversation as the admitted case, but the first reply
     // reports no usage, so nothing anchors the second request and its full
     // estimate refuses it.
-    let (out, gateway) = run_rounds(&two_rounds(11_000, 4000), vec![text("ok")]);
+    let (out, scripted) = run_rounds(&two_rounds(11_000, 4000), vec![text("ok")]);
     assert_eq!(out, "context_exhausted:precheck");
-    assert_eq!(gateway.call_count(), 1, "only the first round ran");
+    assert_eq!(scripted.call_count(), 1, "only the first round ran");
 }
 
 #[test]
@@ -123,14 +123,14 @@ fn reported_reasoning_tokens_come_off_the_anchor() {
     // 3000 prompt and 1200 completion tokens, 800 of them reasoning, anchor
     // at 3400. With the 104 tokens of new text and the 512 reserve the
     // count is 4016, which fits. Counting the reasoning would give 4816.
-    let (out, gateway) = run_rounds(
+    let (out, scripted) = run_rounds(
         &two_rounds(5, 400),
         vec![reply_with_usage("ok", 3000, 1200, Some(800)), text("done")],
     );
     assert_eq!(out, "sent");
-    assert_eq!(gateway.call_count(), 2);
+    assert_eq!(scripted.call_count(), 2);
 
-    let (out, gateway) = run_rounds(
+    let (out, scripted) = run_rounds(
         &two_rounds(5, 400),
         vec![reply_with_usage("ok", 3000, 1200, None)],
     );
@@ -138,7 +138,7 @@ fn reported_reasoning_tokens_come_off_the_anchor() {
         out, "context_exhausted:precheck",
         "without the reasoning detail the same totals anchor at 4200"
     );
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 }
 
 #[test]
@@ -154,12 +154,12 @@ fn a_rewritten_history_falls_back_to_the_estimate() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let gateway = ScriptedChat::new(vec![reply_with_usage("ok", 100, 5, None)]);
+    let scripted = ScriptedChat::new(vec![reply_with_usage("ok", 100, 5, None)]);
     let trace = loop_scenario(prompt("", &[("First", first), ("Rewritten", rewritten)]))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "context_exhausted:precheck");
-    assert_eq!(gateway.call_count(), 1, "only the first round ran");
+    assert_eq!(scripted.call_count(), 1, "only the first round ran");
 }
 
 #[test]
@@ -174,9 +174,9 @@ fn a_merged_history_falls_back_to_the_estimate() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, gateway) = run_rounds(section, vec![reply_with_usage("ok", 100, 5, None)]);
+    let (out, scripted) = run_rounds(section, vec![reply_with_usage("ok", 100, 5, None)]);
     assert_eq!(out, "context_exhausted:precheck");
-    assert_eq!(gateway.call_count(), 1, "only the first round ran");
+    assert_eq!(scripted.call_count(), 1, "only the first round ran");
 }
 
 /// [`run_rounds`] with a third binding, `small`: the default model under
@@ -210,13 +210,13 @@ fn a_model_switch_leaves_the_second_round_on_the_estimate() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, gateway) = run_rounds(
+    let (out, scripted) = run_rounds(
         section,
         vec![reply_with_usage("ok", 3400, 100, None), text("done")],
     );
     assert_eq!(out, "sent");
-    assert_eq!(gateway.call_count(), 2, "both rounds left");
-    assert_eq!(gateway.requested_models(), ["test-model", "other-model"]);
+    assert_eq!(scripted.call_count(), 2, "both rounds left");
+    assert_eq!(scripted.requested_models(), ["test-model", "other-model"]);
 }
 
 #[test]
@@ -231,10 +231,10 @@ fn another_alias_of_the_same_model_keeps_the_anchor() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, gateway) =
+    let (out, scripted) =
         run_rounds_with_small(section, vec![reply_with_usage("ok", 3400, 100, None)]);
     assert_eq!(out, "context_exhausted:precheck");
-    assert_eq!(gateway.call_count(), 1, "only the first round ran");
+    assert_eq!(scripted.call_count(), 1, "only the first round ran");
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn the_next_served_round_anchors_on_the_new_model() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, gateway) = run_rounds(
+    let (out, scripted) = run_rounds(
         section,
         vec![
             reply_with_usage("ok", 3400, 100, None),
@@ -263,8 +263,8 @@ fn the_next_served_round_anchors_on_the_new_model() {
         ],
     );
     assert_eq!(out, "context_exhausted:precheck");
-    assert_eq!(gateway.call_count(), 2, "only the first two rounds ran");
-    assert_eq!(gateway.requested_models(), ["test-model", "other-model"]);
+    assert_eq!(scripted.call_count(), 2, "only the first two rounds ran");
+    assert_eq!(scripted.requested_models(), ["test-model", "other-model"]);
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn a_return_to_the_first_model_uses_the_estimate() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, gateway) = run_rounds(
+    let (out, scripted) = run_rounds(
         section,
         vec![
             reply_with_usage("ok", 3400, 100, None),
@@ -291,9 +291,9 @@ fn a_return_to_the_first_model_uses_the_estimate() {
         ],
     );
     assert_eq!(out, "sent");
-    assert_eq!(gateway.call_count(), 3);
+    assert_eq!(scripted.call_count(), 3);
     assert_eq!(
-        gateway.requested_models(),
+        scripted.requested_models(),
         ["test-model", "other-model", "test-model"]
     );
 }
@@ -309,9 +309,9 @@ fn an_author_assistant_message_after_the_measured_reply_counts_in_full() {
          local ok, err = pcall(models.loop)\n\
          if ok then return 'sent' end\n\
          return err.kind .. ':' .. err.reason";
-    let (out, gateway) = run_rounds(section, vec![reply_with_usage("ok", 10, 5, None)]);
+    let (out, scripted) = run_rounds(section, vec![reply_with_usage("ok", 10, 5, None)]);
     assert_eq!(out, "context_exhausted:precheck");
-    assert_eq!(gateway.call_count(), 1, "precheck stops before round 2");
+    assert_eq!(scripted.call_count(), 1, "precheck stops before round 2");
 }
 
 /// Runs `lua` on a binding that sets `max_tokens`, over the 4096-token
@@ -348,32 +348,32 @@ fn a_bindings_max_tokens_is_the_room_kept_for_the_reply() {
     // 12,000-character request estimates to 3004 tokens and fits; 12,400
     // characters estimate to 3104 and do not. The default reserve of 512
     // would admit both.
-    let (out, gateway) = run_with_max_tokens(&one_round(12_000), 1000, vec![text("ok")]);
+    let (out, scripted) = run_with_max_tokens(&one_round(12_000), 1000, vec![text("ok")]);
     assert_eq!(out, "sent");
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 
-    let (out, gateway) = run_with_max_tokens(&one_round(12_400), 1000, vec![]);
+    let (out, scripted) = run_with_max_tokens(&one_round(12_400), 1000, vec![]);
     assert_eq!(out, "context_exhausted:precheck");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         0,
         "the precheck refuses before dispatch"
     );
 
-    let (out, _gateway) = run_rounds(&one_round(12_400), vec![text("ok")]);
+    let (out, _model) = run_rounds(&one_round(12_400), vec![text("ok")]);
     assert_eq!(out, "sent", "the default reserve admits the longer request");
 }
 
 #[test]
 fn explicit_caps_above_half_the_shared_window_are_reserved_in_full() {
     // 4096 - 3072 leaves 1024 input tokens, including four for framing.
-    let (out, gateway) = run_with_max_tokens(&one_round(4080), 3072, vec![text("ok")]);
+    let (out, scripted) = run_with_max_tokens(&one_round(4080), 3072, vec![text("ok")]);
     assert_eq!(out, "sent");
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 
-    let (out, gateway) = run_with_max_tokens(&one_round(4084), 3072, vec![]);
+    let (out, scripted) = run_with_max_tokens(&one_round(4084), 3072, vec![]);
     assert_eq!(out, "context_exhausted:precheck");
-    assert_eq!(gateway.call_count(), 0);
+    assert_eq!(scripted.call_count(), 0);
 }
 
 #[test]
@@ -384,15 +384,15 @@ fn invalid_caps_are_refused_before_loop_or_infer_dispatch() {
          return err.kind .. ':' .. err.reason"
             .to_owned(),
     ] {
-        let (out, gateway) = run_with_max_tokens(&lua, 4096, vec![]);
+        let (out, scripted) = run_with_max_tokens(&lua, 4096, vec![]);
         assert_eq!(out, "lua:invalid_value");
-        assert_eq!(gateway.call_count(), 0);
+        assert_eq!(scripted.call_count(), 0);
     }
 }
 
 fn deployment(context: Option<u32>, controls: ModelControls) -> ModelInfo {
     ModelInfo::new(
-        ModelId::gateway("test-model").expect("valid id"),
+        ModelId::new("test", "test-model").expect("valid id"),
         "Test deployment",
         context.and_then(NonZeroU32::new),
         ThinkingMode::Switchable,
@@ -420,7 +420,7 @@ fn precheck_applies_the_input_cap_once_even_without_a_context_window() {
                     ..ModelControls::default()
                 },
             );
-            let run = |tokens: usize, gateway: &ScriptedChat| {
+            let run = |tokens: usize, scripted: &ScriptedChat| {
                 let mut lua = String::new();
                 if explicit {
                     lua.push_str("models.use('default', { max_tokens = 3072 })\n");
@@ -428,12 +428,12 @@ fn precheck_applies_the_input_cap_once_even_without_a_context_window() {
                 lua.push_str(&one_round((tokens - 4) * 4));
                 Scenario::one(&lua)
                     .current_model(info.clone())
-                    .chat(gateway)
+                    .chat(scripted)
                     .run()
             };
-            let gateway = ScriptedChat::new(vec![text("ok")]);
-            assert_eq!(run(limit, &gateway).text(), "sent");
-            let request = gateway.last_request().expect("the exact fit left");
+            let scripted = ScriptedChat::new(vec![text("ok")]);
+            assert_eq!(run(limit, &scripted).text(), "sent");
+            let request = scripted.last_request().expect("the exact fit left");
             let cap = NonZeroU32::new(3072);
             assert_eq!(
                 request.requested.max_tokens,
@@ -441,10 +441,10 @@ fn precheck_applies_the_input_cap_once_even_without_a_context_window() {
             );
             assert_eq!(request.options.max_tokens, cap);
             assert_eq!(
-                run(limit + 1, &gateway).text(),
+                run(limit + 1, &scripted).text(),
                 "context_exhausted:precheck"
             );
-            assert_eq!(gateway.call_count(), 1);
+            assert_eq!(scripted.call_count(), 1);
         }
     }
 }
@@ -475,13 +475,13 @@ fn manual_and_automatic_summaries_share_the_selected_handles_budget() {
         if action == "models.loop(review)" {
             replies.push(text("done"));
         }
-        let gateway = ScriptedChat::new(replies);
+        let scripted = ScriptedChat::new(replies);
         let trace = Scenario::one(&lua)
             .current_model(info.clone())
-            .chat(&gateway)
+            .chat(&scripted)
             .run();
         assert_eq!(trace.text(), "Summary of the earlier conversation: short");
-        let requests = gateway.requests();
+        let requests = scripted.requests();
         let prompt = requests[0].messages[0].content().to_owned();
         assert!(prompt.contains("- Open items"));
         assert!(prompt.len() <= 2048);
@@ -497,7 +497,7 @@ fn manual_and_automatic_summaries_share_the_selected_handles_budget() {
 
 #[test]
 fn a_loop_freezes_its_implicit_selection_across_tool_calls() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "change", "{}")]),
         text("done"),
         text("next"),
@@ -511,9 +511,9 @@ fn a_loop_freezes_its_implicit_selection_across_tool_calls() {
          messages:user('change')
          models.loop()
          return models.infer('next')",
-    ).current_model(deployment(Some(4096), ModelControls::default())).chat(&gateway).run();
+    ).current_model(deployment(Some(4096), ModelControls::default())).chat(&scripted).run();
     assert_eq!(trace.text(), "next");
-    let requests = gateway.requests();
+    let requests = scripted.requests();
     assert_eq!(requests[0].options.effort, Some(Effort::from("high")));
     assert_eq!(requests[0].options, requests[1].options);
     assert_eq!(requests[2].options.thinking, Some(Thinking::Disabled));
@@ -529,7 +529,7 @@ fn unsupported_tools_fail_before_compaction_or_chat_but_infer_stays_tool_free() 
             ..ModelControls::default()
         },
     );
-    let gateway = ScriptedChat::new(vec![text("plain")]);
+    let scripted = ScriptedChat::new(vec![text("plain")]);
     let trace = Scenario::one(
         "models.use('default', { effort = 'highest' })
          tools.offer(tools.adhoc({ name = 'noop', description = 'Do nothing' }, function() end))
@@ -543,11 +543,11 @@ fn unsupported_tools_fail_before_compaction_or_chat_but_infer_stays_tool_free() 
          return err.reason .. ':' .. models.infer(string.rep('x', 20000))",
     )
     .current_model(info)
-    .chat(&gateway)
+    .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "conflicting_settings:plain");
-    assert_eq!(gateway.call_count(), 1);
-    assert!(gateway.requests()[0].tools.is_empty());
+    assert_eq!(scripted.call_count(), 1);
+    assert!(scripted.requests()[0].tools.is_empty());
 }
 
 #[test]
@@ -556,11 +556,11 @@ fn a_binding_with_no_context_window_skips_the_client_side_precheck() {
     set.push(ModelBinding::new(
         "default",
         "An unannotated model",
-        runvil_engine_types::models::ModelId::gateway("test-model").expect("valid model id"),
+        runvil_engine_types::models::ModelId::new("test", "test-model").expect("valid model id"),
         ModelInvocation::new(),
         None,
     ));
-    let (out, gateway) = run_over(set, &one_round(20_000), vec![text("ok")]);
+    let (out, scripted) = run_over(set, &one_round(20_000), vec![text("ok")]);
     assert_eq!(out, "sent");
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 }

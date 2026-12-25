@@ -32,11 +32,11 @@ fn library_code_makes_store_model_and_tool_calls_while_it_loads() {
             local reply = models.infer('ping')
             return table.concat({ store.read('lib.md'), tostring(echoed), tostring(reply) }, '|')",
         );
-    let gateway = ScriptedChat::new(vec![text("pong")]);
-    let trace = effect_case(&source, &gateway).run();
+    let scripted = ScriptedChat::new(vec![text("pong")]);
+    let trace = effect_case(&source, &scripted).run();
     assert_eq!(trace.text(), "stored|echoed: lib|pong");
     assert_eq!(trace.read("lib.md").expect("the write landed"), "stored");
-    assert_eq!(gateway.requests().len(), 1, "one model round ran");
+    assert_eq!(scripted.requests().len(), 1, "one model round ran");
 }
 
 #[test]
@@ -53,16 +53,16 @@ fn a_library_the_preamble_requires_sets_state_in_var_that_the_next_section_sees(
         )
         .section("setup", "var.tag = 'ready'")
         .section("offers", "tools.offer('tools/echo')");
-    let gateway = ScriptedChat::new(vec![text("pong")]);
-    let trace = effect_case(&source, &gateway).run();
+    let scripted = ScriptedChat::new(vec![text("pong")]);
+    let trace = effect_case(&source, &scripted).run();
     assert_eq!(
         trace.text(),
         "ready:pong",
         "the loop runs after the preamble's library set the state the section reads"
     );
-    let round = gateway
+    let round = scripted
         .last_request()
-        .expect("the round reaches the gateway");
+        .expect("the round reaches the scripted model");
     let offered = round.tool_names();
     assert_eq!(
         offered,

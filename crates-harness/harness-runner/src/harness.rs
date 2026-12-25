@@ -803,10 +803,6 @@ mod startup_tests {
             unreachable!()
         }
 
-        fn bind<'a>(&'a self, _: &'a ModelId) -> BoxFuture<'a, ()> {
-            unreachable!()
-        }
-
         fn unread(&self, _: &[String]) {}
     }
 

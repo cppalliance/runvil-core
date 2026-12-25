@@ -33,9 +33,7 @@ fn launch() -> Launch {
 }
 
 fn setup(session: &Session) -> RunSetup {
-    session
-        .setup(Arc::new(OfflineBroker), Arc::new(Clock))
-        .unwrap()
+    session.setup(Arc::new(OfflineBroker), Arc::new(Clock))
 }
 
 fn harness(setup: RunSetup) -> Harness {

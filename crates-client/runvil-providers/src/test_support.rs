@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 pub(crate) fn request(messages: Vec<Message>) -> InferenceRequest {
     InferenceRequest::new(
-        ModelId::gateway("m").unwrap(),
+        ModelId::new("test", "m").unwrap(),
         messages,
         vec![],
         runvil_types::InferenceOptions::default(),

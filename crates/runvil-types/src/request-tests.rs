@@ -90,15 +90,15 @@ fn ctx(window: u32) -> NonZeroU32 {
     NonZeroU32::new(window).expect("test context window is non-zero")
 }
 
-fn gateway_id(name: &str) -> ModelId {
-    ModelId::gateway(name).expect("test model alias is valid")
+fn test_id(name: &str) -> ModelId {
+    ModelId::new("test", name).expect("test model alias is valid")
 }
 
 fn binding(alias: &str) -> ModelBinding {
     ModelBinding::new(
         alias,
         "a model",
-        gateway_id(alias),
+        test_id(alias),
         ModelInvocation::new(),
         ctx(8_192),
     )
@@ -417,7 +417,7 @@ fn a_model_set_compares_as_a_total_equivalence() {
 #[test]
 fn render_info_returns_the_catalog_info_a_binding_holds_through_with_invocation() {
     let info = ModelInfo::new(
-        ModelId::gateway("catalog-model").expect("a fixture model id"),
+        ModelId::new("test", "catalog-model").expect("a fixture model id"),
         "The catalog's description",
         window(65_536),
         ThinkingMode::Switchable,
@@ -442,7 +442,7 @@ fn render_info_returns_the_catalog_info_a_binding_holds_through_with_invocation(
 
 #[test]
 fn a_binding_built_with_new_leaves_thinking_unknown() {
-    let id = ModelId::gateway("raw-model").expect("a fixture model id");
+    let id = ModelId::new("test", "raw-model").expect("a fixture model id");
     let bare = ModelBinding::new(
         "raw-model",
         "raw-model",
@@ -462,7 +462,7 @@ fn a_binding_built_with_new_leaves_thinking_unknown() {
 #[test]
 fn provider_prefers_the_catalog_and_falls_back_to_the_field() {
     let info = ModelInfo::new(
-        ModelId::gateway("catalog-model").expect("a fixture model id"),
+        ModelId::new("test", "catalog-model").expect("a fixture model id"),
         "The catalog's description",
         window(65_536),
         ThinkingMode::Switchable,
@@ -484,7 +484,7 @@ fn provider_prefers_the_catalog_and_falls_back_to_the_field() {
     let from_field = ModelBinding::new(
         "writer",
         "The role's description",
-        ModelId::gateway("field-model").expect("a fixture model id"),
+        ModelId::new("test", "field-model").expect("a fixture model id"),
         ModelInvocation::new(),
         window(4096),
     )
@@ -497,7 +497,7 @@ fn provider_prefers_the_catalog_and_falls_back_to_the_field() {
     let both = ModelBinding::new(
         "writer",
         "The role's description",
-        ModelId::gateway("both-model").expect("a fixture model id"),
+        ModelId::new("test", "both-model").expect("a fixture model id"),
         ModelInvocation::new(),
         window(4096),
     )
@@ -527,7 +527,7 @@ fn inference_options_and_invocation_builders_read_back_every_field() {
     let bound = binding("analyst")
         .with_invocation(expected_inv.clone())
         .with_catalog_info(ModelInfo::new(
-            gateway_id("analyst"),
+            test_id("analyst"),
             "",
             ctx(8192),
             ThinkingMode::Switchable,
@@ -538,12 +538,12 @@ fn inference_options_and_invocation_builders_read_back_every_field() {
     assert_eq!(set.options().temperature, expected_inv.temperature);
     assert_eq!(set.options().max_tokens, expected_inv.max_tokens);
     assert_eq!(set.options().thinking, Some(Thinking::Enabled));
-    let error = set.clone().with_model(gateway_id("picked")).unwrap_err();
+    let error = set.clone().with_model(test_id("picked")).unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "requirement_conflict");
     let requested = set.requested_options().clone();
     let picked = set
         .with_options(requested)
-        .with_model(gateway_id("picked"))
+        .with_model(test_id("picked"))
         .unwrap();
     assert_eq!(picked.model().name(), "picked");
     assert_eq!(
@@ -591,7 +591,7 @@ fn with_temperature_rejects_non_finite_and_out_of_range() {
 
 #[test]
 fn same_weights_different_invocation_compare_unequal_and_binding_keeps_context() {
-    let id = gateway_id("analyst");
+    let id = test_id("analyst");
     let a = ModelBinding::new(
         "cool",
         "careful analysis",
@@ -616,7 +616,7 @@ fn same_weights_different_invocation_compare_unequal_and_binding_keeps_context()
     let remote = ModelBinding::new(
         "remote",
         "a remote model",
-        gateway_id("remote"),
+        test_id("remote"),
         ModelInvocation::new(),
         ctx(64_000),
     );
@@ -651,58 +651,40 @@ fn a_model_set_grows_by_push_and_finds_a_binding_by_alias() {
 }
 
 #[test]
-fn only_the_public_selector_crosses_the_wire() {
-    let local = ModelId::new("private-deployment", "analyst").expect("model");
-    let prompt = InferenceRequest::prompt(local.clone(), "hi");
-    assert_json(
-        &prompt,
-        &json!({"model":"analyst","messages":[{"role":"user","blocks":[{"type":"text","text":"hi"}]}]}),
-    );
-    let request = prompt.with_options(InferenceOptions {
-        temperature: Some(Temperature::new(0.2).expect("valid sampling")),
+fn retargeting_preserves_messages_and_options() {
+    let local = ModelId::new("first", "analyst").unwrap();
+    let other = ModelId::new("second", "analyst").unwrap();
+    let request = InferenceRequest::prompt(local, "hi").with_options(InferenceOptions {
+        temperature: Some(Temperature::new(0.2).unwrap()),
         max_tokens: NonZeroU32::new(128),
         thinking: Some(Thinking::Adaptive),
         ..InferenceOptions::default()
     });
-    let wire = serde_json::to_value(&request).expect("encode");
-    assert_eq!(
-        wire["options"],
-        json!({"temperature":0.2,"max_tokens":128,"thinking":{"type":"adaptive"}})
-    );
-    let decoded: InferenceRequest = serde_json::from_value(wire).expect("decode");
-    assert_eq!(decoded.model(), &gateway_id("analyst"));
-    assert_eq!(decoded.with_model(local).unwrap(), request);
+    let next = request.clone().with_model(other.clone()).unwrap();
+    assert_eq!(next.model(), &other);
+    assert_eq!(next.messages(), request.messages());
+    assert_eq!(next.options(), request.options());
 }
 
 #[test]
-fn wire_requests_reject_invalid_selectors_settings_tools_and_messages() {
-    let tool = json!({"name":"echo","input_schema":{}});
-    for fields in [
-        json!({"model":""}),
-        json!({"model":" \u{2003} "}),
-        json!({"model":{"server":"private","name":"m"}}),
-        json!({"options":{"temperature":2.01}}),
-        json!({"options":{"max_tokens":0}}),
-        json!({"options":{"thinking_budget":0}}),
-        json!({"options":{"thinking_budget":-1}}),
-        json!({"options":{"effort":42}}),
-        json!({"options":{"model":"override"}}),
-        json!({"tools":[tool,tool]}),
-        json!({"tools":[{"name":"echo","input_schema":true}]}),
-        json!({"tools":[{"name":"bad.name","input_schema":{}}]}),
-        json!({"messages":["hi"]}),
-        json!({"messages":[{"blocks":[]}]}),
-        json!({"messages":[{"role":"user","blocks":[]}]}),
-        json!({"messages":[{"role":"user","content":"old"}]}),
+fn invalid_settings_and_messages_are_rejected_on_decode() {
+    for invalid in [
+        json!({"temperature":2.01}),
+        json!({"max_tokens":0}),
+        json!({"thinking_budget":0}),
+        json!({"thinking_budget":-1}),
+        json!({"effort":42}),
+        json!({"model":"override"}),
     ] {
-        let mut body = json!({"model":"m","messages":[Message::user("hi")]});
-        body.as_object_mut()
-            .expect("body")
-            .extend(fields.as_object().expect("patch").clone());
-        assert!(
-            serde_json::from_value::<InferenceRequest>(body.clone()).is_err(),
-            "{body}"
-        );
+        assert!(serde_json::from_value::<InferenceOptions>(invalid).is_err());
+    }
+    for invalid in [
+        json!("hi"),
+        json!({"blocks":[]}),
+        json!({"role":"user","blocks":[]}),
+        json!({"role":"user","content":"old"}),
+    ] {
+        assert!(serde_json::from_value::<Message>(invalid).is_err());
     }
 }
 
@@ -713,12 +695,7 @@ fn history_requires_exact_local_results_but_allows_reused_ids_in_later_turns() {
     let assistant = Message::new(Role::Assistant, vec![Block::tool_call(call.clone())]);
     let answer = Message::tool("a", "42");
     let build = |messages| {
-        InferenceRequest::new(
-            gateway_id("m"),
-            messages,
-            vec![],
-            InferenceOptions::default(),
-        )
+        InferenceRequest::new(test_id("m"), messages, vec![], InferenceOptions::default())
     };
     let provider = Message::new(
         Role::Assistant,
@@ -739,15 +716,11 @@ fn history_requires_exact_local_results_but_allows_reused_ids_in_later_turns() {
         vec![Message::text(Role::Tool, "missing call id")],
         vec![Message::new(Role::User, assistant.blocks.clone())],
     ] {
-        let wire = json!({"model":"m","messages":messages});
-        assert!(build(messages).is_err(), "{wire}");
-        assert!(serde_json::from_value::<InferenceRequest>(wire).is_err());
+        assert!(build(messages).is_err());
     }
     let history = vec![assistant.clone(), answer.clone(), assistant, answer];
     let request = build(history.clone()).expect("ids are scoped to one exchange");
     assert_eq!(request.messages(), history);
-    let decoded: InferenceRequest = serde_json::from_value(json!(request)).expect("paired history");
-    assert_eq!(decoded, request);
 }
 
 #[test]
@@ -762,7 +735,7 @@ fn model_binding_forwards_max_output_and_prefers_held_catalog() {
     assert_eq!(standalone.render_info().provider(), Some("local"));
 
     let catalog_info = ModelInfo::new(
-        gateway_id("fast"),
+        test_id("fast"),
         "catalog model",
         window(32_768),
         ThinkingMode::Switchable,

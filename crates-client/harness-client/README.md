@@ -4,7 +4,7 @@ Pass a configured `Broker` straight to the Harness. This crate re-exports it fro
 
 ## Share direct models across Hosts
 
-Supply programmatic endpoints or use `let endpoints = keys.endpoints()?;` with a `runvil_keys::KeyStore`. The same broker works for ordinary and journaled runs. Leave `Launch.model` unset for direct inference.
+Supply programmatic endpoints or use `let endpoints = keys.endpoints()?;` with a `runvil_keys::KeyStore`. The same broker works for ordinary and journaled runs. `Launch.model` is a display label.
 
 ```rust
 use std::sync::Arc;
@@ -17,7 +17,7 @@ let config = BrokerConfig::new(endpoints)
 let broker = Arc::new(Broker::new(config)?);
 let timer = Arc::new(TokioTimer);
 let ordinary = RunSetup::new(recorder, broker.clone(), timer.clone());
-let recorded = session.setup(broker.clone(), timer)?;
+let recorded = session.setup(broker.clone(), timer);
 ```
 
 Pro answers by default even though Flash sorts first. `Broker` validates just the selected routes and lists them locally. Use `DirectClient::fetch_models` for live discovery. For stored roles, `keys.resolve_for_run(true)?` also returns role selectors and invalid endpoint IDs. Check the selected IDs before binding those roles.
@@ -57,7 +57,7 @@ cargo nextest run --locked -p harness-client --test live --run-ignored only --no
 
 ## Restore a run before opening connections
 
-Use `session.setup(broker.clone(), timer)?` when a broker is ready. A fresh run or a fork at record zero takes the broker's selection and discovers its catalog. Leave `Launch.model` unset and use the broker's selection or an exact ID on the setup.
+Use `session.setup(broker.clone(), timer)` when a broker is ready. A fresh run or a fork at record zero takes the broker's selection and discovers its catalog. Override the selection by passing an exact ID to `RunSetup::selected_model`.
 
 On resume the journal restores the requested choices and skips `model_selection()`. If the run stopped before the journal saved the catalog, supply a ready broker so the Harness can call `models()` again. This can happen before the first record.
 

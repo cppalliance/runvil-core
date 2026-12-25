@@ -8,8 +8,8 @@
 use runvil_prompt::test_support::one_section;
 
 use super::fixtures::structured_tool;
-use super::gateway::overflowing;
 use super::models_loop::loop_scenario;
+use super::scripted::overflowing;
 use super::*;
 use crate::test_support::scenario::Trace;
 
@@ -31,7 +31,7 @@ fn run_overflowing(source: String) -> (Trace, usize) {
 fn a_light_userdata_argument_is_named_userdata_as_lua_names_it() {
     // A JSON null in a structured tool's result is a null light userdata,
     // which Lua's `type()` calls `userdata`.
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "tools.offer('tools/structured')
          local null = tools.call('tools/structured', {}).none
@@ -42,7 +42,7 @@ fn a_light_userdata_argument_is_named_userdata_as_lua_names_it() {
     );
     let trace = loop_scenario(source)
         .offer("structured", structured_tool("{\"none\":null}", true))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
@@ -51,7 +51,7 @@ fn a_light_userdata_argument_is_named_userdata_as_lua_names_it() {
             refused(13, "model must be a model handle, got userdata")
         )
     );
-    assert_eq!(gateway.call_count(), 0, "no round runs");
+    assert_eq!(scripted.call_count(), 0, "no round runs");
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn the_arity_error_still_raises_when_the_author_has_rebound_error() {
     // no-op instead of raising. Had that sent a round, the run would wait
     // on nothing but the held round, and the cancel ends it canceled;
     // had it spun in the block, nextest's timeout ends the test.
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "error = function() end
          messages:user('hello')
@@ -68,7 +68,7 @@ fn the_arity_error_still_raises_when_the_author_has_rebound_error() {
          return tostring(err)",
     );
     let mut driving = loop_scenario(source)
-        .chat(&gateway)
+        .chat(&scripted)
         .hold(|effect| matches!(effect, Effect::Chat { .. }))
         .start();
     while driving.step() {}
@@ -85,30 +85,34 @@ fn the_arity_error_still_raises_when_the_author_has_rebound_error() {
 
 #[test]
 fn an_empty_list_raises_before_any_round() {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "local ok, err = pcall(models.loop)\n\
          assert(not ok, 'an empty list raises')\n\
          return err.kind .. ':' .. tostring(err)",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         format!("lua:{}", refused(10, "messages must not be empty"))
     );
-    assert_eq!(gateway.call_count(), 0, "the refused call sends no request");
+    assert_eq!(
+        scripted.call_count(),
+        0,
+        "the refused call sends no request"
+    );
 }
 
 #[test]
 fn an_uncaught_loop_arity_error_fails_the_run_naming_the_authors_prompt_line() {
     // The loop block opens at prompt line 10, so its second line is 11.
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "messages:user('hello')
          models.loop(nil, nil)
          return 'unreachable'",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let error = trace.error();
     assert_eq!(
         error.code,
@@ -124,12 +128,12 @@ fn an_uncaught_loop_arity_error_fails_the_run_naming_the_authors_prompt_line() {
         message.contains("section `Only` prologue:11: in"),
         "the runtime error names the author's prompt line: {message}"
     );
-    assert_eq!(gateway.call_count(), 0, "no round runs");
+    assert_eq!(scripted.call_count(), 0, "no round runs");
 }
 
 #[test]
 fn each_loop_entry_returns_exactly_one_value() {
-    let gateway = ScriptedChat::new(vec![text("one"), text("two")]);
+    let scripted = ScriptedChat::new(vec![text("one"), text("two")]);
     let source = one_section(
         "messages:user('first')
          local n = select('#', models.loop())
@@ -138,7 +142,7 @@ fn each_loop_entry_returns_exactly_one_value() {
          local m = select('#', models.loop(other))
          return n .. '|' .. m .. '|' .. #messages",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|1|4");
 }
 

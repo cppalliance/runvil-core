@@ -52,7 +52,7 @@ fn provenance_seq_is_strictly_increasing_within_one_task_across_a_fanout() {
     // tasks (the walk and three arms) land in the buffer in a shuffled
     // order. Each task's own sequence must still be dense from zero, and
     // an arm's events must never borrow the walk's counter.
-    let gateway = ScriptedChat::new(vec![text("A"), text("B"), text("C")]);
+    let scripted = ScriptedChat::new(vec![text("A"), text("B"), text("C")]);
     let md = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
         ## Parent\n\n\
         ```lua\n\
@@ -64,7 +64,7 @@ fn provenance_seq_is_strictly_increasing_within_one_task_across_a_fanout() {
         store.write(item, item)\n\
         return models.infer(item)\n\
         ```\n";
-    let trace = scheduler_scenario(md).chat(&gateway).run();
+    let trace = scheduler_scenario(md).chat(&scripted).run();
     let out = trace.text();
     assert_eq!(out.len(), 3, "three one-letter answers: {out}");
 

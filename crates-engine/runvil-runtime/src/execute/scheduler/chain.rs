@@ -1049,7 +1049,7 @@ mod tests {
     }
 
     fn model(name: &str) -> ModelId {
-        ModelId::gateway(name).expect("the test model name is valid")
+        ModelId::new("test", name).expect("the test model name is valid")
     }
 
     #[test]

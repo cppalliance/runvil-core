@@ -110,12 +110,12 @@ fn an_arms_concurrency_limit_gates_its_fanout_and_the_whole_run() {
     let scripts = RefCell::new(Vec::new());
     assert_every_interleaving_reads(
         || {
-            let gateway =
+            let scripted =
                 ScriptedChat::new((1..=10).map(|i| text(&format!("r{i}"))).collect::<Vec<_>>());
-            scripts.borrow_mut().push(gateway.clone());
+            scripts.borrow_mut().push(scripted.clone());
             scheduler_scenario(TRACE_12)
                 .limits(ceiling(8))
-                .chat(&gateway)
+                .chat(&scripted)
         },
         &expected,
     );

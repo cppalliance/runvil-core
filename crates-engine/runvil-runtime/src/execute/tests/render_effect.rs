@@ -56,7 +56,7 @@ fn pack(id: &str) -> PackId {
 
 #[test]
 fn a_section_with_catalog_offers_renders_once_before_its_first_chat_and_every_round_reuses_it() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", r#"{"value":"hi"}"#)]),
         text("first"),
         text("second"),
@@ -72,7 +72,7 @@ fn a_section_with_catalog_offers_renders_once_before_its_first_chat_and_every_ro
     let rig = Rig::run(
         loop_scenario(source)
             .offer("echo", echo_tool())
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "second");
     assert_eq!(
@@ -91,7 +91,7 @@ fn a_section_with_catalog_offers_renders_once_before_its_first_chat_and_every_ro
             Vec::new()
         )]
     );
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies[0].tool_names(), ["echo"]);
     let bytes: Vec<String> = bodies.iter().map(ScriptedCall::tools_json).collect();
     assert!(
@@ -105,18 +105,22 @@ fn a_section_whose_offers_name_no_catalog_tool_goes_straight_to_its_chat() {
     let adhoc = "tools.offer(tools.adhoc({ name = 'grab', description = 'Local grab' }, function() \
                  return '' end))\n";
     for (offers, advertised) in [(adhoc, vec!["grab"]), ("", Vec::new())] {
-        let gateway = ScriptedChat::new(vec![text("done")]);
+        let scripted = ScriptedChat::new(vec![text("done")]);
         let source = one_section(&format!(
             "{offers}messages:user('go')\nmodels.loop()\nreturn messages[#messages].content"
         ));
         let rig = Rig::run(
             loop_scenario(source)
                 .offer("echo", echo_tool())
-                .chat(&gateway),
+                .chat(&scripted),
         );
         assert_eq!(rig.trace().text(), "done", "{offers:?}");
         assert_eq!(kinds(rig.issued()), ["chat"], "{offers:?}");
-        assert_eq!(gateway.requests()[0].tool_names(), advertised, "{offers:?}");
+        assert_eq!(
+            scripted.requests()[0].tool_names(),
+            advertised,
+            "{offers:?}"
+        );
     }
 }
 
@@ -275,7 +279,7 @@ fn each_chat_keeps_the_merged_bindings_across_model_changes_outside_the_compact_
 
 #[test]
 fn each_offered_pack_is_asked_once_in_first_offer_order_for_only_the_sets_it_was_offered_into() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(&format!(
         "tools.offer_dynamic('kit/find')\ntools.offer_dynamic('tools/lookup')\n{ECHO_LOOP}"
     ));
@@ -288,7 +292,7 @@ fn each_offered_pack_is_asked_once_in_first_offer_order_for_only_the_sets_it_was
             .offer("echo", echo_tool())
             .tool(scoped_tool("lookup", "Look up a value.").0)
             .tool(find)
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "done");
     let EffectRecord::Render { offered, .. } = &rig.issued()[0] else {
@@ -311,7 +315,7 @@ fn each_offered_pack_is_asked_once_in_first_offer_order_for_only_the_sets_it_was
 
 #[test]
 fn each_render_names_the_entry_its_sections_tool_calls_name() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", r#"{"value":"one"}"#)]),
         text("first"),
         calls(&[("call_2", "echo", r#"{"value":"two"}"#)]),
@@ -334,7 +338,7 @@ fn each_render_names_the_entry_its_sections_tool_calls_name() {
     let rig = Rig::run(
         loop_scenario(source)
             .offer("echo", echo_tool())
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "second");
     let mut entries: Vec<(String, Vec<Option<String>>)> = Vec::new();
@@ -366,7 +370,7 @@ fn each_render_names_the_entry_its_sections_tool_calls_name() {
 
 #[test]
 fn a_handle_round_renders_and_then_chats_on_the_handles_binding() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "tools.offer('tools/echo')
          messages:user('go')
@@ -376,7 +380,7 @@ fn a_handle_round_renders_and_then_chats_on_the_handles_binding() {
     let rig = Rig::run(
         loop_scenario(source)
             .offer("echo", echo_tool())
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "done");
     let slots: Vec<(&str, &str)> = rig
@@ -394,7 +398,7 @@ fn a_handle_round_renders_and_then_chats_on_the_handles_binding() {
         "the round keeps the handle's binding, never the section's model"
     );
     assert_eq!(
-        gateway.requests()[0].model.name(),
+        scripted.requests()[0].model.name(),
         loop_model_name("strong")
     );
 }

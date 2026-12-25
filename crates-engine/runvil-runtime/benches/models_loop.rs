@@ -51,7 +51,7 @@ fn bench_chat() -> ScriptedChat {
 )]
 fn bench_catalog(context: u32) -> ModelCatalog {
     ModelCatalog::new([ModelInfo::new(
-        ModelId::gateway("bench-model").expect("the bench model id is valid"),
+        ModelId::new("test", "bench-model").expect("the bench model id is valid"),
         "A general model for benches",
         NonZeroU32::new(context).expect("the bench context is non-zero"),
         ThinkingMode::Switchable,

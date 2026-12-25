@@ -29,7 +29,7 @@ For the original graph, `journal.prompt_sources(id).await?` returns the saved en
 ## Run through the Harness
 
 ```rust
-let setup = session.setup(broker, timer)?;
+let setup = session.setup(broker, timer);
 let harness = Harness::new(host, prompt, setup);
 let report = harness.run().await?;
 ```

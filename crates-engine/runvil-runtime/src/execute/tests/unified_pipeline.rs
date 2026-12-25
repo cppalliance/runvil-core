@@ -2,7 +2,7 @@
 //! lazy `prose`, `models.infer`, the Rust-backed `models.loop` with tool
 //! dispatch, the section's `messages` list and its builders, and
 //! synchronous `call`, driven
-//! through a run against a scripted gateway at `runvil: 0`.
+//! through a run against a scripted model at `runvil: 0`.
 
 use runvil_prompt::test_support::PromptSource;
 
@@ -11,7 +11,7 @@ use super::*;
 
 #[test]
 fn finite_pipeline_runs_the_unified_surface_end_to_end() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         text("draft text"),
         calls(&[("call_1", "tools_echo", "{\"value\":\"polish\"}")]),
         text("refined text"),
@@ -42,16 +42,16 @@ fn finite_pipeline_runs_the_unified_surface_end_to_end() {
         .args(r#"{"text":"quantum"}"#)
         .bound()
         .tool(echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "delivered: refined text");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         3,
         "one infer round plus two loop rounds (tool call, then terminal text)"
     );
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(
         bodies[0].messages[0].content(),
         "Summarize in one word: quantum",

@@ -84,10 +84,10 @@ fn every_refusal_answers_trusted_text_reports_a_failed_call_and_the_loop_goes_on
         .map(|((name, args, _), id)| [(id.as_str(), *name, *args)])
         .collect();
     let requested: Vec<&[(&str, &str, &str)]> = batches.iter().map(<[_; 1]>::as_slice).collect();
-    let (rig, gateway) = discovering(&requested);
+    let (rig, scripted) = discovering(&requested);
     let texts: Vec<&str> = refused.iter().map(|(_, _, text)| *text).collect();
     assert_eq!(
-        tool_turns(&gateway),
+        tool_turns(&scripted),
         texts,
         "each refusal is the call's text"
     );
@@ -124,11 +124,11 @@ fn every_refusal_answers_trusted_text_reports_a_failed_call_and_the_loop_goes_on
 
 #[test]
 fn a_regex_past_the_compiled_size_limit_is_refused() {
-    let (_, gateway) = discovering(&[
+    let (_, scripted) = discovering(&[
         &[("call_1", "GetDynamicTools", r#"{"pattern":"a{100}{100}"}"#)],
         &[("call_2", "GetDynamicTools", r#"{"pattern":"(?i)LOOK"}"#)],
     ]);
-    let turns = tool_turns(&gateway);
+    let turns = tool_turns(&scripted);
     assert!(
         turns[0].contains("exceeds size limit"),
         "a huge compiled regex is refused: {}",

@@ -57,7 +57,7 @@ fn thinking(result: Block, thought: &str) -> EffectAnswer {
 
 #[test]
 fn round_ids_increase_in_dispatch_order_across_chat_and_nested_infer_rounds() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         text("a"),
         calls(&[("call_1", "echo", r#"{"value":"hi"}"#)]),
         text("b"),
@@ -69,7 +69,7 @@ fn round_ids_increase_in_dispatch_order_across_chat_and_nested_infer_rounds() {
     let rig = Rig::run(
         loop_scenario(source)
             .offer("echo", echo_tool())
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "a|b|c");
     assert_eq!(
@@ -247,7 +247,7 @@ fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits()
             "reply":"I'll check VERSION. Next.", "tool_calls":["read_file","read_file"]
         }}})
     );
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         ScriptedReply::Turn(Box::new(turn.clone())),
         ScriptedReply::Turn(Box::new(turn)),
         text("finished"),
@@ -296,12 +296,12 @@ fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits()
         } => {
             InferenceRequest::from_binding(binding, messages.clone(), tools)
                 .expect("valid request");
-            EffectAnswer::Chat(gateway.infer_now(messages, tools, binding).map(Box::new))
+            EffectAnswer::Chat(scripted.infer_now(messages, tools, binding).map(Box::new))
         }
         other => panic!("only adhoc tools: {other:?}"),
     });
     assert_eq!(text_of(result), "done");
-    let requests = gateway.requests();
+    let requests = scripted.requests();
     assert_eq!(requests.len(), 4);
     let mut expected = vec![Message::user("go")];
     for request in &requests[1..3] {
@@ -342,7 +342,7 @@ fn provider_only_turns_are_replayed_without_local_dispatch() {
         .with_executor(Executor::Provider);
     let response = InferenceResponse::tool_calls("m", vec![remote]).expect("provider turn");
     let original = response.output()[0].clone();
-    let gateway = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response)), text("done")]);
+    let scripted = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response)), text("done")]);
     let source = one_section(
         "messages:user('go')
          models.loop()
@@ -351,10 +351,10 @@ fn provider_only_turns_are_replayed_without_local_dispatch() {
          models.loop()
          return messages[4].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "done");
     assert_eq!(
-        gateway.requests()[1].messages,
+        scripted.requests()[1].messages,
         [Message::user("go"), original, Message::user("again")]
     );
 }
@@ -398,7 +398,7 @@ fn a_rogue_call_in_the_last_item_refuses_the_entire_mixed_turn() {
     output.push(Message::new(Role::Assistant, vec![Block::tool_call(rogue)]));
     let response =
         InferenceResponse::new("model", output, StopReason::ToolCalls).expect("valid batch");
-    let gateway = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response))]);
+    let scripted = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response))]);
     let source = one_section(
         "local ran = false
          tools.offer(tools.adhoc({name='read_file',description='read'}, function() ran = true end))
@@ -407,13 +407,13 @@ fn a_rogue_call_in_the_last_item_refuses_the_entire_mixed_turn() {
          assert(not ok and not ran and #messages == 1)
          return err.kind",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "out_of_scope_tool");
 }
 
 #[test]
 fn failed_tool_results_keep_the_error_flag_after_view_copy() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         ScriptedReply::Turn(Box::new(signed_turn())),
         text("done"),
         text("again"),
@@ -429,12 +429,12 @@ fn failed_tool_results_keep_the_error_flag_after_view_copy() {
         return messages[3].content
     ",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let detail = trace.text();
     assert!(detail.contains("Invalid arguments"), "{detail}");
     let turn = signed_turn();
     let expected = Message::tool_result(ToolResult::error(turn.pending_calls()[0], detail));
-    for request in &gateway.requests()[1..] {
+    for request in &scripted.requests()[1..] {
         assert_eq!(request.messages[2], expected);
     }
 }

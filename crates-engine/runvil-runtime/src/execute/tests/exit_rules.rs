@@ -435,7 +435,7 @@ fn models_loop_rejected_empty_replies_fail_with_finish_reason_and_completed_turn
 
 #[test]
 fn empty_reply_call_site_table_and_reasoning_diagnostics() {
-    let gateway = ScriptedChat::new(vec![text_finish("", "stop")]);
+    let scripted = ScriptedChat::new(vec![text_finish("", "stop")]);
     let source = one_section(
         "messages:user('say nothing')
          local ok, err = pcall(models.loop)
@@ -443,7 +443,7 @@ fn empty_reply_call_site_table_and_reasoning_diagnostics() {
          assert(#messages == 1, 'a rejected round appends nothing')
          return err.kind .. '|' .. tostring(err.finish_reason) .. '|' .. tostring(err)",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "empty_model_reply|stop|prompt:11: the model replied with no text and no tool calls"
@@ -456,7 +456,7 @@ fn empty_reply_call_site_table_and_reasoning_diagnostics() {
         ),
         (Some("   \n\t "), ""),
     ] {
-        let gateway = ScriptedChat::new(vec![ScriptedReply::Text {
+        let scripted = ScriptedChat::new(vec![ScriptedReply::Text {
             model: MOCK_MODEL.to_owned(),
             content: String::new(),
             finish_reason: Some("stop".to_owned()),
@@ -468,7 +468,7 @@ fn empty_reply_call_site_table_and_reasoning_diagnostics() {
              local ok, err = pcall(models.loop)
              return err.kind .. '|' .. tostring(err)",
         );
-        let trace = loop_scenario(source).chat(&gateway).run();
+        let trace = loop_scenario(source).chat(&scripted).run();
         assert_eq!(
             trace.text(),
             format!(

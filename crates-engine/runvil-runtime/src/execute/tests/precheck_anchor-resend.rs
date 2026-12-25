@@ -23,8 +23,8 @@ fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round(
          messages:replace(#messages, #messages, { role = 'user', content = 'zz' })\n\
          models.loop()\n\
          return messages[#messages].content";
-    let gateway = ScriptedChat::new(vec![reply_with_usage("ok", 3400, 100, None), text("done")]);
-    let rig = Rig::run(loop_scenario(one_section(section)).chat(&gateway));
+    let scripted = ScriptedChat::new(vec![reply_with_usage("ok", 3400, 100, None), text("done")]);
+    let rig = Rig::run(loop_scenario(one_section(section)).chat(&scripted));
     assert_eq!(
         rig.trace().text(),
         "done",

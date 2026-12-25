@@ -272,12 +272,12 @@ fn every_chain_of_an_executed_prompt_lets_go_of_its_store_when_that_prompt_ends(
         .section("Called", "store.write('b.md', 'call')\nreturn 'called'")
         .section("Spawned", "store.write('c.md', 'task')\nreturn 'spawned'")
         .build();
-    let gateway = ScriptedChat::new(vec![text("released")]);
+    let scripted = ScriptedChat::new(vec![text("released")]);
     let mut rig = Rig::start(
         Scenario::new(main)
             .bound()
             .prompt("child.md", child)
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(waits_here),
     );
     rig.settle();
@@ -311,13 +311,13 @@ fn an_aborted_executed_chain_lets_go_of_its_store() {
         "store.write('kept.md', 'by the executed prompt')
          return models.infer('never answered')",
     );
-    let gateway = ScriptedChat::new(vec![text("released")]);
+    let scripted = ScriptedChat::new(vec![text("released")]);
     let never = crate::execute::tests::scheduler::asks("never answered");
     let mut rig = Rig::start(
         Scenario::new(main)
             .bound()
             .prompt("child.md", child)
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(move |effect| waits_here(effect) || never(effect)),
     );
     rig.settle();
@@ -369,12 +369,12 @@ fn finished_and_aborted_chains_release_their_payloads() {
                 .with_usage(Some(runvil_engine_types::metrics::Usage::new(10, 5, 15))),
         )),
     };
-    let gateway = ScriptedChat::new(vec![reply_with_usage, text("released")]);
+    let scripted = ScriptedChat::new(vec![reply_with_usage, text("released")]);
     let never = crate::execute::tests::scheduler::asks("never answered");
     let mut rig = Rig::start(
         Scenario::new(main)
             .bound()
-            .chat(&gateway)
+            .chat(&scripted)
             .hold(move |effect| waits_here(effect) || never(effect)),
     );
     rig.settle();

@@ -19,11 +19,11 @@
 //! let broker = Arc::new(Broker::new(config)?);
 //! let timer = Arc::new(TokioTimer);
 //! let ordinary = RunSetup::new(recorder, broker.clone(), timer.clone());
-//! let recorded = session.setup(broker.clone(), timer)?;
+//! let recorded = session.setup(broker.clone(), timer);
 //! ```
 //!
-//! For direct inference leave `Launch.model` unset. The configured catalog
-//! is local. Recorded prefixes restore their saved choices.
+//! `Launch.model` is a display label. The broker selects from the local
+//! catalog. Recorded prefixes restore their saved choices.
 //!
 //! For a single model with a custom context window:
 //!

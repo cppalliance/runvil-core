@@ -115,7 +115,7 @@ fn a_script_reaches_by_id_a_catalog_tool_no_round_could_advertise() {
 
 #[test]
 fn a_script_call_advertises_nothing_until_the_tool_is_offered() {
-    let gateway = ScriptedChat::new(vec![text("before"), text("after")]);
+    let scripted = ScriptedChat::new(vec![text("before"), text("after")]);
     let rig = Rig::run(
         echo_and_concrete_sections(&[
             (
@@ -133,7 +133,7 @@ fn a_script_call_advertises_nothing_until_the_tool_is_offered() {
                  return 'ok'",
             ),
         ])
-        .chat(&gateway),
+        .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "ok");
     let advertised: Vec<Vec<String>> = rig

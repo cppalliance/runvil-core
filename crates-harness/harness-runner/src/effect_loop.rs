@@ -141,7 +141,6 @@ use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::{Event, ReplyOrigin};
 use runvil_engine::ids::{ChainId, Provenance, TaskId};
-use runvil_engine::model::ModelId;
 use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome};
 use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact};
 use runvil_engine::{Run, Step, ToolId};
@@ -1007,7 +1006,6 @@ impl Driver<'_> {
             } => {
                 let source = self.setup.broker.clone();
                 let cancel = self.control.cancel.clone();
-                let model = binding.id().clone();
                 // An Infer round uses only the finished reply, so it gets None.
                 let on_event: Option<EventSink> = match (&self.setup.streaming, round.origin) {
                     (Some(host), ReplyOrigin::Chat) => {
@@ -1020,7 +1018,7 @@ impl Driver<'_> {
                     }
                     _ => None,
                 };
-                // Dispatch polls this only after history releases and binds the round.
+                // Dispatch polls this only after history releases the round.
                 let round = async move {
                     let request = match InferenceRequest::from_binding(&binding, messages, &tools) {
                         Ok(request) => request,
@@ -1036,7 +1034,7 @@ impl Driver<'_> {
                         Err(error) => Err(error),
                     })
                 };
-                (Target::Chat(model), Box::pin(round))
+                (Target::Chat, Box::pin(round))
             }
             Effect::Render {
                 entry,
@@ -1107,7 +1105,7 @@ impl Driver<'_> {
                 (Target::Other, Box::pin(sleep))
             }
         };
-        let is_round = matches!(target, Target::Chat(_));
+        let is_round = matches!(target, Target::Chat);
         let answer = dispatch.future(self.setup, target, live);
         self.flights.start(id, provenance, is_round, answer);
         Ok(false)
@@ -1291,7 +1289,7 @@ impl Driver<'_> {
 /// The only live effects that need Host resources are model requests
 /// and tool calls. A tool's replay uses the same desk as its live call.
 enum Target {
-    Chat(ModelId),
+    Chat,
     Tool(ToolId, Arc<CallDesk>),
     Other,
 }
@@ -1333,9 +1331,6 @@ impl Dispatch {
                     }
                     Replay::Stopped => return pending().await,
                     Replay::Live => history.wait(None).await,
-                }
-                if let Target::Chat(model) = &target {
-                    history.bind(model).await;
                 }
             }
             if let (Some(services), Target::Tool(tool, _)) = (services, &target)

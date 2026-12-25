@@ -10,7 +10,7 @@ use super::*;
 
 #[test]
 fn a_round_advertises_the_section_scope_with_adhoc_tools() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "grab", "{\"value\":\"x\"}")]),
         text("done"),
     ]);
@@ -27,10 +27,10 @@ fn a_round_advertises_the_section_scope_with_adhoc_tools() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "ok");
-    let body = &gateway.requests()[0];
+    let body = &scripted.requests()[0];
     assert_eq!(
         body.tool_names(),
         ["echo", "grab"],

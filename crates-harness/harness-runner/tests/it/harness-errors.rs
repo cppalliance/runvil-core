@@ -71,7 +71,7 @@ async fn pre_start_failures_and_cancels_record_only_begin_and_end() {
 
     // 2. Selected model absent from catalog
     let recorder = Arc::new(FailingRecorder::never_failing());
-    let absent = runvil_engine::model::ModelId::gateway("absent").expect("valid model id");
+    let absent = runvil_engine::model::ModelId::new("test", "absent").expect("valid model id");
     let absent_setup = setup(recorder.clone(), ScriptedBroker::replying()).selected_model(absent);
     let report = harness_with(&plain, absent_setup)
         .run()
@@ -81,7 +81,7 @@ async fn pre_start_failures_and_cancels_record_only_begin_and_end() {
     assert_eq!(error.code, ErrorCode::RequirementsUnmet);
     assert_eq!(
         error.located_message(),
-        "the selected model `gateway/absent` is absent from the fetched catalog"
+        "the selected model `test/absent` is absent from the fetched catalog"
     );
     assert_ended_before_it_started(&recorder, &report);
 

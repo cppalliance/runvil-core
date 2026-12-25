@@ -147,7 +147,6 @@ impl Services {
         } else {
             session
                 .setup(self.broker.clone(), Arc::new(FixedTimer))
-                .unwrap()
                 .live_services(self.clone())
         }
     }
@@ -169,7 +168,7 @@ impl LiveServices for Services {
         model: &'a ModelId,
     ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
         self.dispatches.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(model.server(), ModelId::GATEWAY);
+        assert_eq!(model.server(), "test");
         let broker: Arc<dyn InferenceBroker> = self.broker.clone();
         Box::pin(std::future::ready(Ok(broker)))
     }
@@ -438,7 +437,7 @@ async fn run_signed(session: &Session, sources: &Value, expected_models: &[&str]
     if recording {
         setup = setup.role_models(BTreeMap::from([(
             ModelRole::Strong,
-            ModelId::gateway(OTHER_MODEL).unwrap(),
+            ModelId::new("test", OTHER_MODEL).unwrap(),
         )]));
     }
     let report = timeout(

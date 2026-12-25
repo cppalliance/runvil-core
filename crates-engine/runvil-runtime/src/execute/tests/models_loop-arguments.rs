@@ -9,12 +9,12 @@ use super::*;
 /// Runs each call in `calls`, a Lua list of functions that each make one
 /// refused loop call, under `pcall`, and returns the section's result:
 /// every error's `kind:message`, joined by `|`, then the list's size. No
-/// gateway reply is scripted, so a call that sends a request fails the
+/// model reply is scripted, so a call that sends a request fails the
 /// run. Each function tail-calls the loop, which drops its frame, so every
 /// refusal is placed on the line of the `pcall`.
 #[track_caller]
 fn refusals(calls: &str) -> String {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(&format!(
         "local other = models.get('strong')
          messages:user('hello')
@@ -26,9 +26,9 @@ fn refusals(calls: &str) -> String {
          end
          return table.concat(out, '|') .. '|' .. #messages"
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         0,
         "every refusal fires before any request leaves"
     );
@@ -37,7 +37,7 @@ fn refusals(calls: &str) -> String {
 
 #[test]
 fn every_argument_form_runs_over_the_sections_list() {
-    let gateway = ScriptedChat::new(vec![text("r1"), text("r2"), text("r3")]);
+    let scripted = ScriptedChat::new(vec![text("r1"), text("r2"), text("r3")]);
     let source = one_section(
         "local other = models.get('strong')
          messages:user('one')
@@ -50,9 +50,9 @@ fn every_argument_form_runs_over_the_sections_list() {
          for i = 2, #messages, 2 do replies[#replies + 1] = messages[i].content end
          return #messages .. '|' .. table.concat(replies, ',')",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "6|r1,r2,r3");
-    let models: Vec<String> = gateway
+    let models: Vec<String> = scripted
         .requests()
         .iter()
         .map(|body| body.model.name().to_owned())
@@ -62,7 +62,7 @@ fn every_argument_form_runs_over_the_sections_list() {
         ["test-model", "test-model", "other-model"],
         "a leading handle runs on the handle's binding, and its absence on the section's model"
     );
-    let sizes: Vec<usize> = gateway
+    let sizes: Vec<usize> = scripted
         .requests()
         .iter()
         .map(|body| body.messages.len())

@@ -7,7 +7,6 @@ use std::sync::PoisonError;
 use runvil::effect::{Effect, EffectAnswer};
 use runvil::harness::{Replay, RunHistory, RunId, RunModels, StopAt, make_recorder_error};
 use runvil::ids::Provenance;
-use runvil::model::ModelId;
 use runvil::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil::{BoxFuture, Error, Prompt, RunControl, RunSetup, Timestamp};
 use serde_json::Value;
@@ -111,10 +110,6 @@ impl RunHistory for Shared {
                 pending::<()>().await;
             }
         })
-    }
-
-    fn bind<'a>(&'a self, model: &'a ModelId) -> BoxFuture<'a, ()> {
-        Box::pin(Shared::bind(self, model))
     }
 
     fn inbox(&self, after: u64) {

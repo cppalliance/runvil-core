@@ -271,7 +271,7 @@ fn rendering_with_run_pointers_leaves_generic_help_unchanged() {
     let run = host.begin_run(HostResources::new()).expect("run");
     let pack = run.new_pack(FAKE_PACK).expect("Pack");
     let model = ModelInfo::new(
-        ModelId::gateway("small").expect("valid model id"),
+        ModelId::new("test", "small").expect("valid model id"),
         "Small model",
         NonZeroU32::new(4096).expect("positive context window"),
         ThinkingMode::Never,

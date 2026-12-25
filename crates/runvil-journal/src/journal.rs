@@ -64,10 +64,8 @@ pub struct Launch {
     pub prompt: String,
     /// Prompt arguments string.
     pub args: String,
-    /// For a fresh run, [`Session::setup`] treats this as a Gateway model
-    /// name. `None` keeps the broker's selection. Either way, the broker's
-    /// role bindings still apply, including an explicit default role.
-    /// Replay restores the archived model identities and role bindings.
+    /// Optional display label supplied by the caller. The broker and
+    /// setup select the models. Replay restores the recorded identities.
     pub model: Option<String>,
 }
 

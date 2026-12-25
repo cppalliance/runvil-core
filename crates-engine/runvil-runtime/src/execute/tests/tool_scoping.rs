@@ -74,7 +74,7 @@ fn offered_tools_are_not_injected_without_an_offer() {
 
 #[test]
 fn an_offered_tool_advertises_its_concrete_schema_under_its_wire_name_and_dispatches_by_id() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("aliased_call", "tools_concrete", "{\"value\":\"payload\"}")]),
         text("aliased final"),
     ]);
@@ -92,12 +92,12 @@ fn an_offered_tool_advertises_its_concrete_schema_under_its_wire_name_and_dispat
     let source = one_section(&format!("tools.offer('tools/concrete')\n{LOOP_TO_TEXT}"));
     let trace = loop_scenario(source)
         .offer("tools_concrete", tool)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "aliased final");
     assert_eq!(called.load(Ordering::SeqCst), 1);
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     let function = &bodies[0].tools[0];
     assert_eq!(function.effective_wire_name(), "tools_concrete");
     assert_eq!(function.description(), "Concrete description.");
@@ -113,7 +113,7 @@ fn an_offered_tool_advertises_its_concrete_schema_under_its_wire_name_and_dispat
 
 #[test]
 fn a_section_offer_by_id_scopes_the_tool_and_dispatches_it() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("aliased_call", "tools_section", "{\"value\":\"payload\"}")]),
         text("aliased final"),
     ]);
@@ -133,13 +133,13 @@ fn a_section_offer_by_id_scopes_the_tool_and_dispatches_it() {
     let source = one_section(&format!("tools.offer('tools/section')\n{LOOP_TO_TEXT}"));
     let trace = loop_scenario(source)
         .offer("tools_section", tool)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "aliased final");
     assert_eq!(called.load(Ordering::SeqCst), 1);
     assert_eq!(
-        gateway.requests()[0].tools[0].effective_wire_name(),
+        scripted.requests()[0].tools[0].effective_wire_name(),
         "tools_section"
     );
 }

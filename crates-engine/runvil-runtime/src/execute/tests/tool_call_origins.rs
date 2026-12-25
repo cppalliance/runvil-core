@@ -17,13 +17,13 @@ use crate::test_support::scenario::{chat_answer, text_of};
 /// model rounds answered by `replies` in order.
 #[track_caller]
 fn run_echo(source: &str, replies: Vec<ScriptedReply>) -> (RigTrace, ScriptedChat) {
-    let gateway = ScriptedChat::new(replies);
+    let scripted = ScriptedChat::new(replies);
     let rig = Rig::run(
         loop_scenario(source)
             .offer("echo", echo_tool())
-            .chat(&gateway),
+            .chat(&scripted),
     );
-    (rig, gateway)
+    (rig, scripted)
 }
 
 /// Runs `source`, which makes no model round, with `echo` in the catalog.
@@ -151,13 +151,13 @@ fn a_section_that_switches_models_between_rounds_reports_each_rounds_model() {
 
 #[test]
 fn an_adhoc_handlers_infer_on_another_model_leaves_the_batchs_later_call_on_its_rounds_model() {
-    let (rig, gateway) = run_echo(
+    let (rig, scripted) = run_echo(
         &grab_then_loop("return models.infer(models.get('strong'), 'aside')"),
         vec![grab_then_echo(), text("aside reply"), text("final answer")],
     );
     assert_eq!(rig.trace().text(), "final answer");
     assert_eq!(
-        gateway.requested_models(),
+        scripted.requested_models(),
         ["test-model", "other-model", "test-model"],
         "the handler's round goes to another model between the loop's rounds"
     );
@@ -170,13 +170,13 @@ fn an_adhoc_handlers_infer_on_another_model_leaves_the_batchs_later_call_on_its_
 
 #[test]
 fn an_adhoc_handlers_model_switch_leaves_the_batch_and_loop_on_their_original_model() {
-    let (rig, gateway) = run_echo(
+    let (rig, scripted) = run_echo(
         &grab_then_loop("models.use('strong')\nreturn 'switched'"),
         vec![grab_then_echo(), text("final answer")],
     );
     assert_eq!(rig.trace().text(), "final answer");
     assert_eq!(
-        gateway.requested_models(),
+        scripted.requested_models(),
         ["test-model", "test-model"],
         "the active loop keeps its original binding across rounds"
     );

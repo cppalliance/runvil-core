@@ -10,7 +10,7 @@ use super::*;
 /// run result is the final Lua return.
 #[test]
 fn section_with_alternating_blocks_executes_in_order() {
-    let gateway = ScriptedChat::new(vec![text("reply-1"), text("reply-2")]);
+    let scripted = ScriptedChat::new(vec![text("reply-1"), text("reply-2")]);
     let source = PromptSource::new().prose(
         "Only",
         r"
@@ -31,10 +31,10 @@ fn section_with_alternating_blocks_executes_in_order() {
         return models.infer(prose)
         ```",
     );
-    let trace = Scenario::new(source.build()).bound().chat(&gateway).run();
+    let trace = Scenario::new(source.build()).bound().chat(&scripted).run();
 
     assert_eq!(trace.text(), "reply-2");
-    assert_eq!(gateway.call_count(), 2);
+    assert_eq!(scripted.call_count(), 2);
     assert_eq!(
         trace.read("order.txt").expect("order log"),
         "lua1\nlua2:reply-1\nlua3\n"
@@ -43,7 +43,7 @@ fn section_with_alternating_blocks_executes_in_order() {
 
 #[test]
 fn call_runs_named_section_as_subroutine() {
-    let gateway = ScriptedChat::new(vec![text("research-reply")]);
+    let scripted = ScriptedChat::new(vec![text("research-reply")]);
 
     // The subroutine sits after its run-ending caller: a contained chain
     // falls through like any walk, so a subroutine placed before later
@@ -71,11 +71,11 @@ fn call_runs_named_section_as_subroutine() {
     let trace = Scenario::new(source.build())
         .args(r#"{"text":"topic"}"#)
         .bound()
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "research-reply");
     assert_eq!(
-        gateway.requests()[0].messages[0].content(),
+        scripted.requests()[0].messages[0].content(),
         "Research topic.",
         "a call that passes no args reads the run's"
     );
@@ -86,7 +86,7 @@ fn call_runs_named_section_as_subroutine() {
 /// args, not the run's.
 #[test]
 fn nested_call_without_args_reads_the_chains_args() {
-    let gateway = ScriptedChat::new(vec![text("inner-reply")]);
+    let scripted = ScriptedChat::new(vec![text("inner-reply")]);
     let source = PromptSource::new()
         .section(
             "Main",
@@ -108,12 +108,12 @@ fn nested_call_without_args_reads_the_chains_args() {
     let trace = Scenario::new(source.build())
         .args(r#"{"text":"run-args"}"#)
         .bound()
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "inner-reply");
-    let body = gateway
+    let body = scripted
         .last_request()
-        .expect("the inner section's infer must reach the gateway");
+        .expect("the inner section's infer must reach the scripted model");
     let text = body.messages_json().to_string();
     assert!(
         text.contains("chain-args"),
@@ -137,16 +137,16 @@ const HANDLE_INFER: &str = "return models.infer(models.get('default'), 'ping abo
 /// directly.
 #[test]
 fn fanout_arm_model_infer_works_inside_an_arm() {
-    let gateway = ScriptedChat::new(vec![text("pong")]);
+    let scripted = ScriptedChat::new(vec![text("pong")]);
     let trace = Scenario::new(default_arm(HANDLE_INFER))
         .bound()
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "pong");
 
-    let body = gateway
+    let body = scripted
         .last_request()
-        .expect("infer must reach the gateway");
+        .expect("infer must reach the scripted model");
     assert_eq!(body.model.name(), "claude-sonnet-4-6");
     let messages = body.messages_json();
     let content = messages
@@ -165,15 +165,13 @@ fn fanout_arm_model_infer_works_inside_an_arm() {
 /// `models.infer` with a leading handle inside an arm handed no client surfaces the lazy-creation
 /// error.
 #[test]
-fn fanout_arm_model_infer_without_a_client_surfaces_the_disabled_gateway() {
-    // A scenario without a model answers every `Chat` with the disabled
-    // gateway's failure: the round fails with that error and nothing
-    // reaches the network, however the process environment is configured.
+fn fanout_arm_model_infer_without_a_client_surfaces_the_disabled_model() {
+    // Model access stays disabled even when the environment names a provider.
     let trace = Scenario::new(default_arm(HANDLE_INFER)).bound().run();
     let rendered = trace.error().to_string();
     assert!(
         rendered.contains("model access is turned off or not configured"),
-        "an arm's models.infer must surface the disabled-gateway completion error: {rendered}"
+        "an arm's models.infer must report disabled model access: {rendered}"
     );
 }
 

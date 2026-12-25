@@ -30,7 +30,7 @@
 //! tokenizer-level separation - HF's `split_special_tokens`, vLLM's
 //! per-origin tokenization, and llama.cpp's jinja input marking keep
 //! special-token strings in user content from ever tokenizing to their
-//! reserved ids - but the gateway does not control tokenization on remote
+//! reserved ids - but the caller does not control tokenization on remote
 //! paths. `encode` therefore adds the string-level layer of the
 //! defense-in-depth stack: after `<` escaping it spaces the opener of every
 //! delimiter in the control-markup inventory found in the content and breaks

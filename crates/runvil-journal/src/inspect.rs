@@ -63,7 +63,7 @@ impl RunStatus {
 pub struct RunInfo {
     /// Run identifier.
     pub id: RunId,
-    /// Launch parameters (prompt, args, bound model).
+    /// Launch parameters (prompt, args, model label).
     pub launch: Launch,
     /// Wall-clock start of this execution. Older journals fall back to
     /// the logical start shared with the parent during replay.

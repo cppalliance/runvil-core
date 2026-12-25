@@ -34,17 +34,17 @@ const LOOP_RUNNING: &str = "a loop or a compaction is already running in this se
                             ask a side question with models.infer(prompt)";
 
 /// Runs `source` over the loop models against `replies`, returning what
-/// the run returned beside the gateway that served its rounds.
+/// the run returned beside the scripted model that served its rounds.
 #[track_caller]
 fn run(source: &PromptSource, replies: Vec<ScriptedReply>) -> (String, ScriptedChat) {
-    let gateway = ScriptedChat::new(replies);
-    let trace = loop_scenario(source.build()).chat(&gateway).run();
-    (trace.text().to_owned(), gateway)
+    let scripted = ScriptedChat::new(replies);
+    let trace = loop_scenario(source.build()).chat(&scripted).run();
+    (trace.text().to_owned(), scripted)
 }
 
-/// The user texts of every request the gateway received, in order.
-fn user_texts(gateway: &ScriptedChat) -> Vec<Vec<String>> {
-    gateway
+/// The user texts of every request the scripted model received, in order.
+fn user_texts(scripted: &ScriptedChat) -> Vec<Vec<String>> {
+    scripted
         .requests()
         .iter()
         .map(|body| {
@@ -76,8 +76,8 @@ fn a_section_reads_one_list_that_starts_empty_and_lua_reaches_no_other() {
          }, '|')
          ```",
     );
-    let (out, gateway) = run(&source, vec![]);
-    assert_eq!(gateway.call_count(), 0, "no round runs");
+    let (out, scripted) = run(&source, vec![]);
+    assert_eq!(scripted.call_count(), 0, "no round runs");
     assert_eq!(out, "true|0|1|nil|false|true");
 }
 
@@ -108,8 +108,8 @@ fn a_jump_target_a_task_a_fanout_arm_and_a_called_section_each_start_empty() {
         .section("Next", "return var.seen .. '|next:' .. #messages")
         .section("Called", &named("called"))
         .section("Task", &named("task"));
-    let (out, gateway) = run(&source, vec![]);
-    assert_eq!(gateway.call_count(), 0, "no round runs");
+    let (out, scripted) = run(&source, vec![]);
+    assert_eq!(scripted.call_count(), 0, "no round runs");
     assert_eq!(out, "called:0:1|task:0:1|a:0:1|b:0:1|1:main|next:0");
 }
 
@@ -129,10 +129,10 @@ fn a_called_sections_loop_sends_only_its_own_list_and_leaves_the_callers() {
              models.loop()
              return messages[#messages].content",
         );
-    let (out, gateway) = run(&source, vec![text("callee reply"), text("caller reply")]);
+    let (out, scripted) = run(&source, vec![text("callee reply"), text("caller reply")]);
     assert_eq!(out, "callee reply|2|caller reply");
     assert_eq!(
-        user_texts(&gateway),
+        user_texts(&scripted),
         [vec!["callee".to_owned()], vec!["caller".to_owned()]],
         "each round sends only its own section's list"
     );
@@ -147,10 +147,10 @@ fn a_section_starts_empty_after_the_preamble_ran_a_loop() {
              var.preamble = #messages",
         )
         .section("Only", "return var.preamble .. '|' .. #messages");
-    let (out, gateway) = run(&source, vec![text("preamble reply")]);
+    let (out, scripted) = run(&source, vec![text("preamble reply")]);
     assert_eq!(out, "2|0");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         1,
         "only the preamble's loop sent a round"
     );
@@ -171,8 +171,8 @@ fn a_required_library_reads_and_extends_the_requiring_sections_list() {
              messages:user('lib')
              return seen",
         );
-    let (out, gateway) = run(&source, vec![]);
-    assert_eq!(gateway.call_count(), 0, "no round runs");
+    let (out, scripted) = run(&source, vec![]);
+    assert_eq!(scripted.call_count(), 0, "no round runs");
     assert_eq!(out, "1:main|2|lib");
 }
 
@@ -194,8 +194,8 @@ fn assigning_the_global_by_index_or_through_a_view_raises_its_own_refusal() {
          out[#out + 1] = #messages .. ':' .. messages[1].content
          return table.concat(out, '\\n')",
     );
-    let (out, gateway) = run(&source, vec![]);
-    assert_eq!(gateway.call_count(), 0, "no round runs");
+    let (out, scripted) = run(&source, vec![]);
+    assert_eq!(scripted.call_count(), 0, "no round runs");
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 5, "{out}");
     let refusals = [GLOBAL_REFUSAL, INDEX_REFUSAL, INDEX_REFUSAL, VIEW_REFUSAL];
@@ -236,7 +236,7 @@ fn replace_prune_and_clear_raise_inside_a_running_loops_handler_and_work_before_
          out[#out + 1] = #messages
          return table.concat(out, '\\n')",
     );
-    let (out, gateway) = run(
+    let (out, scripted) = run(
         &source,
         vec![
             calls(&[("c1", "probe", "{\"value\":\"x\"}")]),
@@ -244,7 +244,7 @@ fn replace_prune_and_clear_raise_inside_a_running_loops_handler_and_work_before_
         ],
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         2,
         "the tool round and final reply run"
     );
@@ -279,10 +279,10 @@ fn replace_prune_and_clear_work_between_loops_and_models_compact_summarizes() {
          out[#out + 1] = #messages
          return table.concat(out, '|')",
     );
-    let (out, gateway) = run(&source, vec![text("a1"), text("a2")]);
+    let (out, scripted) = run(&source, vec![text("a1"), text("a2")]);
     assert_eq!(out, "2:short|2:fresh|1:fresh|0");
     assert_eq!(
-        user_texts(&gateway),
+        user_texts(&scripted),
         [vec!["short".to_owned()], vec!["fresh".to_owned()]],
         "each round sends the list as edited"
     );
@@ -305,12 +305,12 @@ fn meta_reaches_a_tool_through_a_view_but_never_the_model() {
          local last = messages[#messages]
          return table.concat({ probed, #messages, last.content, tostring(last.meta) }, '|')",
     );
-    let (out, gateway) = run(&source, vec![text("done")]);
+    let (out, scripted) = run(&source, vec![text("done")]);
     assert_eq!(
         out, "append|6|done|nil",
         "the tool reads the view's meta, and the loop's record holds none"
     );
-    let requests = gateway.requests();
+    let requests = scripted.requests();
     assert_eq!(requests.len(), 1, "one round runs");
     let sent = requests[0].messages_json();
     assert_eq!(sent.as_array().map(Vec::len), Some(5), "{sent}");
@@ -343,7 +343,7 @@ fn the_loop_entry_takes_its_two_shapes_and_checks_its_arguments_before_a_running
          models.loop()
          return table.concat(refusals, '\\n') .. '\\n' .. #messages",
     );
-    let (out, gateway) = run(
+    let (out, scripted) = run(
         &source,
         vec![calls(&[("c1", "probe", "{\"value\":\"x\"}")]), text("done")],
     );
@@ -361,5 +361,5 @@ fn the_loop_entry_takes_its_two_shapes_and_checks_its_arguments_before_a_running
         lines[5], "4",
         "the user message, the call, its result, and the reply"
     );
-    assert_eq!(gateway.call_count(), 2, "no refused entry sends a round");
+    assert_eq!(scripted.call_count(), 2, "no refused entry sends a round");
 }

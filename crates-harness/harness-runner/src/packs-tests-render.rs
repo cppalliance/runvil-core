@@ -87,7 +87,7 @@ impl Pack for Rendering {
 /// The model a render here is asked for.
 fn model() -> ModelInfo {
     ModelInfo::new(
-        ModelId::gateway("m").unwrap(),
+        ModelId::new("test", "m").unwrap(),
         "The round's model",
         NonZeroU32::new(4096).unwrap(),
         ThinkingMode::Never,

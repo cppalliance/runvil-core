@@ -20,7 +20,7 @@ fn two_models(source: &PromptSource) -> Scenario {
 
 #[test]
 fn models_get_returns_a_handle_without_changing_the_section_model() {
-    let gateway = ScriptedChat::new(vec![text("hello from the mock")]);
+    let scripted = ScriptedChat::new(vec![text("hello from the mock")]);
     let source = PromptSource::new().prose(
         "Only",
         "
@@ -34,7 +34,7 @@ fn models_get_returns_a_handle_without_changing_the_section_model() {
             return models.infer(prose)
             ```",
     );
-    let trace = two_models(&source).chat(&gateway).run();
+    let trace = two_models(&source).chat(&scripted).run();
 
     assert_eq!(trace.text(), "hello from the mock");
     assert_eq!(
@@ -42,9 +42,9 @@ fn models_get_returns_a_handle_without_changing_the_section_model() {
         "strong",
         "models.get must return the strong handle"
     );
-    let body = gateway
+    let body = scripted
         .last_request()
-        .expect("complete must reach the gateway");
+        .expect("complete must reach the scripted model");
     assert_eq!(
         body.model.name(),
         "main-model",
@@ -54,7 +54,7 @@ fn models_get_returns_a_handle_without_changing_the_section_model() {
 
 #[test]
 fn models_infer_uses_the_section_model_without_touching_reply() {
-    let gateway = ScriptedChat::new(vec![text("pong")]);
+    let scripted = ScriptedChat::new(vec![text("pong")]);
     let source = PromptSource::new().prose(
         "Only",
         "
@@ -66,16 +66,16 @@ fn models_infer_uses_the_section_model_without_touching_reply() {
         return var.r .. ':' .. tostring(reply)
         ```",
     );
-    let trace = Scenario::new(source.build()).bound().chat(&gateway).run();
+    let trace = Scenario::new(source.build()).bound().chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "pong:nil",
         "models.infer must not bind the section's reply"
     );
 
-    let body = gateway
+    let body = scripted
         .last_request()
-        .expect("complete must reach the gateway");
+        .expect("complete must reach the scripted model");
     assert_eq!(body.model.name(), "claude-sonnet-4-6");
     assert!(
         body.tools.is_empty(),
@@ -90,14 +90,14 @@ fn models_infer_uses_the_section_model_without_touching_reply() {
 
 #[test]
 fn handle_infer_uses_that_model_regardless_of_the_section_model() {
-    let gateway = ScriptedChat::new(vec![text("pong")]);
+    let scripted = ScriptedChat::new(vec![text("pong")]);
     let source =
         PromptSource::new().section("Only", "return models.infer(models.get('strong'), 'ping')");
-    let trace = two_models(&source).chat(&gateway).run();
+    let trace = two_models(&source).chat(&scripted).run();
     assert_eq!(trace.text(), "pong");
-    let body = gateway
+    let body = scripted
         .last_request()
-        .expect("complete must reach the gateway");
+        .expect("complete must reach the scripted model");
     assert_eq!(
         body.model.name(),
         "strong-model",
@@ -107,7 +107,7 @@ fn handle_infer_uses_that_model_regardless_of_the_section_model() {
 
 #[test]
 fn models_use_reselection_steers_the_next_round() {
-    let gateway = ScriptedChat::new(vec![text("first"), text("second")]);
+    let scripted = ScriptedChat::new(vec![text("first"), text("second")]);
     let source = PromptSource::new().section(
         "Only",
         "
@@ -116,17 +116,17 @@ fn models_use_reselection_steers_the_next_round() {
         models.use('strong')
         return models.infer('ping')",
     );
-    let trace = two_models(&source).chat(&gateway).run();
+    let trace = two_models(&source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "second",
         "re-selection within a section must succeed"
     );
-    let requests = gateway.requests();
+    let requests = scripted.requests();
     assert_eq!(
         requests.len(),
         2,
-        "both infer rounds must reach the gateway"
+        "both infer rounds must reach the scripted model"
     );
     assert_eq!(
         requests[0].model.name(),

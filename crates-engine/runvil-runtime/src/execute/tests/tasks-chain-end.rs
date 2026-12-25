@@ -190,7 +190,7 @@ fn a_failing_owner_abandons_its_running_task_as_owner_failed() {
 
 #[test]
 fn an_exhausted_tool_loop_abandons_its_running_task_as_tool_loop_exhausted() {
-    let gateway = ScriptedChat::new(vec![calls(&[("call_0", "echo", "{\"value\":\"x\"}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_0", "echo", "{\"value\":\"x\"}")])]);
     let owner = format!(
         "tasks.spawn('../Child')\n\
          store.write('own', 'x')\n\
@@ -203,7 +203,7 @@ fn an_exhausted_tool_loop_abandons_its_running_task_as_tool_loop_exhausted() {
     );
     let scenario = scheduler_scenario(md)
         .offer("echo", echo_tool())
-        .chat(&gateway);
+        .chat(&scripted);
     let rig = run_abandoning_a_running_task(scenario, AbandonReason::ToolLoopExhausted);
     let error = rig.trace().error();
     assert!(

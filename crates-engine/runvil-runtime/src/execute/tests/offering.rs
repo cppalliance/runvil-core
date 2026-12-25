@@ -36,7 +36,7 @@ fn offered_tool(id: &str) -> FnTool {
 
 #[test]
 fn the_run_catalog_keeps_its_order_and_a_pack_offer_expands_in_id_order() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = prompt(
         "uses: [tools]",
         &[(
@@ -55,7 +55,7 @@ fn the_run_catalog_keeps_its_order_and_a_pack_offer_expands_in_id_order() {
             .tool(offered_tool("alpha/zed"))
             .tool(offered_tool("gh/issues.list"))
             .tool(offered_tool("alpha/fetch"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     let set = rig.scheduler_for_test().tool_set_for_test();
     let ids: Vec<String> = set
@@ -97,7 +97,7 @@ fn the_run_catalog_keeps_its_order_and_a_pack_offer_expands_in_id_order() {
 
 #[test]
 fn a_script_offers_the_extras_and_the_model_calls_an_offered_tool_by_its_wire_name() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "tools_echo", r#"{"value":"hi"}"#)]),
         text("done"),
     ]);
@@ -107,7 +107,7 @@ fn a_script_offers_the_extras_and_the_model_calls_an_offered_tool_by_its_wire_na
          models.loop()\n\
          return 'ok'",
     );
-    let rig = Rig::run(loop_scenario(source).tool(echo_tool()).chat(&gateway));
+    let rig = Rig::run(loop_scenario(source).tool(echo_tool()).chat(&scripted));
     assert_eq!(rig.trace().text(), "ok");
     let records = rig.issued();
     let advertised: Vec<Vec<String>> = records
@@ -138,7 +138,7 @@ fn a_model_only_tool_is_advertised_and_called_by_the_model() {
     // The flag gates a script's call alone: a section offers the tool and
     // a model round calls it by its wire name, which is the whole point of
     // keeping the tool in the catalog.
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "tools_replace", r#"{"value":"hi"}"#)]),
         text("done"),
     ]);
@@ -151,7 +151,7 @@ fn a_model_only_tool_is_advertised_and_called_by_the_model() {
     let rig = Rig::run(
         loop_scenario(source)
             .tool(make_model_only_tool_error())
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "ok");
     let records = rig.issued();
@@ -173,7 +173,7 @@ const TOOLS_TABLE_KEYS: &str =
 
 #[test]
 fn a_section_tools_table_holds_only_its_api_and_its_round_advertises_only_the_offered_tool() {
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "local keys = {}\n\
          for key, value in pairs(tools) do keys[#keys + 1] = key .. ':' .. type(value) end\n\
@@ -183,7 +183,7 @@ fn a_section_tools_table_holds_only_its_api_and_its_round_advertises_only_the_of
          models.loop()\n\
          return table.concat(keys, ',')",
     );
-    let rig = Rig::run(loop_scenario(source).tool(echo_tool()).chat(&gateway));
+    let rig = Rig::run(loop_scenario(source).tool(echo_tool()).chat(&scripted));
     assert_eq!(
         rig.trace().text(),
         TOOLS_TABLE_KEYS,
@@ -261,7 +261,7 @@ fn model_call(id: &str, alias: &str, value: &str) -> EffectRecord {
 
 #[test]
 fn a_script_offers_a_declared_packs_tools_and_the_model_calls_one_by_its_wire_name() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "tools_echo", r#"{"value":"hi"}"#)]),
         text("done"),
     ]);
@@ -279,7 +279,7 @@ fn a_script_offers_a_declared_packs_tools_and_the_model_calls_one_by_its_wire_na
         loop_scenario(source)
             .tool(echo_tool())
             .tool(offered_tool("gh/search"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "ok");
     let (advertised, calls) = rounds_and_calls(rig.issued());
@@ -293,7 +293,7 @@ fn a_script_offers_a_declared_packs_tools_and_the_model_calls_one_by_its_wire_na
 
 #[test]
 fn a_script_offers_an_extra_packs_tools_after_checking_packs_get() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "gh_search", r#"{"value":"q"}"#)]),
         text("done"),
     ]);
@@ -309,7 +309,7 @@ fn a_script_offers_an_extra_packs_tools_after_checking_packs_get() {
         loop_scenario(source)
             .tool(echo_tool())
             .tool(offered_tool("gh/search"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "ok");
     let (advertised, calls) = rounds_and_calls(rig.issued());

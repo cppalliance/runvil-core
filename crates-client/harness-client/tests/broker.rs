@@ -133,8 +133,7 @@ async fn ordinary_and_journaled_hosts_share_routes_and_a_connection_without_disc
             args: "{}".into(),
             model: None,
         })
-        .setup(broker.clone(), Arc::new(TokioTimer))
-        .unwrap();
+        .setup(broker.clone(), Arc::new(TokioTimer));
     assert!(matches!(
         (&ordinary.broker, &recorded.broker),
         (BrokerSource::Ready(a), BrokerSource::Ready(b)) if Arc::ptr_eq(a, b)

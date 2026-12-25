@@ -61,7 +61,7 @@ fn a_c_boundary_yield_error_in_model_first_fanout_restores_parents_model() {
 
 #[test]
 fn a_c_boundary_yield_error_in_models_loop_clears_loop_running() {
-    let gateway = ScriptedChat::new(vec![text("recovered")]);
+    let scripted = ScriptedChat::new(vec![text("recovered")]);
     let md = sections(&[(
         "## Main",
         "messages:user('hi')\n\
@@ -74,7 +74,7 @@ fn a_c_boundary_yield_error_in_models_loop_clears_loop_running() {
          models.loop()\n\
          return messages[#messages].content",
     )]);
-    let trace = chain_scenario(&md).chat(&gateway).run();
+    let trace = chain_scenario(&md).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "recovered",

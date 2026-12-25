@@ -27,7 +27,7 @@ const INFERS_THEN_CHATS: &str = "---\nname: rounds\ndescription: infers then cha
 
 #[tokio::test]
 async fn the_harness_records_the_id_and_origin_of_each_round_on_the_selected_model() {
-    let model_id = ModelId::gateway(MODEL).expect("valid model id");
+    let model_id = ModelId::new("test", MODEL).expect("valid model id");
     let broker = SuiteBroker::echo(model_id.clone(), MODEL);
     let recorder = Arc::new(MemoryRecorder::new());
     let setup = RunSetup::new(recorder.clone(), broker.clone(), Arc::new(TokioTimer))
@@ -69,8 +69,8 @@ async fn the_harness_records_the_id_and_origin_of_each_round_on_the_selected_mod
 }
 
 #[tokio::test]
-async fn a_non_gateway_model_id_can_be_selected_from_the_brokers_catalog() {
-    let local_id = ModelId::new("local", "llama").expect("valid non-gateway model id");
+async fn a_local_model_id_can_be_selected_from_the_brokers_catalog() {
+    let local_id = ModelId::new("local", "llama").expect("valid local model id");
     let broker = SuiteBroker::echo(local_id.clone(), MODEL);
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),

@@ -57,7 +57,7 @@ pub(crate) fn setup(
         Arc::new(broker),
         Arc::new(PendingTimer::default()),
     )
-    .selected_model(runvil_engine::model::ModelId::gateway(MODEL).expect("valid model id"))
+    .selected_model(runvil_engine::model::ModelId::new("test", MODEL).expect("valid model id"))
 }
 
 pub(crate) fn launch(host: Arc<Host>, source: &str, setup: RunSetup) -> Harness {

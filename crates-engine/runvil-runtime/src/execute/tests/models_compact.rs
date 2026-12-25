@@ -14,7 +14,7 @@ const COMPACT_RUNNING: &str =
 
 #[test]
 fn models_compact_summarizes_older_turns_and_returns_nil() {
-    let gateway = ScriptedChat::new(vec![text("condensed"), text("final")]);
+    let scripted = ScriptedChat::new(vec![text("condensed"), text("final")]);
     let source = one_section(
         "messages:system('be brief')
          messages:user('q1')
@@ -29,13 +29,13 @@ fn models_compact_summarizes_older_turns_and_returns_nil() {
            tostring(messages[2].meta.summary), messages[#messages].content,
          }, '|')",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "nil|6|Summary of the earlier conversation: condensed|true|final"
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         2,
         "the summary infer and the loop round"
     );
@@ -43,7 +43,7 @@ fn models_compact_summarizes_older_turns_and_returns_nil() {
 
 #[test]
 fn models_compact_accepts_a_model_handle_and_is_a_noop_when_nothing_can_compact() {
-    let gateway = ScriptedChat::new(vec![text("from strong")]);
+    let scripted = ScriptedChat::new(vec![text("from strong")]);
     let source = one_section(
         "messages:user('q1')
          messages:assistant('a1')
@@ -58,17 +58,17 @@ fn models_compact_accepts_a_model_handle_and_is_a_noop_when_nothing_can_compact(
            tostring(noop), before, tostring(done), #messages, messages[1].content,
          }, '|')",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "nil|3|nil|4|Summary of the earlier conversation: from strong"
     );
-    assert_eq!(gateway.requested_models(), ["other-model"]);
+    assert_eq!(scripted.requested_models(), ["other-model"]);
 }
 
 #[test]
 fn models_compact_refuses_while_a_loop_runs() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "probe", "{\"value\":\"x\"}")]),
         text("done"),
     ]);
@@ -83,7 +83,7 @@ fn models_compact_refuses_while_a_loop_runs() {
          models.loop()
          return seen .. '|' .. #messages",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         format!("false:lua:{}|4", refused(12, COMPACT_RUNNING))
@@ -92,7 +92,7 @@ fn models_compact_refuses_while_a_loop_runs() {
 
 #[test]
 fn models_compact_checks_its_arity_and_handle_type() {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "messages:user('kept')
          local strong = models.get('strong')
@@ -108,7 +108,7 @@ fn models_compact_checks_its_arity_and_handle_type() {
            #messages,
          }, '\\n')",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let refusals = [
         "model must be a model handle, got string",
         "model must be a model handle, got integer",

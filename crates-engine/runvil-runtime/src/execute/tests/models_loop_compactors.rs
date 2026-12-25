@@ -5,19 +5,19 @@
 
 use runvil_prompt::test_support::one_section;
 
-use super::gateway::overflowing;
 use super::models_loop::loop_scenario;
+use super::scripted::overflowing;
 use super::*;
 
 #[test]
 fn an_uncompactable_precheck_overflow_raises_typed_precheck_exhaustion() {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "messages:user(string.rep('x', 100000))
          models.loop()
          return 'unreachable'",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let error = trace.error();
     assert!(
         error == &placed(runvil_lua::make_context_exhausted_error("precheck"), 11),
@@ -25,7 +25,7 @@ fn an_uncompactable_precheck_overflow_raises_typed_precheck_exhaustion() {
          loop's line, got {error:?}"
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         0,
         "the precheck fires before any request leaves"
     );
@@ -33,7 +33,7 @@ fn an_uncompactable_precheck_overflow_raises_typed_precheck_exhaustion() {
 
 #[test]
 fn models_loop_raises_context_exhaustion_at_the_call_site() {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "messages:user(string.rep('x', 100000))
          local ok, err = pcall(models.loop)
@@ -41,7 +41,7 @@ fn models_loop_raises_context_exhaustion_at_the_call_site() {
          assert(#messages == 1, 'a refused dispatch appends nothing')
          return tostring(err)",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         format!(
@@ -54,7 +54,7 @@ fn models_loop_raises_context_exhaustion_at_the_call_site() {
 
 #[test]
 fn an_uncompactable_provider_overflow_reports_the_provider_reason() {
-    let gateway = ScriptedChat::new(vec![fail(
+    let scripted = ScriptedChat::new(vec![fail(
         runvil_engine_types::error::ErrorCode::ContextOverflow,
         400,
         "This model's maximum context length is 4096 tokens.",
@@ -64,18 +64,22 @@ fn an_uncompactable_provider_overflow_reports_the_provider_reason() {
          models.loop()
          return 'unreachable'",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let error = trace.error();
     assert!(
         error == &placed(runvil_lua::make_context_exhausted_error("provider"), 11),
         "an uncompactable provider overflow reports the provider reason, got {error:?}"
     );
-    assert_eq!(gateway.call_count(), 1, "the request left and was rejected");
+    assert_eq!(
+        scripted.call_count(),
+        1,
+        "the request left and was rejected"
+    );
 }
 
 #[test]
 fn a_non_handle_argument_is_the_calls_error_in_the_engines_type_names() {
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(
         "messages:user('hello')
          local function refusal(entry, ...)
@@ -91,14 +95,14 @@ fn a_non_handle_argument_is_the_calls_error_in_the_engines_type_names() {
          assert(#messages == 1, 'a refused call appends nothing')
          return table.concat(out, '|')",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let expected: Vec<String> = ["integer", "number", "string", "table", "function"]
         .iter()
         .map(|kind| refused(12, &format!("model must be a model handle, got {kind}")))
         .collect();
     assert_eq!(trace.text(), expected.join("|"));
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         0,
         "the argument check fires before any request leaves"
     );

@@ -107,7 +107,11 @@ impl InferenceBroker for SharedBroker {
 
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
-        let models = [id(FLASH), id(PRO), ModelId::gateway("alternate").unwrap()];
+        let models = [
+            id(FLASH),
+            id(PRO),
+            ModelId::new("test", "alternate").unwrap(),
+        ];
         Box::pin(std::future::ready(ModelCatalog::new(
             models.map(|model| ModelInfo::new(model, "test", None, None)),
         )))
@@ -145,8 +149,7 @@ async fn ordinary_and_journaled_setups_take_one_selection_each_before_listing_mo
     );
     let recorded = journal
         .start(launch())
-        .setup(broker.clone(), Arc::new(FixedTimer))
-        .unwrap();
+        .setup(broker.clone(), Arc::new(FixedTimer));
     assert_eq!(broker.selections.load(Ordering::SeqCst), 2);
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
     for setup in [ordinary, recorded] {
@@ -164,20 +167,19 @@ async fn ordinary_and_journaled_setups_take_one_selection_each_before_listing_mo
 }
 
 #[tokio::test]
-async fn a_gateway_launch_changes_the_selection_and_explicit_roles_take_precedence() {
+async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_precedence() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let broker = SharedBroker::new(PRO, FLASH);
-    let gateway = journal.start(Launch {
+    let session = journal.start(Launch {
         model: Some("alternate".into()),
         ..launch()
     });
-    let setup = gateway.setup(broker.clone(), Arc::new(FixedTimer)).unwrap();
-    assert_eq!(
-        setup.selected_model,
-        Some(ModelId::gateway("alternate").unwrap())
-    );
+    let setup = session.setup(broker.clone(), Arc::new(FixedTimer));
+    assert_eq!(setup.selected_model, Some(id(PRO)));
     let report = roles(setup).run().await.unwrap();
-    assert_eq!(report.result.unwrap(), format!("alternate:{FLASH}"));
+    assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
+    let saved = journal.run_info(report.run_id).await.unwrap();
+    assert_eq!(saved.launch.model.as_deref(), Some("alternate"));
 
     let ordinary = || {
         RunSetup::new(
@@ -203,7 +205,7 @@ async fn a_gateway_launch_changes_the_selection_and_explicit_roles_take_preceden
 async fn live_and_replayed_defaults_prefer_the_role_then_selection_then_catalog_order() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let broker = SharedBroker::new(PRO, FLASH);
-    let alternate = ModelId::gateway("alternate").unwrap();
+    let alternate = ModelId::new("test", "alternate").unwrap();
     for (explicit, selected, expected) in [
         (Some(alternate.clone()), Some(id(PRO)), alternate),
         (None, Some(id(PRO)), id(PRO)),
@@ -211,8 +213,7 @@ async fn live_and_replayed_defaults_prefer_the_role_then_selection_then_catalog_
     ] {
         let mut setup = journal
             .start(launch())
-            .setup(broker.clone(), Arc::new(FixedTimer))
-            .unwrap();
+            .setup(broker.clone(), Arc::new(FixedTimer));
         setup.selected_model = selected;
         if let Some(default) = explicit {
             setup.role_models.insert(ModelRole::Default, default);
@@ -226,7 +227,6 @@ async fn live_and_replayed_defaults_prefer_the_role_then_selection_then_catalog_
             .unwrap();
         let setup = fork
             .setup(broker.clone(), Arc::new(FixedTimer))
-            .unwrap()
             .selected_model(expected);
         assert_eq!(roles(setup).run().await.unwrap().result.unwrap(), text);
     }
@@ -238,9 +238,7 @@ async fn live_and_replayed_defaults_prefer_the_role_then_selection_then_catalog_
 async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let parent = journal.start(launch());
-    let setup = parent
-        .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
-        .unwrap();
+    let setup = parent.setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer));
     let report = roles(setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
     let saved = journal.manifest(report.run_id).await.unwrap().unwrap();
@@ -280,7 +278,7 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
         .fork(report.run_id, ForkPoint::PauseOrEnd, None)
         .await
         .unwrap();
-    let ready = full.setup(live.clone(), Arc::new(FixedTimer)).unwrap();
+    let ready = full.setup(live.clone(), Arc::new(FixedTimer));
     assert_eq!(
         roles(ready).run().await.unwrap().result.unwrap(),
         format!("{PRO}:{FLASH}")
@@ -343,7 +341,7 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
         zero.setup_deferred(resolver.clone(), Arc::new(FixedTimer))
             .is_err()
     );
-    let fresh = roles(zero.setup(live.clone(), Arc::new(FixedTimer)).unwrap())
+    let fresh = roles(zero.setup(live.clone(), Arc::new(FixedTimer)))
         .run()
         .await
         .unwrap();
@@ -446,8 +444,7 @@ async fn failed_changes_keep_the_selection_and_issue_no_effects() {
     let broker = ProfileBroker::new(2048);
     let setup = journal
         .start(launch())
-        .setup(broker.clone(), Arc::new(FixedTimer))
-        .unwrap();
+        .setup(broker.clone(), Arc::new(FixedTimer));
     let report = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "requirement_conflict:high");
     assert_eq!(broker.dispatched.load(Ordering::SeqCst), 0);
@@ -474,8 +471,7 @@ async fn a_tool_exchange_without_offers_is_rejected_before_recording_chat() {
     Arc::get_mut(&mut broker).unwrap().info.controls.tools = ControlSupport::WithoutThinking;
     let setup = journal
         .start(launch())
-        .setup(broker.clone(), Arc::new(FixedTimer))
-        .unwrap();
+        .setup(broker.clone(), Arc::new(FixedTimer));
     let report = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "conflicting_settings");
     assert_eq!(broker.dispatched.load(Ordering::SeqCst), 0);
@@ -513,8 +509,7 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
         Arc::get_mut(&mut broker).unwrap().info.controls.tools = support;
         let setup = journal
             .start(launch())
-            .setup(broker.clone(), Arc::new(FixedTimer))
-            .unwrap();
+            .setup(broker.clone(), Arc::new(FixedTimer));
         let report = Harness::new(host.clone(), prompt.clone(), setup)
             .run()
             .await
@@ -546,8 +541,7 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
     let broker = ProfileBroker::new(2048);
     let setup = journal
         .start(launch())
-        .setup(broker.clone(), Arc::new(FixedTimer))
-        .unwrap();
+        .setup(broker.clone(), Arc::new(FixedTimer));
     let parent = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), "high:512");
     assert_eq!(broker.dispatched.load(Ordering::SeqCst), 2);
@@ -602,7 +596,7 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
         .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
         .await
         .unwrap();
-    let setup = full.setup(changed.clone(), Arc::new(FixedTimer)).unwrap();
+    let setup = full.setup(changed.clone(), Arc::new(FixedTimer));
     let replayed = program("roles.md", &source, setup).run().await.unwrap();
     assert_eq!(replayed.result.unwrap(), "high:512");
     assert_eq!(
@@ -610,7 +604,7 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
         records
     );
     let child = prefix().await.unwrap();
-    let setup = child.setup(changed.clone(), Arc::new(FixedTimer)).unwrap();
+    let setup = child.setup(changed.clone(), Arc::new(FixedTimer));
     let continued = program("roles.md", &source, setup).run().await.unwrap();
     let failure = continued.result.unwrap_err();
     assert_eq!(failure.facts[&ErrorFact::Reason], "requirement_conflict");
@@ -654,8 +648,7 @@ async fn parallel_live_rounds_can_share_initialization_for_one_archived_model() 
         ## Worker\n\n```lua\nreturn models.infer(item)\n```\n";
     let setup = journal
         .start(launch())
-        .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
-        .unwrap();
+        .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer));
     let parent = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), format!("{PRO}:{PRO}"));
     let child = journal
@@ -730,7 +723,7 @@ async fn interruption_before_discovery_needs_a_ready_broker_even_with_an_empty_p
     assert!(first.replayed().await);
     assert!(first.run_id().is_none());
     let original = SharedBroker::new(PRO, FLASH);
-    let mut setup = first.setup(original.clone(), Arc::new(FixedTimer)).unwrap();
+    let mut setup = first.setup(original.clone(), Arc::new(FixedTimer));
     setup.recorder = Arc::new(Interrupt {
         recorder: setup.recorder,
         before_discovery: true,
@@ -748,7 +741,7 @@ async fn interruption_before_discovery_needs_a_ready_broker_even_with_an_empty_p
             .setup_deferred(Resolver::new(&live, false), Arc::new(FixedTimer))
             .is_err()
     );
-    let ready = resume.setup(live.clone(), Arc::new(FixedTimer)).unwrap();
+    let ready = resume.setup(live.clone(), Arc::new(FixedTimer));
     assert_eq!(
         roles(ready).run().await.unwrap().result.unwrap(),
         format!("{PRO}:{FLASH}")
@@ -762,9 +755,7 @@ async fn a_resume_before_record_zero_keeps_the_saved_selection_even_with_only_a_
     for stop in [true, false] {
         let journal = Journal::open(Path::new(":memory:")).await.unwrap();
         let first = journal.start(launch());
-        let mut setup = first
-            .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
-            .unwrap();
+        let mut setup = first.setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer));
         setup.recorder = Arc::new(Interrupt {
             recorder: setup.recorder,
             before_discovery: false,

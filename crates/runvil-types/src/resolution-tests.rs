@@ -368,14 +368,9 @@ fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Res
         .with_options(InferenceOptions::default().with_effort(Effort::Highest))
         .resolve_for(&info)?;
     assert_eq!(request, bound);
-    let wire = serde_json::to_value(&request).expect("portable request");
     assert_eq!(
-        wire,
-        json!({
-            "model":"review",
-            "messages":[{"role":"user","blocks":[{"type":"text","text":"hi"}]}],
-            "options":{"thinking":{"type":"enabled"},"effort":"max","max_tokens":4096}
-        })
+        json!(request.options()),
+        json!({"thinking":{"type":"enabled"},"effort":"max","max_tokens":4096})
     );
     let controls: ModelControls =
         serde_json::from_value(json!(info.controls)).expect("catalog round trip");

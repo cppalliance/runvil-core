@@ -14,7 +14,7 @@ use super::super::*;
 
 #[test]
 fn invalid_adhoc_args_from_model_skip_handler_and_return_trusted_correction_then_succeed() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "grab", r#"{"count":"nope"}"#)]),
         calls(&[("c2", "grab", r#"{"text":"hi","count":3.0}"#)]),
         text("recovered"),
@@ -33,10 +33,10 @@ fn invalid_adhoc_args_from_model_skip_handler_and_return_trusted_correction_then
          models.loop()
          return invocations .. '|' .. tools.stats.tools['adhoc/grab'] .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|2|recovered");
 
-    let second_request_tools = gateway.requests()[1].tool_contents();
+    let second_request_tools = scripted.requests()[1].tool_contents();
     assert_eq!(
         second_request_tools,
         vec![
@@ -67,7 +67,7 @@ fn invalid_adhoc_args_from_model_skip_handler_and_return_trusted_correction_then
 
 #[test]
 fn invalid_adhoc_args_via_call_dynamic_tool_return_correction_and_recover() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[(
             "c1",
             "CallDynamicTool",
@@ -94,10 +94,10 @@ fn invalid_adhoc_args_via_call_dynamic_tool_return_correction_and_recover() {
          models.loop()
          return runs .. '|' .. tools.stats.tools['adhoc/grab'] .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|2|done");
     assert_eq!(
-        gateway.requests()[1].tool_contents(),
+        scripted.requests()[1].tool_contents(),
         vec![
             "Invalid arguments for 'grab': field 'value': expected string, got number. \
              Fix the arguments and call the tool again."
@@ -128,7 +128,7 @@ fn invalid_adhoc_args_via_call_dynamic_tool_return_correction_and_recover() {
 
 #[test]
 fn parallel_batch_runs_valid_sibling_alongside_invalid_adhoc_call() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[
             ("c1", "echo", r#"{"value":"good"}"#),
             ("c2", "grab", "{}"),
@@ -154,11 +154,11 @@ fn parallel_batch_runs_valid_sibling_alongside_invalid_adhoc_call() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "1|all set");
     assert_eq!(
-        gateway.requests()[1].tool_contents(),
+        scripted.requests()[1].tool_contents(),
         vec![
             "echoed: good".to_owned(),
             "Invalid arguments for 'grab': field 'value': required. \
@@ -171,7 +171,7 @@ fn parallel_batch_runs_valid_sibling_alongside_invalid_adhoc_call() {
 
 #[test]
 fn multiple_invalid_calls_to_same_adhoc_tool_in_one_turn_deduplicate_to_one_retry() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[
             ("c1", "grab", "{}"),
             ("c2", "grab", r#"{"value":1}"#),
@@ -195,14 +195,14 @@ fn multiple_invalid_calls_to_same_adhoc_tool_in_one_turn_deduplicate_to_one_retr
          models.loop()
          return ran .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|recovered");
-    assert_eq!(gateway.requests()[1].tool_contents().len(), 4);
+    assert_eq!(scripted.requests()[1].tool_contents().len(), 4);
 }
 
 #[test]
 fn per_tool_consecutive_counter_resets_after_valid_turn_and_does_not_reset_on_mixed_turn() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "grab", "{}")]),
         calls(&[("c2", "grab", "{}")]),
         // Turn 3: valid only -> resets counter to 0 at turn boundary.
@@ -230,12 +230,12 @@ fn per_tool_consecutive_counter_resets_after_valid_turn_and_does_not_reset_on_mi
          models.loop()
          return ran .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "3|finished");
 
     // Verify mixed valid+invalid DOES increment rather than reset:
     // Turn 1 bad (1), Turn 2 bad (2), Turn 3 mixed valid+bad (3), Turn 4 bad (4 -> abort).
-    let mixed_gateway = ScriptedChat::new(vec![
+    let mixed_model = ScriptedChat::new(vec![
         calls(&[("m1", "grab", "{}")]),
         calls(&[("m2", "grab", "{}")]),
         calls(&[("m3", "grab", r#"{"value":"ok"}"#), ("m4", "grab", "{}")]),
@@ -251,14 +251,14 @@ fn per_tool_consecutive_counter_resets_after_valid_turn_and_does_not_reset_on_mi
          local ok, err = pcall(models.loop)
          return tostring(ok) .. '|' .. err.kind .. '|' .. err.code .. '|' .. #messages",
     );
-    let mixed_trace = loop_scenario(mixed_source).chat(&mixed_gateway).run();
+    let mixed_trace = loop_scenario(mixed_source).chat(&mixed_model).run();
     // 1 user + 3 committed rounds (1+1, 1+1, 1+2 = 7 messages) => 8 messages total.
     assert_eq!(mixed_trace.text(), "false|tool|tool_invalid_arguments|8");
 }
 
 #[test]
 fn four_consecutive_invalid_adhoc_turns_abort_loop_uncommitted_with_tool_invalid_arguments() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "grab", "{}")]),
         calls(&[("c2", "grab", r#"{"value":1}"#)]),
         calls(&[("c3", "grab", r#"{"value":true}"#)]),
@@ -279,7 +279,7 @@ fn four_consecutive_invalid_adhoc_turns_abort_loop_uncommitted_with_tool_invalid
          assert(not ok, '4th consecutive invalid turn must raise')
          return ran .. '|' .. err.kind .. '|' .. err.code .. '|' .. #messages .. '|' .. tostring(err)",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let out = trace.text();
     // 1 user + 3 committed rounds (2 records each) = 7 records; turn 4 stays uncommitted.
     assert!(
@@ -292,13 +292,13 @@ fn four_consecutive_invalid_adhoc_turns_abort_loop_uncommitted_with_tool_invalid
             && out.contains("field 'value': expected string, got number"),
         "error message must name tool, retry limit, and latest error: {out}"
     );
-    assert_eq!(gateway.call_count(), 4);
+    assert_eq!(scripted.call_count(), 4);
 }
 
 #[test]
 fn four_consecutive_invalid_catalog_tool_turns_abort_loop_with_tool_invalid_arguments() {
     // `echo_tool()` returns ErrorCode::ToolInvalidArguments when `value` is missing/non-string.
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "echo", "{}")]),
         calls(&[("c2", "echo", r#"{"value":1}"#)]),
         calls(&[("c3", "echo", r#"{"value":2}"#)]),
@@ -313,7 +313,7 @@ fn four_consecutive_invalid_catalog_tool_turns_abort_loop_with_tool_invalid_argu
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let out = trace.text();
     assert!(
@@ -326,14 +326,14 @@ fn four_consecutive_invalid_catalog_tool_turns_abort_loop_with_tool_invalid_argu
             && out.contains("fixture tool requires a string `value` argument"),
         "error message must name tool, retry limit, and latest error: {out}"
     );
-    assert_eq!(gateway.call_count(), 4);
+    assert_eq!(scripted.call_count(), 4);
 }
 
 #[test]
 fn non_invalid_arg_catalog_errors_do_not_trigger_invalid_arg_retry_cap() {
     // `failing_tool()` returns ToolBackend, not ToolInvalidArguments, so 5
     // consecutive rounds still run normally until text reply.
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "fail", "{}")]),
         calls(&[("c2", "fail", "{}")]),
         calls(&[("c3", "fail", "{}")]),
@@ -349,10 +349,10 @@ fn non_invalid_arg_catalog_errors_do_not_trigger_invalid_arg_retry_cap() {
     );
     let trace = loop_scenario(source)
         .offer("fail", failing_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "still running");
-    assert_eq!(gateway.call_count(), 6);
+    assert_eq!(scripted.call_count(), 6);
 }
 
 #[test]
@@ -406,7 +406,7 @@ fn script_call_to_adhoc_tool_with_invalid_args_raises_immediately_without_runnin
 
 #[test]
 fn uncaught_invalid_arg_exhaustion_ends_run_with_tool_invalid_arguments_code() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "grab", "{}")]),
         calls(&[("c2", "grab", "{}")]),
         calls(&[("c3", "grab", "{}")]),
@@ -422,14 +422,14 @@ fn uncaught_invalid_arg_exhaustion_ends_run_with_tool_invalid_arguments_code() {
          models.loop()
          return 'unreachable'",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let error = trace.error();
     assert_eq!(error.code, ErrorCode::ToolInvalidArguments, "{error:?}");
 }
 
 #[test]
 fn genuine_lua_runtime_error_inside_valid_adhoc_handler_still_aborts_immediately() {
-    let gateway = ScriptedChat::new(vec![calls(&[("c1", "grab", r#"{"value":"valid"}"#)])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("c1", "grab", r#"{"value":"valid"}"#)])]);
     let source = one_section(
         "tools.offer(tools.adhoc({
            name = 'grab',
@@ -443,18 +443,18 @@ fn genuine_lua_runtime_error_inside_valid_adhoc_handler_still_aborts_immediately
          assert(not ok, 'handler error must abort loop immediately')
          return tostring(err) .. '|' .. #messages",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert!(
         trace.text().contains("boom inside handler") && trace.text().ends_with("|1"),
         "expected immediate abort with uncommitted round, got: {}",
         trace.text()
     );
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 }
 
 #[test]
 fn distinct_tools_and_separate_loop_calls_maintain_independent_retry_counters() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         // Loop 1: 3 invalid turns for tool A and 3 invalid turns for tool B -> both survive!
         calls(&[("a1", "tool_a", "{}"), ("b1", "tool_b", "{}")]),
         calls(&[("a2", "tool_a", "{}"), ("b2", "tool_b", "{}")]),
@@ -474,14 +474,14 @@ fn distinct_tools_and_separate_loop_calls_maintain_independent_retry_counters() 
          models.loop()
          return messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "loop 2 done");
-    assert_eq!(gateway.call_count(), 7);
+    assert_eq!(scripted.call_count(), 7);
 }
 
 #[test]
 fn dynamic_adhoc_tool_exhausts_after_four_consecutive_invalid_turns() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "CallDynamicTool", r#"{"toolName":"grab"}"#)]),
         calls(&[("c2", "CallDynamicTool", r#"{"toolName":"grab"}"#)]),
         calls(&[("c3", "CallDynamicTool", r#"{"toolName":"grab"}"#)]),
@@ -498,6 +498,6 @@ fn dynamic_adhoc_tool_exhausts_after_four_consecutive_invalid_turns() {
          assert(not ok, '4th consecutive invalid dynamic adhoc call must raise')
          return err.kind .. '|' .. err.code .. '|' .. #messages",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "tool|tool_invalid_arguments|7");
 }

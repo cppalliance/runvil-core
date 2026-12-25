@@ -84,17 +84,17 @@ const DECLARES_NO_THINKING: &str = concat!(
 
 #[test]
 fn a_no_thinking_role_on_a_switchable_model_runs_and_asks_for_thinking_off() {
-    let gateway = ScriptedChat::new(vec![text("pong")]);
+    let scripted = ScriptedChat::new(vec![text("pong")]);
     let model = current_model(32_000, ThinkingMode::Switchable);
     let trace = under_model(DECLARES_NO_THINKING, model)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     // An unmet requirement would refuse the run, so the reply also shows
     // that a switchable model can turn thinking off.
     assert_eq!(trace.text(), "pong");
-    let body = gateway
+    let body = scripted
         .last_request()
-        .expect("the round reaches the gateway");
+        .expect("the round reaches the scripted model");
     assert_eq!(body.model.name(), "current");
     assert_eq!(
         body.options.thinking,

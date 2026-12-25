@@ -1,8 +1,8 @@
 //! Sync check for the unified `ToolInfo` source shared across sibling
-//! repositories (`gateway-client` and `runvil-plugin-api`).
+//! repositories (`runvil-core` and `runvil-plugin-api`).
 //!
 //! When both sibling repositories sit beside this workspace on disk,
-//! `gateway-client/crates/gateway-types/src/tool.rs` and
+//! `runvil-core/crates/runvil-types/src/tool.rs` and
 //! `runvil-plugin-api/crates/runvil-plugin-sdk/src/tool_info.rs` must match
 //! byte for byte. In single-repository checkouts such as CI, missing sibling
 //! paths are skipped cleanly.
@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::Path;
 
-const GATEWAY_TOOL_REL: [&str; 4] = ["crates", "runvil-types", "src", "tool.rs"];
+const CORE_TOOL_REL: [&str; 4] = ["crates", "runvil-types", "src", "tool.rs"];
 const PLUGIN_TOOL_REL: [&str; 5] = [
     "runvil-plugin-api",
     "crates",
@@ -27,21 +27,21 @@ pub(crate) fn tool_info_sync_violations(root: &Path) -> Vec<String> {
     let Some(parent) = root.parent() else {
         return Vec::new();
     };
-    let gateway = GATEWAY_TOOL_REL
+    let core_tool = CORE_TOOL_REL
         .iter()
         .fold(root.to_path_buf(), |acc, part| acc.join(part));
     let plugin = PLUGIN_TOOL_REL
         .iter()
         .fold(parent.to_path_buf(), |acc, part| acc.join(part));
-    if !gateway.exists() || !plugin.exists() {
+    if !core_tool.exists() || !plugin.exists() {
         return Vec::new();
     }
-    let gateway_bytes = match fs::read(&gateway) {
+    let core_bytes = match fs::read(&core_tool) {
         Ok(bytes) => bytes,
         Err(error) => {
             return vec![format!(
                 "{}: unreadable sibling ToolInfo source: {error}",
-                gateway.display()
+                core_tool.display()
             )];
         }
     };
@@ -54,11 +54,11 @@ pub(crate) fn tool_info_sync_violations(root: &Path) -> Vec<String> {
             )];
         }
     };
-    if gateway_bytes != plugin_bytes {
+    if core_bytes != plugin_bytes {
         return vec![format!(
             "ToolInfo sources drifted: `{}` ({} bytes) != `{}` ({} bytes)",
-            gateway.display(),
-            gateway_bytes.len(),
+            core_tool.display(),
+            core_bytes.len(),
             plugin.display(),
             plugin_bytes.len()
         )];

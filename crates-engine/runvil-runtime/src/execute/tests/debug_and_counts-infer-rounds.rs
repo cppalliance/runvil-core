@@ -9,14 +9,14 @@ use super::*;
 
 #[track_caller]
 fn run_infer_round(reply: ScriptedReply) -> (String, Vec<Event>) {
-    let gateway = ScriptedChat::new(vec![reply]);
+    let scripted = ScriptedChat::new(vec![reply]);
     let source = PromptSource::new()
         .section(
             "Only",
             "return models.infer(models.get('default'), 'say hello')",
         )
         .build();
-    let trace = Scenario::new(source).bound().chat(&gateway).run();
+    let trace = Scenario::new(source).bound().chat(&scripted).run();
     (trace.text().to_owned(), trace.events().to_vec())
 }
 

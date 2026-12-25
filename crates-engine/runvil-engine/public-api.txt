@@ -188,7 +188,7 @@ derives runvil_engine::model::Effort: Clone, Debug, Deserialize, Eq, PartialEq, 
 derives runvil_engine::model::Executor: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::model::Image: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::model::InferenceOptions: Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize
-derives runvil_engine::model::InferenceRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::InferenceRequest: Clone, Debug, Eq, PartialEq
 derives runvil_engine::model::InferenceResponse: Clone, Debug, Deserialize, PartialEq, Serialize
 derives runvil_engine::model::Message: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::model::ModelBinding: Clone, Debug, Eq, PartialEq
@@ -323,7 +323,6 @@ pub const fn runvil_engine::model::ModelRole::as_str(self) -> &'static str
 pub const fn runvil_engine::model::Role::as_str(self) -> &'static str
 pub const fn runvil_engine::vfs::Access::id(&self) -> runvil_engine::vfs::ExecId
 pub const runvil_engine::Timestamp::UNIX_EPOCH: runvil_engine::Timestamp
-pub const runvil_engine::model::ModelId::GATEWAY: &'static str
 pub const runvil_engine::model::ModelKind::ALL: [runvil_engine::model::ModelKind; 7]
 pub const runvil_engine::model::ModelRole::ALL: [runvil_engine::model::ModelRole; 5]
 pub const runvil_engine::model::Role::ALL: &'static [runvil_engine::model::Role]
@@ -558,7 +557,6 @@ pub fn runvil_engine::model::ModelCatalog::empty() -> Self
 pub fn runvil_engine::model::ModelCatalog::get(&self, id: &runvil_engine::model::ModelId) -> core::option::Option<&runvil_engine::model::ModelInfo>
 pub fn runvil_engine::model::ModelCatalog::models(&self) -> &[runvil_engine::model::ModelInfo]
 pub fn runvil_engine::model::ModelCatalog::new(models: impl core::iter::traits::collect::IntoIterator<Item = runvil_engine::model::ModelInfo>) -> core::result::Result<runvil_engine::model::ModelCatalog, runvil_engine::Error>
-pub fn runvil_engine::model::ModelId::gateway(name: impl core::convert::Into<alloc::string::String>) -> core::result::Result<runvil_engine::model::ModelId, runvil_engine::Error>
 pub fn runvil_engine::model::ModelId::name(&self) -> &str
 pub fn runvil_engine::model::ModelId::new(server: impl core::convert::Into<alloc::string::String>, name: impl core::convert::Into<alloc::string::String>) -> core::result::Result<runvil_engine::model::ModelId, runvil_engine::Error>
 pub fn runvil_engine::model::ModelId::server(&self) -> &str

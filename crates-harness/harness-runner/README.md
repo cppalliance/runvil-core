@@ -12,7 +12,7 @@ Clients use the public `runvil` API. The Harness itself works on any executor. I
 
 For a [journaled run](../../crates/runvil-journal/README.md), pass either setup to `Harness::new`. `Harness::run` binds control and checks the prepared Packs before the first Engine step.
 
-- `session.setup(broker, timer)?` takes a ready broker. A fresh run or a fork at record zero uses its model selection and catalog.
+- `session.setup(broker, timer)` takes a ready broker. A fresh run or a fork at record zero uses its model selection and catalog.
 - `session.setup_deferred(services, timer)?` requires saved models. A resume, even before the first record, or a fork with a recorded prefix restores roles and catalog with either setup.
 
 Replay delivers recorded answers in order. Only after history permits a live round and binds its exact model does the Harness await `LiveServices::resolve_broker` for a deferred source. It calls `infer` directly on the returned broker. A lookup failure answers the round with that error. Cancellation during lookup prevents dispatch. Recorded and stopped rounds skip both operations.

@@ -364,9 +364,7 @@ impl Phase {
         };
         let script = Arc::new(script);
         let reads = Arc::new(AtomicUsize::new(0));
-        let setup = session
-            .setup(script.clone(), Arc::new(script.clock(now)))
-            .unwrap();
+        let setup = session.setup(script.clone(), Arc::new(script.clock(now)));
         let tee = Arc::new(Tee::new(Arc::clone(&setup.recorder), &script.noted));
         let setup = RunSetup {
             recorder: tee.clone(),
@@ -555,7 +553,7 @@ impl Script {
         let catalog = (!models.is_empty()).then(|| {
             let models = models.iter().map(|model| {
                 ModelInfo::new(
-                    ModelId::gateway(*model).unwrap(),
+                    ModelId::new("test", *model).unwrap(),
                     "stub",
                     window,
                     ThinkingMode::Never,
@@ -1047,9 +1045,7 @@ async fn within<Output>(future: impl Future<Output = Output>) -> Output {
 fn parts_of(session: &Session) -> (PackRegistry, RunSetup) {
     let script = Arc::new(Script::new(&[], &[MODEL]));
     let reads = Arc::new(AtomicUsize::new(0));
-    let setup = session
-        .setup(script.clone(), Arc::new(script.clock(LATER_START)))
-        .unwrap();
+    let setup = session.setup(script.clone(), Arc::new(script.clock(LATER_START)));
     let setup = RunSetup {
         has_user: true,
         ..setup

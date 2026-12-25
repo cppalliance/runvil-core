@@ -216,7 +216,7 @@ fn a_plain_function_of_the_pack_id_alone_is_a_factory() {
 fn the_default_render_returns_the_offered_tools_unchanged() {
     let pack = built_as("greeter");
     let model = ModelInfo::new(
-        ModelId::gateway("analyst").expect("a valid model id"),
+        ModelId::new("test", "analyst").expect("a valid model id"),
         "A careful analysis model",
         NonZeroU32::new(8_192).expect("a non-zero context window"),
         ThinkingMode::Never,

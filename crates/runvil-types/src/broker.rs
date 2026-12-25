@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn the_offline_broker_refuses_a_round_as_unavailable_at_the_first_poll() {
         let request = InferenceRequest::prompt(
-            ModelId::gateway("m").expect("a literal model name is valid"),
+            ModelId::new("test", "m").expect("a literal model name is valid"),
             "hi",
         );
         let error = poll_ready(OfflineBroker.infer(request, None))

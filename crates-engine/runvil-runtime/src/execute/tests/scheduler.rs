@@ -74,9 +74,9 @@ pub(super) fn is_timer(effect: &Effect) -> bool {
     matches!(effect, Effect::Timer { .. })
 }
 
-/// The prompt in each gateway request, in arrival order.
-pub(super) fn request_prompts(gateway: &ScriptedChat) -> Vec<String> {
-    gateway.user_prompts()
+/// The prompt in each scripted request, in arrival order.
+pub(super) fn request_prompts(scripted: &ScriptedChat) -> Vec<String> {
+    scripted.user_prompts()
 }
 
 /// The prompt of each model round the run issued, in issue order, held

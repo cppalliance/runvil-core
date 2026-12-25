@@ -394,7 +394,7 @@ fn a_setup_built_in_one_chain_holds_each_value_its_methods_set() {
     let mut limits = RunLimits::default();
     limits.tool_iterations_ceiling = NonZeroU32::new(2).expect("2 is non-zero");
     let cap = NonZeroUsize::new(3).expect("3 is non-zero");
-    let picked = runvil_engine::model::ModelId::gateway("picked").expect("valid model id");
+    let picked = runvil_engine::model::ModelId::new("test", "picked").expect("valid model id");
     let setup = setup_over(&recorder())
         .vfs(vfs.clone())
         .selected_model(picked.clone())

@@ -125,7 +125,7 @@ fn worker_executing_a_parked_child(main: &str) -> Scenario {
 
 #[test]
 fn a_task_waiting_on_the_prompt_it_executes_reports_blocked_on_a_call() {
-    let gateway = ScriptedChat::new(vec![text("slow answer")]);
+    let scripted = ScriptedChat::new(vec![text("slow answer")]);
     let scenario = worker_executing_a_parked_child(
         "store.write('park', 'x')
          local s = tasks.status(t)
@@ -133,7 +133,7 @@ fn a_task_waiting_on_the_prompt_it_executes_reports_blocked_on_a_call() {
          local _, ok, result = tasks.join_any({ t })
          return tostring(ok) .. ' ' .. result",
     );
-    let mut rig = Rig::start(scenario.chat(&gateway));
+    let mut rig = Rig::start(scenario.chat(&scripted));
     rig.settle();
     rig.release(asks("slow please"));
     let rig = rig.finish();

@@ -58,12 +58,12 @@ fn every_id_type_rejects_with_an_invalid_value_naming_the_input() {
         "invalid chain id `x`: required a dot-separated path of decimal components",
     );
     assert_invalid_id(
-        &rejected(ModelId::gateway("").map(drop)),
+        &rejected(ModelId::new("test", "").map(drop)),
         "",
         "invalid model id: name must not be empty",
     );
     assert_invalid_id(
-        &rejected(ModelId::gateway("\u{85}").map(drop)),
+        &rejected(ModelId::new("test", "\u{85}").map(drop)),
         "\u{85}",
         "invalid model id: name must not contain a control character",
     );
@@ -88,7 +88,7 @@ fn a_catalog_that_repeats_an_id_rejects_with_an_invalid_value_naming_it() {
     );
     let model = || {
         ModelInfo::new(
-            ModelId::gateway("small").expect("a valid model id"),
+            ModelId::new("test", "small").expect("a valid model id"),
             "A small model.",
             NonZeroU32::MIN,
             ThinkingMode::Never,
@@ -96,8 +96,8 @@ fn a_catalog_that_repeats_an_id_rejects_with_an_invalid_value_naming_it() {
     };
     assert_invalid_id(
         &ModelCatalog::new([model(), model()]).expect_err("a repeated model id is refused"),
-        "gateway/small",
-        "duplicate model identity in catalog: gateway/small",
+        "test/small",
+        "duplicate model identity in catalog: test/small",
     );
 }
 

@@ -70,7 +70,7 @@ fn two_runs_over_one_handle_have_separate_stores() {
 /// The model `name` with the given context window and thinking capability.
 fn model_named(name: &str, context: u32, thinking: ThinkingMode) -> ModelInfo {
     ModelInfo::new(
-        ModelId::gateway(name).expect("the id is valid"),
+        ModelId::new("test", name).expect("the id is valid"),
         "A model for the prepare tests",
         NonZeroU32::new(context).expect("the context window is non-zero"),
         thinking,
@@ -190,7 +190,7 @@ fn a_context_minimum_above_the_filling_models_refuses_the_run_naming_that_role()
     );
 
     let unannotated = ModelInfo::new(
-        ModelId::gateway("stock").expect("a valid model id"),
+        ModelId::new("test", "stock").expect("a valid model id"),
         "An unannotated model",
         None,
         None,
@@ -229,7 +229,7 @@ fn a_thinking_requirement_the_filling_model_fails_refuses_the_run_in_role_order(
     );
 
     let unannotated = ModelInfo::new(
-        ModelId::gateway("stock").expect("a valid model id"),
+        ModelId::new("test", "stock").expect("a valid model id"),
         "An unannotated model",
         None,
         None,
@@ -273,7 +273,7 @@ fn a_role_binding_carries_the_description_of_the_model_that_fills_it() {
 
 #[test]
 fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
-    let gateway = ScriptedChat::new(vec![text("a"), text("b")]);
+    let scripted = ScriptedChat::new(vec![text("a"), text("b")]);
     let trace = declaring(
         "models: { strong: { thinking: true } }",
         "
@@ -283,11 +283,11 @@ fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
         return first .. '|' .. models.infer('two')",
     )
     .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
-    .chat(&gateway)
+    .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "a|b");
     assert_eq!(trace.reply_turns(), [1, 2]);
-    let thinking: Vec<_> = gateway
+    let thinking: Vec<_> = scripted
         .requests()
         .iter()
         .map(|body| body.options.thinking)
@@ -343,7 +343,7 @@ fn an_empty_map_leaves_the_model_set_empty_and_a_model_call_raises_model_require
 
 #[test]
 fn a_prompt_with_no_models_block_runs_on_the_default_role_and_can_pick_another() {
-    let gateway = ScriptedChat::new(vec![text("a"), text("b")]);
+    let scripted = ScriptedChat::new(vec![text("a"), text("b")]);
     let trace = declaring(
         "",
         "
@@ -352,15 +352,15 @@ fn a_prompt_with_no_models_block_runs_on_the_default_role_and_can_pick_another()
         return first .. '|' .. models.infer('two')",
     )
     .current_model(model_named("only", 32_000, ThinkingMode::Switchable))
-    .chat(&gateway)
+    .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "a|b");
-    assert_eq!(gateway.requested_models(), ["only", "only"]);
+    assert_eq!(scripted.requested_models(), ["only", "only"]);
 }
 
 #[test]
 fn a_use_of_each_role_runs_its_round_on_the_model_that_fills_the_role() {
-    let gateway = ScriptedChat::new(vec![text("a"), text("b")]);
+    let scripted = ScriptedChat::new(vec![text("a"), text("b")]);
     let trace = declaring(
         "",
         "
@@ -374,10 +374,10 @@ fn a_use_of_each_role_runs_its_round_on_the_model_that_fills_the_role() {
         ModelRole::Strong,
         model_named("model-b", 32_000, ThinkingMode::Switchable),
     )
-    .chat(&gateway)
+    .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "a|b");
-    assert_eq!(gateway.requested_models(), ["model-b", "model-a"]);
+    assert_eq!(scripted.requested_models(), ["model-b", "model-a"]);
 }
 
 #[test]
@@ -437,7 +437,7 @@ fn two_role_scenario(lua: &str) -> Scenario {
 
 #[test]
 fn a_saved_handle_puts_a_later_round_back_on_its_model() {
-    let gateway = ScriptedChat::new(vec![text("a"), text("b")]);
+    let scripted = ScriptedChat::new(vec![text("a"), text("b")]);
     let trace = two_role_scenario(
         "
         local prev = models.current()
@@ -446,11 +446,11 @@ fn a_saved_handle_puts_a_later_round_back_on_its_model() {
         models.use(prev)
         return first .. '|' .. models.infer('two')",
     )
-    .chat(&gateway)
+    .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "a|b");
     assert_eq!(
-        gateway.requested_models(),
+        scripted.requested_models(),
         ["model-b", "model-a"],
         "the saved handle returns the section to the default model A"
     );
@@ -458,19 +458,19 @@ fn a_saved_handle_puts_a_later_round_back_on_its_model() {
 
 #[test]
 fn models_use_of_a_handle_applies_its_options_on_top_of_the_handles_model() {
-    let gateway = ScriptedChat::new(vec![text("a")]);
+    let scripted = ScriptedChat::new(vec![text("a")]);
     let trace = two_role_scenario(
         "
         local prev = models.current()
         models.use(prev, { temperature = 0.2 })
         return models.infer('one')",
     )
-    .chat(&gateway)
+    .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "a");
-    assert_eq!(gateway.requested_models(), ["model-a"]);
+    assert_eq!(scripted.requested_models(), ["model-a"]);
     assert_eq!(
-        gateway.requests()[0]
+        scripted.requests()[0]
             .options
             .temperature
             .map(Temperature::get),

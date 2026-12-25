@@ -46,7 +46,7 @@ pub(super) fn tool_result_lines(trace: &Trace) -> Vec<String> {
 
 #[test]
 fn a_failing_bound_tool_with_a_call_id_resumes_with_untrusted_failure_text() {
-    let gateway = ScriptedChat::new(vec![text("rendered")]);
+    let scripted = ScriptedChat::new(vec![text("rendered")]);
     let source = one_section(
         "tools.offer('tools/failing')
          messages:user('go')
@@ -57,7 +57,7 @@ fn a_failing_bound_tool_with_a_call_id_resumes_with_untrusted_failure_text() {
     );
     let trace = arm_scenario(source)
         .offer("fail", failing_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let out = trace.text();
     assert!(

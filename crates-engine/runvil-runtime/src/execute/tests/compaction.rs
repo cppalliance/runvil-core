@@ -11,8 +11,8 @@ use runvil_engine_types::error::ErrorCode;
 use runvil_prompt::test_support::{one_section, prompt};
 
 use super::fixtures::echo_tool;
-use super::gateway::overflowing;
 use super::models_loop::loop_scenario;
+use super::scripted::overflowing;
 use super::*;
 
 #[path = "compaction-rules.rs"]
@@ -24,7 +24,7 @@ const FIXED: &str = "the section's tool list is fixed at its first models.loop r
 
 #[test]
 fn a_compaction_keeps_the_lists_identity_and_old_views_read_their_own_records() {
-    let gateway = ScriptedChat::new(vec![text("short"), text("done")]);
+    let scripted = ScriptedChat::new(vec![text("short"), text("done")]);
     let source = one_section(
         "messages:user(string.rep('x', 100000))
          messages:assistant('a1')
@@ -38,7 +38,7 @@ fn a_compaction_keeps_the_lists_identity_and_old_views_read_their_own_records() 
            #messages, messages[#messages].content,
          }, '|')",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace
             .loop_details()
@@ -53,7 +53,7 @@ fn a_compaction_keeps_the_lists_identity_and_old_views_read_their_own_records() 
         "true|Summary of the earlier conversation: short|100000|5|done"
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         2,
         "the summary infer and the retried round"
     );
@@ -61,7 +61,7 @@ fn a_compaction_keeps_the_lists_identity_and_old_views_read_their_own_records() 
 
 #[test]
 fn the_built_in_compactor_lets_the_retried_round_succeed_under_a_cap_of_one() {
-    let gateway = ScriptedChat::new(vec![text("short summary"), text("done")]);
+    let scripted = ScriptedChat::new(vec![text("short summary"), text("done")]);
     let lua = "messages:system('be brief')
          messages:user(string.rep('x', 100000))
          messages:assistant('a1')
@@ -74,12 +74,12 @@ fn the_built_in_compactor_lets_the_retried_round_succeed_under_a_cap_of_one() {
            messages[#messages].content,
          }, '|')";
     let source = prompt("max_tool_iterations: 1", &[("Only", lua)]);
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "6|Summary of the earlier conversation: short summary|true|done"
     );
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(
         bodies.len(),
         2,
@@ -148,7 +148,7 @@ fn a_retry_that_overflows_again_restores_the_records_and_raises_context_exhausti
 fn discard_and_pin_hints_steer_overflow_compaction() {
     // Pass 1: discarding an oversized record in the window satisfies the
     // precheck without an `infer` call.
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let discard_only = one_section(
         "messages:user(string.rep('d', 100000), { compact = 'discard' })
          messages:user('q1')
@@ -157,12 +157,12 @@ fn discard_and_pin_hints_steer_overflow_compaction() {
          models.loop()
          return #messages .. '|' .. messages[1].content .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(discard_only).chat(&gateway).run();
+    let trace = loop_scenario(discard_only).chat(&scripted).run();
     assert_eq!(trace.text(), "4|q1|done");
-    assert_eq!(gateway.call_count(), 1, "no summary infer was needed");
+    assert_eq!(scripted.call_count(), 1, "no summary infer was needed");
 
     // Pass 2: pinned records stay verbatim after the summary record.
-    let gateway = ScriptedChat::new(vec![text("summarized"), text("answered")]);
+    let scripted = ScriptedChat::new(vec![text("summarized"), text("answered")]);
     let with_pin = one_section(
         "messages:system('rules')
          messages:user(string.rep('x', 100000))
@@ -176,7 +176,7 @@ fn discard_and_pin_hints_steer_overflow_compaction() {
            #messages, messages[2].content, messages[3].content, messages[#messages].content,
          }, '|')",
     );
-    let trace = loop_scenario(with_pin).chat(&gateway).run();
+    let trace = loop_scenario(with_pin).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "7|Summary of the earlier conversation: summarized|pinned note|answered"
@@ -185,7 +185,7 @@ fn discard_and_pin_hints_steer_overflow_compaction() {
 
 #[test]
 fn a_compaction_a_restore_and_a_clear_leave_the_rendered_tool_list_attached() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         fail(
             ErrorCode::ContextOverflow,
             400,
@@ -213,7 +213,7 @@ fn a_compaction_a_restore_and_a_clear_leave_the_rendered_tool_list_attached() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
@@ -222,7 +222,7 @@ fn a_compaction_a_restore_and_a_clear_leave_the_rendered_tool_list_attached() {
             refused(19, &format!("tools.offer: {FIXED}"))
         )
     );
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(
         bodies.len(),
         3,
@@ -244,7 +244,7 @@ fn stepped_deterministic_clipping_rewrites_old_tool_outputs_without_an_infer_cal
     // batches overflows; clipping the old tool output drops the conversation well
     // below 2,688 tokens, so the loop rewrites `messages` in place and completes
     // in a single model call with zero `infer` summary calls.
-    let gateway = ScriptedChat::new(vec![text("done")]);
+    let scripted = ScriptedChat::new(vec![text("done")]);
     let source = one_section(
         "messages:user('q1')
          messages:assistant('', { { id = 'c1', name = 'read', arguments = { path = 'a.rs' } } })
@@ -261,21 +261,21 @@ fn stepped_deterministic_clipping_rewrites_old_tool_outputs_without_an_infer_cal
          return #messages .. '|' .. tostring(string.find(messages[3].content, 'truncated') ~= nil) \
                 .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "12|true|done");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         1,
         "deterministic clipping avoided the summary infer round"
     );
 }
 
 #[test]
-fn proactive_near_limit_compacts_above_85_percent_before_hitting_the_gateway() {
+fn proactive_near_limit_compacts_above_85_percent_before_hitting_the_model() {
     // On the 4,096-token window (usable = 3,584, 85% = 3,046 tokens), a 3-turn
     // conversation totaling ~3,200 tokens (~89% of usable, below the 3,584 hard
     // precheck wall) triggers proactive compaction before the first round leaves.
-    let gateway = ScriptedChat::new(vec![text("condensed"), text("answered")]);
+    let scripted = ScriptedChat::new(vec![text("condensed"), text("answered")]);
     let source = one_section(
         "messages:user(string.rep('x', 9600))
          messages:assistant('a1')
@@ -285,7 +285,7 @@ fn proactive_near_limit_compacts_above_85_percent_before_hitting_the_gateway() {
          models.loop()
          return #messages .. '|' .. tostring(messages[1].meta.summary) .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "5|true|answered");
     assert!(
         !trace
@@ -293,7 +293,7 @@ fn proactive_near_limit_compacts_above_85_percent_before_hitting_the_gateway() {
             .contains(&detail::MODEL_TURN_FAILED.to_string())
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         2,
         "proactive summary infer followed by the compacted chat round"
     );
@@ -305,7 +305,7 @@ fn compaction_strips_think_tags_and_compacts_single_turn_multi_tool_loops() {
     // when the 4th round overflows at the provider, `select_cut_point` cuts
     // mid-turn before the newest 2 tool batches, summarizes the prompt + batch 1,
     // and strips `<think>...</think>` from the summary infer reply.
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "echo", r#"{"value":"one"}"#)]),
         calls(&[("c2", "echo", r#"{"value":"two"}"#)]),
         calls(&[("c3", "echo", r#"{"value":"three"}"#)]),
@@ -325,7 +325,7 @@ fn compaction_strips_think_tags_and_compacts_single_turn_multi_tool_loops() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),

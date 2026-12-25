@@ -93,7 +93,7 @@ fn fanout_from_the_preamble_runs_a_top_level_worker_over_the_collection() {
 
 #[test]
 fn the_decision_tool_idiom_runs_in_the_preamble() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "decide", "{\"choice\":\"use_mcp\"}")]),
         text("decided"),
     ]);
@@ -109,9 +109,9 @@ fn the_decision_tool_idiom_runs_in_the_preamble() {
         ),
         ("Result", "return var.verdict"),
     ]);
-    let trace = preamble_scenario(&md).chat(&gateway).run();
+    let trace = preamble_scenario(&md).chat(&scripted).run();
     assert_eq!(trace.text(), "use_mcp");
-    assert_eq!(gateway.call_count(), 2);
+    assert_eq!(scripted.call_count(), 2);
 }
 
 #[test]

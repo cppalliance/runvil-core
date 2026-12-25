@@ -49,13 +49,13 @@ fn an_offered_pack_reaches_only_the_rounds_of_the_section_entry_that_offered_it(
         called = round("Called"),
         worker = round("Worker"),
     );
-    let gateway = ScriptedChat::new(vec![text("done"); 5]);
+    let scripted = ScriptedChat::new(vec![text("done"); 5]);
     let rig = Rig::run(
         loop_scenario(source)
             .tool(offered_tool("kit/a"))
             .tool(offered_tool("kit/b"))
             .tool(offered_tool("web/fetch"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(rig.trace().text(), "ok", "the walk ends at B");
     let records = rig.issued();
@@ -87,7 +87,7 @@ fn an_offered_pack_reaches_only_the_rounds_of_the_section_entry_that_offered_it(
 
 #[test]
 fn two_sections_that_offer_one_pack_each_route_a_model_call_by_their_own_sets() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "kit_a", r#"{"value":"from a"}"#)]),
         text("a done"),
         calls(&[("call_2", "kit_a", r#"{"value":"from b"}"#)]),
@@ -112,7 +112,7 @@ fn two_sections_that_offer_one_pack_each_route_a_model_call_by_their_own_sets() 
         loop_scenario(source)
             .tool(offered_tool("kit/a"))
             .tool(offered_tool("kit/b"))
-            .chat(&gateway),
+            .chat(&scripted),
     );
     assert_eq!(
         rig.trace().text(),

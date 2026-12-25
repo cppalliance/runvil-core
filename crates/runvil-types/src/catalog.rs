@@ -16,15 +16,11 @@ use crate::request::Temperature;
 
 /// The stable identity of one catalogued model.
 ///
-/// An identity pairs a server namespace with a model name. A model the
-/// gateway serves uses the namespace `"gateway"` and the name the gateway
-/// lists it under. That name is the `name` key of the model's entry in the
-/// gateway configuration and the `id` field in the OpenAI-compatible model
-/// list.
+/// The server namespace distinguishes endpoints that serve the same model name.
 ///
 /// Both parts are always non-empty and free of control characters.
 /// The name must contain a non-whitespace character and is stored verbatim.
-/// [`ModelId::new`] and [`ModelId::gateway`] reject any other value.
+/// [`ModelId::new`] rejects any other value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModelId {
     server: String,
@@ -32,9 +28,6 @@ pub struct ModelId {
 }
 
 impl ModelId {
-    /// The namespace for models the gateway serves.
-    pub const GATEWAY: &'static str = "gateway";
-
     /// Builds an identity from its server namespace and model name.
     ///
     /// # Errors
@@ -55,17 +48,6 @@ impl ModelId {
             ));
         }
         Ok(Self { server, name })
-    }
-
-    /// Builds an identity in the `"gateway"` namespace.
-    ///
-    /// `name` is the name the gateway lists the model under.
-    ///
-    /// # Errors
-    /// Returns [`InvalidValue`](crate::ErrorCode::InvalidValue) if `name` is
-    /// blank or contains a control character.
-    pub fn gateway(name: impl Into<String>) -> std::result::Result<ModelId, Error> {
-        Self::new(Self::GATEWAY, name)
     }
 
     /// Validates one identity component, naming the field in any error.
@@ -638,15 +620,15 @@ mod tests {
     #[test]
     fn rejects_c0_c1_and_other_control_scalars() {
         // The C0 record separator (U+001E) must never survive into an id.
-        assert!(ModelId::new(ModelId::GATEWAY, "a\u{001e}b").is_err());
+        assert!(ModelId::new("test", "a\u{001e}b").is_err());
         // A C1 control (NEL, U+0085) whose UTF-8 bytes (0xC2 0x85) a byte-range
         // scan would miss but a scalar `is_control` scan rejects.
-        assert!(ModelId::new(ModelId::GATEWAY, "a\u{0085}b").is_err());
+        assert!(ModelId::new("test", "a\u{0085}b").is_err());
         // DEL (U+007F) and NUL are refused too.
-        assert!(ModelId::new(ModelId::GATEWAY, "a\u{007f}b").is_err());
+        assert!(ModelId::new("test", "a\u{007f}b").is_err());
         assert!(ModelId::new("srv\u{0000}", "name").is_err());
         // A benign multi-byte non-ASCII name is still accepted.
-        assert!(ModelId::new(ModelId::GATEWAY, "café-模型").is_ok());
+        assert!(ModelId::new("test", "café-模型").is_ok());
     }
 
     #[test]
@@ -657,7 +639,7 @@ mod tests {
                 .to_string()
         };
         assert_eq!(
-            message(ModelId::gateway("")),
+            message(ModelId::new("test", "")),
             "invalid model id: name must not be empty"
         );
         assert_eq!(
@@ -672,13 +654,13 @@ mod tests {
             message(ModelId::new("server", "na\nme")),
             "invalid model id: name must not contain a control character"
         );
-        assert!(ModelId::gateway("valid-alias").is_ok());
+        assert!(ModelId::new("test", "valid-alias").is_ok());
     }
 
     #[test]
     fn a_model_id_exposes_its_server_and_name() {
-        let id = ModelId::new(ModelId::GATEWAY, "claude-sonnet-4-6").expect("a valid model id");
-        assert_eq!(id.server(), "gateway");
+        let id = ModelId::new("test", "claude-sonnet-4-6").expect("a valid model id");
+        assert_eq!(id.server(), "test");
         assert_eq!(id.name(), "claude-sonnet-4-6");
     }
 
@@ -695,7 +677,7 @@ mod tests {
         let max_output = NonZeroU32::new(16_384).expect("test max output is non-zero");
         let temp = Temperature::new(0.7).expect("test temperature is valid");
         let model = ModelInfo::new(
-            ModelId::gateway("analyst").expect("test model alias is valid"),
+            ModelId::new("test", "analyst").expect("test model alias is valid"),
             "A careful analysis model",
             context,
             ThinkingMode::Switchable,
@@ -725,7 +707,7 @@ mod tests {
         assert_eq!(model.voices(), ["alloy"]);
 
         let unannotated = ModelInfo::new(
-            ModelId::gateway("stock").expect("test model alias is valid"),
+            ModelId::new("test", "stock").expect("test model alias is valid"),
             "",
             None,
             None,
@@ -770,7 +752,7 @@ mod tests {
     #[test]
     fn a_model_catalog_contains_each_model_info_it_was_built_from() {
         let ctx = NonZeroU32::new(8_192).expect("test context window is non-zero");
-        let id = ModelId::gateway("small").expect("test model alias is valid");
+        let id = ModelId::new("test", "small").expect("test model alias is valid");
         let catalog = ModelCatalog::new([ModelInfo::new(
             id.clone(),
             "A tiny model",
@@ -779,7 +761,9 @@ mod tests {
         )])
         .expect("a catalog with one model info builds");
         assert!(catalog.contains(&id));
-        assert!(!catalog.contains(&ModelId::gateway("large").expect("test model alias is valid")));
+        assert!(
+            !catalog.contains(&ModelId::new("test", "large").expect("test model alias is valid"))
+        );
         assert_eq!(catalog.models().len(), 1);
     }
 
@@ -788,7 +772,7 @@ mod tests {
         let ctx = NonZeroU32::new(8_192).expect("test context window is non-zero");
         let info = |name: &str| {
             ModelInfo::new(
-                ModelId::gateway(name).expect("test model alias is valid"),
+                ModelId::new("test", name).expect("test model alias is valid"),
                 "d",
                 ctx,
                 ThinkingMode::Never,
@@ -798,7 +782,7 @@ mod tests {
             .expect_err("a catalog with duplicate ids must be rejected");
         assert_eq!(
             err.to_string(),
-            "duplicate model identity in catalog: gateway/dup"
+            "duplicate model identity in catalog: test/dup"
         );
         assert!(ModelCatalog::new([info("a"), info("b")]).is_ok());
     }
@@ -867,7 +851,7 @@ mod tests {
         let models: Vec<ModelInfo> = (0..count)
             .map(|i| {
                 ModelInfo::new(
-                    ModelId::gateway(format!("model-{i:06}")).expect("valid id"),
+                    ModelId::new("test", format!("model-{i:06}")).expect("valid id"),
                     "d",
                     ctx,
                     ThinkingMode::Never,
@@ -879,12 +863,12 @@ mod tests {
 
         let mut dup = models;
         dup.push(ModelInfo::new(
-            ModelId::gateway("model-000000").expect("valid id"),
+            ModelId::new("test", "model-000000").expect("valid id"),
             "d",
             ctx,
             ThinkingMode::Never,
         ));
         let err = ModelCatalog::new(dup).expect_err("duplicate must fail");
-        assert!(err.to_string().contains("gateway/model-000000"), "{err}");
+        assert!(err.to_string().contains("test/model-000000"), "{err}");
     }
 }

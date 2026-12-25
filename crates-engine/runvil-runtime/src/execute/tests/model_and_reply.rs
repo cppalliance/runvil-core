@@ -19,14 +19,14 @@ fn run_events(trace: &Trace) -> Vec<(String, String)> {
 }
 
 #[test]
-fn models_use_forwards_binding_inference_options_to_the_gateway() {
+fn models_use_forwards_binding_inference_options_to_the_model() {
     // A models.use selection must set
     // the binding's model, the thinking switch, and the
     // section's `models.use` sampling options on the chat body. Roles
     // declare no sampling fields, so a round on the `default` role sends
     // none, and the second section switches back to it explicitly because
     // the first section's switch lasts across the chain.
-    let gateway = ScriptedChat::new(vec![text("hello from the mock"), text("hello again")]);
+    let scripted = ScriptedChat::new(vec![text("hello from the mock"), text("hello again")]);
     let source = PromptSource::new()
         .front("models: { small: { thinking: false } }")
         .prose(
@@ -55,11 +55,11 @@ fn models_use_forwards_binding_inference_options_to_the_gateway() {
     let trace = Scenario::new(source.build())
         .current_model(test_model("main-model"))
         .role_model(ModelRole::Small, test_model("small-model"))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "hello again");
 
-    let requests = gateway.requests();
+    let requests = scripted.requests();
     assert_eq!(requests.len(), 2, "one round per section: {requests:?}");
     let selected = &requests[0];
     assert_eq!(selected.model.name(), "small-model");
@@ -91,11 +91,11 @@ fn say_something(epilog: &str) -> String {
 fn an_explicit_client_is_used_instead_of_the_environment() {
     // The scenario's scripted model is what a caller configured from a
     // file passes; nothing here reads `RUNVIL_*`, and the run still
-    // reaches a gateway and reports its model turn.
-    let gateway = ScriptedChat::new(vec![text("hello from the mock")]);
+    // reaches a scripted model and reports its model turn.
+    let scripted = ScriptedChat::new(vec![text("hello from the mock")]);
     let trace = Scenario::new(say_something("return models.infer(prose)"))
         .bound()
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "hello from the mock");
 
@@ -120,7 +120,7 @@ fn an_explicit_client_is_used_instead_of_the_environment() {
 
 #[test]
 fn epilog_runs_after_prose_and_can_return() {
-    let gateway = ScriptedChat::new(vec![text("hello from the mock")]);
+    let scripted = ScriptedChat::new(vec![text("hello from the mock")]);
     let source = say_something(
         "local text = models.infer(prose)\n\
          assert(text == 'hello from the mock')\n\
@@ -132,7 +132,7 @@ fn epilog_runs_after_prose_and_can_return() {
     assert!(entry.prologue().is_none());
     assert!(entry.epilog().is_some());
 
-    let trace = Scenario::new(source).bound().chat(&gateway).run();
+    let trace = Scenario::new(source).bound().chat(&scripted).run();
 
     assert_eq!(trace.text(), "epilog result");
     assert_eq!(trace.read("epilog-ran.txt").unwrap(), "yes");
@@ -222,7 +222,7 @@ fn prologue_return_skips_model_and_epilog() {
 
 #[test]
 fn a_required_helper_survives_prologue_model_and_epilog() {
-    let gateway = ScriptedChat::new(vec![text("hello from the mock")]);
+    let scripted = ScriptedChat::new(vec![text("hello from the mock")]);
     let source = PromptSource::new()
         .prose(
             "Only",
@@ -245,7 +245,7 @@ fn a_required_helper_survives_prologue_model_and_epilog() {
     let trace = Scenario::new(source.build())
         .args(r#"{"text":"input"}"#)
         .bound()
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "<hello from the mock>");

@@ -14,8 +14,8 @@ const ADD_ADHOC_GRAB: &str = "tools.offer(tools.adhoc({ name = 'grab', descripti
 const RENDER: &str = "messages:user('go')\nmodels.loop()\n";
 
 fn rendered_scenario(source: impl Into<String>) -> (Scenario, ScriptedChat) {
-    let gateway = ScriptedChat::new(vec![text("rendered")]);
-    (arm_scenario(source), gateway)
+    let scripted = ScriptedChat::new(vec![text("rendered")]);
+    (arm_scenario(source), scripted)
 }
 
 fn tool_call_effects(trace: &Trace) -> usize {
@@ -49,7 +49,7 @@ fn an_adhoc_tool_call_issues_no_leaf_work() {
 
 #[test]
 fn a_script_calls_an_unoffered_adhoc_tool_by_id_or_object_before_and_after_the_render() {
-    let (scenario, gateway) = rendered_scenario(one_section(&format!(
+    let (scenario, scripted) = rendered_scenario(one_section(&format!(
         "local grab = tools.adhoc({{ name = 'grab', description = 'Grab a value', \
            parameters = {{ value = 'string' }} }}, function(args) return 'got ' .. args.value end)\n\
          local before = tools.call(grab, {{ value = 'a' }})\n\
@@ -57,18 +57,18 @@ fn a_script_calls_an_unoffered_adhoc_tool_by_id_or_object_before_and_after_the_r
          local after = tools.call('adhoc/grab', {{ value = 'b' }})\n\
          return before .. '|' .. after .. '|' .. tostring(tools.stats.tools['adhoc/grab'])"
     )));
-    let trace = scenario.chat(&gateway).run();
+    let trace = scenario.chat(&scripted).run();
     assert_eq!(trace.text(), "got a|got b|2");
-    assert!(gateway.requests()[0].tools.is_empty());
+    assert!(scripted.requests()[0].tools.is_empty());
 }
 
 #[test]
 fn a_model_issued_adhoc_tool_call_reports_under_its_call_id() {
-    let (scenario, gateway) = rendered_scenario(one_section(&format!(
+    let (scenario, scripted) = rendered_scenario(one_section(&format!(
         "{ADD_ADHOC_GRAB}{RENDER}\
          return tools.call_as_model('call_7', 'grab', {{ value = 'hi' }}, 1)"
     )));
-    let trace = scenario.chat(&gateway).run();
+    let trace = scenario.chat(&scripted).run();
     assert_eq!(trace.text(), "got hi");
     assert_eq!(tool_call_effects(&trace), 0);
     assert_eq!(
@@ -115,7 +115,7 @@ fn a_script_caller_catches_the_handlers_own_error_and_jump_is_restored() {
 
 #[test]
 fn a_nested_adhoc_call_reports_both_results_innermost_first() {
-    let (scenario, gateway) = rendered_scenario(one_section(&format!(
+    let (scenario, scripted) = rendered_scenario(one_section(&format!(
         "tools.offer(tools.adhoc({{ name = 'inner', description = 'Inner', parameters = {{ value = 'string' }} }}, function(args)
            return 'inner ' .. args.value
          end))
@@ -124,7 +124,7 @@ fn a_nested_adhoc_call_reports_both_results_innermost_first() {
          end))
          {RENDER}return tools.call_as_model('call_1', 'outer', {{ value = 'hi' }}, 1)",
     )));
-    let trace = scenario.chat(&gateway).run();
+    let trace = scenario.chat(&scripted).run();
     assert_eq!(trace.text(), "outer inner hi");
     assert_eq!(
         tool_result_lines(&trace),
@@ -153,7 +153,7 @@ fn a_handler_dispatches_a_bound_tool_as_one_leaf_request() {
 
 #[test]
 fn a_bound_failure_inside_a_model_issued_adhoc_call_raises_kind_tool_in_the_handler() {
-    let (scenario, gateway) = rendered_scenario(one_section(&format!(
+    let (scenario, scripted) = rendered_scenario(one_section(&format!(
         "tools.offer('tools/failing')
          tools.offer(tools.adhoc({{ name = 'grab', description = 'Grab a value' }}, function()
            local ok, err = pcall(tools.call, 'tools/failing', {{}})
@@ -162,7 +162,7 @@ fn a_bound_failure_inside_a_model_issued_adhoc_call_raises_kind_tool_in_the_hand
          end))
          {RENDER}return tools.call_as_model('call_1', 'grab', {{}}, 1)",
     )));
-    let trace = scenario.offer("fail", failing_tool()).chat(&gateway).run();
+    let trace = scenario.offer("fail", failing_tool()).chat(&scripted).run();
     assert_eq!(trace.text(), "tool");
     assert_eq!(
         tool_result_lines(&trace),

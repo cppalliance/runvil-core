@@ -10,7 +10,7 @@ use super::*;
 
 #[test]
 fn the_research_person_shape_returns_the_last_reply() {
-    let gateway = ScriptedChat::new(vec![text("a factual summary")]);
+    let scripted = ScriptedChat::new(vec![text("a factual summary")]);
     let source = PromptSource::new().prose(
         "Research",
         "
@@ -22,9 +22,9 @@ fn the_research_person_shape_returns_the_last_reply() {
         return messages[#messages].content
         ```",
     );
-    let trace = loop_scenario(source.build()).chat(&gateway).run();
+    let trace = loop_scenario(source.build()).chat(&scripted).run();
     assert_eq!(trace.text(), "a factual summary");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 1);
     assert!(
         bodies[0].messages[0]
@@ -48,15 +48,15 @@ fn chat_turns(inputs: &str) -> String {
 
 #[test]
 fn the_chat_agent_shape_completes_both_turns() {
-    let gateway = ScriptedChat::new(vec![text("first reply"), text("second reply")]);
+    let scripted = ScriptedChat::new(vec![text("first reply"), text("second reply")]);
     let source = one_section(&format!(
         "{}
          return #messages .. '|' .. messages[2].content .. '|' .. messages[4].content",
         chat_turns("{ 'first question', 'second question' }")
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "4|first reply|second reply");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 2, "one request per turn");
     let second: Vec<&str> = bodies[1].messages.iter().map(Message::content).collect();
     assert_eq!(
@@ -71,16 +71,16 @@ fn the_chat_agent_shape_summarizes_older_turns_when_a_turn_overflows() {
     // Under the 4,096-token window, turn 3's whole history overflows the
     // precheck, so no request leaves for it; once the first turn is
     // summarized, the retry fits.
-    let gateway = ScriptedChat::new(vec![text("a1"), text("a2"), text("summary"), text("a3")]);
+    let scripted = ScriptedChat::new(vec![text("a1"), text("a2"), text("summary"), text("a3")]);
     let source = one_section(&format!(
         "{}
          return messages[#messages].content .. '|' .. tostring(messages[1].meta and messages[1].meta.summary)",
         chat_turns("{ string.rep('x', 6000), 'q2', string.rep('y', 9000) }")
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "a3|true");
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         4,
         "two turns, the summary, and the retried third turn"
     );
@@ -91,15 +91,15 @@ fn the_chat_agent_shape_cuts_a_multibyte_excerpt_on_a_character_boundary() {
     // The first turn's encoded content is a quote and 3,000 two-byte
     // characters, so a 1,500-byte cut falls inside a character; the
     // excerpt ends before it, at the quote and 749 whole characters.
-    let gateway = ScriptedChat::new(vec![text("a1"), text("a2"), text("summary"), text("a3")]);
+    let scripted = ScriptedChat::new(vec![text("a1"), text("a2"), text("summary"), text("a3")]);
     let source = one_section(&format!(
         "{}
          return messages[#messages].content .. '|' .. tostring(messages[1].meta and messages[1].meta.summary)",
         chat_turns("{ string.rep('é', 3000), 'q2', string.rep('y', 12000) }")
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "a3|true");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     let prompts: Vec<&str> = bodies
         .iter()
         .flat_map(|body| &body.messages)
@@ -119,20 +119,20 @@ fn the_chat_agent_shape_cuts_a_multibyte_excerpt_on_a_character_boundary() {
 fn the_chat_agent_shape_fails_an_overflowing_first_turn() {
     // With one user turn there is nothing older to summarize, so the turn
     // fails rather than summarizing the question it is answering.
-    let gateway = ScriptedChat::new(vec![]);
+    let scripted = ScriptedChat::new(vec![]);
     let source = one_section(&format!(
         "{}
          return #messages .. '|' .. #messages[1].content",
         chat_turns("{ string.rep('x', 20000) }")
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "1|20000",
         "the history keeps only the question"
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         0,
         "the precheck refuses the turn and no summary is requested"
     );
@@ -140,20 +140,20 @@ fn the_chat_agent_shape_fails_an_overflowing_first_turn() {
 
 #[test]
 fn the_chat_agent_shape_fails_an_overflowing_second_turn() {
-    let gateway = ScriptedChat::new(vec![text("a1")]);
+    let scripted = ScriptedChat::new(vec![text("a1")]);
     let source = one_section(&format!(
         "{}
          return #messages .. '|' .. messages[1].content .. '|' .. messages[2].content .. '|' .. #messages[3].content",
         chat_turns("{ 'q1', string.rep('y', 20000) }")
     ));
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "3|q1|a1|20000",
         "the failed turn leaves the history as it was"
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         1,
         "only the first turn's request left, and no summary was requested"
     );
@@ -176,7 +176,7 @@ fn the_chat_agent_shape_leaves_the_oldest_records_out_of_a_summary_past_its_budg
         text("summary"),
         text("answer"),
     ]);
-    let gateway = ScriptedChat::new(replies);
+    let scripted = ScriptedChat::new(replies);
     let inputs: Vec<String> = (1..=long_turns)
         .map(|turn| format!("'old{turn:02}' .. string.rep('x', 1500)"))
         .chain(["'last'".to_owned()])
@@ -190,13 +190,13 @@ fn the_chat_agent_shape_leaves_the_oldest_records_out_of_a_summary_past_its_budg
     wide.push(ModelBinding::new(
         "default",
         "A general model for tests",
-        ModelId::gateway("test-model").expect("the test model id is valid"),
+        ModelId::new("test", "test-model").expect("the test model id is valid"),
         ModelInvocation::new(),
         NonZeroU32::new(131_072).expect("the window is non-zero"),
     ));
-    let trace = loop_scenario(source).models(wide).chat(&gateway).run();
+    let trace = loop_scenario(source).models(wide).chat(&scripted).run();
     assert_eq!(trace.text(), "answer|true");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     let prompts: Vec<&str> = bodies
         .iter()
         .flat_map(|body| &body.messages)

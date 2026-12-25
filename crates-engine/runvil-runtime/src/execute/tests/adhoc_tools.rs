@@ -34,16 +34,16 @@ const OTHER: (&str, &str) = ("Other", "return 'jumped'");
 
 #[test]
 fn adhoc_tool_handler_result_returns_to_the_model() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "grab", "{\"value\":\"hi\"}")]),
         text("final answer"),
     ]);
     let trace = loop_scenario(grab_loop("return 'got ' .. args.value"))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "final answer");
 
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     let function = &bodies[0].tools[0];
     assert_eq!(function.effective_wire_name(), "grab");
     assert_eq!(function.description(), "Grab a value");
@@ -61,7 +61,7 @@ fn adhoc_tool_handler_result_returns_to_the_model() {
 
 #[test]
 fn adhoc_tool_multiple_calls_in_one_response_all_run() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[
             ("c1", "grab", "{\"value\":\"a\"}"),
             ("c2", "grab", "{\"value\":\"b\"}"),
@@ -78,14 +78,14 @@ fn adhoc_tool_multiple_calls_in_one_response_all_run() {
          models.loop()
          return table.concat(calls, ',') .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "a,b|final answer",
         "both calls in the one response must run, in order"
     );
 
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     let tool_turns = bodies[1]
         .messages
         .iter()
@@ -99,9 +99,9 @@ fn adhoc_tool_multiple_calls_in_one_response_all_run() {
 
 #[test]
 fn adhoc_tool_handler_error_surfaces_as_a_tool_failure() {
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
     let trace = loop_scenario(grab_loop("error('handler exploded')"))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let error = trace.error();
     assert!(
@@ -121,7 +121,7 @@ fn adhoc_tool_handler_error_surfaces_as_a_tool_failure() {
         trace.tool_results()
     );
     assert_eq!(
-        gateway.call_count(),
+        scripted.call_count(),
         1,
         "the author's own program failing ends the loop before another round"
     );
@@ -132,9 +132,9 @@ fn cancel_during_a_looping_adhoc_tool_handler_returns_promptly() {
     // The round's answer hands the model's call to the looping handler in
     // the next step. A cancel landing before that step starts ends the run
     // the same way, and a hang fails through nextest's timeout.
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
     let trace = loop_scenario(grab_loop("while true do end"))
-        .chat(&gateway)
+        .chat(&scripted)
         .cancel_when(|effect| matches!(effect, Effect::Chat { .. }))
         .run();
     assert!(
@@ -146,7 +146,7 @@ fn cancel_during_a_looping_adhoc_tool_handler_returns_promptly() {
 
 #[test]
 fn a_loop_handler_writes_and_reads_the_store_and_the_model_gets_the_text() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "grab", "{\"value\":\"hi\"}")]),
         text("final answer"),
     ]);
@@ -154,10 +154,10 @@ fn a_loop_handler_writes_and_reads_the_store_and_the_model_gets_the_text() {
         "store.write('grab.txt', 'kept ' .. args.value)
          return store.read('grab.txt')",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "final answer");
     assert_eq!(
-        last_tool_turn_content(&gateway.requests()),
+        last_tool_turn_content(&scripted.requests()),
         "kept hi",
         "the text the handler read back from the store reaches the model"
     );
@@ -165,7 +165,7 @@ fn a_loop_handler_writes_and_reads_the_store_and_the_model_gets_the_text() {
 
 #[test]
 fn a_handler_that_calls_jump_fails_the_run() {
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
     let only = "tools.offer(tools.adhoc({ name = 'grab', description = 'Grab a value', parameters = { value = 'string' } }, function(args)
                   jump('../Other')
                 end))
@@ -173,7 +173,7 @@ fn a_handler_that_calls_jump_fails_the_run() {
                 models.loop()
                 return 'no jump'";
     let trace = loop_scenario(prompt("", &[("Only", only), OTHER]))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let message = trace.error().to_string();
     assert!(
@@ -208,14 +208,14 @@ fn a_saved_jump_reference_is_refused_in_a_handler_the_script_calls() {
 
 #[test]
 fn a_saved_jump_reference_is_refused_in_a_handler_the_model_calls() {
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
     let only = format!(
         "{SAVED_JUMP_GRAB}messages:user('Use the tool.')\n\
          models.loop()\n\
          return 'no jump'"
     );
     let trace = loop_scenario(prompt("", &[("Only", &only), OTHER]))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let message = trace.error().to_string();
     assert!(
@@ -256,7 +256,7 @@ fn jump_stays_refused_in_an_outer_handler_after_an_inner_one_returns() {
 
 #[test]
 fn jump_works_in_the_same_block_after_the_loop_returns() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "grab", "{\"value\":\"hi\"}")]),
         text("final answer"),
     ]);
@@ -267,16 +267,16 @@ fn jump_works_in_the_same_block_after_the_loop_returns() {
                 models.loop()
                 jump('../Other')";
     let trace = loop_scenario(prompt("", &[("Only", only), OTHER]))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "jumped");
 }
 
 #[test]
 fn a_handler_returning_a_table_raises_and_is_observed_as_a_failure() {
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
     let trace = loop_scenario(grab_loop("return { args.value }"))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let error = trace.error();
     assert!(
@@ -295,7 +295,7 @@ fn a_handler_returning_a_table_raises_and_is_observed_as_a_failure() {
 
 #[test]
 fn a_model_call_to_an_offered_catalog_name_never_reaches_an_unoffered_adhoc_tool_of_that_name() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "tools_concrete", "{}")]),
         text("final answer"),
     ]);
@@ -309,10 +309,10 @@ fn a_model_call_to_an_offered_catalog_name_never_reaches_an_unoffered_adhoc_tool
     );
     let trace = loop_scenario(source)
         .offer("tools_concrete", tool)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "final answer");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies[0].tools.len(), 1);
     assert_eq!(bodies[0].tools[0].description(), "Concrete description.");
     assert_eq!(
@@ -325,7 +325,7 @@ fn a_model_call_to_an_offered_catalog_name_never_reaches_an_unoffered_adhoc_tool
 
 #[test]
 fn an_adhoc_tool_may_take_an_offered_wire_name_and_wins_in_scope() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "tools_concrete", "{}")]),
         text("final answer"),
     ]);
@@ -339,10 +339,10 @@ fn an_adhoc_tool_may_take_an_offered_wire_name_and_wins_in_scope() {
     );
     let trace = loop_scenario(source)
         .offer("tools_concrete", tool)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "final answer");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(
         bodies[0].tools.len(),
         1,

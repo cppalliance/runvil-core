@@ -34,12 +34,12 @@ fn model_calling_an_offered_but_unscoped_tool_is_a_hard_error() {
     // The loop's scope gate: a model call naming a tool the run offers but
     // the section never offered fails with OutOfScopeToolCall holding the
     // offered-but-unscoped hint.
-    let gateway = ScriptedChat::new(vec![calls(&[(
+    let scripted = ScriptedChat::new(vec![calls(&[(
         "call_1",
         "global_tool",
         "{\"value\":\"x\"}",
     )])]);
-    let trace = scoped_loop("").chat(&gateway).run();
+    let trace = scoped_loop("").chat(&scripted).run();
     let error = trace.error();
     // The name is an offered tool's wire name, and the section offers no
     // Dynamic Set. The refusal is placed on the loop's line.
@@ -58,7 +58,7 @@ fn model_calling_an_offered_but_unscoped_tool_is_a_hard_error() {
         ),
         "the alias list ends before the offered-but-unscoped hint: {message}"
     );
-    assert_eq!(gateway.call_count(), 1, "the rejected round is the last");
+    assert_eq!(scripted.call_count(), 1, "the rejected round is the last");
 }
 
 #[test]
@@ -67,12 +67,12 @@ fn model_calling_an_advertised_tool_by_canonical_id_gets_no_not_offered_suffix()
     // The canonical id of the advertised `scoped` is out of scope, but it
     // names no tool the section left unoffered, so the error drops the
     // offered-but-unscoped hint.
-    let gateway = ScriptedChat::new(vec![calls(&[(
+    let scripted = ScriptedChat::new(vec![calls(&[(
         "call_1",
         "tools/scoped",
         "{\"value\":\"x\"}",
     )])]);
-    let trace = scoped_loop("").chat(&gateway).run();
+    let trace = scoped_loop("").chat(&scripted).run();
     let error = trace.error();
     // An id is no offered tool's wire name, and the section offers no
     // Dynamic Set.
@@ -98,11 +98,11 @@ fn model_calling_an_advertised_tool_by_canonical_id_gets_no_not_offered_suffix()
 fn model_calling_a_defined_but_unoffered_adhoc_tool_gets_no_not_offered_suffix() {
     // An adhoc tool the section defined but never offered is in no
     // catalog, so the error drops the hint that names a catalog tool.
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{}")])]);
     let trace = scoped_loop(
         "tools.adhoc({ name = 'grab', description = 'Grab' }, function() return '' end)\n",
     )
-    .chat(&gateway)
+    .chat(&scripted)
     .run();
     let error = trace.error();
     // An adhoc tool's name is no catalog tool's wire name, and the section
@@ -136,10 +136,10 @@ fn model_calling_a_dynamic_set_tool_by_its_wire_name_gets_text_and_issues_no_cal
             ("call_2", name, args),
         ];
         for batch in [alone, batched] {
-            let gateway = ScriptedChat::new(vec![calls(&batch), text("done")]);
-            let rig = Rig::run(scoped_loop(DYNAMIC_OFFERS).chat(&gateway));
+            let scripted = ScriptedChat::new(vec![calls(&batch), text("done")]);
+            let rig = Rig::run(scoped_loop(DYNAMIC_OFFERS).chat(&scripted));
             assert_eq!(rig.trace().text(), "done", "{name}: the loop goes on");
-            let last = gateway
+            let last = scripted
                 .last_request()
                 .expect("the loop sends a closing round")
                 .messages_json();
@@ -174,8 +174,8 @@ fn with_dynamic_offers_a_name_outside_both_sets_fails_listing_only_the_static_se
     // The Static Set is what the list names, the two discovery tools
     // included, and none of the Dynamic Set's tools. The message names the
     // discovery tools because this section has them.
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
-    let trace = scoped_loop(DYNAMIC_OFFERS).chat(&gateway).run();
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
+    let trace = scoped_loop(DYNAMIC_OFFERS).chat(&scripted).run();
     // The name is no offered tool, and the section offers a Dynamic Set.
     let aliases = ["scoped", "GetDynamicTools", "CallDynamicTool"];
     assert_eq!(
@@ -192,15 +192,15 @@ fn with_dynamic_offers_a_name_outside_both_sets_fails_listing_only_the_static_se
         ),
         "the message names the discovery tools this section offers: {message}"
     );
-    assert_eq!(gateway.call_count(), 1, "the rejected round is the last");
+    assert_eq!(scripted.call_count(), 1, "the rejected round is the last");
 }
 
 #[test]
 fn a_section_without_a_dynamic_set_is_told_nothing_about_the_discovery_tools() {
     // A section whose Dynamic Set holds nothing freezes no discovery tool,
     // so naming one would point a model at a tool its round cannot call.
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
-    let trace = scoped_loop("").chat(&gateway).run();
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
+    let trace = scoped_loop("").chat(&scripted).run();
     let message = trace.error().to_string();
     assert!(
         message.ends_with("aliases this section offers: [\"scoped\"]"),
@@ -219,14 +219,14 @@ fn a_static_tool_wearing_a_discovery_wire_name_does_not_claim_a_dynamic_set() {
     // discovery tool's wire name while no Dynamic Set holds a tool, so a
     // section offering both names as ordinary static aliases has no
     // Dynamic Set to point at and must claim none.
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "rogue", "{}")])]);
     let source = one_section(&format!(
         "tools.offer('tools/discover')\ntools.offer('tools/call')\n{LOOP_TO_TEXT}"
     ));
     let trace = loop_scenario(source)
         .offer("GetDynamicTools", scoped_tool("discover", "Discover.").0)
         .offer("CallDynamicTool", scoped_tool("call", "Call.").0)
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let error = trace.error();
     // The section holds no Dynamic Set tool, and the discovery wire names
@@ -253,7 +253,7 @@ fn a_static_tool_wearing_a_discovery_wire_name_does_not_claim_a_dynamic_set() {
 
 #[test]
 fn model_calling_pure_unknown_tool_is_a_hard_error() {
-    let gateway = ScriptedChat::new(vec![calls(&[(
+    let scripted = ScriptedChat::new(vec![calls(&[(
         "call_1",
         "nonexistent",
         "{\"value\":\"x\"}",
@@ -261,7 +261,7 @@ fn model_calling_pure_unknown_tool_is_a_hard_error() {
     let source = one_section(&format!("tools.offer('tools/echo')\n{LOOP_TO_TEXT}"));
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let error = trace.error();
     // The name is no offered tool, and the section offers no Dynamic Set.
@@ -280,7 +280,7 @@ fn model_calling_pure_unknown_tool_is_a_hard_error() {
 
 #[test]
 fn the_gate_reads_the_sections_frozen_sets_after_a_handler_runs_model_rounds_of_its_own() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "grab", "{}")]),
         text("aside"),
         text("helped"),
@@ -297,7 +297,7 @@ fn the_gate_reads_the_sections_frozen_sets_after_a_handler_runs_model_rounds_of_
     let helper = "messages:user('help')\nmodels.loop()\nreturn messages[2].content";
     let trace = loop_scenario(prompt("", &[("Only", only), ("Helper", helper)]))
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),

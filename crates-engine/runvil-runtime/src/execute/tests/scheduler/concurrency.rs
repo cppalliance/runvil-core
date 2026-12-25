@@ -87,7 +87,7 @@ fn a_queued_task_reads_blocked_queued_and_its_start_event_fires_at_admission() {
     // round; the second stays queued - `tasks.status` reads `running`
     // with `blocked == 'queued'` and no section - and its start event
     // fires only once the first child ends and frees the slot.
-    let gateway = ScriptedChat::new(vec![text("slow"), text("fast")]);
+    let scripted = ScriptedChat::new(vec![text("slow"), text("fast")]);
     let md = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
         ## Main\n\n\
         ```lua\n\
@@ -109,7 +109,7 @@ fn a_queued_task_reads_blocked_queued_and_its_start_event_fires_at_admission() {
         ```\n";
     let trace = scheduler_scenario(md)
         .limits(ceiling(1))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "done");
@@ -182,8 +182,8 @@ fn a_resumed_task_is_admitted_ahead_of_fresh_starts() {
     // When a sub-task ends it wakes the walker, and the walker's
     // re-acquire must beat the next sub-task's first admission - a
     // scheduler that admitted fresh starts first would let S2's request
-    // reach the gateway before the walker's W1.
-    let gateway = ScriptedChat::new(vec![
+    // reach the scripted model before the walker's W1.
+    let scripted = ScriptedChat::new(vec![
         text("S1"),
         text("W1"),
         text("S2"),
@@ -215,12 +215,12 @@ fn a_resumed_task_is_admitted_ahead_of_fresh_starts() {
         ```\n";
     let trace = scheduler_scenario(md)
         .limits(ceiling(1))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "done");
     assert_eq!(
-        request_prompts(&gateway),
+        request_prompts(&scripted),
         vec!["S1", "W1", "S2", "W2", "S3", "W3"],
         "each sub-task's end resumes the walker before the next sub-task starts"
     );
@@ -234,7 +234,7 @@ fn an_arm_that_lowers_its_limit_runs_its_fanout_two_arms_at_a_time() {
     // interleave their rounds (x:a, y:a, x:b, y:b), and the next two are
     // admitted only once both of the first have ended - a limit that
     // admitted a third arm early would interleave x:a, y:a, z:a, ...
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         text("r1"),
         text("r2"),
         text("r3"),
@@ -267,12 +267,12 @@ fn an_arm_that_lowers_its_limit_runs_its_fanout_two_arms_at_a_time() {
         ```\n";
     let trace = scheduler_scenario(md)
         .limits(ceiling(8))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
 
     assert_eq!(trace.text(), "done");
     assert_eq!(
-        request_prompts(&gateway),
+        request_prompts(&scripted),
         vec!["x:a", "y:a", "x:b", "y:b", "z:a", "w:a", "z:b", "w:b"],
         "the arm's limit admits two sub-tasks at a time"
     );

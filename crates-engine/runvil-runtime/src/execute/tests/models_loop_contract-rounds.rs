@@ -13,7 +13,7 @@ use crate::test_support::scenario::{chat_answer, only_effect, pass_through, text
 
 #[test]
 fn a_failing_bound_tool_counts_toward_the_clean_exit() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "fail", "{}")]),
         text_finish("", "stop"),
     ]);
@@ -26,7 +26,7 @@ fn a_failing_bound_tool_counts_toward_the_clean_exit() {
     );
     let trace = loop_scenario(source)
         .offer("fail", failing_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     let out = trace.text();
     assert_eq!(
@@ -45,7 +45,7 @@ fn a_failing_bound_tool_counts_toward_the_clean_exit() {
 
 #[test]
 fn a_raising_adhoc_handler_in_a_batch_stops_later_calls_and_leaves_messages_uncommitted() {
-    let gateway = ScriptedChat::new(vec![calls(&[
+    let scripted = ScriptedChat::new(vec![calls(&[
         ("c1", "grab", "{\"value\":\"a\"}"),
         ("c2", "grab", "{\"value\":\"b\"}"),
         ("c3", "grab", "{\"value\":\"c\"}"),
@@ -63,7 +63,7 @@ fn a_raising_adhoc_handler_in_a_batch_stops_later_calls_and_leaves_messages_unco
          return tostring(ok) .. '|' .. tostring(err == own) .. '|' .. count \
          .. '|' .. #messages .. '|' .. messages[1].role",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "false|true|2|1|user");
     assert!(
         trace
@@ -74,7 +74,7 @@ fn a_raising_adhoc_handler_in_a_batch_stops_later_calls_and_leaves_messages_unco
         tool_result_lines(&trace),
         vec!["Only: tool_result id=c1 alias=grab trust=Trusted content=grabbed a".to_owned()]
     );
-    assert_eq!(gateway.call_count(), 1, "no round follows the raise");
+    assert_eq!(scripted.call_count(), 1, "no round follows the raise");
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn a_dropped_model_issued_call_raises_canceled_at_the_loop_call_site() {
 
 #[test]
 fn an_adhoc_tools_first_return_value_is_its_text_and_nil_is_empty() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[
             ("c1", "none", "{}"),
             ("c2", "num", "{}"),
@@ -122,13 +122,13 @@ fn an_adhoc_tools_first_return_value_is_its_text_and_nil_is_empty() {
          models.loop()
          return '[' .. messages[3].content .. ']|' .. messages[4].content .. '|' .. messages[5].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "[]|42|first");
 }
 
 #[test]
 fn an_adhoc_tool_canceled_mid_handler_reports_no_failed_tool_call() {
-    let gateway = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
+    let scripted = ScriptedChat::new(vec![calls(&[("call_1", "grab", "{\"value\":\"hi\"}")])]);
     let source = one_section(
         "tools.offer(tools.adhoc({ name = 'grab', description = 'Grab a value', parameters = { value = 'string' } }, function(args)
            while true do end
@@ -137,8 +137,8 @@ fn an_adhoc_tool_canceled_mid_handler_reports_no_failed_tool_call() {
          models.loop()
          return 'unreachable'",
     );
-    let mut driving = loop_scenario(source).chat(&gateway).start();
-    while gateway.call_count() == 0 {
+    let mut driving = loop_scenario(source).chat(&scripted).start();
+    while scripted.call_count() == 0 {
         assert!(driving.step(), "the run reaches its first round");
     }
     driving.cancel();
@@ -153,7 +153,7 @@ fn an_adhoc_tool_canceled_mid_handler_reports_no_failed_tool_call() {
 
 #[test]
 fn the_scheduler_reports_the_whole_trace_of_a_bound_round_an_adhoc_round_and_a_reply() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", "{\"value\":\"a\"}")]),
         calls(&[("call_2", "grab", "{\"value\":\"b\"}")]),
         text("done"),
@@ -170,7 +170,7 @@ fn the_scheduler_reports_the_whole_trace_of_a_bound_round_an_adhoc_round_and_a_r
     );
     let trace = loop_scenario(source.build())
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "done");
     let lines: Vec<String> = trace

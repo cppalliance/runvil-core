@@ -1,5 +1,5 @@
 //! The serial sans-IO driver over `Run`, and the properties it makes
-//! testable without a runtime or a gateway: a literal prompt that issues no
+//! testable without a runtime or a scripted model: a literal prompt that issues no
 //! effect, a three-arm fanout whose answers arrive in reverse order,
 //! make_determinism_error (two runs under the same params and answers produce
 //! identical effects, events, provenances, and `sys.id`s), the

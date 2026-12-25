@@ -223,24 +223,22 @@ fn signed_turn_becomes_the_next_request_without_losing_the_empty_reasoning() {
     let mut history = vec![Message::user("Which version do we ship?")];
     history.extend(turn.exchange(vec![result]).expect("complete"));
     let next = InferenceRequest::new(
-        ModelId::gateway("claude").expect("id"),
+        ModelId::new("test", "claude").expect("id"),
         history,
         vec![],
         crate::InferenceOptions::default(),
     )
     .expect("next turn");
-    assert_eq!(json!(next)["messages"][1], wire["output"][0]);
+    assert_eq!(json!(next.messages())[1], wire["output"][0]);
     assert_eq!(
-        json!(next)["messages"][2],
+        json!(next.messages())[2],
         json!({
             "role":"tool","blocks":[{"type":"tool_result","call_id":"toolu_7","is_error":false,
                 "content":[{"type":"text","text":"1.4.0"}]}]
         })
     );
-    assert_eq!(
-        serde_json::from_value::<InferenceRequest>(json!(next)).expect("next request"),
-        next
-    );
+    let decoded: Vec<Message> = serde_json::from_value(json!(next.messages())).unwrap();
+    assert_eq!(decoded, next.messages());
 }
 
 #[test]

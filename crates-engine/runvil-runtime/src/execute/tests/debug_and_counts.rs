@@ -33,8 +33,8 @@ fn debugged(source: String) -> Scenario {
 
 #[test]
 fn debug_capture_receives_request_and_response_when_set() {
-    let gateway = ScriptedChat::new(vec![text("hello from the mock")]);
-    let trace = debugged(ask_the_model()).chat(&gateway).run();
+    let scripted = ScriptedChat::new(vec![text("hello from the mock")]);
+    let trace = debugged(ask_the_model()).chat(&scripted).run();
 
     assert_eq!(trace.text(), "hello from the mock");
     let captures = trace.captures();
@@ -45,7 +45,7 @@ fn debug_capture_receives_request_and_response_when_set() {
     );
     assert_eq!(captures[0].section, "Only");
     assert_eq!(captures[0].turn, 1);
-    let round = gateway.last_request().expect("infer must reach the model");
+    let round = scripted.last_request().expect("infer must reach the model");
     assert_eq!(round.model.name(), "claude-sonnet-4-6");
     assert!(!round.messages.is_empty());
     // A scripted completion carries no raw exchange, so both bodies are
@@ -74,7 +74,7 @@ fn debug_capture_receives_request_and_response_when_set() {
 fn nested_model_infer_capture_reaches_the_debug_sink() {
     // A nested infer called from Lua must route its request/response
     // capture to the run's owned debug sink instead of dropping it.
-    let gateway = ScriptedChat::new(vec![text("final answer")]);
+    let scripted = ScriptedChat::new(vec![text("final answer")]);
     let source = PromptSource::new()
         .section(
             "Only",
@@ -82,7 +82,7 @@ fn nested_model_infer_capture_reaches_the_debug_sink() {
          return text",
         )
         .build();
-    let trace = debugged(source).chat(&gateway).run();
+    let trace = debugged(source).chat(&scripted).run();
     assert_eq!(trace.text(), "final answer");
 
     let captures = trace.captures();
@@ -109,7 +109,7 @@ fn fanout_arm_debug_events_reach_the_run_sink() {
     // The arm's debug side channel: the fanout's run-context fork keeps
     // the run's own debug sink, so an arm's model-turn events land on the
     // run's sink under the worker's section name.
-    let gateway = ScriptedChat::new(vec![text("arm reply")]);
+    let scripted = ScriptedChat::new(vec![text("arm reply")]);
     let source = arm_fanout()
         .prose(
             "### Worker",
@@ -120,7 +120,7 @@ fn fanout_arm_debug_events_reach_the_run_sink() {
          ```",
         )
         .build();
-    let trace = debugged(source).chat(&gateway).run();
+    let trace = debugged(source).chat(&scripted).run();
     assert_eq!(trace.text(), "arm reply");
 
     let captures = trace.captures();
@@ -144,14 +144,14 @@ fn fanout_arm_debug_events_reach_the_run_sink() {
 
 #[test]
 fn debug_capture_none_changes_nothing() {
-    let gateway = ScriptedChat::new(vec![text("hello from the mock")]);
-    let trace = Scenario::new(ask_the_model()).bound().chat(&gateway).run();
+    let scripted = ScriptedChat::new(vec![text("hello from the mock")]);
+    let trace = Scenario::new(ask_the_model()).bound().chat(&scripted).run();
     assert_eq!(trace.text(), "hello from the mock");
 }
 
 #[test]
 fn debug_capture_emits_request_and_response_for_empty_reply_in_models_loop() {
-    let gateway = ScriptedChat::new(vec![text_finish("", "length")]);
+    let scripted = ScriptedChat::new(vec![text_finish("", "length")]);
     let source = one_section(
         "messages:user('diagnose me')
          models.loop()
@@ -159,7 +159,7 @@ fn debug_capture_emits_request_and_response_for_empty_reply_in_models_loop() {
     );
     let trace = loop_scenario(source)
         .params(|ctx| ctx.with_report_debug(true))
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.error().code, ErrorCode::EmptyReply);
     let captures = trace.captures();
@@ -193,8 +193,8 @@ fn debug_capture_emits_request_and_response_for_empty_reply_in_models_loop() {
 
 #[test]
 fn debug_capture_emits_request_and_response_for_failed_infer_round() {
-    let gateway = ScriptedChat::new(vec![fail(ErrorCode::Unavailable, 503, "overloaded")]);
-    let trace = debugged(ask_the_model()).chat(&gateway).run();
+    let scripted = ScriptedChat::new(vec![fail(ErrorCode::Unavailable, 503, "overloaded")]);
+    let trace = debugged(ask_the_model()).chat(&scripted).run();
     assert_eq!(trace.error().code, ErrorCode::Unavailable);
     let captures = trace.captures();
     assert_eq!(
@@ -247,7 +247,7 @@ fn tool_calls_count_increments_even_when_tool_errors() {
     // `tools.stats` records exactly one call even though the tool errors
     // (the count is incremented before dispatch). The tool's own failure is
     // the call's error result, so the loop continues to the terminal reply.
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_x", "echo", "{\"value\":\"x\"}")]),
         text("final answer"),
     ]);
@@ -259,7 +259,7 @@ fn tool_calls_count_increments_even_when_tool_errors() {
     );
     let trace = loop_scenario(source)
         .offer("echo", failing_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
@@ -291,7 +291,7 @@ fn before_the_freeze_a_dynamically_offered_tool_counts_from_zero_and_packs_holds
 
 #[test]
 fn a_model_call_a_script_call_and_an_adhoc_tool_each_count_under_the_id() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[
             ("call_1", "echo", r#"{"value":"model"}"#),
             ("call_2", "grab", r#"{"value":"local"}"#),
@@ -310,7 +310,7 @@ fn a_model_call_a_script_call_and_an_adhoc_tool_each_count_under_the_id() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
@@ -323,7 +323,7 @@ fn a_model_call_a_script_call_and_an_adhoc_tool_each_count_under_the_id() {
 
 #[test]
 fn an_adhoc_tool_defined_after_the_render_has_no_seeded_count() {
-    let gateway = ScriptedChat::new(vec![text("rendered")]);
+    let scripted = ScriptedChat::new(vec![text("rendered")]);
     let source = one_section(
         "local grab = tools.adhoc({ name = 'grab', description = 'Grab' }, function() return 'got' end)
          tools.offer(tools.packs.get('adhoc'))
@@ -339,7 +339,7 @@ fn an_adhoc_tool_defined_after_the_render_has_no_seeded_count() {
          assert(tools.stats.tools['adhoc/grab'] == 1, 'grab counts once')
          return 'ok'",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "ok");
 }
 
@@ -432,7 +432,7 @@ fn tool_offered_after_first_tool_call_is_seeded_immediately_in_tools_stats() {
 fn handle_infer_returns_text_without_touching_reply_or_sys() {
     // The one infer shape: `models.infer(handle, prompt)` returns the round's text and never
     // sets `reply` or `sys.reply_finish_reason`.
-    let gateway = ScriptedChat::new(vec![text("pong")]);
+    let scripted = ScriptedChat::new(vec![text("pong")]);
     let source = PromptSource::new()
         .section(
             "Only",
@@ -445,11 +445,11 @@ fn handle_infer_returns_text_without_touching_reply_or_sys() {
          return text",
         )
         .build();
-    let trace = Scenario::new(source).bound().chat(&gateway).run();
+    let trace = Scenario::new(source).bound().chat(&scripted).run();
     assert_eq!(trace.text(), "pong");
-    let body = gateway
+    let body = scripted
         .last_request()
-        .expect("infer must reach the gateway");
+        .expect("infer must reach the scripted model");
     assert!(
         body.tools.is_empty(),
         "handle-form infer advertises no tools: {body:?}"

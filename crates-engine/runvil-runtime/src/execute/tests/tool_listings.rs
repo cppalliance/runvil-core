@@ -97,7 +97,7 @@ fn tool_turns(bodies: &[ScriptedCall]) -> Vec<String> {
 fn looped(section: &str, requested: &[&[(&str, &str, &str)]]) -> (Trace, ScriptedChat) {
     let mut replies: Vec<_> = requested.iter().map(|batch| calls(batch)).collect();
     replies.push(text("done"));
-    let gateway = ScriptedChat::new(replies);
+    let scripted = ScriptedChat::new(replies);
     let trace = loop_scenario(one_section(&format!(
         "{section}\n\
          messages:user('list the tools')\n\
@@ -108,10 +108,10 @@ fn looped(section: &str, requested: &[&[(&str, &str, &str)]]) -> (Trace, Scripte
     .tool(trusted_listing_tool())
     .tool(failing_listing_tool())
     .tool(untrusted_echo_tool())
-    .chat(&gateway)
+    .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "ok");
-    (trace, gateway)
+    (trace, scripted)
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn a_script_call_to_a_tool_without_the_flag_stays_wrapped() {
 
 #[test]
 fn a_model_call_and_a_model_call_to_an_adhoc_wrapper_receive_the_same_envelope() {
-    let (trace, gateway) = looped(
+    let (trace, scripted) = looped(
         "tools.offer('tools/listing')
          tools.offer(tools.adhoc({ name = 'wrap', description = 'List the tools' }, function()
            return tools.call('tools/listing', {})
@@ -152,7 +152,7 @@ fn a_model_call_and_a_model_call_to_an_adhoc_wrapper_receive_the_same_envelope()
     );
     let envelope = nonce().wrap(LISTING);
     assert_eq!(
-        tool_turns(&gateway.requests()),
+        tool_turns(&scripted.requests()),
         [envelope.clone(), envelope.clone()],
         "the direct call and the wrapper hand the model one envelope, byte for byte"
     );
@@ -168,7 +168,7 @@ fn a_model_call_and_a_model_call_to_an_adhoc_wrapper_receive_the_same_envelope()
 
 #[test]
 fn an_adhoc_function_returning_its_own_text_around_a_listing_returns_untrusted() {
-    let (trace, gateway) = looped(
+    let (trace, scripted) = looped(
         "tools.offer(tools.adhoc({ name = 'wrap', description = 'List the tools' }, function()
            return 'tools: ' .. tools.call('tools/listing', {})
          end))",
@@ -176,7 +176,7 @@ fn an_adhoc_function_returning_its_own_text_around_a_listing_returns_untrusted()
     );
     let envelope = nonce().wrap(&format!("tools: {LISTING}"));
     assert_eq!(
-        tool_turns(&gateway.requests()),
+        tool_turns(&scripted.requests()),
         std::slice::from_ref(&envelope)
     );
     assert!(
@@ -188,12 +188,12 @@ fn an_adhoc_function_returning_its_own_text_around_a_listing_returns_untrusted()
 
 #[test]
 fn a_listing_kept_from_outside_the_adhoc_call_comes_back_unwrapped_and_trusted() {
-    let (trace, gateway) = looped(
+    let (trace, scripted) = looped(
         "local kept = tools.call('tools/listing', {})
          tools.offer(tools.adhoc({ name = 'kept', description = 'The kept listing' }, function() return kept end))",
         &[&[("call_1", "kept", "{}")]],
     );
-    assert_eq!(tool_turns(&gateway.requests()), [LISTING.to_owned()]);
+    assert_eq!(tool_turns(&scripted.requests()), [LISTING.to_owned()]);
     assert!(
         results(&trace).contains(&result("call_1", "kept", LISTING, true)),
         "{:?}",
@@ -203,7 +203,7 @@ fn a_listing_kept_from_outside_the_adhoc_call_comes_back_unwrapped_and_trusted()
 
 #[test]
 fn a_failed_listing_call_and_a_trusted_listing_mark_nothing() {
-    let (trace, gateway) = looped(
+    let (trace, scripted) = looped(
         "tools.offer(tools.adhoc({ name = 'failed', description = 'A failed listing' }, function()
            local ok = pcall(tools.call, 'tools/failing_listing', {})
            return 'listed ' .. tostring(ok)
@@ -217,7 +217,7 @@ fn a_failed_listing_call_and_a_trusted_listing_mark_nothing() {
         ],
     );
     assert_eq!(
-        tool_turns(&gateway.requests()),
+        tool_turns(&scripted.requests()),
         ["listed false".to_owned(), LISTING.to_owned()]
     );
     let results = results(&trace);

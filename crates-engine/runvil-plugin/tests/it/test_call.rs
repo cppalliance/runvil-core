@@ -117,7 +117,7 @@ fn a_test_call_with_a_caller_lends_that_caller() {
     assert_eq!(cx.model(), None);
 
     let model = ModelInfo::new(
-        ModelId::gateway("fast").expect("a valid model id"),
+        ModelId::new("test", "fast").expect("a valid model id"),
         "A fast model",
         NonZeroU32::new(4_096).expect("a non-zero context window"),
         ThinkingMode::Never,

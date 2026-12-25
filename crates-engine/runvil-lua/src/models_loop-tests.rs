@@ -47,7 +47,7 @@ fn handle(lua: &Lua) -> Value {
     let binding = ModelBinding::new(
         "fast",
         "a test model",
-        ModelId::gateway("m1").expect("a static model id is valid"),
+        ModelId::new("test", "m1").expect("a static model id is valid"),
         ModelInvocation::new(),
         std::num::NonZeroU32::MIN,
     );

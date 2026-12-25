@@ -91,7 +91,7 @@ pub fn greet(source: &str) -> Result<String, Box<dyn Error>> {
     );
     let catalog = ToolCatalog::new([shout])?;
     let model = ModelInfo::new(
-        ModelId::gateway("canned")?,
+        ModelId::new("test", "canned")?,
         "Always replies hi there",
         NonZeroU32::new(8_192).ok_or("a context window is never zero")?,
         ThinkingMode::Never,

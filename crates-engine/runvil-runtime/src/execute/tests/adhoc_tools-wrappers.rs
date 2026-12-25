@@ -17,7 +17,7 @@ const WRAPPER: &str = "local t = tools.get('tools/untrusted_echo')
 /// One loop over a section that runs `offer`, in which the model calls
 /// `name` with `value = 'hi'` and then replies.
 fn called(offer: &str, name: &str) -> (Trace, Vec<ScriptedCall>) {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", name, r#"{"value":"hi"}"#)]),
         text("done"),
     ]);
@@ -29,10 +29,10 @@ fn called(offer: &str, name: &str) -> (Trace, Vec<ScriptedCall>) {
     ));
     let trace = loop_scenario(source)
         .offer("untrusted_echo", untrusted_echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "ok");
-    (trace, gateway.requests())
+    (trace, scripted.requests())
 }
 
 #[test]

@@ -60,28 +60,28 @@ fn looped(
 ) -> (RigTrace, ScriptedChat) {
     let mut replies: Vec<_> = requested.iter().map(|batch| calls(batch)).collect();
     replies.push(text("done"));
-    let gateway = ScriptedChat::new(replies);
+    let scripted = ScriptedChat::new(replies);
     let mut scenario = loop_scenario(one_section(section))
         .tool(echo_tool())
         .tool(scoped_tool("lookup", "Look up a value.").0);
     for tool in extra {
         scenario = scenario.tool(tool);
     }
-    let rig = Rig::run(scenario.chat(&gateway));
-    (rig, gateway)
+    let rig = Rig::run(scenario.chat(&scripted));
+    (rig, scripted)
 }
 
 /// The run of a section that makes [`OFFERS`], then loops to its closing
 /// text, answered with each of `requested`.
 fn discovering(requested: &[&[(&str, &str, &str)]]) -> (RigTrace, ScriptedChat) {
-    let (rig, gateway) = looped(&format!("{OFFERS}\n{LOOP_TO_TEXT}"), Vec::new(), requested);
+    let (rig, scripted) = looped(&format!("{OFFERS}\n{LOOP_TO_TEXT}"), Vec::new(), requested);
     assert_eq!(rig.trace().text(), "done", "the loop runs to its close");
-    (rig, gateway)
+    (rig, scripted)
 }
 
 /// The content of every `tool` turn the closing round sent, in order.
-fn tool_turns(gateway: &ScriptedChat) -> Vec<String> {
-    gateway.last_tool_contents()
+fn tool_turns(scripted: &ScriptedChat) -> Vec<String> {
+    scripted.last_tool_contents()
 }
 
 /// Every `ToolResult` as `<call id> <alias>=<tool> <vendor> <trust>`, `-`
@@ -137,7 +137,7 @@ fn model_call(id: &str, alias: &str, value: &str) -> EffectRecord {
 
 #[test]
 fn a_section_that_offers_dynamically_lists_searches_and_calls_through_the_discovery_tools() {
-    let (rig, gateway) = discovering(&[
+    let (rig, scripted) = discovering(&[
         &[("call_1", "GetDynamicTools", "{}")],
         &[("call_2", "GetDynamicTools", r#"{"pattern":"look"}"#)],
         &[(
@@ -147,21 +147,21 @@ fn a_section_that_offers_dynamically_lists_searches_and_calls_through_the_discov
         )],
         &[("call_4", "CallDynamicTool", r#"{"toolName":"nope"}"#)],
     ]);
-    for body in gateway.requests() {
+    for body in scripted.requests() {
         assert_eq!(
             body.tool_names(),
             ADVERTISED,
             "every round sends the same tools"
         );
     }
-    let search = &gateway.requests()[0].tools[1];
+    let search = &scripted.requests()[0].tools[1];
     assert!(
         search.description().ends_with(" (grab, tools_lookup)"),
         "the search tool names every Dynamic Set tool: {}",
         search.description()
     );
     assert_eq!(
-        tool_turns(&gateway),
+        tool_turns(&scripted),
         [
             nonce().wrap(&format!("[{LOOKUP},{GRAB}]")),
             nonce().wrap(&format!("[{LOOKUP}]")),
@@ -179,7 +179,7 @@ fn a_section_that_offers_dynamically_lists_searches_and_calls_through_the_discov
 
 #[test]
 fn get_dynamic_tools_searches_by_pattern_and_looks_up_by_name_ignoring_namespace() {
-    let (_, gateway) = discovering(&[
+    let (_, scripted) = discovering(&[
         &[("call_1", "GetDynamicTools", r#"{"pattern":"(?i)LOOK"}"#)],
         &[(
             "call_2",
@@ -195,7 +195,7 @@ fn get_dynamic_tools_searches_by_pattern_and_looks_up_by_name_ignoring_namespace
     let found =
         format!(r#"{{"tool":"grab","description":"Grab a value","inputSchema":{VALUE_SCHEMA}}}"#);
     assert_eq!(
-        tool_turns(&gateway),
+        tool_turns(&scripted),
         [
             nonce().wrap(&format!("[{LOOKUP}]")),
             nonce().wrap(&found),
@@ -215,7 +215,7 @@ fn a_search_cuts_only_a_description_past_two_hundred_characters_and_a_lookup_kee
         })
         .description(description)
     };
-    let (rig, gateway) = looped(
+    let (rig, scripted) = looped(
         &format!(
             "tools.offer_dynamic('tools/exact')\n\
              tools.offer_dynamic('tools/long')\n\
@@ -232,7 +232,7 @@ fn a_search_cuts_only_a_description_past_two_hundred_characters_and_a_lookup_kee
     );
     assert_eq!(rig.trace().text(), "done");
     assert_eq!(
-        tool_turns(&gateway),
+        tool_turns(&scripted),
         [
             nonce().wrap(&format!(
                 r#"[{{"tool":"tools_exact","description":"{exact}"}},{{"tool":"tools_long","description":"{exact}... [truncated]"}}]"#
@@ -247,9 +247,9 @@ fn a_search_cuts_only_a_description_past_two_hundred_characters_and_a_lookup_kee
 #[test]
 fn a_pattern_of_exactly_two_hundred_fifty_six_multibyte_characters_is_searched_not_refused() {
     let args = format!(r#"{{"pattern":"{}"}}"#, "é".repeat(256));
-    let (_, gateway) = discovering(&[&[("call_1", "GetDynamicTools", args.as_str())]]);
+    let (_, scripted) = discovering(&[&[("call_1", "GetDynamicTools", args.as_str())]]);
     assert_eq!(
-        tool_turns(&gateway),
+        tool_turns(&scripted),
         [nonce().wrap("[]")],
         "the limit counts characters and admits a pattern at it"
     );
@@ -257,7 +257,7 @@ fn a_pattern_of_exactly_two_hundred_fifty_six_multibyte_characters_is_searched_n
 
 #[test]
 fn call_dynamic_tool_runs_a_catalog_or_adhoc_dynamic_tool_under_its_own_call_id() {
-    let (rig, gateway) = discovering(&[
+    let (rig, scripted) = discovering(&[
         &[(
             "call_1",
             "CallDynamicTool",
@@ -269,7 +269,7 @@ fn call_dynamic_tool_runs_a_catalog_or_adhoc_dynamic_tool_under_its_own_call_id(
             r#"{"toolName":"grab","arguments":{"value":"y"}}"#,
         )],
     ]);
-    assert_eq!(tool_turns(&gateway), ["called lookup with x", "grabbed y"]);
+    assert_eq!(tool_turns(&scripted), ["called lookup with x", "grabbed y"]);
     assert_eq!(
         issued_calls(&rig),
         [model_call("tools/lookup", "tools_lookup", "x")],
@@ -306,7 +306,7 @@ fn call_dynamic_tool_without_arguments_calls_its_target_with_an_empty_object() {
 
 #[test]
 fn a_batch_that_holds_discovery_calls_answers_every_call_in_the_models_order() {
-    let (rig, gateway) = discovering(&[&[
+    let (rig, scripted) = discovering(&[&[
         ("call_1", "tools_echo", r#"{"value":"a"}"#),
         ("call_2", "GetDynamicTools", r#"{"pattern":"grab"}"#),
         (
@@ -317,7 +317,7 @@ fn a_batch_that_holds_discovery_calls_answers_every_call_in_the_models_order() {
         ("call_4", "tools_echo", r#"{"value":"b"}"#),
     ]]);
     assert_eq!(
-        tool_turns(&gateway),
+        tool_turns(&scripted),
         [
             "echoed: a".to_owned(),
             nonce().wrap(&format!("[{GRAB}]")),

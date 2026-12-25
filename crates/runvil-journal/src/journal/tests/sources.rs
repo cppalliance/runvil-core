@@ -21,9 +21,7 @@ const GRAPH: [(&str, &str); 4] = [
 ];
 
 fn options(session: &Session) -> RunSetup {
-    session
-        .setup(Arc::new(OfflineBroker), Arc::new(NoTimer))
-        .unwrap()
+    session.setup(Arc::new(OfflineBroker), Arc::new(NoTimer))
 }
 
 #[tokio::test]

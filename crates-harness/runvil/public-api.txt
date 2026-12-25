@@ -244,7 +244,7 @@ derives runvil::model::Effort: Clone, Debug, Deserialize, Eq, PartialEq, Seriali
 derives runvil::model::Executor: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::Image: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::InferenceOptions: Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize
-derives runvil::model::InferenceRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil::model::InferenceRequest: Clone, Debug, Eq, PartialEq
 derives runvil::model::InferenceResponse: Clone, Debug, Deserialize, PartialEq, Serialize
 derives runvil::model::Message: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::ModelBinding: Clone, Debug, Eq, PartialEq
@@ -403,7 +403,6 @@ pub const fn runvil::plugin::PackInfo::new(fqn: &'static str) -> runvil::plugin:
 pub const fn runvil::plugin::PackInfo::prelude(self, prelude: &'static str) -> runvil::plugin::PackInfo
 pub const fn runvil::vfs::Access::id(&self) -> runvil::vfs::ExecId
 pub const runvil::Timestamp::UNIX_EPOCH: runvil::Timestamp
-pub const runvil::model::ModelId::GATEWAY: &'static str
 pub const runvil::model::ModelKind::ALL: [runvil::model::ModelKind; 7]
 pub const runvil::model::ModelRole::ALL: [runvil::model::ModelRole; 5]
 pub const runvil::model::Role::ALL: &'static [runvil::model::Role]
@@ -601,7 +600,6 @@ pub fn runvil::harness::PromptSet::rescan(&self) -> alloc::vec::Vec<runvil::Erro
 pub fn runvil::harness::RecordKind::parse(text: &str) -> core::option::Option<Self>
 pub fn runvil::harness::RunHandle::new_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
 pub fn runvil::harness::RunHistory::answer(&self, answer: &runvil::effect::EffectAnswer, file: core::option::Option<&core::result::Result<runvil::vfs::VfsOutcome, runvil::vfs::VfsError>>) -> core::result::Result<(), runvil::Error>
-pub fn runvil::harness::RunHistory::bind<'a>(&'a self, model: &'a runvil::model::ModelId) -> runvil::BoxFuture<'a, ()>
 pub fn runvil::harness::RunHistory::cancel_at(&self, _point: runvil::harness::StopAt, canceled: bool) -> bool { .. }
 pub fn runvil::harness::RunHistory::effect(&self, effect: &runvil::effect::Effect) -> core::result::Result<(), runvil::Error>
 pub fn runvil::harness::RunHistory::inbox(&self, _after: u64) { .. }
@@ -725,7 +723,6 @@ pub fn runvil::model::ModelCatalog::empty() -> Self
 pub fn runvil::model::ModelCatalog::get(&self, id: &runvil::model::ModelId) -> core::option::Option<&runvil::model::ModelInfo>
 pub fn runvil::model::ModelCatalog::models(&self) -> &[runvil::model::ModelInfo]
 pub fn runvil::model::ModelCatalog::new(models: impl core::iter::traits::collect::IntoIterator<Item = runvil::model::ModelInfo>) -> core::result::Result<runvil::model::ModelCatalog, runvil::Error>
-pub fn runvil::model::ModelId::gateway(name: impl core::convert::Into<alloc::string::String>) -> core::result::Result<runvil::model::ModelId, runvil::Error>
 pub fn runvil::model::ModelId::name(&self) -> &str
 pub fn runvil::model::ModelId::new(server: impl core::convert::Into<alloc::string::String>, name: impl core::convert::Into<alloc::string::String>) -> core::result::Result<runvil::model::ModelId, runvil::Error>
 pub fn runvil::model::ModelId::server(&self) -> &str

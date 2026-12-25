@@ -58,7 +58,7 @@ impl InferenceBroker for Gate {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         Box::pin(async {
             ModelCatalog::new([ModelInfo::new(
-                ModelId::gateway("stub")?,
+                ModelId::new("test", "stub")?,
                 "stub",
                 None,
                 ThinkingMode::Never,
@@ -104,7 +104,7 @@ fn harness(session: &Session, gate: &Arc<Gate>, script: &str) -> Result<Harness,
     let setup = if session.recorded_models()?.is_some() {
         session.setup_deferred(Arc::new(Resolver(gate.clone())), gate.clone())?
     } else {
-        session.setup(gate.clone(), gate.clone())?
+        session.setup(gate.clone(), gate.clone())
     }
     .has_user(true);
     Ok(Harness::new(host, prompt, setup))

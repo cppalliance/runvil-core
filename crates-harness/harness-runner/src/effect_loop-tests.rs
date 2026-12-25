@@ -214,7 +214,6 @@ struct History {
     details: Mutex<Vec<Value>>,
     outcomes: Mutex<Vec<Result<VfsOutcome, VfsError>>>,
     waits: Mutex<Vec<Option<usize>>>,
-    bound: Mutex<Vec<ModelId>>,
     prepared: Mutex<Vec<String>>,
     unread: Mutex<Option<Vec<String>>>,
 }
@@ -314,10 +313,6 @@ impl RunHistory for History {
             self.waits.lock().unwrap().push(at);
             tokio::task::yield_now().await;
         })
-    }
-
-    fn bind<'a>(&'a self, model: &'a ModelId) -> BoxFuture<'a, ()> {
-        Box::pin(async move { self.bound.lock().unwrap().push(model.clone()) })
     }
 
     fn unread(&self, texts: &[String]) {
@@ -648,7 +643,6 @@ impl LiveServices for Resolver {
     ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
         self.lookups.lock().unwrap().push(model.clone());
         assert_eq!(self.history.waits.lock().unwrap().last(), Some(&None));
-        assert_eq!(self.history.bound.lock().unwrap().last(), Some(model));
         Box::pin(async move {
             match &self.lookup {
                 Lookup::Return => Ok(self.broker.clone() as Arc<dyn InferenceBroker>),
@@ -669,7 +663,12 @@ impl LiveServices for Resolver {
 impl Resolver {
     fn new(replay: Replay, lookup: Lookup) -> Arc<Self> {
         let saved = ModelInfo::new(archived_model(), "saved", None, None);
-        let first = ModelInfo::new(ModelId::gateway("same-name").unwrap(), "first", None, None);
+        let first = ModelInfo::new(
+            ModelId::new("test", "same-name").unwrap(),
+            "first",
+            None,
+            None,
+        );
         Arc::new(Self {
             history: Arc::new(History {
                 saved: Some((
@@ -700,7 +699,6 @@ impl Resolver {
     }
 
     fn assert_idle(&self) {
-        assert!(self.history.bound.lock().unwrap().is_empty());
         assert!(self.lookups.lock().unwrap().is_empty());
         assert!(self.broker.calls.lock().unwrap().is_empty());
     }
@@ -754,7 +752,7 @@ async fn a_divergent_request_stops_before_resolution() {
 }
 
 #[tokio::test]
-async fn live_dispatch_waits_then_binds_and_resolves_the_exact_archived_model() {
+async fn live_dispatch_waits_then_resolves_the_exact_archived_model() {
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
     let mut run = std::pin::pin!(resolver.harness().run());
     assert!(run.as_mut().now_or_never().is_none());
@@ -762,7 +760,6 @@ async fn live_dispatch_waits_then_binds_and_resolves_the_exact_archived_model() 
     resolver.assert_idle();
     let report = run.await.unwrap();
     assert_eq!(report.result.unwrap(), "live reply");
-    assert_eq!(*resolver.history.bound.lock().unwrap(), [archived_model()]);
     assert_eq!(*resolver.lookups.lock().unwrap(), [archived_model()]);
     assert_eq!(*resolver.broker.calls.lock().unwrap(), [archived_model()]);
 }

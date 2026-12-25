@@ -20,7 +20,7 @@ type Lent = (String, String, Vec<ToolInfo>, bool, bool);
 
 fn model() -> ModelInfo {
     ModelInfo::new(
-        ModelId::gateway("m").expect("a valid model id"),
+        ModelId::new("test", "m").expect("a valid model id"),
         "The round's model",
         NonZeroU32::new(4096).expect("a non-zero context window"),
         ThinkingMode::Never,
@@ -93,7 +93,7 @@ fn a_render_is_lent_the_entry_the_model_as_sorted_json_and_the_tools_as_the_cata
     assert_eq!(entry, "0.1");
     assert_eq!(
         model_text,
-        r#"{"context":4096,"description":"The round's model","name":"m","provider":"acme","server":"gateway","thinking":"never"}"#
+        r#"{"context":4096,"description":"The round's model","name":"m","provider":"acme","server":"test","thinking":"never"}"#
     );
     assert_eq!(
         tools,

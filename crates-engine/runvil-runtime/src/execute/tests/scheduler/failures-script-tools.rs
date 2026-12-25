@@ -181,7 +181,7 @@ fn structured_binding_resumes_as_decoded_json_and_rejects_invalid_or_untrusted_j
 
 #[test]
 fn a_script_tools_call_before_infer_keeps_the_model_install_and_sets_sys_model() {
-    let gateway = ScriptedChat::new(vec![text("prose answer")]);
+    let scripted = ScriptedChat::new(vec![text("prose answer")]);
     let md = PromptSource::new()
         .prose(
             "Only",
@@ -192,7 +192,7 @@ fn a_script_tools_call_before_infer_keeps_the_model_install_and_sets_sys_model()
         .build();
     let trace = scheduler_scenario(md)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "prose answer");
 

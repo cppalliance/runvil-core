@@ -14,7 +14,7 @@ use crate::execute::tests::fixtures::echo_tool;
 
 #[test]
 fn models_stop_is_nil_outside_and_inside_models_loop() {
-    let gateway = ScriptedChat::new(vec![calls(&[("c1", "probe", "{}")]), text("done")]);
+    let scripted = ScriptedChat::new(vec![calls(&[("c1", "probe", "{}")]), text("done")]);
     let source = one_section(
         "assert(models.stop == nil, 'models.stop must not exist before loop')
          local inside_is_nil = false
@@ -30,14 +30,14 @@ fn models_stop_is_nil_outside_and_inside_models_loop() {
          assert(r == nil and models.stop == nil)
          return tostring(inside_is_nil) .. '|' .. messages[#messages].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "true|done");
 }
 
 #[test]
 fn single_shot_stop_tool_exits_in_one_round_and_returns_accepted_value_or_nil() {
     // String return value: returned from models.loop() and stored in Role::Tool.
-    let gateway = ScriptedChat::new(vec![calls(&[(
+    let scripted = ScriptedChat::new(vec![calls(&[(
         "c1",
         "set_intake",
         r#"{"summary":"ready"}"#,
@@ -67,9 +67,9 @@ fn single_shot_stop_tool_exits_in_one_round_and_returns_accepted_value_or_nil() 
              return val .. '|' .. #messages",
         )
         .build();
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "recorded:ready|3");
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 
     // Bare `return` -> wire content `""`, `models.loop()` returns `nil`.
     let bare_gw = ScriptedChat::new(vec![calls(&[("c1", "finish", "{}")])]);
@@ -113,7 +113,7 @@ fn single_shot_stop_tool_exits_in_one_round_and_returns_accepted_value_or_nil() 
 
 #[test]
 fn conditional_stop_rejection_via_nil_reason_and_false_reason_continues_until_accepted() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "finish", "{}")]),
         calls(&[("c2", "finish", "{}")]),
         calls(&[("c3", "finish", "{}")]),
@@ -146,12 +146,12 @@ fn conditional_stop_rejection_via_nil_reason_and_false_reason_continues_until_ac
          assert(r3 == 'all searches done' and why3 == nil)
          return out .. '|' .. #messages .. '|' .. messages[3].content .. '|' .. messages[5].content .. '|' .. messages[7].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "all searches done|7|need 3 searches|still need 1 search|all searches done"
     );
-    assert_eq!(gateway.call_count(), 3);
+    assert_eq!(scripted.call_count(), 3);
 
     // Returning `false` with no reason string raises a clear Lua runtime error.
     let bad_gw = ScriptedChat::new(vec![calls(&[("c1", "finish", "{}")])]);
@@ -181,7 +181,7 @@ fn conditional_stop_rejection_via_nil_reason_and_false_reason_continues_until_ac
 
 #[test]
 fn invalid_schema_args_on_stop_tool_skip_handler_and_stop_on_valid_retry() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "set_intake", r#"{"count":"not-an-int"}"#)]),
         calls(&[("c2", "set_intake", r#"{"count":7}"#)]),
     ]);
@@ -200,11 +200,11 @@ fn invalid_schema_args_on_stop_tool_skip_handler_and_stop_on_valid_retry() {
          local res = models.loop()
          return runs .. '|' .. res .. '|' .. #messages .. '|' .. messages[5].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "1|count=7|5|count=7");
-    assert_eq!(gateway.call_count(), 2);
+    assert_eq!(scripted.call_count(), 2);
     assert!(
-        gateway.requests()[1].tool_contents()[0]
+        scripted.requests()[1].tool_contents()[0]
             .contains("Invalid arguments for 'set_intake': field 'count': expected integer"),
         "round 1 must return the schema correction message to the model"
     );
@@ -212,7 +212,7 @@ fn invalid_schema_args_on_stop_tool_skip_handler_and_stop_on_valid_retry() {
 
 #[test]
 fn multi_item_batch_runs_siblings_in_order_then_stop_tool_and_returns_its_value() {
-    let gateway = ScriptedChat::new(vec![calls(&[
+    let scripted = ScriptedChat::new(vec![calls(&[
         ("c1", "echo", r#"{"value":"pre"}"#),
         ("c2", "record_fact", r#"{"fact":"a"}"#),
         ("c3", "record_fact", r#"{"fact":"b"}"#),
@@ -243,19 +243,19 @@ fn multi_item_batch_runs_siblings_in_order_then_stop_tool_and_returns_its_value(
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
         "finished:a,b,finish|6|echoed: pre|fact:a|fact:b|finished:a,b,finish"
     );
-    assert_eq!(gateway.call_count(), 1);
+    assert_eq!(scripted.call_count(), 1);
 }
 
 #[test]
 fn retry_wins_skips_stop_tool_when_earlier_adhoc_or_catalog_sibling_fails_validation() {
     // Case A: earlier adhoc sibling fails schema validation -> finish handler does not run.
-    let gateway_adhoc = ScriptedChat::new(vec![
+    let scripted_adhoc = ScriptedChat::new(vec![
         calls(&[("c1", "record_item", "{}"), ("c2", "finish", "{}")]),
         // Round 2 fixes record_item without calling finish.
         calls(&[("c3", "record_item", r#"{"value":"fixed"}"#)]),
@@ -284,15 +284,15 @@ fn retry_wins_skips_stop_tool_when_earlier_adhoc_or_catalog_sibling_fails_valida
          local res = models.loop()
          return res .. '|' .. finishes .. '|' .. messages[4].content",
     );
-    let trace_adhoc = loop_scenario(source_adhoc).chat(&gateway_adhoc).run();
+    let trace_adhoc = loop_scenario(source_adhoc).chat(&scripted_adhoc).run();
     assert_eq!(
         trace_adhoc.text(),
         "done:fixed|1|Skipped 'finish' because an earlier tool call in this turn failed argument validation; fix the failed call and call 'finish' again."
     );
-    assert_eq!(gateway_adhoc.call_count(), 3);
+    assert_eq!(scripted_adhoc.call_count(), 3);
 
     // Case B: earlier catalog sibling returns ToolInvalidArguments -> finish handler does not run.
-    let gateway_cat = ScriptedChat::new(vec![
+    let scripted_cat = ScriptedChat::new(vec![
         calls(&[("c1", "echo", "{}"), ("c2", "finish", "{}")]),
         calls(&[
             ("c3", "echo", r#"{"value":"fixed"}"#),
@@ -316,7 +316,7 @@ fn retry_wins_skips_stop_tool_when_earlier_adhoc_or_catalog_sibling_fails_valida
     );
     let trace_cat = loop_scenario(source_cat)
         .offer("echo", echo_tool())
-        .chat(&gateway_cat)
+        .chat(&scripted_cat)
         .run();
     assert!(
         trace_cat
@@ -326,7 +326,7 @@ fn retry_wins_skips_stop_tool_when_earlier_adhoc_or_catalog_sibling_fails_valida
         "got: {}",
         trace_cat.text()
     );
-    assert_eq!(gateway_cat.call_count(), 2);
+    assert_eq!(scripted_cat.call_count(), 2);
 }
 
 #[test]
@@ -530,7 +530,7 @@ fn plain_text_reply_when_stop_tool_offered_nudges_and_exhausts_in_fanout_at_max_
 
 #[test]
 fn handler_raising_inside_stop_tool_aborts_uncommitted_and_follow_up_loop_recovers() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "flaky", r#"{"fail":true}"#)]),
         calls(&[("c2", "flaky", r#"{"fail":false}"#)]),
     ]);
@@ -553,18 +553,18 @@ fn handler_raising_inside_stop_tool_aborts_uncommitted_and_follow_up_loop_recove
          local res = models.loop()
          return tostring(err) .. '|' .. #messages .. '|' .. res",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     let out = trace.text();
     assert!(
         out.contains("boom inside stop tool") && out.ends_with("|3|recovered cleanly"),
         "expected clean reset and normal follow-up loop, got: {out}"
     );
-    assert_eq!(gateway.call_count(), 2);
+    assert_eq!(scripted.call_count(), 2);
 }
 
 #[test]
 fn follow_up_models_loop_and_next_section_run_cleanly_after_stop_tool() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("c1", "set_intake", r#"{"topic":"rust"}"#)]),
         calls(&[("c2", "set_intake", r#"{"topic":"cargo"}"#)]),
         text("plain section answer"),
@@ -597,14 +597,14 @@ fn follow_up_models_loop_and_next_section_run_cleanly_after_stop_tool() {
             ),
         ],
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(
         trace.text(),
         "topic=rust,topic=cargo|6|plain section answer"
     );
-    assert_eq!(gateway.call_count(), 3);
+    assert_eq!(scripted.call_count(), 3);
 
-    let second_messages = &gateway.requests()[1].messages;
+    let second_messages = &scripted.requests()[1].messages;
     assert_eq!(second_messages.len(), 4);
     assert_eq!(second_messages[0].role(), Role::User);
     assert_eq!(second_messages[1].role(), Role::Assistant);

@@ -26,9 +26,9 @@ use crate::test_support::{FnTool, at_line, authored, placed, refused};
 
 mod context;
 mod fixtures;
-mod gateway;
 mod lua_vm;
 mod model_roles;
+mod scripted;
 
 /// A tool whose calls the scenario holds, so the test can prove the
 /// tool-call loop honors cancellation mid-call rather than waiting the call

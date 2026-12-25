@@ -65,7 +65,7 @@ pub(super) const LOOP_TO_TEXT: &str = "messages:user('ask the model')\n\
 
 #[test]
 fn models_loop_appends_the_terminal_assistant_record_and_returns_nil() {
-    let gateway = ScriptedChat::new(vec![text("final answer")]);
+    let scripted = ScriptedChat::new(vec![text("final answer")]);
     let source = one_section(
         "messages:user('hello')
          local result = models.loop()
@@ -77,10 +77,10 @@ fn models_loop_appends_the_terminal_assistant_record_and_returns_nil() {
          assert(#messages == 1, 'explicit terminal removal shrinks the list')
          return 'ok'",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "ok");
-    assert_eq!(gateway.call_count(), 1, "one terminal turn is one request");
-    let bodies = gateway.requests();
+    assert_eq!(scripted.call_count(), 1, "one terminal turn is one request");
+    let bodies = scripted.requests();
     assert_eq!(bodies[0].messages[0].role(), Role::User);
     assert_eq!(bodies[0].messages[0].content(), "hello");
     assert!(
@@ -91,7 +91,7 @@ fn models_loop_appends_the_terminal_assistant_record_and_returns_nil() {
 
 #[test]
 fn models_loop_repeats_model_tool_rounds_and_appends_each_exchange() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", "{\"value\":\"one\"}")]),
         calls(&[("call_2", "echo", "{\"value\":\"two\"}")]),
         text("both done"),
@@ -115,10 +115,10 @@ fn models_loop_repeats_model_tool_rounds_and_appends_each_exchange() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "ok");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 3, "two tool rounds plus the terminal round");
     let tool_turns: Vec<&str> = bodies[2]
         .messages
@@ -135,7 +135,7 @@ fn models_loop_repeats_model_tool_rounds_and_appends_each_exchange() {
 
 #[test]
 fn replayed_tool_calls_reach_the_chat_effect_as_typed_blocks() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", "{\"value\":\"one\"}")]),
         text("done"),
     ]);
@@ -147,10 +147,10 @@ fn replayed_tool_calls_reach_the_chat_effect_as_typed_blocks() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "done");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 2, "one tool round plus the terminal round");
     let messages = bodies[1].messages_json();
     assert_eq!(
@@ -170,7 +170,7 @@ fn replayed_tool_calls_reach_the_chat_effect_as_typed_blocks() {
 
 #[test]
 fn models_loop_dispatches_adhoc_and_bound_tools() {
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "grab", "{\"value\":\"x\"}")]),
         calls(&[("call_2", "echo", "{\"value\":\"y\"}")]),
         text("tools done"),
@@ -190,10 +190,10 @@ fn models_loop_dispatches_adhoc_and_bound_tools() {
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(trace.text(), "ok");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(
         bodies[0].tools.len(),
         2,
@@ -203,7 +203,7 @@ fn models_loop_dispatches_adhoc_and_bound_tools() {
 
 #[test]
 fn an_offer_after_the_first_loop_raises_and_the_second_loop_sends_the_same_empty_list() {
-    let gateway = ScriptedChat::new(vec![text("no tools"), text("still none")]);
+    let scripted = ScriptedChat::new(vec![text("no tools"), text("still none")]);
     let source = one_section(
         "messages:user('first')
          models.loop()
@@ -216,7 +216,7 @@ fn an_offer_after_the_first_loop_raises_and_the_second_loop_sends_the_same_empty
     );
     let trace = loop_scenario(source)
         .offer("echo", echo_tool())
-        .chat(&gateway)
+        .chat(&scripted)
         .run();
     assert_eq!(
         trace.text(),
@@ -226,7 +226,7 @@ fn an_offer_after_the_first_loop_raises_and_the_second_loop_sends_the_same_empty
              make every offer before the first loop, or offer in another section"
         )
     );
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 2, "one tool-free round per loop");
     assert!(
         bodies.iter().all(|body| body.tools.is_empty()),
@@ -236,7 +236,7 @@ fn an_offer_after_the_first_loop_raises_and_the_second_loop_sends_the_same_empty
 
 #[test]
 fn a_handles_loop_runs_on_its_frozen_binding() {
-    let gateway = ScriptedChat::new(vec![text("first"), text("second")]);
+    let scripted = ScriptedChat::new(vec![text("first"), text("second")]);
     let source = one_section(
         "local other = models.get('strong')
          messages:user('one')
@@ -246,9 +246,9 @@ fn a_handles_loop_runs_on_its_frozen_binding() {
          assert(#messages == 4, 'each call appends its terminal record')
          return messages[2].content .. '|' .. messages[4].content",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "first|second");
-    let bodies = gateway.requests();
+    let bodies = scripted.requests();
     assert_eq!(bodies.len(), 2, "two loops, two requests");
     for body in &bodies {
         assert_eq!(
@@ -265,7 +265,7 @@ fn the_author_list_never_shows_a_half_answered_tool_batch() {
     // unanswered, and the list it reads must not yet hold the batch's
     // assistant record. After the round the assistant record and both
     // results land together, in call order, ahead of the terminal text.
-    let gateway = ScriptedChat::new(vec![
+    let scripted = ScriptedChat::new(vec![
         calls(&[
             ("c1", "grab", "{\"value\":\"a\"}"),
             ("c2", "grab", "{\"value\":\"b\"}"),
@@ -294,9 +294,9 @@ fn the_author_list_never_shows_a_half_answered_tool_batch() {
          assert(messages[5].role == 'assistant' and messages[5].content == 'done', 'the terminal text is last')
          return 'ok'",
     );
-    let trace = loop_scenario(source).chat(&gateway).run();
+    let trace = loop_scenario(source).chat(&scripted).run();
     assert_eq!(trace.text(), "ok");
-    let tool_turns = gateway.requests()[1]
+    let tool_turns = scripted.requests()[1]
         .messages
         .iter()
         .filter(|message| message.role() == Role::Tool)

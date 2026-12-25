@@ -424,7 +424,7 @@ mod tests {
         let binding = ModelBinding::new(
             "default",
             "",
-            ModelId::gateway(MOCK_MODEL).expect("valid model"),
+            ModelId::new("test", MOCK_MODEL).expect("valid model"),
             runvil_types::ModelInvocation::default(),
             None,
         );
@@ -456,7 +456,7 @@ mod tests {
         let binding = ModelBinding::new(
             "default",
             "",
-            ModelId::gateway(MOCK_MODEL).expect("valid model"),
+            ModelId::new("test", MOCK_MODEL).expect("valid model"),
             runvil_types::ModelInvocation::default(),
             None,
         );

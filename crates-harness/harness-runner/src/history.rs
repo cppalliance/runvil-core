@@ -121,9 +121,6 @@ pub trait RunHistory: Send + Sync {
     /// Divergence must never release a pending live action.
     fn wait(&self, at: Option<usize>) -> BoxFuture<'_, ()>;
 
-    /// Bind the actual model before a live request leaves the process.
-    fn bind<'a>(&'a self, model: &'a ModelId) -> BoxFuture<'a, ()>;
-
     /// The immediately following inbox event came from a Host batch
     /// accepted after `after` records, before draining ready answers.
     /// Every message in the same batch has the same release position.

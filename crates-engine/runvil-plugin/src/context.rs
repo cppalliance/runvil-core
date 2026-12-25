@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(cx.model(), None);
 
         let model = ModelInfo::new(
-            ModelId::gateway("analyst").expect("a valid model id"),
+            ModelId::new("test", "analyst").expect("a valid model id"),
             "A careful analysis model",
             NonZeroU32::new(8_192).expect("a non-zero context window"),
             ThinkingMode::Switchable,
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn a_render_context_holds_the_entry_and_the_model_it_was_built_with() {
         let model = ModelInfo::new(
-            ModelId::gateway("analyst").expect("a valid model id"),
+            ModelId::new("test", "analyst").expect("a valid model id"),
             "A careful analysis model",
             NonZeroU32::new(8_192).expect("a non-zero context window"),
             ThinkingMode::Switchable,

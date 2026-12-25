@@ -29,8 +29,8 @@ fn ctx(window: u32) -> NonZeroU32 {
     NonZeroU32::new(window).expect("test context window is non-zero")
 }
 
-fn gateway_id(name: &str) -> ModelId {
-    ModelId::gateway(name).expect("test model alias is valid")
+fn test_id(name: &str) -> ModelId {
+    ModelId::new("test", name).expect("test model alias is valid")
 }
 
 fn bound_role(
@@ -43,12 +43,12 @@ fn bound_role(
     ModelBinding::new(
         label,
         description,
-        gateway_id(model),
+        test_id(model),
         ModelInvocation::new().with_thinking(thinking),
         ctx(window),
     )
     .with_catalog_info(ModelInfo::new(
-        gateway_id(model),
+        test_id(model),
         description,
         ctx(window),
         ThinkingMode::Switchable,

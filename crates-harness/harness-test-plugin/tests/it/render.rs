@@ -46,7 +46,7 @@ impl InferenceBroker for ModelBroker {
         let model = self.model;
         Box::pin(async move {
             let info = ModelInfo::new(
-                ModelId::gateway(model).expect("a valid model id"),
+                ModelId::new("test", model).expect("a valid model id"),
                 "A model named for what its render does",
                 NonZeroU32::new(8192).expect("a non-zero window"),
                 ThinkingMode::Never,
@@ -249,7 +249,7 @@ async fn a_library_tool_call_receives_the_caller_section_entry_and_model() {
     assert_eq!(report.result, Ok("script|Only|0.0|".to_owned()));
     assert_eq!(
         shown.lock().expect("the lock holds").last[1],
-        r#"model|Only|0.0|{"context":8192,"description":"A model named for what its render does","name":"m","server":"gateway","thinking":"never"}"#,
+        r#"model|Only|0.0|{"context":8192,"description":"A model named for what its render does","name":"m","server":"test","thinking":"never"}"#,
     );
     remove(&dir);
 }
