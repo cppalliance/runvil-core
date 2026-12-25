@@ -254,7 +254,12 @@ pub(crate) fn summary_prompt_budget(budget: CompactionBudget) -> usize {
         return SUMMARY_ROOM_BYTES;
     };
     let scaled = usize::try_from(usable.saturating_mul(2)).unwrap_or(SUMMARY_ROOM_BYTES);
-    scaled.clamp(MIN_SUMMARY_PROMPT_BYTES, SUMMARY_ROOM_BYTES)
+    // Even the usual small-window minimum may exceed what is left after
+    // reserving an explicit output cap. Include the single user message's framing.
+    let room = usable.saturating_sub(super::MESSAGE_OVERHEAD_TOKENS) * super::CHARS_PER_TOKEN;
+    scaled
+        .clamp(MIN_SUMMARY_PROMPT_BYTES, SUMMARY_ROOM_BYTES)
+        .min(usize::try_from(room).unwrap_or(SUMMARY_ROOM_BYTES))
 }
 
 /// Extracts substantive standing user instructions (`80..=600` bytes of prose
@@ -529,7 +534,7 @@ fn total_joined_len(units: &[RecordUnit], levels: &[ShrinkLevel]) -> usize {
     total
 }
 
-/// Builds the complete handover prompt within `budget_bytes`, placing
+/// Builds the handover prompt if a transcript fits in `budget_bytes`, placing
 /// [`SUMMARY_PROMPT_PREFIX`] and the serialized `{role}: {excerpt}` lines
 /// first, followed by any `<previous_summary>`, `<standing_instructions>`,
 /// or `<file_activity>` context blocks and the profile's handover rubric when
@@ -542,7 +547,7 @@ pub(crate) fn build_handover_prompt(
     previous_summary: Option<&str>,
     standing_instructions: Option<&str>,
     file_activity: Option<&str>,
-) -> String {
+) -> Option<String> {
     let mut footer = String::new();
     if let Some(prev) = previous_summary.filter(|s| !s.is_empty()) {
         let cap = prev.floor_char_boundary(1_200);
@@ -570,12 +575,15 @@ pub(crate) fn build_handover_prompt(
     let transcript_budget = budget_bytes.saturating_sub(overhead);
     let progressive = budget_bytes < SUMMARY_ROOM_BYTES;
     let transcript = serialize_for_summary(units, transcript_budget, progressive);
+    if transcript.is_empty() {
+        return None;
+    }
 
     let mut prompt = String::with_capacity(overhead + transcript.len());
     prompt.push_str(SUMMARY_PROMPT_PREFIX);
     prompt.push_str(&transcript);
     prompt.push_str(&footer);
-    prompt
+    Some(prompt)
 }
 
 /// Strips `<think>...</think>` and `<analysis>...</analysis>` blocks from a

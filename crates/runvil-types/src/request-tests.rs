@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::ThinkingMode;
 use crate::error::{make_context_overflow_error, make_invalid_parts_error, phrase};
 
 const MODEL_CODES: &[(ErrorCode, &str, &str)] = &[
@@ -440,7 +441,7 @@ fn render_info_returns_the_catalog_info_a_binding_holds_through_with_invocation(
 }
 
 #[test]
-fn a_binding_built_with_new_renders_a_never_thinking_info_from_its_own_parts() {
+fn a_binding_built_with_new_leaves_thinking_unknown() {
     let id = ModelId::gateway("raw-model").expect("a fixture model id");
     let bare = ModelBinding::new(
         "raw-model",
@@ -449,7 +450,7 @@ fn a_binding_built_with_new_renders_a_never_thinking_info_from_its_own_parts() {
         ModelInvocation::new(),
         window(8192),
     );
-    let expected = ModelInfo::new(id, "raw-model", window(8192), ThinkingMode::Never);
+    let expected = ModelInfo::new(id, "raw-model", window(8192), None);
     assert_eq!(bare.render_info(), expected);
     assert_eq!(
         bare.with_provider("acme").render_info(),
@@ -523,14 +524,27 @@ fn inference_options_and_invocation_builders_read_back_every_field() {
         .with_temperature(Some(Temperature::new(0.2).expect("0.2 is valid")))
         .with_max_tokens(Some(cap))
         .with_thinking(Some(true));
-    let bound = binding("analyst").with_invocation(expected_inv.clone());
+    let bound = binding("analyst")
+        .with_invocation(expected_inv.clone())
+        .with_catalog_info(ModelInfo::new(
+            gateway_id("analyst"),
+            "",
+            ctx(8192),
+            ThinkingMode::Switchable,
+        ));
     let set =
         InferenceRequest::from_binding(&bound, vec![Message::user("hello")], &[]).expect("binding");
     assert_eq!(set.model(), bound.id());
     assert_eq!(set.options().temperature, expected_inv.temperature);
     assert_eq!(set.options().max_tokens, expected_inv.max_tokens);
     assert_eq!(set.options().thinking, Some(Thinking::Enabled));
-    let picked = set.with_model(gateway_id("picked"));
+    let error = set.clone().with_model(gateway_id("picked")).unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "requirement_conflict");
+    let requested = set.requested_options().clone();
+    let picked = set
+        .with_options(requested)
+        .with_model(gateway_id("picked"))
+        .unwrap();
     assert_eq!(picked.model().name(), "picked");
     assert_eq!(
         picked.options().temperature.map(Temperature::get),
@@ -648,6 +662,7 @@ fn only_the_public_selector_crosses_the_wire() {
         temperature: Some(Temperature::new(0.2).expect("valid sampling")),
         max_tokens: NonZeroU32::new(128),
         thinking: Some(Thinking::Adaptive),
+        ..InferenceOptions::default()
     });
     let wire = serde_json::to_value(&request).expect("encode");
     assert_eq!(
@@ -656,7 +671,7 @@ fn only_the_public_selector_crosses_the_wire() {
     );
     let decoded: InferenceRequest = serde_json::from_value(wire).expect("decode");
     assert_eq!(decoded.model(), &gateway_id("analyst"));
-    assert_eq!(decoded.with_model(local), request);
+    assert_eq!(decoded.with_model(local).unwrap(), request);
 }
 
 #[test]
@@ -667,6 +682,9 @@ fn wire_requests_reject_invalid_selectors_settings_tools_and_messages() {
         json!({"model":{"server":"private","name":"m"}}),
         json!({"options":{"temperature":2.01}}),
         json!({"options":{"max_tokens":0}}),
+        json!({"options":{"thinking_budget":0}}),
+        json!({"options":{"thinking_budget":-1}}),
+        json!({"options":{"effort":42}}),
         json!({"options":{"model":"override"}}),
         json!({"tools":[tool,tool]}),
         json!({"tools":[{"name":"echo","input_schema":true}]}),

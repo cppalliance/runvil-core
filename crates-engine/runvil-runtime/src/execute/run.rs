@@ -18,7 +18,9 @@ pub use runvil_engine_types::tools::{ToolCallOrigin, ToolCaller};
 use runvil_engine_types::tools::{ToolId, ToolInfo, ToolOutput};
 use runvil_prompt::Prompt;
 pub use runvil_types::Round;
-use runvil_types::{InferenceResponse, Message, ModelBinding, ModelInfo, Temperature, ToolCall};
+use runvil_types::{
+    InferenceResponse, Message, ModelBinding, ModelInfo, Role, Temperature, ToolCall,
+};
 use runvil_vfs::{Access, FileType, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -567,10 +569,21 @@ fn vfs_receipt_record(receipt: &VfsReceipt) -> Value {
     }
 }
 
+/// A round can continue a tool exchange without advertising any tools.
+/// Inspect the full conversation before compacting the record's prefix.
+pub(super) fn chat_has_tools(messages: &[Message], tools: &[Arc<ToolInfo>]) -> bool {
+    !tools.is_empty()
+        || messages
+            .iter()
+            .any(|message| message.role == Role::Tool || message.tool_calls().next().is_some())
+}
+
 impl Effect {
     /// Returns the effect's record: the same request with its live handles
     /// removed, as the JSON value that a run log stores and a replay
-    /// compares.
+    /// compares. A Chat record keeps the requested settings at top level
+    /// and the resolved options under `effective`. Only a manually built
+    /// invalid effect can have a null `effective` value.
     #[must_use]
     pub fn record(&self) -> Value {
         match self {
@@ -588,6 +601,9 @@ impl Effect {
                     None => (None, 0),
                 };
                 let kept = usize::try_from(keep).unwrap_or(usize::MAX);
+                let effective = binding
+                    .effective_options(chat_has_tools(messages, tools))
+                    .ok();
                 let messages: Vec<Value> = messages.iter().skip(kept).map(wire_value).collect();
                 let tools: Vec<Cow<'_, str>> = tools
                     .iter()
@@ -604,6 +620,9 @@ impl Effect {
                         "temperature": invocation.temperature.map(Temperature::get),
                         "max_tokens": invocation.max_tokens.map(std::num::NonZeroU32::get),
                         "thinking": invocation.thinking,
+                        "effort": invocation.effort,
+                        "thinking_budget": invocation.thinking_budget,
+                        "effective": effective,
                     }
                 })
             }
@@ -704,9 +723,12 @@ impl Effect {
                         .iter()
                         .map(|tool| tool.effective_wire_name().into_owned())
                         .collect(),
-                    temperature: invocation.temperature.map(Temperature::get),
-                    max_tokens: invocation.max_tokens.map(std::num::NonZeroU32::get),
-                    thinking: invocation.thinking,
+                    requested: invocation.clone(),
+                    effective: Box::new(
+                        binding
+                            .effective_options(chat_has_tools(messages, tools))
+                            .expect("every issued round has validated options"),
+                    ),
                 }
             }
             Effect::Render {
@@ -906,9 +928,8 @@ impl EffectRecord {
                 keep,
                 messages,
                 tools,
-                temperature,
-                max_tokens,
-                thinking,
+                requested,
+                effective,
             } => json!({
                 "Chat": {
                     "round": round,
@@ -917,9 +938,12 @@ impl EffectRecord {
                     "keep": keep,
                     "messages": messages,
                     "tools": tools,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "thinking": thinking,
+                    "temperature": requested.temperature.map(Temperature::get),
+                    "max_tokens": requested.max_tokens,
+                    "thinking": requested.thinking,
+                    "effort": requested.effort,
+                    "thinking_budget": requested.thinking_budget,
+                    "effective": effective,
                 }
             }),
             EffectRecord::Render {

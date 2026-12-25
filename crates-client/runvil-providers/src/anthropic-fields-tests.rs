@@ -27,6 +27,7 @@ fn model_settings_and_tools_use_messages_fields() {
             temperature: Some(Temperature::new(0.25).unwrap()),
             max_tokens: NonZeroU32::new(500),
             thinking: Some(Thinking::Disabled),
+            ..InferenceOptions::default()
         },
     )
     .unwrap();

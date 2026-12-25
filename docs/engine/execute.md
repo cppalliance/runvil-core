@@ -4,7 +4,8 @@ Run a linked prompt and wait for its result. For a sibling file `worker.md`, add
 
 - `name` must match a declared entry exactly. Each prompt declares its own links.
 - `args` (optional): `nil`/omitted passes `{}`, string wraps as `{ text = s }`, or JSON object table; validated against the child prompt's `args:` schema with defaults (`args_invalid` on mismatch).
-- **State isolation:** Starts at the child's first section with **empty `var`**, a **fresh empty `store`**, and the child's own `uses:` preludes, `models:` (`default` role), and `max_tool_iterations`. Copies initial `tasks.concurrency`; shares `sys.taskid`, inbox, cancel flag, and tool VFS.
+- **State isolation:** Starts at the child's first section with **empty `var`**, a **fresh empty `store`**, and the child's own `uses:` preludes and `max_tool_iterations`. Copies initial `tasks.concurrency`; shares `sys.taskid`, inbox, cancel flag, and tool VFS.
+- **Model:** Starts on the child's `default` role with its own `models:` requirements. The caller's `models.use` settings stay in the caller. Use `call` within one prompt to inherit them.
 - **Return:** First scalar returned by the child prompt coerced to string, or `nil` when it falls off or returns `nil`.
 
 ## Example

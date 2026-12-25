@@ -154,6 +154,80 @@ fn adjacent_user_and_assistant_fragments_use_different_separators() {
 }
 
 #[test]
+fn mistral_replays_ordered_assistant_chunks_only_on_its_own_route() {
+    let thought = |text: &str| {
+        Block::new(BlockKind::Reasoning {
+            text: Some(text.into()),
+        })
+    };
+    let history = request(vec![
+        Message::user("calculate"),
+        assistant(vec![
+            thought("first"),
+            Block::text("one"),
+            thought("second"),
+            Block::text("two"),
+        ]),
+        Message::user("continue"),
+    ]);
+    let body = crate::encode_for_provider("mistral", OpenAi, &history).unwrap();
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role":"user","content":"calculate"},
+            {"role":"assistant","content":[
+                {"type":"thinking","thinking":[{"type":"text","text":"first"}]},
+                {"type":"text","text":"one"},
+                {"type":"thinking","thinking":[{"type":"text","text":"second"}]},
+                {"type":"text","text":"two"}
+            ]},
+            {"role":"user","content":"continue"}
+        ])
+    );
+    for provider in ["", "openai", "openrouter"] {
+        assert!(crate::encode_for_provider(provider, OpenAi, &history).is_err());
+    }
+    let misplaced = request(vec![
+        assistant(vec![call("id", "f"), thought("too late")]),
+        Message::tool("id", "ok"),
+    ]);
+    assert!(crate::encode_for_provider("mistral", OpenAi, &misplaced).is_err());
+}
+
+#[test]
+fn mistral_signature_and_closed_flag_belong_on_the_thinking_chunk() {
+    let thought = Block::new(BlockKind::Reasoning {
+        text: Some("trace".into()),
+    })
+    .with_replay(ProviderData {
+        provider: "openai".into(),
+        format: "mistral_thinking.v1".into(),
+        payload: json!({"signature":"sig","closed":true}),
+    });
+    let mut turn = vec![assistant(vec![thought, Block::text("answer")])];
+    let encode = |provider: &str, messages: &[Message]| {
+        crate::encode_for_provider(provider, OpenAi, &request(messages.to_vec()))
+    };
+    assert_eq!(
+        encode("mistral", &turn).unwrap()["messages"][0],
+        json!({"role":"assistant","content":[
+            {"type":"thinking","thinking":[{"type":"text","text":"trace"}],"signature":"sig","closed":true},
+            {"type":"text","text":"answer"}
+        ]})
+    );
+    assert!(encode("openai", &turn).is_err());
+    for invalid in [
+        json!({}),
+        json!({"signature":""}),
+        json!({"closed":"false"}),
+        json!({"closed":true,"other":"extra"}),
+    ] {
+        turn[0].blocks[0].replay.as_mut().unwrap().payload = invalid;
+        assert!(encode("mistral", &turn).is_err());
+    }
+}
+
+#[test]
 fn typed_multimodal_parts_use_openai_content_arrays() {
     let url = "data:image/png;base64,AAAA";
     let encoded = body(
@@ -179,6 +253,27 @@ fn typed_multimodal_parts_use_openai_content_arrays() {
 }
 
 #[test]
+fn effort_only_routes_require_a_level_unless_the_default_is_known_active() {
+    let encode = |provider, model| {
+        let req = InferenceRequest::prompt(ModelId::gateway(model).unwrap(), "hi")
+            .with_options(InferenceOptions::default().with_thinking(Thinking::Enabled));
+        crate::encode_for_provider(provider, OpenAi, &req)
+    };
+    for provider in [
+        "openai", "xai", "cohere", "groq", "stepfun", "moonshot", "mistral",
+    ] {
+        let error = encode(provider, "unlisted").unwrap_err();
+        assert_eq!(error.facts[&ErrorFact::Reason], "unknown_capability");
+    }
+    let error = encode("openai", "gpt-5.4-mini").unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "unknown_capability");
+    for (provider, model) in [("xai", "grok-4.3"), ("moonshot", "kimi-k3")] {
+        let body = encode(provider, model).unwrap();
+        assert!(body.get("reasoning_effort").is_none());
+    }
+}
+
+#[test]
 fn options_and_ordered_tool_definitions_use_effective_names() {
     let schema = json!({"type":"object","properties":{"q":{"type":"string"}}});
     let fetch = ToolInfo::new("fetch", "Fetch.", schema.clone())
@@ -192,17 +287,14 @@ fn options_and_ordered_tool_definitions_use_effective_names() {
         InferenceOptions {
             temperature: Some(Temperature::new(0.0).unwrap()),
             max_tokens: NonZeroU32::new(128),
-            thinking: Some(Thinking::Disabled),
+            ..InferenceOptions::default()
         },
     )
     .unwrap();
     let encoded = encode_request(OpenAi, &req).unwrap();
     assert_eq!(encoded["max_tokens"], 128);
     assert_eq!(encoded["temperature"], 0.0);
-    assert_eq!(
-        encoded["chat_template_kwargs"],
-        json!({"enable_thinking":false})
-    );
+    assert!(encoded.get("chat_template_kwargs").is_none());
     assert_eq!(encoded["tool_choice"], "auto");
     assert_eq!(
         encoded["tools"],
@@ -211,16 +303,12 @@ fn options_and_ordered_tool_definitions_use_effective_names() {
             {"type":"function","function":{"name":"example_test_echo","description":"Echo.","parameters":{"type":"object"}}}
         ])
     );
-    for (mode, supported) in [(Thinking::Enabled, true), (Thinking::Adaptive, false)] {
+    for mode in [Thinking::Enabled, Thinking::Disabled, Thinking::Adaptive] {
         let req = req.clone().with_options(InferenceOptions {
             thinking: Some(mode),
             ..InferenceOptions::default()
         });
-        let result = encode_request(OpenAi, &req);
-        assert_eq!(result.is_ok(), supported);
-        if let Ok(body) = result {
-            assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
-        }
+        assert!(encode_request(OpenAi, &req).is_err());
     }
 }
 

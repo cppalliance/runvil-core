@@ -18,9 +18,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use runvil_types::{
-    BlockIndex, BlockType, CallMetrics, ClientTiming, Delta, Error, InferenceEvent,
-    InferenceResponse, RawExchange, Role, escape_controls, make_classify_stream_error,
+    BlockIndex, BlockKind, BlockType, CallMetrics, ClientTiming, Delta, Error, InferenceEvent,
+    InferenceResponse, ProviderData, RawExchange, Role, escape_controls,
+    make_classify_stream_error,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::parse::{SignatureField, Span, normalize, response_metadata};
@@ -72,6 +74,29 @@ pub(crate) async fn read_body_capped<C: AsRef<[u8]>>(
     Ok(body)
 }
 
+/// The route, not a model name or an effort field, determines which
+/// extensions to Chat Completions the reader accepts.
+#[derive(Debug)]
+pub(crate) struct CompletionRequest {
+    body: Value,
+    mistral: bool,
+}
+
+impl CompletionRequest {
+    pub(crate) fn new(provider: &str, body: Value) -> Self {
+        Self {
+            body,
+            mistral: provider == "mistral",
+        }
+    }
+}
+
+impl From<Value> for CompletionRequest {
+    fn from(body: Value) -> Self {
+        Self::new("", body)
+    }
+}
+
 /// Reads a streamed model reply from `next_chunk` and assembles it into a
 /// [`InferenceResponse`].
 ///
@@ -99,14 +124,16 @@ pub(crate) async fn read_body_capped<C: AsRef<[u8]>>(
 /// truncated tool-call batch, or an empty turn.
 pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     mut next_chunk: impl AsyncFnMut() -> Result<Option<C>, Error>,
-    request_body: Value,
+    request_body: impl Into<CompletionRequest>,
     max_bytes: u64,
     on_event: impl Fn(InferenceEvent),
     started: Instant,
     now: impl Fn() -> Instant,
 ) -> Result<InferenceResponse, Error> {
     let mut scanner = SseScanner::new();
+    let request = request_body.into();
     let mut accumulator = StreamAccumulator::new();
+    accumulator.mistral = request.mistral;
     let mut received: u64 = 0;
     let mut first_delta: Option<Instant> = None;
     let mut last_delta: Option<Instant> = None;
@@ -156,7 +183,7 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     // The truncation rule, the strict turn normalizer, and the lenient
     // metadata parser all run inside `finish`: one rule set for every
     // transport.
-    let response = accumulator.finish(request_body, Some(client_timing))?;
+    let response = accumulator.finish(request.body, Some(client_timing))?;
     if let Some(usage) = response.usage() {
         on_event(InferenceEvent::Usage(usage.clone()));
     }
@@ -279,6 +306,8 @@ fn argument_preview(at: BlockIndex, fragment: &str) -> InferenceEvent {
 /// [`read_completion_stream`].
 #[derive(Debug, Default)]
 struct StreamAccumulator {
+    mistral: bool,
+    chunked_content: bool,
     /// Answer text; `None` until the first `content` fragment arrives.
     content: Option<String>,
     /// Reasoning side-channel text; `None` until the first fragment.
@@ -345,7 +374,7 @@ impl Previews {
     ) -> Result<(), Error> {
         let at = match (self.open_text, self.order.last_mut(), kind) {
             (Some(at), Some(Span::Text(range)), BlockType::Text)
-            | (Some(at), Some(Span::Reasoning(range)), BlockType::Reasoning)
+            | (Some(at), Some(Span::Reasoning(range, _)), BlockType::Reasoning)
             | (Some(at), Some(Span::Refusal(range)), BlockType::Refusal) => {
                 range.end = end;
                 at
@@ -353,7 +382,7 @@ impl Previews {
             _ => {
                 let range = end - text.len()..end;
                 let span = match kind {
-                    BlockType::Reasoning => Span::Reasoning(range),
+                    BlockType::Reasoning => Span::Reasoning(range, None),
                     BlockType::Refusal => Span::Refusal(range),
                     _ => Span::Text(range),
                 };
@@ -362,6 +391,9 @@ impl Previews {
                 at
             }
         };
+        if text.is_empty() {
+            return Ok(());
+        }
         let piece = if kind == BlockType::Reasoning {
             Delta::Reasoning(text)
         } else {
@@ -514,6 +546,15 @@ impl StreamAccumulator {
             "content",
             "refusal",
         ] {
+            if self.mistral && key == "content" && delta.get(key).is_some_and(Value::is_array) {
+                let chunks = serde_json::from_value::<Vec<MistralChunk>>(delta[key].take())
+                    .map_err(|_| Error::malformed("invalid Mistral content chunk"))?;
+                self.chunked_content = true;
+                for chunk in chunks {
+                    held |= self.mistral_chunk(chunk, emit)?;
+                }
+                continue;
+            }
             let (kind, slot) = match key {
                 "content" => (BlockType::Text, &mut self.content),
                 "refusal" => (BlockType::Refusal, &mut self.refusal),
@@ -544,6 +585,71 @@ impl StreamAccumulator {
             }
         }
         Ok(held)
+    }
+
+    // A transition delta can finish a ThinkChunk and start a TextChunk.
+    // Later answer deltas can be plain strings again.
+    // https://docs.mistral.ai/inference/conversations/reasoning
+    fn mistral_chunk(
+        &mut self,
+        chunk: MistralChunk,
+        emit: &impl Fn(InferenceEvent),
+    ) -> Result<bool, Error> {
+        match chunk {
+            MistralChunk::Text { text } => {
+                if text.is_empty() {
+                    return Ok(false);
+                }
+                let content = self.content.get_or_insert_default();
+                content.push_str(&text);
+                self.previews
+                    .text(BlockType::Text, text, content.len(), emit)?;
+                Ok(true)
+            }
+            MistralChunk::Thinking {
+                thinking,
+                signature,
+                closed,
+            } => {
+                if signature.as_ref().is_some_and(|sig| sig.trim().is_empty()) {
+                    return Err(Error::malformed("blank Mistral thinking signature"));
+                }
+                let text: String = thinking
+                    .into_iter()
+                    .map(|ThinkingPart::Text { text }| text)
+                    .collect();
+                let held = !text.is_empty();
+                let reasoning = self.reasoning.get_or_insert_default();
+                reasoning.push_str(&text);
+                self.previews
+                    .text(BlockType::Reasoning, text, reasoning.len(), emit)?;
+                if signature.is_some() || closed.is_some() {
+                    let Some(Span::Reasoning(_, replay)) = self.previews.order.last_mut() else {
+                        return Err(Error::malformed("missing Mistral thinking block"));
+                    };
+                    let data = replay.get_or_insert_with(|| {
+                        Box::new(ProviderData {
+                            provider: runvil_providers::Dialect::OpenAi.as_str().into(),
+                            format: "mistral_thinking.v1".into(),
+                            payload: json!({}),
+                        })
+                    });
+                    if let Some(signature) = signature {
+                        if !data.payload["signature"].is_null() {
+                            return Err(Error::malformed("duplicate Mistral thinking signature"));
+                        }
+                        data.payload["signature"] = Value::String(signature);
+                    }
+                    if let Some(closed) = closed {
+                        data.payload["closed"] = Value::Bool(closed);
+                        if closed {
+                            self.previews.close_text(emit);
+                        }
+                    }
+                }
+                Ok(held)
+            }
+        }
     }
 
     /// Merges one tool-call fragment into its index-keyed buffer.
@@ -648,13 +754,39 @@ impl StreamAccumulator {
         client_timing: Option<ClientTiming>,
     ) -> Result<InferenceResponse, Error> {
         let order = std::mem::take(&mut self.previews.order);
-        let response_body = self.into_body();
+        let chunked_content = self.chunked_content;
+        let mut response_body = self.into_body();
         let metadata = response_metadata(&response_body);
         let model = match request_body.get("model") {
             Some(Value::String(model)) => model.clone(),
             _ => metadata.model,
         };
         let mut completion = normalize(&response_body, model, order)?;
+        if chunked_content {
+            // The normalizer works with flat strings. Restore native chunks
+            // in the captured exchange, including any closing signature.
+            let message = &mut response_body["choices"][0]["message"];
+            if let Some(fields) = message.as_object_mut() {
+                fields.remove("reasoning_content");
+            }
+            message["content"] = completion.output()[0]
+                .blocks
+                .iter()
+                .filter_map(|block| match &block.kind {
+                    BlockKind::Text { text, .. } => Some(json!({"type":"text","text":text})),
+                    BlockKind::Reasoning { text: Some(text) } => {
+                        let mut chunk = block
+                            .replay
+                            .as_ref()
+                            .map_or_else(|| json!({}), |data| data.payload.clone());
+                        chunk["type"] = json!("thinking");
+                        chunk["thinking"] = json!([{"type":"text","text":text}]);
+                        Some(chunk)
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
         let measured = metadata.usage.is_some()
             || metadata.llama.is_some()
             || metadata.vllm.is_some()
@@ -722,6 +854,25 @@ impl StreamAccumulator {
         );
         Value::Object(body)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum MistralChunk {
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: Vec<ThinkingPart>,
+        signature: Option<String>,
+        closed: Option<bool>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum ThinkingPart {
+    Text { text: String },
 }
 
 /// Appends a string fragment under `key` from `delta` into `slot`,

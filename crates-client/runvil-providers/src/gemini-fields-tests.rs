@@ -10,17 +10,14 @@ use std::num::NonZeroU32;
 #[test]
 fn generation_settings_and_streaming_url_are_independent() {
     for (mode, config) in [
-        (Thinking::Enabled, json!({"includeThoughts":true})),
         (Thinking::Disabled, json!({"thinkingBudget":0})),
-        (
-            Thinking::Adaptive,
-            json!({"includeThoughts":true,"thinkingBudget":-1}),
-        ),
+        (Thinking::Adaptive, json!({"thinkingBudget":-1})),
     ] {
         let req = request(vec![Message::user("hi")]).with_options(InferenceOptions {
             temperature: Some(Temperature::new(0.5).unwrap()),
             max_tokens: NonZeroU32::new(20),
             thinking: Some(mode),
+            ..InferenceOptions::default()
         });
         assert_eq!(
             encode_request(Gemini, &req).unwrap(),

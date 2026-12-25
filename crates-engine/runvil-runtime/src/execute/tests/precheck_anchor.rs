@@ -9,7 +9,10 @@
 
 use runvil_engine_types::metrics::{CallMetrics, Usage};
 use runvil_prompt::test_support::{one_section, prompt};
-use runvil_types::{ModelBinding, ModelInvocation};
+use runvil_types::{
+    ContextKind, ControlSupport, Effort, ModelBinding, ModelControls, ModelId, ModelInfo,
+    ModelInvocation, Thinking, ThinkingMode,
+};
 
 use super::models_loop::{loop_models, loop_scenario};
 use super::*;
@@ -187,7 +190,7 @@ fn run_rounds_with_small(lua: &str, replies: Vec<ScriptedReply>) -> (String, Scr
         "small",
         "The default model with other settings",
         default.id().clone(),
-        ModelInvocation::new().with_thinking(Some(false)),
+        ModelInvocation::new().with_max_tokens(NonZeroU32::new(512)),
         default.context(),
     );
     set.push(small);
@@ -362,18 +365,189 @@ fn a_bindings_max_tokens_is_the_room_kept_for_the_reply() {
 }
 
 #[test]
-fn a_max_tokens_above_the_window_still_admits_a_small_request() {
-    // The reserve stops at half the window, 2048 tokens, so a `max_tokens`
-    // of 100,000 leaves room for a request that fits beside that half.
-    let (out, gateway) = run_with_max_tokens(&one_round(400), 100_000, vec![text("ok")]);
+fn explicit_caps_above_half_the_shared_window_are_reserved_in_full() {
+    // 4096 - 3072 leaves 1024 input tokens, including four for framing.
+    let (out, gateway) = run_with_max_tokens(&one_round(4080), 3072, vec![text("ok")]);
     assert_eq!(out, "sent");
     assert_eq!(gateway.call_count(), 1);
 
-    // The cap is the reserve, not a free pass: past half the window the
-    // request is still refused (8,400 characters estimate to 2104 tokens).
-    let (out, gateway) = run_with_max_tokens(&one_round(8400), 100_000, vec![]);
+    let (out, gateway) = run_with_max_tokens(&one_round(4084), 3072, vec![]);
     assert_eq!(out, "context_exhausted:precheck");
     assert_eq!(gateway.call_count(), 0);
+}
+
+#[test]
+fn invalid_caps_are_refused_before_loop_or_infer_dispatch() {
+    for lua in [
+        one_round(4),
+        "local ok, err = pcall(models.infer, 'hi')
+         return err.kind .. ':' .. err.reason"
+            .to_owned(),
+    ] {
+        let (out, gateway) = run_with_max_tokens(&lua, 4096, vec![]);
+        assert_eq!(out, "lua:invalid_value");
+        assert_eq!(gateway.call_count(), 0);
+    }
+}
+
+fn deployment(context: Option<u32>, controls: ModelControls) -> ModelInfo {
+    ModelInfo::new(
+        ModelId::gateway("test-model").expect("valid id"),
+        "Test deployment",
+        context.and_then(NonZeroU32::new),
+        ThinkingMode::Switchable,
+    )
+    .with_controls(controls)
+    .with_effort_levels(vec!["low".into(), "high".into()])
+}
+
+#[test]
+fn precheck_applies_the_input_cap_once_even_without_a_context_window() {
+    for (kind, context, max_input, limit) in [
+        (ContextKind::Independent, Some(4096), None, 4096),
+        (ContextKind::Independent, Some(4096), Some(2000), 2000),
+        (ContextKind::Shared, Some(4096), Some(2000), 1024),
+        (ContextKind::Shared, Some(4096), Some(900), 900),
+        (ContextKind::Shared, None, Some(900), 900),
+    ] {
+        for explicit in [false, true] {
+            let info = deployment(
+                context,
+                ModelControls {
+                    context_kind: kind,
+                    max_input: max_input.and_then(NonZeroU32::new),
+                    default_max_tokens: NonZeroU32::new(if explicit { 512 } else { 3072 }),
+                    ..ModelControls::default()
+                },
+            );
+            let run = |tokens: usize, gateway: &ScriptedChat| {
+                let mut lua = String::new();
+                if explicit {
+                    lua.push_str("models.use('default', { max_tokens = 3072 })\n");
+                }
+                lua.push_str(&one_round((tokens - 4) * 4));
+                Scenario::one(&lua)
+                    .current_model(info.clone())
+                    .chat(gateway)
+                    .run()
+            };
+            let gateway = ScriptedChat::new(vec![text("ok")]);
+            assert_eq!(run(limit, &gateway).text(), "sent");
+            let request = gateway.last_request().expect("the exact fit left");
+            let cap = NonZeroU32::new(3072);
+            assert_eq!(
+                request.requested.max_tokens,
+                if explicit { cap } else { None }
+            );
+            assert_eq!(request.options.max_tokens, cap);
+            assert_eq!(
+                run(limit + 1, &gateway).text(),
+                "context_exhausted:precheck"
+            );
+            assert_eq!(gateway.call_count(), 1);
+        }
+    }
+}
+
+#[test]
+fn manual_and_automatic_summaries_share_the_selected_handles_budget() {
+    let info = deployment(
+        Some(131_072),
+        ModelControls {
+            context_kind: ContextKind::Independent,
+            max_input: NonZeroU32::new(1024),
+            ..ModelControls::default()
+        },
+    );
+    let mut prompts = Vec::new();
+    for action in ["models.compact(review)", "models.loop(review)"] {
+        let lua = format!(
+            "local review = models.get('default', {{ max_tokens = 8192, effort = 'highest' }})
+             messages:user(string.rep('x', 6000))
+             messages:assistant('first')
+             messages:user('second')
+             messages:assistant('reply')
+             messages:user('third')
+             {action}
+             return messages[1].content"
+        );
+        let mut replies = vec![text("short")];
+        if action == "models.loop(review)" {
+            replies.push(text("done"));
+        }
+        let gateway = ScriptedChat::new(replies);
+        let trace = Scenario::one(&lua)
+            .current_model(info.clone())
+            .chat(&gateway)
+            .run();
+        assert_eq!(trace.text(), "Summary of the earlier conversation: short");
+        let requests = gateway.requests();
+        let prompt = requests[0].messages[0].content().to_owned();
+        assert!(prompt.contains("- Open items"));
+        assert!(prompt.len() <= 2048);
+        prompts.push(prompt);
+        for request in requests {
+            assert_eq!(request.requested.effort, Some(Effort::Highest));
+            assert_eq!(request.options.effort, Some(Effort::from("high")));
+            assert_eq!(request.options.max_tokens, NonZeroU32::new(8192));
+        }
+    }
+    assert_eq!(prompts[0], prompts[1]);
+}
+
+#[test]
+fn a_loop_freezes_its_implicit_selection_across_tool_calls() {
+    let gateway = ScriptedChat::new(vec![
+        calls(&[("call_1", "change", "{}")]),
+        text("done"),
+        text("next"),
+    ]);
+    let trace = Scenario::one(
+        "models.use('default', { effort = 'highest' })
+         tools.offer(tools.adhoc({ name = 'change', description = 'Change the next call' }, function()
+           models.use('default', { thinking = false })
+           return 'changed'
+         end))
+         messages:user('change')
+         models.loop()
+         return models.infer('next')",
+    ).current_model(deployment(Some(4096), ModelControls::default())).chat(&gateway).run();
+    assert_eq!(trace.text(), "next");
+    let requests = gateway.requests();
+    assert_eq!(requests[0].options.effort, Some(Effort::from("high")));
+    assert_eq!(requests[0].options, requests[1].options);
+    assert_eq!(requests[2].options.thinking, Some(Thinking::Disabled));
+    assert_eq!(requests[2].options.effort, None);
+}
+
+#[test]
+fn unsupported_tools_fail_before_compaction_or_chat_but_infer_stays_tool_free() {
+    let info = deployment(
+        Some(4096),
+        ModelControls {
+            tools: ControlSupport::WithoutThinking,
+            ..ModelControls::default()
+        },
+    );
+    let gateway = ScriptedChat::new(vec![text("plain")]);
+    let trace = Scenario::one(
+        "models.use('default', { effort = 'highest' })
+         tools.offer(tools.adhoc({ name = 'noop', description = 'Do nothing' }, function() end))
+         messages:user(string.rep('x', 20000))
+         messages:assistant('one')
+         messages:user('two')
+         messages:assistant('two')
+         messages:user('three')
+         local ok, err = pcall(models.loop)
+         assert(not ok)
+         return err.reason .. ':' .. models.infer(string.rep('x', 20000))",
+    )
+    .current_model(info)
+    .chat(&gateway)
+    .run();
+    assert_eq!(trace.text(), "conflicting_settings:plain");
+    assert_eq!(gateway.call_count(), 1);
+    assert!(gateway.requests()[0].tools.is_empty());
 }
 
 #[test]

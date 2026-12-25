@@ -204,7 +204,7 @@ async fn gateway(client: DirectClient) -> GatewayClient {
             post(move |body: Bytes| async move {
                 let request = decode_request(&body).unwrap();
                 assert_eq!(request.model(), &ModelId::gateway(SELECTOR).unwrap());
-                let request = request.with_model(client.model_id().clone());
+                let request = request.with_model(client.model_id().clone()).unwrap();
                 let frames = Arc::new(Mutex::new(String::new()));
                 let sink = frames.clone();
                 let reply = client

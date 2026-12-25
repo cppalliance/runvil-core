@@ -1,11 +1,13 @@
 //! Chat Completions request encoding. Keep ordinary messages in string form.
 
+use crate::{Dialect, apply_profile};
 use runvil_types::{
-    BlockKind, Error, Executor, InferenceRequest, Message, ResultPart, Role, Thinking, ToolResult,
+    BlockKind, Error, Executor, InferenceRequest, Message, ModelInfo, ResultPart, Role, Thinking,
+    ThinkingMode, ToolResult,
 };
 use serde_json::{Value, json};
 
-pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
+pub(crate) fn request(provider: &str, req: &InferenceRequest) -> Result<Value, Error> {
     let mut body = json!({
         "model":req.model().name(),
         "stream":true,
@@ -20,7 +22,7 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
                 }
             }
         } else {
-            messages.push(message(group)?);
+            messages.push(message(provider, group)?);
         }
     }
     body["messages"] = Value::Array(messages);
@@ -36,17 +38,133 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
         body["temperature"] = json!(value);
     }
     if let Some(value) = options.max_tokens {
-        body["max_tokens"] = json!(value);
+        let field = if provider == "openai" {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        body[field] = json!(value);
     }
-    if let Some(thinking) = options.thinking {
-        if thinking == Thinking::Adaptive {
-            return Err(Error::invalid_request(
-                "Chat Completions cannot request adaptive thinking",
-            ));
-        }
-        body["chat_template_kwargs"] = json!({"enable_thinking":thinking == Thinking::Enabled});
+    if let Some(mode) = options.thinking {
+        reasoning(provider, req, mode, &mut body)?;
     }
     Ok(body)
+}
+
+fn reasoning(
+    provider: &str,
+    req: &InferenceRequest,
+    mode: Thinking,
+    body: &mut Value,
+) -> Result<(), Error> {
+    use Thinking::{Adaptive, Disabled, Enabled};
+
+    let options = req.options();
+    let enabled = mode != Disabled;
+    let toggle = if enabled { "enabled" } else { "disabled" };
+    let model = req.model().name();
+    let effort = options.effort.as_ref();
+    let pinned = || {
+        let mut info = ModelInfo::new(req.model().clone(), "", None, None);
+        apply_profile(provider, Dialect::OpenAi, &mut info);
+        info
+    };
+    if !enabled && effort.is_some() {
+        return Err(Error::setup(
+            "conflicting_settings",
+            "Chat Completions reasoning effort requires thinking on",
+        ));
+    }
+    match (provider, mode, effort, options.thinking_budget) {
+        ("openrouter", Enabled, Some(level), None) => {
+            body["reasoning"] = json!({"effort":level});
+        }
+        ("openrouter", Enabled, None, Some(tokens)) => {
+            body["reasoning"] = json!({"max_tokens":tokens});
+        }
+        ("openrouter", Enabled | Disabled, None, None) => {
+            body["reasoning"] = json!({"enabled":enabled});
+        }
+        ("deepseek", Enabled | Disabled, level, None) => {
+            body["thinking"] = json!({"type":toggle});
+            if let Some(level) = level {
+                body["reasoning_effort"] = json!(level);
+            }
+        }
+        ("qwen", Enabled | Disabled, None, budget) => {
+            body["enable_thinking"] = json!(enabled);
+            if let Some(tokens) = budget {
+                body["thinking_budget"] = json!(tokens);
+            }
+        }
+        ("qwen", Enabled, Some(level), None) => {
+            body["enable_thinking"] = json!(true);
+            body["reasoning_effort"] = json!(level);
+        }
+        // K2 exposes a switch. K3 always reasons and rejects the switch.
+        ("moonshot", Enabled | Disabled, None, None)
+            if matches!(
+                model,
+                "kimi-k2.6" | "kimi-k2.7-code" | "kimi-k2.7-code-highspeed"
+            ) =>
+        {
+            body["thinking"] = json!({"type":toggle});
+        }
+        ("minimax", Adaptive | Enabled | Disabled, level, None) => {
+            let kind = if enabled { "adaptive" } else { "disabled" };
+            body["thinking"] = json!({"type":kind});
+            if let Some(level) = level {
+                body["reasoning_effort"] = json!(level);
+            }
+        }
+        ("openai" | "xai" | "cohere" | "groq" | "stepfun", Disabled, None, None) => {
+            // A non-reasoning model already satisfies off and can reject
+            // reasoning_effort itself.
+            match pinned().thinking() {
+                Some(ThinkingMode::Never) => {}
+                Some(ThinkingMode::Always) => {
+                    return Err(Error::setup(
+                        "unsupported_setting",
+                        format!("{provider}/{model}: thinking cannot be disabled"),
+                    ));
+                }
+                Some(ThinkingMode::Switchable) | None => body["reasoning_effort"] = json!("none"),
+            }
+        }
+        (
+            "openai" | "moonshot" | "xai" | "cohere" | "stepfun" | "groq" | "mistral",
+            Enabled,
+            level,
+            None,
+        ) => {
+            if let Some(level) = level {
+                body["reasoning_effort"] = json!(level);
+            } else {
+                // Omission only enables thinking on a known default-on route.
+                let info = pinned();
+                if info.thinking() != Some(ThinkingMode::Always)
+                    && info.controls.default_thinking != Some(true)
+                {
+                    return Err(Error::setup(
+                        "unknown_capability",
+                        format!("{provider}/{model}: thinking on requires a known active effort"),
+                    ));
+                }
+            }
+        }
+        _ => {
+            let route = if provider.is_empty() {
+                "compatible"
+            } else {
+                provider
+            };
+            return Err(Error::setup(
+                "unsupported_setting",
+                format!("{route}/{model}: cannot encode these Chat Completions reasoning controls"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn tool_message(result: &ToolResult) -> Result<Value, Error> {
@@ -70,18 +188,19 @@ fn tool_message(result: &ToolResult) -> Result<Value, Error> {
     Ok(json!({"role":"tool","tool_call_id":result.call_id,"content":content}))
 }
 
-fn message(group: &[Message]) -> Result<Value, Error> {
+fn message(provider: &str, group: &[Message]) -> Result<Value, Error> {
     let role = group[0].role;
+    let mistral = provider == "mistral" && role == Role::Assistant;
     let mut value = json!({"role":role});
     let mut calls = Vec::new();
     let mut parts = Vec::new();
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut refusal = String::new();
-    let multipart = group
-        .iter()
-        .flat_map(|m| &m.blocks)
-        .any(|b| matches!(b.kind, BlockKind::Image(_) | BlockKind::Document(_)));
+    let multipart = group.iter().flat_map(|m| &m.blocks).any(|b| {
+        matches!(b.kind, BlockKind::Image(_) | BlockKind::Document(_))
+            || (mistral && matches!(b.kind, BlockKind::Reasoning { .. }))
+    });
     for item in group {
         if role != Role::Assistant && !parts.is_empty() {
             parts.push(json!({"type":"text","text":"\n\n"}));
@@ -112,8 +231,28 @@ fn message(group: &[Message]) -> Result<Value, Error> {
                         json!({"type":"file","file":{"filename":"document","file_data":doc.url}}),
                     );
                 }
+                // Mistral replays the complete ordered chunk list, including
+                // a thinking-only prefix to a tool call.
                 BlockKind::Reasoning { text: Some(piece) }
-                    if calls.is_empty() && text.is_empty() && refusal.is_empty() =>
+                    if mistral && calls.is_empty() && refusal.is_empty() =>
+                {
+                    let mut chunk = json!({
+                        "type":"thinking","thinking":[{"type":"text","text":piece}]
+                    });
+                    if let Some(data) = &block.replay {
+                        for key in ["signature", "closed"] {
+                            if let Some(value) = data.payload.get(key) {
+                                chunk[key] = value.clone();
+                            }
+                        }
+                    }
+                    parts.push(chunk);
+                }
+                BlockKind::Reasoning { text: Some(piece) }
+                    if block.replay.is_none()
+                        && calls.is_empty()
+                        && text.is_empty()
+                        && refusal.is_empty() =>
                 {
                     reasoning.push_str(piece);
                 }

@@ -13,12 +13,12 @@ use super::super::{
     extract_standing_instructions, group_units, partition_window, plan_compaction_with_budget,
     sanitize_summary, select_cut_point, serialize_for_summary, summary_prompt_budget,
 };
-use super::{tool_batch, window, with_meta};
+use super::{tool_batch, with_meta};
 use crate::tests::{assistant, system, user};
 
 #[test]
 fn select_cut_point_cuts_at_oversized_second_to_last_turn_or_mid_turn_tool_batches() {
-    let budget = CompactionBudget::new(Some(window(4_096)), 512);
+    let budget = CompactionBudget::new(Some(3_584));
     // Usable = 3,584 tokens; small keep_recent_tokens = 716 tokens.
     // 1. When turn 2 ('q2' + 'a2') is huge (~1,000 tokens > 716), cut lands on turn 3 ('q3')
     //    so turn 2 is summarized along with turn 1.
@@ -84,7 +84,7 @@ fn partition_window_is_idempotent_on_a_lone_summary_and_extracts_previous_summar
 
 #[test]
 fn fixed_tail_futility_guard_returns_unchanged_when_non_summarizable_records_exceed_usable_input() {
-    let budget = CompactionBudget::new(Some(window(4_096)), 512);
+    let budget = CompactionBudget::new(Some(3_584));
     // Usable = 3,584 tokens; pinned record alone is 16,000 bytes (~4,004 tokens > 3,584).
     let records = vec![
         Arc::new(user("q1")),
@@ -98,6 +98,23 @@ fn fixed_tail_futility_guard_returns_unchanged_when_non_summarizable_records_exc
         plan_compaction_with_budget(&records, budget),
         CompactionPlan::Unchanged,
         "when pinned + tail already exceeds usable_input, summarizing q1/a1 is futile"
+    );
+}
+
+#[test]
+fn a_tiny_input_allowance_cannot_fit_the_summary_instructions() {
+    let records = vec![
+        Arc::new(user("q1")),
+        Arc::new(assistant("a1")),
+        Arc::new(user("q2")),
+        Arc::new(assistant("a2")),
+        Arc::new(user("q3")),
+    ];
+    let budget = CompactionBudget::new(Some(32));
+    assert_eq!(summary_prompt_budget(budget), (32 - 4) * 4);
+    assert_eq!(
+        plan_compaction_with_budget(&records, budget),
+        CompactionPlan::Unchanged
     );
 }
 
@@ -167,7 +184,7 @@ fn small_and_large_drivers_emit_tiered_handover_prompts_with_standing_instructio
     );
 
     // Small window driver (16k window): uses Compact profile and <standing_instructions>.
-    let small_budget = CompactionBudget::new(Some(window(16_384)), 2_048);
+    let small_budget = CompactionBudget::new(Some(16_384 - 2_048));
     assert!(summary_prompt_budget(small_budget) < 48_000);
     let CompactionPlan::Summarize(small_plan) = plan_compaction_with_budget(&records, small_budget)
     else {
@@ -177,7 +194,7 @@ fn small_and_large_drivers_emit_tiered_handover_prompts_with_standing_instructio
     assert!(small_plan.prompt.contains("- Open items"));
 
     // Large window driver (128k window): uses Detailed profile and <file_activity>.
-    let large_budget = CompactionBudget::new(Some(window(131_072)), 8_192);
+    let large_budget = CompactionBudget::new(Some(131_072 - 8_192));
     let CompactionPlan::Summarize(large_plan) = plan_compaction_with_budget(&records, large_budget)
     else {
         panic!("expected large Summarize plan");
@@ -202,7 +219,8 @@ fn small_and_large_drivers_emit_tiered_handover_prompts_with_standing_instructio
         Some("prior checkpoint"),
         None,
         None,
-    );
+    )
+    .expect("the transcript fits");
     assert!(with_prev.contains("<previous_summary>\nprior checkpoint\n</previous_summary>"));
 }
 

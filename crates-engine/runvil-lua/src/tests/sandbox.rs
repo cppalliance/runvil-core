@@ -1051,7 +1051,7 @@ fn a_string_argument_that_is_not_utf8_is_refused_in_the_words_of_the_engine() {
 }
 
 #[test]
-fn an_argument_that_is_no_string_fails_in_the_words_of_mlua_and_a_number_is_read_as_text() {
+fn text_arguments_and_model_targets_report_their_distinct_type_requirements() {
     let vm = TestVm::new().shims().build();
     for (call, expected) in [
         (
@@ -1060,12 +1060,11 @@ fn an_argument_that_is_no_string_fails_in_the_words_of_mlua_and_a_number_is_read
         ),
         (
             "models.get({})",
-            "bad argument #1: error converting Lua table to String (expected string or number)",
+            "models.get takes a model role name or a model handle, got table",
         ),
         (
             "models.get(5)",
-            "models.get label \"5\" is not a model role: expected default, strong, small, fast or \
-             creative",
+            "models.get takes a model role name or a model handle, got number",
         ),
     ] {
         assert_eq!(

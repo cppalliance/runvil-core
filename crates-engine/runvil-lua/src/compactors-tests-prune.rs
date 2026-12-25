@@ -20,42 +20,30 @@ use crate::protocol::MessageContent;
 use crate::tests::{assistant, system, user};
 
 #[test]
-fn binding_output_reserve_uses_max_output_when_present_and_clamps_to_caps() {
-    // When max_tokens is None and max_output is None, falls back to window / 8 capped at 8,192.
-    assert_eq!(binding_output_reserve(window(4_096), None, None), 512);
-    assert_eq!(binding_output_reserve(window(200_000), None, None), 8_192);
-
-    // When max_output is smaller than 8,192 (e.g. 4,096 on a 128k model), reserves 4,096.
-    assert_eq!(
-        binding_output_reserve(window(128_000), None, Some(window(4_096))),
-        4_096
-    );
-
-    // When max_output is large (e.g. 64,000 or 128,000 on a 200k model), caps at 20,000.
-    assert_eq!(
-        binding_output_reserve(window(200_000), None, Some(window(64_000))),
-        20_000
-    );
-    assert_eq!(
-        binding_output_reserve(window(200_000), None, Some(window(128_000))),
-        20_000
-    );
-
-    // When both max_tokens and max_output are set, clamps max_tokens to max_output.
-    assert_eq!(
-        binding_output_reserve(window(128_000), Some(window(16_000)), Some(window(4_096))),
-        4_096
-    );
-    assert_eq!(
-        binding_output_reserve(window(128_000), Some(window(2_048)), Some(window(16_000))),
-        2_048
-    );
-
-    // Never exceeds half the window.
-    assert_eq!(
-        binding_output_reserve(window(8_192), None, Some(window(8_192))),
-        4_096
-    );
+fn only_estimated_reserves_are_clamped() {
+    for (context, cap, max_output, expected) in [
+        (4_096, None, None, 512),
+        (200_000, None, None, 8_192),
+        (128_000, None, Some(4_096), 4_096),
+        (200_000, None, Some(64_000), 20_000),
+        (200_000, Some(128_000), Some(128_000), 128_000),
+        (128_000, Some(2_048), Some(16_000), 2_048),
+        (8_192, None, Some(8_192), 4_096),
+    ] {
+        let binding = ModelBinding::new(
+            "default",
+            "test",
+            ModelId::gateway("test").expect("valid id"),
+            ModelInvocation::new().with_max_tokens(cap.map(window)),
+            window(context),
+        )
+        .with_max_output(max_output.map(window));
+        assert_eq!(binding_output_reserve(&binding), expected);
+        assert_eq!(
+            CompactionBudget::from_binding(Some(&binding)).usable_input(),
+            Some(u64::from(context - expected))
+        );
+    }
 }
 
 #[test]
@@ -73,10 +61,10 @@ fn compaction_budget_classifies_small_and_large_window_tiers() {
     assert_eq!(small.keep_recent_batches(), 2);
     assert_eq!(small.usable_input(), Some(16_384 - 4_096));
 
-    let boundary = CompactionBudget::new(Some(window(32_768)), 4_096);
+    let boundary = CompactionBudget::new(Some(32_768));
     assert_eq!(boundary.tier(), WindowTier::Small);
 
-    let large = CompactionBudget::new(Some(window(32_769)), 4_096);
+    let large = CompactionBudget::new(Some(32_769));
     assert_eq!(large.tier(), WindowTier::Large);
     assert_eq!(large.keep_recent_batches(), 5);
 
@@ -208,7 +196,7 @@ fn stepped_deterministic_ladder_returns_rewrite_and_skips_infer_when_pruning_fit
     // an older tool batch holding a 10,000-byte tool output (~2,500 tokens) plus
     // two recent short batches overflows or nears the limit; clipping the old tool
     // output drops the total well below 2,688 tokens and returns `Rewrite` without `infer`.
-    let budget = CompactionBudget::new(Some(window(4_096)), 512);
+    let budget = CompactionBudget::new(Some(3_584));
     let mut records = vec![Arc::new(system("rules")), Arc::new(user("q1"))];
     records.extend(tool_batch("c1", "read", json!({}), &"x".repeat(10_000)));
     records.push(Arc::new(assistant("a1")));
@@ -231,14 +219,13 @@ fn stepped_deterministic_ladder_returns_rewrite_and_skips_infer_when_pruning_fit
 
 #[test]
 fn near_limit_triggers_above_85_percent_only_when_compactable_work_exists() {
-    let context = window(4_096);
-    let reserve = 512;
+    let limit = 3_584;
     // Usable = 3,584 tokens; 85% = 3,046 tokens.
     // Case 1: A single uncompactable prompt at ~3,200 tokens (~89% of usable) -> false.
     let single_turn = vec![Arc::new(user(&"x".repeat(12_800)))];
     let projected_single = project_messages(&single_turn).expect("projects");
     assert!(
-        !near_limit_records(&single_turn, &projected_single, context, reserve, None),
+        !near_limit_records(&single_turn, &projected_single, limit, None),
         "an uncompactable single turn between 85% and 100% must not trigger near_limit"
     );
 
@@ -252,7 +239,7 @@ fn near_limit_triggers_above_85_percent_only_when_compactable_work_exists() {
     ];
     let projected_multi = project_messages(&multi_turn).expect("projects");
     assert!(
-        near_limit_records(&multi_turn, &projected_multi, context, reserve, None),
+        near_limit_records(&multi_turn, &projected_multi, limit, None),
         "a multi-turn conversation above 85% with >= 512 summarizable tokens triggers near_limit"
     );
 }

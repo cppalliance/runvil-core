@@ -98,7 +98,10 @@ auto runvil::model::BlockIndex: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unwind
 auto runvil::model::BlockKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::BlockType: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::Citation: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::model::ContextKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::model::ControlSupport: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::Document: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::model::Effort: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::Executor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::Image: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::InferenceOptions: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -107,6 +110,7 @@ auto runvil::model::InferenceResponse: Freeze, RefUnwindSafe, Send, Sync, Unpin,
 auto runvil::model::Message: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ModelBinding: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ModelCatalog: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::model::ModelControls: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ModelId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ModelInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ModelInvocation: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -120,6 +124,7 @@ auto runvil::model::StopReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unwind
 auto runvil::model::Temperature: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::Thinking: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ThinkingMode: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::model::ThinkingOn: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ToolArguments: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ToolCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::model::ToolDefinition: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -230,7 +235,10 @@ derives runvil::model::BlockIndex: Clone, Copy, Debug, Deserialize, Eq, Hash, Pa
 derives runvil::model::BlockKind: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::BlockType: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::Citation: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil::model::ContextKind: Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize
+derives runvil::model::ControlSupport: Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::Document: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil::model::Effort: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::Executor: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::Image: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::InferenceOptions: Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize
@@ -239,6 +247,7 @@ derives runvil::model::InferenceResponse: Clone, Debug, Deserialize, PartialEq, 
 derives runvil::model::Message: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::ModelBinding: Clone, Debug, Eq, PartialEq
 derives runvil::model::ModelCatalog: Clone, Debug, Default, Eq, PartialEq
+derives runvil::model::ModelControls: Clone, Debug, Default, Eq, PartialEq, Serialize
 derives runvil::model::ModelId: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil::model::ModelInfo: Clone, Debug, Eq, PartialEq
 derives runvil::model::ModelInvocation: Clone, Debug, Default, Eq, PartialEq
@@ -251,7 +260,8 @@ derives runvil::model::Role: Clone, Copy, Debug, Deserialize, Eq, Hash, PartialE
 derives runvil::model::StopReason: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::Temperature: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::Thinking: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
-derives runvil::model::ThinkingMode: Clone, Copy, Debug, Deserialize, Eq, PartialEq
+derives runvil::model::ThinkingMode: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil::model::ThinkingOn: Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::ToolArguments: Clone, Copy, Debug
 derives runvil::model::ToolCall: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil::model::ToolDefinition: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
@@ -293,6 +303,8 @@ derives runvil::vfs::VfsRefBuilder: Debug
 derives runvil::vfs::Writability: Clone, Copy, Debug, Eq, Hash, PartialEq
 impl core::convert::From<&runvil::ToolInfo> for runvil::model::ToolDefinition
 impl core::convert::From<&runvil::model::ModelInvocation> for runvil::model::InferenceOptions
+impl core::convert::From<&str> for runvil::model::Effort
+impl core::convert::From<alloc::string::String> for runvil::model::Effort
 impl core::convert::From<runvil::ids::ChainId> for runvil::ids::TaskId
 impl core::convert::From<runvil::vfs::VfsPath> for runvil::vfs::VfsPathBuf
 impl core::error::Error for runvil::Error
@@ -345,6 +357,7 @@ impl<'a> runvil::plugin::RenderContext<'a>
 impl<'a> runvil::plugin::ToolContext<'a>
 impl<'a> runvil::vfs::OpEvent<'a>
 impl<'de, T> serde_core::de::Deserialize<'de> for runvil::effect::PackToolSets<T> where T: serde_core::de::Deserialize<'de>
+impl<'de> serde_core::de::Deserialize<'de> for runvil::model::ModelControls where runvil::model::ModelControls: core::default::Default
 impl<Func> runvil::PromptFinder for Func where Func: core::ops::function::Fn(&str) -> core::result::Result<alloc::string::String, runvil::Error> + core::marker::Send + core::marker::Sync
 impl<Func> runvil::plugin::PackFactory for Func where Func: core::ops::function::Fn(&runvil::packs::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error> + core::marker::Send + core::marker::Sync
 impl<T: core::clone::Clone> core::clone::Clone for runvil::effect::PackToolSets<T>
@@ -403,6 +416,9 @@ pub enum runvil::harness::Replay
 pub enum runvil::harness::StopCheck
 pub enum runvil::model::BlockKind
 pub enum runvil::model::BlockType
+pub enum runvil::model::ContextKind
+pub enum runvil::model::ControlSupport
+pub enum runvil::model::Effort
 pub enum runvil::model::Executor
 pub enum runvil::model::ModelKind
 pub enum runvil::model::ModelRole
@@ -411,6 +427,7 @@ pub enum runvil::model::Role
 pub enum runvil::model::StopReason
 pub enum runvil::model::Thinking
 pub enum runvil::model::ThinkingMode
+pub enum runvil::model::ThinkingOn
 pub enum runvil::vfs::VfsOp
 pub enum runvil::vfs::VfsOutcome
 pub fn runvil::Error::canceled() -> runvil::Error
@@ -418,6 +435,7 @@ pub fn runvil::Error::empty_reply(reasoning_present: bool) -> runvil::Error
 pub fn runvil::Error::from_text(code: runvil::ErrorCode, text: impl core::convert::Into<alloc::string::String>) -> runvil::Error
 pub fn runvil::Error::invalid_request(specific: impl core::fmt::Display) -> runvil::Error
 pub fn runvil::Error::is_canceled(&self) -> bool
+pub fn runvil::Error::is_unsupported_effort(&self) -> bool
 pub fn runvil::Error::located_message(&self) -> alloc::string::String
 pub fn runvil::Error::malformed(specific: impl core::fmt::Display) -> runvil::Error
 pub fn runvil::Error::new(code: runvil::ErrorCode, message: impl core::convert::Into<alloc::string::String>, prose: impl core::convert::Into<alloc::string::String>) -> runvil::Error
@@ -631,14 +649,24 @@ pub fn runvil::model::Block::new(kind: runvil::model::BlockKind) -> Self
 pub fn runvil::model::Block::text(text: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil::model::Block::tool_call(call: runvil::model::ToolCall) -> Self
 pub fn runvil::model::Block::with_replay(self, replay: runvil::model::ProviderData) -> Self
+pub fn runvil::model::Effort::as_str(&self) -> &str
+pub fn runvil::model::InferenceOptions::resolve_for(&self, info: &runvil::model::ModelInfo, has_tools: bool) -> core::result::Result<Self, runvil::Error>
+pub fn runvil::model::InferenceOptions::with_effort(self, effort: impl core::convert::Into<runvil::model::Effort>) -> Self
+pub fn runvil::model::InferenceOptions::with_max_tokens(self, cap: core::num::nonzero::NonZeroU32) -> Self
+pub fn runvil::model::InferenceOptions::with_temperature(self, temperature: runvil::model::Temperature) -> Self
+pub fn runvil::model::InferenceOptions::with_thinking(self, thinking: runvil::model::Thinking) -> Self
+pub fn runvil::model::InferenceOptions::with_thinking_budget(self, budget: core::num::nonzero::NonZeroU32) -> Self
 pub fn runvil::model::InferenceRequest::from_binding(binding: &runvil::model::ModelBinding, messages: alloc::vec::Vec<runvil::model::Message>, tools: &[alloc::sync::Arc<runvil::ToolInfo>]) -> core::result::Result<Self, runvil::Error>
 pub fn runvil::model::InferenceRequest::messages(&self) -> &[runvil::model::Message]
 pub fn runvil::model::InferenceRequest::model(&self) -> &runvil::model::ModelId
 pub fn runvil::model::InferenceRequest::new(model: runvil::model::ModelId, messages: alloc::vec::Vec<runvil::model::Message>, tools: alloc::vec::Vec<runvil::model::ToolDefinition>, options: runvil::model::InferenceOptions) -> core::result::Result<Self, runvil::Error>
 pub fn runvil::model::InferenceRequest::options(&self) -> &runvil::model::InferenceOptions
 pub fn runvil::model::InferenceRequest::prompt(model: runvil::model::ModelId, text: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil::model::InferenceRequest::requested_options(&self) -> &runvil::model::InferenceOptions
+pub fn runvil::model::InferenceRequest::resolve_for(self, info: &runvil::model::ModelInfo) -> core::result::Result<Self, runvil::Error>
 pub fn runvil::model::InferenceRequest::tools(&self) -> &[runvil::model::ToolDefinition]
-pub fn runvil::model::InferenceRequest::with_model(self, model: runvil::model::ModelId) -> Self
+pub fn runvil::model::InferenceRequest::with_messages(self, messages: alloc::vec::Vec<runvil::model::Message>) -> core::result::Result<Self, runvil::Error>
+pub fn runvil::model::InferenceRequest::with_model(self, model: runvil::model::ModelId) -> core::result::Result<Self, runvil::Error>
 pub fn runvil::model::InferenceRequest::with_options(self, options: runvil::model::InferenceOptions) -> Self
 pub fn runvil::model::InferenceResponse::exchange(&self, results: alloc::vec::Vec<runvil::model::ToolResult>) -> core::result::Result<alloc::vec::Vec<runvil::model::Message>, runvil::Error>
 pub fn runvil::model::InferenceResponse::metadata_diagnostics(&self) -> &[alloc::string::String]
@@ -670,14 +698,17 @@ pub fn runvil::model::Message::tool_result(result: runvil::model::ToolResult) ->
 pub fn runvil::model::Message::user(content: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil::model::Message::visible_text(&self) -> alloc::string::String
 pub fn runvil::model::ModelBinding::alias(&self) -> &str
+pub fn runvil::model::ModelBinding::configure(&self, changes: runvil::model::ModelInvocation, reset_thinking: bool) -> core::result::Result<Self, runvil::Error>
 pub fn runvil::model::ModelBinding::context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil::model::ModelBinding::description(&self) -> &str
+pub fn runvil::model::ModelBinding::effective_options(&self, has_tools: bool) -> core::result::Result<runvil::model::InferenceOptions, runvil::Error>
 pub fn runvil::model::ModelBinding::id(&self) -> &runvil::model::ModelId
 pub fn runvil::model::ModelBinding::invocation(&self) -> &runvil::model::ModelInvocation
 pub fn runvil::model::ModelBinding::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil::model::ModelBinding::new(alias: impl core::convert::Into<alloc::string::String>, description: impl core::convert::Into<alloc::string::String>, id: runvil::model::ModelId, invocation: runvil::model::ModelInvocation, context: impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
 pub fn runvil::model::ModelBinding::provider(&self) -> core::option::Option<&str>
 pub fn runvil::model::ModelBinding::render_info(&self) -> runvil::model::ModelInfo
+pub fn runvil::model::ModelBinding::required_thinking(&self) -> core::option::Option<bool>
 pub fn runvil::model::ModelBinding::with_catalog_info(self, info: runvil::model::ModelInfo) -> Self
 pub fn runvil::model::ModelBinding::with_invocation(self, invocation: runvil::model::ModelInvocation) -> Self
 pub fn runvil::model::ModelBinding::with_max_output(self, max_output: impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
@@ -699,14 +730,17 @@ pub fn runvil::model::ModelInfo::description(&self) -> &str
 pub fn runvil::model::ModelInfo::effort_levels(&self) -> &[alloc::string::String]
 pub fn runvil::model::ModelInfo::id(&self) -> &runvil::model::ModelId
 pub fn runvil::model::ModelInfo::images(&self) -> bool
+pub fn runvil::model::ModelInfo::input_limit(&self, max_tokens: core::option::Option<core::num::nonzero::NonZeroU32>) -> core::option::Option<u32>
 pub fn runvil::model::ModelInfo::kind(&self) -> core::option::Option<runvil::model::ModelKind>
 pub fn runvil::model::ModelInfo::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil::model::ModelInfo::new(id: runvil::model::ModelId, description: impl core::convert::Into<alloc::string::String>, context: impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>, thinking: impl core::convert::Into<core::option::Option<runvil::model::ThinkingMode>>) -> runvil::model::ModelInfo
+pub fn runvil::model::ModelInfo::output_reserve(&self, max_tokens: core::option::Option<core::num::nonzero::NonZeroU32>) -> u32
 pub fn runvil::model::ModelInfo::parallel_tool_calls(&self) -> bool
 pub fn runvil::model::ModelInfo::provider(&self) -> core::option::Option<&str>
 pub fn runvil::model::ModelInfo::thinking(&self) -> core::option::Option<runvil::model::ThinkingMode>
 pub fn runvil::model::ModelInfo::voices(&self) -> &[alloc::string::String]
 pub fn runvil::model::ModelInfo::with_adaptive_thinking(self, adaptive_thinking: bool) -> Self
+pub fn runvil::model::ModelInfo::with_controls(self, controls: runvil::model::ModelControls) -> Self
 pub fn runvil::model::ModelInfo::with_default_effort(self, default_effort: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil::model::ModelInfo::with_default_temperature(self, default_temperature: impl core::convert::Into<core::option::Option<runvil::model::Temperature>>) -> Self
 pub fn runvil::model::ModelInfo::with_effort_levels(self, effort_levels: alloc::vec::Vec<alloc::string::String>) -> Self
@@ -717,9 +751,11 @@ pub fn runvil::model::ModelInfo::with_parallel_tool_calls(self, parallel_tool_ca
 pub fn runvil::model::ModelInfo::with_provider(self, provider: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil::model::ModelInfo::with_voices(self, voices: alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn runvil::model::ModelInvocation::new() -> runvil::model::ModelInvocation
+pub fn runvil::model::ModelInvocation::with_effort(self, effort: impl core::convert::Into<runvil::model::Effort>) -> Self
 pub fn runvil::model::ModelInvocation::with_max_tokens(self, max_tokens: core::option::Option<core::num::nonzero::NonZeroU32>) -> runvil::model::ModelInvocation
 pub fn runvil::model::ModelInvocation::with_temperature(self, temperature: core::option::Option<runvil::model::Temperature>) -> runvil::model::ModelInvocation
 pub fn runvil::model::ModelInvocation::with_thinking(self, thinking: core::option::Option<bool>) -> runvil::model::ModelInvocation
+pub fn runvil::model::ModelInvocation::with_thinking_budget(self, budget: core::num::nonzero::NonZeroU32) -> Self
 pub fn runvil::model::RawExchange::new(request: serde_json::value::Value, response: serde_json::value::Value) -> runvil::model::RawExchange
 pub fn runvil::model::RawExchange::request(&self) -> &serde_json::value::Value
 pub fn runvil::model::RawExchange::response(&self) -> &serde_json::value::Value
@@ -1388,21 +1424,47 @@ pub runvil::model::BlockType::ToolCall
 pub runvil::model::BlockType::ToolResult
 pub runvil::model::Citation::title: core::option::Option<alloc::string::String>
 pub runvil::model::Citation::url: alloc::string::String
+pub runvil::model::ContextKind::Independent
+pub runvil::model::ContextKind::Shared
+pub runvil::model::ControlSupport::Supported
+pub runvil::model::ControlSupport::Unknown
+pub runvil::model::ControlSupport::Unsupported
+pub runvil::model::ControlSupport::WithoutThinking
 pub runvil::model::Document::url: alloc::string::String
+pub runvil::model::Effort::Exact(..)
+pub runvil::model::Effort::Exact::0: alloc::string::String
+pub runvil::model::Effort::Highest
+pub runvil::model::Effort::Lowest
 pub runvil::model::Executor::Client
 pub runvil::model::Executor::Provider
 pub runvil::model::Image::url: alloc::string::String
+pub runvil::model::InferenceOptions::effort: core::option::Option<runvil::model::Effort>
 pub runvil::model::InferenceOptions::max_tokens: core::option::Option<core::num::nonzero::NonZeroU32>
 pub runvil::model::InferenceOptions::temperature: core::option::Option<runvil::model::Temperature>
 pub runvil::model::InferenceOptions::thinking: core::option::Option<runvil::model::Thinking>
+pub runvil::model::InferenceOptions::thinking_budget: core::option::Option<core::num::nonzero::NonZeroU32>
 pub runvil::model::InferenceResponse::metadata_diagnostics: alloc::vec::Vec<alloc::string::String>
 pub runvil::model::InferenceResponse::metrics: core::option::Option<runvil::metrics::CallMetrics>
 pub runvil::model::InferenceResponse::raw: core::option::Option<runvil::model::RawExchange>
 pub runvil::model::Message::blocks: alloc::vec::Vec<runvil::model::Block>
 pub runvil::model::Message::replay: core::option::Option<runvil::model::ProviderData>
 pub runvil::model::Message::role: runvil::model::Role
+pub runvil::model::ModelControls::budget_below_max_tokens: bool
+pub runvil::model::ModelControls::budget_range: core::option::Option<core::ops::range::RangeInclusive<core::num::nonzero::NonZeroU32>>
+pub runvil::model::ModelControls::context_kind: runvil::model::ContextKind
+pub runvil::model::ModelControls::default_max_tokens: core::option::Option<core::num::nonzero::NonZeroU32>
+pub runvil::model::ModelControls::default_thinking: core::option::Option<bool>
+pub runvil::model::ModelControls::effort_when_off: bool
+pub runvil::model::ModelControls::effort_with_budget: bool
+pub runvil::model::ModelControls::max_input: core::option::Option<core::num::nonzero::NonZeroU32>
+pub runvil::model::ModelControls::max_temperature: core::option::Option<runvil::model::Temperature>
+pub runvil::model::ModelControls::temperature: runvil::model::ControlSupport
+pub runvil::model::ModelControls::thinking_on: runvil::model::ThinkingOn
+pub runvil::model::ModelControls::tools: runvil::model::ControlSupport
+pub runvil::model::ModelControls::verified_template_switch: bool
 pub runvil::model::ModelInfo::adaptive_thinking: bool
 pub runvil::model::ModelInfo::context: core::option::Option<core::num::nonzero::NonZeroU32>
+pub runvil::model::ModelInfo::controls: runvil::model::ModelControls
 pub runvil::model::ModelInfo::default_effort: core::option::Option<alloc::string::String>
 pub runvil::model::ModelInfo::default_temperature: core::option::Option<runvil::model::Temperature>
 pub runvil::model::ModelInfo::description: alloc::string::String
@@ -1415,9 +1477,11 @@ pub runvil::model::ModelInfo::parallel_tool_calls: bool
 pub runvil::model::ModelInfo::provider: core::option::Option<alloc::string::String>
 pub runvil::model::ModelInfo::thinking: core::option::Option<runvil::model::ThinkingMode>
 pub runvil::model::ModelInfo::voices: alloc::vec::Vec<alloc::string::String>
+pub runvil::model::ModelInvocation::effort: core::option::Option<runvil::model::Effort>
 pub runvil::model::ModelInvocation::max_tokens: core::option::Option<core::num::nonzero::NonZeroU32>
 pub runvil::model::ModelInvocation::temperature: core::option::Option<runvil::model::Temperature>
 pub runvil::model::ModelInvocation::thinking: core::option::Option<bool>
+pub runvil::model::ModelInvocation::thinking_budget: core::option::Option<core::num::nonzero::NonZeroU32>
 pub runvil::model::ModelKind::Chat
 pub runvil::model::ModelKind::Classifier
 pub runvil::model::ModelKind::Embedding
@@ -1455,6 +1519,10 @@ pub runvil::model::Thinking::Enabled
 pub runvil::model::ThinkingMode::Always
 pub runvil::model::ThinkingMode::Never
 pub runvil::model::ThinkingMode::Switchable
+pub runvil::model::ThinkingOn::Budget(..)
+pub runvil::model::ThinkingOn::Budget::0: core::num::nonzero::NonZeroU32
+pub runvil::model::ThinkingOn::DefaultEffort
+pub runvil::model::ThinkingOn::Enabled
 pub runvil::model::ToolCall::arguments: serde_json::map::Map<alloc::string::String, serde_json::value::Value>
 pub runvil::model::ToolCall::executor: runvil::model::Executor
 pub runvil::model::ToolCall::id: alloc::string::String
@@ -1687,6 +1755,7 @@ pub struct runvil::model::InferenceResponse { /* private fields */ }
 pub struct runvil::model::Message { .. }
 pub struct runvil::model::ModelBinding { /* private fields */ }
 pub struct runvil::model::ModelCatalog { /* private fields */ }
+pub struct runvil::model::ModelControls { .. }
 pub struct runvil::model::ModelId { /* private fields */ }
 pub struct runvil::model::ModelInfo { .. }
 pub struct runvil::model::ModelInvocation { .. }

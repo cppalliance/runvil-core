@@ -157,7 +157,7 @@ fn an_adhoc_handlers_infer_on_another_model_leaves_the_batchs_later_call_on_its_
 }
 
 #[test]
-fn an_adhoc_handlers_model_switch_leaves_the_batchs_later_call_on_its_rounds_model() {
+fn an_adhoc_handlers_model_switch_leaves_the_batch_and_loop_on_their_original_model() {
     let (rig, gateway) = run_echo(
         &grab_then_loop("models.use('strong')\nreturn 'switched'"),
         vec![grab_then_echo(), text("final answer")],
@@ -165,8 +165,8 @@ fn an_adhoc_handlers_model_switch_leaves_the_batchs_later_call_on_its_rounds_mod
     assert_eq!(rig.trace().text(), "final answer");
     assert_eq!(
         gateway.requested_models(),
-        ["test-model", "other-model"],
-        "the switch steers the loop's next round"
+        ["test-model", "test-model"],
+        "the active loop keeps its original binding across rounds"
     );
     assert_eq!(
         models(&rig),

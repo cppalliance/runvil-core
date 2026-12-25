@@ -9,7 +9,7 @@ use std::ops::{Deref, DerefMut};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance, RoundId, TaskId};
 use runvil_engine_types::tools::{OutputTrust, ToolId, ToolInfo};
-use runvil_types::InferenceResponse;
+use runvil_types::{InferenceOptions, InferenceResponse, ModelInvocation};
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::Value;
 
@@ -32,9 +32,8 @@ pub(crate) enum EffectRecord {
         keep: u64,
         messages: Vec<Value>,
         tools: Vec<String>,
-        temperature: Option<f64>,
-        max_tokens: Option<u32>,
-        thinking: Option<bool>,
+        requested: ModelInvocation,
+        effective: Box<InferenceOptions>,
     },
     /// One render of a section entry's offered catalog Packs.
     Render {

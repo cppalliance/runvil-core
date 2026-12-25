@@ -154,6 +154,20 @@ impl Error {
         self.code == ErrorCode::Canceled
     }
 
+    /// Whether the requested literal effort level is unavailable on a
+    /// deployment that offers other active levels. Only this case sets
+    /// [`ErrorFact::Reason`] to `unsupported_setting` and [`ErrorFact::Name`]
+    /// to `effort` together. A deployment that lacks thinking or named levels
+    /// cannot use a substitute level and returns `false`, as do failures
+    /// involving other controls such as temperature or tools.
+    #[must_use]
+    pub fn is_unsupported_effort(&self) -> bool {
+        self.code == ErrorCode::InvalidValue
+            && self.facts.get(&ErrorFact::Reason).and_then(Value::as_str)
+                == Some("unsupported_setting")
+            && self.facts.get(&ErrorFact::Name).and_then(Value::as_str) == Some("effort")
+    }
+
     /// Builds a model or client failure with the code's fixed [`phrase`] as
     /// both its message and its prose.
     #[must_use]
@@ -808,7 +822,8 @@ pub enum ErrorFact {
     /// A file or store path, or a glob pattern, as a string.
     Path,
     /// The name the failure is about, such as a tool alias, a Pack id, or
-    /// rejected input, as a string.
+    /// rejected input, as a string. See [`Error::is_unsupported_effort`] for
+    /// how model selection names an unavailable level.
     Name,
     /// A task id, as a dotted string.
     Task,

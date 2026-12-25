@@ -17,6 +17,270 @@ fn prompt(client: &DirectClient, text: &str) -> InferenceRequest {
     InferenceRequest::prompt(client.model_id().clone(), text)
 }
 
+#[tokio::test]
+async fn provider_not_endpoint_id_or_model_name_selects_the_output_field() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let root = spawn_mock(Router::new().route(
+        "/chat/completions",
+        post(move |axum::Json(body): axum::Json<Value>| async move {
+            tx.send(body).unwrap();
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        }),
+    )).await;
+    let url = BaseUrl::new(&root).unwrap();
+    let provider = provider_by_name("openai").unwrap();
+    let compatible = Arc::new(ProviderSpec {
+        name: "custom".into(),
+        ..(*provider).clone()
+    });
+    for (id, spec, native) in [("office", provider, true), ("openai", compatible, false)] {
+        let endpoint = Endpoint::new(id, spec, url.clone(), None).unwrap();
+        let client = DirectClient::from_endpoint(endpoint, "gpt-5.4-mini").unwrap();
+        let options = InferenceOptions::default().with_max_tokens(NonZeroU32::new(8192).unwrap());
+        let request = if native {
+            prompt(&client, "hi").with_options(options.with_effort("highest"))
+        } else {
+            assert_eq!(client.model_info().thinking(), None);
+            prompt(&client, "hi").with_options(options)
+        };
+        let response = client.infer(request, None).await.unwrap();
+        let sent = rx.try_recv().unwrap();
+        assert_eq!(response.raw().unwrap().request(), &sent);
+        assert_eq!(sent["model"], "gpt-5.4-mini");
+        if native {
+            assert_eq!(sent["max_completion_tokens"], 8192);
+            assert_eq!(sent["reasoning_effort"], "xhigh");
+            assert!(sent.get("max_tokens").is_none());
+        } else {
+            assert_eq!(sent["max_tokens"], 8192);
+            assert!(sent.get("max_completion_tokens").is_none());
+            assert!(sent.get("reasoning_effort").is_none());
+        }
+        assert!(sent.get("chat_template_kwargs").is_none());
+    }
+}
+
+#[tokio::test]
+async fn reject_unknown_unsupported_and_changed_profiles_before_even_probing() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let root = spawn_mock(Router::new().fallback(move || async move {
+        count.fetch_add(1, Ordering::SeqCst);
+        StatusCode::BAD_REQUEST
+    }))
+    .await;
+    let client = DirectClient::with_endpoint(
+        "custom",
+        Dialect::OpenAi,
+        &root,
+        "gpt-5.4-mini",
+        SecretString::new("key").unwrap(),
+    )
+    .unwrap();
+    let selection =
+        prompt(&client, "hi").with_options(InferenceOptions::default().with_effort("highest"));
+    let error = client.infer(selection.clone(), None).await.unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "unknown_capability");
+    let mut verified = client
+        .model_info()
+        .clone()
+        .with_effort_levels(vec!["low".into(), "high".into()]);
+    verified.thinking = Some(ThinkingMode::Switchable);
+    verified.context = NonZeroU32::new(32_768);
+    let foreign = verified.clone().with_provider("openai");
+    assert!(client.clone().with_model_info(foreign).is_err());
+    let client = client
+        .with_context_window(NonZeroU32::new(16_384).unwrap())
+        .with_model_info(verified)
+        .unwrap();
+    assert_eq!(client.model_info().context(), NonZeroU32::new(16_384));
+    let frozen = selection.resolve_for(client.model_info()).unwrap();
+    assert_eq!(frozen.options().effort.as_ref().unwrap().as_str(), "high");
+    let error = client.infer(frozen.clone(), None).await.unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
+    let revised = client
+        .model_info()
+        .clone()
+        .with_effort_levels(vec!["low".into()]);
+    let client = client.with_model_info(revised).unwrap();
+    let error = client.infer(frozen, None).await.unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "requirement_conflict");
+    assert!(!client.pacer().is_probed());
+    assert_eq!(attempts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn only_a_verified_local_template_sends_the_exact_boolean_switch() {
+    use serde_json::json;
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new()
+        .route("/models", get(|| async { axum::Json(json!({"data": [{
+            "id":"team/model", "thinking":"switchable",
+            "controls":{"verified_template_switch":true}
+        }]})) }))
+        .route("/chat/completions", post(move |axum::Json(body): axum::Json<Value>| async move {
+            tx.send(body).unwrap();
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        }));
+    let client = DirectClient::with_endpoint(
+        "unsloth",
+        Dialect::OpenAi,
+        &spawn_mock(app).await,
+        "team/model",
+        SecretString::new("key").unwrap(),
+    )
+    .unwrap();
+    let mut info = client.fetch_models().await.unwrap().remove(0);
+    assert_eq!(info.thinking(), Some(ThinkingMode::Switchable));
+    assert!(!info.controls.verified_template_switch);
+    let unverified = client.with_model_info(info.clone()).unwrap();
+    let request = |options| prompt(&unverified, "hi").with_options(options);
+    let options = InferenceOptions::default().with_max_tokens(NonZeroU32::new(512).unwrap());
+    for mode in [Thinking::Enabled, Thinking::Disabled] {
+        let turn = request(options.clone().with_thinking(mode));
+        let error = unverified.infer(turn, None).await.unwrap_err();
+        assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
+    }
+    info.controls.verified_template_switch = true;
+    let client = unverified.clone().with_model_info(info).unwrap();
+    let frozen = request(options.clone().with_thinking(Thinking::Enabled))
+        .resolve_for(client.model_info())
+        .unwrap();
+    let error = unverified.infer(frozen, None).await.unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "requirement_conflict");
+    for invalid in [
+        options.clone().with_thinking(Thinking::Adaptive),
+        options.clone().with_effort("highest"),
+        options.clone().with_thinking_budget(NonZeroU32::MIN),
+    ] {
+        let error = client.infer(request(invalid), None).await.unwrap_err();
+        assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
+    }
+    assert!(!client.pacer().is_probed());
+    assert!(rx.try_recv().is_err());
+
+    for mode in [None, Some(Thinking::Disabled), Some(Thinking::Enabled)] {
+        let mut selected = options.clone();
+        selected.thinking = mode;
+        let reply = client.infer(request(selected), None).await.unwrap();
+        let mut expected = json!({
+            "model":"team/model", "messages":[{"role":"user","content":"hi"}],
+            "max_tokens":512, "stream":true, "stream_options":{"include_usage":true}
+        });
+        if let Some(mode) = mode {
+            expected["chat_template_kwargs"] = json!({"enable_thinking":mode == Thinking::Enabled});
+        }
+        assert_eq!(rx.try_recv().unwrap(), expected);
+        assert_eq!(reply.raw().unwrap().request(), &expected);
+    }
+}
+
+#[test]
+fn discovered_effort_switch_distinguishes_omission_from_explicit_on() {
+    let endpoint = Endpoint::from_provider(provider_by_name("openai").unwrap(), None).unwrap();
+    let (models, _) = parse_direct_models_body(
+        &endpoint,
+        br#"{"data":[
+            {"id":"single","effort_levels":["none","high"],"default_effort":"none"},
+            {"id":"ambiguous","effort_levels":["off","low","high"],"default_effort":"off"},
+            {"id":"unspecified","thinking":"switchable","effort_levels":["low","high"]},
+            {"id":"gpt-5.4-mini","effort_levels":["none","medium","high"],"default_effort":"none"}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(models.len(), 4);
+    for info in &models {
+        assert_eq!(info.thinking(), Some(ThinkingMode::Switchable));
+        if info.id().name() != "unspecified" {
+            assert_eq!(info.controls.default_thinking, Some(false));
+        }
+        let encode = |options| {
+            let request = InferenceRequest::prompt(info.id().clone(), "hi").with_options(options);
+            endpoint.encode_request(info, request)
+        };
+        let options = InferenceOptions::default();
+        let omitted = encode(options.clone()).unwrap();
+        assert!(omitted.get("reasoning_effort").is_none());
+        assert!(omitted.get("thinking").is_none());
+        let on = options.clone().with_thinking(Thinking::Enabled);
+        match info.id().name() {
+            "single" => assert_eq!(encode(on).unwrap()["reasoning_effort"], "high"),
+            "gpt-5.4-mini" => assert_eq!(encode(on).unwrap()["reasoning_effort"], "medium"),
+            _ => {
+                let error = on.resolve_for(info, false).unwrap_err();
+                assert_eq!(error.facts[&ErrorFact::Reason], "unknown_capability");
+            }
+        }
+        assert_eq!(
+            encode(options.with_effort("high")).unwrap()["reasoning_effort"],
+            "high"
+        );
+    }
+}
+
+#[test]
+fn discovered_efforts_do_not_replace_a_native_thinking_switch() {
+    for (provider, model) in [("deepseek", "unlisted"), ("moonshot", "kimi-k2.6")] {
+        let endpoint = Endpoint::from_provider(provider_by_name(provider).unwrap(), None).unwrap();
+        let body = serde_json::json!({"data":[
+            {"id":model,"effort_levels":["none","low","high"],"default_effort":"none"}
+        ]});
+        let (models, _) =
+            parse_direct_models_body(&endpoint, &serde_json::to_vec(&body).unwrap()).unwrap();
+        let info = &models[0];
+        let request = InferenceRequest::prompt(info.id().clone(), "hi")
+            .with_options(InferenceOptions::default().with_thinking(Thinking::Enabled));
+        let body = endpoint.encode_request(info, request).unwrap();
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert!(body.get("reasoning_effort").is_none());
+    }
+}
+
+#[tokio::test]
+async fn discovered_profile_is_installed_explicitly_and_drives_the_wire() {
+    let app = Router::new()
+        .route("/models", get(|| async { axum::Json(serde_json::json!({"data": [{
+            "id":"gpt-5.4-mini", "provider":"other", "thinking":"switchable",
+            "effort_levels":["high","none","low","medium"], "default_effort":"low",
+            "context":32768, "max_output":4096, "controls":{"max_input":8192}
+        }]})) }))
+        .route("/chat/completions", post(|axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(body["reasoning_effort"], "high");
+            assert_eq!(body["max_completion_tokens"], 4096);
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        }));
+    let client = DirectClient::with_endpoint(
+        "openai",
+        Dialect::OpenAi,
+        &spawn_mock(app).await,
+        "gpt-5.4-mini",
+        SecretString::new("key").unwrap(),
+    )
+    .unwrap();
+    let discovered = client.fetch_models().await.unwrap().remove(0);
+    assert_eq!(discovered.provider(), Some("openai"));
+    assert_eq!(discovered.effort_levels(), ["low", "medium", "high"]);
+    assert_eq!(discovered.default_effort(), Some("low"));
+    assert_eq!(discovered.context(), NonZeroU32::new(32_768));
+    assert_eq!(discovered.max_output(), NonZeroU32::new(4096));
+    assert_eq!(discovered.controls.max_input, NonZeroU32::new(8192));
+    assert_eq!(client.model_info().effort_levels().last().unwrap(), "xhigh");
+    let request = prompt(&client, "hi")
+        .with_options(
+            InferenceOptions::default()
+                .with_effort("highest")
+                .with_max_tokens(NonZeroU32::new(4096).unwrap()),
+        )
+        .resolve_for(&discovered)
+        .unwrap();
+    let client = client.with_model_info(discovered).unwrap();
+    assert_eq!(
+        client.infer(request, None).await.unwrap().visible_text(),
+        "ok"
+    );
+}
+
 fn assert_endpoint_headers(headers: &HeaderMap, dialect: Dialect, keyed: bool) {
     let (auth, value) = match dialect {
         Dialect::OpenAi => ("authorization", "Bearer test-key"),
@@ -141,6 +405,9 @@ async fn check_endpoint_requests(
     assert_eq!(local.description(), configured.description());
     assert_eq!(local.context(), configured.context());
     assert_eq!(configured.provider(), Some("custom"));
+    assert_eq!(configured.thinking(), None);
+    assert_eq!(configured.context(), None);
+    assert_eq!(configured.max_output(), None);
     assert_eq!(
         configured.description(),
         format!("Direct Custom Service model `{model}`")
@@ -149,6 +416,8 @@ async fn check_endpoint_requests(
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id(), &expected);
     assert_eq!(listed[0].provider(), Some("custom"));
+    assert_eq!(listed[0].thinking(), None);
+    assert_eq!(listed[0].context(), None);
     let completion = client
         .infer(InferenceRequest::prompt(expected, "Hi"), None)
         .await
@@ -375,7 +644,7 @@ async fn native_mixed_turn_preserves_signed_output_with_or_without_previews() {
         "anthropic",
         Dialect::Anthropic,
         &spawn_mock(app).await,
-        "claude",
+        "claude-opus-4-6",
         SecretString::new("test-key").expect("key"),
     )
     .expect("client");
@@ -555,8 +824,8 @@ async fn direct_client_models_returns_matching_model_id() {
     let catalog = InferenceBroker::models(&client).await.expect("catalog");
     let expected = ModelId::new("anthropic", "claude-sonnet-4-5").expect("id");
     let anthropic_info = catalog.get(&expected).expect("anthropic info");
-    assert_eq!(anthropic_info.context(), Some(DEFAULT_CONTEXT_WINDOW));
-    assert_eq!(anthropic_info.max_output(), None);
+    assert_eq!(anthropic_info.context(), NonZeroU32::new(200_000));
+    assert_eq!(anthropic_info.max_output(), NonZeroU32::new(64_000));
     assert_eq!(anthropic_info.thinking(), Some(ThinkingMode::Switchable));
 
     let gemini = DirectClient::from_slug(
@@ -572,14 +841,15 @@ async fn direct_client_models_returns_matching_model_id() {
     assert_eq!(
         gemini_info.context().map(NonZeroU32::get),
         Some(1_048_576),
-        "Gemini defaults to a 1M context window"
+        "Gemini 2.5 Pro input limit"
     );
     assert_eq!(
         gemini_info.max_output().map(NonZeroU32::get),
         Some(65_536),
-        "Gemini advertises a 64K max_output"
+        "Gemini 2.5 Pro output limit"
     );
-    assert_eq!(gemini_info.thinking(), Some(ThinkingMode::Switchable));
+    assert_eq!(gemini_info.thinking(), Some(ThinkingMode::Always));
+    assert_eq!(gemini_info.controls.context_kind, ContextKind::Independent);
 }
 
 #[tokio::test]
@@ -602,7 +872,7 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
         "gemini",
         Dialect::Gemini,
         &usage_url,
-        "gemini-2.5-pro",
+        "gemini-2.5-flash",
         SecretString::new("gem-key").expect("key"),
     )
     .expect("client");
@@ -695,8 +965,14 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
     )
     .expect("client");
 
+    let frozen = prompt(&gemini_client, "search")
+        .with_options(
+            InferenceOptions::default().with_thinking_budget(NonZeroU32::new(4096).unwrap()),
+        )
+        .resolve_for(gemini_client.model_info())
+        .unwrap();
     let round1 = gemini_client
-        .infer(prompt(&gemini_client, "search"), None)
+        .infer(frozen.clone(), None)
         .await
         .expect("round 1");
     let calls = round1.pending_calls();
@@ -714,13 +990,7 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
             ])
             .expect("paired results"),
     );
-    let request = InferenceRequest::new(
-        gemini_client.model_id().clone(),
-        history,
-        vec![],
-        InferenceOptions::default(),
-    )
-    .expect("history");
+    let request = frozen.with_messages(history).expect("history");
 
     let round2 = gemini_client
         .infer(request.clone(), None)
@@ -729,6 +999,12 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
     assert_eq!(round2.visible_text(), "All done");
 
     let sent_gemini = gemini_bodies.lock().expect("lock")[1].clone();
+    for sent in gemini_bodies.lock().unwrap().iter() {
+        assert_eq!(
+            sent["generationConfig"]["thinkingConfig"],
+            json!({"thinkingBudget":4096})
+        );
+    }
     assert_eq!(
         sent_gemini["contents"][1],
         json!({
@@ -761,7 +1037,14 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
         )
         .expect("client");
         let error = client
-            .infer(request.clone().with_model(client.model_id().clone()), None)
+            .infer(
+                request
+                    .clone()
+                    .with_options(InferenceOptions::default())
+                    .with_model(client.model_id().clone())
+                    .unwrap(),
+                None,
+            )
             .await
             .expect_err("foreign replay");
         assert_eq!(error.code, ErrorCode::InvalidValue);
@@ -1436,6 +1719,101 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
     );
 }
 
+#[test]
+fn discovery_uses_only_reported_or_pinned_facts() {
+    use serde_json::json;
+    let parse = |provider, body: Value| {
+        let endpoint = Endpoint::from_provider(provider_by_name(provider).unwrap(), None).unwrap();
+        parse_direct_models_body(&endpoint, &serde_json::to_vec(&body).unwrap())
+            .unwrap()
+            .0
+    };
+    let anthropic = parse(
+        "anthropic",
+        json!({"data":[
+            {"id":"claude-opus-4-6", "max_input_tokens":32768, "max_tokens":8192, "capabilities":{
+                "thinking":{"supported":true,"types":{"adaptive":{"supported":true}, "enabled":{"supported":false}}},
+                "effort":{"supported":true,"high":{"supported":true},"low":{"supported":true},
+                    "medium":{"supported":true},"max":{"supported":false},"default":"medium"}
+            }},
+            {"id":"manual", "max_tokens":8192, "capabilities":{
+                "thinking":{"supported":true,"types":{"adaptive":{"supported":false}, "enabled":{"supported":true}}}
+            }},
+            {"id":"claude-opus-4-7", "capabilities":{"thinking":{"supported":false},"effort":{"supported":false}}},
+            {"id":"claude-opus-4-7-unlisted"},
+            {"id":"mandatory", "capabilities":{"thinking":{"supported":true,
+                "types":{"adaptive":{"supported":true},"disabled":{"supported":false}}}}},
+            {"id":"unverified", "capabilities":{"thinking":{"supported":true}}}
+        ]}),
+    );
+    assert_eq!(anthropic[0].context(), NonZeroU32::new(32_768));
+    assert_eq!(anthropic[0].max_output(), NonZeroU32::new(8192));
+    assert!(anthropic[0].adaptive_thinking());
+    assert_eq!(anthropic[0].controls.budget_range, None);
+    assert_eq!(anthropic[0].effort_levels(), ["low", "medium", "high"]);
+    assert_eq!(anthropic[0].default_effort(), Some("medium"));
+    assert!(!anthropic[1].adaptive_thinking());
+    assert_eq!(
+        anthropic[1].controls.budget_range,
+        Some(NonZeroU32::new(1024).unwrap()..=NonZeroU32::new(8191).unwrap())
+    );
+    assert_eq!(anthropic[2].thinking(), Some(ThinkingMode::Never));
+    assert!(anthropic[2].effort_levels().is_empty());
+    assert!(!anthropic[2].adaptive_thinking());
+    assert_eq!(anthropic[3].thinking(), None);
+    assert_eq!(anthropic[3].context(), None);
+    assert_eq!(anthropic[4].thinking(), Some(ThinkingMode::Always));
+    assert!(
+        InferenceOptions::default()
+            .with_thinking(Thinking::Disabled)
+            .resolve_for(&anthropic[4], false)
+            .is_err()
+    );
+    assert_eq!(anthropic[5].thinking(), None);
+
+    let gemini = parse(
+        "gemini",
+        json!({"models":[
+            {"name":"models/gemini-2.5-pro-unlisted"},
+            {"name":"models/gemini-2.5-flash","thinking":false,"inputTokenLimit":2048,"outputTokenLimit":4096},
+            {"name":"models/gemini-4-carbon","thinking":true,"inputTokenLimit":32768}
+        ]}),
+    );
+    assert_eq!(gemini[0].thinking(), None);
+    assert_eq!(gemini[0].context(), None);
+    assert_eq!(gemini[1].thinking(), Some(ThinkingMode::Never));
+    assert_eq!(gemini[1].controls.budget_range, None);
+    assert_eq!(gemini[1].context(), NonZeroU32::new(2048));
+    assert_eq!(gemini[1].max_output(), NonZeroU32::new(4096));
+    assert_eq!(gemini[1].controls.context_kind, ContextKind::Independent);
+    assert_eq!(gemini[2].effort_levels(), ["low", "medium", "high"]);
+    assert_eq!(gemini[2].default_effort(), Some("medium"));
+    assert_eq!(gemini[2].input_limit(NonZeroU32::new(4096)), Some(32_768));
+
+    let router = parse(
+        "openrouter",
+        json!({"data":[
+            {"id":"team/unlisted","context_length":131_072,"top_provider":{"context_length":32768,"max_completion_tokens":8192},
+             "reasoning":{"supported_efforts":["xhigh","none","minimal","low","high","medium"],"default_effort":"medium"},
+             "supported_parameters":["reasoning","max_tokens"]},
+            {"id":"team/unlisted-2","supported_parameters":["reasoning","max_tokens"]},
+            {"id":"anthropic/claude-opus-4.6", "reasoning":{"required":true,"supports_max_tokens":false}}
+        ]}),
+    );
+    assert_eq!(router[0].context(), NonZeroU32::new(32_768));
+    assert_eq!(router[0].max_output(), NonZeroU32::new(8192));
+    assert_eq!(router[0].thinking(), Some(ThinkingMode::Switchable));
+    assert_eq!(
+        router[0].effort_levels(),
+        ["minimal", "low", "medium", "high", "xhigh"]
+    );
+    assert_eq!(router[0].default_effort(), Some("medium"));
+    assert_eq!(router[0].controls.budget_range, None);
+    assert_eq!(router[1].thinking(), None);
+    assert_eq!(router[2].thinking(), Some(ThinkingMode::Always));
+    assert_eq!(router[2].controls.budget_range, None);
+}
+
 #[tokio::test]
 async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_across_models() {
     use axum::extract::Query;
@@ -1535,6 +1913,6 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
     let gem_models = gem.fetch_models().await.expect("gemini fetch_models");
     assert_eq!(gem_models.len(), 2);
     assert_eq!(gem_models[0].id().name(), "gemini-2.5-pro");
-    assert_eq!(gem_models[0].thinking(), Some(ThinkingMode::Switchable));
+    assert_eq!(gem_models[0].thinking(), Some(ThinkingMode::Always));
     assert_eq!(gem_models[1].id().name(), "gemini-2.5-flash");
 }

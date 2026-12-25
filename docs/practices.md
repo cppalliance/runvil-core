@@ -63,6 +63,12 @@ return table.concat(var.summaries, "\n\n")
 
 Use `tasks.spawn` when a worker needs more than one exchange. Join before reading its files. A join timeout ends the wait and leaves the worker running.
 
+## Set effort for the job
+
+Keep routine work on the current model. For one careful review, pass `models.get("strong", { effort = "highest" })` to `models.infer` or `models.loop`. Use a literal level only when the exact choice matters. See `engine/models` for a fallback that catches just the unavailable setting.
+
+Try the prompt against the smallest deployment you expect. A local model loaded with a 32768-token shared window needs room for both the input and the reply, including any counted reasoning. Set `min_context` on the role for a hard minimum. Size `max_tokens` for one round, including the answer you want to read.
+
 ## Decide what counts as finished
 
 Call a known operation directly with `tools.call`. When the model needs to investigate, offer only the tools it needs before the first `models.loop()` round. A new section gives you fresh messages and tool offers.
@@ -82,4 +88,4 @@ runvil digest.md --input-file input.json --stop-after Summarize
 runvil replay 1 --until-before Format
 ```
 
-The journal restores the saved catalog and roles on resume or when replaying a recorded prefix. Recorded rounds use their saved answers. Keep the original deployment available for any new model calls after the cutoff. A fork at record zero starts with fresh model discovery.
+The journal restores the saved catalog and roles on resume or when replaying a recorded prefix. Recorded rounds use their saved answers. Compare requested and effective settings in the round details to see how relative effort resolved. Live continuation needs a compatible deployment. Fork at record zero to pick up changed capabilities.

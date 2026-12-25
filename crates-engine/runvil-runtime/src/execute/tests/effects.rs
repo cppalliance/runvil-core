@@ -51,9 +51,8 @@ fn models_infer_issues_exactly_one_chat_effect_over_one_user_message() {
             keep: 0,
             messages: vec![json!({ "role": "user", "blocks": [{"type":"text", "text":"ask"}] })],
             tools: Vec::new(),
-            temperature: None,
-            max_tokens: None,
-            thinking: None,
+            requested: runvil_types::ModelInvocation::new(),
+            effective: Box::default(),
         }],
         "an infer is one tool-free chat effect"
     );

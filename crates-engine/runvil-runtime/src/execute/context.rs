@@ -594,23 +594,6 @@ impl fmt::Debug for PromptState {
     }
 }
 
-/// The thinking requirement `info`'s thinking mode fails, as what the
-/// prompt required and what the model provides, or `None` when the mode
-/// meets it: `thinking: true` needs a model that can think, and
-/// `thinking: false` needs one that can run without thinking.
-fn failed_thinking(
-    thinking: Option<bool>,
-    info: &ModelInfo,
-) -> Option<(&'static str, &'static str)> {
-    match (thinking, info.thinking()) {
-        (Some(true), Some(ThinkingMode::Never)) => Some(("thinking: true", "Never")),
-        (Some(true), None) => Some(("thinking: true", "none")),
-        (Some(false), Some(ThinkingMode::Always)) => Some(("thinking: false", "Always")),
-        (Some(false), None) => Some(("thinking: false", "none")),
-        _ => None,
-    }
-}
-
 /// Collects the refusal notice in display order while the prompts are
 /// visited in location order. Only the first declaration sets the location.
 #[derive(Default)]
@@ -690,12 +673,7 @@ impl Requirements {
                     the model filling it provides {actual}"
                 ));
             }
-            if let Some((required, actual)) = failed_thinking(thinking, &info) {
-                gap(format_args!(
-                    "requires '{required}'; \
-                    the thinking capability of the model filling it is {actual}"
-                ));
-            }
+            let mode = info.thinking();
             let binding = ModelBinding::new(
                 role.as_str(),
                 info.description(),
@@ -703,8 +681,27 @@ impl Requirements {
                 ModelInvocation::new().with_thinking(thinking),
                 info.context(),
             )
-            .with_max_output(info.max_output())
             .with_catalog_info(info);
+            // A switchable deployment can still require an active default
+            // level or budget to honor the prompt's switch.
+            if let Some(on) = thinking
+                && let Err(error) = binding.effective_options(false)
+            {
+                let mismatch = match (on, mode) {
+                    (true, Some(ThinkingMode::Never)) => Some("Never"),
+                    (false, Some(ThinkingMode::Always)) => Some("Always"),
+                    (_, None) => Some("none"),
+                    _ => None,
+                };
+                if let Some(actual) = mismatch {
+                    gap(format_args!(
+                        "requires 'thinking: {on}'; \
+                        the thinking capability of the model filling it is {actual}"
+                    ));
+                } else {
+                    gap(format_args!("requires 'thinking: {on}'; {error}"));
+                }
+            }
             set.push(binding);
         }
         set

@@ -9,7 +9,8 @@ use bytes::Bytes;
 use reqwest::Client;
 use runvil_types::{
     BoxFuture, Error, ErrorCode, EventSink, InferenceBroker, InferenceRequest, InferenceResponse,
-    ModelCatalog, ModelId, ModelInfo, ModelKind, Temperature, ThinkingMode, escape_controls,
+    ModelCatalog, ModelId, ModelInfo, ModelKind, Temperature, ThinkingMode, ThinkingOn,
+    escape_controls,
 };
 use serde::Deserialize;
 use tokio::time;
@@ -55,7 +56,7 @@ pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_ERROR_BODY_CHARS: usize = 2000;
 
 /// Wire shape of one entry from gateway `GET /v1/models`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct ModelsListEntry {
     pub(crate) id: String,
     #[serde(default)]
@@ -73,17 +74,19 @@ pub(crate) struct ModelsListEntry {
     #[serde(default)]
     pub(crate) default_temperature: Option<f64>,
     #[serde(default)]
-    pub(crate) images: bool,
+    pub(crate) images: Option<bool>,
     #[serde(default)]
-    pub(crate) parallel_tool_calls: bool,
-    #[serde(default)]
-    pub(crate) effort_levels: Vec<String>,
-    #[serde(default)]
+    pub(crate) parallel_tool_calls: Option<bool>,
+    #[serde(default, alias = "reasoning_effort_levels")]
+    pub(crate) effort_levels: Option<Vec<String>>,
+    #[serde(default, alias = "default_reasoning_effort")]
     pub(crate) default_effort: Option<String>,
     #[serde(default)]
-    pub(crate) adaptive_thinking: bool,
+    pub(crate) adaptive_thinking: Option<bool>,
     #[serde(default)]
     pub(crate) voices: Vec<String>,
+    #[serde(default)]
+    controls: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Wire shape of gateway `GET /v1/models`.
@@ -145,22 +148,72 @@ pub(crate) fn apply_entry_metadata(
             )
         })?),
     };
-    info = info
-        .with_kind(entry.kind)
-        .with_max_output(max_output)
-        .with_default_temperature(default_temperature)
-        .with_images(entry.images)
-        .with_parallel_tool_calls(entry.parallel_tool_calls)
-        .with_effort_levels(entry.effort_levels)
-        .with_adaptive_thinking(entry.adaptive_thinking)
-        .with_voices(entry.voices);
+    info.kind = entry.kind.or(info.kind);
+    info.thinking = entry.thinking.or(info.thinking);
+    info.max_output = max_output.or(info.max_output);
+    info.default_temperature = default_temperature.or(info.default_temperature);
+    info.images = entry.images.unwrap_or(info.images);
+    info.parallel_tool_calls = entry
+        .parallel_tool_calls
+        .unwrap_or(info.parallel_tool_calls);
+    if let Some(levels) = entry.effort_levels {
+        info.effort_levels = levels;
+        if info.effort_levels.is_empty() {
+            info.default_effort = None;
+        }
+    }
+    info.adaptive_thinking = entry.adaptive_thinking.unwrap_or(info.adaptive_thinking);
+    info.voices = entry.voices;
+    if let Some(controls) = entry.controls {
+        // Preserve pinned fields when a deployment advertises only one limit.
+        let mut merged = serde_json::to_value(&info.controls)
+            .map_err(|err| Error::invalid_request("invalid model controls").with_cause(&err))?;
+        if let Some(fields) = merged.as_object_mut() {
+            fields.extend(controls);
+        }
+        info.controls = serde_json::from_value(merged)
+            .map_err(|_| malformed_detail("a model declares invalid controls", info.id().name()))?;
+    }
     if let Some(provider) = entry.provider {
         info = info.with_provider(provider);
     }
     if let Some(default_effort) = entry.default_effort {
         info = info.with_default_effort(default_effort);
     }
+    normalize_levels(&mut info);
     Ok(info)
+}
+
+/// Off is a mode, not the lowest active effort. Retain the declared order
+/// for provider-specific level names with no portable ordering.
+pub(crate) fn normalize_levels(info: &mut ModelInfo) {
+    if info.thinking == Some(ThinkingMode::Never) {
+        info.adaptive_thinking = false;
+        info.controls.budget_range = None;
+        info.controls.budget_below_max_tokens = false;
+        info.controls.effort_with_budget = false;
+        info.controls.thinking_on = ThinkingOn::Enabled;
+        info.controls.default_thinking = None;
+        if !info.controls.effort_when_off {
+            info.effort_levels.clear();
+            info.default_effort = None;
+        }
+    }
+    let levels = &mut info.effort_levels;
+    levels.retain(|name| !matches!(name.as_str(), "" | "none" | "off" | "lowest" | "highest"));
+    let order = ["minimal", "low", "medium", "high", "xhigh", "max"];
+    if levels.iter().all(|name| order.contains(&name.as_str())) {
+        levels.sort_by_key(|name| order.iter().position(|key| key == name));
+    }
+    levels.dedup();
+    if let Some(name) = &info.default_effort {
+        if matches!(name.as_str(), "none" | "off") {
+            info.controls.default_thinking = Some(false);
+            info.default_effort = None;
+        } else if !levels.contains(name) {
+            info.default_effort = None;
+        }
+    }
 }
 
 /// Builds the Engine's [`ModelCatalog`] from the entries the server returned.

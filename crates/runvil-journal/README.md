@@ -11,6 +11,8 @@ Inspect a finished run from its SQLite database alone. To execute it again, use 
 - `stored_records` pairs compact records with request and answer details, including model bindings, tool definitions and available diagnostics. `usage_report` summarizes recorded calls and timing.
 - `outputs` reads saved store files by chain and tool file evidence separately. A pause saves files at `paused_at_seq`, before cancellation cleanup. `materialize(run, Some(n))` reconstructs files from records `0..n`, even at a position unsuitable for execution. Unknown prior file contents can make a tool output unavailable (`vfs_unavailable` in the manifest).
 
+For a `Chat` or `Render` effect, read `StoredRecord.answer` under `Chat.binding` or `Render.binding`. `requested_options` preserves the caller's selection, such as `effort: "highest"`. `options` gives the effective settings, such as `effort: "high"` and a required transport cap. `required_thinking` records the role constraint separately. `render_info` includes the ordered effort levels and the deployment's `controls`, also saved in the manifest catalog. Replay checks both selections, so replacing `highest` with `high` changes the request even when they resolve alike.
+
 Protect the database, its side files and exports as user data. Agent configuration excludes credentials and resource values. A custom Host's `Session::set_metadata` stores its JSON verbatim. Source, arguments, messages, files, results and optional raw exchanges can all contain secrets.
 
 ## Choose a session
@@ -37,6 +39,8 @@ let report = harness.run().await?;
 A replayed prefix uses saved models, roles, limits and answers. The Harness prepares current Packs and checks them against the archive. It runs preludes and Lua again, rebuilding private stores. Recorded renders, tool calls, nested tool file operations, model requests and sleeps use history. A recorded model answer restores the validated output in order, including signed blocks, provider replay data, the stop reason, metrics, diagnostics and any raw exchange. The journal checks the restored answer against both the compact record and the full detail.
 
 Use `session.setup_deferred(services, timer)?` to restore a prepared catalog without opening a broker. This works on a resume even before the first record. The Harness calls `LiveServices::resolve_broker` with the exact archived `ModelId` only when a round needs live inference after the prefix and recorded stops settle. It calls `infer` on the returned broker. Fresh runs and forks at record zero need `Session::setup` with a ready broker for discovery.
+
+Before sending a live continuation, a custom broker checks `request.resolve_for(&current_info)?` against its current deployment. A changed limit or reasoning capability produces `requirement_conflict` before the provider call. A fork at record zero makes a fresh selection.
 
 With the default private memory filesystem, replay also rebuilds successful tool writes for later calls. A caller-supplied filesystem stays untouched during replay. New work sees the current contents of that filesystem.
 

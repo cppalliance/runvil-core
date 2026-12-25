@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use runvil_engine_types::emitter::Emitter;
-use runvil_engine_types::models::ModelId;
+use runvil_engine_types::models::{ModelId, ModelInfo, ThinkingMode};
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{SectionVm, ToolSet};
 use runvil_types::{ModelBinding, ModelInvocation, ModelSet};
@@ -47,6 +47,12 @@ fn bound_role(
         ModelInvocation::new().with_thinking(thinking),
         ctx(window),
     )
+    .with_catalog_info(ModelInfo::new(
+        gateway_id(model),
+        description,
+        ctx(window),
+        ThinkingMode::Switchable,
+    ))
 }
 
 fn shared_models(bindings: Vec<ModelBinding>) -> Arc<ModelSet> {

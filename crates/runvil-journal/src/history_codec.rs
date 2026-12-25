@@ -8,7 +8,7 @@ use runvil::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsAske
 use runvil::event::ReplyOrigin;
 use runvil::harness::{RecordKind, make_recorder_error};
 use runvil::ids::RoundId;
-use runvil::model::{InferenceOptions, ModelBinding};
+use runvil::model::{InferenceOptions, ModelBinding, Role};
 use runvil::vfs::{VfsError, VfsOutcome};
 use runvil::{Error, ToolId, ToolInfo};
 use serde::{Deserialize, Serialize};
@@ -34,22 +34,28 @@ struct Binding<'a> {
     context: Option<NonZeroU32>,
     max_output: Option<NonZeroU32>,
     provider: Option<&'a str>,
+    required_thinking: Option<bool>,
+    requested_options: InferenceOptions,
     options: InferenceOptions,
     render_info: Model,
 }
 
-impl<'a> From<&'a ModelBinding> for Binding<'a> {
-    fn from(binding: &'a ModelBinding) -> Self {
-        Self {
+impl<'a> Binding<'a> {
+    fn new(binding: &'a ModelBinding, has_tools: bool) -> Result<Self, Error> {
+        Ok(Self {
             id: Identity::from(binding.id()),
             alias: binding.alias(),
             description: binding.description(),
             context: binding.context(),
             max_output: binding.max_output(),
             provider: binding.provider(),
-            options: binding.invocation().into(),
+            required_thinking: binding.required_thinking(),
+            requested_options: binding.invocation().into(),
+            options: binding
+                .effective_options(has_tools)
+                .map_err(make_recorder_error)?,
             render_info: Model::from(&binding.render_info()),
-        }
+        })
     }
 }
 
@@ -97,8 +103,14 @@ pub(crate) fn request(effect: &Effect) -> Result<Value, Error> {
             {
                 return Err(make_recorder_error("invalid conversation prefix"));
             }
+            // A follow-up can contain a tool exchange even without definitions
+            // on this round. Check the whole history, including the kept prefix.
+            let has_tools = !tools.is_empty()
+                || messages.iter().any(|message| {
+                    message.role == Role::Tool || message.tool_calls().next().is_some()
+                });
             Request::Chat {
-                binding: binding.into(),
+                binding: Binding::new(binding, has_tools)?,
                 round: round.id,
                 origin: round.origin,
                 tools: tools.iter().map(AsRef::as_ref).collect(),
@@ -111,7 +123,9 @@ pub(crate) fn request(effect: &Effect) -> Result<Value, Error> {
             offered,
         } => Request::Render {
             entry,
-            binding: binding.into(),
+            // A Pack can remove offers. Only Chat knows which tools the
+            // model will actually receive after rendering.
+            binding: Binding::new(binding, false)?,
             offered,
         },
         Effect::ToolCall {

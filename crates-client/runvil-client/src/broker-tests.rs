@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::transport::tests::spawn_mock;
-use crate::{SecretString, provider_by_name};
+use crate::{InferenceOptions, SecretString, Thinking, ThinkingMode, provider_by_name};
 
 fn endpoint(id: &str, url: &str, key: Option<&str>) -> Endpoint {
     let mut provider = (*provider_by_name("openai").unwrap()).clone();
@@ -57,6 +57,176 @@ fn reuse_only_matching_snapshots_in_the_same_pool() {
         .prepare(original, Some(&active))
         .unwrap();
     assert!(!Arc::ptr_eq(&active, &other));
+}
+
+#[tokio::test]
+async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let root = spawn_mock(Router::new().fallback(move || async move {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        StatusCode::BAD_REQUEST
+    }))
+    .await;
+    let config = BrokerConfig::new(vec![endpoint("unsloth", &root, None)])
+        .with_model("unsloth-desktop/team/model")
+        .with_role(ModelRole::Fast, "unsloth/team/other");
+    let id = config.resolve_model("unsloth/team/model").unwrap().1;
+    let info = ModelInfo::new(
+        id.clone(),
+        "loaded",
+        NonZeroU32::new(32_768),
+        ThinkingMode::Switchable,
+    )
+    .with_max_output(NonZeroU32::new(8192));
+    let capped = config
+        .clone()
+        .with_context_window(id.clone(), NonZeroU32::new(65_536).unwrap())
+        .with_max_output(id.clone(), NonZeroU32::new(4096).unwrap())
+        .with_model_info(info.clone());
+    let pool = BrokerPool::default();
+    let original = pool.prepare(capped.clone(), None).unwrap();
+    let models = original.models().await.unwrap();
+    let profile = models.get(&id).unwrap();
+    assert_eq!(profile.context(), NonZeroU32::new(32_768));
+    assert_eq!(profile.max_output(), NonZeroU32::new(4096));
+    assert_eq!(profile.thinking(), Some(ThinkingMode::Switchable));
+    assert_eq!(profile.provider(), Some("unsloth"));
+    let other = models
+        .get(&ModelId::new("unsloth", "team/other").unwrap())
+        .unwrap();
+    assert_eq!(other.context(), None);
+    assert_eq!(other.thinking(), None);
+    assert!(Arc::ptr_eq(
+        &original,
+        &pool.prepare(capped.clone(), Some(&original)).unwrap()
+    ));
+    let frozen = InferenceRequest::prompt(id.clone(), "hi")
+        .resolve_for(profile)
+        .unwrap();
+    let smaller = capped
+        .clone()
+        .with_context_window(id.clone(), NonZeroU32::new(16_384).unwrap());
+    let fresh = pool.prepare(smaller, Some(&original)).unwrap();
+    assert!(!Arc::ptr_eq(&original, &fresh));
+    assert_eq!(
+        fresh.models().await.unwrap().get(&id).unwrap().context(),
+        NonZeroU32::new(16_384)
+    );
+    let error = fresh.infer(frozen, None).await.unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "requirement_conflict");
+    // A reported switch does not identify an Unsloth chat template.
+    let error = original
+        .infer(
+            InferenceRequest::prompt(id.clone(), "hi")
+                .with_options(InferenceOptions::default().with_thinking(Thinking::Enabled)),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
+    for change in [
+        config,
+        capped
+            .clone()
+            .with_model_info(info.clone().with_images(true)),
+        capped
+            .clone()
+            .with_model_info(info.clone().with_controls(crate::ModelControls {
+                default_thinking: Some(true),
+                ..Default::default()
+            })),
+        capped
+            .clone()
+            .with_max_output(id.clone(), NonZeroU32::new(2048).unwrap()),
+    ] {
+        assert!(!Arc::ptr_eq(
+            &original,
+            &pool.prepare(change, Some(&original)).unwrap()
+        ));
+    }
+    let error = original
+        .infer(
+            InferenceRequest::prompt(id, "too long").with_options(
+                InferenceOptions::default()
+                    .with_max_tokens(NonZeroU32::new(4097).unwrap())
+                    .with_thinking(Thinking::Enabled),
+            ),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "invalid_value");
+    assert!(Broker::new(capped.with_model_info(info.with_provider("openai"))).is_err());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn template_opt_in_requires_a_compatible_switch_only_profile() {
+    for name in ["unsloth", "openai"] {
+        let config = BrokerConfig::new(vec![endpoint(name, "http://localhost/v1", None)])
+            .with_model(format!("{name}/model"));
+        let mut info = ModelInfo::new(ModelId::new(name, "model").unwrap(), "", None, None);
+        info.controls.verified_template_switch = true;
+        for mode in [None, Some(ThinkingMode::Never), Some(ThinkingMode::Always)] {
+            info.thinking = mode;
+            let err = Broker::new(config.clone().with_model_info(info.clone())).unwrap_err();
+            assert_eq!(err.facts[&ErrorFact::Reason], "provider_config");
+        }
+        info.thinking = Some(ThinkingMode::Switchable);
+        let mut budget = info.clone();
+        budget.controls.budget_range = Some(NonZeroU32::MIN..=NonZeroU32::MAX);
+        for invalid in [
+            budget,
+            info.clone().with_adaptive_thinking(true),
+            info.clone().with_effort_levels(vec!["low".into()]),
+        ] {
+            assert!(Broker::new(config.clone().with_model_info(invalid)).is_err());
+        }
+        assert_eq!(
+            Broker::new(config.with_model_info(info)).is_ok(),
+            name == "unsloth"
+        );
+    }
+}
+
+#[tokio::test]
+async fn template_verification_follows_the_selected_model_across_local_aliases() {
+    let root = spawn_mock(Router::new().route(
+        "/chat/completions",
+        post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+            assert_eq!(body["model"], "team/model");
+            assert_eq!(body["chat_template_kwargs"], json!({"enable_thinking":false}));
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        }),
+    )).await;
+    let config = BrokerConfig::new(vec![endpoint("unsloth", &root, None)])
+        .with_model("unsloth-desktop/team/model")
+        .with_role(ModelRole::Fast, "unsloth/team/other");
+    let id = config.resolve_model("unsloth-studio/team/model").unwrap().1;
+    let mut info = ModelInfo::new(id.clone(), "", None, ThinkingMode::Switchable);
+    let pool = BrokerPool::default();
+    let original = pool
+        .prepare(config.clone().with_model_info(info.clone()), None)
+        .unwrap();
+    info.controls.verified_template_switch = true;
+    let broker = pool
+        .prepare(config.with_model_info(info), Some(&original))
+        .unwrap();
+    assert!(!Arc::ptr_eq(&original, &broker));
+    let models = broker.models().await.unwrap();
+    assert!(models.get(&id).unwrap().controls.verified_template_switch);
+    let other = ModelId::new("unsloth", "team/other").unwrap();
+    assert!(
+        !models
+            .get(&other)
+            .unwrap()
+            .controls
+            .verified_template_switch
+    );
+    let turn = InferenceRequest::prompt(id, "hi")
+        .with_options(InferenceOptions::default().with_thinking(Thinking::Disabled));
+    assert_eq!(broker.infer(turn, None).await.unwrap().visible_text(), "ok");
 }
 
 #[test]

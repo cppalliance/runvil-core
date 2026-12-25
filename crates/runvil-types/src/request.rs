@@ -9,8 +9,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
 
-use crate::catalog::{ModelId, ModelInfo, ThinkingMode};
+use crate::catalog::{ModelId, ModelInfo};
 use crate::error::{Error, ErrorCode, ErrorFact};
+use crate::resolution::{Effort, resolve, setting_error};
 use crate::tool::ToolInfo;
 use crate::{BlockKind, Executor, Message};
 
@@ -190,7 +191,8 @@ fn make_invalid_temperature_error(reason: &'static str, message: String) -> Erro
     error
 }
 
-/// The fixed request settings that a model binding applies to every completion.
+/// Requested handle settings. [`ModelBinding::configure`] merges changes and
+/// [`ModelBinding::effective_options`] returns the validated selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelInvocation {
     /// The sampling temperature, when the binding's builder or a `models.use`
@@ -205,8 +207,12 @@ pub struct ModelInvocation {
     /// The cap is at least one, so it always allows some output.
     /// `models.use` rejects a zero cap when it is called.
     pub max_tokens: Option<NonZeroU32>,
-    /// Optional thinking switch requested by the role.
+    /// Requested thinking switch.
     pub thinking: Option<bool>,
+    /// Literal or relative effort selection.
+    pub effort: Option<Effort>,
+    /// Native reasoning-token allowance.
+    pub thinking_budget: Option<NonZeroU32>,
 }
 
 impl ModelInvocation {
@@ -237,6 +243,20 @@ impl ModelInvocation {
         self.thinking = thinking;
         self
     }
+
+    /// Sets an advertised level, `"lowest"` or `"highest"`.
+    #[must_use]
+    pub fn with_effort(mut self, effort: impl Into<Effort>) -> Self {
+        self.effort = Some(effort.into());
+        self
+    }
+
+    /// Sets a positive native reasoning budget.
+    #[must_use]
+    pub fn with_thinking_budget(mut self, budget: NonZeroU32) -> Self {
+        self.thinking_budget = Some(budget);
+        self
+    }
 }
 
 /// A prompt-local alias bound to one model and its fixed request settings.
@@ -246,6 +266,7 @@ pub struct ModelBinding {
     description: String,
     id: ModelId,
     invocation: ModelInvocation,
+    required_thinking: Option<bool>,
     context: Option<NonZeroU32>,
     /// The maximum output tokens per completion, when set without a catalog
     /// record.
@@ -254,12 +275,14 @@ pub struct ModelBinding {
     provider: Option<String>,
     /// The catalog's description of the bound model, when the binding was
     /// filled from the catalog.
-    catalog: Option<ModelInfo>,
+    catalog: Option<Arc<ModelInfo>>,
 }
 
 impl ModelBinding {
     /// Builds a binding from its alias, description, identity, invocation
-    /// settings, and context window.
+    /// settings, and context window. A thinking switch in the initial invocation
+    /// is the role's binding requirement. Use [`Self::configure`] for a
+    /// replaceable choice after construction.
     #[must_use]
     pub fn new(
         alias: impl Into<String>,
@@ -272,6 +295,7 @@ impl ModelBinding {
             alias: alias.into(),
             description: description.into(),
             id,
+            required_thinking: invocation.thinking,
             invocation,
             context: context.into(),
             max_output: None,
@@ -300,15 +324,83 @@ impl ModelBinding {
     /// [`render_info`](Self::render_info) returns.
     #[must_use]
     pub fn with_catalog_info(mut self, info: ModelInfo) -> Self {
-        self.catalog = Some(info);
+        self.catalog = Some(Arc::new(info));
         self
     }
 
-    /// Replaces the binding's request settings.
+    /// Replaces all requested settings, preserving the role requirement.
+    /// Use [`Self::configure`] for checked partial changes.
     #[must_use]
     pub fn with_invocation(mut self, invocation: ModelInvocation) -> Self {
         self.invocation = invocation;
         self
+    }
+
+    /// Returns the original role requirement, independent of handle overrides.
+    #[must_use]
+    pub fn required_thinking(&self) -> Option<bool> {
+        self.required_thinking
+    }
+
+    /// Derives a new handle. Omitted temperature and output cap inherit.
+    /// Any thinking, effort or budget selection replaces that entire group.
+    /// `reset_thinking` implements `thinking = "default"`: restore the role
+    /// requirement or provider default while preserving unrelated settings.
+    ///
+    /// # Errors
+    /// Rejects a reset combined with a reasoning choice, role conflicts and
+    /// invalid selections before the caller changes its current handle.
+    pub fn configure(&self, changes: ModelInvocation, reset_thinking: bool) -> Result<Self, Error> {
+        let selected = changes.thinking.is_some()
+            || changes.effort.is_some()
+            || changes.thinking_budget.is_some();
+        if selected && reset_thinking {
+            return Err(setting_error(
+                self.id(),
+                "conflicting_settings",
+                "thinking = \"default\" must be the only reasoning selection",
+            ));
+        }
+        let mut next = self.clone();
+        let settings = &mut next.invocation;
+        settings.temperature = changes.temperature.or(settings.temperature);
+        settings.max_tokens = changes.max_tokens.or(settings.max_tokens);
+        if selected || reset_thinking {
+            settings.thinking = changes.thinking;
+            settings.effort = changes.effort;
+            settings.thinking_budget = changes.thinking_budget;
+        }
+        next.effective_options(false)?;
+        Ok(next)
+    }
+
+    /// Resolves the requested settings against this handle's frozen catalog.
+    /// Pass `true` when offering tools or continuing a tool exchange.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`InferenceOptions::resolve_for`], including
+    /// `requirement_conflict` if an override breaks the original role contract.
+    pub fn effective_options(&self, has_tools: bool) -> Result<InferenceOptions, Error> {
+        let fallback;
+        let info = if let Some(info) = self.catalog.as_deref() {
+            info
+        } else {
+            fallback = self.render_info();
+            &fallback
+        };
+        if self.id() != info.id() {
+            return Err(setting_error(
+                self.id(),
+                "requirement_conflict",
+                "binding and catalog identities differ",
+            ));
+        }
+        resolve(
+            info,
+            InferenceOptions::from(&self.invocation),
+            self.required_thinking,
+            has_tools,
+        )
     }
 
     /// Returns the exact prompt-local alias.
@@ -329,7 +421,7 @@ impl ModelBinding {
         &self.id
     }
 
-    /// Returns the binding's request settings.
+    /// Returns the requested settings, preserving relative effort names.
     #[must_use]
     pub fn invocation(&self) -> &ModelInvocation {
         &self.invocation
@@ -349,7 +441,7 @@ impl ModelBinding {
     #[must_use]
     pub fn max_output(&self) -> Option<NonZeroU32> {
         self.catalog
-            .as_ref()
+            .as_deref()
             .and_then(ModelInfo::max_output)
             .or(self.max_output)
     }
@@ -362,7 +454,7 @@ impl ModelBinding {
     #[must_use]
     pub fn provider(&self) -> Option<&str> {
         self.catalog
-            .as_ref()
+            .as_deref()
             .and_then(ModelInfo::provider)
             .or(self.provider.as_deref())
     }
@@ -370,18 +462,17 @@ impl ModelBinding {
     /// Returns the model info a section entry's render receives for this
     /// binding: the catalog's, when the binding holds it, or else one built
     /// from the binding's id, description, context window, max output, and
-    /// provider that claims [`ThinkingMode::Never`], the claim that asks
-    /// least of the model.
+    /// provider. A binding without a catalog has unknown reasoning support.
     #[must_use]
     pub fn render_info(&self) -> ModelInfo {
-        if let Some(info) = &self.catalog {
+        if let Some(info) = self.catalog.as_deref() {
             return info.clone();
         }
         let info = ModelInfo::new(
             self.id.clone(),
             self.description.clone(),
             self.context,
-            Some(ThinkingMode::Never),
+            None,
         )
         .with_max_output(self.max_output);
         match self.provider() {
@@ -391,7 +482,7 @@ impl ModelBinding {
     }
 }
 
-/// Thinking requested for this turn. The translator checks support.
+/// Thinking requested for this turn. Resolution checks deployment support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Thinking {
@@ -416,6 +507,64 @@ pub struct InferenceOptions {
     /// Reasoning preference.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<Thinking>,
+    /// Ordered effort selection. After resolution this is a literal level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    /// Native budget, not a guaranteed token count or spending limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_budget: Option<NonZeroU32>,
+}
+
+impl InferenceOptions {
+    /// Sets an advertised level, `"lowest"` or `"highest"`.
+    #[must_use]
+    pub fn with_effort(mut self, effort: impl Into<Effort>) -> Self {
+        self.effort = Some(effort.into());
+        self
+    }
+
+    /// Sets a positive native reasoning budget.
+    #[must_use]
+    pub fn with_thinking_budget(mut self, budget: NonZeroU32) -> Self {
+        self.thinking_budget = Some(budget);
+        self
+    }
+
+    /// Requests thinking on, off or explicitly adaptive.
+    #[must_use]
+    pub fn with_thinking(mut self, thinking: Thinking) -> Self {
+        self.thinking = Some(thinking);
+        self
+    }
+
+    /// Sets the total generation cap, including reasoning where counted.
+    #[must_use]
+    pub fn with_max_tokens(mut self, cap: NonZeroU32) -> Self {
+        self.max_tokens = Some(cap);
+        self
+    }
+
+    /// Sets a validated sampling temperature.
+    #[must_use]
+    pub fn with_temperature(mut self, temperature: Temperature) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    /// Returns a validated selection without changing the request. First checks
+    /// thinking and role compatibility, then selects any required on default,
+    /// resolves ordered effort, checks combinations and limits, and finally
+    /// checks sampling and tools. Only required transport defaults are injected.
+    /// Pass `true` when offering tools or continuing an exchange.
+    ///
+    /// # Errors
+    /// [`ErrorFact::Reason`] is `invalid_value` for malformed values or limits,
+    /// `unknown_capability` for unverified reasoning, `unsupported_setting` for
+    /// a setting the deployment lacks, `conflicting_settings` for incompatible
+    /// choices, or `requirement_conflict` for a broken binding or frozen route.
+    pub fn resolve_for(&self, info: &ModelInfo, has_tools: bool) -> Result<Self, Error> {
+        resolve(info, self.clone(), None, has_tools)
+    }
 }
 
 impl From<&ModelInvocation> for InferenceOptions {
@@ -423,6 +572,8 @@ impl From<&ModelInvocation> for InferenceOptions {
         Self {
             temperature: invocation.temperature,
             max_tokens: invocation.max_tokens,
+            effort: invocation.effort.clone(),
+            thinking_budget: invocation.thinking_budget,
             thinking: invocation.thinking.map(|enabled| {
                 if enabled {
                     Thinking::Enabled
@@ -496,6 +647,15 @@ pub struct InferenceRequest {
     tools: Vec<ToolDefinition>,
     #[serde(skip_serializing_if = "default_options")]
     options: InferenceOptions,
+    #[serde(skip)]
+    frozen: Option<Arc<FrozenSelection>>,
+}
+
+/// Local continuation guard. Only the effective options cross the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FrozenSelection {
+    requested: InferenceOptions,
+    info: Arc<ModelInfo>,
 }
 
 fn selector<S: Serializer>(model: &ModelId, serializer: S) -> Result<S::Ok, S::Error> {
@@ -533,6 +693,7 @@ impl InferenceRequest {
             messages: vec![Message::user(text)],
             tools: Vec::new(),
             options: InferenceOptions::default(),
+            frozen: None,
         }
     }
 
@@ -564,6 +725,7 @@ impl InferenceRequest {
             messages,
             tools,
             options,
+            frozen: None,
         })
     }
 
@@ -571,13 +733,14 @@ impl InferenceRequest {
     /// name, description and input schema of each tool.
     ///
     /// # Errors
-    /// Returns the history and tool errors of [`Self::new`].
+    /// Returns the history and tool errors of [`Self::new`] and the selection
+    /// errors of [`ModelBinding::effective_options`].
     pub fn from_binding(
         binding: &ModelBinding,
         messages: Vec<Message>,
         tools: &[Arc<ToolInfo>],
     ) -> Result<Self, Error> {
-        Self::new(
+        let mut request = Self::new(
             binding.id().clone(),
             messages,
             tools
@@ -585,20 +748,96 @@ impl InferenceRequest {
                 .map(|tool| ToolDefinition::from(tool.as_ref()))
                 .collect(),
             binding.invocation().into(),
-        )
+        )?;
+        let effective = binding.effective_options(request.has_tools())?;
+        if let Some(info) = &binding.catalog {
+            request.freeze(Arc::clone(info), effective);
+        } else {
+            request.options = effective;
+        }
+        Ok(request)
     }
 
-    /// Selects the resolved deployment, keeping history and settings intact.
-    #[must_use]
-    pub fn with_model(mut self, model: ModelId) -> Self {
+    fn has_tools(&self) -> bool {
+        !self.tools.is_empty()
+            || self
+                .messages
+                .iter()
+                .any(|message| message.role == Role::Tool || message.tool_calls().next().is_some())
+    }
+
+    fn freeze(&mut self, info: Arc<ModelInfo>, effective: InferenceOptions) {
+        self.frozen = Some(Arc::new(FrozenSelection {
+            requested: std::mem::replace(&mut self.options, effective),
+            info,
+        }));
+    }
+
+    /// Selects effective options for this deployment. Call before encoding.
+    /// Repeating this operation checks the frozen profile without recomputing
+    /// relative effort. Only the effective options are serialized, never the
+    /// local profile or requested aliases.
+    ///
+    /// # Errors
+    /// Returns [`InferenceOptions::resolve_for`] errors or `requirement_conflict`
+    /// when the target or its selection-relevant profile has changed.
+    pub fn resolve_for(mut self, info: &ModelInfo) -> Result<Self, Error> {
+        if self.model() != info.id()
+            || self
+                .frozen
+                .as_ref()
+                .is_some_and(|selection| !selection.info.same_route(info))
+        {
+            return Err(setting_error(
+                self.model(),
+                "requirement_conflict",
+                "selected deployment or its capabilities changed; start a new selection",
+            ));
+        }
+        if self.frozen.is_none() {
+            let effective = self.options.resolve_for(info, self.has_tools())?;
+            self.freeze(Arc::new(info.clone()), effective);
+        }
+        Ok(self)
+    }
+
+    /// Replaces the history for another round, preserving the frozen selection
+    /// and tool definitions. A client can check it again with [`Self::resolve_for`].
+    ///
+    /// # Errors
+    /// Refuses invalid history or an unsupported tool exchange.
+    pub fn with_messages(mut self, messages: Vec<Message>) -> Result<Self, Error> {
+        validate_history(&messages)?;
+        self.messages = messages;
+        if let Some(selection) = &self.frozen {
+            crate::resolution::validate_tools(&selection.info, &self.options, self.has_tools())?;
+        }
+        Ok(self)
+    }
+
+    /// Selects a deployment for an unresolved request, for example after
+    /// decoding a public selector at the Gateway.
+    ///
+    /// # Errors
+    /// Changing a frozen selection returns `requirement_conflict`. To start
+    /// a new selection, first supply fresh settings with [`Self::with_options`].
+    pub fn with_model(mut self, model: ModelId) -> Result<Self, Error> {
+        if self.frozen.is_some() && self.model != model {
+            return Err(setting_error(
+                self.model(),
+                "requirement_conflict",
+                "cannot change the model of a resolved request; start a new selection",
+            ));
+        }
         self.model = model;
-        self
+        Ok(self)
     }
 
-    /// Replaces the request settings.
+    /// Starts a fresh selection, discarding any previous resolution.
     #[must_use]
     pub fn with_options(mut self, options: InferenceOptions) -> Self {
         self.options = options;
+        self.frozen = None;
         self
     }
 
@@ -620,7 +859,16 @@ impl InferenceRequest {
         &self.tools
     }
 
-    /// Sampling, output, and thinking settings.
+    /// Original settings, including relative effort. Use these for recording.
+    #[must_use]
+    pub fn requested_options(&self) -> &InferenceOptions {
+        self.frozen
+            .as_ref()
+            .map_or(&self.options, |selection| &selection.requested)
+    }
+
+    /// Sampling, output and reasoning settings. After [`Self::resolve_for`]
+    /// or [`Self::from_binding`], these are the effective options to encode.
     #[must_use]
     pub fn options(&self) -> &InferenceOptions {
         &self.options

@@ -49,6 +49,14 @@ pub(crate) fn validate(dialect: Dialect, role: Role, block: &Block) -> Result<()
             .is_some_and(|s| !s.trim().is_empty())
     };
     let valid = match (dialect, data.format.as_str(), &block.kind) {
+        (Dialect::OpenAi, "mistral_thinking.v1", BlockKind::Reasoning { text: Some(_) }) => {
+            !fields.is_empty()
+                && fields.iter().all(|(key, value)| match key.as_str() {
+                    "signature" => nonblank("signature"),
+                    "closed" => value.is_boolean(),
+                    _ => false,
+                })
+        }
         (
             Dialect::OpenAi,
             "thought_signature.v1" | "google_thought_signature.v1",

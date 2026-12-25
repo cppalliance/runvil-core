@@ -10,7 +10,7 @@ Sealed read-only global exposing current run, task, section, and model metadata 
 - `sys.section_name` (`string`): Current section heading text without `#` (`""` in the preamble).
 - `sys.section_count` (`integer`): Top-level section count in the current prompt (including a Lua preamble).
 - `sys.index` (`integer | nil`): 1-based item index inside `tasks.fanout` or explicit `tasks.spawn(..., { index = n })` (persists across that task chain; `nil` in main walk and `call`/`execute`).
-- `sys.model` (`string | nil`): Current bound model id without server prefix (updates live on `models.use`; `nil` when unbound or before first dispatched tool call).
+- `sys.model` (`string`): The chain's model name without the server prefix. Reading it raises until the first tool dispatch installs it for a bound model. It then tracks `models.use`. For a one-off `models.loop(handle)`, read `handle.model_id` and `handle.effort` directly. See `engine/models`.
 
 ## Example
 

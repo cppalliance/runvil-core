@@ -196,18 +196,25 @@ fn parse_optional_handle(
     }
 }
 
-/// Resolves the [`CompactionBudget`] for `handle` (when supplied) or the
-/// section's active model `selection`.
-fn resolve_budget(
-    handle: Option<&Value>,
+/// Freeze the current selection just like an explicit handle. A tool can
+/// change the chain's model, but retries and summaries belong to this loop.
+fn resolve_model(
+    lua: &Lua,
+    handle: Option<Value>,
     selection: &Mutex<Option<ModelBinding>>,
-) -> mlua::Result<CompactionBudget> {
-    if let Some(Value::UserData(userdata)) = handle {
-        let model = userdata.borrow::<LuaModelHandle>()?;
-        return Ok(CompactionBudget::from_binding(Some(model.binding())));
+) -> mlua::Result<(Option<Value>, CompactionBudget)> {
+    if let Some(Value::UserData(userdata)) = &handle {
+        let budget =
+            CompactionBudget::from_binding(Some(userdata.borrow::<LuaModelHandle>()?.binding()));
+        return Ok((handle, budget));
     }
-    let current = selection.lock().map_err(|_| selection_poisoned())?;
-    Ok(CompactionBudget::from_binding(current.as_ref()))
+    let current = selection.lock().map_err(|_| selection_poisoned())?.clone();
+    let budget = CompactionBudget::from_binding(current.as_ref());
+    let handle = current
+        .map(|binding| lua.create_userdata(LuaModelHandle::from_binding(binding)))
+        .transpose()?
+        .map(Value::UserData);
+    Ok((handle, budget))
 }
 
 /// `loop_begin`'s body.
@@ -224,7 +231,7 @@ fn begin(
         Ok(handle) => handle,
         Err(message) => return refuse(lua, &message),
     };
-    let budget = resolve_budget(handle.as_ref(), selection)?;
+    let (handle, budget) = resolve_model(lua, handle, selection)?;
     let messages = crate::globals::messages(lua).map_err(mlua::Error::external)?;
     let list = MessageList::clone(&*messages.borrow::<MessageList>()?);
     if running.load(Ordering::Relaxed) {
@@ -298,7 +305,7 @@ fn compact(
         Ok(handle) => handle,
         Err(message) => return refuse(lua, &message),
     };
-    let budget = resolve_budget(handle.as_ref(), selection)?;
+    let (handle, budget) = resolve_model(lua, handle, selection)?;
     let messages = crate::globals::messages(lua).map_err(mlua::Error::external)?;
     let list = MessageList::clone(&*messages.borrow::<MessageList>()?);
     if running.load(Ordering::Relaxed) {

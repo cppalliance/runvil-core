@@ -7,7 +7,9 @@ The Rust libraries that run [Runvil](https://github.com/cppalliance/runvil) prom
 
 The Engine parses a prompt and steps through it. Whenever the run needs a model reply, a tool's result, a timer, or a file, the Engine asks its caller for one and waits. The Harness answers each of those requests and records the run. A Host is any application that runs prompts through the Harness.
 
-For a model call on its own, use `runvil-client`. Both `DirectClient` and `GatewayClient` accept `InferenceRequest::prompt(model, text)` through `infer(request, None)`. Read `reply.visible_text()` for the answer. See [shared inference](docs/inference.md) for streaming, tool turns, restoring a run, the Gateway wire format and deployment order.
+For a model call on its own, use `runvil-client`. Both `DirectClient` and `GatewayClient` accept `InferenceRequest::prompt(model, text)` through `infer(request, None)`. Read `reply.visible_text()` for the answer. See [shared inference](docs/inference.md) for reasoning controls, deployment limits, streaming, tool turns and replay. The Gateway is optional.
+
+For Lua, start with [models](docs/engine/models.md). The bundled prompts demonstrate [one review at the highest supported effort](prompts/review-effort.md), [selective fallback](prompts/review-portable.md) and [a native thinking budget followed by a reset](prompts/budgeted-draft.md).
 
 ## Crates
 

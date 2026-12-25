@@ -1,6 +1,7 @@
 //! A Host shares one broker across ordinary and journaled runs.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,18 +9,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use runvil::harness::{
-    EventSink, InferenceBroker, LiveServices, MemoryRecorder, ModelSelection, Record, RunId,
-    RunMeta, RunRecorder, StopAt, make_recorder_error,
+    EventSink, InferenceBroker, LiveServices, MemoryRecorder, ModelSelection, Record, RecordKind,
+    RunId, RunMeta, RunRecorder, StopAt, make_recorder_error,
 };
 use runvil::model::{
-    InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo, ModelRole,
+    ControlSupport, InferenceRequest, InferenceResponse, ModelCatalog, ModelControls, ModelId,
+    ModelInfo, ModelRole, ThinkingMode,
 };
-use runvil::{BoxFuture, Error, ErrorCode, Harness, RunSetup};
+use runvil::{BoxFuture, Error, ErrorCode, ErrorFact, Harness, RunSetup};
 use runvil_journal::{ForkPoint, Journal, Launch};
+use serde_json::json;
 use tokio::sync::{Barrier, OnceCell};
 use tokio::time::timeout;
 
-use super::{FixedTimer, program};
+use super::{EchoFactory, FindTextPrompt, FixedTimer, Host, PackInfo, program};
 
 const FLASH: &str = "gemini-2.5-flash";
 const PRO: &str = "gemini-2.5-pro";
@@ -311,6 +314,272 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
     assert_eq!(fresh.result.unwrap(), format!("{FLASH}:{PRO}"));
     assert_eq!(live.selections.load(Ordering::SeqCst), 1);
     assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
+}
+
+struct ProfileBroker {
+    info: ModelInfo,
+    catalogs: AtomicUsize,
+    dispatched: AtomicUsize,
+}
+
+impl ProfileBroker {
+    fn new(cap: u32) -> Arc<Self> {
+        Arc::new(Self {
+            info: ModelInfo::new(
+                id(PRO),
+                "test",
+                NonZeroU32::new(8192),
+                ThinkingMode::Switchable,
+            )
+            .with_effort_levels(vec!["low".into(), "high".into()])
+            .with_controls(ModelControls {
+                default_max_tokens: NonZeroU32::new(cap),
+                budget_range: Some(NonZeroU32::new(32).unwrap()..=NonZeroU32::new(1024).unwrap()),
+                ..ModelControls::default()
+            }),
+            catalogs: AtomicUsize::new(0),
+            dispatched: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl InferenceBroker for ProfileBroker {
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        self.catalogs.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(ModelCatalog::new([self.info.clone()])))
+    }
+
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    fn infer(
+        &self,
+        request: InferenceRequest,
+        _: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        let result = request.resolve_for(&self.info).and_then(|request| {
+            self.dispatched.fetch_add(1, Ordering::SeqCst);
+            let options = request.options();
+            let reply = match &options.effort {
+                Some(level) => level.as_str().to_owned(),
+                None => options.thinking_budget.unwrap().to_string(),
+            };
+            InferenceResponse::text(request.model().name(), reply)
+        });
+        Box::pin(std::future::ready(result))
+    }
+}
+
+const REVIEW_HEADER: &str = "\
+---
+name: roles
+description: Review with a bound model
+runvil: 0
+models:
+  default:
+    thinking: true
+---
+
+## Draft
+
+```lua
+";
+
+const REVIEW: &str = "\
+local review = models.get('default', { effort = 'highest' })
+var.draft = models.infer(review, 'draft')
+```
+
+## Check
+
+```lua
+local check = models.get('default', { thinking_budget = 512 })
+return var.draft .. ':' .. models.infer(check, 'check')
+```
+";
+
+#[tokio::test]
+async fn failed_changes_keep_the_selection_and_issue_no_effects() {
+    let source = REVIEW_HEADER.to_owned()
+        + "local review = models.use('default', { effort = 'highest' })\n\
+           local ok, err = pcall(models.use, review, { thinking = false })\n\
+           assert(not ok)\n\
+           return err.reason .. ':' .. models.current().effort\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let broker = ProfileBroker::new(2048);
+    let setup = journal
+        .start(launch())
+        .setup(broker.clone(), Arc::new(FixedTimer))
+        .unwrap();
+    let report = program("roles.md", &source, setup).run().await.unwrap();
+    assert_eq!(report.result.unwrap(), "requirement_conflict:high");
+    assert_eq!(broker.dispatched.load(Ordering::SeqCst), 0);
+    let records = journal.stored_records(report.run_id).await.unwrap();
+    assert!(
+        records
+            .iter()
+            .all(|row| row.record.kind != RecordKind::Effect)
+    );
+}
+
+#[tokio::test]
+async fn a_tool_exchange_without_offers_is_rejected_before_recording_chat() {
+    let source = REVIEW_HEADER.to_owned()
+        + "local review = models.get('default', { effort = 'highest' })
+           messages:user('read')
+           messages:assistant('', { { id = 'c1', name = 'read', arguments = { path = 'a' } } })
+           messages:tool('ok', 'c1')
+           local ok, err = pcall(models.loop, review)
+           assert(not ok)
+           return err.reason\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let mut broker = ProfileBroker::new(2048);
+    Arc::get_mut(&mut broker).unwrap().info.controls.tools = ControlSupport::WithoutThinking;
+    let setup = journal
+        .start(launch())
+        .setup(broker.clone(), Arc::new(FixedTimer))
+        .unwrap();
+    let report = program("roles.md", &source, setup).run().await.unwrap();
+    assert_eq!(report.result.unwrap(), "conflicting_settings");
+    assert_eq!(broker.dispatched.load(Ordering::SeqCst), 0);
+    let records = journal.stored_records(report.run_id).await.unwrap();
+    assert!(
+        records
+            .iter()
+            .all(|row| row.record.kind != RecordKind::Effect)
+    );
+}
+
+#[tokio::test]
+async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() {
+    let source = REVIEW_HEADER.replace("models:", "uses: [acme/echo]\nmodels:")
+        + "local review = models.get('default', { effort = 'highest' })
+           tools.offer('echo/say')
+           messages:user('review')
+           local ok, err = pcall(models.loop, review)
+           if not ok then return err.reason end
+           return messages[#messages].content\n```\n";
+    let factory = EchoFactory {
+        calls: Arc::new(AtomicUsize::new(0)),
+        barrier: Arc::new(Barrier::new(1)),
+    };
+    let host = Host::builder(FindTextPrompt::new("roles.md", &source))
+        .with_rust_plugin(move |registry| registry.insert(PackInfo::new("acme/echo"), factory))
+        .build();
+    let prompt = host.parse("roles.md").unwrap();
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    for (support, expected, chats) in [
+        (ControlSupport::WithoutThinking, "conflicting_settings", 0),
+        (ControlSupport::Supported, "high", 1),
+    ] {
+        let mut broker = ProfileBroker::new(2048);
+        Arc::get_mut(&mut broker).unwrap().info.controls.tools = support;
+        let setup = journal
+            .start(launch())
+            .setup(broker.clone(), Arc::new(FixedTimer))
+            .unwrap();
+        let report = Harness::new(host.clone(), prompt.clone(), setup)
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(report.result.unwrap(), expected);
+        assert_eq!(broker.dispatched.load(Ordering::SeqCst), chats);
+        let records = journal.stored_records(report.run_id).await.unwrap();
+        let details: Vec<_> = records
+            .iter()
+            .filter(|row| row.record.kind == RecordKind::Effect)
+            .map(|row| row.answer.as_ref().unwrap())
+            .collect();
+        assert_eq!(details.len(), 1 + chats);
+        let render = &details[0]["Render"]["binding"];
+        assert_eq!(render["required_thinking"], true);
+        assert_eq!(render["requested_options"], json!({"effort": "highest"}));
+        assert_eq!(render["options"]["effort"], "high");
+        assert_eq!(render["options"]["max_tokens"], 2048);
+        if chats == 1 {
+            assert_eq!(render, &details[1]["Chat"]["binding"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_level() {
+    let source = REVIEW_HEADER.to_owned() + REVIEW;
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let broker = ProfileBroker::new(2048);
+    let setup = journal
+        .start(launch())
+        .setup(broker.clone(), Arc::new(FixedTimer))
+        .unwrap();
+    let parent = program("roles.md", &source, setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "high:512");
+    assert_eq!(broker.dispatched.load(Ordering::SeqCst), 2);
+    let records = journal.stored_records(parent.run_id).await.unwrap();
+    let bindings: Vec<_> = records
+        .iter()
+        .filter_map(|row| row.answer.as_ref()?.pointer("/Chat/binding"))
+        .collect();
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[0]["required_thinking"], true);
+    assert_eq!(
+        bindings[0]["requested_options"],
+        json!({"effort": "highest"})
+    );
+    assert_eq!(bindings[0]["options"]["effort"], "high");
+    assert_eq!(
+        bindings[1]["requested_options"],
+        json!({"thinking_budget": 512})
+    );
+    assert_eq!(bindings[1]["options"]["thinking_budget"], 512);
+    assert_eq!(bindings[1]["options"]["max_tokens"], 2048);
+
+    let prefix = || {
+        journal.fork(
+            parent.run_id,
+            ForkPoint::AfterSection {
+                section: "Draft".into(),
+                task_id: None,
+                occurrence: 1,
+            },
+            None,
+        )
+    };
+    let resolver = Resolver::new(&SharedBroker::new(PRO, FLASH), false);
+    for edited in [
+        source.replace("'highest'", "'high'"),
+        source.replace("models:\n  default:\n    thinking: true\n", ""),
+    ] {
+        let child = prefix().await.unwrap();
+        let setup = child
+            .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
+            .unwrap();
+        let error = program("roles.md", &edited, setup).run().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RecorderFailed);
+        assert!(error.message.contains("replay diverged"), "{error}");
+    }
+    assert!(resolver.lookups.lock().unwrap().is_empty());
+    assert!(resolver.broker.calls.lock().unwrap().is_empty());
+
+    let changed = ProfileBroker::new(1024);
+    let full = journal
+        .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+        .await
+        .unwrap();
+    let setup = full.setup(changed.clone(), Arc::new(FixedTimer)).unwrap();
+    let replayed = program("roles.md", &source, setup).run().await.unwrap();
+    assert_eq!(replayed.result.unwrap(), "high:512");
+    assert_eq!(
+        journal.stored_records(replayed.run_id).await.unwrap(),
+        records
+    );
+    let child = prefix().await.unwrap();
+    let setup = child.setup(changed.clone(), Arc::new(FixedTimer)).unwrap();
+    let continued = program("roles.md", &source, setup).run().await.unwrap();
+    let failure = continued.result.unwrap_err();
+    assert_eq!(failure.facts[&ErrorFact::Reason], "requirement_conflict");
+    assert_eq!(changed.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(changed.dispatched.load(Ordering::SeqCst), 0);
 }
 
 struct ConcurrentResolver {

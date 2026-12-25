@@ -12,13 +12,13 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use reqwest::{Client, RequestBuilder};
 use runvil_providers::{
-    BaseUrl, Dialect, Endpoint, NativeStream, ProviderSpec, SecretString, encode_request,
+    BaseUrl, Dialect, Endpoint, NativeStream, ProviderSpec, SecretString, apply_profile,
     gemini_address, provider_by_name, resolve_model_slug,
 };
 use runvil_types::{
-    BlockType, BoxFuture, ClientTiming, Error, ErrorCode, ErrorFact, EventSink, InferenceBroker,
-    InferenceEvent, InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo,
-    ModelKind, RawExchange, ThinkingMode, classify_http_failure, with_fact,
+    BlockType, BoxFuture, ClientTiming, ContextKind, Error, ErrorCode, ErrorFact, EventSink,
+    InferenceBroker, InferenceEvent, InferenceRequest, InferenceResponse, ModelCatalog, ModelId,
+    ModelInfo, ModelKind, RawExchange, ThinkingMode, ThinkingOn, classify_http_failure, with_fact,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -30,23 +30,92 @@ use crate::retry::{
     is_retryable_model_failure, model_retry_delay,
 };
 use crate::transport::{
-    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT, MAX_ERROR_BODY_CHARS, ModelsListResponse,
-    apply_entry_metadata, from_elapsed, from_reqwest, malformed_detail,
+    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT, MAX_ERROR_BODY_CHARS, ModelsListEntry,
+    apply_entry_metadata, from_elapsed, from_reqwest, malformed_detail, normalize_levels,
 };
-use crate::wire::stream::{read_body_capped, read_completion_stream};
+use crate::wire::stream::{CompletionRequest, read_body_capped, read_completion_stream};
 
 /// Anthropic API version header required by `POST /v1/messages`.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
-/// Fallback context window advertised by [`DirectClient::models`] when the
-/// caller does not supply an explicit window.
-const DEFAULT_CONTEXT_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(199_999);
+pub(crate) fn local_info(endpoint: &Endpoint, id: ModelId) -> ModelInfo {
+    let provider = endpoint.provider();
+    let desc = format!("Direct {} model `{}`", provider.display_name, id.name());
+    let mut info = ModelInfo::new(id, desc, None, None)
+        .with_kind(ModelKind::Chat)
+        .with_provider(&provider.name);
+    apply_profile(&provider.name, provider.dialect, &mut info);
+    transport_defaults(endpoint, &mut info);
+    info
+}
 
-/// Default 1M-token context window advertised for direct Google Gemini models.
-const GEMINI_CONTEXT_WINDOW: NonZeroU32 = NonZeroU32::MIN.saturating_add(1_048_575);
+fn transport_defaults(endpoint: &Endpoint, info: &mut ModelInfo) {
+    // Messages requires a cap even for unlisted models. Record the same
+    // fallback the encoder would send so the input reserve includes it.
+    if endpoint.dialect() == Dialect::Anthropic && info.controls.default_max_tokens.is_none() {
+        info.controls.default_max_tokens = NonZeroU32::new(4096);
+    }
+    if endpoint.dialect() != Dialect::OpenAi || info.thinking() != Some(ThinkingMode::Switchable) {
+        return;
+    }
+    // Match the effort-only encoders. K2 has a separate thinking.type switch.
+    let effort_only = match endpoint.provider().name.as_str() {
+        "openai" | "xai" | "cohere" | "stepfun" | "groq" | "mistral" => true,
+        "moonshot" => !matches!(
+            info.id().name(),
+            "kimi-k2.6" | "kimi-k2.7-code" | "kimi-k2.7-code-highspeed"
+        ),
+        _ => false,
+    };
+    if effort_only && info.controls.default_thinking != Some(true) {
+        info.controls.thinking_on = ThinkingOn::DefaultEffort;
+        if info.default_effort.is_none()
+            && let [only] = info.effort_levels.as_slice()
+        {
+            info.default_effort = Some(only.clone());
+        }
+    }
+}
 
-/// Default 64K-token maximum output limit advertised for direct Google Gemini models.
-const GEMINI_MAX_OUTPUT: NonZeroU32 = NonZeroU32::MIN.saturating_add(65_535);
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ModelLimits {
+    pub(crate) context: Option<NonZeroU32>,
+    pub(crate) output: Option<NonZeroU32>,
+}
+
+impl ModelLimits {
+    pub(crate) fn apply(self, info: &mut ModelInfo) {
+        if let Some(cap) = self.context {
+            info.context = Some(info.context.map_or(cap, |n| n.min(cap)));
+        }
+        if let Some(cap) = self.output {
+            info.max_output = Some(info.max_output.map_or(cap, |n| n.min(cap)));
+        }
+        if let (Some(default), Some(limit)) =
+            (&mut info.controls.default_max_tokens, info.max_output)
+        {
+            *default = (*default).min(limit);
+        }
+    }
+}
+
+pub(crate) fn verified_info(
+    endpoint: &Endpoint,
+    id: &ModelId,
+    mut info: ModelInfo,
+) -> Result<ModelInfo, Error> {
+    if info.id() != id {
+        return Err(Error::setup(
+            "provider_config",
+            "deployment profile must match the selected model",
+        ));
+    }
+    endpoint.validate_model_info(&info)?;
+    info.provider = Some(endpoint.provider().name.clone());
+    info.kind.get_or_insert(ModelKind::Chat);
+    transport_defaults(endpoint, &mut info);
+    Ok(info)
+}
 
 /// An inference client that talks directly to a provider endpoint
 /// (Anthropic, Google Gemini, or any OpenAI-compatible API) and implements
@@ -54,9 +123,9 @@ const GEMINI_MAX_OUTPUT: NonZeroU32 = NonZeroU32::MIN.saturating_add(65_535);
 #[derive(Clone)]
 pub struct DirectClient {
     http: Client,
-    model_id: ModelId,
+    info: Arc<ModelInfo>,
     endpoint: Endpoint,
-    context_window: NonZeroU32,
+    limits: ModelLimits,
     receive_timeout: Duration,
     max_response_bytes: u64,
     pacer: Arc<TokenRatePacer>,
@@ -66,7 +135,7 @@ impl fmt::Debug for DirectClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirectClient")
             .field("endpoint", &self.endpoint.id())
-            .field("model", &self.model_id.name())
+            .field("model", &self.model_id().name())
             .finish_non_exhaustive()
     }
 }
@@ -143,9 +212,10 @@ impl DirectClient {
     /// control characters.
     pub fn from_endpoint(endpoint: Endpoint, model: impl Into<String>) -> Result<Self, Error> {
         let model_id = ModelId::new(endpoint.id(), model)?;
+        let info = local_info(&endpoint, model_id);
         Ok(Self::with_transport(
             endpoint,
-            model_id,
+            info,
             Client::new(),
             Arc::new(TokenRatePacer::new()),
         ))
@@ -153,29 +223,52 @@ impl DirectClient {
 
     pub(crate) fn with_transport(
         endpoint: Endpoint,
-        model_id: ModelId,
+        info: ModelInfo,
         http: Client,
         pacer: Arc<TokenRatePacer>,
     ) -> Self {
-        let context_window = match endpoint.dialect() {
-            Dialect::Gemini => GEMINI_CONTEXT_WINDOW,
-            Dialect::OpenAi | Dialect::Anthropic => DEFAULT_CONTEXT_WINDOW,
-        };
         Self {
             http,
-            model_id,
+            info: Arc::new(info),
             endpoint,
-            context_window,
+            limits: ModelLimits::default(),
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             pacer,
         }
     }
 
-    /// Overrides the context window advertised by [`InferenceBroker::models`].
+    /// Installs a verified deployment snapshot, retaining local token caps.
+    /// Use a matching [`Self::fetch_models`] entry or clone [`Self::model_info`]
+    /// and edit its facts. The snapshot replaces the previous capabilities,
+    /// including disabled controls. On a compatible local server, set
+    /// `info.thinking = Some(ThinkingMode::Switchable)` and
+    /// `info.controls.verified_template_switch = true` only after checking
+    /// both settings as described in [`Endpoint::validate_model_info`].
+    ///
+    /// # Errors
+    /// Rejects a different model, endpoint or provider and incompatible
+    /// template settings.
+    pub fn with_model_info(mut self, info: ModelInfo) -> Result<Self, Error> {
+        let mut info = verified_info(&self.endpoint, self.model_id(), info)?;
+        self.limits.apply(&mut info);
+        self.info = Arc::new(info);
+        Ok(self)
+    }
+
+    /// Supplies a verified local window or lowers a known one.
     #[must_use]
     pub fn with_context_window(mut self, context_window: NonZeroU32) -> DirectClient {
-        self.context_window = context_window;
+        self.limits.context = Some(context_window);
+        self.limits.apply(Arc::make_mut(&mut self.info));
+        self
+    }
+
+    /// Supplies a local generation limit or lowers a known one.
+    #[must_use]
+    pub fn with_max_output(mut self, max_output: NonZeroU32) -> DirectClient {
+        self.limits.output = Some(max_output);
+        self.limits.apply(Arc::make_mut(&mut self.info));
         self
     }
 
@@ -202,6 +295,8 @@ impl DirectClient {
     }
 
     /// Fetches `/models` and scopes each model ID under this endpoint's ID.
+    /// Reported fields override pinned facts. This does not change the local
+    /// snapshot. Install the matching entry with [`Self::with_model_info`].
     ///
     /// # Errors
     /// Returns an [`Error`] classified with the same status, retry, and body
@@ -331,26 +426,13 @@ impl DirectClient {
     /// The [`ModelId`] this direct client serves (`<endpoint>/<model>`).
     #[must_use]
     pub fn model_id(&self) -> &ModelId {
-        &self.model_id
+        self.info.id()
     }
 
-    pub(crate) fn model_info(&self) -> ModelInfo {
-        let provider = self.endpoint.provider();
-        let desc = format!(
-            "Direct {} model `{}`",
-            provider.display_name,
-            self.model_id.name()
-        );
-        let (thinking, max_output) = match provider.dialect {
-            Dialect::Gemini => (ThinkingMode::Switchable, Some(GEMINI_MAX_OUTPUT)),
-            Dialect::Anthropic => (ThinkingMode::Switchable, None),
-            Dialect::OpenAi => (ThinkingMode::Never, None),
-        };
-        ModelInfo::new(self.model_id.clone(), desc, self.context_window, thinking)
-            .with_kind(Some(ModelKind::Chat))
-            .with_provider(provider.name.clone())
-            .with_max_output(max_output)
-            .with_parallel_tool_calls(true)
+    /// The local snapshot used both for discovery-free startup and inference.
+    #[must_use]
+    pub fn model_info(&self) -> &ModelInfo {
+        &self.info
     }
 
     /// The canonical provider slug this client targets.
@@ -380,21 +462,20 @@ impl DirectClient {
                 ErrorCode::Unavailable,
                 format!(
                     "direct client serves `{}/{}`, requested `{}/{}`",
-                    self.model_id.server(),
-                    self.model_id.name(),
+                    self.model_id().server(),
+                    self.model_id().name(),
                     request.model().server(),
                     request.model().name()
                 ),
             ));
         }
-        let request_body = encode_request(self.dialect(), &request)?;
+        let request_body = self.endpoint.encode_request(self.model_info(), request)?;
         let base_url = self.endpoint.base_url().url();
         let url = match self.dialect() {
             Dialect::OpenAi => format!("{base_url}/chat/completions"),
             Dialect::Anthropic => format!("{base_url}/messages"),
-            Dialect::Gemini => gemini_address(base_url, request.model().name(), true)?,
+            Dialect::Gemini => gemini_address(base_url, self.model_id().name(), true)?,
         };
-        drop(request);
         let body_bytes = Bytes::from(serde_json::to_vec(&request_body).map_err(|err| {
             Error::specific(
                 ErrorCode::InvalidValue,
@@ -511,7 +592,7 @@ impl DirectClient {
             Dialect::OpenAi => {
                 read_completion_stream(
                     next_chunk,
-                    request_body,
+                    CompletionRequest::new(self.provider(), request_body),
                     self.max_response_bytes,
                     emit,
                     started,
@@ -522,7 +603,7 @@ impl DirectClient {
             dialect @ (Dialect::Anthropic | Dialect::Gemini) => {
                 read_native_stream(
                     next_chunk,
-                    NativeStream::new(dialect, self.model_id.name())?,
+                    NativeStream::new(dialect, self.model_id().name())?,
                     request_body,
                     self.max_response_bytes,
                     emit,
@@ -597,6 +678,122 @@ async fn read_native_stream(
 }
 
 #[derive(Deserialize)]
+struct CompatiblePage {
+    data: Vec<CompatibleModel>,
+}
+
+#[derive(Deserialize)]
+struct CompatibleModel {
+    #[serde(flatten)]
+    entry: ModelsListEntry,
+    context_length: Option<u32>,
+    max_model_len: Option<u32>,
+    max_completion_tokens: Option<u32>,
+    top_provider: Option<ProviderLimits>,
+    #[serde(default)]
+    reasoning: Value,
+}
+
+#[derive(Deserialize)]
+struct ProviderLimits {
+    context_length: Option<u32>,
+    max_completion_tokens: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RouterReasoning {
+    supported_efforts: Option<Vec<String>>,
+    default_effort: Option<String>,
+    supports_max_tokens: Option<bool>,
+    #[serde(alias = "mandatory")]
+    required: Option<bool>,
+}
+
+fn discovered_info(endpoint: &Endpoint, name: &str) -> Result<ModelInfo, Error> {
+    let id = ModelId::new(endpoint.id(), name).map_err(|error| {
+        Error::malformed("model catalog entry has an invalid id").with_cause(&error)
+    })?;
+    Ok(local_info(endpoint, id))
+}
+
+fn discovered_limit(raw: Option<u32>, name: &str) -> Result<Option<NonZeroU32>, Error> {
+    raw.map(|n| {
+        NonZeroU32::new(n)
+            .ok_or_else(|| malformed_detail("a model declares a zero-token limit", name))
+    })
+    .transpose()
+}
+
+impl CompatibleModel {
+    fn into_info(self, endpoint: &Endpoint) -> Result<ModelInfo, Error> {
+        let mut entry = self.entry;
+        let mut info = discovered_info(endpoint, &entry.id)?;
+        let provider = &endpoint.provider().name;
+        info.description = if entry.description.is_empty() {
+            entry.id.clone()
+        } else {
+            std::mem::take(&mut entry.description)
+        };
+        let mut context = entry.context.or(self.max_model_len).or(self.context_length);
+        entry.max_output = entry.max_output.or(self.max_completion_tokens);
+        if provider == "openrouter" {
+            if let Some(top) = self.top_provider {
+                context = top.context_length.into_iter().chain(context).min();
+                entry.max_output = top
+                    .max_completion_tokens
+                    .into_iter()
+                    .chain(entry.max_output)
+                    .min();
+            }
+            // supported_parameters alone does not say whether reasoning
+            // can be disabled or which native budget bounds are honored.
+            if self.reasoning.is_object() {
+                let reasoning: RouterReasoning =
+                    serde_json::from_value(self.reasoning).map_err(|err| {
+                        Error::malformed("invalid router reasoning metadata").with_cause(&err)
+                    })?;
+                entry.effort_levels = reasoning.supported_efforts.or(entry.effort_levels);
+                entry.default_effort = reasoning.default_effort.or(entry.default_effort);
+                if let Some(required) = reasoning.required {
+                    entry.thinking = Some(if required {
+                        ThinkingMode::Always
+                    } else {
+                        ThinkingMode::Switchable
+                    });
+                }
+                if reasoning.supports_max_tokens == Some(false) {
+                    info.controls.budget_range = None;
+                    info.controls.budget_below_max_tokens = false;
+                }
+            }
+        }
+        info.context = discovered_limit(context, &entry.id)?.or(info.context);
+        // An explicit off level plus an active level verifies a switch.
+        if let Some(levels) = &entry.effort_levels
+            && levels.iter().any(|s| matches!(s.as_str(), "off" | "none"))
+            && levels
+                .iter()
+                .any(|s| !matches!(s.as_str(), "off" | "none" | ""))
+        {
+            info.thinking = Some(ThinkingMode::Switchable);
+        }
+        // An omitted request can default to off while explicit on still
+        // uses a pinned active level, if the deployment supports it.
+        if matches!(entry.default_effort.as_deref(), Some("none" | "off")) {
+            info.controls.default_thinking = Some(false);
+            entry.default_effort = None;
+        }
+        // Upstream routing metadata cannot change this endpoint's encoder.
+        entry.provider = None;
+        let mut info = apply_entry_metadata(info, entry)?;
+        info.controls.verified_template_switch = false;
+        transport_defaults(endpoint, &mut info);
+        ModelLimits::default().apply(&mut info);
+        Ok(info)
+    }
+}
+
+#[derive(Deserialize)]
 struct AnthropicModelWire {
     id: String,
     #[serde(default)]
@@ -607,6 +804,97 @@ struct AnthropicModelWire {
     max_tokens: Option<u32>,
     #[serde(default)]
     capabilities: Value,
+}
+
+fn supported(value: &Value) -> Option<bool> {
+    value
+        .as_bool()
+        .or_else(|| value.get("supported")?.as_bool())
+}
+
+impl AnthropicModelWire {
+    fn into_info(self, endpoint: &Endpoint) -> Result<ModelInfo, Error> {
+        let mut info = discovered_info(endpoint, &self.id)?;
+        info.context = discovered_limit(self.max_input_tokens, &self.id)?.or(info.context);
+        info.max_output = discovered_limit(self.max_tokens, &self.id)?.or(info.max_output);
+        info.description = self.display_name.unwrap_or(self.id);
+        let thinking = &self.capabilities["thinking"];
+        let adaptive = supported(&thinking["types"]["adaptive"]);
+        let manual = supported(&thinking["types"]["enabled"]);
+        let disabled = supported(&thinking["types"]["disabled"]);
+        // A positive capability says the model can think, not that it
+        // accepts the disabled mode. Preserve pinned facts for sparse lists.
+        if supported(thinking) == Some(false) {
+            info.thinking = Some(ThinkingMode::Never);
+        } else if let Some(off) = disabled
+            && (adaptive == Some(true) || manual == Some(true) || info.thinking.is_some())
+        {
+            info.thinking = Some(if off {
+                ThinkingMode::Switchable
+            } else {
+                ThinkingMode::Always
+            });
+        }
+        info.adaptive_thinking = adaptive.unwrap_or(info.adaptive_thinking);
+        if manual == Some(false) {
+            info.controls.budget_range = None;
+            info.controls.budget_below_max_tokens = false;
+            info.controls.effort_with_budget = false;
+            info.controls.thinking_on = ThinkingOn::Enabled;
+        } else if manual == Some(true) {
+            let minimum = NonZeroU32::MIN.saturating_add(1023);
+            info.controls.budget_below_max_tokens = true;
+            info.controls.budget_range = info
+                .max_output
+                .and_then(|max| NonZeroU32::new(max.get() - 1))
+                .filter(|&max| max >= minimum)
+                .map(|max| minimum..=max);
+        }
+        if info.adaptive_thinking {
+            info.controls.thinking_on = ThinkingOn::Enabled;
+        } else if let Some(range) = &info.controls.budget_range {
+            info.controls.thinking_on = ThinkingOn::Budget(*range.start());
+        }
+        let effort = &self.capabilities["effort"];
+        let levels = effort.get("levels").unwrap_or(effort);
+        if supported(effort) == Some(false) {
+            info.effort_levels.clear();
+            info.default_effort = None;
+        } else {
+            if let Some(map) = levels.as_object() {
+                let mut advertised = Vec::new();
+                let mut lists_levels = false;
+                for (name, flag) in map {
+                    if !matches!(name.as_str(), "supported" | "default" | "default_effort")
+                        && let Some(yes) = supported(flag)
+                    {
+                        lists_levels = true;
+                        if yes {
+                            advertised.push(name.clone());
+                        }
+                    }
+                }
+                if lists_levels {
+                    info.effort_levels = advertised;
+                }
+            } else if let Some(values) = levels.as_array() {
+                info.effort_levels = values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+            }
+            if let Some(default) = effort["default"]
+                .as_str()
+                .or_else(|| effort["default_effort"].as_str())
+            {
+                info.default_effort = Some(default.to_owned());
+            }
+        }
+        normalize_levels(&mut info);
+        ModelLimits::default().apply(&mut info);
+        Ok(info)
+    }
 }
 
 #[derive(Deserialize)]
@@ -631,7 +919,7 @@ struct GeminiModelWire {
     #[serde(default)]
     supported_generation_methods: Vec<String>,
     #[serde(default)]
-    thinking: bool,
+    thinking: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -647,37 +935,16 @@ fn parse_direct_models_body(
     endpoint: &Endpoint,
     body: &[u8],
 ) -> Result<(Vec<ModelInfo>, Option<String>), Error> {
-    let provider = &endpoint.provider().name;
     match endpoint.dialect() {
         Dialect::OpenAi => {
-            let list: ModelsListResponse = serde_json::from_slice(body).map_err(|error| {
+            let list: CompatiblePage = serde_json::from_slice(body).map_err(|error| {
                 Error::malformed("model list response was not valid JSON").with_cause(&error)
             })?;
-            let mut models = Vec::with_capacity(list.data.len());
-            for entry in list.data {
-                let id = ModelId::new(endpoint.id(), &entry.id).map_err(|error| {
-                    Error::malformed("model catalog entry has an invalid id").with_cause(&error)
-                })?;
-                let context = match entry.context {
-                    None => Some(DEFAULT_CONTEXT_WINDOW),
-                    Some(raw) => Some(NonZeroU32::new(raw).ok_or_else(|| {
-                        malformed_detail("a model declares a zero-token context window", id.name())
-                    })?),
-                };
-                let thinking = entry.thinking.or(Some(ThinkingMode::Never));
-                let desc = if entry.description.is_empty() {
-                    entry.id.clone()
-                } else {
-                    entry.description.clone()
-                };
-                let info = ModelInfo::new(id, desc, context, thinking);
-                let mut enriched =
-                    apply_entry_metadata(info, entry)?.with_provider(provider.clone());
-                if enriched.kind.is_none() {
-                    enriched = enriched.with_kind(Some(ModelKind::Chat));
-                }
-                models.push(enriched);
-            }
+            let models = list
+                .data
+                .into_iter()
+                .map(|entry| entry.into_info(endpoint))
+                .collect::<Result<_, _>>()?;
             Ok((models, None))
         }
         Dialect::Anthropic => {
@@ -689,29 +956,11 @@ fn parse_direct_models_body(
             } else {
                 None
             };
-            let mut models = Vec::with_capacity(page.data.len());
-            for item in page.data {
-                let id = ModelId::new(endpoint.id(), &item.id).map_err(|error| {
-                    Error::malformed("model catalog entry has an invalid id").with_cause(&error)
-                })?;
-                let context = item
-                    .max_input_tokens
-                    .and_then(NonZeroU32::new)
-                    .or(Some(DEFAULT_CONTEXT_WINDOW));
-                let max_out = item.max_tokens.and_then(NonZeroU32::new);
-                let desc = item.display_name.unwrap_or_else(|| item.id.clone());
-                let thinking = match item.capabilities.pointer("/thinking/supported") {
-                    Some(Value::Bool(false)) => ThinkingMode::Never,
-                    _ => ThinkingMode::Switchable,
-                };
-                models.push(
-                    ModelInfo::new(id, desc, context, Some(thinking))
-                        .with_kind(Some(ModelKind::Chat))
-                        .with_provider(provider.clone())
-                        .with_max_output(max_out)
-                        .with_parallel_tool_calls(true),
-                );
-            }
+            let models = page
+                .data
+                .into_iter()
+                .map(|item| item.into_info(endpoint))
+                .collect::<Result<_, _>>()?;
             Ok((models, next_cursor))
         }
         Dialect::Gemini => {
@@ -730,9 +979,7 @@ fn parse_direct_models_body(
                     continue;
                 }
                 let slug = item.name.strip_prefix("models/").unwrap_or(&item.name);
-                let id = ModelId::new(endpoint.id(), slug).map_err(|error| {
-                    Error::malformed("model catalog entry has an invalid id").with_cause(&error)
-                })?;
+                let mut info = discovered_info(endpoint, slug)?;
                 let kind = if item
                     .supported_generation_methods
                     .iter()
@@ -746,30 +993,26 @@ fn parse_direct_models_body(
                 } else {
                     ModelKind::Chat
                 };
-                let context = item
-                    .input_token_limit
-                    .and_then(NonZeroU32::new)
-                    .or(Some(GEMINI_CONTEXT_WINDOW));
-                let max_out = item
-                    .output_token_limit
-                    .and_then(NonZeroU32::new)
-                    .or(Some(GEMINI_MAX_OUTPUT));
-                let thinking = if item.thinking
-                    || slug.starts_with("gemini-2.5")
-                    || slug.starts_with("gemini-3")
-                {
-                    ThinkingMode::Switchable
-                } else {
-                    ThinkingMode::Never
-                };
-                let desc = item.display_name.unwrap_or_else(|| slug.to_owned());
-                models.push(
-                    ModelInfo::new(id, desc, context, Some(thinking))
-                        .with_kind(Some(kind))
-                        .with_provider(provider.clone())
-                        .with_max_output(max_out)
-                        .with_parallel_tool_calls(true),
-                );
+                info.kind = Some(kind);
+                info.description = item.display_name.unwrap_or_else(|| slug.to_owned());
+                if let Some(limit) = discovered_limit(item.input_token_limit, slug)? {
+                    if info.context.is_some() && info.controls.context_kind == ContextKind::Shared {
+                        // An input-only limit cannot replace a shared window.
+                        info.controls.max_input = Some(limit);
+                    } else {
+                        info.context = Some(limit);
+                        info.controls.context_kind = ContextKind::Independent;
+                    }
+                }
+                info.max_output =
+                    discovered_limit(item.output_token_limit, slug)?.or(info.max_output);
+                // A positive flag alone does not verify an off switch or
+                // the spelling of a native reasoning control.
+                if item.thinking == Some(false) {
+                    info.thinking = Some(ThinkingMode::Never);
+                }
+                normalize_levels(&mut info);
+                models.push(info);
             }
             Ok((models, next_cursor))
         }
@@ -778,7 +1021,7 @@ fn parse_direct_models_body(
 
 impl InferenceBroker for DirectClient {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        let info = self.model_info();
+        let info = self.model_info().clone();
         Box::pin(async move { ModelCatalog::new(vec![info]) })
     }
 

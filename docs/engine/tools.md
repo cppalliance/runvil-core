@@ -14,6 +14,8 @@ local page = tools.call("std/read", { path = "/notes.md" })
 
 Make all offers **before the first round of `models.loop()`**. That round freezes both sets for the section entry. Later offers raise even after `messages:clear()`. Start another section to change tools. A standalone `models.infer` leaves offers open.
 
+Packs can adapt the offers to the first loop's model. A later model switch reuses those tools. The Engine checks the rendered tools against the selected settings before inference. Some deployments require thinking off for tools. See `engine/models` for selection and errors.
+
 - `tools.offer([target])` adds tools to the Static Set shown on every round. Whole Packs expand at freeze.
 - `tools.offer_dynamic([target])` adds tools to the Dynamic Set. The model discovers and calls them through `GetDynamicTools` and `CallDynamicTool`.
 

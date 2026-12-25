@@ -11,8 +11,9 @@ use runvil::harness::{Record, RecordKind};
 use runvil::ids::RoundId;
 use runvil::metrics::{CallMetrics, ClientTiming, Usage};
 use runvil::model::{
-    InferenceResponse, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation,
-    ModelKind, ModelRole, RawExchange, Temperature, ThinkingMode, ToolResult,
+    ContextKind, ControlSupport, InferenceRequest, InferenceResponse, Message, ModelBinding,
+    ModelCatalog, ModelControls, ModelId, ModelInfo, ModelInvocation, ModelKind, ModelRole,
+    RawExchange, Temperature, ThinkingMode, ThinkingOn, ToolResult,
 };
 use runvil::packs::PackId;
 use runvil::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
@@ -42,13 +43,28 @@ fn model() -> ModelInfo {
         NonZeroU32::new(8192),
         ThinkingMode::Switchable,
     )
+    .with_controls(ModelControls {
+        context_kind: ContextKind::Independent,
+        max_input: NonZeroU32::new(7000),
+        default_max_tokens: NonZeroU32::new(2048),
+        default_thinking: Some(false),
+        verified_template_switch: true,
+        thinking_on: ThinkingOn::DefaultEffort,
+        budget_range: Some(NonZeroU32::new(32).unwrap()..=NonZeroU32::new(1024).unwrap()),
+        budget_below_max_tokens: true,
+        effort_with_budget: true,
+        effort_when_off: true,
+        temperature: ControlSupport::WithoutThinking,
+        max_temperature: Some(Temperature::new(1.5).unwrap()),
+        tools: ControlSupport::Supported,
+    })
     .with_kind(ModelKind::Chat)
     .with_provider("provider")
     .with_max_output(NonZeroU32::new(4096))
     .with_default_temperature(Temperature::new(0.73).unwrap())
     .with_images(true)
     .with_parallel_tool_calls(true)
-    .with_effort_levels(vec!["high".into(), "low".into()])
+    .with_effort_levels(vec!["low".into(), "high".into()])
     .with_default_effort("low")
     .with_adaptive_thinking(true)
     .with_voices(vec!["bob".into(), "alice".into()])
@@ -72,12 +88,21 @@ fn ordered_catalog_with_unknowns_and_same_name_on_two_servers() {
         empty
     );
     assert!(decode_models(&json!({})).is_err());
-    let mut partial = saved.clone();
-    partial["catalog"][1]
-        .as_object_mut()
-        .unwrap()
-        .remove("thinking");
-    assert!(decode_models(&partial).is_err());
+    for (path, key) in [
+        ("/catalog/1", "thinking"),
+        ("/catalog/0", "controls"),
+        ("/catalog/1/controls", "max_input"),
+        ("/catalog/0/controls", "effort_with_budget"),
+        ("/catalog/0/controls", "verified_template_switch"),
+    ] {
+        let mut partial = saved.clone();
+        let fields = partial.pointer_mut(path).unwrap().as_object_mut().unwrap();
+        assert!(fields.remove(key).is_some());
+        assert_eq!(
+            decode_models(&partial).unwrap_err().code,
+            ErrorCode::RecorderFailed
+        );
+    }
     let mut conflicting = models.clone();
     conflicting.0.get_mut(&ModelRole::Strong).unwrap().context = NonZeroU32::new(400);
     assert!(encode_models(&conflicting).is_err());
@@ -88,6 +113,11 @@ fn ordered_catalog_with_unknowns_and_same_name_on_two_servers() {
         ("/catalog/0/context", json!(0)),
         ("/catalog/0/default_temperature", json!(2.5)),
         ("/catalog/0/thinking", json!("sometimes")),
+        ("/catalog/0/controls/context_kind", json!("unknown")),
+        ("/catalog/0/controls/max_input", json!(0)),
+        ("/catalog/0/controls/max_temperature", json!(-1)),
+        ("/catalog/0/controls/budget_range/start", json!(0)),
+        ("/catalog/0/controls/tools", json!("maybe")),
     ] {
         let mut corrupt = saved.clone();
         *corrupt.pointer_mut(path).unwrap() = invalid;
@@ -118,6 +148,109 @@ fn tool() -> ToolInfo {
         .with_wire_name("alias")
         .with_output_schema(json!({"type": "string"}))
         .with_survives_stop(true)
+}
+
+#[test]
+fn restored_role_keeps_relative_effort_and_checks_the_live_route() {
+    let models = (
+        BTreeMap::from([(ModelRole::Strong, model()), (ModelRole::Default, model())]),
+        ModelCatalog::new([model()]).unwrap(),
+    );
+    let (roles, _) = decode_models(&encode_models(&models).unwrap()).unwrap();
+    let info = &roles[&ModelRole::Strong];
+    let role = ModelBinding::new(
+        "strong",
+        "review",
+        info.id().clone(),
+        ModelInvocation::new().with_thinking(Some(true)),
+        info.context(),
+    )
+    .with_catalog_info(info.clone());
+    let selected = role
+        .configure(ModelInvocation::new().with_effort("highest"), false)
+        .unwrap();
+    let failed = selected
+        .configure(ModelInvocation::new().with_thinking(Some(false)), false)
+        .unwrap_err();
+    assert_eq!(failed.facts[&ErrorFact::Reason], "requirement_conflict");
+
+    let messages = vec![Message::user("review")];
+    let turn = InferenceRequest::from_binding(&selected, messages.clone(), &[]).unwrap();
+    let effect = Effect::Chat {
+        binding: selected.clone(),
+        messages,
+        after: None,
+        tools: vec![],
+        round: Round::new(RoundId::new(1), ReplyOrigin::Infer),
+        frozen_tools: None,
+    };
+    let chat = request(&effect).unwrap();
+    let render = request(&Effect::Render {
+        entry: "start".into(),
+        binding: selected,
+        offered: vec![PackToolSets::new(
+            PackId::parse("demo").unwrap(),
+            vec![tool()],
+            vec![],
+        )],
+    })
+    .unwrap();
+    let saved = &chat["Chat"]["binding"];
+    assert_eq!(*saved, render["Render"]["binding"]);
+    assert_eq!(saved["render_info"]["controls"], json!(info.controls));
+    assert_eq!(saved["required_thinking"], true);
+    assert_eq!(saved["requested_options"], json!({"effort":"highest"}));
+    assert_eq!(saved["requested_options"], json!(turn.requested_options()));
+    assert_eq!(saved["options"], json!(turn.options()));
+    assert_eq!(saved["options"]["effort"], "high");
+    assert_eq!(saved["options"]["thinking"]["type"], "adaptive");
+    assert_eq!(saved["options"]["max_tokens"], 2048);
+    let compact = effect.record();
+    assert_eq!(compact["Chat"]["effort"], "highest");
+    assert_eq!(compact["Chat"]["effective"], saved["options"]);
+
+    let mut changed = info.clone();
+    changed.controls.max_input = NonZeroU32::new(4096);
+    let refused = turn.resolve_for(&changed).unwrap_err();
+    assert_eq!(refused.facts[&ErrorFact::Reason], "requirement_conflict");
+}
+
+#[test]
+fn tool_checks_use_actual_definitions_and_exchanges_in_the_kept_prefix() {
+    let mut info = model();
+    info.controls.tools = ControlSupport::Unsupported;
+    let binding = binding().with_catalog_info(info);
+    let offered = vec![PackToolSets::new(
+        PackId::parse("demo").unwrap(),
+        vec![tool()],
+        vec![],
+    )];
+    let render = request(&Effect::Render {
+        entry: "start".into(),
+        binding: binding.clone(),
+        offered: offered.clone(),
+    })
+    .unwrap();
+    assert_eq!(render["Render"]["offered"], json!(offered));
+    let chat = |messages, tools, after| {
+        request(&Effect::Chat {
+            binding: binding.clone(),
+            messages,
+            after,
+            tools,
+            round: Round::new(RoundId::new(2), ReplyOrigin::Chat),
+            frozen_tools: None,
+        })
+    };
+    chat(vec![Message::user("hello")], vec![], None).unwrap();
+    assert!(chat(vec![], vec![Arc::new(tool())], None).is_err());
+    let reply = signed_turn();
+    let exchange = reply
+        .exchange(vec![ToolResult::error(reply.pending_calls()[0], "missing")])
+        .unwrap();
+    let keep = u64::try_from(exchange.len()).unwrap();
+    let error = chat(exchange, vec![], Some((RoundId::new(1), keep))).unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
 }
 
 fn signed_turn() -> InferenceResponse {

@@ -175,10 +175,6 @@ fn call_target(table: &mlua::Table) -> std::result::Result<String, FieldFailure>
 
 /// How one yielded value parsed at the resume boundary.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a parsed yield lives only until the scheduler dispatches it, and almost every yield is a well-formed Request"
-)]
 pub enum YieldParse {
     /// A well-formed request, ready to dispatch.
     Request(Request),

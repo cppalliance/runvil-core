@@ -4,11 +4,12 @@
 //! model reads names no tool by its id.
 
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::Path;
 
-use runvil_engine::ToolCatalog;
 use runvil_engine::effect::{ToolCallOrigin, ToolCaller};
-use runvil_engine::model::{ModelRole, ThinkingMode};
+use runvil_engine::model::{ModelControls, ModelInfo, ModelRole, ThinkingMode};
+use runvil_engine::{ErrorCode, ErrorFact, ToolCatalog};
 use serde_json::{Value, json};
 
 use super::prepare::refusal;
@@ -135,6 +136,152 @@ fn the_shipped_analyst_prompt_is_refused_when_its_strong_model_is_one_token_shor
             "role 'strong': requires a context of at least 40000 tokens; the model filling it provides 39999"
         ),
         "{message}"
+    );
+    Ok(())
+}
+
+fn review_model(name: &str, window: u32, levels: &[&str]) -> TestResult<ModelInfo> {
+    Ok(model(name, window, ThinkingMode::Switchable)?
+        .with_effort_levels(levels.iter().map(|level| (*level).to_owned()).collect()))
+}
+
+fn chats(trace: &Trace) -> Vec<&Value> {
+    trace
+        .effects
+        .iter()
+        .filter_map(|logged| logged.effect_of("Chat"))
+        .collect()
+}
+
+#[test]
+fn the_shipped_effort_review_selects_the_highest_active_level_on_each_model() -> TestResult {
+    let source = shipped("review-effort.md")?;
+    for (name, last) in [("carbon", "high"), ("neon", "xhigh")] {
+        let trace = Scenario::replies([text("Name the rollback owner.")])
+            .roles([
+                (
+                    ModelRole::Default,
+                    model("everyday", 8192, ThinkingMode::Never)?,
+                ),
+                (
+                    ModelRole::Strong,
+                    review_model(name, 65536, &["low", "medium", last])?,
+                ),
+            ])
+            .args(r#"{"text":"Ship today."}"#)
+            .run(&source)?;
+        assert_one_round(
+            &trace,
+            ModelRole::Strong,
+            "Review the following draft for one important omission. Answer in one sentence.\nShip today.",
+            "Name the rollback owner.",
+        )?;
+        let chat = chats(&trace)[0];
+        assert_eq!(chat["effort"], "highest");
+        assert_eq!(chat["effective"]["effort"], last);
+        assert_eq!(chat["effective"]["max_tokens"], 32768);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_shipped_portable_review_uses_the_literal_fallback_only_when_needed() -> TestResult {
+    let source = shipped("review-portable.md")?;
+    for (levels, expected) in [
+        (vec!["low", "high", "xhigh"], "xhigh"),
+        (vec!["low", "high", "max"], "high"),
+    ] {
+        let trace = Scenario::replies([text("Measure startup.")])
+            .model(review_model("local", 16384, &levels)?)
+            .run(&source)?;
+        assert_one_round(
+            &trace,
+            ModelRole::Strong,
+            "Give one practical way to verify the following claim. Answer in one sentence.\nThe patch makes startup faster.",
+            "Measure startup.",
+        )?;
+        let chat = chats(&trace)[0];
+        assert_eq!(chat["effort"], expected);
+        assert_eq!(chat["effective"]["effort"], expected);
+        assert_eq!(chat["effective"]["max_tokens"], 4096);
+    }
+    let mut unknown = review_model("unknown", 16384, &[])?;
+    unknown.thinking = None;
+    for (info, reason, detail, missing_level) in [
+        (
+            unknown,
+            "unknown_capability",
+            "thinking support is unknown",
+            false,
+        ),
+        (
+            model("plain", 16384, ThinkingMode::Never)?,
+            "unsupported_setting",
+            "thinking cannot be enabled",
+            false,
+        ),
+        (
+            review_model("unnamed", 16384, &[])?,
+            "unsupported_setting",
+            "effort xhigh unavailable",
+            false,
+        ),
+        (
+            review_model("small", 16384, &["low"])?,
+            "unsupported_setting",
+            "effort high unavailable",
+            true,
+        ),
+    ] {
+        let trace = Scenario::replies([]).model(info).run(&source)?;
+        let failure = trace.error()?;
+        assert!(chats(&trace).is_empty());
+        assert_eq!(failure.code, ErrorCode::InvalidValue);
+        assert_eq!(failure.facts[&ErrorFact::Reason], reason);
+        assert_eq!(failure.is_unsupported_effort(), missing_level);
+        assert!(failure.message.contains(detail), "{failure}");
+    }
+    let message = refusal(
+        Scenario::replies([]).model(review_model("short", 16383, &["high"])?),
+        &source,
+    )?;
+    assert!(message.contains("at least 16384 tokens"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn the_shipped_budgeted_draft_resets_reasoning_but_keeps_the_edit_output_cap() -> TestResult {
+    let source = shipped("budgeted-draft.md")?;
+    let base = model("draft", 32768, ThinkingMode::Switchable)?;
+    let unsupported = Scenario::replies([]).model(base.clone()).run(&source)?;
+    assert!(!unsupported.error()?.is_unsupported_effort());
+    assert_eq!(
+        unsupported.error()?.facts[&ErrorFact::Reason],
+        "unsupported_setting"
+    );
+    let profile = base.with_controls(ModelControls {
+        budget_range: Some(
+            NonZeroU32::new(1024).ok_or("positive")?..=NonZeroU32::new(4096).ok_or("positive")?,
+        ),
+        budget_below_max_tokens: true,
+        ..ModelControls::default()
+    });
+    let trace = Scenario::replies([text("First draft"), text("Final sentence")])
+        .model(profile)
+        .run(&source)?;
+    assert_eq!(trace.text()?, "Final sentence");
+    let calls = chats(&trace);
+    assert_eq!(calls.len(), 2);
+    for chat in &calls {
+        assert_eq!(chat["alias"], "fast");
+        assert_eq!(chat["effective"]["max_tokens"], 12288);
+    }
+    assert_eq!(calls[0]["effective"]["thinking_budget"], 4096);
+    assert!(calls[1]["effective"]["thinking_budget"].is_null());
+    assert!(calls[1]["effective"]["thinking"].is_null());
+    assert_eq!(
+        calls[1]["messages"][0]["blocks"][0]["text"],
+        "Shorten this to one sentence, keeping both times:\nFirst draft"
     );
     Ok(())
 }

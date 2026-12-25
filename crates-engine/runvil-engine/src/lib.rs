@@ -111,7 +111,10 @@ pub mod model {
     pub use runvil_types::BlockKind;
     pub use runvil_types::BlockType;
     pub use runvil_types::Citation;
+    pub use runvil_types::ContextKind;
+    pub use runvil_types::ControlSupport;
     pub use runvil_types::Document;
+    pub use runvil_types::Effort;
     pub use runvil_types::Executor;
     pub use runvil_types::Image;
     pub use runvil_types::InferenceOptions;
@@ -119,6 +122,7 @@ pub mod model {
     pub use runvil_types::InferenceResponse;
     pub use runvil_types::Message;
     pub use runvil_types::ModelBinding;
+    pub use runvil_types::ModelControls;
     pub use runvil_types::ModelInvocation;
     pub use runvil_types::ProviderData;
     pub use runvil_types::RawExchange;
@@ -127,6 +131,7 @@ pub mod model {
     pub use runvil_types::StopReason;
     pub use runvil_types::Temperature;
     pub use runvil_types::Thinking;
+    pub use runvil_types::ThinkingOn;
     pub use runvil_types::ToolArguments;
     pub use runvil_types::ToolCall;
     pub use runvil_types::ToolDefinition;

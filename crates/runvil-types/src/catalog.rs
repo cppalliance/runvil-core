@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -107,16 +108,101 @@ impl ModelId {
     }
 }
 
-/// Whether a catalogued model can emit thinking tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// Whether a catalogued model can think. `None` in the catalog means unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingMode {
     /// The backend always runs with thinking off.
     Never,
-    /// The backend always emits thinking tokens.
+    /// The backend always runs with reasoning enabled.
     Always,
     /// The client may turn thinking on or off per request.
     Switchable,
+}
+
+/// What the deployment's [`ModelInfo::context`] counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextKind {
+    /// Input and generation share a window. The conservative default.
+    #[default]
+    Shared,
+    /// The context limits input only. Generation has its own limit.
+    Independent,
+}
+
+/// Deployment rules for sampling or tool calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlSupport {
+    /// Keep ordinary calls working when discovery omits this fact.
+    #[default]
+    Unknown,
+    /// Supported with or without thinking.
+    Supported,
+    /// Supported only when thinking is off.
+    WithoutThinking,
+    /// Rejected on this deployment.
+    Unsupported,
+}
+
+/// Controls required to turn thinking on. A supplied native budget takes
+/// precedence; a supplied level replaces only a default effort.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingOn {
+    /// Use the switch, preferring adaptive mode where available.
+    #[default]
+    Enabled,
+    /// The route requires the advertised active default effort to enable thinking.
+    DefaultEffort,
+    /// The route requires this explicit native budget to enable thinking.
+    Budget(NonZeroU32),
+}
+
+/// Additional per-deployment facts, separate from the caller's choices.
+///
+/// Supply these with [`ModelInfo::with_controls`]. List only active levels in
+/// [`ModelInfo::effort_levels`], ordered from least to most effort. Advertise
+/// the switch separately in [`ModelInfo::thinking`]. Omitted controls never
+/// imply support for new reasoning settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag records a separate verified deployment capability"
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelControls {
+    /// How input and output share the window.
+    pub context_kind: ContextKind,
+    /// Additional input-only cap, applied after subtracting any reply reserve.
+    pub max_input: Option<NonZeroU32>,
+    /// Output cap the transport must send if the caller omits one.
+    /// Leave unset for a provider-managed default.
+    pub default_max_tokens: Option<NonZeroU32>,
+    /// Whether a switchable deployment thinks when the caller omits the switch.
+    /// Used to check conflicts, not to inject a request setting.
+    pub default_thinking: Option<bool>,
+    /// The caller verified both settings of this deployment's boolean chat
+    /// template switch. Requires [`ThinkingMode::Switchable`]. A model name or
+    /// a reported thinking mode alone cannot establish this fact.
+    pub verified_template_switch: bool,
+    /// Rule for enabling thinking without an explicit native budget.
+    pub thinking_on: ThinkingOn,
+    /// Inclusive native reasoning-token bounds, both positive.
+    pub budget_range: Option<RangeInclusive<NonZeroU32>>,
+    /// A budget must leave at least one token inside the generation cap.
+    pub budget_below_max_tokens: bool,
+    /// The deployment honors a budget and effort simultaneously.
+    pub effort_with_budget: bool,
+    /// Effort controls response work independently when thinking is off.
+    pub effort_when_off: bool,
+    /// Restrictions on an explicit sampling temperature.
+    pub temperature: ControlSupport,
+    /// Inclusive upper bound in addition to the portable range of 0 through 2.
+    pub max_temperature: Option<Temperature>,
+    /// Restrictions on offering tools or continuing a tool exchange.
+    pub tools: ControlSupport,
 }
 
 /// The workload a catalogued model serves.
@@ -230,6 +316,8 @@ pub struct ModelInfo {
     pub description: String,
     /// The model's context window in tokens, when the server reports one.
     pub context: Option<NonZeroU32>,
+    /// Deployment limits and control combinations.
+    pub controls: ModelControls,
     /// Whether the model can emit thinking tokens, when the server reports it.
     pub thinking: Option<ThinkingMode>,
     /// The provider id the catalog names for the model, when present.
@@ -244,9 +332,10 @@ pub struct ModelInfo {
     pub images: bool,
     /// Whether the model can emit parallel tool calls.
     pub parallel_tool_calls: bool,
-    /// The reasoning-effort levels the model accepts.
+    /// Active reasoning levels in ascending effort order, excluding off.
     pub effort_levels: Vec<String>,
-    /// The effort level applied when a request omits one, when present.
+    /// The default active effort when thinking is enabled. A deployment
+    /// can still default to thinking off when all controls are omitted.
     pub default_effort: Option<String>,
     /// Whether the model adaptively chooses how much to think per request.
     pub adaptive_thinking: bool,
@@ -269,6 +358,7 @@ impl ModelInfo {
             kind: None,
             description: description.into(),
             context: context.into(),
+            controls: ModelControls::default(),
             thinking: thinking.into(),
             provider: None,
             max_output: None,
@@ -279,6 +369,52 @@ impl ModelInfo {
             default_effort: None,
             adaptive_thinking: false,
             voices: Vec::new(),
+        }
+    }
+
+    /// Sets deployment limits and control combinations.
+    #[must_use]
+    pub fn with_controls(mut self, controls: ModelControls) -> Self {
+        self.controls = controls;
+        self
+    }
+
+    /// Returns the reply reserve deducted from the input window.
+    ///
+    /// Shared windows reserve the entire explicit or required transport cap.
+    /// With provider-managed generation this is an estimate, bounded by half
+    /// the window, the advertised output limit and the normal reply allowance.
+    /// Independent windows charge generation separately.
+    #[must_use]
+    pub fn output_reserve(&self, max_tokens: Option<NonZeroU32>) -> u32 {
+        if self.controls.context_kind == ContextKind::Independent {
+            return 0;
+        }
+        if let Some(cap) = max_tokens.or(self.controls.default_max_tokens) {
+            return cap.get();
+        }
+        let Some(window) = self.context.map(NonZeroU32::get) else {
+            return 0;
+        };
+        let estimate = match self.max_output {
+            Some(limit) => limit.get().min((window / 4).clamp(8192, 20_000)),
+            None => (window / 8).min(8192),
+        };
+        estimate.min(window / 2)
+    }
+
+    /// Returns the usable input allowance, or `None` if unbounded by known
+    /// facts. Pass the selected `max_tokens`. This subtracts the reply reserve
+    /// once, then applies the input-only cap. A zero result means exhausted.
+    /// Use the reported window itself for role requirements, never an estimate.
+    #[must_use]
+    pub fn input_limit(&self, max_tokens: Option<NonZeroU32>) -> Option<u32> {
+        let window = self
+            .context
+            .map(|n| n.get().saturating_sub(self.output_reserve(max_tokens)));
+        match (window, self.controls.max_input.map(NonZeroU32::get)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -421,7 +557,8 @@ impl ModelInfo {
         &self.effort_levels
     }
 
-    /// Returns the default reasoning-effort level, when known.
+    /// Returns the default active level, when known. See
+    /// [`ModelControls::default_thinking`] for the default switch position.
     #[must_use]
     pub fn default_effort(&self) -> Option<&str> {
         self.default_effort.as_deref()

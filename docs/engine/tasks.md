@@ -1,13 +1,14 @@
 # `tasks`
 
-Use `fanout` to collect one result per item. Use `spawn` for individual tasks or an ongoing exchange. Both take relative section paths. Children share `store` and inherit the current model and a copy of `var`. Their changes to `var` stay local.
+Use `fanout` to collect one result per item. Use `spawn` for individual tasks or an ongoing exchange. Both take relative section paths. Children share `store` and copy `var` and the current model settings at dispatch. A child's `models.use` affects only its chain.
 
 ## Fanout
 
-`tasks.fanout([handle,] worker, collection)` runs a worker per item in a nonempty table. Each worker gets `item` and a 1-based `sys.index`. An optional model handle overrides the inherited model.
+`tasks.fanout([handle,] worker, collection)` runs a worker per item in a nonempty table. Each worker gets `item` and a 1-based `sys.index`. Pass a model handle first to configure just the workers. See `engine/models` for options.
 
 ```lua
-local results = tasks.fanout("Worker", args.urls)
+local worker = models.get("fast", { max_tokens = 2048 })
+local results = tasks.fanout(worker, "Worker", args.urls)
 for _, r in ipairs(results) do
   if r.ok then log(r.text) end
 end

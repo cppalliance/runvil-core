@@ -177,9 +177,15 @@ async fn fetch_model_catalog_skips_entries_without_context_and_reads_optional_pr
             "default_temperature": 0.7,
             "images": true,
             "parallel_tool_calls": true,
-            "effort_levels": ["low", "high"],
+            "effort_levels": ["high", "none", "low"],
             "default_effort": "low",
             "adaptive_thinking": true,
+            "controls": {
+                "context_kind": "independent",
+                "max_input": 32000,
+                "budget_range": {"start": 1024, "end": 8192},
+                "effort_with_budget": true
+            },
             "voices": ["alloy"]
         },
         { "id": "local-model", "object": "model", "kind": "chat",
@@ -213,6 +219,14 @@ async fn fetch_model_catalog_skips_entries_without_context_and_reads_optional_pr
     assert_eq!(chat.effort_levels(), ["low", "high"]);
     assert_eq!(chat.default_effort(), Some("low"));
     assert!(chat.adaptive_thinking());
+    assert_eq!(chat.controls.context_kind, crate::ContextKind::Independent);
+    assert_eq!(chat.input_limit(NonZeroU32::new(4096)), Some(32_000));
+    let effective = crate::InferenceOptions::default()
+        .with_effort("highest")
+        .with_thinking_budget(NonZeroU32::new(1024).unwrap())
+        .resolve_for(chat, false)
+        .unwrap();
+    assert_eq!(effective.effort.unwrap().as_str(), "high");
     assert_eq!(chat.voices(), ["alloy"]);
     let local = catalog
         .get(&ModelId::gateway("local-model").expect("valid id"))
@@ -307,15 +321,7 @@ fn catalog_from_entries_builds_a_large_catalog_in_linear_time() {
             description: "d".to_owned(),
             context: Some(4096),
             thinking: Some(ThinkingMode::Never),
-            provider: None,
-            max_output: None,
-            default_temperature: None,
-            images: false,
-            parallel_tool_calls: false,
-            effort_levels: Vec::new(),
-            default_effort: None,
-            adaptive_thinking: false,
-            voices: Vec::new(),
+            ..ModelsListEntry::default()
         })
         .collect();
     let started = Instant::now();
