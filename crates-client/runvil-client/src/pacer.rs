@@ -25,7 +25,7 @@
 //! before the server accepts the HTTP request releases its reserved tokens and
 //! wakes queued callers.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -78,9 +78,6 @@ const FULL_TPM_SCALE_BPS: u64 = 10_000;
 
 /// Floor (`10% == 1_000`) on `effective_tpm` AIMD scaling.
 const MIN_TPM_SCALE_BPS: u64 = 1_000;
-
-/// Maximum distinct model pacers retained by [`ModelPacers`].
-const MAX_TRACKED_MODELS: usize = 64;
 
 /// Estimates prompt tokens from serialized JSON request bytes (`bytes / 4`, minimum `1`).
 #[must_use]
@@ -1333,7 +1330,7 @@ impl TokenRatePacer {
 
     /// A pool may forget a uniquely owned pacer once all send gates expire.
     /// Even a fully cached prompt leaves a request in the sliding window.
-    pub(crate) fn is_idle(&mut self) -> bool {
+    fn is_idle(&mut self) -> bool {
         let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         state.prune(now);
@@ -1703,33 +1700,30 @@ impl Drop for PacerPermit<'_> {
     }
 }
 
-/// Bounded per-model registry of [`TokenRatePacer`] instances shared across
-/// clones of a [`crate::GatewayClient`].
-#[derive(Debug, Default)]
-pub(crate) struct ModelPacers {
-    by_model: Mutex<VecDeque<(String, Arc<TokenRatePacer>)>>,
+/// Gateway clones share one registry keyed by public model name.
+pub(crate) type ModelPacers = PacerRegistry<Arc<str>>;
+
+/// Each owner chooses the identity that shares a send budget.
+pub(crate) struct PacerRegistry<K> {
+    entries: Mutex<BTreeMap<K, Arc<TokenRatePacer>>>,
 }
 
-impl ModelPacers {
-    /// Returns the shared [`TokenRatePacer`] for `model`, creating one on first
-    /// use and evicting the least-recently-used entry if more than 64 distinct
-    /// models are tracked.
-    #[must_use]
-    pub(crate) fn for_model(&self, model: &str) -> Arc<TokenRatePacer> {
-        let mut map = self.by_model.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(pos) = map.iter().position(|(name, _)| name == model)
-            && let Some(entry) = map.remove(pos)
-        {
-            let pacer = Arc::clone(&entry.1);
-            map.push_back(entry);
-            return pacer;
+impl<K> Default for PacerRegistry<K> {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::default(),
         }
-        if map.len() >= MAX_TRACKED_MODELS {
-            map.pop_front();
-        }
-        let pacer = Arc::new(TokenRatePacer::new());
-        map.push_back((model.to_owned(), Arc::clone(&pacer)));
-        pacer
+    }
+}
+
+impl<K: Ord> PacerRegistry<K> {
+    pub(crate) fn get(&self, key: K) -> Arc<TokenRatePacer> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        // Clone first so even an idle hit survives this sweep. Waiters and
+        // permits borrow a live handle, so only exclusive entries can expire.
+        let requested = Arc::clone(entries.entry(key).or_default());
+        entries.retain(|_, entry| !Arc::get_mut(entry).is_some_and(TokenRatePacer::is_idle));
+        requested
     }
 }
 

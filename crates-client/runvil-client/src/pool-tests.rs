@@ -343,32 +343,103 @@ async fn cancelling_the_probe_releases_the_shared_permit_under_pressure() {
         .expect("success");
 }
 
+async fn check_lifetimes<T>(
+    count: usize,
+    lookup: impl Fn(usize) -> T,
+    pacer: impl Fn(&T) -> &crate::pacer::TokenRatePacer,
+) {
+    // A learned limit identifies a reused record without keeping a reference
+    // to it. The limit alone does not restrict the next send.
+    let mut headers = HeaderMap::new();
+    headers.insert("x-ratelimit-limit-tokens", "1000".parse().unwrap());
+    {
+        let first = lookup(0);
+        let probe = pacer(&first).acquire(10).await;
+        let sibling = lookup(0);
+        let mut waiter = std::pin::pin!(pacer(&sibling).acquire(20));
+        let wait = Duration::from_millis(100);
+        assert!(time::timeout(wait, &mut waiter).await.is_err());
+        let others: Vec<_> = (1..count).map(&lookup).collect();
+        assert!(std::ptr::eq(pacer(&first), pacer(&lookup(0))));
+        assert_eq!(pacer(&sibling).rolling_tokens(), 10);
+        drop(probe);
+        time::timeout(wait, waiter)
+            .await
+            .expect("probe released")
+            .note_headers_received(&headers);
+        for (index, other) in others.iter().enumerate() {
+            assert!(std::ptr::eq(pacer(other), pacer(&lookup(index + 1))));
+            assert_eq!(pacer(other).rolling_tokens(), 0);
+            if index == 0 {
+                pacer(other).observe_headers(&headers);
+                pacer(other)
+                    .acquire(10)
+                    .await
+                    .note_retry_after(Duration::from_secs(35));
+            } else {
+                pacer(other)
+                    .acquire(10)
+                    .await
+                    .note_headers_received(&headers);
+            }
+        }
+    }
+
+    drop(lookup(count));
+    let start = Instant::now();
+    drop(pacer(&lookup(1)).acquire(1).await);
+    assert!(start.elapsed() >= Duration::from_secs(35));
+    drop(lookup(count + 1));
+    assert_eq!(
+        pacer(&lookup(1)).learned_tpm(),
+        None,
+        "expired cooldown on miss"
+    );
+    assert_eq!(pacer(&lookup(0)).rolling_tokens(), 20);
+    for index in 2..count {
+        assert_eq!(pacer(&lookup(index)).rolling_tokens(), 10);
+    }
+
+    time::advance(Duration::from_secs(26)).await;
+    let requested = lookup(0);
+    assert_eq!(
+        pacer(&requested).learned_tpm(),
+        Some(1000),
+        "reuse requested record"
+    );
+    assert_eq!(pacer(&requested).rolling_tokens(), 0);
+    assert_eq!(
+        pacer(&lookup(2)).learned_tpm(),
+        None,
+        "expired window on hit"
+    );
+}
+
 #[tokio::test(start_paused = true)]
-async fn active_clients_and_windows_can_exceed_the_idle_bound_then_shrink_on_reuse() {
-    let pool = BrokerPool::default();
-    let root = "https://example.org";
-    let mut clients = Vec::new();
-    for index in 0..80 {
-        let client = pool
-            .client(endpoint("alias", root, Some(&format!("key-{index}"))), "m")
-            .expect("client");
-        clients.push(client);
+async fn direct_pacer_lifetimes_follow_clients_and_send_gates() {
+    for count in [3, 80] {
+        let pool = BrokerPool::default();
+        let client = |index| {
+            let route = endpoint(
+                "alias",
+                "https://example.org",
+                Some(&format!("key-{index}")),
+            );
+            pool.client(route, "m").expect("client")
+        };
+        check_lifetimes(count, client, DirectClient::pacer).await;
     }
-    for client in &clients {
-        let same = pool.client(client.endpoint().clone(), "n").expect("alias");
-        assert!(std::ptr::eq(client.pacer(), same.pacer()));
-        client.pacer().acquire(10).await.mark_accepted();
+}
+
+#[tokio::test(start_paused = true)]
+async fn gateway_pacer_lifetimes_follow_handles_and_send_gates() {
+    for count in [3, 80] {
+        let models = crate::pacer::ModelPacers::default();
+        check_lifetimes(
+            count,
+            |index| models.get(format!("m-{index}").into()),
+            Arc::as_ref,
+        )
+        .await;
     }
-    drop(clients);
-    pressure(&pool, root);
-    for index in 0..80 {
-        let client = pool
-            .client(endpoint("alias", root, Some(&format!("key-{index}"))), "n")
-            .expect("client");
-        assert_eq!(client.pacer().rolling_tokens(), 10);
-    }
-    time::advance(Duration::from_secs(66)).await;
-    pool.client(endpoint("alias", root, Some("key-79")), "n")
-        .expect("reuse after expiry");
-    assert!(pool.inner.pacers.lock().expect("pacers").len() <= 64);
 }

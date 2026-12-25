@@ -364,6 +364,74 @@ async fn a_refused_connection_is_a_transport_failure() {
     );
 }
 
+async fn rejecting_gateway(status: u16) -> GatewayClient {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stalled, _) = listener.accept().await.unwrap();
+        read_request(&mut stalled).await;
+        let head =
+            format!("HTTP/1.1 {status} Busy\r\nRetry-After: 35\r\nContent-Length: 8\r\n\r\n");
+        stalled.write_all(head.as_bytes()).await.unwrap();
+
+        let (mut sibling, _) = listener.accept().await.unwrap();
+        read_request(&mut sibling).await;
+        let body = ok_stream();
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        sibling.write_all(reply.as_bytes()).await.unwrap();
+    });
+    keyed_client(&format!("http://{addr}/v1"))
+}
+
+async fn assert_sibling_cooldown(client: &GatewayClient, start: time::Instant) {
+    client
+        .clone()
+        .infer(prompt("m", "sibling"), None)
+        .await
+        .unwrap();
+    assert!((Duration::from_secs(35)..Duration::from_secs(36)).contains(&start.elapsed()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn oversized_gateway_rejection_preserves_sibling_cooldown() {
+    let client = rejecting_gateway(429).await;
+    let limited = client
+        .clone()
+        .with_request_limits(DEFAULT_RECEIVE_TIMEOUT, NonZeroU64::MIN);
+    let start = time::Instant::now();
+    let error = limited.infer(prompt("m", "hi"), None).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::MalformedResponse);
+    assert_sibling_cooldown(&client, start).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_gateway_rejection_preserves_sibling_cooldown() {
+    let client = rejecting_gateway(503).await;
+    let limited = client
+        .clone()
+        .with_request_limits(Duration::from_secs(2), NonZeroU64::MAX);
+    let start = time::Instant::now();
+    let error = limited.infer(prompt("m", "hi"), None).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_sibling_cooldown(&client, start).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn canceled_gateway_rejection_preserves_sibling_cooldown() {
+    let client = rejecting_gateway(529).await;
+    let start = time::Instant::now();
+    let turn = client.infer(prompt("m", "hi"), None);
+    time::timeout(Duration::from_secs(1), turn)
+        .await
+        .expect_err("cancel while reading");
+    assert_sibling_cooldown(&client, start).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_exceeds_65s() {
     use axum::Router;

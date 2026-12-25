@@ -1,14 +1,13 @@
 //! Shared HTTP connections and per-credential pacing for direct inference.
 
-use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use reqwest::Client;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::pacer::TokenRatePacer;
+use crate::pacer::PacerRegistry;
 use crate::{DirectClient, Endpoint, Error, ModelInfo};
 
 /// Shared connections and rate limits for independently configured brokers.
@@ -35,10 +34,10 @@ impl fmt::Debug for BrokerPool {
 struct Pool {
     // reqwest already pools by destination. Authentication is per request.
     http: OnceLock<Client>,
-    pacers: Mutex<VecDeque<(Quota, Arc<TokenRatePacer>)>>,
+    pacers: PacerRegistry<Quota>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Quota {
     service: String,
     port: Option<u16>,
@@ -91,38 +90,8 @@ impl BrokerPool {
     ) -> Result<DirectClient, Error> {
         let quota = Quota::for_endpoint(&endpoint)?;
         let http = self.inner.http.get_or_init(Client::new).clone();
-        let pacer = self.pacer(quota);
+        let pacer = self.inner.pacers.get(quota);
         Ok(DirectClient::with_transport(endpoint, info, http, pacer))
-    }
-
-    fn pacer(&self, quota: Quota) -> Arc<TokenRatePacer> {
-        const TARGET: usize = 64;
-        let mut pacers = self
-            .inner
-            .pacers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let pacer = pacers
-            .iter()
-            .position(|(key, _)| key == &quota)
-            .and_then(|index| pacers.remove(index))
-            .map_or_else(|| Arc::new(TokenRatePacer::new()), |(_, pacer)| pacer);
-        pacers.push_back((quota, Arc::clone(&pacer)));
-
-        // A permit or waiter borrows a client's Arc. Only exclusive access
-        // proves that nobody can reserve or publish a cooldown as we evict.
-        // Recheck overflow on hits too, after a burst of active clients.
-        let mut excess = pacers.len().saturating_sub(TARGET);
-        if excess > 0 {
-            pacers.retain_mut(|(_, entry)| {
-                if excess > 0 && Arc::get_mut(entry).is_some_and(TokenRatePacer::is_idle) {
-                    excess -= 1;
-                    return false;
-                }
-                true
-            });
-        }
-        pacer
     }
 }
 

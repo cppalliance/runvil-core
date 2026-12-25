@@ -79,6 +79,8 @@ Wait for `infer` to succeed before acting, even if an argument fragment parses o
 
 A `RateLimited` error can reach you immediately if the provider asks you to wait longer than 65 seconds. A hard quota, including a zero limit, gives `QuotaExhausted` even when the provider also suggests a short retry delay.
 
+Clone a `GatewayClient` to share rate limits by model name. Keep one `BrokerPool` across runs to share direct limits by service, port and credential, including across different models. A 429, 503 or 529 can delay sibling requests even if the rejection body exceeds the size cap, times out or you cancel the read. The clients apply the delay from the headers as soon as they arrive.
+
 ## Continue a tool turn on either route
 
 For a fresh Gateway conversation, set `RUNVIL_GATEWAY_URL` to the API root including `/v1` and `RUNVIL_GATEWAY_API_KEY` to the Gateway key (optional on loopback). Use `Gateway::find_env()?.client()` and `ModelId::gateway(name)?` with a public name from `client.fetch_models().await?`. Pass those in place of the direct client and its ID. The loop stays the same.

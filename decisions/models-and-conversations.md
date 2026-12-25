@@ -276,7 +276,11 @@ The timeout restarts with each chunk because a cap of 120 seconds on the whole r
 
 ### The client paces concurrent rounds against provider rate limits and retries transient throttling
 
-Clones of a client share one adaptive rate-limit pacer per model. When a provider reports remaining token or request budgets and reset times on a reply, or rejects a request with a transient rate-limit or overload status within a 65-second wait horizon, the client holds sibling requests behind a shared cooldown with staggered wake jitter, tracks a rolling 60-second prompt-token window reconciled from reported usage, and retries transient failures up to three times before surfacing an error. Requests whose estimated tokens exceed a learned per-minute limit wait only for active tokens in the window to age out before trying.
+Gateway client clones share one rate-limit record per model name. Direct brokers in a shared pool use one record per service, port and credential across models. Looking up another identity releases an unused record only after all send restrictions expire. This keeps a busy model or credential on its original budget even when many others run at once.
+
+The client tracks remaining token and request budgets, reset times and a rolling 60-second prompt-token window reconciled from reported usage. Requests whose estimated tokens exceed a learned per-minute limit wait only for active tokens in the window to age out before trying.
+
+On a 429, 503 or 529, the client applies the retry delay from the headers before reading the body. Sibling requests still wait if the read fails or the caller cancels it. The client caps the shared cooldown at 65 seconds and retries transient failures up to three times.
 
 For a 429, a hard quota such as a zero limit takes precedence over a retry hint. Otherwise the client reads the whole delay in phrases such as “retry in 5 minutes 1 second”. A delay above five minutes rules out treating a quota message as transient. The shorter wait limit for a model request still applies, so a rate-limit error can reach the caller without a retry.
 
