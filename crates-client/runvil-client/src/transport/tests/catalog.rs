@@ -163,6 +163,22 @@ async fn fetch_model_catalog_keeps_a_body_read_failure_in_the_message() {
 }
 
 #[tokio::test]
+async fn discovery_keeps_sparse_entries_that_the_inference_catalog_skips() {
+    let client = client_for(models_app(&json!([
+        {"id": "sparse", "kind": "chat"},
+        {"id": "ready", "context": 4096, "thinking": "never"}
+    ])))
+    .await;
+    let listed = client.fetch_models().await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id().name(), "sparse");
+    assert_eq!(listed[0].context(), None);
+    assert_eq!(listed[0].thinking(), None);
+    let catalog = client.models().await.unwrap();
+    assert_eq!(catalog.models(), &listed[1..]);
+}
+
+#[tokio::test]
 async fn fetch_model_catalog_skips_entries_without_context_and_reads_optional_provider() {
     let catalog = fetch_model_catalog(&json!([
         {

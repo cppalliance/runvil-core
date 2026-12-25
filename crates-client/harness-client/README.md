@@ -43,7 +43,9 @@ let broker = Arc::new(client);
 let setup = RunSetup::new(recorder, broker.clone(), Arc::new(TokioTimer));
 ```
 
-For a Gateway, use `GatewayClient::new(endpoint, key)` or `GatewayClient::keyless(endpoint)` for a loopback Gateway that accepts keyless requests. The API root includes `/v1`. The server must support [the inference protocol](../../docs/inference.md#gateway-wire-contract). The client never falls back to Chat Completions.
+For a Gateway, use `GatewayClient::new(endpoint, key)` or `GatewayClient::keyless(endpoint)` for a loopback Gateway that accepts keyless requests. The API root includes `/v1`. The server must support [the inference protocol](../../docs/inference.md#gateway-wire-contract) at `POST /v1/infer`.
+
+Discovery uses `GET /v1/models`. `GatewayClient::fetch_models` keeps entries with sparse metadata. Select models for the Harness from `InferenceBroker::models`, which skips entries that omit `context` and requires a positive `context` and a `thinking` mode for the rest.
 
 Both clients take a `Duration` and a `NonZeroU64` in `with_request_limits`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. `RunSetup::streaming` receives live text and reasoning deltas with the local round. The Harness waits for `infer` to succeed before the Engine acts on any calls.
 
@@ -68,3 +70,5 @@ let text = report.result?;
 ## Offer web search to Plugins
 
 `provide_gateway_resources` registers a keyed Gateway's web search in `HostResources`. Use `provide_web_search` for a keyless loopback Gateway or direct Brave Search. A Host can set defaults with `HostBuilder::with_resources` or replace them for one execution with `RunSetup::resources`. Every contract Plugin tool call in that execution receives the address and any key the selected reader supplies when the call starts. An empty replacement withholds the defaults even when Hosts share a `PluginSet`.
+
+The reader can rotate the endpoint and key together or return `None` to omit search for one call. A Gateway entry supplies the complete search `url`. Brave requires a key and uses `DEFAULT_BRAVE_BASE_URL` unless the entry supplies `base_url`. Both accept an optional positive `max_rps`. Supplied URLs must use HTTP or HTTPS and exclude credentials, queries and fragments.

@@ -41,7 +41,9 @@ pub(super) enum BackendKind {
 ///
 /// Supports both version-1 Gateway entries (`{"version": 1, "url": "...", "api_key": "..."}`)
 /// and direct Brave Search entries (`{"version": 1, "provider": "brave", "api_key": "...", "base_url": "..."}`),
-/// with an optional `"max_rps"` client-side rate limit.
+/// with an optional `"max_rps"` client-side rate limit. The Gateway key is
+/// optional. Brave requires a key and defaults to [`DEFAULT_BRAVE_BASE_URL`].
+/// Supplied routes follow the URL rules of [`GatewayEndpoint::new`].
 ///
 /// Its [`fmt::Debug`] implementation prints only `version`, never exposing
 /// `api_key` or endpoint URLs.
@@ -247,19 +249,10 @@ impl<'de> Deserialize<'de> for WebSearchResource {
         if raw.version != VERSION {
             return Err(D::Error::custom("unsupported web-search resource version"));
         }
-        let max_rps = match raw.max_rps {
-            None => None,
-            Some(rps) => {
-                let limit = RateLimit::per_second(rps)
-                    .map_err(|_| D::Error::custom("invalid max_rps value"))?;
-                Some((rps, limit))
-            }
-        };
-        let backend = match raw.provider.as_deref() {
+        let resource = match raw.provider.as_deref() {
             None | Some("gateway") => {
                 let url = raw
                     .url
-                    .filter(|u| !u.trim().is_empty())
                     .ok_or_else(|| D::Error::custom("gateway web-search entry requires url"))?;
                 let api_key = raw
                     .api_key
@@ -267,7 +260,8 @@ impl<'de> Deserialize<'de> for WebSearchResource {
                     .map(SecretString::new)
                     .transpose()
                     .map_err(|_| D::Error::custom("invalid gateway api_key"))?;
-                BackendKind::Gateway { url, api_key }
+                Self::gateway_url(&url, api_key)
+                    .map_err(|_| D::Error::custom("invalid gateway web-search url"))?
             }
             Some("brave") => {
                 let key_text = raw
@@ -276,25 +270,22 @@ impl<'de> Deserialize<'de> for WebSearchResource {
                     .ok_or_else(|| D::Error::custom("brave web-search entry requires api_key"))?;
                 let api_key = SecretString::new(key_text)
                     .map_err(|_| D::Error::custom("invalid brave api_key"))?;
-                let base_url = match raw.base_url {
-                    None => DEFAULT_BRAVE_BASE_URL.to_owned(),
-                    Some(given) => {
-                        let trimmed = given.trim().trim_end_matches('/');
-                        if trimmed.is_empty() {
-                            return Err(D::Error::custom("brave base_url must not be empty"));
-                        }
-                        trimmed.to_owned()
-                    }
-                };
-                BackendKind::Brave { base_url, api_key }
+                let brave = Self::brave(api_key);
+                match raw.base_url {
+                    None => brave,
+                    Some(base) => brave
+                        .with_base_url(&base)
+                        .map_err(|_| D::Error::custom("invalid brave base_url"))?,
+                }
             }
             Some(_) => return Err(D::Error::custom("unknown web-search provider")),
         };
-        Ok(WebSearchResource {
-            version: VERSION,
-            backend,
-            max_rps,
-        })
+        match raw.max_rps {
+            None => Ok(resource),
+            Some(rps) => resource
+                .with_max_rps(rps)
+                .map_err(|_| D::Error::custom("invalid max_rps value")),
+        }
     }
 }
 

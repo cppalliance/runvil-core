@@ -93,7 +93,9 @@ Clone a `GatewayClient` to share rate limits by model name. Keep one `BrokerPool
 
 ## Continue a tool turn on either route
 
-For a fresh Gateway conversation, set `RUNVIL_GATEWAY_URL` to the API root including `/v1` and `RUNVIL_GATEWAY_API_KEY` to the Gateway key (optional on loopback). Use `Gateway::find_env()?.client()` and `ModelId::gateway(name)?` with a public name from `client.fetch_models().await?`. Pass those in place of the direct client and its ID. The loop stays the same.
+For a fresh Gateway conversation, set `RUNVIL_GATEWAY_URL` to the API root including `/v1` and `RUNVIL_GATEWAY_API_KEY` to the Gateway key (optional on loopback). Use `Gateway::find_env()?.client()` and `ModelId::gateway(name)?` with a public name from the inference catalog, `client.models().await?`. Pass those in place of the direct client and its ID. The loop stays the same.
+
+Gateway discovery uses `GET /v1/models`. Use `client.fetch_models().await?` for the full listing, including entries that omit `context` or `thinking`. The `InferenceBroker::models` catalog skips entries that omit `context`, even if marked `chat`. For each remaining entry it requires a positive `context` and an explicit `thinking` mode. Inference uses `POST /v1/infer`.
 
 This example allows one local operation with empty arguments. Start `history` with `vec![Message::user("Which build is running?")]` and offer a `ToolDefinition` named `build_id` with an empty-object input schema. Call `step` again with the same history and tools when it returns `None`, up to the application's round limit.
 

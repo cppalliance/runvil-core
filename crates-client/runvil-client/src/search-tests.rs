@@ -77,6 +77,7 @@ fn web_search_resource_preserves_v1_gateway_json_supports_brave_and_redacts_debu
     .to_string();
     let parsed_brave = WebSearchResource::from_resources_json(&brave_default_json).expect("brave");
     assert!(parsed_brave.is_brave());
+    assert_eq!(json!(parsed_brave)["base_url"], DEFAULT_BRAVE_BASE_URL);
     assert_eq!(parsed_brave.rate_limit(), None);
     let debug_text = format!("{parsed_brave:?}");
     assert!(!debug_text.contains(SECRET_KEY));
@@ -109,6 +110,61 @@ fn web_search_resource_preserves_v1_gateway_json_supports_brave_and_redacts_debu
         assert_eq!(err.code, ErrorCode::ToolOther);
         assert!(!err.message.contains(SECRET_KEY));
         assert!(!err.prose.contains(SECRET_KEY));
+    }
+}
+
+#[test]
+fn web_search_resource_rejects_invalid_gateway_urls() {
+    reject_invalid_routes("gateway", "url");
+}
+
+#[test]
+fn web_search_resource_rejects_invalid_brave_bases() {
+    reject_invalid_routes("brave", "base_url");
+}
+
+fn reject_invalid_routes(provider: &str, field: &str) {
+    for route in [
+        "ftp://private.test/search",
+        "relative/private.test",
+        "https://user:private@private.test/search",
+        "https://private.test/?token=private",
+        "https://private.test/#private",
+        " ",
+    ] {
+        let entry = json!({
+            "version": 1, "provider": provider, (field): route, "api_key": SECRET_KEY,
+        });
+        let raw = json!({ WEB_SEARCH_RESOURCE: entry }).to_string();
+        let err = WebSearchResource::read(&raw).expect_err("invalid route");
+        assert_eq!(err.code, ErrorCode::ToolOther);
+        let direct = serde_json::from_value::<WebSearchResource>(entry).unwrap_err();
+        let shown = format!("{err} {err:?} {direct}");
+        assert!(!shown.contains("private"));
+        assert!(!shown.contains(SECRET_KEY));
+    }
+}
+
+#[test]
+fn web_search_resource_normalizes_supplied_routes_and_keeps_optional_fields() {
+    for (field, entry) in [
+        (
+            "url",
+            json!({"version": 1, "url": " HTTPS://EXAMPLE.TEST:443/search/// ", "region": "us"}),
+        ),
+        (
+            "base_url",
+            json!({"version": 1, "provider": "brave", "base_url": " HTTPS://EXAMPLE.TEST:443/search/// ", "api_key": SECRET_KEY}),
+        ),
+    ] {
+        let mut entry = entry;
+        entry["max_rps"] = json!(2.5);
+        let parsed =
+            WebSearchResource::read(&json!({WEB_SEARCH_RESOURCE: entry}).to_string()).unwrap();
+        let normalized = json!(parsed);
+        assert_eq!(normalized[field], "https://example.test/search");
+        assert_eq!(normalized["max_rps"], 2.5);
+        assert_eq!(normalized.get("api_key").is_some(), field == "base_url");
     }
 }
 

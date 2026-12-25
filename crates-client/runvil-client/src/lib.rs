@@ -21,12 +21,14 @@
 //! ```
 //!
 //! [`GatewayClient`] sends one round to one server URL and presents the
-//! server's shared bearer key when built with one. Every
-//! request uses `/v1/infer`. The optional callback receives previews while
+//! server's shared bearer key when built with one. Inference uses
+//! `POST /v1/infer`. The optional callback receives previews while
 //! the client waits for one validated final response. A broken stream fails
 //! the round, even when the previews looked complete.
-//! [`GatewayClient::fetch_models`] and [`InferenceBroker::models`] list the
-//! server's models.
+//! Both Gateway discovery calls use `GET /v1/models`.
+//! [`GatewayClient::fetch_models`] retains sparse entries for display.
+//! [`InferenceBroker::models`] skips entries without a context window and
+//! rejects a zero window or a missing thinking mode on the remaining entries.
 //!
 //! [`Gateway`] says where a Gateway is and how to log in. A program that knows
 //! the address builds one with [`Gateway::new`]. A program configured through

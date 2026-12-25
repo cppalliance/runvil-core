@@ -23,8 +23,8 @@ use tokio::time::Instant;
 
 use super::{
     BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectClient, Endpoint, GatewayClient, GatewayEndpoint,
-    RateLimit, SecretString, TokioTimer, WEB_SEARCH, WebSearchResource, provide_gateway_resources,
-    provide_web_search, provider_by_name, web_search, web_search_entry,
+    RateLimit, SecretString, TokioTimer, WEB_SEARCH, WebSearchResource, gateway_search,
+    provide_gateway_resources, provide_web_search, provider_by_name, web_search_entry,
 };
 use crate::test_support::{openai_body, serve};
 
@@ -240,8 +240,7 @@ async fn direct_client_lists_the_endpoint_model_with_its_provider_and_limits() {
     );
 }
 
-/// The bearer key of every Gateway here but the one the pinned entry
-/// names.
+/// The default synthetic Gateway key.
 const KEY: &str = "gateway-key-7f3a";
 
 /// What the `Debug` of resources that offer the Gateway alone shows.
@@ -256,7 +255,8 @@ fn key(text: &str) -> SecretString {
 }
 
 fn entry_for(api_root: &str, token: &str) -> Value {
-    web_search(&|| Some((endpoint(api_root), key(token)))).expect("entry is present")
+    web_search_entry(&gateway_search(|| Some((endpoint(api_root), key(token)))))
+        .expect("entry is present")
 }
 
 /// A `current` for a Gateway that stays at `api_root`, keyed with [`KEY`],
@@ -311,20 +311,29 @@ fn the_url_is_the_api_root_then_the_web_search_route() {
 
 #[test]
 fn a_host_with_no_gateway_right_now_offers_no_web_search() {
-    assert_eq!(web_search(&|| None), None);
+    assert_eq!(web_search_entry(&gateway_search(|| None)), None);
 }
 
 #[test]
 fn each_read_asks_for_the_gateway_as_it_is_then() {
     let asked = Cell::new(0_u32);
-    // The Gateway moves to another port between two reads, and there is
-    // none at the third.
-    let current = || {
+    let current = gateway_search(|| {
         asked.set(asked.get() + 1);
         let api_root = format!("http://127.0.0.1:{}/v1", 52_000 + asked.get());
-        (asked.get() != 3).then(|| (endpoint(&api_root), key(KEY)))
+        (asked.get() != 3).then(|| {
+            (
+                endpoint(&api_root),
+                key(&format!("synthetic-{}", asked.get())),
+            )
+        })
+    });
+    let url_now = || {
+        web_search_entry(&current).map(|entry| {
+            let expected = format!("synthetic-{}", asked.get());
+            assert!(entry["api_key"].as_str().is_some_and(|k| k == expected));
+            entry["url"].clone()
+        })
     };
-    let url_now = || web_search(&current).map(|entry| entry["url"].clone());
 
     assert_eq!(asked.get(), 0, "nothing is asked before a read");
     assert_eq!(

@@ -44,8 +44,12 @@
 //! }
 //! ```
 //!
-//! A direct client lists only its configured model. To choose a Gateway
-//! model instead of the first catalog entry, call
+//! A direct client lists only its configured model. Gateway discovery
+//! (`GET /v1/models`) can list more models than the Harness can use.
+//! [`GatewayClient::fetch_models`] keeps sparse entries. The Gateway's
+//! [`runvil::harness::InferenceBroker::models`] skips entries without a
+//! context window and requires a positive window and a thinking mode for
+//! the rest. To choose a Gateway model instead of the first catalog entry, call
 //! [`setup.selected_model(ModelId::gateway(name)?)`](runvil::RunSetup::selected_model).
 //! An explicit `default` in [`runvil::RunSetup::role_models`] takes precedence.
 //!
@@ -174,18 +178,16 @@ pub fn provide_gateway_resources(
     resources: &mut HostResources,
     current: impl Fn() -> Option<(GatewayEndpoint, SecretString)> + Send + Sync + 'static,
 ) -> Result<(), Error> {
-    provide_web_search(resources, move || {
-        let (endpoint, key) = current()?;
-        Some(WebSearchResource::gateway(&endpoint, Some(key)))
-    })
+    provide_web_search(resources, gateway_search(current))
 }
 
-#[cfg(test)]
-fn web_search(current: &impl Fn() -> Option<(GatewayEndpoint, SecretString)>) -> Option<Value> {
-    web_search_entry(&|| {
+fn gateway_search(
+    current: impl Fn() -> Option<(GatewayEndpoint, SecretString)>,
+) -> impl Fn() -> Option<WebSearchResource> {
+    move || {
         let (endpoint, key) = current()?;
         Some(WebSearchResource::gateway(&endpoint, Some(key)))
-    })
+    }
 }
 
 /// The timer of a Host that runs on tokio.

@@ -282,7 +282,9 @@ Relative paths resolve at build time. A directory step tries libraries in file-n
 
 A Host offers a keyed Gateway to contract Plugins with `harness_client::provide_gateway_resources(resources, current)`. The Harness calls `current` as each tool call starts. It returns the API root and bearer key as `Some((GatewayEndpoint, SecretString))`, or `None` to omit the resource for that call. For a keyless loopback Gateway, use `provide_web_search` with `WebSearchResource::gateway(&endpoint, None)`.
 
-Both helpers register `runvil/web-search` once per `HostResources`. The search tool of the `web` Pack reads this JSON entry ([Tools and Packs](tools-and-packs.md)). Version 1 gives the Plugin a `url` to POST the search request to and an optional `api_key` to send as a bearer key. The Plugin sends only the search request in the body and omits the `Authorization` header for keyless calls. A library Plugin makes its own HTTP request, so every Plugin receiving a keyed entry can read the key as plain text.
+Both helpers register `runvil/web-search` once per `HostResources`. The search tool of the `web` Pack reads this JSON entry ([Tools and Packs](tools-and-packs.md)). A version 1 Gateway entry gives the Plugin a `url` to POST the search request to and an optional `api_key` to send as a bearer key. The Plugin sends only the search request in the body and omits the `Authorization` header for keyless calls. A library Plugin makes its own HTTP request, so every Plugin receiving a keyed entry can read the key as plain text.
+
+`provide_web_search` also accepts direct Brave Search. The entry supplies a key and can override the Brave API root. When reading either route, `WebSearchResource` validates the supplied destination before a request can use the key. A missing entry returns `Transport`. An invalid entry returns `ToolOther` so a configuration error stays distinct from temporary unavailability.
 
 ## 5. The recorder and run events
 
