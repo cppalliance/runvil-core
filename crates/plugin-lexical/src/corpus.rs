@@ -245,7 +245,14 @@ pub(crate) fn bm25(query: &str, docs: &[String], opts: Bm25Opts) -> Vec<Bm25Hit>
                 let f = usize_to_f64(freq);
                 let num = f * (opts.k1 + 1.0);
                 let den = f + opts.k1 * norm;
-                score += idf * (num / den);
+                let weight = if num.is_finite() && den.is_finite() {
+                    num / den
+                } else {
+                    // Only a large positive k1 can overflow either product.
+                    // Divide both sides by k1 before multiplying.
+                    f * (1.0 + 1.0 / opts.k1) / (f / opts.k1 + norm)
+                };
+                score += idf * weight;
             }
         }
         if score > opts.min_score {
@@ -308,13 +315,20 @@ pub(crate) fn excerpt(query: &str, input: ExcerptInput<'_>, opts: &ExcerptOpts) 
     join_excerpt(chunks, &selected, &opts.separator)
 }
 
+const ADJACENT: &str = "\n\n";
+
+fn excerpt_separator<T>(prev: usize, next: usize, adjacent: T, gap: T) -> T {
+    if next == prev + 1 { adjacent } else { gap }
+}
+
 fn joined_excerpt_len(chunks: &[String], selected: &BTreeSet<usize>, sep: &str) -> usize {
+    let adjacent_len = ADJACENT.chars().count();
     let sep_len = sep.chars().count();
     let mut total = 0_usize;
     let mut prev: Option<usize> = None;
     for &idx in selected {
         if let Some(p) = prev {
-            total += if idx == p + 1 { 2 } else { sep_len };
+            total += excerpt_separator(p, idx, adjacent_len, sep_len);
         }
         total += chunks[idx].chars().count();
         prev = Some(idx);
@@ -327,11 +341,7 @@ fn join_excerpt(chunks: &[String], selected: &BTreeSet<usize>, sep: &str) -> Str
     let mut prev: Option<usize> = None;
     for &idx in selected {
         if let Some(p) = prev {
-            if idx == p + 1 {
-                out.push_str("\n\n");
-            } else {
-                out.push_str(sep);
-            }
+            out.push_str(excerpt_separator(p, idx, ADJACENT, sep));
         }
         out.push_str(&chunks[idx]);
         prev = Some(idx);
@@ -388,6 +398,10 @@ fn tfidf_vectors(docs: &[String], tok: TokenizeOpts) -> Vec<BTreeMap<String, f64
 fn cosine(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
+    }
+    // The dot product of a normalized vector with itself can round below one.
+    if a == b {
+        return 1.0;
     }
     let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     let mut dot = 0.0_f64;

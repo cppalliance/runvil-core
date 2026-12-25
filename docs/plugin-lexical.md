@@ -25,9 +25,11 @@ return json.encode(ids)
 
 ## Compare short strings
 
-`lexical.similarity(a, b [, opts])` returns a score from 0 to 1. Choose `method` from `"token_dice"` (default), `"jaccard"`, `"jaro_winkler"`, `"levenshtein"` (4,096 character limit) and `"char_dice"`. Also accepts `ascii_fold`, `stopwords`, `min_len` and `stem`.
+`lexical.similarity(a, b [, opts])` returns a score from 0 to 1. Choose `method` from `"token_dice"` (default), `"jaccard"`, `"jaro_winkler"`, `"levenshtein"` and `"char_dice"`. Also accepts `ascii_fold`, `stopwords`, `min_len` and `stem`.
 
 `lexical.fuzzy_match(query, candidates [, opts])` returns hits with `index` and `score`, highest score first, lower index first on ties. The default `"hybrid"` takes the greater of Jaro-Winkler and token-set ratio. Other methods are `"jaro_winkler"`, `"levenshtein"`, `"token_dice"` and `"token_set"`. Defaults are `ascii_fold = true` and `threshold = 0`. Optional `top_k` limits the hits.
+
+Both functions limit `"jaro_winkler"` and `"levenshtein"` to 4,096 Unicode scalar values per normalized string. A longer comparison raises an error. For `"token_set"` the same limit applies to the strings built by joining distinct tokens with spaces. `"hybrid"` runs both the normalized Jaro-Winkler and token-set comparisons, so both limits apply. `"token_dice"`, `"jaccard"` and `"char_dice"` skip these comparisons.
 
 ## Rank and group documents
 
@@ -35,15 +37,15 @@ The following six functions lowercase tokens and accept `ascii_fold` (true), `st
 
 ### `lexical.bm25(query, docs [, opts])`
 
-Returns hits with `index` and `score` in descending score order, lower index first on ties. Only scores **above** `min_score` (default 0) qualify. No matching tokens means an empty list. Set `top_k` to cap results. BM25 tuning options are `k1` (nonnegative, default 1.5) and `b` (0 to 1, default 0.75).
+Returns hits with `index` and `score` in descending score order, lower index first on ties. Only scores **above** `min_score` (default 0) qualify. No matching tokens means an empty list. Set `top_k` to cap results. BM25 tuning options are `k1` (finite and nonnegative, default 1.5) and `b` (0 to 1, default 0.75).
 
 ### `lexical.excerpt(query, text_or_docs [, opts])`
 
-Splits a string into passages (`chunk_chars = 600`, `overlap = 0`) or uses each list item as one passage. Ranks with BM25 (`k1`, `b`, `min_score`), fits passages into `max_chars` (4000), and joins them in source order. Adjacent passages use `"\n\n"`. Gaps use `separator` (default `"\n\n...\n\n"`). No hits gives `""`.
+Splits a string into passages (`chunk_chars = 600`, `overlap = 0`) or uses each list item as one passage. Ranks with BM25 (`k1`, `b`, `min_score`), fits passages into `max_chars` (4000 Unicode scalar values, including separators), and joins them in source order. Adjacent passages use `"\n\n"`. Gaps use `separator` (default `"\n\n...\n\n"`). No hits gives `""`.
 
 ### Similarity across a collection
 
-These three functions compare TF-IDF vectors by cosine similarity. A document with no surviving tokens scores zero even against an identical copy. At the default thresholds both copies survive deduplication.
+These three functions compare TF-IDF vectors by cosine similarity. Equal nonempty vectors score exactly 1, so they match at `threshold = 1`. A document with no surviving tokens scores zero even against an identical copy. At the default thresholds both copies survive deduplication.
 
 - `lexical.similar_pairs(docs [, opts])` returns pairs with `i < j` and `score` at least `threshold` (0.25), highest first. Optional `top_k` limits the list.
 - `lexical.cluster(docs [, opts])` returns groups of indices. Defaults are `threshold = 0.28`, `linkage = "complete"` (also `"average"` or `"single"`) and `include_singletons = false`.

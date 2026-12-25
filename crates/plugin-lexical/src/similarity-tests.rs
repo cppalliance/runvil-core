@@ -68,6 +68,67 @@ fn char_dice_scores_similar_substrings() {
 }
 
 #[test]
+fn similarity_limits_normalized_character_comparisons_by_unicode_scalars() {
+    let fits = "界".repeat(4096);
+    let over = format!("{fits}界");
+    for method in [SimilarityMethod::JaroWinkler, SimilarityMethod::Levenshtein] {
+        let opts = SimilarityOpts {
+            method,
+            ..SimilarityOpts::default()
+        };
+        similarity(&fits, "猫", opts).expect("4096 scalars fit");
+        similarity(&format!("  {fits}  "), "猫", opts).expect("normalization precedes the limit");
+        let error = similarity("猫", &over, opts).expect_err("4097 scalars exceed the limit");
+        assert!(error.contains("4096"), "{error}");
+    }
+    for method in [
+        SimilarityMethod::TokenDice,
+        SimilarityMethod::Jaccard,
+        SimilarityMethod::CharDice,
+    ] {
+        let opts = SimilarityOpts {
+            method,
+            ..SimilarityOpts::default()
+        };
+        similarity(&over, "猫", opts).expect("this method does not use edit distance");
+    }
+}
+
+#[test]
+fn fuzzy_limits_apply_to_each_comparison_component() {
+    let fits = "界".repeat(4096);
+    let over = format!("{fits}界");
+    for method in [
+        FuzzyMethod::JaroWinkler,
+        FuzzyMethod::Levenshtein,
+        FuzzyMethod::TokenSet,
+        FuzzyMethod::Hybrid,
+    ] {
+        let opts = FuzzyOpts {
+            method,
+            ..FuzzyOpts::default()
+        };
+        fuzzy_match("猫", std::slice::from_ref(&fits), opts).expect("4096 scalars fit");
+        let error = fuzzy_match("猫", std::slice::from_ref(&over), opts)
+            .expect_err("4097 scalars exceed the limit");
+        assert!(error.contains("4096"), "{error}");
+    }
+    let repeated = ["界 ".repeat(2050)];
+    let token_set = FuzzyOpts {
+        method: FuzzyMethod::TokenSet,
+        ..FuzzyOpts::default()
+    };
+    fuzzy_match("猫", &repeated, token_set).expect("one distinct token fits");
+    fuzzy_match("猫", &repeated, FuzzyOpts::default())
+        .expect_err("hybrid also compares normalized text");
+    let dice = FuzzyOpts {
+        method: FuzzyMethod::TokenDice,
+        ..FuzzyOpts::default()
+    };
+    fuzzy_match("猫", &[over], dice).expect("token Dice skips both limited comparisons");
+}
+
+#[test]
 fn edit_distance_rejects_oversized_strings() {
     let big = "a".repeat(MAX_EDIT_CHARS + 1);
     let err = similarity(

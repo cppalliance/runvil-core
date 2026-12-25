@@ -23,6 +23,61 @@ fn bm25_ranks_relevant_doc_first_even_in_two_doc_corpus() {
 }
 
 #[test]
+fn bm25_extreme_k1_preserves_the_frequency_weight() {
+    let docs = ["alpha alpha".to_owned()];
+    let opts = Bm25Opts {
+        k1: 1e308,
+        ..Bm25Opts::default()
+    };
+    let hits = bm25("alpha", &docs, opts);
+    assert_eq!(hits.len(), 1);
+    let idf = (1.0_f64 + 0.5 / 1.5).ln();
+    assert!(hits[0].score.is_finite(), "{hits:?}");
+    assert!((hits[0].score - 2.0 * idf).abs() < f64::EPSILON);
+
+    let ordinary = bm25("alpha", &docs, Bm25Opts::default());
+    assert_eq!(ordinary[0].score, idf * (5.0 / 3.5));
+    let zero = bm25("alpha", &docs, Bm25Opts { k1: 0.0, ..opts });
+    assert_eq!(zero[0].score, idf);
+}
+
+#[test]
+fn bm25_extreme_length_normalization_keeps_a_matching_document() {
+    let docs = ["alpha beta".to_owned(), String::new(), String::new()];
+    let opts = Bm25Opts {
+        k1: 1e308,
+        b: 1.0,
+        ..Bm25Opts::default()
+    };
+    let hits = bm25("alpha", &docs, opts);
+    assert_eq!(hits.len(), 1);
+    let idf = (1.0_f64 + 2.5 / 1.5).ln();
+    assert!((hits[0].score - idf / 3.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn excerpt_charges_the_rendered_unicode_separators_exactly() {
+    let docs = ["alpha 猫", "alpha 月", "skip", "alpha 星"].map(str::to_owned);
+    let adjacent = "alpha 猫\n\nalpha 月";
+    let full = "alpha 猫\n\nalpha 月🔹界🔹alpha 星";
+    let render = |max_chars| {
+        excerpt(
+            "alpha",
+            ExcerptInput::Docs(&docs),
+            &ExcerptOpts {
+                separator: "🔹界🔹".to_owned(),
+                max_chars,
+                ..ExcerptOpts::default()
+            },
+        )
+    };
+    assert_eq!(render(full.chars().count()), full);
+    assert_eq!(render(full.chars().count() - 1), adjacent);
+    assert_eq!(render(adjacent.chars().count()), adjacent);
+    assert_eq!(render(adjacent.chars().count() - 1), docs[0]);
+}
+
+#[test]
 fn excerpt_joins_adjacent_and_non_adjacent_chunks_in_order() {
     let docs = vec![
         "Intro paragraph about Edison Design Group compiler front end.".to_owned(),
@@ -56,6 +111,41 @@ fn excerpt_truncates_oversized_top_chunk_instead_of_returning_empty() {
     assert!(!out.is_empty());
     assert!(out.chars().count() <= 25);
     assert!(out.starts_with("Edison"));
+}
+
+#[test]
+fn threshold_one_matches_equal_nonempty_vectors_only() {
+    let pairs = SimilarPairsOpts {
+        threshold: 1.0,
+        ..SimilarPairsOpts::default()
+    };
+    let groups = ClusterOpts {
+        threshold: 1.0,
+        ..ClusterOpts::default()
+    };
+    let dedup = DedupOpts {
+        threshold: 1.0,
+        ..DedupOpts::default()
+    };
+    let docs = ["alpha beta", "alpha beta"].map(str::to_owned);
+    let scores = similar_pairs(&docs, pairs);
+    assert_eq!(
+        (
+            scores.first().map(|pair| pair.score),
+            cluster(&docs, groups),
+            dedup_indices(&docs, dedup)
+        ),
+        (Some(1.0), vec![vec![1, 2]], vec![1])
+    );
+    let empty = ["the", "the"].map(str::to_owned);
+    assert!(similar_pairs(&empty, pairs).is_empty());
+    assert!(cluster(&empty, groups).is_empty());
+    assert_eq!(dedup_indices(&empty, dedup), [1, 2]);
+    let all = SimilarPairsOpts {
+        threshold: 0.0,
+        ..pairs
+    };
+    assert_eq!(similar_pairs(&empty, all)[0].score, 0.0);
 }
 
 #[test]
