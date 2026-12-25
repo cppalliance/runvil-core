@@ -40,17 +40,18 @@ const TEXT_DESCRIPTION: &str = "Freeform text for this prompt";
 const KEYWORDS: &str = "`type`, `properties`, `required`, `additionalProperties`, `items`, \
                         `enum`, `description`, and `default`";
 
-/// The eight schema keywords in bit order.
-const KEYWORD_NAMES: [&str; 8] = [
-    "type",
-    "properties",
-    "required",
-    "additionalProperties",
-    "items",
-    "enum",
-    "description",
-    "default",
-];
+/// A schema keyword selects one slot in a [`RawNode`].
+#[derive(Clone, Copy)]
+enum Keyword {
+    Type,
+    Properties,
+    Required,
+    AdditionalProperties,
+    Items,
+    Enum,
+    Description,
+    Default,
+}
 
 /// The six type words, in the order a refusal lists them.
 const TYPE_WORDS: [&str; 6] = ["string", "boolean", "integer", "number", "array", "object"];
@@ -364,23 +365,22 @@ impl<'de> Visitor<'de> for NodeSeed {
         A: MapAccess<'de>,
     {
         let mut raw = RawNode::default();
-        let mut seen = 0u8;
-        while let Some(idx) = map.next_key_seed(KeySeed)? {
-            raw.read(idx, &mut seen, &mut map)?;
+        while let Some(keyword) = map.next_key_seed(KeySeed)? {
+            raw.read(keyword, &mut map)?;
         }
         raw.into_node(self.0).map_err(de::Error::custom)
     }
 }
 
-/// Reads one map key as a schema keyword index, refusing any unknown
+/// Reads one map key as a schema keyword, refusing any unknown
 /// keyword where the key stands so the refusal keeps the key's own line
 /// and column.
 struct KeySeed;
 
 impl<'de> DeserializeSeed<'de> for KeySeed {
-    type Value = usize;
+    type Value = Keyword;
 
-    fn deserialize<D>(self, deserializer: D) -> Result<usize, D::Error>
+    fn deserialize<D>(self, deserializer: D) -> Result<Keyword, D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -389,24 +389,29 @@ impl<'de> DeserializeSeed<'de> for KeySeed {
 }
 
 impl Visitor<'_> for KeySeed {
-    type Value = usize;
+    type Value = Keyword;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a schema keyword")
     }
 
-    fn visit_str<E>(self, text: &str) -> Result<usize, E>
+    fn visit_str<E>(self, text: &str) -> Result<Keyword, E>
     where
         E: de::Error,
     {
-        KEYWORD_NAMES
-            .iter()
-            .position(|&word| word == text)
-            .ok_or_else(|| {
-                E::custom(format!(
-                    "unknown keyword {text:?}; the keywords are {KEYWORDS}"
-                ))
-            })
+        match text {
+            "type" => Ok(Keyword::Type),
+            "properties" => Ok(Keyword::Properties),
+            "required" => Ok(Keyword::Required),
+            "additionalProperties" => Ok(Keyword::AdditionalProperties),
+            "items" => Ok(Keyword::Items),
+            "enum" => Ok(Keyword::Enum),
+            "description" => Ok(Keyword::Description),
+            "default" => Ok(Keyword::Default),
+            _ => Err(E::custom(format!(
+                "unknown keyword {text:?}; the keywords are {KEYWORDS}"
+            ))),
+        }
     }
 }
 
@@ -495,31 +500,40 @@ struct RawNode {
 }
 
 impl RawNode {
-    /// Reads the value of the keyword at `idx` from `map`, refusing a
-    /// keyword the node already holds.
-    fn read<'de, A>(&mut self, idx: usize, seen: &mut u8, map: &mut A) -> Result<(), A::Error>
+    /// Refuse a repeated keyword before reading its second value, even
+    /// when the first value was an explicit YAML null.
+    fn read<'de, A>(&mut self, keyword: Keyword, map: &mut A) -> Result<(), A::Error>
     where
         A: MapAccess<'de>,
     {
-        let mask = 1u8 << idx;
-        if *seen & mask != 0 {
-            return Err(de::Error::custom(format!(
-                "keyword `{}` is written twice",
-                KEYWORD_NAMES[idx]
-            )));
+        fn once<T, E: de::Error>(
+            slot: &mut Option<T>,
+            name: &str,
+            read: impl FnOnce() -> Result<T, E>,
+        ) -> Result<(), E> {
+            if slot.is_some() {
+                return Err(E::custom(format!("keyword `{name}` is written twice")));
+            }
+            *slot = Some(read()?);
+            Ok(())
         }
-        *seen |= mask;
-        match idx {
-            0 => self.kind = Some(map.next_value()?),
-            1 => self.fields = Some(map.next_value::<Fields>()?.0),
-            2 => self.required = Some(map.next_value()?),
-            3 => self.open = Some(map.next_value()?),
-            4 => self.items = Some(map.next_value_seed(NodeSeed(Place::Items))?),
-            5 => self.choices = Some(map.next_value()?),
-            6 => self.description = Some(map.next_value()?),
-            _ => self.default = Some(map.next_value()?),
+
+        match keyword {
+            Keyword::Type => once(&mut self.kind, "type", || map.next_value()),
+            Keyword::Properties => once(&mut self.fields, "properties", || {
+                Ok(map.next_value::<Fields>()?.0)
+            }),
+            Keyword::Required => once(&mut self.required, "required", || map.next_value()),
+            Keyword::AdditionalProperties => {
+                once(&mut self.open, "additionalProperties", || map.next_value())
+            }
+            Keyword::Items => once(&mut self.items, "items", || {
+                map.next_value_seed(NodeSeed(Place::Items))
+            }),
+            Keyword::Enum => once(&mut self.choices, "enum", || map.next_value()),
+            Keyword::Description => once(&mut self.description, "description", || map.next_value()),
+            Keyword::Default => once(&mut self.default, "default", || map.next_value()),
         }
-        Ok(())
     }
 
     /// Checks the keywords against each other and against the node's

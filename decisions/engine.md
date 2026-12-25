@@ -32,7 +32,7 @@ The Harness's gateway client parses SSE streams and OpenAI bodies, because the E
 
 ### `Prompt::parse` takes a `PromptFinder` and a name, and the name identifies the prompt
 
-`PromptFinder` is a trait whose method, `find(name)`, returns a prompt's source text. `Prompt::parse(finder, name)` calls it and parses the text, and a closure of the form `Fn(&str) -> Result<String, Error>` is a finder. `Prompt::file` and every failure name the prompt by the caller's name for it, such as `research.md`.
+`PromptFinder` is a trait whose method, `find(name)`, returns a prompt's source text. `Prompt::parse(finder, name)` calls it and parses the text, and a closure of the form `Fn(&str) -> Result<String, Error>` is a finder. `Prompt::file` and parse diagnostics use the caller's name for the prompt, such as `research.md`. If the finder fails to read the root prompt, `Prompt::parse` returns its error unchanged.
 
 `Prompt::source` returns the exact text supplied by the finder, before normalization. A caller can save that text with the finder name for the entry and each linked prompt, even if a file changes after parsing or the finder reads from memory.
 
@@ -42,7 +42,7 @@ Prompts refer to each other by these names. A prompt's `prompts:` list names the
 
 A prompt lists the prompts that its Lua may run with `execute` under `prompts:` in its front matter ([The prompt language](prompt-language.md)). `Prompt::parse` finds each listed prompt through the same finder, parses it as it parses the named prompt, and reads that prompt's own list in turn, until it has every prompt the lists reach, each once. An entry that names a prompt the parse has already reached, the named prompt included, refers to the prompt already parsed, so prompts may list each other and a prompt may list itself. The `Prompt` that the parse returns holds the others in one flat table by name, and `Prompt::linked` returns them in the order of their names. Each prompt in that table has an empty table of its own.
 
-A listed prompt that the finder lacks, or one that fails to parse, fails the whole parse. A find failure whose location is unset is placed on the `prompts:` line of the prompt that lists the name, and a parse failure is placed in the prompt that failed. An empty entry and a repeated entry fail with the code `frontmatter_invalid`.
+A listed prompt that the finder lacks, or one that fails to parse, fails the whole parse. A lookup error keeps the finder's location. If the finder left it unset and a single line declares `prompts:`, the error points to that line in the listing prompt. A parse failure points into the prompt that failed. An empty entry and a repeated entry fail with the code `frontmatter_invalid`.
 
 The parse reads every prompt so that every find is done before a run starts. A run holds all its prompts from its first step, so a prompt file that changes later leaves each started run as it was, and a missing prompt is an error when the prompt loads, before any section runs. The owner's rule: "I want to parse each of those named prompts so that we don't have to find it later". The table is flat because of the owner's design: "when we parse a prompt, we have a table. We have the initial prompt, and then we have a map for the other prompts to their parsed sections".
 

@@ -310,6 +310,14 @@ const KEYWORD_RULE_REFUSALS: &[(&str, &str)] = &[
         "keyword `default` is written twice",
     ),
     (
+        "{ type: string, default: null, default: b }",
+        "keyword `default` is written twice",
+    ),
+    (
+        "{ type: object, additionalProperties: false, additionalProperties: [] }",
+        "keyword `additionalProperties` is written twice",
+    ),
+    (
         "{ type: string, enum: [a], enum: [b] }",
         "keyword `enum` is written twice",
     ),

@@ -18,7 +18,9 @@ The choice belongs to the section because one prompt can combine them.
 
 ### Front matter accepts a fixed set of keys and refuses any other
 
-The keys are `name`, `description`, `title`, `runvil`, `max_tool_iterations`, `uses`, `args`, `models`, `prompts`, and `annotations`. The parser requires `name` and `description`. It refuses every other key, so a misspelled key fails the parse with the code `frontmatter_invalid`.
+The keys are `name`, `description`, `title`, `runvil`, `max_tool_iterations`, `uses`, `args`, `models`, `prompts`, and `annotations`. The parser requires `name` and `description`. It refuses every other key, so a misspelled key fails the parse with the code `frontmatter_invalid`. The description keeps the line breaks in the decoded YAML string so a published tool can show several paragraphs.
+
+Deserializing `Frontmatter` directly checks the same declarations as parsing a file. Both reject reserved or repeated Pack ids and empty or repeated entries in `prompts:`, so callers can rely on these rules however they read the declarations. File parsing also reports the reason and the line of the offending key when known.
 
 The section "Arguments and substitution" covers `args:`, and the entries that follow cover `name:`, `title:`, `annotations:`, and `prompts:`. Other pages cover `uses:` ([Tools and Packs](tools-and-packs.md)), and `models:` and `max_tool_iterations` ([Model calls and conversations](models-and-conversations.md)).
 

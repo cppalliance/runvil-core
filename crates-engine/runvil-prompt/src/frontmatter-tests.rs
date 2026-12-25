@@ -7,6 +7,7 @@ use runvil_engine_types::error::{ErrorCode, ErrorFact};
 use runvil_engine_types::models::ModelRole;
 use serde_json::json;
 
+use crate::Frontmatter;
 use crate::test_support::{assert_parse_error, parse_err, parse_ok, prompt};
 use crate::tests::location;
 
@@ -18,6 +19,38 @@ mod args;
 mod args_check;
 #[path = "frontmatter-tests-packs.rs"]
 mod packs;
+
+#[test]
+fn direct_deserialization_checks_the_same_lists_as_a_prompt_file() {
+    let mut accepted = Vec::new();
+    for (declaration, reason) in [
+        ("uses: [acme/adhoc]", "pack_reserved"),
+        ("uses: [web, acme/web]", "pack_duplicate"),
+        ("prompts: ['']", "prompt_empty"),
+        ("prompts: [a, a]", "prompt_duplicate"),
+    ] {
+        let yaml = format!("name: t\ndescription: d\n{declaration}\n");
+        let error = parse_err(&format!("---\n{yaml}---\n"));
+        assert_eq!(error.code, ErrorCode::FrontmatterInvalid);
+        assert_eq!(error.facts[&ErrorFact::Reason], reason);
+        assert_eq!(location(&error), Some(("prompt", 4, 1, 5, 1)));
+        match serde_yaml_ng::from_str::<Frontmatter>(&yaml) {
+            Ok(_) => accepted.push(declaration),
+            Err(cause) => assert!(cause.to_string().contains(&error.message), "{cause}"),
+        }
+    }
+    assert!(accepted.is_empty(), "accepted {accepted:?}");
+}
+
+#[test]
+fn direct_and_file_descriptions_keep_yaml_line_breaks() {
+    let yaml = "name: t\ndescription: |\n  first\n  second\nuses: [web]\n";
+    let direct: Frontmatter = serde_yaml_ng::from_str(yaml).expect("valid frontmatter");
+    let file = parse_ok(&format!("---\n{yaml}---\n"));
+    assert_eq!(&direct, file.frontmatter());
+    assert_eq!(direct.description(), "first\nsecond\n");
+    assert_eq!(file.tool_info().description(), direct.description());
+}
 
 /// Writes the prompt `t` whose frontmatter ends with the YAML block
 /// `front`, minus the indentation every line of it shares, so a nested

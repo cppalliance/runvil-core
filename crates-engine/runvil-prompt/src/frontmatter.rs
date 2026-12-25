@@ -121,8 +121,9 @@ struct RawFrontmatter {
 ///
 /// Parsing accepts only the keys this schema defines. Any other key, such as
 /// a misspelled or extra one, is a prompt authoring error and fails the parse.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "RawFrontmatter")]
+/// Direct deserialization checks the same Pack ids and listed prompt
+/// names as file parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frontmatter {
     /// The unified tool metadata built from `name`, `title`, `description`,
     /// `args`, and `annotations`.
@@ -154,8 +155,25 @@ pub struct Frontmatter {
     prompts: Vec<String>,
 }
 
-impl From<RawFrontmatter> for Frontmatter {
-    fn from(raw: RawFrontmatter) -> Self {
+impl<'de> Deserialize<'de> for Frontmatter {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Self::checked(RawFrontmatter::deserialize(deserializer)?, |_| None)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Frontmatter {
+    /// File parsing supplies the key lines and keeps the structured refusal
+    /// before serde converts it to a diagnostic string.
+    fn checked(raw: RawFrontmatter, line: impl Fn(&str) -> Option<NonZeroU32>) -> Result<Self> {
+        check_distinct_packs(&raw.uses)
+            .and_then(|()| check_no_reserved_pack(&raw.uses))
+            .map_err(|refusal| error::on_line(refusal, line("uses")))?;
+        check_listed_prompts(&raw.prompts)
+            .map_err(|refusal| error::on_line(refusal, line(PROMPTS_KEY)))?;
+
         let mut tool = ToolInfo::new(raw.name, raw.description, raw.args.to_json())
             .with_read_only_hint(raw.annotations.read_only)
             .with_destructive_hint(raw.annotations.destructive)
@@ -164,7 +182,7 @@ impl From<RawFrontmatter> for Frontmatter {
         if let Some(title) = raw.title {
             tool = tool.with_title(title);
         }
-        Self {
+        Ok(Self {
             tool: Arc::new(tool),
             runvil: raw.runvil,
             max_tool_iterations: raw.max_tool_iterations,
@@ -172,7 +190,7 @@ impl From<RawFrontmatter> for Frontmatter {
             args: raw.args,
             models: raw.models,
             prompts: raw.prompts,
-        }
+        })
     }
 }
 
@@ -314,7 +332,7 @@ impl Frontmatter {
         self.tool.name()
     }
 
-    /// Returns the prompt's one-line summary.
+    /// Returns the prompt's description, including line breaks in the decoded YAML string.
     #[must_use]
     pub fn description(&self) -> &str {
         self.tool.description()
@@ -404,13 +422,9 @@ pub(crate) struct SplitSource<'a> {
 /// [`Frontmatter`], and checks its `uses:` and `prompts:` lists.
 pub(crate) fn parse_frontmatter(input: &str) -> Result<(Frontmatter, SplitSource<'_>)> {
     let split = split_frontmatter(input)?;
-    let frontmatter: Frontmatter = serde_yaml_ng::from_str(&split.yaml)
+    let raw = serde_yaml_ng::from_str(&split.yaml)
         .map_err(|cause| error::make_frontmatter_decode_error(&cause))?;
-    check_distinct_packs(frontmatter.uses())
-        .and_then(|()| check_no_reserved_pack(frontmatter.uses()))
-        .map_err(|refusal| error::on_line(refusal, split.key_lines.get("uses").copied()))?;
-    check_listed_prompts(frontmatter.prompts())
-        .map_err(|refusal| error::on_line(refusal, split.key_lines.get(PROMPTS_KEY).copied()))?;
+    let frontmatter = Frontmatter::checked(raw, |key| split.key_lines.get(key).copied())?;
     Ok((frontmatter, split))
 }
 

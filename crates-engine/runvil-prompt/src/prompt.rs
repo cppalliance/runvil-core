@@ -20,14 +20,15 @@ use crate::sections::{PromptBody, SectionWalker};
 use crate::{Frontmatter, error, frontmatter};
 
 /// Finds a prompt's source by its name, such as `research.md`. The name is
-/// the prompt's identity: [`Prompt::file`] and every failure use it.
+/// the prompt's identity in [`Prompt::file`] and in parse diagnostics.
 pub trait PromptFinder: Send + Sync {
     /// The source of the prompt named `name`, or the error saying why it
     /// cannot be found or read.
     ///
     /// # Errors
-    /// Whatever error the finder chooses; [`Prompt::parse`] returns it
-    /// unchanged.
+    /// [`Prompt::parse`] returns a root lookup error unchanged. For a
+    /// listed prompt, it adds the listing `prompts:` line when known
+    /// and the finder left the location unset.
     fn find(&self, name: &str) -> Result<String, Error>;
 }
 
@@ -321,10 +322,10 @@ impl Prompt {
     /// prompts those list, and so on, each once and each already parsed.
     /// [`file`](Prompt::file) is the name a prompt was listed under.
     ///
-    /// The prompt [`Prompt::parse`](crate::Prompt::parse) returns holds
-    /// them all, so each prompt this returns has none of its own. A run
-    /// of the returned prompt can execute each of them; a run of one of
-    /// these holds no other prompt to execute.
+    /// [`Prompt::parse`] stores all links on the root prompt. Calling
+    /// `linked` on a prompt from this iterator yields an empty iterator.
+    /// During a run, each caller can `execute` only the names in its own
+    /// [`Frontmatter::prompts`] list.
     pub fn linked(&self) -> impl Iterator<Item = &Arc<Prompt>> {
         self.linked.values()
     }
