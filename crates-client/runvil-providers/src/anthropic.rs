@@ -72,13 +72,24 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
         body["thinking"] = match thinking {
             Thinking::Adaptive => json!({"type":"adaptive"}),
             Thinking::Disabled => json!({"type":"disabled"}),
-            Thinking::Enabled if max > 1024 => json!({"type":"enabled","budget_tokens":1024}),
             Thinking::Enabled => {
-                return Err(Error::invalid_request(
-                    "Anthropic thinking needs max_tokens above its 1024 token minimum budget",
-                ));
+                let budget = options
+                    .thinking_budget
+                    .map_or(1024, std::num::NonZeroU32::get);
+                if !(1024..max).contains(&budget) {
+                    return Err(Error::setup(
+                        "conflicting_settings",
+                        format!(
+                            "Anthropic budget_tokens {budget} must be at least 1024 and below max_tokens {max}"
+                        ),
+                    ));
+                }
+                json!({"type":"enabled","budget_tokens":budget})
             }
         };
+    }
+    if let Some(effort) = &options.effort {
+        body["output_config"]["effort"] = json!(effort);
     }
     Ok(body)
 }

@@ -481,10 +481,9 @@ impl LuaProgram {
     ///
     /// A typed internal or substitution failure that already has a
     /// location returns as it was raised, so an internal failure keeps its
-    /// Rust line. A typed context exhaustion and an Engine quota refusal,
-    /// recognized by its typed value, keep their own failure, and every
-    /// other failure,
-    /// other typed failures included, returns a `LuaRuntime` failure with
+    /// Rust line. Context exhaustion, an Engine quota refusal and invalid
+    /// model selections keep their typed failure and facts. Other failures
+    /// return a `LuaRuntime` failure with
     /// each chunk-relative line rewritten to an absolute prompt-source line
     /// by the program that owns that chunk, this one first when two share a
     /// chunk name. Nested errors from other chunks (for example a fanout
@@ -522,7 +521,7 @@ impl LuaProgram {
         let kept = typed.filter(|typed| {
             matches!(
                 typed.code,
-                ErrorCode::ContextExhausted | ErrorCode::LuaQuota
+                ErrorCode::ContextExhausted | ErrorCode::LuaQuota | ErrorCode::InvalidValue
             )
         });
         let (failure, what) = match kept {

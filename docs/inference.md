@@ -19,6 +19,58 @@ async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
 
 `visible_text()` joins text and refusals in order. `reasoning_content()` reports reasoning separately. Read `stop_reason()` to distinguish a normal answer from a length limit and `usage()` for final token counts. Keep `output()` intact when saving the turn.
 
+## Choose reasoning for one request
+
+`DirectClient::infer` checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
+
+```rust
+use runvil_client::{DirectClient, Effort, Error, InferenceOptions, InferenceRequest};
+use std::num::NonZeroU32;
+
+fn review(client: &DirectClient, text: &str, cap: NonZeroU32) -> Result<InferenceRequest, Error> {
+    let options = InferenceOptions::default()
+        .with_effort(Effort::Highest)
+        .with_max_tokens(cap);
+    InferenceRequest::prompt(client.model_id().clone(), text)
+        .with_options(options)
+        .resolve_for(client.model_info())
+}
+```
+
+`request.requested_options().effort` keeps `Highest`; `request.options().effort` holds the model's actual level, such as `high` for Gemini Carbon or `xhigh` for Neon. `Lowest` also selects an active level. Strings such as `"max"` are literal. `Thinking::Disabled` requests off, while `minimal` allows reasoning. Omit the choice to leave it to the provider. On a model that defaults to off, `default_effort` can describe the active level used when explicitly enabled.
+
+Use `with_thinking_budget(tokens)` for a positive native reasoning allowance. Only combine it with effort when the deployment honors both. A budget is neither an exact count nor a spending guarantee. `with_max_tokens(cap)` sets a separate per-call generation limit that includes reasoning where counted. For example, an Opus 4.6 manual budget of 4096 needs a cap above 4096. Opus 4.7 accepts adaptive thinking and rejects manual budgets. OpenAI Chat Completions sends `max_completion_tokens` to first-party OpenAI. Other Chat Completions deployments keep `max_tokens`.
+
+If a task permits `high` instead of `xhigh`, retry only selection. `Error::is_unsupported_effort()` distinguishes a missing literal level from a model without named levels, unknown capabilities, conflicting controls or a different rejected setting.
+
+```rust
+use runvil_client::{DirectClient, Error, InferenceOptions, InferenceRequest};
+
+fn preferred(client: &DirectClient, text: &str) -> Result<InferenceRequest, Error> {
+    let select = |level: &str| {
+        InferenceRequest::prompt(client.model_id().clone(), text)
+            .with_options(InferenceOptions::default().with_effort(level))
+            .resolve_for(client.model_info())
+    };
+    match select("xhigh") {
+        Err(error) if error.is_unsupported_effort() => select("high"),
+        result => result,
+    }
+}
+```
+
+For an ongoing exchange use `request.clone().with_messages(history)?` to retain the frozen selection. Direct dispatch checks the identity, provider, workload, reasoning settings, limits, sampling, media and tool capabilities. A changed description or voice list is harmless. To target another deployment, start a new request or supply fresh options before changing the model. In a journaled run the catalog is frozen. Restore the original deployment or start a fresh run; selecting the role again reads the same saved catalog.
+
+Tool compatibility depends on the API. For example, GPT-5.4 mini accepts `xhigh` for a text review, but OpenAI Chat Completions requires reasoning off when using function tools. Use `Thinking::Disabled` for that exchange if the task permits it. Runvil reports `conflicting_settings` before dispatch instead of silently changing the requested effort.
+
+## Supply deployment facts
+
+`client.model_info()` and a configured broker's local catalog use reviewed profiles keyed by provider, API and exact upstream ID. `fetch_models()` is explicit discovery. Install a matching verified snapshot with `DirectClient::with_model_info` or `BrokerConfig::with_model_info`. Provider listings can omit fields or describe models your account cannot call. Unknown models still accept plain requests.
+
+Use `DirectClient::with_context_window(limit)` and `DirectClient::with_max_output(limit)` for local limits. On `BrokerConfig` pass the model ID before the limit. An Unsloth deployment loaded at 32768 tokens has that window even if the model supports a million. For a shared window, a requested output cap of 8192 leaves at most 24576 input tokens. `info.input_limit(request.options().max_tokens)` also accounts for separate input limits. Independent input windows keep their input allowance. Omitted output caps can use a planning estimate. Cached input still takes space. The Engine prechecks and compacts `models.loop` conversations. Standalone Rust requests and Lua `models.infer` leave input sizing to the caller and provider.
+
+Only after verifying both values of `chat_template_kwargs.enable_thinking` for a particular local template, set `info.thinking = Some(ThinkingMode::Switchable)` and `info.controls.verified_template_switch = true` on that model's installed snapshot. Discovery alone cannot enable this. Recheck after changing the deployment.
+
 ## Show progress and handle interruption
 
 Pass `Some(sink)` instead of `None` to receive indexed `InferenceEvent` previews. The [streaming example](../crates-client/runvil-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
@@ -84,11 +136,11 @@ Use `runvil_client::gateway_protocol` for both ends. Send `POST /v1/infer` with 
 }
 ```
 
-- `model` is the public catalog name. `encode_request` requires a Gateway ID. Bound the body before `decode_request`, authorize the selector, then use `request.with_model(deployment_id)` for upstream inference. Use `reply.with_model(public_name)?` before encoding the response.
+- `model` is the public catalog name. `encode_request` requires a Gateway ID. Bound the body before `decode_request`, authorize the selector, then use `request.with_model(deployment_id)?` for upstream inference. Use `reply.with_model(public_name)?` before encoding the response.
 - `messages` is ordered. Each message has `role` and nonempty `blocks`. `system`, `user` and `assistant` accept `text` with `text` and optional `citations` (objects with `url` and optional `title`). Users and assistants also accept `image` and `document` with `url`. Assistant blocks also include `reasoning` with optional `text`, `refusal` with `text`, `tool_call` and `opaque`.
 - A `tool_call` has `id`, `name`, object `arguments` and `executor` (`client` or `provider`). IDs are unique within a turn. After the assistant output, answer each client call once with a `tool` message containing a `tool_result` block: `{"type":"tool_result","call_id":"c1","content":[{"type":"text","text":"0.3.0"}],"is_error":false}`. `content` is a nonempty list of text or image parts.
 - A message or block can have `replay` with `provider`, `format` and `payload`. An `opaque` block has those fields directly. Preserve their positions and distinguish missing reasoning text from `""`. The provider checks format, placement and the 1 MiB limit per private payload.
-- Omit empty `tools` and default `options`. Each tool has a unique wire `name`, optional `description` and object `input_schema`. Options are optional individually: `temperature` from 0 to 2, positive `max_tokens` and `thinking` with `type` equal to `enabled`, `disabled` or `adaptive`.
+- Omit empty `tools` and default `options`. Each tool has a unique wire `name`, optional `description` and object `input_schema`. Options are optional individually: `temperature` from 0 to 2, positive `max_tokens`, `thinking` with `type` equal to `enabled`, `disabled` or `adaptive`, a named `effort` and positive `thinking_budget`. Resolved requests send effective options. Local catalog snapshots and the original relative selection stay with the caller.
 
 Respond with UTF-8 `text/event-stream`, even when the caller skips previews. Send zero or more `event` frames, exactly one `response` or `error` frame, then end the HTTP body. Each `data:` line below ends with a blank line, including the last.
 
@@ -114,7 +166,6 @@ data: {"version":"1","type":"error","code":"empty_reply","finish_reason":"stop"}
 
 Success requires the validated final response **and clean EOF**. A missing final frame, unfinished frame, extra data frame after the response, wrong model, unknown version or broken connection fails the turn. An error frame fails immediately. The Gateway protocol uses neither a `[DONE]` marker nor a fallback to Chat Completions.
 
-## Deployment order
+## Deployment
 
-1. **Gateway repository:** Deploy `POST /v1/infer` alongside `/v1/chat/completions` for compatibility. Check the public selector, delegate to the native client and use the shared frame encoders. Verify a signed mixed reply and its next upstream request against direct inference. A Core loopback test checks the contract, not the deployed server.
-2. **Agent repository:** After the dual-route Gateway ships, update the Core pin. Use deferred setup for saved models. Replace the `Services` broker and prepare-then-fetch handoff with a resolver returning the broker from `BrokerPool::prepare` or `Gateway::client`. Share a credential snapshot per run and initialization for concurrent requests to the same model. Keep Plugin activation and tool and render preparation independent. Verify direct and Gateway deployment mismatches fail before inference.
+Direct Agent runs use the client in-process and can ship independently. Only Hosts selecting the optional Gateway need a server that implements `POST /v1/infer`. A server can offer `/v1/chat/completions` alongside it for other clients. Core tests the native contract against a loopback server.

@@ -14,7 +14,7 @@ use runvil::harness::InferenceBroker;
 use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect};
 use runvil_engine::model::{
     Block, InferenceOptions, InferenceRequest, InferenceResponse, Message, ModelId, ModelInfo,
-    ModelRole, Role, Temperature, Thinking, ThinkingMode, ToolCall,
+    ModelRole, Role, Temperature, ThinkingMode, ToolCall,
 };
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
 use runvil_engine::{ToolCatalog, ToolId, ToolOutput};
@@ -25,6 +25,17 @@ use crate::{Dialect, DirectClient, SecretString};
 
 fn model_id() -> ModelId {
     ModelId::new("local", "analyst").expect("a valid direct model id")
+}
+
+fn deployment() -> ModelInfo {
+    ModelInfo::new(
+        model_id(),
+        "Plays the model from a script",
+        NonZeroU32::new(8_192),
+        ThinkingMode::Never,
+    )
+    .with_provider("local")
+    .with_kind(runvil_engine::model::ModelKind::Chat)
 }
 
 /// One tool a round offers: its name, description, and parameters schema.
@@ -62,12 +73,7 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
                 .into_tool_info(*description, parameters.clone())
         })
         .collect();
-    let model = ModelInfo::new(
-        model_id(),
-        "Plays the model from a script",
-        NonZeroU32::new(8_192).expect("8192 is non-zero"),
-        ThinkingMode::Never,
-    );
+    let model = deployment();
     let ctx = RunParams::new(RunSeed::from_bytes([7; 32]), Timestamp::UNIX_EPOCH);
     let catalog = ToolCatalog::new(tools).expect("the offered tools are distinct");
     let ctx = ctx
@@ -168,7 +174,9 @@ async fn body_sent(request: InferenceRequest) -> Value {
         request.model().name(),
         SecretString::new("tok").unwrap(),
     )
-    .expect("a loopback OpenAI endpoint");
+    .expect("a loopback OpenAI endpoint")
+    .with_model_info(deployment())
+    .expect("same profile used by the Engine");
     client
         .infer(request, None)
         .await
@@ -349,13 +357,13 @@ async fn options_and_tools_reach_the_body() {
     let options = InferenceOptions {
         temperature: Some(Temperature::new(0.0).expect("0.0 is valid")),
         max_tokens: NonZeroU32::new(128),
-        thinking: Some(Thinking::Disabled),
+        ..InferenceOptions::default()
     };
     let round = tool_round(&[("echo", "Echo.", json!({ "type": "object" }))]);
     let body = body_sent(round.with_options(options)).await;
     assert_eq!(body["temperature"], 0.0);
     assert_eq!(body["max_tokens"], 128);
-    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+    assert!(body.get("chat_template_kwargs").is_none());
     assert_eq!(body["tool_choice"], "auto");
     assert_eq!(body["tools"][0]["type"], "function");
     assert_eq!(body["tools"][0]["function"]["name"], "example_test_echo");

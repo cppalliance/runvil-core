@@ -1,6 +1,10 @@
 //! Tests for the `models` namespace: `use`, `get`, and the section's current model.
 
-use runvil_types::{ModelBinding, ModelId, ModelInvocation, ModelSet, Temperature};
+use runvil_types::{
+    ContextKind, ModelBinding, ModelControls, ModelId, ModelInfo, ModelInvocation, ModelSet,
+    Temperature, ThinkingMode,
+};
+use std::num::NonZeroU32;
 
 use crate::test_vm::{BuiltVm, TestVm};
 
@@ -39,8 +43,15 @@ fn current_label(vm: &BuiltVm) -> Option<String> {
 #[test]
 fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
     let mut models = ModelSet::default();
+    let info = ModelInfo::new(
+        ModelId::gateway("m1").expect("id"),
+        "",
+        NonZeroU32::new(8192),
+        ThinkingMode::Switchable,
+    );
     models.push(
         bound_role("default", "m1")
+            .with_catalog_info(info)
             .with_invocation(ModelInvocation::new().with_thinking(Some(true)))
             .with_max_output(std::num::NonZeroU32::new(4096).expect("4096 is non-zero"))
             .with_provider("acme"),
@@ -255,7 +266,7 @@ fn models_use_rejects_invalid_options_without_selecting() {
         ),
         (
             "models.use('strong', { top_p = 0.9 })",
-            "models.use option \"top_p\" is unknown: expected temperature or max_tokens",
+            "models.use option \"top_p\" is unknown: expected temperature, max_tokens, thinking, effort or thinking_budget",
         ),
         (
             "models.use('strong', { 0.5 })",
@@ -372,8 +383,7 @@ fn a_poisoned_selection_raises_the_internal_failure_inside_lua() {
 
 #[test]
 fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_handles() {
-    use runvil_engine_types::models::{ModelCatalog, ModelId, ModelInfo, ModelKind, ThinkingMode};
-    use std::num::NonZeroU32;
+    use runvil_engine_types::models::{ModelCatalog, ModelKind};
 
     let chat_info = ModelInfo::new(
         ModelId::new("anthropic", "claude-sonnet-4-6").expect("id"),
@@ -430,4 +440,148 @@ fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_han
             "models.available takes at most 1 argument, got 2",
         ),
     ]);
+}
+
+fn reasoning_vm() -> BuiltVm {
+    let info = ModelInfo::new(
+        ModelId::gateway("review").expect("id"),
+        "",
+        NonZeroU32::new(8192),
+        ThinkingMode::Switchable,
+    )
+    .with_effort_levels(vec!["minimal".into(), "medium".into(), "high".into()])
+    .with_default_effort("medium")
+    .with_max_output(NonZeroU32::new(4096))
+    .with_controls(ModelControls {
+        budget_range: Some(
+            NonZeroU32::new(1024).expect("positive")..=NonZeroU32::new(3072).expect("positive"),
+        ),
+        budget_below_max_tokens: true,
+        ..ModelControls::default()
+    });
+    let mut models = ModelSet::default();
+    models.push(bound_role("default", "unverified"));
+    models.push(bound_role("strong", "review").with_catalog_info(info.clone()));
+    models.push(
+        ModelBinding::new(
+            "small",
+            "",
+            info.id().clone(),
+            ModelInvocation::new().with_thinking(Some(false)),
+            info.context(),
+        )
+        .with_catalog_info(info),
+    );
+    let independent = ModelInfo::new(
+        ModelId::gateway("independent").expect("id"),
+        "",
+        NonZeroU32::new(8192),
+        ThinkingMode::Always,
+    )
+    .with_controls(ModelControls {
+        context_kind: ContextKind::Independent,
+        ..ModelControls::default()
+    });
+    models.push(bound_role("fast", "independent").with_catalog_info(independent));
+    TestVm::new().models(models).shims().build()
+}
+
+#[test]
+fn model_capabilities_are_read_only_and_distinct_from_selections() {
+    reasoning_vm().exec(
+        r#"
+        local base = models.get("strong")
+        assert(base.context_kind == "shared" and base.max_output == 4096)
+        assert(base.thinking_mode == "switchable" and base.thinking == nil)
+        assert(base.default_effort == "medium" and base.effort == nil)
+        assert(table.concat(base.effort_levels, ",") == "minimal,medium,high")
+        assert(base.budget_range.min == 1024 and base.budget_range.max == 3072)
+        assert(base.thinking_budget == nil)
+        assert(not pcall(function() base.effort = "medium" end))
+        assert(not pcall(function() base.effort_levels[1] = "max" end))
+        assert(not pcall(function() base.budget_range.min = 0 end))
+        local other = models.current()
+        assert(other.thinking_mode == nil and other.effort_levels == nil)
+        assert(other.budget_range == nil and other.default_effort == nil)
+        local fast = models.get("fast", {max_tokens = 8192})
+        assert(fast.thinking_mode == "always" and fast.context_kind == "independent")
+        assert(fast.max_tokens == fast.context)
+    "#,
+    );
+}
+
+#[test]
+fn configured_handles_inherit_sampling_and_replace_reasoning_as_a_group() {
+    let vm = reasoning_vm();
+    vm.exec(
+        r#"
+        var.opts = {effort = "highest", max_tokens = 4096, temperature = 0.25}
+        local review = models.get("strong", var.opts)
+        assert(review.effort == "high" and review.thinking == true)
+        local inherited = models.get(review, {effort = nil, temperature = 0.5})
+        assert(inherited.effort == "high" and inherited.temperature == 0.5)
+        assert(review.temperature == 0.25 and models.current().name == "default")
+        local draft = models.use(review, {thinking_budget = 1024.0})
+        assert(draft.thinking and draft.thinking_budget == 1024 and draft.effort == nil)
+        assert(models.current().thinking_budget == 1024 and review.effort == "high")
+        local edit = models.get(draft, {thinking = "default"})
+        assert(edit.thinking == nil and edit.thinking_budget == nil and edit.effort == nil)
+        assert(edit.max_tokens == 4096 and edit.temperature == 0.25)
+        local off = models.use(draft, {thinking = false})
+        assert(off.thinking == false and off.thinking_budget == nil)
+        assert(models.get("small", {thinking = "default"}).thinking == false)
+        local quick = models.use(off, {effort = "lowest"})
+        assert(quick.thinking and quick.effort == "minimal")
+        assert(models.current().effort == "minimal" and models.get("strong").effort == nil)
+    "#,
+    );
+    let selected = vm.current_model().expect("selection").expect("handle");
+    assert_eq!(
+        selected
+            .invocation()
+            .effort
+            .as_ref()
+            .map(runvil_types::Effort::as_str),
+        Some("lowest")
+    );
+}
+
+#[test]
+fn get_and_use_return_the_same_structured_refusals_before_selection() {
+    reasoning_vm().exec(
+        r#"
+        local function refused(role, options, reason, name)
+            for _, f in ipairs({models.get, models.use}) do
+                local ok, err = pcall(f, role, options)
+                assert(not ok and type(err) == "table", tostring(err))
+                assert(err.kind == "lua" and err.code == "invalid_value", tostring(err))
+                assert(err.reason == reason and err.message == tostring(err), tostring(err))
+                assert(err.name == name, tostring(err))
+                assert(models.current().name == "default")
+            end
+        end
+        refused("strong", {effort = "xhigh"}, "unsupported_setting", "effort")
+        refused("strong", {effort = "max"}, "unsupported_setting", "effort")
+        refused("fast", {effort = "xhigh"}, "unsupported_setting")
+        refused("fast", {effort = "highest"}, "unsupported_setting")
+        refused("fast", {thinking = false}, "unsupported_setting")
+        refused("default", {effort = "highest"}, "unknown_capability")
+        refused("default", {thinking = false}, "unknown_capability")
+        refused("small", {effort = "minimal"}, "requirement_conflict")
+        refused("small", {thinking = true}, "requirement_conflict")
+        refused("strong", {thinking = false, effort = "minimal"}, "conflicting_settings")
+        refused("strong", {thinking = "default", effort = "high"}, "conflicting_settings")
+        refused("strong", {effort = "high", thinking_budget = 1024}, "conflicting_settings")
+        refused("strong", {thinking_budget = 1024, max_tokens = 1024}, "conflicting_settings")
+        for _, opts in ipairs({
+            {effort = 1}, {effort = ""}, {effort = "high\xff"}, {thinking = "true"},
+            {thinking_budget = 0}, {thinking_budget = 1.5}, {thinking_budget = 4294967296},
+            {thinking_budget = 1023}, {thinking_budget = 3073}, {max_tokens = 4097},
+            {temperature = math.huge}, {typo = 1}
+        }) do refused("strong", opts, "invalid_value") end
+        refused("default", {max_tokens = 8192}, "invalid_value")
+        local ok, err = pcall(models.get, "strong", {effort = 1, thinking = 1, max_tokens = 0})
+        assert(not ok and string.find(err.message, "option effort", 1, true))
+    "#,
+    );
 }

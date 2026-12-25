@@ -14,6 +14,8 @@ A Runvil prompt is a single Markdown file with YAML frontmatter (`---` ... `---`
 - `max_tool_iterations`: integer `1..=1000` (default `24`)
 - `title`, `annotations`: optional display title and MCP behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
 
+Use `models:` for requirements. For example, `models: { strong: { min_context: 16384, thinking: true } }` requires a known window of at least 16384 tokens and thinking on for that role. An unmet requirement fails before Lua runs. Choose effort, thinking budgets and output caps in Lua with `models.get` or `models.use`. See `engine/models`.
+
 ## Sections
 
 If the body starts with an H1 (`# Title`), Runvil ignores it as a title and rejects any further H1 with `structure_invalid`. The preamble (`""`) before the first section runs only if it contains a Lua block.
@@ -63,7 +65,7 @@ Query `engine/<name>` for full signatures, rules, and examples:
 - `engine/log` - structured run checkpoint logging (`log(msg)`)
 - `engine/markdown` - CommonMark block parser, section selector, and renderer
 - `engine/messages` - section conversation list and editing methods
-- `engine/models` - model selection, `models.infer`, `models.loop`, and compaction
+- `engine/models` - roles, reasoning options, limits, `models.infer`, `models.loop`, compaction and recovery
 - `engine/prompt` - read sections or blocks of the running prompt
 - `engine/prose` - pending Markdown above the `lua` block with lazy `{{ }}` substitution
 - `engine/require` - section library loader (`require('/Lib')`)

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use runvil_engine_types::error::{ErrorCode, ErrorFact};
 use runvil_engine_types::metrics::Usage;
-use runvil_types::{Block, Message, ProviderData, Role, ToolCall};
+use runvil_types::{Block, Message, ModelId, ModelInfo, ProviderData, Role, ToolCall};
 use serde_json::{Value, json};
 
 use super::{
@@ -241,21 +241,26 @@ fn window(tokens: u32) -> NonZeroU32 {
 
 /// The reserve for a `context`-token window whose binding sets `max_tokens`.
 fn reserve(context: u32, max_tokens: Option<u32>) -> u32 {
-    output_reserve(window(context), max_tokens.map(window))
+    let info = ModelInfo::new(
+        ModelId::gateway("test").expect("valid id"),
+        "test",
+        window(context),
+        None,
+    );
+    output_reserve(&info, max_tokens.map(window))
 }
 
 #[test]
 fn precheck_passes_a_request_within_the_window() {
     let messages = vec![Message::user("a short prompt")];
-    precheck(&messages, window(4096), reserve(4096, None), None)
-        .expect("a small request fits the window");
+    precheck(&messages, 4096 - reserve(4096, None), None).expect("a small request fits the window");
 }
 
 #[test]
 fn precheck_overflows_a_request_past_the_window() {
     let messages = vec![Message::user("x".repeat(4096))];
-    let reason = precheck(&messages, window(16), 0, None)
-        .expect_err("a huge request cannot fit a tiny window");
+    let reason =
+        precheck(&messages, 16, None).expect_err("a huge request cannot fit a tiny window");
     assert_eq!(reason, OverflowReason::Precheck);
 }
 
@@ -265,14 +270,14 @@ fn precheck_boundary_admits_an_exact_fit() {
     // tokens. A `max_tokens` of 20 reserves 20, so a 123-token window
     // admits it exactly and 122 refuses it.
     let messages = vec![Message::user("x".repeat(396))];
-    precheck(&messages, window(123), reserve(123, Some(20)), None)
+    precheck(&messages, 123 - reserve(123, Some(20)), None)
         .expect("a count plus reserve equal to the window is admitted");
-    let reason = precheck(&messages, window(122), reserve(122, Some(20)), None)
+    let reason = precheck(&messages, 122 - reserve(122, Some(20)), None)
         .expect_err("one token under the count plus reserve refuses");
     assert_eq!(reason, OverflowReason::Precheck);
     // With no reserve the boundary is the estimate alone: 103 admits, 102 refuses.
-    precheck(&messages, window(103), 0, None).expect("an exact-fit estimate is admitted");
-    precheck(&messages, window(102), 0, None).expect_err("one token under the estimate refuses");
+    precheck(&messages, 103, None).expect("an exact-fit estimate is admitted");
+    precheck(&messages, 102, None).expect_err("one token under the estimate refuses");
 }
 
 #[test]
@@ -281,15 +286,15 @@ fn the_default_reserve_moves_the_boundary_by_an_eighth_of_the_window() {
     // estimate plus the reserve fits it exactly; 116 reserves the same 14
     // and falls one short.
     let messages = vec![Message::user("x".repeat(396))];
-    precheck(&messages, window(117), reserve(117, None), None)
+    precheck(&messages, 117 - reserve(117, None), None)
         .expect("count plus the default reserve equal to the window is admitted");
-    let reason = precheck(&messages, window(116), reserve(116, None), None)
+    let reason = precheck(&messages, 116 - reserve(116, None), None)
         .expect_err("one token under the count plus the default reserve refuses");
     assert_eq!(reason, OverflowReason::Precheck);
 }
 
 #[test]
-fn output_reserve_defaults_to_an_eighth_capped_at_8192_and_clamps_to_half_window() {
+fn output_reserve_estimates_an_eighth_capped_at_8192_or_uses_the_full_explicit_cap() {
     for (context, max_tokens, expected) in [
         (4096, Some(300), 300),
         (4096, Some(2048), 2048),
@@ -302,11 +307,8 @@ fn output_reserve_defaults_to_an_eighth_capped_at_8192_and_clamps_to_half_window
         (1_000_000, None, 8192),
         (7, None, 0),
         (100, Some(50), 50),
-        (100, Some(51), 50),
-        (100, Some(100), 50),
-        (100, Some(1_000_000), 50),
-        (101, Some(101), 50),
-        (1, Some(5), 0),
+        (100, Some(51), 51),
+        (100, Some(99), 99),
     ] {
         assert_eq!(
             reserve(context, max_tokens),
@@ -314,13 +316,9 @@ fn output_reserve_defaults_to_an_eighth_capped_at_8192_and_clamps_to_half_window
             "{context} {max_tokens:?}"
         );
     }
-    for max_tokens in [100, 101, 5000] {
-        precheck(&[], window(100), reserve(100, Some(max_tokens)), None)
-            .expect("the half-window cap leaves an empty request room");
-    }
     let small = vec![Message::user("hi")];
-    precheck(&small, window(100), reserve(100, Some(100)), None)
-        .expect("a small request still fits beside the cap");
+    precheck(&small, 100 - reserve(100, Some(99)), None)
+        .expect_err("even a short message needs space for framing");
 }
 
 /// The request a served round carried: one 396-character user message,
@@ -350,7 +348,7 @@ fn usage(prompt: u32, completion: u32, reasoning: Option<u32>) -> Usage {
 
 /// Whether `messages` fit `context` with no reserve beside `anchor`.
 fn admits(messages: &[Message], context: u32, anchor: Option<&UsageAnchor>) -> bool {
-    precheck(messages, window(context), 0, anchor).is_ok()
+    precheck(messages, context, anchor).is_ok()
 }
 
 #[test]
@@ -375,16 +373,25 @@ fn the_anchor_counts_the_reported_total_and_not_the_reply_twice() {
 fn the_anchor_leaves_the_reserve_on_top_of_its_count() {
     let anchor = UsageAnchor::new(sent_request(), &[reply_of(4000)], &usage(1000, 50, None));
     let next = next_request(4000, 40);
-    precheck(&next, window(1164), 100, Some(&anchor))
+    precheck(&next, 1164 - 100, Some(&anchor))
         .expect("an anchored count plus the reserve equal to the window is admitted");
-    let reason = precheck(&next, window(1163), 100, Some(&anchor))
+    let reason = precheck(&next, 1163 - 100, Some(&anchor))
         .expect_err("one token under the anchored count plus the reserve refuses");
     assert_eq!(reason, OverflowReason::Precheck);
 }
 
 #[test]
+fn cached_input_occupies_context_exactly_once() {
+    let cached = usage(1000, 50, None).with_cached_tokens(Some(900));
+    let anchor = UsageAnchor::new(sent_request(), &[reply_of(40)], &cached);
+    let next = next_request(40, 40);
+    assert!(admits(&next, 1064, Some(&anchor)));
+    assert!(!admits(&next, 1063, Some(&anchor)));
+}
+
+#[test]
 fn reported_reasoning_tokens_come_off_the_anchor() {
-    // The history never resends reasoning, so 30 of the 50 completion
+    // This reply omits reasoning, so 30 of the 50 completion
     // tokens do not count: 1000 + 50 - 30 = 1020, and the count is 1034.
     let anchor = UsageAnchor::new(
         sent_request(),
@@ -483,22 +490,21 @@ fn a_message_after_the_prefix_that_is_not_the_assistants_reply_falls_back() {
 
 #[test]
 fn precheck_counts_tool_call_arguments_and_part_text() {
-    let context = window(16);
+    let context = 16;
     // An assistant tool-call turn whose visible text is empty still sends
     // its arguments onto the wire; the estimate must count them.
     let call = ToolCall::from_parts("call_1", "echo", json!({"text":"x".repeat(4096)}))
         .expect("valid call");
     let calls = vec![Message::new(Role::Assistant, vec![Block::tool_call(call)])];
-    let reason = precheck(&calls, context, 0, None)
-        .expect_err("tool-call arguments count toward the estimate");
+    let reason =
+        precheck(&calls, context, None).expect_err("tool-call arguments count toward the estimate");
     assert_eq!(reason, OverflowReason::Precheck);
     // A multimodal parts array contributes its text parts.
     let parts = vec![Message::new(
         Role::User,
         vec![Block::text("x".repeat(4096)), Block::text("more")],
     )];
-    let reason =
-        precheck(&parts, context, 0, None).expect_err("part text counts toward the estimate");
+    let reason = precheck(&parts, context, None).expect_err("part text counts toward the estimate");
     assert_eq!(reason, OverflowReason::Precheck);
 }
 

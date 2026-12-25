@@ -1,17 +1,54 @@
 //! Portable turn boundary and bounded native stream driver.
 
 use crate::sse::{SseEvent, SseReader};
-use crate::{Dialect, anthropic, gemini, openai, replay};
+use crate::{Dialect, Endpoint, anthropic, gemini, openai, replay};
 use runvil_types::{
-    Block, BlockIndex, BlockKind, BlockType, CallMetrics, Delta, Error, ErrorCode, ErrorFact,
-    InferenceEvent, InferenceRequest, InferenceResponse, Message, Role, StopReason, Usage,
-    classify_http_failure, escape_controls, with_fact,
+    Block, BlockIndex, BlockKind, BlockType, CallMetrics, Delta, Effort, Error, ErrorCode,
+    ErrorFact, InferenceEvent, InferenceRequest, InferenceResponse, Message, ModelInfo, Role,
+    StopReason, Thinking, Usage, classify_http_failure, escape_controls, with_fact,
 };
 use serde_json::Value;
 
 pub(crate) const CACHE_CHECKPOINT_MIN_BYTES: usize = 4096;
 
+impl Endpoint {
+    /// Resolves and encodes a streaming request for this exact deployment.
+    /// A verified template receives a boolean only for an explicit selection.
+    /// Omission leaves the template's own default in effect.
+    ///
+    /// # Errors
+    /// Rejects inconsistent profiles as in [`Self::validate_model_info`],
+    /// changed or unsupported selections as in [`InferenceRequest::resolve_for`],
+    /// and unrepresentable history as in [`encode_for_provider`].
+    pub fn encode_request(
+        &self,
+        info: &ModelInfo,
+        request: InferenceRequest,
+    ) -> Result<Value, Error> {
+        self.validate_model_info(info)?;
+        let request = request.resolve_for(info)?;
+        let provider = &self.provider().name;
+        if info.controls.verified_template_switch
+            && let Some(mode) = request.options().thinking
+        {
+            // Consume just the switch here. The ordinary encoder still checks
+            // the remaining options and replay data without copying history.
+            let mut options = request.options().clone();
+            options.thinking = None;
+            let mut body =
+                encode_for_provider(provider, self.dialect(), &request.with_options(options))?;
+            body["chat_template_kwargs"] =
+                serde_json::json!({"enable_thinking": mode == Thinking::Enabled});
+            return Ok(body);
+        }
+        encode_for_provider(provider, self.dialect(), &request)
+    }
+}
+
 /// Builds a streaming provider request. Gemini selects streaming in its URL.
+/// Chat Completions uses the compatible `max_tokens` field and rejects
+/// provider-specific reasoning settings. Use [`encode_for_provider`] for
+/// first-party OpenAI and other named deployments.
 ///
 /// ```text
 /// use runvil_providers::{Dialect, encode_request};
@@ -31,6 +68,49 @@ pub(crate) const CACHE_CHECKPOINT_MIN_BYTES: usize = 4096;
 /// Rejects options and history the target cannot represent, including unknown,
 /// misplaced, foreign or oversized private replay payloads.
 pub fn encode_request(dialect: Dialect, request: &InferenceRequest) -> Result<Value, Error> {
+    let options = request.options();
+    if dialect == Dialect::Gemini
+        && options.thinking == Some(Thinking::Enabled)
+        && options.effort.is_none()
+        && options.thinking_budget.is_none()
+    {
+        return Err(Error::setup(
+            "unknown_capability",
+            "Gemini thinking on requires a resolved provider default, level or budget",
+        ));
+    }
+    encode_for_provider("", dialect, request)
+}
+
+/// Encodes a streaming request after [`InferenceRequest::resolve_for`].
+/// Pass the endpoint's canonical provider slug, independent of the model's
+/// local server name. Only `openai` uses `max_completion_tokens`.
+/// Use [`Endpoint::encode_request`] for verified template switches.
+///
+/// # Errors
+/// Rejects unresolved selections, controls the endpoint cannot express,
+/// and invalid history or private replay data as in [`encode_request`].
+pub fn encode_for_provider(
+    provider: &str,
+    dialect: Dialect,
+    request: &InferenceRequest,
+) -> Result<Value, Error> {
+    let options = request.options();
+    if matches!(options.effort, Some(Effort::Lowest | Effort::Highest))
+        || (options.thinking.is_none()
+            && (options.effort.is_some() || options.thinking_budget.is_some()))
+    {
+        return Err(Error::setup(
+            "invalid_value",
+            "resolve the reasoning selection against the deployment before encoding",
+        ));
+    }
+    if options.thinking_budget.is_some() && options.thinking != Some(Thinking::Enabled) {
+        return Err(Error::setup(
+            "conflicting_settings",
+            "a manual thinking budget requires thinking enabled",
+        ));
+    }
     for item in request.messages() {
         if item.replay.is_some() {
             return Err(Error::invalid_request("unsupported message replay format"));
@@ -42,7 +122,7 @@ pub fn encode_request(dialect: Dialect, request: &InferenceRequest) -> Result<Va
     match dialect {
         Dialect::Anthropic => anthropic::request(request),
         Dialect::Gemini => gemini::request(request),
-        Dialect::OpenAi => openai::request(request),
+        Dialect::OpenAi => openai::request(provider, request),
     }
 }
 
@@ -317,3 +397,7 @@ fn provider_error(error: &Value) -> Error {
 #[cfg(test)]
 #[path = "translate-tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "translate-tests-reasoning.rs"]
+mod reasoning_tests;

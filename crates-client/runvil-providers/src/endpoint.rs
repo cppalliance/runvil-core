@@ -3,10 +3,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use runvil_types::Error;
+use runvil_types::{Error, ModelInfo, ModelKind, ThinkingMode, ThinkingOn};
 use url::{Host, Url};
 
-use crate::{Dialect, ProviderSpec};
+use crate::{Dialect, ProviderSpec, provider_by_name};
 
 /// One configured route to a provider. Its ID is the server part of a
 /// `ModelId`. Different accounts or installations can share a provider.
@@ -81,6 +81,42 @@ impl Endpoint {
     #[must_use]
     pub fn dialect(&self) -> Dialect {
         self.provider.dialect
+    }
+
+    /// Checks the deployment identity and any explicit template opt-in.
+    /// Set [`verified_template_switch`](runvil_types::ModelControls::verified_template_switch)
+    /// only after verifying that this model honors both boolean values of
+    /// `chat_template_kwargs.enable_thinking` on this server.
+    ///
+    /// # Errors
+    /// Rejects another endpoint or provider. The template switch requires a
+    /// switchable chat model on a custom Chat Completions route or NVIDIA NIM,
+    /// and supports on/off only, without adaptive mode, effort or budgets.
+    pub fn validate_model_info(&self, info: &ModelInfo) -> Result<(), Error> {
+        let provider = self.provider.name.as_str();
+        if info.id().server() != self.id() || info.provider().is_some_and(|name| name != provider) {
+            return Err(Error::setup(
+                "provider_config",
+                "deployment profile must match the endpoint and provider",
+            ));
+        }
+        if info.controls.verified_template_switch
+            && (self.dialect() != Dialect::OpenAi
+                || (provider != "nvidia" && provider_by_name(provider).is_some())
+                || info.kind().is_some_and(|kind| kind != ModelKind::Chat)
+                || info.thinking() != Some(ThinkingMode::Switchable)
+                || info.controls.thinking_on != ThinkingOn::Enabled
+                || info.adaptive_thinking()
+                || !info.effort_levels().is_empty()
+                || info.default_effort().is_some()
+                || info.controls.budget_range.is_some())
+        {
+            return Err(Error::setup(
+                "provider_config",
+                "a verified template requires a compatible chat deployment with only a boolean thinking switch",
+            ));
+        }
+        Ok(())
     }
 
     /// Credential to present, if the server requires one.

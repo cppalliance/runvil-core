@@ -4,7 +4,8 @@ use std::num::NonZeroU32;
 use runvil::Error;
 use runvil::harness::{RunModels, make_recorder_error};
 use runvil::model::{
-    ModelCatalog, ModelId, ModelInfo, ModelKind, ModelRole, Temperature, ThinkingMode,
+    ModelCatalog, ModelControls, ModelId, ModelInfo, ModelKind, ModelRole, Temperature,
+    ThinkingMode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,10 +37,11 @@ pub(super) struct Model {
     kind: Option<ModelKind>,
     description: String,
     context: Option<NonZeroU32>,
-    thinking: Option<String>,
+    controls: ModelControls,
+    thinking: Option<ThinkingMode>,
     provider: Option<String>,
     max_output: Option<NonZeroU32>,
-    default_temperature: Option<f64>,
+    default_temperature: Option<Temperature>,
     images: bool,
     parallel_tool_calls: bool,
     effort_levels: Vec<String>,
@@ -55,14 +57,11 @@ impl From<&ModelInfo> for Model {
             kind: info.kind,
             description: info.description.clone(),
             context: info.context,
-            thinking: info.thinking.map(|mode| match mode {
-                ThinkingMode::Never => "never".into(),
-                ThinkingMode::Always => "always".into(),
-                ThinkingMode::Switchable => "switchable".into(),
-            }),
+            controls: info.controls.clone(),
+            thinking: info.thinking,
             provider: info.provider.clone(),
             max_output: info.max_output,
-            default_temperature: info.default_temperature.map(Temperature::get),
+            default_temperature: info.default_temperature,
             images: info.images,
             parallel_tool_calls: info.parallel_tool_calls,
             effort_levels: info.effort_levels.clone(),
@@ -75,32 +74,24 @@ impl From<&ModelInfo> for Model {
 
 impl Model {
     fn rebuild(self) -> Result<ModelInfo, Error> {
-        let thinking = self
-            .thinking
-            .map(|name| ThinkingMode::deserialize(Value::String(name)))
-            .transpose()
-            .map_err(make_recorder_error)?;
-        let default_temperature = self
-            .default_temperature
-            .map(Temperature::new)
-            .transpose()
-            .map_err(make_recorder_error)?;
-        Ok(ModelInfo {
-            id: self.id.rebuild()?,
-            kind: self.kind,
-            description: self.description,
-            context: self.context,
-            thinking,
-            provider: self.provider,
-            max_output: self.max_output,
-            default_temperature,
-            images: self.images,
-            parallel_tool_calls: self.parallel_tool_calls,
-            effort_levels: self.effort_levels,
-            default_effort: self.default_effort,
-            adaptive_thinking: self.adaptive_thinking,
-            voices: self.voices,
-        })
+        let mut info = ModelInfo::new(
+            self.id.rebuild()?,
+            self.description,
+            self.context,
+            self.thinking,
+        )
+        .with_controls(self.controls)
+        .with_kind(self.kind)
+        .with_max_output(self.max_output)
+        .with_default_temperature(self.default_temperature)
+        .with_images(self.images)
+        .with_parallel_tool_calls(self.parallel_tool_calls)
+        .with_effort_levels(self.effort_levels)
+        .with_adaptive_thinking(self.adaptive_thinking)
+        .with_voices(self.voices);
+        info.provider = self.provider;
+        info.default_effort = self.default_effort;
+        Ok(info)
     }
 }
 

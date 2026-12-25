@@ -647,6 +647,7 @@ mod tests {
 
     use runvil_engine::{Error, ErrorCode, ToolInfo, engine_global_docs, engine_help};
     use runvil_plugin::{Pack, PackFactory, PackId, PackInfo};
+    use runvil_plugin_sys::RV_MAX_HELP;
     use serde_json::json;
 
     use super::HelpScope;
@@ -709,6 +710,67 @@ mod tests {
         assert!(index.contains("`acme/demo` (`uses: [acme/demo]`"));
         assert!(index.contains("`demo/echo`"));
         assert!(index.contains("Request `demo`"));
+    }
+
+    #[test]
+    fn model_topic_explains_selection_inspection_and_recovery_on_its_own() {
+        let host = host_with_demo();
+        let topic = HelpScope::from("engine/models");
+        assert!(host.help(&[]).unwrap().contains("`engine/models`"));
+        let text = host.help(&[topic]).unwrap();
+        assert!(text.starts_with("# `engine/models`\n\n## `models`\n"));
+        assert_eq!(host.help(&[topic, topic]).unwrap(), text);
+        for example in [
+            "models.get(role_or_handle [, options])",
+            "models.use(role_or_handle [, options])",
+            "effort = \"highest\"",
+            "\"max\"",
+            "thinking_budget = 4096",
+            "thinking = \"default\"",
+            "effort_levels",
+            "default_effort",
+            "thinking_mode",
+            "budget_range",
+            "context_kind",
+            "max_output",
+            "pcall(models.get",
+            "type(err) == \"table\" and err.reason == \"unsupported_setting\" and err.name == \"effort\"",
+            "error(err)",
+            "unknown_capability",
+            "conflicting_settings",
+            "requirement_conflict",
+        ] {
+            assert!(text.contains(example), "engine/models lacks {example}");
+        }
+    }
+
+    #[test]
+    fn model_examples_render_once_beside_model_independent_pack_help() {
+        let host = host_with_demo();
+        let topic = HelpScope::from("engine/models");
+        let tool = HelpScope::from("demo/echo");
+        let example = "pcall(models.get";
+        let notes = host.help(&[tool]).unwrap();
+        assert!(!notes.contains(example));
+        let combined = host.help(&[tool, topic, HelpScope::All]).unwrap();
+        assert_eq!(combined, host.help(&[HelpScope::All]).unwrap());
+        for text in [combined, host.help(&[HelpScope::Engine, topic]).unwrap()] {
+            assert_eq!(text.matches("## `engine/models`\n").count(), 1);
+            assert_eq!(text.matches(example).count(), 1);
+        }
+    }
+
+    #[test]
+    fn individual_engine_help_pages_fit_the_help_limit() {
+        let host = host_with_demo();
+        for topic in engine_global_docs()
+            .iter()
+            .map(|(name, _)| format!("engine/{name}"))
+            .chain(["engine/language".to_owned(), "practices".to_owned()])
+        {
+            let text = host.help(&[HelpScope::Topic(&topic)]).unwrap();
+            assert!(text.len() <= RV_MAX_HELP, "{topic}: {} bytes", text.len());
+        }
     }
 
     #[test]

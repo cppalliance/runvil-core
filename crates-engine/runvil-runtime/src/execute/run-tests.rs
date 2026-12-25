@@ -12,7 +12,10 @@ use runvil_engine_types::event::{Event, ReplyOrigin};
 use runvil_engine_types::ids::{ChainId, RoundId};
 use runvil_engine_types::tools::ToolId;
 use runvil_prompt::test_support::one_section;
-use runvil_types::{Message, ModelBinding, ModelInvocation, Temperature, ToolInfo};
+use runvil_types::{
+    InferenceOptions, Message, ModelBinding, ModelControls, ModelInvocation, Temperature, Thinking,
+    ThinkingMode, ToolInfo,
+};
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::json;
 
@@ -76,7 +79,14 @@ fn rig_of_sections(sections: &[(&str, &str)]) -> StepRig {
 }
 
 fn binding() -> ModelBinding {
-    test_binding("writer", "A general model for tests", "test-model").with_invocation(
+    let binding = test_binding("writer", "A general model for tests", "test-model");
+    let info = ModelInfo::new(
+        binding.id().clone(),
+        binding.description(),
+        binding.context(),
+        ThinkingMode::Switchable,
+    );
+    binding.with_catalog_info(info).with_invocation(
         ModelInvocation::new()
             .with_temperature(Some(Temperature::new(0.2).expect("0.2 is in range")))
             .with_max_tokens(NonZeroU32::new(256))
@@ -87,6 +97,7 @@ fn binding() -> ModelBinding {
 #[test]
 fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
     let binding = binding();
+    let requested = binding.invocation().clone();
     let grab = ToolInfo::new("grab", "Grab a value", json!({ "type": "object" }))
         .with_pack("adhoc")
         .with_wire_name("grab");
@@ -113,12 +124,63 @@ fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
                 json!({ "role": "user", "blocks": [{ "type": "text", "text": "ask" }] })
             ],
             tools: vec!["grab".to_owned()],
-            temperature: Some(0.2),
-            max_tokens: Some(256),
-            thinking: Some(false),
+            requested,
+            effective: Box::new(InferenceOptions {
+                temperature: Some(Temperature::new(0.2).expect("valid temperature")),
+                max_tokens: NonZeroU32::new(256),
+                thinking: Some(Thinking::Disabled),
+                ..InferenceOptions::default()
+            }),
         }
     );
     assert_eq!(round_trip(&record), record);
+    assert_eq!(effect.record(), record.record());
+    assert_eq!(effect.record()["Chat"]["thinking"], false);
+}
+
+#[test]
+fn chat_distinguishes_relative_effort_and_native_controls_from_the_resolved_options() {
+    let binding = binding();
+    let budget = NonZeroU32::new(1024).expect("positive");
+    let info = binding
+        .render_info()
+        .with_effort_levels(vec!["low".into(), "high".into()])
+        .with_controls(ModelControls {
+            default_max_tokens: NonZeroU32::new(3072),
+            budget_range: Some(budget..=budget),
+            budget_below_max_tokens: true,
+            effort_with_budget: true,
+            ..ModelControls::default()
+        });
+    let effect = Effect::Chat {
+        binding: binding.with_catalog_info(info).with_invocation(
+            ModelInvocation::new()
+                .with_effort("highest")
+                .with_thinking_budget(budget),
+        ),
+        messages: vec![Message::user("review")],
+        after: None,
+        tools: Vec::new(),
+        round: Round {
+            id: RoundId::new(4),
+            origin: ReplyOrigin::Infer,
+        },
+        frozen_tools: None,
+    };
+    let wire = effect.record();
+    assert_eq!(wire, round_trip(&effect.to_record()).record());
+    let chat = &wire["Chat"];
+    assert_eq!(chat["effort"], "highest");
+    assert_eq!(chat["thinking_budget"], 1024);
+    assert_eq!(chat["max_tokens"], json!(null));
+    assert_eq!(chat["thinking"], json!(null));
+    assert_eq!(
+        chat["effective"],
+        json!({
+            "max_tokens": 3072, "thinking": {"type": "enabled"},
+            "effort": "high", "thinking_budget": 1024
+        })
+    );
 }
 
 #[test]
@@ -130,9 +192,8 @@ fn a_chat_record_serializes_its_round_and_its_alias_and_no_model() {
         keep: 0,
         messages: Vec::new(),
         tools: Vec::new(),
-        temperature: None,
-        max_tokens: None,
-        thinking: None,
+        requested: ModelInvocation::new(),
+        effective: Box::default(),
     };
     let wire = record.record();
     assert_eq!(

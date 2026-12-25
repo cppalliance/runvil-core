@@ -44,6 +44,7 @@ async fn infer_posts_the_versioned_public_request_and_accepts_sse() {
             temperature: Some(Temperature::new(0.0).unwrap()),
             max_tokens: NonZeroU32::new(128),
             thinking: Some(Thinking::Disabled),
+            ..InferenceOptions::default()
         },
     )
     .unwrap();
@@ -67,6 +68,39 @@ async fn infer_posts_the_versioned_public_request_and_accepts_sse() {
         })
     );
     assert_eq!(reply.raw().unwrap().request(), &body);
+}
+
+#[test]
+fn gateway_sends_only_the_resolved_portable_controls() {
+    let id = ModelId::gateway("analyst").unwrap();
+    let info = ModelInfo::new(id.clone(), "", None, ThinkingMode::Switchable)
+        .with_effort_levels(vec!["low".into(), "high".into()])
+        .with_controls(crate::ModelControls {
+            effort_with_budget: true,
+            budget_range: Some(NonZeroU32::MIN..=NonZeroU32::MAX),
+            ..Default::default()
+        });
+    let request = InferenceRequest::prompt(id, "review")
+        .with_options(
+            InferenceOptions::default()
+                .with_effort("highest")
+                .with_thinking_budget(NonZeroU32::new(1024).unwrap()),
+        )
+        .resolve_for(&info)
+        .unwrap();
+    let wire = gateway_protocol::encode_request(&request).unwrap();
+    let body: Value = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(
+        body["options"],
+        json!({
+            "effort": "high", "thinking_budget": 1024, "thinking": {"type":"enabled"}
+        })
+    );
+    assert_eq!(
+        gateway_protocol::decode_request(&wire).unwrap().options(),
+        request.options()
+    );
+    assert!(body.get("frozen").is_none());
 }
 
 fn record_events() -> (EventSink, Arc<Mutex<Vec<InferenceEvent>>>) {

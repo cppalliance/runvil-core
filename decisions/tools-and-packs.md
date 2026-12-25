@@ -138,6 +138,8 @@ A tool the section offered keeps its parameters, so one catalog name always mean
 
 One hook covers every Pack, so the Engine treats all tools the same way. The Engine requests the render as an effect: the Harness performs it, so the Engine is still pure, and the run log records it.
 
+A Rust Pack receives catalog facts through `ModelInfo`. Across the Plugin contract the model JSON names the server, model and description, plus context and provider when known. Its `thinking` describes the deployment (`always`, `never` or `switchable`), with unknown support rendered as `never`. The prompt chooses reasoning settings separately. A render describes tools for the section entry, so it cannot depend on a particular round's effort or budget.
+
 ### Prompt prose describes tools by what they do
 
 The model sees wire names, and a render can alter them. Prose that tells the model to call `web/search` leads to a failed call when the tool list names the tool `web_search`. The shipped research prompt therefore describes each tool by its job, and its prose is true under any render.

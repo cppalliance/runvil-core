@@ -105,9 +105,11 @@ pub enum ErrorKind {
     Store,
     /// A Lua authoring or runtime failure: a compile error, a runtime error
     /// or memory refusal in author code, an Engine function's argument
-    /// error, the arguments of an `execute` that the executed prompt's
-    /// `args` declaration refuses, a failed substitution, the call-depth
-    /// cap, or an exhausted Engine quota.
+    /// error (including a model selection, with `reason` and, for an
+    /// unavailable literal level among active levels, `name = "effort"`), the arguments
+    /// of an `execute` that the executed prompt's `args` declaration
+    /// refuses, a failed substitution, the call-depth cap, or an exhausted
+    /// Engine quota.
     Lua,
     /// An internal invariant was violated, or a failure outside the prompt the
     /// author cannot act on that has no kind of its own.
@@ -182,6 +184,7 @@ impl ErrorField {
 fn kind_of(code: ErrorCode) -> ErrorKind {
     match code {
         ErrorCode::LuaRuntime
+        | ErrorCode::InvalidValue
         | ErrorCode::LuaCompile
         | ErrorCode::LuaQuota
         | ErrorCode::CallDepthExceeded
@@ -238,7 +241,6 @@ fn kind_of(code: ErrorCode) -> ErrorKind {
         | ErrorCode::StructureInvalid
         | ErrorCode::FenceInvalid
         | ErrorCode::UnsupportedVersion
-        | ErrorCode::InvalidValue
         | ErrorCode::ToolSchemaInvalid
         | ErrorCode::ToolSetsInvalid
         | ErrorCode::Determinism
@@ -304,6 +306,13 @@ pub fn error_kind(error: &Error) -> ErrorKind {
 #[must_use]
 pub fn error_fields(error: &Error) -> Vec<(String, ErrorField)> {
     match error.code {
+        ErrorCode::InvalidValue => {
+            let mut fields = string_field(error, "reason", ErrorFact::Reason);
+            if error.is_unsupported_effort() {
+                fields.extend(string_field(error, "name", ErrorFact::Name));
+            }
+            fields
+        }
         ErrorCode::TasksLive => joined_tasks(error)
             .map(|joined| vec![("tasks".to_owned(), ErrorField::String(joined))])
             .unwrap_or_default(),

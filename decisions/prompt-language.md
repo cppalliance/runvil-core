@@ -479,7 +479,7 @@ A list without a gap has one end, so its length is the same in every run.
 
 ### An error for one entry of a table names the entry whose key comes first
 
-Some functions check every entry of a table that an author passes: the options of `models.use`, the keys and the short form of the parameters of `tools.adhoc`, the array of `tools.offer`, the keyed part of a `tasks.fanout` collection, and each table of a value that the Engine converts to data.
+Some functions check every entry of a table that an author passes: the options of `models.get` and `models.use`, the keys and the short form of the parameters of `tools.adhoc`, the array of `tools.offer`, the keyed part of a `tasks.fanout` collection, and each table of a value that the Engine converts to data.
 The Engine checks the globals that a Pack's prelude defines the same way.
 When several entries fail the check, the error is the one for the entry whose key comes first: booleans, then numbers, then strings in byte order, then any other key by the name of its type.
 `tools.offer` makes four checks in turn: it refuses the first table among the entries of its array, then a key outside the array, of several the one that comes first, then an entry that a `__len` counts and no read gives, and then the first entry that names no tool or Pack.
@@ -532,7 +532,7 @@ The table is always present because `require` loads only sections of the running
 
 `json.encode` raises for a function, a thread, a userdata other than `json.null`, NaN, an infinity, a table that mixes list items and named keys, and a list with a gap. The message names the place, as in `value.items[3]`. The encoder writes keys sorted, so the same value produces the same text and the same error on every run. The option `{ debug = true }` writes a placeholder string such as `"[function]"` for each refused value.
 
-The Engine walks the value itself, because the Lua binding's own conversion silently drops keys from mixed tables and leaves the path out of its errors. The walk reads through sealed views such as `var`, `args`, and a Pack prelude's read-only `var` view, and options tables passed to `json.encode` and `models.use` unseal views the same way so `json.encode(x, var.opts)` and `models.use('strong', var.opts)` read the stored options instead of seeing an empty proxy.
+The Engine walks the value itself, because the Lua binding's own conversion silently drops keys from mixed tables and leaves the path out of its errors. The walk reads through sealed views such as `var`, `args`, and a Pack prelude's read-only `var` view. `json.encode`, `models.get` and `models.use` read options the same way so `json.encode(x, var.opts)` and `models.get('strong', var.opts)` read the stored options instead of seeing an empty proxy.
 
 ### A table that the Engine converts to data has no gap and nests at most 127 deep
 
@@ -584,10 +584,10 @@ A traceback names a function by the name that the calling code reads it by, whic
 
 ### A string argument that is not UTF-8 is refused in words that name it, or read as U+FFFD
 
-These raise an error for a string whose bytes are not UTF-8, and the message names the argument, as in `section target must be a valid UTF-8 string`: the section target of `jump`, of `call`, and of a call that starts a task, the path of a `prompt` read and of `require`, the id of `tools.get`, the name of `tools.packs.get`, the label of `models.get`, the text of `untrusted`, a key of the collection of `tasks.fanout`, the id of a task, an argument of a `store` function, the prompt of `models.infer`, the text of `tasks.send` and of `tasks.note`, the name of `execute`, and the `args` text of `call`, of `execute`, and of a call that starts a task.
+These raise an error for a string whose bytes are not UTF-8, and the message names the argument, as in `section target must be a valid UTF-8 string`: the section target of `jump`, of `call`, and of a call that starts a task, the path of a `prompt` read and of `require`, the id of `tools.get`, the name of `tools.packs.get`, the label or effort of `models.get` and `models.use`, the text of `untrusted`, a key of the collection of `tasks.fanout`, the id of a task, an argument of a `store` function, the prompt of `models.infer`, the text of `tasks.send` and of `tasks.note`, the name of `execute`, and the `args` text of `call`, of `execute`, and of a call that starts a task.
 Other functions raise a sentence of their own for such a string, as `log`, `markdown.parse`, `json.encode`, and a write to `var` do, and as `tools.adhoc` does for the name and for the description of a parameter: `tools.adhoc: param "q" has a description that is not valid UTF-8`.
 Others again read such bytes as the replacement character U+FFFD.
-A name then matches nothing, as in `tools.call`, `tools.offer`, and `models.use` for the name of a tool or of a role, in the `markdown` functions for a path or a selector, and in the `prompt` reads for a selector.
+A name then matches nothing, as in `tools.call` and `tools.offer` for the name of a tool, in the `markdown` functions for a path or a selector, and in the `prompt` reads for a selector.
 A text keeps the character, as the description of a `tools.adhoc` tool and the text of `tasks.reply` do, and the refusal of an assignment to a tool object shows it in the name of the field.
 A string in a value that becomes data is refused by that conversion, in its words: `tasks.spawn('S', { item = 'a\xff' })` raises `item must be a JSON-representable value: deserialize error: invalid type: byte array, expected any valid JSON value`.
 

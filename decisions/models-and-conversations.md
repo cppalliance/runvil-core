@@ -22,9 +22,9 @@ The caller passes a map from `ModelRole` to `ModelInfo` to `RunParams::with_mode
 
 ### The run's first step checks each declared requirement against the model that fills the role
 
-A role's `min_context` fails on a model with a smaller context window. `thinking: true` fails on a model whose mode is `Never`, and `thinking: false` fails on one whose mode is `Always`. A `Switchable` model passes both. Each round on the role requests the chosen thinking mode in the provider's own format. A failed check, or a map that has entries and lacks `default`, ends the run at its first step with the code `requirements_unmet`.
+A role's `min_context` requires a known deployment window at least that large. A reply reserve changes how much input fits, not the window that satisfies the requirement. Estimates cannot establish a minimum. `thinking: true` requires a working on mode, including any necessary default level or budget. `thinking: false` requires actual off. Unknown support fails either check. A failed check, or a map that has entries and lacks `default`, ends the run at its first step with the code `requirements_unmet`.
 
-A `Switchable` model passes `thinking: false` because it can honor the requirement: the role's binding asks for thinking off.
+The requirement belongs to the role even when several roles share one model. This lets a prompt require thinking for review while leaving routine calls on provider defaults.
 
 ### The Harness resolves the role map once or restores it from history
 
@@ -32,7 +32,7 @@ For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `bro
 
 The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins. Otherwise the Harness uses `RunSetup::selected_model`, falling back to the first listed model only when the Host omitted both choices. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`. The Engine receives the resolved map and ordered `ModelCatalog`, so a prompt can route roles to distinct models and inspect `models.available()`.
 
-For a recorded prefix the Harness restores the saved catalog and roles in place of live discovery. A conflicting selection fails replay. Each saved round describes the actual binding, options and advertised tools. The Harness returns recorded answers, including model errors, before asking the broker for any live rounds. A model error that ends the prompt appears in `RunReport.result`. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
+For a recorded prefix the Harness restores the saved catalog, including capabilities, limits and roles, in place of live discovery. A conflicting selection fails replay. Each saved round distinguishes what the prompt requested from the effective settings and records the advertised tools. The Harness returns recorded answers, including model errors, before asking the broker for live rounds. A direct request rejects a changed deployment or changed selection facts before inference. Otherwise a replayed `highest` could silently select a different level at the cutoff. A model error that ends the prompt appears in `RunReport.result`. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
 
 ## 2. Choosing a model in Lua
 
@@ -40,7 +40,7 @@ For a recorded prefix the Harness restores the saved catalog and roles in place 
 
 A chain is the scheduler's record of one sequence of section entries ([The Engine](engine.md)): the main walk through the sections, a `call` child, or a task. A round that names a handle runs on that handle, and every other round runs on the chain's current model. `models.use('strong')` switches the chain for the current section and for every section it enters afterward, and `models.current()` returns a handle for the current model.
 
-The chain owns the selection so that one model choice applies across sections and in fanout arms. The lasting switch can raise a run's cost by accident, so an author who wants one expensive step saves `models.current()` first and passes that handle back to `models.use`.
+The chain owns the selection so that one model choice applies across sections and in fanout arms. For one expensive step, pass a handle from `models.get` directly to the operation. The next call still uses the original selection even if the expensive step fails.
 
 ### A `call` child, a task, and a fanout arm start on a copy of the parent's current model, and an executed prompt starts on `default`
 
@@ -48,23 +48,27 @@ A `call` child, a `tasks.spawn` task, and each fanout arm copy the parent chain'
 
 The Engine copies at dispatch because a spawned task can wait in a queue before it starts, and a copy taken at the task's start would include a later switch in the parent. [Tasks and fanout](tasks-and-fanout.md) describes the model-first form of `tasks.fanout`.
 
-### `models.use` takes a role name or a handle, and sampling options
+### `models.get` and `models.use` build the same handle
 
-`models.use('strong', { temperature = 0, max_tokens = 4096 })` selects the role and sets the options on the selection. `temperature` is a number from 0.0 to 2.0, `max_tokens` is a positive integer, and any other key raises an error. A handle saved from `models.current()` restores an earlier selection with its options.
+`models.get('strong', { effort = 'highest', max_tokens = 4096 })` returns a configured handle. `models.use` also makes it current. A role name starts from the role binding, so repeated calls by name give the same result regardless of past switches. A handle starts from its own settings, so an author can adjust just the output cap or temperature. Omitted and nil options keep the starting values.
 
-The options are arguments of `models.use` because a prompt needs to set `max_tokens` section by section. The value is also arguably outside the prompt's contract, which the front matter states. A second call with a role name replaces the options, because a merge across calls would make a section's settings depend on its call history. The client sends a temperature as declared, and a provider's refusal of the value fails that round.
+`thinking`, `effort` and `thinking_budget` form one choice. Supplying any replaces the group because inheriting an old budget alongside a new level could request an incompatible combination. `thinking = 'default'` as the sole reasoning setting clears that choice. A role's requirements still bind the result.
+
+### The deployment determines which choices work
+
+Effort names are literal, including `max`. `lowest` and `highest` select the ends of the deployment's ordered active levels. A low level can still reason. A numeric budget asks for reasoning tokens on a deployment that supports that control. It neither predicts actual use nor sets a price. A conversion between effort and tokens would promise a relationship the provider may never honor.
+
+Effort and a budget normally request thinking on. A deployment can support both together or allow independent response effort while thinking is off. The Engine checks these combinations, any sampling restrictions and the output cap before returning a handle. It checks tool compatibility once the rendered tools are known. The loop freezes its selection at entry, including for retries and summaries, so a handler's switch can affect later work without changing the current exchange.
+
+An invalid option leaves the current handle untouched. Lua can catch `kind = "lua"`, `code = "invalid_value"` and distinguish `unsupported_setting`, `unknown_capability`, `conflicting_settings`, `requirement_conflict` and `invalid_value` by `reason`. Only `reason = "unsupported_setting"` with `name = "effort"` means the deployment offers active levels but lacks the requested literal level. Rust callers use `Error::is_unsupported_effort()` for the same check. This lets the caller choose an acceptable substitute without retrying when the deployment lacks thinking, named levels or another control.
 
 ### A model handle is a value with fields only, and a `models` function takes it as its first argument
 
-`models.use`, `models.get`, `models.current`, and `models.available` return model handles, userdata values over frozen `ModelBinding`s. Lua reads `name`, `label`, `model_id`, `description`, `context`, `max_output`, `provider`, `kind`, `images`, `voices`, `thinking`, `temperature`, and `max_tokens`. `provider`, `max_output`, and `kind` are the provider id, maximum output token limit, and workload kind that the Host's catalog names, or nil; `images` is a boolean and `voices` is an array table of voice names. A prompt writes a call on a handle as `models.infer(model, prompt)`, `models.loop(model)`, or `models.compact(model)`.
+`models.current()` returns the chain's selection. `models.available()` lists the catalog's deployments independently of role settings. Each handle identifies its model and exposes read-only deployment facts. `thinking_mode`, `effort_levels`, `default_effort` and `budget_range` describe capabilities. `context`, `context_kind` and `max_output` describe limits.
+
+`thinking`, `effort` and `thinking_budget` report effective choices. Leaving effort to the provider reads as nil even when the catalog advertises a default. `temperature` and `max_tokens` report the prompt's settings, so a required transport default remains distinct from a cap the prompt chose. A prompt runs the handle with `models.infer(model, prompt)`, `models.loop(model)` or `models.compact(model)`.
 
 A handle has only its fields, so the `models` functions are the one way to run a model. The owner's reason: "Simpler implementation. Simpler mental model for authors. This is best for AI because only one way to do things."
-
-### `models.get` returns a role's handle and leaves the current model as it is
-
-`models.get('fast')` returns the handle of the `fast` role. A role name is a string that Lua passes as an argument. A name outside the roles raises an error that lists them.
-
-A prompt names a model by its role, and the Host chooses the model that fills each role ([The Harness and the Host API](harness-and-host.md)).
 
 ## 3. `models.infer` and `models.loop`
 
@@ -202,11 +206,13 @@ A record of the whole list for every round would make the run log grow with the 
 
 ## 6. The context window and compaction
 
-### The Engine checks before each round of `models.loop` that the conversation fits the model's context window, and a `models.infer` request goes out unchecked
+### The loop and compactor share one input allowance
 
-This check is the precheck. It estimates four characters per token plus four tokens for each message, adds a reserve for the reply, and compares the sum with the model's context window. When the binding sets `max_tokens`, the reserve is `max_tokens` clamped to the model's catalog `max_output` limit when one is known. When the binding omits `max_tokens`, the reserve is the model's catalog `max_output` capped at 20,000 tokens (and at one quarter of the window down to 8192 tokens), or one eighth of the window up to 8192 tokens when `max_output` is unknown, and at most half the window in every case. When the chain's previous round reported token usage and the request extends that round, the count starts from the provider's numbers. Before hitting the hard window limit, a request past 85 percent of the usable input budget (`context` minus the output reserve) that holds compactable history also triggers compaction before dispatch, while a request with nothing older to compact passes through until the hard precheck limit. A `models.infer` request skips the precheck and goes to the provider as written, and when the provider refuses it as too large, the call raises an error of kind `model_failure`.
+`max_tokens` limits generation on each round, including reasoning where the provider counts it. A cap above `max_output` or one that would fill a shared window fails instead of shrinking silently. A shared window reserves the explicit cap or required transport cap once. When the provider chooses the cap, the reserve is an estimate. Independent windows keep the full input allowance. Any separate input ceiling applies after this calculation.
 
-The estimate includes reasoning and private replay data. Reusing a previous token count requires the same model and an exact prefix including the original output, because two replies with the same visible text can take different amounts of context. Tool schemas and image token costs fall outside the estimate.
+Before each loop round the Engine compares estimated input with the known allowance. Past 85 percent, compactable history can trigger early compaction. A request with nothing older to compact passes until the hard limit. A `models.infer` request validates its settings but skips the conversation precheck. A provider rejection for excessive input then raises `model_failure`.
+
+The estimate includes reasoning and private replay data. Cached input still counts. Reusing a previous token count requires the same model and an exact prefix including the original output, because two replies with the same visible text can take different amounts of context. Tool schemas and image token costs fall outside the estimate.
 
 ### The Engine runs deterministic pruning steps first and summarizes through `infer` only when needed
 
@@ -240,11 +246,17 @@ For a direct provider, the Host builds `DirectClient::from_endpoint(endpoint, mo
 
 `runvil-types` defines `InferenceBroker`, `OfflineBroker` and the shared request and reply types. `runvil::harness` re-exports the trait and offline broker. Both HTTP clients implement the trait in `runvil-client`, and `harness-client` re-exports the clients for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
 
+### A direct model's capabilities describe its deployment
+
+Direct startup uses local facts for the selected provider, protocol and model. A Host can supply verified facts for a specific endpoint and apply local limits last. A model loaded with a smaller window uses that window even if the weights support more. The endpoint matters because two servers accepting the same request format can honor different controls. Plain inference remains available for an unrecognized deployment, while an explicit reasoning choice requires verified support.
+
 ### One request selects one model
 
 `InferenceBroker::infer(request, on_event)` runs one turn. `InferenceRequest::prompt(model, text)` asks a question. `InferenceRequest::new` accepts the full conversation, tool definitions and options. A tool advertises its effective wire name, description and input schema. The caller decides which tools it will run.
 
 The request's `ModelId` is the only selection. The options describe how to run it, so a second model name cannot override the binding. A direct client targets an endpoint and upstream model. The Gateway resolves a public catalog name and reports that name on the reply. Both routes preserve the same conversation. A route that cannot replay it fails before contacting the provider.
+
+`InferenceOptions::resolve_for` checks standalone choices against the same deployment facts as a Lua handle. `InferenceRequest::resolve_for` freezes the selection for a request. Keeping the requested options alongside the effective ones explains which concrete level a relative choice selected without asking the caller to implement level ordering.
 
 ### Previews are for display, and only a finished reply permits dispatch
 

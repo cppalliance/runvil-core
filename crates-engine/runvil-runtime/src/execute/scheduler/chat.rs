@@ -12,8 +12,8 @@ use runvil_engine_types::ids::RoundId;
 use runvil_engine_types::metrics::ToolCallEvent;
 use runvil_engine_types::tools::ToolInfo;
 use runvil_lua::{
-    Answer, ChatOutcome, ChatResult, MessageList, OverflowReason, RenderedTools,
-    binding_output_reserve, near_limit, precheck,
+    Answer, ChatOutcome, ChatResult, MessageList, OverflowReason, RenderedTools, near_limit,
+    precheck,
 };
 use runvil_types::{
     InferenceResponse, Message, ModelBinding, RawExchange, StopReason, ToolDefinition,
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use super::chain::Chain;
 use super::{ChainIndex, Continuation, Scheduler};
 use crate::execute::context::ReportingHandles;
-use crate::execute::run::{Effect, PackToolSets};
+use crate::execute::run::{Effect, PackToolSets, chat_has_tools};
 use crate::execute::scope::{
     SectionOffers, freeze_tool_sets, frozen_tools, offered_packs, validate_binding_schema,
 };
@@ -246,6 +246,7 @@ impl Scheduler {
                     .current_model()?
                     .ok_or_else(|| error::make_model_required_error(chain.section_name()))?
             };
+            binding.effective_options(false)?;
             let messages = vec![Message::user(prompt)];
             let debug_request = debug_request_body(chain.ctx.emitter(), &binding, &messages, &[]);
             let round = self.effects.number_round(ReplyOrigin::Infer);
@@ -321,6 +322,9 @@ impl Scheduler {
             let offers = SectionOffers::read(vm)?;
             let offered = offered_packs(&offers);
             if !offered.is_empty() {
+                // A Pack may change the offered tools at render time. Check
+                // the binding now and the actual Static Set after rendering.
+                binding.effective_options(false)?;
                 let effect = Effect::Render {
                     entry: frame.entry_id().to_owned(),
                     binding: binding.clone(),
@@ -347,21 +351,18 @@ impl Scheduler {
                 return Err(failure);
             }
         };
-        if let Some(context) = binding.context() {
-            let reserve = binding_output_reserve(
-                context,
-                binding.invocation().max_tokens,
-                binding.max_output(),
-            );
+        let options = binding.effective_options(chat_has_tools(&conversation, &tools))?;
+        let info = binding.render_info();
+        if let Some(limit) = info.input_limit(options.max_tokens) {
             let anchor = chain.anchor.measured(binding.id());
-            if let Err(reason) = precheck(&conversation, context, reserve, anchor) {
+            if let Err(reason) = precheck(&conversation, limit, anchor) {
                 emitter.report(section, event_lifecycle::MODEL_TURN_FAILED);
                 return Ok(Some(Answer::Chat(Box::new(overflow_result(
                     reason,
                     handles.turns.load(Ordering::Relaxed),
                 )))));
             }
-            if near_limit(list, &conversation, context, reserve, anchor) {
+            if near_limit(list, &conversation, limit, anchor) {
                 return Ok(Some(Answer::Chat(Box::new(overflow_result(
                     OverflowReason::Precheck,
                     handles.turns.load(Ordering::Relaxed),
@@ -374,7 +375,7 @@ impl Scheduler {
             .anchor
             .sending(binding.id().clone(), conversation.clone());
         let round = self.effects.number_round(ReplyOrigin::Chat);
-        let after = list.commit(round.id, binding.render_info(), &conversation);
+        let after = list.commit(round.id, info, &conversation);
         let effect = Effect::Chat {
             binding,
             messages: conversation,

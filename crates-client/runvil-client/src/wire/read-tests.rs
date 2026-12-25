@@ -61,6 +61,177 @@ fn text_chunk(text: &str) -> serde_json::Value {
     json!({ "choices": [{ "index": 0, "delta": { "content": text } }] })
 }
 
+fn read_route(
+    provider: &str,
+    body: &str,
+    cap: u64,
+    emit: impl Fn(InferenceEvent),
+) -> Result<InferenceResponse, Error> {
+    let mut chunks = body.as_bytes().chunks(11);
+    block_on(read_completion_stream(
+        async || Ok(chunks.next()),
+        CompletionRequest::new(provider, json!({"model":"mistral-large-4-0"})),
+        cap,
+        emit,
+        Instant::now(),
+        Instant::now,
+    ))
+}
+
+#[test]
+fn mistral_transition_and_plain_string_tail_keep_thoughts_private() {
+    let body = sse_body(&[
+        json!({"choices":[{"index":0,"delta":{"content":[
+            {"type":"thinking","thinking":[{"type":"text","text":"a"},{"type":"text","text":"β"}]}
+        ]}}]}),
+        json!({"choices":[{"index":0,"delta":{"content":[
+            {"type":"thinking","thinking":[{"type":"text","text":"c"}]},
+            {"type":"text","text":"an"}
+        ]}}]}),
+        text_chunk("swer"),
+        json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+    ]);
+    let cap = body.len() as u64;
+    let seen = std::cell::RefCell::new(Vec::new());
+    let reply = read_route("mistral", &body, cap, |event| {
+        if let Some(delta) = event.into_delta() {
+            seen.borrow_mut().push(delta);
+        }
+    })
+    .unwrap();
+    assert_eq!(reply.visible_text(), "answer");
+    assert_eq!(reply.reasoning_content().as_deref(), Some("aβc"));
+    assert_eq!(
+        seen.into_inner(),
+        [
+            Delta::Reasoning("aβ".into()),
+            Delta::Reasoning("c".into()),
+            Delta::Text("an".into()),
+            Delta::Text("swer".into()),
+        ]
+    );
+    assert_eq!(
+        reply.raw().unwrap().response["choices"][0]["message"],
+        json!({
+            "role":"assistant","content":[
+                {"type":"thinking","thinking":[{"type":"text","text":"aβc"}]},
+                {"type":"text","text":"answer"}
+            ]
+        })
+    );
+    for (provider, limit) in [("mistral", cap - 1), ("openai", cap), ("", cap)] {
+        assert_eq!(
+            read_route(provider, &body, limit, |_| {}).unwrap_err().code,
+            ErrorCode::MalformedResponse
+        );
+    }
+}
+
+#[test]
+fn mistral_thinking_before_a_tool_round_replays_with_results() {
+    use runvil_providers::{Dialect, encode_for_provider};
+    use runvil_types::{InferenceOptions, InferenceRequest, ModelId, ToolResult};
+
+    let content = json!([{"type":"thinking","thinking":[{"type":"text","text":"look up"}]}]);
+    let body = sse_body(&[
+        json!({"choices":[{"index":0,"delta":{"content":content}}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+            "index":0,"id":"abcdef123","type":"function","function":{"name":"lookup","arguments":"{"}
+        }]}}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+            "index":0,"function":{"arguments":"}"}
+        }]},"finish_reason":"tool_calls"}]}),
+    ]);
+    let reply = read_route("mistral", &body, 4096, |_| {}).unwrap();
+    assert_eq!(reply.visible_text(), "");
+    assert_eq!(reply.stop_reason(), &StopReason::ToolCalls);
+    let result = ToolResult::text(reply.pending_calls()[0], "found");
+    let request = InferenceRequest::new(
+        ModelId::new("alias", "mistral-large-4-0").unwrap(),
+        reply.exchange(vec![result]).unwrap(),
+        vec![],
+        InferenceOptions::default(),
+    )
+    .unwrap();
+    let encoded = encode_for_provider("mistral", Dialect::OpenAi, &request).unwrap();
+    assert_eq!(
+        encoded["messages"],
+        json!([
+            {"role":"assistant","content":content,"tool_calls":[{
+                "id":"abcdef123","type":"function","function":{"name":"lookup","arguments":"{}"}
+            }]},
+            {"role":"tool","tool_call_id":"abcdef123","content":"found"}
+        ])
+    );
+    let truncated = body.replace(
+        "\"finish_reason\":\"tool_calls\"",
+        "\"finish_reason\":\"length\"",
+    );
+    assert_eq!(
+        read_route("mistral", &truncated, 4096, |_| {})
+            .unwrap_err()
+            .code,
+        ErrorCode::MalformedResponse
+    );
+}
+
+#[test]
+fn mistral_closing_signature_survives_an_empty_final_thinking_fragment() {
+    let body = sse_body(&[
+        json!({"choices":[{"index":0,"delta":{"content":[
+            {"type":"thinking","thinking":[{"type":"text","text":"private"}],"closed":false}
+        ]}}]}),
+        json!({"choices":[{"index":0,"delta":{"content":[
+            {"type":"thinking","thinking":[],"closed":true,"signature":"sig"},
+            {"type":"text","text":"public"}
+        ]},"finish_reason":"stop"}]}),
+    ]);
+    let reply = read_route("mistral", &body, 4096, |_| {}).unwrap();
+    assert_eq!(reply.visible_text(), "public");
+    let data = reply.output()[0].blocks[0].replay.as_ref().unwrap();
+    assert_eq!(data.payload, json!({"signature":"sig","closed":true}));
+    let oversized = body.replace("\"sig\"", &format!("\"{}\"", "x".repeat(1024 * 1024)));
+    assert_eq!(
+        read_route("mistral", &oversized, oversized.len() as u64, |_| {})
+            .unwrap_err()
+            .code,
+        ErrorCode::MalformedResponse
+    );
+}
+
+#[test]
+fn mistral_rejects_malformed_chunks_and_thought_only_replies() {
+    for (chunk, code) in [
+        (
+            json!({"type":"thinking","thinking":[{"type":"text","text":"private"}]}),
+            ErrorCode::EmptyReply,
+        ),
+        (
+            json!({"type":"thinking","thinking":"private"}),
+            ErrorCode::MalformedResponse,
+        ),
+        (
+            json!({"type":"thinking","thinking":[{"type":"image","text":"x"}]}),
+            ErrorCode::MalformedResponse,
+        ),
+        (
+            json!({"type":"text","text":4}),
+            ErrorCode::MalformedResponse,
+        ),
+        (
+            json!({"type":"other","text":"private"}),
+            ErrorCode::MalformedResponse,
+        ),
+    ] {
+        let body = sse_body(&[
+            json!({"choices":[{"index":0,"delta":{"content":[chunk]},"finish_reason":"stop"}]}),
+        ]);
+        let error = read_route("mistral", &body, 4096, |_| {}).unwrap_err();
+        assert_eq!(error.code, code);
+        assert!(!error.to_string().contains("private"));
+    }
+}
+
 #[test]
 fn read_body_capped_refuses_an_advertised_oversize_length_before_reading() {
     let mut source = Canned::of(&["never read"]);

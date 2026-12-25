@@ -20,7 +20,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use runvil_engine_types::metrics::Usage;
-use runvil_types::{BlockKind, Message, ModelBinding, ResultPart, Role};
+use runvil_types::{BlockKind, Message, ModelBinding, ModelInfo, ResultPart, Role};
 use serde_json::json;
 
 #[cfg(test)]
@@ -62,19 +62,10 @@ pub(crate) const CHARS_PER_TOKEN: u64 = 4;
 /// tool-call envelope a serialized message adds beyond its text.
 pub(crate) const MESSAGE_OVERHEAD_TOKENS: u64 = 4;
 
-/// The default output reserve never exceeds this many tokens when
-/// `max_output` is unknown.
-const DEFAULT_RESERVE_CAP: u32 = 8192;
-
-/// The default output reserve when `max_output` is known on the model catalog
-/// entry never exceeds this many tokens.
-const MAX_OUTPUT_RESERVE_CAP: u32 = 20_000;
-
-/// Context windows at or below this token count use the small-window tier.
+/// Input allowances at or below this token count use the small-window tier.
 const SMALL_WINDOW_MAX_TOKENS: u32 = 32_768;
 
-/// Soft proactive compaction threshold as a percentage of usable input
-/// (`context - reserve`).
+/// Soft proactive compaction threshold as a percentage of usable input.
 const NEAR_LIMIT_PERCENT: u64 = 85;
 
 /// Target post-rewrite usage as a percentage of usable input for a
@@ -152,44 +143,17 @@ pub(crate) fn exhaustion_detail(reason: &str) -> &str {
     }
 }
 
-/// The tokens the precheck keeps free in the window for the model's reply.
-///
-/// This is the binding's `max_tokens` when it sets one, otherwise one
-/// eighth of the window capped at 8,192 tokens. Either way it never
-/// exceeds half the window: nothing checks `max_tokens` against the
-/// window, so without the cap a `max_tokens` at or above the window would
-/// refuse every request, an empty one included. The provider's own
-/// overflow reply is the backstop for a request the cap lets through.
+/// The reply reserve for this deployment, estimated only when the provider
+/// chooses the output cap. Use [`ModelInfo::input_limit`] for the precheck.
 #[must_use]
-pub fn output_reserve(context: NonZeroU32, max_tokens: Option<NonZeroU32>) -> u32 {
-    binding_output_reserve(context, max_tokens, None)
+pub fn output_reserve(info: &ModelInfo, max_tokens: Option<NonZeroU32>) -> u32 {
+    info.output_reserve(max_tokens)
 }
 
-/// The tokens kept free in `context` for the model's reply when the catalog's
-/// `max_output` limit is also known.
-///
-/// When `max_tokens` is set on the binding, it is clamped to `max_output`
-/// when `max_output` is present. When `max_tokens` is absent and `max_output`
-/// is present, the reserve is `max_output` capped at `20,000` tokens (and at
-/// `max(window / 4, 8_192)`). In every case the reserve never exceeds half
-/// the window.
+/// The reply reserve for the selected handle.
 #[must_use]
-pub fn binding_output_reserve(
-    context: NonZeroU32,
-    max_tokens: Option<NonZeroU32>,
-    max_output: Option<NonZeroU32>,
-) -> u32 {
-    let window = context.get();
-    let wanted = match (max_tokens, max_output) {
-        (Some(cap), Some(limit)) => cap.get().min(limit.get()),
-        (Some(cap), None) => cap.get(),
-        (None, Some(limit)) => limit
-            .get()
-            .min((window / 4).max(DEFAULT_RESERVE_CAP))
-            .min(MAX_OUTPUT_RESERVE_CAP),
-        (None, None) => (window / 8).min(DEFAULT_RESERVE_CAP),
-    };
-    wanted.min(window / 2)
+pub fn binding_output_reserve(binding: &ModelBinding) -> u32 {
+    output_reserve(&binding.render_info(), binding.invocation().max_tokens)
 }
 
 /// Context-window tier for selecting compaction parameters.
@@ -204,53 +168,39 @@ pub(crate) enum WindowTier {
 /// Token budget parameters derived from the active model binding.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct CompactionBudget {
-    /// The model's context window in tokens, when known.
-    pub(crate) context: Option<NonZeroU32>,
-    /// Tokens reserved for the model's output reply.
-    pub(crate) reserve: u32,
+    /// Net of any shared reply reserve and separate input cap.
+    input_limit: Option<u32>,
 }
 
 impl CompactionBudget {
-    /// Builds a budget from an optional `context` window and output `reserve`.
+    /// Builds a budget from the deployment's usable input allowance.
     #[must_use]
-    pub(crate) const fn new(context: Option<NonZeroU32>, reserve: u32) -> Self {
-        Self { context, reserve }
+    pub(crate) const fn new(input_limit: Option<u32>) -> Self {
+        Self { input_limit }
     }
 
     /// Resolves a compaction budget from an optional [`ModelBinding`].
     #[must_use]
     pub(crate) fn from_binding(binding: Option<&ModelBinding>) -> Self {
-        let Some(binding) = binding else {
-            return Self::default();
-        };
-        let Some(context) = binding.context() else {
-            return Self::default();
-        };
-        let reserve = binding_output_reserve(
-            context,
-            binding.invocation().max_tokens,
-            binding.max_output(),
-        );
-        Self {
-            context: Some(context),
-            reserve,
-        }
+        Self::new(binding.and_then(|model| {
+            model
+                .render_info()
+                .input_limit(model.invocation().max_tokens)
+        }))
     }
 
-    /// The usable input token capacity (`context - reserve`), when `context`
-    /// is known.
+    /// The usable input token capacity, when known.
     #[must_use]
     pub(crate) fn usable_input(self) -> Option<u64> {
-        self.context
-            .map(|ctx| u64::from(ctx.get()).saturating_sub(u64::from(self.reserve)))
+        self.input_limit.map(u64::from)
     }
 
     /// Returns the window tier (`Small` for `<= 32,768` tokens, `Large`
     /// otherwise).
     #[must_use]
     pub(crate) const fn tier(self) -> WindowTier {
-        match self.context {
-            Some(ctx) if ctx.get() <= SMALL_WINDOW_MAX_TOKENS => WindowTier::Small,
+        match self.input_limit {
+            Some(limit) if limit <= SMALL_WINDOW_MAX_TOKENS => WindowTier::Small,
             _ => WindowTier::Large,
         }
     }
@@ -288,6 +238,8 @@ impl UsageAnchor {
         if !replayed_reasoning {
             completion = completion.saturating_sub(u64::from(usage.reasoning_tokens.unwrap_or(0)));
         }
+        // Prompt usage already includes cache reads. They save billing or
+        // rate-limit capacity, not space in the conversation.
         let tokens = u64::from(usage.prompt_tokens) + completion;
         sent.extend_from_slice(reply);
         UsageAnchor {
@@ -312,60 +264,54 @@ impl UsageAnchor {
     }
 }
 
-/// The pre-dispatch context precheck: count the request's prompt tokens
-/// from the projected wire messages and refuse the dispatch when the count
-/// plus the `reserve` kept for the reply exceeds the model's context
-/// window. A count plus reserve equal to the window passes.
+/// Check projected messages against [`ModelInfo::input_limit`], which
+/// already accounts for the reply. An exact fit passes.
 ///
 /// # Errors
-/// Returns [`OverflowReason::Precheck`] when the count plus the reserve
-/// exceeds the window.
+/// Returns [`OverflowReason::Precheck`] when the count exceeds the allowance.
 pub fn precheck(
     messages: &[Message],
-    context: NonZeroU32,
-    reserve: u32,
+    input_limit: u32,
     anchor: Option<&UsageAnchor>,
 ) -> std::result::Result<(), OverflowReason> {
     let count = anchor
         .and_then(|anchor| anchor.count(messages))
         .unwrap_or_else(|| estimate_tokens(messages));
-    if count.saturating_add(u64::from(reserve)) > u64::from(context.get()) {
+    if count > u64::from(input_limit) {
         return Err(OverflowReason::Precheck);
     }
     Ok(())
 }
 
 /// Checks whether a request that passed [`precheck`] has crossed the soft
-/// `85%` threshold of usable input (`context - reserve`) and holds
+/// `85%` threshold of usable input and holds
 /// compactable history (either a deterministic `CompactionPlan::Rewrite` or
 /// at least `512` estimated tokens of summarizable records).
 #[must_use]
 pub fn near_limit(
     list: &MessageList,
     messages: &[Message],
-    context: NonZeroU32,
-    reserve: u32,
+    input_limit: u32,
     anchor: Option<&UsageAnchor>,
 ) -> bool {
-    near_limit_records(&list.records_shared(), messages, context, reserve, anchor)
+    near_limit_records(&list.records_shared(), messages, input_limit, anchor)
 }
 
 #[must_use]
 pub(crate) fn near_limit_records(
     records: &[Arc<MessageRecord>],
     messages: &[Message],
-    context: NonZeroU32,
-    reserve: u32,
+    input_limit: u32,
     anchor: Option<&UsageAnchor>,
 ) -> bool {
-    let usable = u64::from(context.get()).saturating_sub(u64::from(reserve));
+    let usable = u64::from(input_limit);
     let count = anchor
         .and_then(|anchor| anchor.count(messages))
         .unwrap_or_else(|| estimate_tokens(messages));
     if count.saturating_mul(100) <= usable.saturating_mul(NEAR_LIMIT_PERCENT) {
         return false;
     }
-    let budget = CompactionBudget::new(Some(context), reserve);
+    let budget = CompactionBudget::new(Some(input_limit));
     match plan_compaction_with_budget(records, budget) {
         CompactionPlan::Unchanged => false,
         CompactionPlan::Rewrite(_) => true,
@@ -637,14 +583,16 @@ pub(crate) fn compact_small_window(
         .sum();
     let standing = prompt::extract_standing_instructions(&partitioned.summarizable, 600);
     let prompt_budget = prompt::summary_prompt_budget(budget);
-    let prompt = prompt::build_handover_prompt(
+    let Some(prompt) = prompt::build_handover_prompt(
         &partitioned.summarizable,
         prompt_budget,
         Some(prompt::SummaryProfile::Compact),
         partitioned.previous_summary.as_deref(),
         standing.as_deref(),
         None,
-    );
+    ) else {
+        return CompactionPlan::Unchanged;
+    };
     CompactionPlan::Summarize(SummaryPlan {
         prompt,
         summarizable_tokens,
@@ -698,15 +646,17 @@ pub(crate) fn compact_large_window(
         .sum();
     let files = prompt::extract_file_activity(&partitioned.summarizable);
     let prompt_budget = prompt::summary_prompt_budget(budget);
-    let profile = budget.context.map(|_| prompt::SummaryProfile::Detailed);
-    let prompt = prompt::build_handover_prompt(
+    let profile = budget.input_limit.map(|_| prompt::SummaryProfile::Detailed);
+    let Some(prompt) = prompt::build_handover_prompt(
         &partitioned.summarizable,
         prompt_budget,
         profile,
         partitioned.previous_summary.as_deref(),
         None,
         files.as_deref(),
-    );
+    ) else {
+        return CompactionPlan::Unchanged;
+    };
     CompactionPlan::Summarize(SummaryPlan {
         prompt,
         summarizable_tokens,

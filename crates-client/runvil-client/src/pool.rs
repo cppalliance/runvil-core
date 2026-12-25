@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::pacer::TokenRatePacer;
-use crate::{DirectClient, Endpoint, Error, ModelId};
+use crate::{DirectClient, Endpoint, Error, ModelInfo};
 
 /// Shared connections and rate limits for independently configured brokers.
 ///
@@ -77,12 +77,22 @@ impl BrokerPool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    pub(crate) fn client(&self, endpoint: Endpoint, model: &str) -> Result<DirectClient, Error> {
-        let id = ModelId::new(endpoint.id(), model)?;
+    #[cfg(test)]
+    fn client(&self, endpoint: Endpoint, model: &str) -> Result<DirectClient, Error> {
+        let id = crate::ModelId::new(endpoint.id(), model)?;
+        let info = crate::direct::local_info(&endpoint, id);
+        self.client_for(endpoint, info)
+    }
+
+    pub(crate) fn client_for(
+        &self,
+        endpoint: Endpoint,
+        info: ModelInfo,
+    ) -> Result<DirectClient, Error> {
         let quota = Quota::for_endpoint(&endpoint)?;
         let http = self.inner.http.get_or_init(Client::new).clone();
         let pacer = self.pacer(quota);
-        Ok(DirectClient::with_transport(endpoint, id, http, pacer))
+        Ok(DirectClient::with_transport(endpoint, info, http, pacer))
     }
 
     fn pacer(&self, quota: Quota) -> Arc<TokenRatePacer> {

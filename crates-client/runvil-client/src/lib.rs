@@ -39,6 +39,34 @@
 //! [`Endpoint`]. Each endpoint has an ID for routing, a shared [`ProviderSpec`]
 //! for its name and [`Dialect`], a [`BaseUrl`] and an optional [`SecretString`].
 //! [`BrokerPool`] shares HTTP connections and quota state across direct brokers.
+//! Local catalogs start with exact provider profiles. To use live deployment
+//! facts, pass the matching [`DirectClient::fetch_models`] entry to
+//! [`DirectClient::with_model_info`] or [`BrokerConfig::with_model_info`].
+//! A plain request also works on an unknown model. An explicit reasoning
+//! selection requires verified support.
+//!
+//! ```text
+//! let info = client.model_info();
+//! let request = InferenceRequest::prompt(info.id().clone(), "Review this change.")
+//!     .with_options(InferenceOptions::default().with_effort(Effort::Highest))
+//!     .resolve_for(info)?;
+//! let reply = client.infer(request, None).await?;
+//! ```
+//!
+//! For a local model such as an Unsloth deployment, verify the loaded
+//! template's on and off behavior first (see [`Endpoint::validate_model_info`]).
+//! Discovery alone never opts a template in. Install the same snapshot with
+//! [`BrokerConfig::with_model_info`] when configuring multiple models.
+//!
+//! ```text
+//! let mut info = client.model_info().clone();
+//! info.thinking = Some(ThinkingMode::Switchable);
+//! info.controls.verified_template_switch = true;
+//! let client = client.with_model_info(info)?;
+//! let request = InferenceRequest::prompt(client.model_id().clone(), "Summarize this.")
+//!     .with_options(InferenceOptions::default().with_thinking(Thinking::Disabled));
+//! let reply = client.infer(request, None).await?;
+//! ```
 //!
 //! [`Message`] preserves the order of blocks and provider replay data.
 //! [`ToolDefinition`] and [`InferenceOptions`] describe tools and settings.
@@ -65,15 +93,16 @@
 
 pub use runvil_types::{
     ArgumentNames, Block, BlockIndex, BlockKind, BlockType, BoxFuture, CallMetrics, Citation,
-    ClientTiming, Delta, Document, Error, ErrorCode, ErrorFact, EventSink, Executor, Image,
-    InferenceBroker, InferenceEvent, InferenceOptions, InferenceRequest, InferenceResponse,
-    LlamaTimings, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation,
-    ModelKind, ModelRole, ModelSelection, ModelSet, OfflineBroker, ProviderData, RawExchange,
-    ReplyOrigin, ResultPart, Role, Round, RoundId, SourceLoc, StopReason, Temperature, Thinking,
-    ThinkingMode, ToolArguments, ToolCall, ToolDefinition, ToolInfo, ToolResult, Usage,
-    VllmMetrics, classify_http_failure, coordinates, escape_controls, is_alias,
-    make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
-    make_failure_error, make_invalid_parts_error, phrase, place, validate_tool_schema, with_fact,
+    ClientTiming, ContextKind, ControlSupport, Delta, Document, Effort, Error, ErrorCode,
+    ErrorFact, EventSink, Executor, Image, InferenceBroker, InferenceEvent, InferenceOptions,
+    InferenceRequest, InferenceResponse, LlamaTimings, Message, ModelBinding, ModelCatalog,
+    ModelControls, ModelId, ModelInfo, ModelInvocation, ModelKind, ModelRole, ModelSelection,
+    ModelSet, OfflineBroker, ProviderData, RawExchange, ReplyOrigin, ResultPart, Role, Round,
+    RoundId, SourceLoc, StopReason, Temperature, Thinking, ThinkingMode, ThinkingOn, ToolArguments,
+    ToolCall, ToolDefinition, ToolInfo, ToolResult, Usage, VllmMetrics, classify_http_failure,
+    coordinates, escape_controls, is_alias, make_classify_http_failure_error,
+    make_classify_stream_error, make_context_overflow_error, make_failure_error,
+    make_invalid_parts_error, phrase, place, validate_tool_schema, with_fact,
 };
 
 mod broker;

@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, EventSink, InferenceBroker, InferenceRequest,
-    InferenceResponse, ModelCatalog, ModelId, ModelRole, ModelSelection, with_fact,
+    InferenceResponse, ModelCatalog, ModelId, ModelInfo, ModelRole, ModelSelection, with_fact,
 };
 
+use crate::direct::{ModelLimits, local_info, verified_info};
 use crate::{BaseUrl, BrokerPool, DirectClient, Endpoint};
 
 /// Direct endpoints and the models a Host wants to serve. A selector is
@@ -22,6 +23,8 @@ pub struct BrokerConfig {
     model: Option<String>,
     roles: BTreeMap<ModelRole, String>,
     limits: Option<(Duration, NonZeroU64)>,
+    profiles: BTreeMap<ModelId, ModelInfo>,
+    model_limits: BTreeMap<ModelId, ModelLimits>,
 }
 
 impl fmt::Debug for BrokerConfig {
@@ -31,6 +34,8 @@ impl fmt::Debug for BrokerConfig {
             .field("has_selection", &self.model.is_some())
             .field("roles", &self.roles.keys())
             .field("limits", &self.limits)
+            .field("profiles", &self.profiles.len())
+            .field("model_limits", &self.model_limits.len())
             .finish()
     }
 }
@@ -45,6 +50,8 @@ impl BrokerConfig {
             model: None,
             roles: BTreeMap::new(),
             limits: None,
+            profiles: BTreeMap::new(),
+            model_limits: BTreeMap::new(),
         }
     }
 
@@ -59,6 +66,35 @@ impl BrokerConfig {
     #[must_use]
     pub fn with_role(mut self, role: ModelRole, selector: impl Into<String>) -> Self {
         self.roles.insert(role, selector.into());
+        self
+    }
+
+    /// Install a verified deployment snapshot for its exact [`ModelId`].
+    /// A [`DirectClient::fetch_models`] entry already includes pinned facts
+    /// for fields omitted by discovery. A custom snapshot describes the entire
+    /// deployment, including its verified switches and active levels.
+    /// For a local boolean chat template, follow [`DirectClient::with_model_info`].
+    /// [`Broker::new`] checks the template against the selected route.
+    /// Select the route separately with [`Self::with_model`] or [`Self::with_role`].
+    /// Unselected profiles are ignored. Local limits apply last.
+    #[must_use]
+    pub fn with_model_info(mut self, info: ModelInfo) -> Self {
+        self.profiles.insert(info.id().clone(), info);
+        self
+    }
+
+    /// Supply a verified deployment window or lower a known one.
+    /// Use [`Self::resolve_model`] for the exact endpoint and upstream ID.
+    #[must_use]
+    pub fn with_context_window(mut self, id: ModelId, window: NonZeroU32) -> Self {
+        self.model_limits.entry(id).or_default().context = Some(window);
+        self
+    }
+
+    /// Supply a local generation limit or lower a known one.
+    #[must_use]
+    pub fn with_max_output(mut self, id: ModelId, limit: NonZeroU32) -> Self {
+        self.model_limits.entry(id).or_default().output = Some(limit);
         self
     }
 
@@ -205,7 +241,8 @@ impl Broker {
     ///
     /// # Errors
     /// Returns a setup error on an empty selection, invalid endpoint, missing
-    /// remote key or two deployments that would have the same model ID.
+    /// remote key, incompatible template settings or two deployments that
+    /// would have the same model ID.
     pub fn new(config: BrokerConfig) -> Result<Self, Error> {
         Resolved::new(config)?.connect(&BrokerPool::default())
     }
@@ -236,26 +273,48 @@ impl Broker {
 // Resolve all identities before touching shared state. In particular, an
 // unchanged default needs neither a new catalog nor another pool lookup.
 struct Resolved {
-    targets: BTreeMap<ModelId, (String, Endpoint)>,
+    targets: BTreeMap<ModelId, Target>,
     selection: ModelSelection,
     limits: Option<(Duration, NonZeroU64)>,
+}
+
+struct Target {
+    selector: String,
+    endpoint: Endpoint,
+    info: ModelInfo,
 }
 
 impl Resolved {
     fn new(mut config: BrokerConfig) -> Result<Self, Error> {
         let model = config.model.take();
         let roles = std::mem::take(&mut config.roles);
-        let mut targets = BTreeMap::new();
+        let mut targets = BTreeMap::<ModelId, Target>::new();
         let mut register = |selector: String| {
             let (endpoint, id) = config.resolve_model(&selector)?;
-            if let Some((_, previous)) = targets.get(&id) {
-                if previous != &endpoint {
+            if let Some(previous) = targets.get(&id) {
+                if previous.endpoint != endpoint {
                     return Err(conflict(
                         "multiple deployments share the same model identity",
                     ));
                 }
             } else {
-                targets.insert(id.clone(), (selector, endpoint));
+                let mut info = match config.profiles.remove(&id) {
+                    Some(profile) => verified_info(&endpoint, &id, profile)?,
+                    None => local_info(&endpoint, id.clone()),
+                };
+                config
+                    .model_limits
+                    .remove(&id)
+                    .unwrap_or_default()
+                    .apply(&mut info);
+                targets.insert(
+                    id.clone(),
+                    Target {
+                        selector,
+                        endpoint,
+                        info,
+                    },
+                );
             }
             Ok(id)
         };
@@ -285,23 +344,32 @@ impl Resolved {
         self.limits == active.limits
             && self.selection.selected_model == active.selection.selected_model
             && self.selection.role_models == active.selection.role_models
-            && self
-                .targets
-                .iter()
-                .map(|(id, (selector, endpoint))| (selector.as_str(), id, endpoint))
-                .eq(active.routes())
+            && self.targets.len() == active.routes.len()
+            && self.targets.iter().all(|(id, target)| {
+                active.routes.get(id).is_some_and(|route| {
+                    route.selector == target.selector
+                        && route.client.endpoint() == &target.endpoint
+                        && route.client.model_info() == &target.info
+                })
+            })
     }
 
     fn connect(self, pool: &BrokerPool) -> Result<Broker, Error> {
         let mut routes = BTreeMap::new();
         let mut infos = Vec::with_capacity(self.targets.len());
-        for (id, (selector, endpoint)) in self.targets {
-            let mut client = pool.client(endpoint, id.name())?;
+        for (id, target) in self.targets {
+            let mut client = pool.client_for(target.endpoint, target.info)?;
             if let Some((timeout, cap)) = self.limits {
                 client = client.with_request_limits(timeout, cap);
             }
-            infos.push(client.model_info());
-            routes.insert(id, Route { selector, client });
+            infos.push(client.model_info().clone());
+            routes.insert(
+                id,
+                Route {
+                    selector: target.selector,
+                    client,
+                },
+            );
         }
         Ok(Broker {
             pool: pool.clone(),

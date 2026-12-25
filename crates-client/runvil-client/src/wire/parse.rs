@@ -36,7 +36,7 @@ const MAX_DIAGNOSTIC_CHARS: usize = 2000;
 #[derive(Debug)]
 pub(super) enum Span {
     Text(Range<usize>),
-    Reasoning(Range<usize>),
+    Reasoning(Range<usize>, Option<Box<ProviderData>>),
     Refusal(Range<usize>),
     Call,
 }
@@ -199,7 +199,7 @@ pub(super) fn normalize(
     // us where text runs began relative to each other and to the calls.
     if order.is_empty() {
         if !reasoning.trim().is_empty() {
-            order.push(Span::Reasoning(0..reasoning.len()));
+            order.push(Span::Reasoning(0..reasoning.len(), None));
         }
         if !content.is_empty() {
             order.push(Span::Text(0..content.len()));
@@ -214,9 +214,18 @@ pub(super) fn normalize(
     for span in order {
         blocks.push(match span {
             Span::Text(range) => Block::text(&content[range]),
-            Span::Reasoning(range) => Block::new(BlockKind::Reasoning {
-                text: Some(reasoning[range].to_owned()),
-            }),
+            Span::Reasoning(range, replay) => {
+                let mut block = Block::new(BlockKind::Reasoning {
+                    text: Some(reasoning[range].to_owned()),
+                });
+                if let Some(data) = replay {
+                    if data.payload.to_string().len() > 1024 * 1024 {
+                        return Err(Error::malformed("oversized Mistral thinking metadata"));
+                    }
+                    block = block.with_replay(*data);
+                }
+                block
+            }
             Span::Refusal(range) => Block::new(BlockKind::Refusal {
                 text: refusal[range].to_owned(),
             }),

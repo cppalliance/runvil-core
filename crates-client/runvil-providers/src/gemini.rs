@@ -99,12 +99,25 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
     if let Some(value) = options.max_tokens {
         body["generationConfig"]["maxOutputTokens"] = json!(value);
     }
-    if let Some(thinking) = options.thinking {
-        body["generationConfig"]["thinkingConfig"] = match thinking {
-            Thinking::Enabled => json!({"includeThoughts":true}),
-            Thinking::Disabled => json!({"thinkingBudget":0}),
-            Thinking::Adaptive => json!({"thinkingBudget":-1,"includeThoughts":true}),
-        };
+    // includeThoughts requests a summary, not a depth. Mandatory level-based
+    // models can use their active default without a thinkingConfig.
+    let config = match (options.thinking, &options.effort, options.thinking_budget) {
+        (Some(Thinking::Disabled), None, None) => Some(json!({"thinkingBudget":0})),
+        (Some(Thinking::Adaptive), None, None) => Some(json!({"thinkingBudget":-1})),
+        (Some(Thinking::Enabled), None, Some(budget)) => Some(json!({"thinkingBudget":budget})),
+        (Some(Thinking::Enabled | Thinking::Adaptive), Some(level), None) => {
+            Some(json!({"thinkingLevel":level.as_str().to_ascii_uppercase()}))
+        }
+        (None | Some(Thinking::Enabled), None, None) => None,
+        _ => {
+            return Err(Error::setup(
+                "conflicting_settings",
+                "Gemini accepts one thinking level or budget, or thinking off",
+            ));
+        }
+    };
+    if let Some(config) = config {
+        body["generationConfig"]["thinkingConfig"] = config;
     }
     if !req.tools().is_empty() {
         let declarations: Vec<_> = req.tools().iter().map(|tool| json!({

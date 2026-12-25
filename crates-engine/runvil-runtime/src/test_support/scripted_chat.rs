@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
 use runvil_engine_types::metrics::CallMetrics;
 use runvil_types::{
-    Block, BlockKind, InferenceOptions, InferenceResponse, Message, ModelBinding, ModelId, Role,
-    StopReason, ToolCall, ToolInfo, phrase,
+    Block, BlockKind, InferenceOptions, InferenceResponse, Message, ModelBinding, ModelId,
+    ModelInvocation, Role, StopReason, ToolCall, ToolInfo, phrase,
 };
 use serde_json::Value;
 
@@ -209,6 +209,8 @@ pub(crate) struct ScriptedCall {
     pub(crate) messages: Vec<Message>,
     /// The tools the round advertised, in order.
     pub(crate) tools: Vec<Arc<ToolInfo>>,
+    /// The settings selected before resolving relative effort or defaults.
+    pub(crate) requested: ModelInvocation,
     /// The options the round ran under.
     pub(crate) options: InferenceOptions,
     /// The exact model selected by the binding.
@@ -369,7 +371,8 @@ impl ScriptedChat {
     /// completion or the failure.
     ///
     /// # Errors
-    /// Returns the scripted failure, the `EmptyReply` failure for an empty
+    /// Rejects invalid settings before counting a call. Returns the scripted
+    /// failure, the `EmptyReply` failure for an empty
     /// text reply, and the `InvalidParts` failure for a tool call the
     /// validating constructors refuse.
     ///
@@ -382,13 +385,15 @@ impl ScriptedChat {
         tools: &[Arc<ToolInfo>],
         binding: &ModelBinding,
     ) -> Result<InferenceResponse, Error> {
+        let options = binding.effective_options(!tools.is_empty())?;
         let index = {
             let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
             let index = requests.len();
             requests.push(ScriptedCall {
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
-                options: binding.invocation().into(),
+                requested: binding.invocation().clone(),
+                options,
                 model: binding.id().clone(),
             });
             index

@@ -26,6 +26,7 @@ mod endpoint;
 mod gemini;
 mod gemini_reply;
 mod openai;
+mod profiles;
 mod replay;
 mod sse;
 #[cfg(test)]
@@ -37,8 +38,9 @@ pub use self::catalog::{
 };
 pub use self::endpoint::{BaseUrl, Endpoint, SecretString};
 pub use self::gemini::address as gemini_address;
+pub use self::profiles::apply_profile;
 pub use self::sse::{
     SseEvent, SseSplitter, data as sse_data, ends_event as ends_sse_event, lines as sse_lines,
     lines_inclusive as sse_lines_inclusive,
 };
-pub use self::translate::{NativeStream, decode_reply, encode_request};
+pub use self::translate::{NativeStream, decode_reply, encode_for_provider, encode_request};
