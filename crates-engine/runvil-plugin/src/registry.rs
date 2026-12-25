@@ -19,13 +19,13 @@ mod tests;
 /// with its Pack id and its factory, or the reason it was inserted
 /// unavailable. It holds one Pack per Pack id, whatever the vendor.
 ///
-/// The build of a Host owns the registry; a Plugin only inserts its
+/// The Plugin set builder owns the registry; a Rust Plugin inserts its
 /// Packs into it, by calling [`insert`](PackRegistry::insert),
 /// [`insert_with`](PackRegistry::insert_with) or
 /// [`insert_unavailable`](PackRegistry::insert_unavailable) from its
-/// `install` function. The build makes the registry with
-/// [`new`](PackRegistry::new), which starts empty, and lends it to each
-/// Plugin the Host named. Then it reads the registry
+/// `install` function. At build time the builder makes an empty registry
+/// with [`new`](PackRegistry::new) and lends it to each installer in
+/// order. Then it reads the registry
 /// through [`into_entries`](PackRegistry::into_entries), keeps
 /// each Pack's factory, and adds the built-in Packs `runvil/subagents`
 /// and `runvil/user`, which the Harness makes itself. So the registry
@@ -178,8 +178,7 @@ impl PackRegistry {
     }
 
     /// Every Pack the registry holds, with its Pack id and its factory,
-    /// or the reason it was inserted unavailable, in FQN order: what a
-    /// Host builds its Packs from.
+    /// or the reason it was inserted unavailable, in FQN order.
     pub fn into_entries(
         self,
     ) -> impl Iterator<Item = (PackDescriptor, PackId, Result<Arc<dyn PackFactory>, Error>)> {

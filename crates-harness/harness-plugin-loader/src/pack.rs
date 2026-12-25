@@ -9,10 +9,10 @@ use std::mem;
 use std::ptr;
 use std::sync::Arc;
 
-use runvil_plugin::detail::{NativePrelude, pack_id};
+use runvil_plugin::detail::{native_prelude, pack_id};
 use runvil_plugin::{
-    BoxFuture, Error, ErrorCode, ModelInfo, Pack, PackFactory, PackId, RenderContext, ThinkingMode,
-    ToolContext, ToolId, ToolInfo, ToolOutput,
+    BoxFuture, Error, ErrorCode, ModelInfo, NativePrelude, Pack, PackFactory, PackId,
+    RenderContext, ThinkingMode, ToolContext, ToolId, ToolInfo, ToolOutput,
 };
 use runvil_plugin_sys::{
     RV_ERR_UNSUPPORTED, RV_MAX_HELP, RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK,
@@ -202,11 +202,11 @@ impl Pack for EntryPack {
         Box::pin(std::future::ready(self.send_render(&cx, offered)))
     }
 
-    fn native_prelude(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+    fn native_prelude(&self) -> Option<NativePrelude> {
         let handle = Arc::clone(&self.handle);
-        Some(Arc::new(NativePrelude::new(move |host, env, pack_id| {
+        Some(native_prelude(move |host, env, pack_id| {
             crate::lua::open_prelude(&handle, host, env, pack_id)
-        })))
+        }))
     }
 }
 

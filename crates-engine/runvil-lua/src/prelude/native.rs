@@ -1693,7 +1693,7 @@ mod tests {
     use runvil_engine_types::packs::{PackId, Prelude};
 
     use super::{LuaKind, LuaStatus, LuaValue, UserdataSpec};
-    use crate::prelude::{NativePrelude, install_preludes};
+    use crate::prelude::{attach_native, install_preludes, native_prelude};
     use crate::test_vm::TestVm;
 
     struct DropCounter(Arc<AtomicUsize>);
@@ -1708,7 +1708,7 @@ mod tests {
     fn native_prelude_installs_table_functions_userdata_and_runs_before_lua_prelude() {
         let drops = Arc::new(AtomicUsize::new(0));
         let drops_for_open = Arc::clone(&drops);
-        let native = NativePrelude::new(move |cx, env, pack_id| {
+        let native = native_prelude(move |cx, env, pack_id| {
             let tbl = cx.new_table(0, 2, 0).map_err(|_| "new_table".to_owned())?;
             let id_str = cx
                 .new_string(pack_id.to_string().as_bytes())
@@ -1796,10 +1796,13 @@ mod tests {
             Ok(())
         });
 
-        let prelude = native.attach(Prelude::new(
-            PackId::parse("kit").expect("valid Pack id"),
-            "kit.wrapped = kit.id .. '-lua'",
-        ));
+        let prelude = attach_native(
+            Prelude::new(
+                PackId::parse("kit").expect("valid Pack id"),
+                "kit.wrapped = kit.id .. '-lua'",
+            ),
+            native,
+        );
         let vm = TestVm::new().build();
         install_preludes(vm.lua(), &[prelude]).expect("hybrid prelude installs");
         let out: String = vm.eval(
@@ -1828,7 +1831,7 @@ mod tests {
 
     #[test]
     fn arena_mark_and_release_to_invalidate_released_handles_and_iteration_is_deterministic() {
-        let native = NativePrelude::new(|cx, env, _pack| {
+        let native = native_prelude(|cx, env, _pack| {
             let mark = cx.mark().map_err(|_| "mark".to_owned())?;
             let temp = cx.new_string(b"temp").map_err(|_| "temp".to_owned())?;
             assert_eq!(cx.release_to(mark), LuaStatus::Ok);
@@ -1872,7 +1875,7 @@ mod tests {
             );
             Ok(())
         });
-        let prelude = native.attach(Prelude::new(PackId::parse("walk").unwrap(), ""));
+        let prelude = attach_native(Prelude::new(PackId::parse("walk").unwrap(), ""), native);
         let vm = TestVm::new().build();
         install_preludes(vm.lua(), &[prelude]).expect("prelude installs");
         let walked: bool = vm.eval("assert(k == json.null); return walked");

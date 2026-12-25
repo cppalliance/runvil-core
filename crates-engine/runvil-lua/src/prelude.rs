@@ -56,24 +56,22 @@ impl fmt::Debug for NativePrelude {
     }
 }
 
-impl NativePrelude {
-    /// Wraps `open` as a [`NativePrelude`] opener.
-    #[must_use]
-    pub fn new<F>(open: F) -> NativePrelude
-    where
-        F: Fn(&mut LuaHost<'_>, LuaValue, &PackId) -> std::result::Result<(), String>
-            + Send
-            + Sync
-            + 'static,
-    {
-        NativePrelude(Arc::new(open))
-    }
+/// Wraps the loader's callback without exposing Lua types on the opener.
+#[must_use]
+pub fn native_prelude<F>(open: F) -> NativePrelude
+where
+    F: Fn(&mut LuaHost<'_>, LuaValue, &PackId) -> std::result::Result<(), String>
+        + Send
+        + Sync
+        + 'static,
+{
+    NativePrelude(Arc::new(open))
+}
 
-    /// Attaches this native prelude opener to `prelude`.
-    #[must_use]
-    pub fn attach(self, prelude: Prelude) -> Prelude {
-        pack_detail::with_native(prelude, Arc::new(self))
-    }
+/// Erase only at the boundary with the Lua-independent Engine types.
+#[must_use]
+pub fn attach_native(prelude: Prelude, native: NativePrelude) -> Prelude {
+    pack_detail::with_native(prelude, Arc::new(native))
 }
 
 /// The `_G` names a prelude's environment reads, as bound when it installs.
@@ -129,15 +127,19 @@ pub fn install_preludes(lua: &Lua, preludes: &[Prelude]) -> Result<()> {
             env.set_metatable(Some(metatable))
                 .map_err(error::make_lua_error)?;
 
-            if let Some(any_native) = pack_detail::native(prelude)
-                && let Some(native) = any_native.downcast_ref::<NativePrelude>()
-            {
-                let opener = Arc::clone(&native.0);
-                LuaHost::run_open(lua, &env, |cx, env_val| opener(cx, env_val, pack))
+            let native = pack_detail::native(prelude);
+            if let Some(erased) = native {
+                let opener = erased.downcast_ref::<NativePrelude>().ok_or_else(|| {
+                    Error::from_text(
+                        ErrorCode::Internal,
+                        format!("Pack `{pack}`: invalid native opener"),
+                    )
+                })?;
+                LuaHost::run_open(lua, &env, |cx, env_val| (opener.0)(cx, env_val, pack))
                     .map_err(|err| make_native_failure_error(pack, err))?;
             }
 
-            if !prelude.source().is_empty() || pack_detail::native(prelude).is_none() {
+            if !prelude.source().is_empty() || native.is_none() {
                 lua.load(prelude.source())
                     .set_name(format!("@pack:{pack}"))
                     .set_mode(ChunkMode::Text)

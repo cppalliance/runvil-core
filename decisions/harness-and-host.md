@@ -94,6 +94,8 @@ The other defaults are an empty in-memory file system in `vfs`, the empty object
 
 `RunSetup::resources` replaces the entire default set for this run, even when the replacement is empty. Journaling uses `RunSetup::history`. `RunSetup::live_services` sets the `prepare_tool` and `prepare_render` hooks independently of model resolution, so a Host can prepare tools even with a ready broker.
 
+The Harness calls `prepare_render` before each live render with only the Packs offered into that render's Static Set or Dynamic Set. Section entries can offer different Packs, so each render needs its own check. Replay supplies recorded renders directly.
+
 `RunSetup::new` takes `Arc<dyn RunRecorder>`, `Arc<dyn InferenceBroker>` and `Arc<dyn Timer>`. The Host chooses when to create a service and which runs share it. It passes `Arc::new(MemoryRecorder::new())` for a fresh recorder or `recorder.clone()` to keep a handle for reading the records after the run. A concrete `Arc` and an `Arc` of the trait both refer to the original service.
 
 The default of `args` is `{}`, which is what a caller sends when it leaves every argument out. A Host that leaves the field alone therefore starts a valid run of every prompt whose arguments are all optional.

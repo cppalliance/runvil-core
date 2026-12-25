@@ -40,6 +40,17 @@ fn prelude(pack: &str, source: &str) -> Prelude {
     Prelude::new(PackId::parse(pack).expect("a valid Pack id"), source)
 }
 
+#[test]
+fn an_invalid_internal_opener_fails_before_lua_runs() {
+    let broken = runvil_engine_types::packs::detail::with_native(
+        prelude("kit", "error('Lua ran')"),
+        std::sync::Arc::new(()),
+    );
+    let error = install_preludes(section_vm().lua(), &[broken]).unwrap_err();
+    assert_eq!(error.code, runvil_engine_types::error::ErrorCode::Internal);
+    assert!(error.message.contains("kit"));
+}
+
 /// Installs `preludes` and returns the failure's message.
 fn install_failure(vm: &SectionVm, preludes: &[Prelude]) -> String {
     install_preludes(vm.lua(), preludes)

@@ -62,10 +62,10 @@ pub trait ToolFiles: Send + Sync {
 /// files, move them into a spawned task or thread, or keep them past the
 /// call.
 ///
-/// What a Pack needs from its Host reaches it another way. The Plugin's
-/// `install` takes it as arguments and keeps it in the Pack's
-/// [`PackFactory`](crate::PackFactory), which hands it to each run's
-/// instance it makes at [`new_pack`](crate::PackFactory::new_pack).
+/// A Rust Plugin takes shared inputs at `install` when the builder builds
+/// the Plugin set. Its [`PackFactory`](crate::PackFactory) supplies them
+/// to each instance. The Harness reads C resources at the start of each
+/// live tool call and lends that snapshot to every step of the call.
 pub struct ToolContext<'a> {
     tool: &'a ToolId,
     origin: &'a ToolCallOrigin,
@@ -137,10 +137,8 @@ impl<'a> ToolContext<'a> {
 ///
 /// A section entry is one execution of a section: re-entering a section,
 /// a fanout arm, a task, and a child started with `call` are each their
-/// own entry. The context holds plain data only, free of Rust-only
-/// handles, so a later C verb can pass it serialized. The Harness builds
-/// it with [`RenderContext::new`], and later facts join as fields without
-/// breaking existing Packs.
+/// own entry. The Harness passes these facts as plain data to a C
+/// Plugin through `RV_PACK_RENDER`.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct RenderContext<'a> {

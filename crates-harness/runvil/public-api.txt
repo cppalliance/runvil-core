@@ -132,6 +132,7 @@ auto runvil::model::ToolResult: Freeze, RefUnwindSafe, Send, Sync, Unpin, Unwind
 auto runvil::packs::GlobalName: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::packs::PackId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil::plugin::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil::plugin::PackDescriptor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
@@ -270,6 +271,7 @@ derives runvil::model::ToolResult: Clone, Debug, Deserialize, Eq, PartialEq, Ser
 derives runvil::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil::packs::PackId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil::plugin::NativePrelude: Clone, Debug
 derives runvil::plugin::PackDescriptor: Clone, Debug
 derives runvil::plugin::PackInfo: Clone, Copy, Debug
 derives runvil::plugin::PackRegistry: Debug, Default
@@ -785,7 +787,7 @@ pub fn runvil::packs::PackId::parse(name: &str) -> core::result::Result<runvil::
 pub fn runvil::packs::PackRef::id(&self) -> &runvil::packs::PackId
 pub fn runvil::packs::PackRef::vendor(&self) -> &str
 pub fn runvil::plugin::Pack::call<'a>(&'a self, cx: runvil::plugin::ToolContext<'a>, args: serde_json::value::Value) -> runvil::BoxFuture<'a, core::result::Result<runvil::ToolOutput, runvil::Error>>
-pub fn runvil::plugin::Pack::native_prelude(&self) -> core::option::Option<alloc::sync::Arc<dyn core::any::Any + core::marker::Send + core::marker::Sync>> { .. }
+pub fn runvil::plugin::Pack::native_prelude(&self) -> core::option::Option<runvil::plugin::NativePrelude> { .. }
 pub fn runvil::plugin::Pack::ready(&self) -> runvil::BoxFuture<'_, core::result::Result<(), runvil::Error>> { .. }
 pub fn runvil::plugin::Pack::render<'a>(&'a self, _cx: runvil::plugin::RenderContext<'a>, offered: alloc::vec::Vec<runvil::ToolInfo>) -> runvil::BoxFuture<'a, core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error>> { .. }
 pub fn runvil::plugin::Pack::tools(&self) -> alloc::vec::Vec<runvil::ToolInfo>
@@ -1778,6 +1780,7 @@ pub struct runvil::model::ToolDefinition { .. }
 pub struct runvil::model::ToolResult { .. }
 pub struct runvil::packs::GlobalName { /* private fields */ }
 pub struct runvil::packs::PackRef { /* private fields */ }
+pub struct runvil::plugin::NativePrelude(/* private fields */)
 pub struct runvil::plugin::PackDescriptor { .. }
 pub struct runvil::plugin::PackRegistry { /* private fields */ }
 pub struct runvil::plugin::ToolContext<'a> { /* private fields */ }

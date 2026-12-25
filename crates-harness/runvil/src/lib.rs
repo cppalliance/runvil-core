@@ -6,7 +6,7 @@
 //! files; and the Plugin contract. Code that steps a run itself, as the
 //! Harness does, takes the Engine's stepping items from `runvil-engine`.
 //!
-//! [`PluginSet::builder`] installs Plugins in order and returns a shared
+//! [`PluginSetBuilder::build`] installs queued Plugins in order and returns a shared
 //! set and disposable [`harness::PluginReport`] values. The set owns the
 //! loaded Plugins and serves [`PluginSet::help`] before a Host attaches.
 //! Each [`HostBuilder::with_plugins`] selects that set for a Host with its
@@ -112,7 +112,8 @@ pub mod harness {
     //! which returns at once and never calls into the Harness.
     //! [`HostResources`] supplies JSON values under `vendor/name` names.
     //! A run can replace the Host defaults through [`crate::RunSetup::resources`].
-    //! Each tool call reads its run's resources when the call starts.
+    //! Each live C tool call reads its run's resources when the call
+    //! starts and receives the same JSON at every step.
 
     pub use harness_plugin_loader::Attachment;
     pub use harness_plugin_loader::HostResources;
@@ -159,11 +160,12 @@ pub mod plugin {
     //! render are lent, the files through which a tool call asks for
     //! file operations among them. A Plugin written against these items
     //! is a function that inserts its Packs into the Host's registry. A
-    //! Host names it with `HostBuilder::with_rust_plugin`, as a function
-    //! that is lent the registry and passes whatever else that Plugin
-    //! takes, as plain arguments. The Plugin crates themselves are the
-    //! Host's own dependencies.
+    //! Host queues it with `HostBuilder::with_rust_plugin` or
+    //! `PluginSetBuilder::with_rust_plugin`. The builder calls it at
+    //! `build` with the registry. The closure supplies the Plugin's
+    //! other arguments.
 
+    pub use runvil_plugin::NativePrelude;
     pub use runvil_plugin::Pack;
     pub use runvil_plugin::PackDescriptor;
     pub use runvil_plugin::PackFactory;

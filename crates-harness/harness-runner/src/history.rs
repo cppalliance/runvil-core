@@ -49,7 +49,8 @@ pub trait LiveServices: Send + Sync {
         Box::pin(async { Err(Error::unavailable()) })
     }
 
-    /// Check the complete set of Packs before the first live render.
+    /// Check each live render before dispatch. `packs` lists only the
+    /// Packs with a nonempty Static Set or Dynamic Set in that render.
     /// This check must be synchronous and free of external effects.
     ///
     /// # Errors

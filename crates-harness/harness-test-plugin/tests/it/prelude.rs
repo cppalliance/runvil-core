@@ -261,9 +261,18 @@ uses:
   - acme/native
 ---
 
-## Only
+## First
 
 ```lua
+assert(native_kit.from_lua == 'native-lua')
+assert(native_kit.box:get() == 99)
+first_vm = true
+```
+
+## Second
+
+```lua
+assert(first_vm == nil)
 assert(native_kit.double(21) == 42)
 assert(native_kit.box:get() == 99)
 assert(native_kit.box(10) == 109)
@@ -299,7 +308,7 @@ return tostring(native_kit.double(21)) .. ':' .. tostring(native_kit.box(10)) ..
     assert_eq!(report.result.expect("run succeeds"), "42:109:native-lua");
     assert_eq!(
         UD_DROPS.load(Ordering::SeqCst),
-        1,
+        2,
         "userdata drop_fn must run once when the section VM tears down"
     );
 }

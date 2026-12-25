@@ -301,7 +301,7 @@ The two crates are separate APIs over one design. The Rust API has abilities tha
 
 When setup starts work, `PackRegistry::insert_with` checks the name and id first. A refusal skips setup. Once the registry accepts the name, it runs setup once and keeps either the shared factory or the reason the Pack is unavailable. Both outcomes reserve the id.
 
-Rust checks the installer's arguments at compile time. The builder freezes the accepted entries when it builds the set, so every Host sharing the set uses the same Rust factories.
+Rust checks the installer's arguments at compile time. `PluginSetBuilder::build` calls each queued installer once and freezes the accepted entries, so every Host sharing the set uses the same Rust factories.
 
 ### Pack listings share text independently of a Plugin's lifetime
 
@@ -371,6 +371,8 @@ A Rust Pack that needs an async runtime uses the Host's. Its Plugin takes the ha
 
 ### A Pack's prelude runs once in each section VM
 
+`Pack::native_prelude` returns an optional, opaque `NativePrelude`. The Harness attaches the opener to the declared Pack's Lua source during preparation. The type keeps unrelated values out of the opener slot and keeps the Lua interface inside the loader and Engine.
+
 For a prompt that declares the Pack, the Engine runs the Pack's prelude in each section VM, before `require` and before the author's code. When a Pack supplies a native opener (such as a contract Pack answering `RV_PACK_OPEN`), the native opener runs first against the prelude environment, and any Lua source prelude then runs in that same environment with the Pack id passed through `...`. The Engine checks the globals the prelude defines for collisions and seals them. A prelude defines each global under a name that is a UTF-8 string and leaves its environment a table that is not weak, and the install fails for a prelude that breaks these rules. Among the shipped Packs, `runvil/urls` populates the `urls` table and `runvil/lexical` populates the `lexical` table through `RV_PACK_OPEN`.
 
 ## 8. The C contract
@@ -429,7 +431,7 @@ The resources are text because a Rust object stays on the Host's side of the con
 
 `PluginSetBuilder` loads libraries with `with_plugin_dir` or `with_plugin_file` and linked C entry points with `with_plugin`. Both follow the same contract. `with_loaded_plugin` reuses a live load in another set. That set applies its own registration order and duplicate checks, so the same Pack id may belong to different Plugins in different sets.
 
-`std`, `bashkit`, `web`, and `urls` are library Plugins. `plugin-mcp` is compiled into the Host and is a kind of its own. It is a Rust `install` function written against `runvil-plugin`, which the Host calls itself, so the contract's calls go to the library Plugins alone. The docs of `runvil-plugin` call that kind a linked Plugin as well. The move of `plugin-mcp` onto the contract is planned work.
+`std`, `bashkit`, `web`, and `urls` are library Plugins. `plugin-mcp` uses a Rust `install` function written against `runvil-plugin`. Its installer supplies shared arguments at build time. Library and linked C Plugins receive the execution's resources at the start of each live tool call.
 
 A Pack from the contract passes each tool through `RvToolInfo` as the JSON text of a unified `ToolInfo` object: required `name`, `description`, and `input_schema`, plus optional `pack`, `wire_name` (starting with an ASCII letter, followed by ASCII letters, digits, `_`, and `-`), `title`, `output_schema`, the four MCP behavior hints (`read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint`), and the five execution flags (`structured_output`, `survives_stop`, `describes_tools`, `model_only_call`, `changes_files`). A Pack may also shape its tools for a model: the contract's render verb lends it the section entry, the model as JSON text, and the tools the section offered as `RvToolInfo` JSON, and it lists the tools the model is shown. A Pack may also supply a Lua source prelude in `RvPackInfo.lua_prelude` and a native opener via `RV_PACK_OPEN` using `RvLua`. `ready`, a configuration at `install`, and a Pack inserted as unavailable exist in the Rust API alone. The contract is still to gain the ones that a shipped Pack uses.
 

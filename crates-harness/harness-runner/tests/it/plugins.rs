@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use harness_runner::recorder::MemoryRecorder;
 use harness_runner::{
-    FindTextPrompt, Harness, HelpScope, Host, HostResources, PluginSet, RunSetup,
+    FindTextPrompt, Harness, HelpScope, Host, HostResources, LiveServices, PluginSet, RunSetup,
 };
 use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt};
 use runvil_plugin::{Pack, PackId, PackInfo};
@@ -213,6 +213,58 @@ async fn execute(host: &Arc<Host>, prompt: &Arc<Prompt>, setup: RunSetup) -> Res
         .await
         .unwrap()
         .result
+}
+
+#[test]
+fn rust_installation_runs_at_build_once_for_the_shared_set() {
+    let installs = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&installs);
+    let builder = PluginSet::builder().with_rust_plugin(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    assert_eq!(installs.load(Ordering::SeqCst), 0);
+    let (set, _) = builder.build();
+    assert_eq!(installs.load(Ordering::SeqCst), 1);
+    let _hosts = [host(&set), host(&set)];
+    assert_eq!(installs.load(Ordering::SeqCst), 1);
+}
+
+#[derive(Default)]
+struct Preparations(Mutex<Vec<Vec<String>>>);
+
+impl LiveServices for Preparations {
+    fn prepare_render(&self, packs: &[PackId]) -> Result<(), Error> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(packs.iter().map(ToString::to_string).collect());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn each_live_render_prepares_only_its_offered_packs() {
+    let counts = trace();
+    let (set, _) = PluginSet::builder()
+        .with_plugin(sdk::entry::<Fixture<false>>)
+        .build();
+    let source = "---\nname: check\ndescription: d\nrunvil: 0\n---\n\n\
+        ## First\n\n```lua\ntools.offer('left')\nmessages:user('first')\nmodels.loop()\n```\n\n\
+        ## Second\n\n```lua\ntools.offer_dynamic('right')\nmessages:user('second')\nmodels.loop()\nreturn 'ok'\n```\n";
+    let seen = Arc::new(Preparations::default());
+    let setup = crate::harness::setup(
+        Arc::new(MemoryRecorder::new()),
+        crate::scripted::ScriptedBroker::replying(),
+    )
+    .live_services(seen.clone());
+    let report = crate::harness::launch(host(&set), source, setup)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(report.result.unwrap(), "ok");
+    assert_eq!(*seen.0.lock().unwrap(), [["left"], ["right"]]);
+    assert_eq!(counts.lock().unwrap().renders, 2);
 }
 
 #[tokio::test]

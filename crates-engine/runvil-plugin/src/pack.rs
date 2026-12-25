@@ -10,7 +10,7 @@ use runvil_engine_types::future::BoxFuture;
 use runvil_engine_types::packs::PackId;
 use runvil_engine_types::tools::{ToolInfo, ToolOutput};
 
-use crate::{RenderContext, ToolContext};
+use crate::{NativePrelude, RenderContext, ToolContext};
 
 /// One run's instance of a Pack: the tools it offers and the calls it
 /// performs.
@@ -77,9 +77,9 @@ pub trait Pack: Send + Sync {
     /// Performs one tool call.
     ///
     /// `cx` names the called tool and lends the call's files and its
-    /// origin. What the call needs from the Host, its factory took at
-    /// `install` and shares with the instance. `args` is the JSON the
-    /// model or the script passed.
+    /// origin. A Rust factory shares its installation arguments with the
+    /// instance. A C tool receives the resources read at the start of
+    /// this call. `args` is the JSON the model or the script passed.
     ///
     /// # Invariants
     ///
@@ -90,9 +90,9 @@ pub trait Pack: Send + Sync {
     ///   the Harness performs it between two polls of the call.
     /// - `call` must not panic. If it does, the Harness answers its effect
     ///   `Dropped` and logs the panic.
-    /// - `call` marks the trust of every output correctly. Output that
-    ///   embeds data an attacker can influence is
-    ///   [`ToolOutput::untrusted`].
+    /// - Choose trust for the caller. [`ToolOutput::untrusted`] opts
+    ///   into wrapping attacker-influenced data. For example, MCP marks
+    ///   server results untrusted for a model and trusted for a script.
     /// - `call` is cancellation-aware. The Harness drops the returned
     ///   future on a stop, when the run ends (a cancel included), and when
     ///   the task that made the call ends early: it is canceled, its owner
@@ -153,8 +153,9 @@ pub trait Pack: Send + Sync {
 
     /// Returns this Pack instance's native prelude opener, when the Pack
     /// defines a native prelude (`RV_PACK_OPEN`). The default returns
-    /// `None`.
-    fn native_prelude(&self) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    /// `None`. The Harness collects the opener once during preparation.
+    /// Each section VM of a declaring prompt invokes it before Lua source.
+    fn native_prelude(&self) -> Option<NativePrelude> {
         None
     }
 }
@@ -259,8 +260,9 @@ pub struct PackInfo {
     /// segments, such as `runvil/web`. The second segment is the Pack id,
     /// which prefixes every tool the Pack offers.
     pub fqn: &'static str,
-    /// Lua run once for each prompt that declares the Pack, as a chunk
-    /// whose `...` is the Pack id; `None` when the Pack has no prelude.
+    /// Lua run once in each section VM of a prompt that declares the Pack.
+    /// The chunk runs after the native opener in the same environment,
+    /// with the Pack id as `...`. `None` omits the Lua chunk.
     pub prelude: Option<&'static str>,
     /// One line saying what the Pack offers, for a Host listing the
     /// Packs its registry holds; empty unless the Plugin crate sets it.
@@ -293,7 +295,7 @@ impl PackInfo {
         }
     }
 
-    /// Sets the Lua run once for each prompt that declares the Pack.
+    /// Sets the Lua run once per section VM for prompts declaring the Pack.
     #[must_use]
     pub const fn prelude(self, prelude: &'static str) -> PackInfo {
         PackInfo {

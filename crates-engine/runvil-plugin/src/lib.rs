@@ -4,7 +4,7 @@
 //! A Pack has a fully qualified name (FQN) such as `runvil/web`. Its
 //! first segment is the vendor, and its Pack id is the second segment,
 //! `web`, which prefixes its tools (`web/fetch`). A Plugin is an entry
-//! point which installs zero or more Packs. A linked Plugin is the
+//! point which installs zero or more Packs. A Rust Plugin is the
 //! `install` function of a Plugin crate (a `plugin-*` crate), which
 //! inserts its Packs into the Host's [`PackRegistry`]. Its signature is
 //! its own: it takes the registry and whatever else its Host hands it,
@@ -24,15 +24,16 @@
 //! point that follows the C contract in the `runvil-plugin-sys` crate: a
 //! dynamic library exports it as `runvil_plugin`, or a Plugin crate links
 //! it in under a name of its own.
-//! The Harness loads these entry points when a Host inserts them, and
-//! inserts each Pack they offer with a factory that reaches the Pack
-//! through its entry point.
+//! The Harness runs queued Rust installers and loads queued C entry
+//! points when it builds the Plugin set. Each live C tool call reads
+//! the execution's resources at its start and keeps that JSON for all
+//! its steps.
 //! Every Host has two built-in Packs, which the Harness makes itself:
 //! `runvil/subagents`, which reserves its id for the Engine's subagent
 //! tools, and `runvil/user`, which a prompt that needs a human declares
 //! and which the Harness makes unavailable to a run with no user.
 //!
-//! The Host owns the [`PackRegistry`]; a Plugin only inserts its Packs into it.
+//! The Plugin set builder owns the [`PackRegistry`] and lends it to installers.
 //! The registry starts empty and holds one Pack per Pack id, so it
 //! refuses a Pack whose Pack id another Pack holds, whatever the vendor
 //! of either, and a Pack that takes the Pack id of a built-in.
@@ -72,7 +73,7 @@
 //!   Pack's [`PackFactory`], and of no other Pack. The instance drops
 //!   when the run ends, so cleanup goes in its `Drop`; there is no
 //!   shutdown hook.
-//! - A linked Plugin takes what its Packs need from the Host as the
+//! - A Rust Plugin takes what its Packs need from the Host as the
 //!   arguments of its `install`. A factory keeps what its instances need
 //!   of them, and a call gets only facts about itself, through its
 //!   [`ToolContext`].
@@ -113,18 +114,16 @@
 //!   run rather than the panic unwinding through the run's setup.
 //! - [`Pack::call`] must not panic. A panicking call's effect is
 //!   answered `Dropped`, and the panic is logged.
-//! - [`Pack::call`] marks the trust of every output correctly: output
-//!   that embeds data an attacker can influence is
-//!   [`ToolOutput::untrusted`].
+//! - [`Pack::call`] chooses trust per caller. [`ToolOutput::untrusted`]
+//!   opts into wrapping attacker-influenced text. A script reads a
+//!   `describes_tools` listing verbatim even when marked untrusted.
 //! - [`Pack::call`] is cancellation-aware: its future may be dropped
 //!   before it finishes, on the occasions its invariants list.
 //! - [`Pack::render`] runs in the effect loop with the rules of
 //!   [`Pack::call`]: it must not block while polled, it must not panic,
 //!   and it is cancellation-aware.
-//! - [`Pack::render`] takes and returns plain data: its
-//!   [`RenderContext`] and its tool lists hold no Rust-only handle, so a
-//!   later C verb can pass them serialized. A fact joins
-//!   [`RenderContext`] only as plain data.
+//! - [`Pack::render`] takes and returns plain data. The C contract
+//!   passes the section entry, model and offered tools to `RV_PACK_RENDER`.
 
 mod context;
 mod pack;
@@ -143,14 +142,14 @@ pub use runvil_engine_types::packs::PackId;
 pub use runvil_engine_types::tools::{
     OutputTrust, ToolCallOrigin, ToolCaller, ToolId, ToolInfo, ToolOutput,
 };
+pub use runvil_lua::NativePrelude;
 pub use runvil_vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOp, VfsOutcome};
 
 /// Pack identities and native prelude types for the Harness.
 pub mod detail {
     pub use crate::registry::{BuiltinPack, pack_id};
-    pub use runvil_engine_types::packs::detail::with_native;
     pub use runvil_lua::{
         LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MAX_LINE_BYTES, MAX_NAME_BYTES,
-        MAX_USER_VALUES, MAX_VALUES, NativeCallback, NativePrelude, UserdataSpec,
+        MAX_USER_VALUES, MAX_VALUES, NativeCallback, UserdataSpec, attach_native, native_prelude,
     };
 }
