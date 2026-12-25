@@ -51,17 +51,27 @@ fn a_raise_during_the_load_and_from_a_later_call_reports_the_library_line() {
             "/lib",
             &[(
                 "function boom()\n  error('later fault')\nend\n\
-                 if fail_now then error('load fault') end",
+                 if fail_now then return error('load fault') end",
                 "section `lib` prologue",
                 40,
             )],
         ),
     )]);
-    let during = failing(&vm, &program("fail_now = true\nrequire '/lib'"));
+    let caller = at(
+        "fail_now = true\nreturn require '/lib'",
+        "section `Main` prologue",
+        30,
+    );
+    let during = failing(&vm, &caller);
     assert!(
         during.starts_with("section `lib` prologue:43: ")
             && during.contains("section `lib` prologue:43: load fault"),
         "a raise during the load must report the library's line 43, got {during}"
+    );
+    assert!(
+        during.contains("section `lib` prologue:43: in")
+            && during.contains("section `Main` prologue:31: in"),
+        "both returning calls keep their own traceback lines: {during}"
     );
     let later = failing(&vm, &program("fail_now = false\nrequire '/lib'\nboom()"));
     assert!(

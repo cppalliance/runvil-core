@@ -150,7 +150,7 @@ A `return` at the top level of a Lua block ends the chain the block runs in. A r
 
 A `return` ends the chain whatever its value, because the author wrote it to end the chain. If a nil value moved the run on to the next block, `return x` would end the chain or continue it depending on what `x` holds, and `return call(...)` would depend on what the called section did. A `return` inside a function is that function's, and it leaves the chain running.
 
-A bare `return` and a block that runs off its end give Lua the same result, an empty list of values, so the Engine marks the difference when it compiles a block. A syntax error still reads as it does for the block's source alone, and every line of the block keeps its number.
+Every block starts with zero arguments. At the top level, `return ...` ends the chain with the same result as a bare `return`, even when a function forwards those arguments. Lua gives the same empty list of values for a bare `return` and a block that runs off its end, so the Engine marks only the path that reaches the end. The wrapper keeps the mark out of the block's arguments. It uses some of Lua's nesting budget, but a syntax error still reads as it does for the block's source alone, and every line of the block keeps its number.
 
 When the main walk runs past its last section, or a `return` ends it with a nil result, the run's result is the text `done`. A prompt that lacks sections, one whose body is empty or is prose alone, is valid and ends the same way, because its walk ends as soon as it starts.
 
@@ -220,7 +220,7 @@ Shared code exists for reuse, so a library runs only where a section asks for it
 
 ### A library runs once in each section VM, and `require` returns the value of its first `return`
 
-A library's blocks run in order. After a block that ends without a `return`, the next block runs. The first block that executes a `return` ends the load, and `require` returns its value, which may be a table or a function, or `true` when the `return` is bare or gives nil. For a library whose blocks all end without a `return`, `require` returns `true`. Later calls in the same VM return the saved value, and a library that requires itself raises an error that begins `require cycle:`. A saved table comes back as the library returned it, and its `__eq` does not run inside `require`.
+A library's blocks run in order. After a block that ends without a `return`, the next block runs. The first top-level `return` ends the load, and `require` returns its first value, which may be a table or a function. If the first value is nil or the block returns zero values, as with `return ...`, `require` returns `true`. For a library whose blocks all end without a `return`, `require` returns `true`. Later calls in the same VM return the saved value, and a library that requires itself raises an error that begins `require cycle:`. A saved table comes back as the library returned it, and its `__eq` does not run inside `require`.
 
 `require` returns a value of any type because a library returns its module as a table. A `return` ends the load the way a block's `return` ends a chain, and the result `true` in place of a nil value matches standard Lua. The cycle error exists because standard Lua 5.5 lacks cycle detection and recurses until the stack overflows. The Engine tells a library that still loads from a saved value by identity, because an `__eq` that calls its table equal to anything would make a loaded library read as one that still loads, and the second `require` of it would raise the cycle error.
 

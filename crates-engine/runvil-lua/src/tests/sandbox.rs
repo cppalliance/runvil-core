@@ -1371,7 +1371,8 @@ fn a_traceback_names_a_call_that_no_lua_code_names_the_same_in_every_vm() {
     ];
     let below = [
         "?: in field 'sort'",
-        "test program:1: in main chunk",
+        "test program:1: in function <test program:1>",
+        "(...tail calls...)",
         "[C]: in upvalue 'raw_xpcall'",
     ];
     for (block, frames) in cases {

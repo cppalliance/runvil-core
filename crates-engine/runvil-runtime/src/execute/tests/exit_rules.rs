@@ -52,6 +52,8 @@ fn nothing_runs_after(first: &str) -> String {
 fn a_return_with_no_value_ends_the_run_with_the_generic_result() {
     for ending in [
         "return",
+        "return ...",
+        "local function forward(...) return ... end\nreturn forward(...)",
         "return nil",
         "return nil, 'a second value is dropped'",
         "do return end",
@@ -61,6 +63,41 @@ fn a_return_with_no_value_ends_the_run_with_the_generic_result() {
     ] {
         let trace = Scenario::new(nothing_runs_after(ending)).run();
         assert_eq!(trace.text(), "done", "{ending:?}");
+    }
+}
+
+#[test]
+fn a_return_of_varargs_after_a_store_write_ends_the_run() {
+    let source = nothing_runs_after("store.write('note.txt', 'kept')\nreturn ...");
+    let trace = Scenario::new(source).run();
+    assert_eq!(trace.text(), "done");
+    assert_eq!(trace.read("note.txt").expect("read"), "kept");
+}
+
+#[test]
+fn only_fall_through_runs_the_next_library_block_after_a_call() {
+    for (ending, expected) in [
+        ("return ...", "true"),
+        (
+            "local function forward(...) return ... end\nreturn forward(...)",
+            "true",
+        ),
+        ("return", "true"),
+        ("return nil", "true"),
+        ("if false then return ... end", "next"),
+    ] {
+        let source = PromptSource::new()
+            .section("Main", "return require '/Lib'")
+            .prose(
+                "Lib",
+                &format!(
+                    "```lua\nassert(call('Child') == 'ready')\n{ending}\n```\n\n\
+                     ```lua\nreturn 'next'\n```"
+                ),
+            )
+            .section("### Child", "return 'ready'")
+            .build();
+        assert_eq!(Scenario::new(source).run().text(), expected, "{ending:?}");
     }
 }
 

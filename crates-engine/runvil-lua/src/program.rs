@@ -186,35 +186,26 @@ fn absolute_line(source_line: NonZeroU32, chunk_line: u32) -> Option<u32> {
     source_line.get().checked_add(chunk_line)?.checked_sub(1)
 }
 
-/// The statement every prompt block compiles behind, on its first line so
-/// no line moves. Lua compiles no tail call inside a to-be-closed
-/// variable's scope, so a main chunk's `return f()` keeps the author's
-/// frame on the stack for the call line to be read from; a nil
-/// to-be-closed value is never closed. The scope covers the `do` block
-/// [`RAN_OFF_OPENER`] opens, so the author's `return f()` inside it is no
-/// tail call either.
-const FRAME_GUARD: &str = "local __runvil_site <close> = nil; ";
-
-/// What a prompt block's source compiles behind, after [`FRAME_GUARD`] and
-/// on the same first line: the `do` that [`RAN_OFF_TRAILER`] closes. Lua
-/// takes a `return` only as the last statement of its block, so the
-/// trailer can follow a source that ends in one only from outside a block
-/// of the source's own.
-const RAN_OFF_OPENER: &str = "do ";
-
-/// What a prompt block's source compiles in front of, on a line of its own
-/// because a source can end in a line comment: the end of the `do` block
-/// and a return of the chunk's arguments. The Engine calls a block with
-/// the [`ran_off_marker`], so a block that runs off its end returns the
-/// marker, and a block that executes a `return` of its own never reaches
-/// this one.
-const RAN_OFF_TRAILER: &str = "\nend return ...";
+/// A local name absent even as a substring of `source`. Outgrow the longest
+/// matching suffix in one scan, so a long run of underscores stays cheap.
+fn marker_name(source: &str) -> String {
+    const BASE: &str = "__runvil_ran_off";
+    let extra = source
+        .match_indices(BASE)
+        .map(|(at, _)| {
+            let rest = &source[at + BASE.len()..];
+            rest.len() - rest.trim_start_matches('_').len() + 1
+        })
+        .max()
+        .unwrap_or(0);
+    format!("{BASE}{}", "_".repeat(extra))
+}
 
 /// The byte whose address the [`ran_off_marker`] holds. Nothing reads it.
 static RAN_OFF: u8 = 0;
 
-/// The value the Engine passes to every prompt block as its one argument,
-/// which the block returns only by running off its end: a light userdata
+/// The value the Engine passes to a prompt block's wrapper, which the
+/// block returns only by running off its end: a light userdata
 /// that holds the address of a private static, so no value a prompt can
 /// build equals it.
 pub(crate) fn ran_off_marker() -> Value {
@@ -253,23 +244,26 @@ fn compile_chunk(lua: &Lua, source: &str, chunk_name: &str, strip: bool) -> mlua
     Ok(function.dump(strip))
 }
 
-/// Compiles a prompt block's `source` in `lua` under `chunk_name`, twice.
-///
-/// The first compile takes the source as written, behind [`FRAME_GUARD`]
-/// alone, and its bytecode is dropped: it checks that the source is a
-/// whole chunk, so its failure is the block's diagnostic, and it refuses a
-/// source such as `end do`, which compiles only between
-/// [`RAN_OFF_OPENER`] and [`RAN_OFF_TRAILER`]. The second compile takes
-/// the source between the two, and its bytecode is the block's. Neither
-/// addition holds a line break before the source, so a line of the block
-/// is the same chunk line in both.
+/// Checks `source` as a whole chunk before wrapping it. Otherwise `end do`
+/// could close the generated block and open another in its place.
 fn compile_block(lua: &Lua, source: &str, chunk_name: &str) -> mlua::Result<Vec<u8>> {
-    lua.load(format!("{FRAME_GUARD}{source}"))
+    let marker = marker_name(source);
+    // A to-be-closed local prevents tail calls in the author's body, keeping
+    // the call line of `return f()` on the stack. Lua never closes nil.
+    let guard = format!("local {marker}_site <close> = nil; ");
+    lua.load(format!("{guard}{source}"))
         .set_name(chunk_name)
         .into_function()?;
+    // Only the wrapper receives the marker. Tail-call the variadic body with
+    // zero arguments so `return ...` forwards zero values. The `do` lets a
+    // final `return` precede the trailer. Keep the prefix on line one and
+    // start the trailer on a fresh line in case the source ends in a comment.
     compile_chunk(
         lua,
-        &format!("{FRAME_GUARD}{RAN_OFF_OPENER}{source}{RAN_OFF_TRAILER}"),
+        &format!(
+            "local {marker} = ...; return (function(...) {guard}do {source}\n\
+             end return {marker} end)()"
+        ),
         chunk_name,
         false,
     )
@@ -332,19 +326,17 @@ impl LuaProgram {
     /// itself compiles under the name `line {source_line}`, which Lua
     /// renders as `[string "line 120"]`: no two blocks of one prompt start
     /// on the same line, and the name never reaches the length at which Lua
-    /// cuts it. The chunk compiles behind a statement on its first line
-    /// that keeps a main-chunk tail call from dropping the author's frame,
-    /// and inside a `do` block followed by a return of the chunk's
-    /// arguments, so a block called with the Engine's marker returns the
-    /// marker when it runs off its end and its own values when it executes
-    /// a `return`. The source is checked as written first, so a failure
+    /// cuts it. The wrapper captures the Engine's marker and calls the
+    /// block with zero arguments. A guard keeps the author's frame on the
+    /// stack for a call in a top-level `return`. Only a block that runs
+    /// off its end returns the marker. The source is checked first, so a failure
     /// reads as it does for the source alone, and no line of the block
     /// moves. [`source`](Self::source) is the source as given.
     ///
     /// # Errors
     /// Returns a `LuaCompile` failure when `source` is not syntactically
     /// valid, or compiles alone and exceeds one of Lua's limits inside the
-    /// `do` block: its message names the region and holds the Lua
+    /// wrapper: its message names the region and holds the Lua
     /// diagnostic, its `Section` fact names the region, it is located on
     /// the line of `file` the diagnostic names, and its author prose names
     /// what failed.
@@ -421,8 +413,8 @@ impl LuaProgram {
     /// Loads the compiled function into `lua` without executing it.
     ///
     /// The bytecode is loaded only into a VM in the same process and is never
-    /// exposed as a persistence format. A prompt block's function returns
-    /// its arguments when it runs off its end, so a caller that needs to
+    /// exposed as a persistence format. A prompt block's wrapper returns
+    /// its first argument when the block runs off its end, so a caller that needs to
     /// tell that from a `return` calls it with the Engine's marker, as
     /// [`SectionVm::start_block_coro`](crate::SectionVm::start_block_coro)
     /// does.
@@ -571,8 +563,8 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        FRAME_GUARD, LuaProgram, compile_line, first_prompt_line, is_ran_off,
-        map_chunk_line_to_absolute, prompt_line, ran_off_marker, without_engine_position,
+        LuaProgram, compile_line, first_prompt_line, is_ran_off, map_chunk_line_to_absolute,
+        prompt_line, ran_off_marker, without_engine_position,
     };
     use crate::error::{
         QuotaResource, make_context_exhausted_error, make_internal_error, make_lua_quota_error,
@@ -814,10 +806,26 @@ mod tests {
     }
 
     #[test]
-    fn a_block_that_returns_its_argument_reads_as_one_that_ran_off() {
-        // The marker reaches the block as its one argument, which is the
-        // only way a block can name it.
-        assert!(runs_off("return ..."));
+    fn a_blocks_varargs_are_empty_even_when_forwarded() {
+        let lua = Lua::new();
+        for source in [
+            "return ...",
+            "local function forward(...) return ... end\nreturn forward(...)",
+        ] {
+            assert!(called(&lua, source).is_empty(), "{source:?}");
+        }
+        assert!(runs_off("assert(select('#', ...) == 0)"));
+    }
+
+    #[test]
+    fn author_globals_cannot_read_or_replace_the_marker() {
+        assert!(runs_off(
+            "assert(__runvil_ran_off == nil and __runvil_ran_off_ == nil)
+             __runvil_ran_off, __runvil_ran_off_ = 1, 2
+             __runvil_ran_off__site = 3
+             assert(_G.__runvil_ran_off == 1 and _G.__runvil_ran_off_ == 2)
+             assert(_G.__runvil_ran_off__site == 3)"
+        ));
     }
 
     #[test]
@@ -846,26 +854,22 @@ mod tests {
     }
 
     #[test]
-    fn a_source_at_luas_nesting_limit_fails_to_compile_inside_the_do_block() {
-        // The `do` block is one more level, so the deepest source Lua
-        // compiles alone is one level too deep as a block.
-        let alone = |depth: usize| {
-            Lua::new()
-                .load(format!("{FRAME_GUARD}{}", nested(depth)))
-                .into_function()
-                .is_ok()
-        };
+    fn the_wrapper_reports_its_nesting_limit_in_the_prompt_file() {
+        let lua = Lua::new();
+        let alone = |depth: usize| lua.load(nested(depth)).into_function().is_ok();
         let deepest = (1..1_000)
             .take_while(|&depth| alone(depth))
             .last()
             .expect("Lua compiles one `do` block");
         assert!(deepest < 999, "Lua limits how deep blocks nest");
-        assert!(
-            LuaProgram::compile(&nested(deepest - 1), FILE, REGION, line(11)).is_ok(),
-            "one level under the limit compiles as a block"
-        );
-        let error = LuaProgram::compile(&nested(deepest), FILE, REGION, line(11))
-            .expect_err("the deepest source alone is too deep as a block");
+        // Both the function expression and the `do` consume parser levels.
+        let wrapped = (1..=deepest)
+            .rev()
+            .find(|&depth| LuaProgram::compile(&nested(depth), FILE, REGION, line(11)).is_ok())
+            .expect("a nested block fits inside the wrapper");
+        assert!(wrapped < deepest);
+        let error = LuaProgram::compile(&nested(wrapped + 1), FILE, REGION, line(11))
+            .expect_err("one more level fits only outside the wrapper");
         assert_eq!(error.code, ErrorCode::LuaCompile);
         assert_eq!(
             error.at.as_ref().map(|at| at.file.as_str()),

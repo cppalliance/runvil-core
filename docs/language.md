@@ -40,7 +40,7 @@ To keep a note out of `prose`, follow it with a blank line and a thematic break 
 
 A top-level `return` ends the chain. Only the first value counts. Strings, numbers and booleans become text. Tables, functions and userdata raise errors.
 
-A bare `return` or `return nil` gives `done` on the main run. In a chain started by `call` or `execute`, the caller gets `nil`. Use `return ""` for empty text.
+A block starts with zero arguments, so `return ...` ends the chain just like a bare `return`. Both give `done` on the main run, as does `return nil`. In a chain started by `call` or `execute`, the caller gets `nil`. Use `return ""` for empty text. To continue to the next block, let execution reach the end of this one.
 
 ## Lua 5.5 Sandbox
 
