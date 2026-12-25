@@ -1,9 +1,10 @@
 use super::{decode_reply, encode_for_provider, encode_request};
 use crate::Dialect::{Anthropic, Gemini, OpenAi};
 use crate::test_support::signed_turn;
-use crate::{Dialect, apply_profile};
+use crate::{Dialect, Endpoint, apply_profile, provider_by_name};
 use runvil_types::{
-    Effort, ErrorFact, InferenceOptions, InferenceRequest, ModelId, ModelInfo, Thinking, ToolResult,
+    Effort, ErrorFact, InferenceOptions, InferenceRequest, ModelId, ModelInfo, Thinking,
+    ThinkingMode, ToolResult,
 };
 use serde_json::json;
 use std::num::NonZeroU32;
@@ -28,6 +29,62 @@ fn on() -> InferenceOptions {
 
 fn off() -> InferenceOptions {
     InferenceOptions::default().with_thinking(Thinking::Disabled)
+}
+
+fn endpoint(provider: &str) -> Endpoint {
+    let spec = provider_by_name(provider).unwrap();
+    Endpoint::new("local-name", spec.clone(), spec.base_url.clone(), None).unwrap()
+}
+
+#[test]
+fn endpoint_off_uses_verified_mode_instead_of_the_pin() {
+    let endpoint = endpoint("openai");
+    for (model, mode, expected, pinned) in [
+        ("gpt-4.1-mini", ThinkingMode::Switchable, Some("none"), None),
+        ("gpt-5.4-mini", ThinkingMode::Never, None, Some("none")),
+    ] {
+        let req = prompt(model, off());
+        let info = ModelInfo::new(req.model().clone(), "", None, mode);
+        let resolved = req.resolve_for(&info).unwrap();
+        let generic = encode_for_provider("openai", OpenAi, &resolved).unwrap();
+        assert_eq!(generic["reasoning_effort"].as_str(), pinned);
+        let body = endpoint.encode_request(&info, resolved).unwrap();
+        assert_eq!(body["reasoning_effort"].as_str(), expected);
+    }
+}
+
+#[test]
+fn endpoint_on_uses_verified_default_instead_of_the_pin() {
+    let req = prompt("unlisted", on());
+    let mut info = ModelInfo::new(req.model().clone(), "", None, ThinkingMode::Switchable);
+    info.controls.default_thinking = Some(true);
+    assert!(encode_for_provider("openai", OpenAi, &req).is_err());
+    let body = endpoint("openai").encode_request(&info, req).unwrap();
+    assert!(body.get("reasoning_effort").is_none());
+}
+
+#[test]
+fn anthropic_endpoint_bounds_omitted_output_before_validation() {
+    let endpoint = endpoint("anthropic");
+    let req = prompt("unlisted", InferenceOptions::default());
+    let mut info =
+        ModelInfo::new(req.model().clone(), "", None, None).with_max_output(tokens(1024));
+    for default in [None, Some(tokens(4096)), Some(tokens(512))] {
+        info.controls.default_max_tokens = default;
+        let body = endpoint.encode_request(&info, req.clone()).unwrap();
+        assert_eq!(
+            body["max_tokens"],
+            default.unwrap_or(tokens(4096)).get().min(1024)
+        );
+        let explicit = req
+            .clone()
+            .with_options(InferenceOptions::default().with_max_tokens(tokens(1025)));
+        let error = endpoint.encode_request(&info, explicit).unwrap_err();
+        assert_eq!(error.facts[&ErrorFact::Reason], "invalid_value");
+    }
+    info.controls.default_max_tokens = None;
+    info.context = Some(tokens(1024));
+    assert!(endpoint.encode_request(&info, req).is_err());
 }
 
 #[test]

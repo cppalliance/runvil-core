@@ -220,6 +220,34 @@ fn discovered_effort_switch_distinguishes_omission_from_explicit_on() {
 }
 
 #[test]
+fn moonshot_discovery_uses_effort_only_for_k3() {
+    let endpoint = Endpoint::from_provider(provider_by_name("moonshot").unwrap(), None).unwrap();
+    for model in [
+        "kimi-k2.6",
+        "kimi-k2.7-code",
+        "kimi-k2.7-code-highspeed",
+        "kimi-k3",
+    ] {
+        let data = serde_json::json!({"data":[{
+            "id": model, "thinking":"switchable", "effort_levels":["none","high"], "default_effort":"none"
+        }]});
+        let (models, _) =
+            parse_direct_models_body(&endpoint, &serde_json::to_vec(&data).unwrap()).unwrap();
+        let info = &models[0];
+        let req = InferenceRequest::prompt(info.id().clone(), "hi")
+            .with_options(InferenceOptions::default().with_thinking(Thinking::Enabled));
+        let body = endpoint.encode_request(info, req).unwrap();
+        if model == "kimi-k3" {
+            assert_eq!(body["reasoning_effort"], "high");
+            assert!(body.get("thinking").is_none());
+        } else {
+            assert_eq!(body["thinking"]["type"], "enabled");
+            assert!(body.get("reasoning_effort").is_none());
+        }
+    }
+}
+
+#[test]
 fn discovered_efforts_do_not_replace_a_native_thinking_switch() {
     for (provider, model) in [("deepseek", "unlisted"), ("moonshot", "kimi-k2.6")] {
         let endpoint = Endpoint::from_provider(provider_by_name(provider).unwrap(), None).unwrap();

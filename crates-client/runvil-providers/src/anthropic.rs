@@ -2,11 +2,24 @@
 
 use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
 use runvil_types::{
-    Block, BlockKind, Error, Executor, InferenceRequest, ResultPart, Role, Thinking, ToolResult,
+    Block, BlockKind, Error, Executor, InferenceRequest, ModelInfo, ResultPart, Role, Thinking,
+    ToolResult,
 };
 use serde_json::{Value, json};
+use std::num::NonZeroU32;
 
 pub(crate) use crate::anthropic_reply::Decoder;
+
+pub(crate) const DEFAULT_MAX_TOKENS: NonZeroU32 = NonZeroU32::new(4096).expect("positive default");
+
+pub(crate) fn default_max_tokens(info: &ModelInfo) -> NonZeroU32 {
+    let default = info
+        .controls
+        .default_max_tokens
+        .unwrap_or(DEFAULT_MAX_TOKENS);
+    info.max_output()
+        .map_or(default, |limit| default.min(limit))
+}
 
 pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
     let mut system = Vec::new();
@@ -37,7 +50,7 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
         .collect();
     stamp_message_cache_checkpoints(&mut messages);
     let options = req.options();
-    let max = options.max_tokens.map_or(4096, std::num::NonZeroU32::get);
+    let max = options.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS).get();
     let mut body = json!({"model":req.model().name(),"max_tokens":max,"stream":true});
     body["messages"] = Value::Array(messages);
     if !system.is_empty() {

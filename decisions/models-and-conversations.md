@@ -250,6 +250,8 @@ For a direct provider, the Host builds `DirectClient::from_endpoint(endpoint, mo
 
 Direct startup uses local facts for the selected provider, protocol and model. A Host can supply verified facts for a specific endpoint and apply local limits last. A model loaded with a smaller window uses that window even if the weights support more. The endpoint matters because two servers accepting the same request format can honor different controls. Plain inference remains available for an unrecognized deployment, while an explicit reasoning choice requires verified support.
 
+The endpoint uses those same facts when deciding whether to send a reasoning switch or rely on an active default. Anthropic Messages requires an output cap, so the endpoint bounds the default by the deployment's output limit before it checks the reasoning budget and shared window. An explicit cap above the limit fails because lowering it would change the caller's choice.
+
 ### One request selects one model
 
 `InferenceBroker::infer(request, on_event)` runs one turn. `InferenceRequest::prompt(model, text)` asks a question. `InferenceRequest::new` accepts the full conversation, tool definitions and options. A tool advertises its effective wire name, description and input schema. The caller decides which tools it will run.

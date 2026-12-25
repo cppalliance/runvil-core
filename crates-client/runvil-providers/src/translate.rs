@@ -12,6 +12,18 @@ use serde_json::Value;
 pub(crate) const CACHE_CHECKPOINT_MIN_BYTES: usize = 4096;
 
 impl Endpoint {
+    /// Records required wire defaults for selection and input planning.
+    /// Apply after overlaying deployment facts on the built-in profile.
+    pub fn apply_transport_defaults(&self, info: &mut ModelInfo) {
+        match self.dialect() {
+            Dialect::Anthropic => {
+                info.controls.default_max_tokens = Some(anthropic::default_max_tokens(info));
+            }
+            Dialect::OpenAi => openai::apply_defaults(&self.provider().name, info),
+            Dialect::Gemini => {}
+        }
+    }
+
     /// Resolves and encodes a streaming request for this exact deployment.
     /// A verified template receives a boolean only for an explicit selection.
     /// Omission leaves the template's own default in effect.
@@ -26,22 +38,21 @@ impl Endpoint {
         request: InferenceRequest,
     ) -> Result<Value, Error> {
         self.validate_model_info(info)?;
-        let request = request.resolve_for(info)?;
-        let provider = &self.provider().name;
-        if info.controls.verified_template_switch
-            && let Some(mode) = request.options().thinking
+        // Callers can supply a raw snapshot without a Messages output cap.
+        // Resolve budgets and shared input limits against the cap we will send.
+        let mut bounded;
+        let info = if self.dialect() == Dialect::Anthropic
+            && request.options().max_tokens.is_none()
+            && info.controls.default_max_tokens != Some(anthropic::default_max_tokens(info))
         {
-            // Consume just the switch here. The ordinary encoder still checks
-            // the remaining options and replay data without copying history.
-            let mut options = request.options().clone();
-            options.thinking = None;
-            let mut body =
-                encode_for_provider(provider, self.dialect(), &request.with_options(options))?;
-            body["chat_template_kwargs"] =
-                serde_json::json!({"enable_thinking": mode == Thinking::Enabled});
-            return Ok(body);
-        }
-        encode_for_provider(provider, self.dialect(), &request)
+            bounded = info.clone();
+            self.apply_transport_defaults(&mut bounded);
+            &bounded
+        } else {
+            info
+        };
+        let request = request.resolve_for(info)?;
+        encode(&self.provider().name, self.dialect(), &request, Some(info))
     }
 }
 
@@ -85,7 +96,8 @@ pub fn encode_request(dialect: Dialect, request: &InferenceRequest) -> Result<Va
 /// Encodes a streaming request after [`InferenceRequest::resolve_for`].
 /// Pass the endpoint's canonical provider slug, independent of the model's
 /// local server name. Only `openai` uses `max_completion_tokens`.
-/// Use [`Endpoint::encode_request`] for verified template switches.
+/// This function uses pinned reasoning defaults. Use [`Endpoint::encode_request`]
+/// for verified deployment facts and template switches.
 ///
 /// # Errors
 /// Rejects unresolved selections, controls the endpoint cannot express,
@@ -94,6 +106,15 @@ pub fn encode_for_provider(
     provider: &str,
     dialect: Dialect,
     request: &InferenceRequest,
+) -> Result<Value, Error> {
+    encode(provider, dialect, request, None)
+}
+
+fn encode(
+    provider: &str,
+    dialect: Dialect,
+    request: &InferenceRequest,
+    deployment: Option<&ModelInfo>,
 ) -> Result<Value, Error> {
     let options = request.options();
     if options
@@ -125,7 +146,7 @@ pub fn encode_for_provider(
     match dialect {
         Dialect::Anthropic => anthropic::request(request),
         Dialect::Gemini => gemini::request(request),
-        Dialect::OpenAi => openai::request(provider, request),
+        Dialect::OpenAi => openai::request(provider, request, deployment),
     }
 }
 

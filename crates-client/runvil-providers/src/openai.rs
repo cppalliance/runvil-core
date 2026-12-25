@@ -3,11 +3,47 @@
 use crate::{Dialect, apply_profile};
 use runvil_types::{
     BlockKind, Error, Executor, InferenceRequest, Message, ModelInfo, ResultPart, Role, Thinking,
-    ThinkingMode, ToolResult,
+    ThinkingMode, ThinkingOn, ToolResult,
 };
 use serde_json::{Value, json};
 
-pub(crate) fn request(provider: &str, req: &InferenceRequest) -> Result<Value, Error> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    Kimi,
+    Effort,
+    Other,
+}
+
+fn switch(provider: &str, model: &str) -> Switch {
+    match (provider, model) {
+        // K2 exposes a switch. K3 always reasons and rejects the switch.
+        ("moonshot", "kimi-k2.6" | "kimi-k2.7-code" | "kimi-k2.7-code-highspeed") => Switch::Kimi,
+        ("openai" | "moonshot" | "xai" | "cohere" | "stepfun" | "groq" | "mistral", _) => {
+            Switch::Effort
+        }
+        _ => Switch::Other,
+    }
+}
+
+pub(crate) fn apply_defaults(provider: &str, info: &mut ModelInfo) {
+    if info.thinking() == Some(ThinkingMode::Switchable)
+        && info.controls.default_thinking != Some(true)
+        && switch(provider, info.id().name()) == Switch::Effort
+    {
+        info.controls.thinking_on = ThinkingOn::DefaultEffort;
+        if info.default_effort.is_none()
+            && let [only] = info.effort_levels.as_slice()
+        {
+            info.default_effort = Some(only.clone());
+        }
+    }
+}
+
+pub(crate) fn request(
+    provider: &str,
+    req: &InferenceRequest,
+    deployment: Option<&ModelInfo>,
+) -> Result<Value, Error> {
     let mut body = json!({
         "model":req.model().name(),
         "stream":true,
@@ -46,7 +82,11 @@ pub(crate) fn request(provider: &str, req: &InferenceRequest) -> Result<Value, E
         body[field] = json!(value);
     }
     if let Some(mode) = options.thinking {
-        reasoning(provider, req, mode, &mut body)?;
+        if deployment.is_some_and(|info| info.controls.verified_template_switch) {
+            body["chat_template_kwargs"] = json!({"enable_thinking": mode == Thinking::Enabled});
+        } else {
+            reasoning(provider, req, deployment, mode, &mut body)?;
+        }
     }
     Ok(body)
 }
@@ -54,6 +94,7 @@ pub(crate) fn request(provider: &str, req: &InferenceRequest) -> Result<Value, E
 fn reasoning(
     provider: &str,
     req: &InferenceRequest,
+    deployment: Option<&ModelInfo>,
     mode: Thinking,
     body: &mut Value,
 ) -> Result<(), Error> {
@@ -64,10 +105,17 @@ fn reasoning(
     let toggle = if enabled { "enabled" } else { "disabled" };
     let model = req.model().name();
     let effort = options.effort.as_ref();
-    let pinned = || {
-        let mut info = ModelInfo::new(req.model().clone(), "", None, None);
-        apply_profile(provider, Dialect::OpenAi, &mut info);
-        info
+    let wire = switch(provider, model);
+    let facts = || {
+        let mut pinned;
+        let info = if let Some(info) = deployment {
+            info
+        } else {
+            pinned = ModelInfo::new(req.model().clone(), "", None, None);
+            apply_profile(provider, Dialect::OpenAi, &mut pinned);
+            &pinned
+        };
+        (info.thinking(), info.controls.default_thinking)
     };
     if !enabled && effort.is_some() {
         return Err(Error::setup(
@@ -101,13 +149,7 @@ fn reasoning(
             body["enable_thinking"] = json!(true);
             body["reasoning_effort"] = json!(level);
         }
-        // K2 exposes a switch. K3 always reasons and rejects the switch.
-        ("moonshot", Enabled | Disabled, None, None)
-            if matches!(
-                model,
-                "kimi-k2.6" | "kimi-k2.7-code" | "kimi-k2.7-code-highspeed"
-            ) =>
-        {
+        (_, Enabled | Disabled, None, None) if wire == Switch::Kimi => {
             body["thinking"] = json!({"type":toggle});
         }
         ("minimax", Adaptive | Enabled | Disabled, level, None) => {
@@ -120,7 +162,7 @@ fn reasoning(
         ("openai" | "xai" | "cohere" | "groq" | "stepfun", Disabled, None, None) => {
             // A non-reasoning model already satisfies off and can reject
             // reasoning_effort itself.
-            match pinned().thinking() {
+            match facts().0 {
                 Some(ThinkingMode::Never) => {}
                 Some(ThinkingMode::Always) => {
                     return Err(Error::setup(
@@ -131,20 +173,13 @@ fn reasoning(
                 Some(ThinkingMode::Switchable) | None => body["reasoning_effort"] = json!("none"),
             }
         }
-        (
-            "openai" | "moonshot" | "xai" | "cohere" | "stepfun" | "groq" | "mistral",
-            Enabled,
-            level,
-            None,
-        ) => {
+        (_, Enabled, level, None) if matches!(wire, Switch::Effort | Switch::Kimi) => {
             if let Some(level) = level {
                 body["reasoning_effort"] = json!(level);
             } else {
                 // Omission only enables thinking on a known default-on route.
-                let info = pinned();
-                if info.thinking() != Some(ThinkingMode::Always)
-                    && info.controls.default_thinking != Some(true)
-                {
+                let (thinking, default_on) = facts();
+                if thinking != Some(ThinkingMode::Always) && default_on != Some(true) {
                     return Err(Error::setup(
                         "unknown_capability",
                         format!("{provider}/{model}: thinking on requires a known active effort"),

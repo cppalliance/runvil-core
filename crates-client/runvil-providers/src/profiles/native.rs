@@ -132,7 +132,7 @@ pub(super) fn anthropic() -> Vec<Profile> {
     for row in &mut rows {
         let c = &mut row.controls;
         c.tools = Supported;
-        c.default_max_tokens = Some(tokens(4096));
+        c.default_max_tokens = Some(crate::anthropic::DEFAULT_MAX_TOKENS);
         c.budget_below_max_tokens = c.budget_range.is_some();
         if row.mode == Switchable {
             c.default_thinking.get_or_insert(false);

@@ -45,36 +45,8 @@ pub(crate) fn local_info(endpoint: &Endpoint, id: ModelId) -> ModelInfo {
         .with_kind(ModelKind::Chat)
         .with_provider(&provider.name);
     apply_profile(&provider.name, provider.dialect, &mut info);
-    transport_defaults(endpoint, &mut info);
+    endpoint.apply_transport_defaults(&mut info);
     info
-}
-
-fn transport_defaults(endpoint: &Endpoint, info: &mut ModelInfo) {
-    // Messages requires a cap even for unlisted models. Record the same
-    // fallback the encoder would send so the input reserve includes it.
-    if endpoint.dialect() == Dialect::Anthropic && info.controls.default_max_tokens.is_none() {
-        info.controls.default_max_tokens = NonZeroU32::new(4096);
-    }
-    if endpoint.dialect() != Dialect::OpenAi || info.thinking() != Some(ThinkingMode::Switchable) {
-        return;
-    }
-    // Match the effort-only encoders. K2 has a separate thinking.type switch.
-    let effort_only = match endpoint.provider().name.as_str() {
-        "openai" | "xai" | "cohere" | "stepfun" | "groq" | "mistral" => true,
-        "moonshot" => !matches!(
-            info.id().name(),
-            "kimi-k2.6" | "kimi-k2.7-code" | "kimi-k2.7-code-highspeed"
-        ),
-        _ => false,
-    };
-    if effort_only && info.controls.default_thinking != Some(true) {
-        info.controls.thinking_on = ThinkingOn::DefaultEffort;
-        if info.default_effort.is_none()
-            && let [only] = info.effort_levels.as_slice()
-        {
-            info.default_effort = Some(only.clone());
-        }
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -113,7 +85,7 @@ pub(crate) fn verified_info(
     endpoint.validate_model_info(&info)?;
     info.provider = Some(endpoint.provider().name.clone());
     info.kind.get_or_insert(ModelKind::Chat);
-    transport_defaults(endpoint, &mut info);
+    endpoint.apply_transport_defaults(&mut info);
     Ok(info)
 }
 
@@ -787,7 +759,7 @@ impl CompatibleModel {
         entry.provider = None;
         let mut info = apply_entry_metadata(info, entry)?;
         info.controls.verified_template_switch = false;
-        transport_defaults(endpoint, &mut info);
+        endpoint.apply_transport_defaults(&mut info);
         ModelLimits::default().apply(&mut info);
         Ok(info)
     }

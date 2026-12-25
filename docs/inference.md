@@ -69,6 +69,10 @@ Tool compatibility depends on the API. For example, GPT-5.4 mini accepts `xhigh`
 
 `client.model_info()` and a configured broker's local catalog use reviewed profiles keyed by provider, API and exact upstream ID. `fetch_models()` is explicit discovery. Install a matching verified snapshot with `DirectClient::with_model_info` or `BrokerConfig::with_model_info`. Provider listings can omit fields or describe models your account cannot call. Unknown models still accept plain requests.
 
+`Endpoint::encode_request` uses the verified thinking mode and default for that deployment. For example, OpenAI Chat Completions omits `reasoning_effort` for a model that never thinks and sends `"none"` to switch a reasoning model off. The generic `encode_for_provider` uses the built-in profile.
+
+Anthropic Messages requires `max_tokens`. If you omit it, the client uses the deployment default (4096 tokens unless configured otherwise), bounded by `max_output`. With a 1024-token output limit and the standard default, the client sends 1024. An explicit 1025 fails before dispatch.
+
 Use `DirectClient::with_context_window(limit)` and `DirectClient::with_max_output(limit)` for local limits. On `BrokerConfig` pass the model ID before the limit. An Unsloth deployment loaded at 32768 tokens has that window even if the model supports a million. For a shared window, a requested output cap of 8192 leaves at most 24576 input tokens. `info.input_limit(request.options().max_tokens)` also accounts for separate input limits. Independent input windows keep their input allowance. Omitted output caps can use a planning estimate. Cached input still takes space. The Engine prechecks and compacts `models.loop` conversations. Standalone Rust requests and Lua `models.infer` leave input sizing to the caller and provider.
 
 Only after verifying both values of `chat_template_kwargs.enable_thinking` for a particular local template, set `info.thinking = Some(ThinkingMode::Switchable)` and `info.controls.verified_template_switch = true` on that model's installed snapshot. Discovery alone cannot enable this. Recheck after changing the deployment.
