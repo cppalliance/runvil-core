@@ -39,7 +39,7 @@ pub struct RunParams {
     /// When the run began, as the caller stamped it: rendered as `sys.when`
     /// in every section.
     pub(super) started_at: Timestamp,
-    /// Whether the run reports raw model-round bodies as events; set by `with_report_debug`.
+    /// Whether the run reports debug events for model rounds; set by `with_report_debug`.
     pub(super) report_debug: bool,
     /// The run's cancel flag, minted by `new` and replaced by `with_cancel`.
     pub(super) cancel: CancelHandle,
@@ -92,8 +92,10 @@ impl RunParams {
         }
     }
 
-    /// Sets whether the run reports each model round's raw request and
-    /// response bodies as `Request` and `Response` events.
+    /// Reports `Request` and `Response` debug events for model answers.
+    /// A successful reply supplies the attached exchange or two JSON nulls.
+    /// A failed round reports a request summary (or null) and a synthesized
+    /// error response, including for an empty reply.
     ///
     /// The default, `false`, turns both events off, so the rounds never
     /// clone a body for them. A caller that wants the pair in the event

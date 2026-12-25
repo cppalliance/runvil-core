@@ -11,8 +11,7 @@ use serde_json::json;
 use super::super::{
     CLIP_OUTPUT_HEAD_BYTES, CLIP_OUTPUT_MIN_BYTES, CLIP_OUTPUT_TAIL_BYTES, CompactionBudget,
     CompactionPlan, ELIDE_ARG_MIN_BYTES, WindowTier, binding_output_reserve, clip_old_tool_outputs,
-    elide_completed_tool_args, flatten_units, group_units, near_limit_records,
-    plan_compaction_with_budget,
+    elide_completed_tool_args, flatten_units, group_units, near_limit, plan_compaction_with_budget,
 };
 use super::{tool_batch, window, with_meta};
 use crate::projection::project_messages;
@@ -224,8 +223,10 @@ fn near_limit_triggers_above_85_percent_only_when_compactable_work_exists() {
     // Case 1: A single uncompactable prompt at ~3,200 tokens (~89% of usable) -> false.
     let single_turn = vec![Arc::new(user(&"x".repeat(12_800)))];
     let projected_single = project_messages(&single_turn).expect("projects");
+    let list = crate::MessageList::new(Arc::default());
+    list.set_records(single_turn);
     assert!(
-        !near_limit_records(&single_turn, &projected_single, limit, None),
+        !near_limit(&list, &projected_single, limit, None),
         "an uncompactable single turn between 85% and 100% must not trigger near_limit"
     );
 
@@ -238,8 +239,9 @@ fn near_limit_triggers_above_85_percent_only_when_compactable_work_exists() {
         Arc::new(user(&"y".repeat(3_200))),
     ];
     let projected_multi = project_messages(&multi_turn).expect("projects");
+    list.set_records(multi_turn);
     assert!(
-        near_limit_records(&multi_turn, &projected_multi, limit, None),
+        near_limit(&list, &projected_multi, limit, None),
         "a multi-turn conversation above 85% with >= 512 summarizable tokens triggers near_limit"
     );
 }

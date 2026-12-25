@@ -123,7 +123,7 @@ events! {
     ///   `store.*` calls, which go through the caller.
     /// - Task variants report a task chain's start and end.
     /// - Content variants hold what a model, a tool, or a user produced.
-    /// - Debug variants hold the raw model-turn bodies.
+    /// - Debug variants report the model exchange or a diagnostic fallback.
     ///
     /// Every variant has two coordinates ahead of its payload: `section`
     /// and `provenance`. An event serializes to one
@@ -374,19 +374,23 @@ events! {
         /// `inbox_waiting`.
         InboxWaiting {},
         // Debug.
-        /// The JSON body sent to the chat-completions endpoint for one
-        /// model turn: raw, unredacted, and including the full prompt.
+        /// Debug request for one model turn. Treat it as unredacted:
+        /// even a synthesized summary can include the full prompt.
         Request {
             /// The 1-based model-turn number within the run.
             turn: u32,
-            /// The serialized request body.
+            /// The attached request on success, or JSON null if the reply
+            /// lacks an exchange. On failure, a summary of the model,
+            /// messages and any tools, or null if unavailable.
             body: serde_json::Value,
         },
-        /// The JSON body returned for one model turn, with parsed metadata.
+        /// Debug response for one model turn, with parsed metadata.
         Response {
             /// The 1-based model-turn number within the run.
             turn: u32,
-            /// The raw response body.
+            /// The attached response on success, or JSON null if the reply
+            /// lacks an exchange. On failure, a synthesized `error` object
+            /// with the code and message.
             body: serde_json::Value,
             /// The choice's `finish_reason`, when the backend supplied one.
             finish_reason: Option<String>,

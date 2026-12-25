@@ -40,6 +40,15 @@ fn a_compaction_keeps_the_lists_identity_and_old_views_read_their_own_records() 
     );
     let trace = loop_scenario(source).chat(&gateway).run();
     assert_eq!(
+        trace
+            .loop_details()
+            .iter()
+            .filter(|item| **item == detail::MODEL_TURN_FAILED.to_string())
+            .count(),
+        1,
+        "hard overflow reports a failed turn before compaction"
+    );
+    assert_eq!(
         trace.text(),
         "true|Summary of the earlier conversation: short|100000|5|done"
     );
@@ -262,7 +271,7 @@ fn stepped_deterministic_clipping_rewrites_old_tool_outputs_without_an_infer_cal
 }
 
 #[test]
-fn proactive_near_limit_compacts_at_85_percent_before_hitting_the_gateway() {
+fn proactive_near_limit_compacts_above_85_percent_before_hitting_the_gateway() {
     // On the 4,096-token window (usable = 3,584, 85% = 3,046 tokens), a 3-turn
     // conversation totaling ~3,200 tokens (~89% of usable, below the 3,584 hard
     // precheck wall) triggers proactive compaction before the first round leaves.
@@ -278,6 +287,11 @@ fn proactive_near_limit_compacts_at_85_percent_before_hitting_the_gateway() {
     );
     let trace = loop_scenario(source).chat(&gateway).run();
     assert_eq!(trace.text(), "5|true|answered");
+    assert!(
+        !trace
+            .loop_details()
+            .contains(&detail::MODEL_TURN_FAILED.to_string())
+    );
     assert_eq!(
         gateway.call_count(),
         2,

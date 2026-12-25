@@ -127,14 +127,14 @@ pub struct Emitter {
     sink: EventSink,
     /// The nearest enclosing task of the chain this emitter serves.
     task: TaskId,
-    /// Whether the caller asked for raw request/response capture: the model
+    /// Whether the caller asked for debug capture: the model
     /// rounds emit `Request` and `Response` only when it is set, so a run
     /// that did not opt in never clones a body.
     debug: bool,
 }
 
 impl Emitter {
-    /// Builds the emitter for `task` over `sink`, capturing raw model-turn
+    /// Builds the emitter for `task` over `sink`, capturing debug
     /// bodies when `debug` is set.
     #[must_use]
     pub fn new(sink: EventSink, task: TaskId, debug: bool) -> Self {
@@ -164,7 +164,7 @@ impl Emitter {
         &self.task
     }
 
-    /// Whether the run captures raw model-turn bodies.
+    /// Whether the run captures model-turn debug events.
     #[must_use]
     pub fn captures_debug(&self) -> bool {
         self.debug

@@ -12,8 +12,8 @@ use runvil_engine_types::ids::RoundId;
 use runvil_engine_types::metrics::ToolCallEvent;
 use runvil_engine_types::tools::ToolInfo;
 use runvil_lua::{
-    Answer, ChatOutcome, ChatResult, MessageList, OverflowReason, RenderedTools, near_limit,
-    precheck,
+    Answer, ChatOutcome, ChatResult, ContextAdmission, MessageList, OverflowReason, RenderedTools,
+    context_admission,
 };
 use runvil_types::{
     InferenceResponse, Message, ModelBinding, RawExchange, StopReason, ToolDefinition,
@@ -356,14 +356,11 @@ impl Scheduler {
         let info = binding.render_info();
         if let Some(limit) = info.input_limit(options.max_tokens) {
             let anchor = chain.anchor.measured(binding.id());
-            if let Err(reason) = precheck(&conversation, limit, anchor) {
-                emitter.report(section, event_lifecycle::MODEL_TURN_FAILED);
-                return Ok(Some(Answer::Chat(Box::new(overflow_result(
-                    reason,
-                    handles.turns.load(Ordering::Relaxed),
-                )))));
-            }
-            if near_limit(list, &conversation, limit, anchor) {
+            let admission = context_admission(list, &conversation, limit, anchor);
+            if admission != ContextAdmission::Fit {
+                if admission == ContextAdmission::Hard {
+                    emitter.report(section, event_lifecycle::MODEL_TURN_FAILED);
+                }
                 return Ok(Some(Answer::Chat(Box::new(overflow_result(
                     OverflowReason::Precheck,
                     handles.turns.load(Ordering::Relaxed),

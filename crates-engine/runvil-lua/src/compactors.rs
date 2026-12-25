@@ -1,8 +1,8 @@
 //! Context-window precheck, usage anchoring, and the built-in Rust
 //! conversation compactor.
 //!
-//! A model request can trigger compaction before dispatch (when [`precheck`]
-//! or [`near_limit`] sees the conversation past its window budget) or after
+//! A model request can trigger compaction before dispatch (when
+//! [`context_admission`] calls for it) or after
 //! the broker reports `ContextOverflow`. Compaction runs a stepped
 //! deterministic ladder first (`meta.compact = "discard"` removal, completed
 //! tool-argument elision, and old tool-output clipping) and returns
@@ -225,6 +225,11 @@ pub struct UsageAnchor {
     tokens: u64,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static ANCHOR_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl UsageAnchor {
     /// Anchors on `sent`, every original output item, and the `usage` the provider
     /// reported for that round.
@@ -259,8 +264,55 @@ impl UsageAnchor {
     /// the request does not extend the sent messages with the exact anchored
     /// assistant reply.
     fn count(&self, messages: &[Message]) -> Option<u64> {
+        #[cfg(test)]
+        ANCHOR_CHECKS.set(ANCHOR_CHECKS.get() + 1);
         let suffix = messages.strip_prefix(self.prefix.as_slice())?;
         Some(self.tokens + estimate_tokens(suffix))
+    }
+}
+
+/// How the scheduler should treat this round before dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextAdmission {
+    /// Send the round.
+    Fit,
+    /// Compact early without reporting a failed turn.
+    Soft,
+    /// Report a failed turn and compact before retrying.
+    Hard,
+}
+
+fn input_tokens(messages: &[Message], anchor: Option<&UsageAnchor>) -> u64 {
+    anchor
+        .and_then(|anchor| anchor.count(messages))
+        .unwrap_or_else(|| estimate_tokens(messages))
+}
+
+fn checked_input_tokens(
+    messages: &[Message],
+    input_limit: u32,
+    anchor: Option<&UsageAnchor>,
+) -> std::result::Result<u64, OverflowReason> {
+    let count = input_tokens(messages, anchor);
+    if count > u64::from(input_limit) {
+        return Err(OverflowReason::Precheck);
+    }
+    Ok(count)
+}
+
+/// Check both thresholds against the same estimate. Only a request in
+/// the soft band needs a snapshot to decide whether compaction can help.
+#[must_use]
+pub fn context_admission(
+    list: &MessageList,
+    messages: &[Message],
+    input_limit: u32,
+    anchor: Option<&UsageAnchor>,
+) -> ContextAdmission {
+    match checked_input_tokens(messages, input_limit, anchor) {
+        Err(_) => ContextAdmission::Hard,
+        Ok(count) if should_compact(list, count, input_limit) => ContextAdmission::Soft,
+        Ok(_) => ContextAdmission::Fit,
     }
 }
 
@@ -274,13 +326,7 @@ pub fn precheck(
     input_limit: u32,
     anchor: Option<&UsageAnchor>,
 ) -> std::result::Result<(), OverflowReason> {
-    let count = anchor
-        .and_then(|anchor| anchor.count(messages))
-        .unwrap_or_else(|| estimate_tokens(messages));
-    if count > u64::from(input_limit) {
-        return Err(OverflowReason::Precheck);
-    }
-    Ok(())
+    checked_input_tokens(messages, input_limit, anchor).map(|_| ())
 }
 
 /// Checks whether a request that passed [`precheck`] has crossed the soft
@@ -294,25 +340,15 @@ pub fn near_limit(
     input_limit: u32,
     anchor: Option<&UsageAnchor>,
 ) -> bool {
-    near_limit_records(&list.records_shared(), messages, input_limit, anchor)
+    should_compact(list, input_tokens(messages, anchor), input_limit)
 }
 
-#[must_use]
-pub(crate) fn near_limit_records(
-    records: &[Arc<MessageRecord>],
-    messages: &[Message],
-    input_limit: u32,
-    anchor: Option<&UsageAnchor>,
-) -> bool {
-    let usable = u64::from(input_limit);
-    let count = anchor
-        .and_then(|anchor| anchor.count(messages))
-        .unwrap_or_else(|| estimate_tokens(messages));
-    if count.saturating_mul(100) <= usable.saturating_mul(NEAR_LIMIT_PERCENT) {
+fn should_compact(list: &MessageList, count: u64, input_limit: u32) -> bool {
+    if count.saturating_mul(100) <= u64::from(input_limit) * NEAR_LIMIT_PERCENT {
         return false;
     }
     let budget = CompactionBudget::new(Some(input_limit));
-    match plan_compaction_with_budget(records, budget) {
+    match plan_compaction_with_budget(&list.records_shared(), budget) {
         CompactionPlan::Unchanged => false,
         CompactionPlan::Rewrite(_) => true,
         CompactionPlan::Summarize(plan) => {

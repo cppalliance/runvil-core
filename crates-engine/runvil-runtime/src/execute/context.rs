@@ -40,7 +40,7 @@ use crate::Error;
 #[derive(Clone, Debug)]
 pub(super) struct ReportingHandles {
     /// The task-scoped event emitter, which also knows whether the run
-    /// captures raw model-turn bodies.
+    /// captures model-turn debug events.
     pub(super) emitter: Arc<Emitter>,
     /// The model-turn counter the task advances.
     pub(super) turns: Arc<AtomicU32>,

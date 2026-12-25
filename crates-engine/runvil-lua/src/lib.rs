@@ -138,7 +138,8 @@ pub use crate::bindings::{
 };
 pub use crate::collection::render_item;
 pub use crate::compactors::{
-    OverflowReason, UsageAnchor, binding_output_reserve, near_limit, output_reserve, precheck,
+    ContextAdmission, OverflowReason, UsageAnchor, binding_output_reserve, context_admission,
+    near_limit, output_reserve, precheck,
 };
 pub use crate::dispatch::{ScriptReport, ToolDispatch, prepare_dispatch, prepare_model_dispatch};
 pub use crate::error::{

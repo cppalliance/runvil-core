@@ -352,6 +352,45 @@ fn admits(messages: &[Message], context: u32, anchor: Option<&UsageAnchor>) -> b
 }
 
 #[test]
+fn admission_measures_the_anchor_once() {
+    use super::{ANCHOR_CHECKS, ContextAdmission, context_admission};
+
+    let list = crate::MessageList::new(Arc::default());
+    list.set_records(vec![
+        Arc::new(user(&"x".repeat(2600))),
+        Arc::new(assistant("a1")),
+        Arc::new(user("q2")),
+        Arc::new(assistant("a2")),
+        Arc::new(user("q3")),
+    ]);
+    let messages = list.project().expect("valid history");
+    for (tokens, expected) in [
+        (850, ContextAdmission::Fit),
+        (851, ContextAdmission::Soft),
+        (1000, ContextAdmission::Soft),
+        (1001, ContextAdmission::Hard),
+    ] {
+        let anchor = UsageAnchor::new(messages.clone(), &[], &usage(tokens, 0, None));
+        ANCHOR_CHECKS.set(0);
+        assert_eq!(
+            context_admission(&list, &messages, 1000, Some(&anchor)),
+            expected
+        );
+        assert_eq!(ANCHOR_CHECKS.get(), 1);
+    }
+    list.set_records(vec![Arc::new(user(&"x".repeat(3984)))]);
+    let exact = list.project().expect("single turn");
+    assert_eq!(
+        context_admission(&list, &exact, 1000, None),
+        ContextAdmission::Fit
+    );
+    assert_eq!(
+        context_admission(&list, &exact, 999, None),
+        ContextAdmission::Hard
+    );
+}
+
+#[test]
 fn the_anchor_counts_the_reported_total_and_not_the_reply_twice() {
     // The provider counted 1000 prompt and 50 completion tokens, so the
     // anchor is 1050 and already covers the 4000-character reply. The

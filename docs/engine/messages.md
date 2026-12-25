@@ -30,7 +30,7 @@ For a model reply, `content` joins visible text and refusals. `tool_calls` lists
 
 `models.loop` estimates input before each round. Cached tokens still count. On a shared window it reserves the full output cap once, estimating a reserve only when the provider chooses the cap. Independent windows keep their input allowance. Any separate input limit also applies.
 
-Near the limit the loop can prune or summarize older history. A signed exchange stays together. On overflow the loop tries compaction once, then raises `context_exhausted` if the conversation still cannot fit. Use `models.compact(handle)` before `models.loop(handle)` to compact early with the same settings. `models.infer` sends a separate prompt and skips this conversation check. See `engine/models`.
+Above 85% of the allowance, the loop can prune or summarize older history even when the request fits. An exact fit passes the hard limit check. A signed exchange stays together. On overflow the loop tries compaction once, then raises `context_exhausted` if the conversation still cannot fit. Use `models.compact(handle)` before `models.loop(handle)` to compact early with the same settings. `models.infer` sends a separate prompt and skips this conversation check. See `engine/models`.
 
 ## What the model sees
 

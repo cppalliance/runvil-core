@@ -110,11 +110,11 @@ Stored JSON reads back as the identical value, so that a replay can compare the 
 
 `Session::set_observer` reports whether each record was replayed. `Session::set_stop_condition` matches only live records. A section step targets the next section finish. An effect step skips renders and dropped answers. A match waits for pending tool calls, file operations and stop groups across all tasks to settle. Inspect files at `paused_at_seq` to exclude cancellation cleanup. Fork from that pause to step again.
 
-### A prompt writes a trace line with `log`, and raw model bodies are opt-in events
+### A prompt writes a trace line with `log`, and model debug events are opt-in
 
 `log(message)` accepts one UTF-8 string, and the Engine reports it as an `Event::Lua` under the current section (see [The prompt language](prompt-language.md)). The execution fixtures assert the exact list of these checkpoints.
 
-`RunParams::with_report_debug(true)` adds the events `Request`, the JSON body sent, and `Response`, the body returned, to each model round. The events exist so that a developer can diagnose an empty reply, and they are optional so that only a run that asks for them pays their cost. A Harness run leaves them off.
+`RunParams::with_report_debug(true)` reports `Request` and `Response` when a model answer arrives. A successful answer supplies the attached exchange, or JSON null for both bodies when the caller omitted it. A failure, including an empty reply, reports a summary of the model, messages and advertised tools (or null if unavailable) and a synthesized response containing the error code and message. This lets a developer diagnose a failure even when the broker could not return an exchange. A summary can include the full prompt. A Harness run leaves these events off.
 
 ### The Harness reports operational problems through `tracing`, and Workshop discards those lines
 
