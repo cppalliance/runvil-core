@@ -198,9 +198,8 @@ impl Creation<'_> {
                     .as_ref()
                     .map_err(Clone::clone)?;
                 let id = installed.id.to_string();
-                if let Some(manifest) = self.saved
-                    && let Some(metadata) = manifest["metadata"].get(&id)
-                {
+                if let Some(manifest) = self.saved {
+                    let metadata = &manifest["metadata"][&id];
                     let tools = manifest["tools"]
                         .as_array()
                         .ok_or_else(|| Error::setup("packs", "missing recorded tool list"))?;
@@ -283,6 +282,16 @@ enum PackStage {
 }
 
 impl PackStage {
+    fn recorded(manifest: &Value, installed: &Installed) -> Option<Self> {
+        let row = manifest["roster"]
+            .as_array()?
+            .iter()
+            .find(|row| row["fqn"] == installed.info.fqn.as_ref() && row["available"] == false)?;
+        [Self::Factory, Self::Ready, Self::Tools]
+            .into_iter()
+            .find(|stage| row["reason"] == stage.refusal())
+    }
+
     fn refusal(self) -> &'static str {
         match self {
             Self::Registration => "installed_unavailable",
@@ -308,7 +317,9 @@ impl PackSet {
                     settings.contains_key(plugins[*slot].name())
                 }
                 Ok(PackBinding::Builtin) => true,
-                _ => false,
+                // Only Rust installers can insert an unavailable descriptor.
+                // Neither Rust binding has a named Plugin slot to select.
+                Ok(PackBinding::Rust(_)) | Err(_) => false,
             })
             .map(|(key, item)| (key.clone(), item.clone()))
             .collect();
@@ -459,6 +470,16 @@ impl PackSet {
                 let (pack, stage) = match &installed.binding {
                     Err(reason) => (Err(reason.clone()), PackStage::Registration),
                     Ok(_) if fqn == USER && !has_user => (Err(NO_USER.to_owned()), PackStage::User),
+                    Ok(PackBinding::Plugin(_))
+                        if let Some(stage) = creation
+                            .saved
+                            .and_then(|m| PackStage::recorded(m, installed)) =>
+                    {
+                        (
+                            Err(format!("{fqn} was unavailable in the recorded run")),
+                            stage,
+                        )
+                    }
                     Ok(binding) => (new_pack(creation, binding, installed), PackStage::Factory),
                 };
                 Some(Made {
@@ -866,7 +887,11 @@ impl RunPacks {
             .usable
             .iter()
             .filter_map(|(id, pack)| {
-                let value = pack.catalog_metadata();
+                let value = catch_unwind(AssertUnwindSafe(|| pack.catalog_metadata()))
+                    .unwrap_or_else(|_| {
+                        tracing::warn!(pack = %id, "Pack panicked while reading catalog metadata");
+                        Value::Null
+                    });
                 (!value.is_null()).then(|| (id.to_string(), value))
             })
             .collect();
@@ -1132,6 +1157,25 @@ mod manifest_tests {
         assert_eq!(pack("extra")["available"], true);
         assert_eq!(pack("other")["plugin_slot"], 0);
         assert_eq!(pack("other")["reason"], "creation_failed");
+        let mut saved = manifest.clone();
+        for row in saved["roster"].as_array_mut().unwrap() {
+            if row["id"] == "other" {
+                row["reason"] = json!("readiness_failed");
+            }
+        }
+        let replay = set
+            .packs
+            .snapshot(
+                &prompt,
+                false,
+                &CancelHandle::new(),
+                &HostAttachments::new(set.plugins()),
+                &resources,
+                Some(&saved),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.manifest(&set).unwrap(), saved);
         assert_eq!(pack("user")["kind"], "builtin");
         assert_eq!(pack("user")["reason"], "no_user");
         assert_eq!(

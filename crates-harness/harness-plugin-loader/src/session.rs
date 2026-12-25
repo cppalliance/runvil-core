@@ -138,6 +138,10 @@ pub(crate) fn answer(
             "a run function was handed a ctx other than the open RV_RUN_BEGIN call's",
             "a run function was called outside RV_RUN_BEGIN",
         ),
+        runvil_plugin_sys::RV_PACK_PREPARE => (
+            "a preparation function was handed a ctx other than the open RV_PACK_PREPARE call's",
+            "a preparation function was called outside RV_PACK_PREPARE",
+        ),
         RV_PACK_NEW => (
             "a Pack function was handed a ctx other than the open RV_PACK_NEW call's",
             "a Pack function was called outside RV_PACK_NEW",

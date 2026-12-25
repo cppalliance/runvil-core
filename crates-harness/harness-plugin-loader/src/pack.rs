@@ -160,10 +160,11 @@ fn invalid_catalog(reason: impl Into<String>) -> Error {
 }
 
 /// Return the waker slot on normal completion and cancellation alike.
-struct PreparationSlot<'a>(&'a RunHandle, Arc<crate::call::Parked>);
+struct PreparationSlot<'a>(&'a RunHandle, Arc<crate::call::Parked>, &'a AtomicBool);
 impl Drop for PreparationSlot<'_> {
     fn drop(&mut self) {
         self.0.plugin().slots.give_back(&self.1);
+        self.2.store(false, Ordering::Release);
     }
 }
 
@@ -229,7 +230,14 @@ impl EntryPack {
         if self.preparing.swap(true, Ordering::AcqRel) {
             return Err(invalid_catalog("catalog preparation already started"));
         }
-        let slot = PreparationSlot(&self.handle.run, self.handle.run.plugin().slots.take());
+        let slot = PreparationSlot(
+            &self.handle.run,
+            self.handle.run.plugin().slots.take(),
+            &self.preparing,
+        );
+        if let Some(result) = self.catalog.get() {
+            return result.as_ref().map(|_| ()).map_err(Clone::clone);
+        }
         let result = std::future::poll_fn(|cx| {
             slot.1.clear();
             match self.poll_catalog(slot.1.waker()) {
@@ -619,7 +627,7 @@ fn send_pack_new(
                 ctx: ptr::null_mut(),
                 wake: unused,
             },
-            set_metadata: metadata,
+            set_metadata: reject_metadata,
         };
         call.args = (&raw const args).cast();
         // SAFETY: inserting the Plugin required its entry point to follow
@@ -771,6 +779,12 @@ fn send_pack_help(
         )));
     }
     Ok((session.help.filter(|text| !text.is_empty()), session.tools))
+}
+
+unsafe extern "C" fn reject_metadata(ctx: *mut c_void, _: RvStr) -> RvStatus {
+    answer(ctx, RV_PACK_NEW, |_| {
+        Err("set_metadata requires RV_PACK_PREPARE")
+    })
 }
 
 const CATALOG_METADATA: Field = field!("the catalog metadata", 8_388_608, 8_388_608);
