@@ -1,6 +1,7 @@
 //! Answering every kind of effect, and logging each with its answer.
 
-use runvil_engine::effect::{ToolCallOrigin, ToolCaller};
+use runvil_engine::Step;
+use runvil_engine::effect::{Effect, ToolCallOrigin, ToolCaller};
 use serde_json::{Value, json};
 
 use super::support::{Scenario, TestResult, prompt, shout, text};
@@ -28,6 +29,31 @@ fn greeter() -> String {
 
 fn scenario() -> Scenario {
     Scenario::tool(shout(), [text("hi there")])
+}
+
+#[test]
+fn a_partial_answer_leaves_the_other_effect_outstanding_without_reissuing_it() -> TestResult {
+    let source = prompt(
+        "",
+        &[
+            (
+                "Greet",
+                "local child = tasks.spawn('../Ask')
+                   store.write('note.md', 'hello')
+                   return tasks.join({ child })[1].result",
+            ),
+            ("Ask", "return models.infer('hello')"),
+        ],
+    );
+    let mut driver = Scenario::default()
+        .hold(|effect| matches!(effect, Effect::Chat { .. }))
+        .start(&source)?;
+    assert_eq!(driver.pump()?, 2);
+    assert_eq!(driver.held(), 1);
+    assert!(matches!(driver.run.step(), Step::Pending {
+        effects, withdrawn, waiting_for_input: false, ..
+    } if effects.is_empty() && withdrawn.is_empty()));
+    Ok(())
 }
 
 #[test]

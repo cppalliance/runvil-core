@@ -4,27 +4,33 @@
 //! A [`Prompt`] is a parsed prompt file, with every prompt its `prompts:`
 //! lists reach. A [`Run`] executes one prompt, whose Lua may run each
 //! prompt it lists with `execute`, inside the same run.
-//! [`Run::step`] returns [`Step::Pending`] with the effects the run waits on.
-//! The caller performs each effect and hands its answer to [`Run::resume`].
+//!
+//! [`Run::step`] lists only newly issued effects in [`Step::Pending`].
+//! The caller tracks outstanding effects by id and answers each exactly
+//! once through [`Run::resume`]. After a partial answer the next step
+//! can list zero effects while earlier ones are still outstanding.
+//! `withdrawn` names effects whose answers the run will discard, even
+//! effects issued in the same step. Answer skipped or aborted work with
+//! [`effect::EffectAnswer::Dropped`].
 //! A tool whose call is open asks the caller for each file operation it
 //! needs, and the caller reports the request with [`Run::request_file`],
 //! so the run issues that operation as an effect too.
-//! A [`Step::Pending`] with no effects and `waiting_for_input` set means only
-//! [`Run::deliver`] or a cancel can move the run: the main chain is waiting on
-//! a `tasks.receive()`. Every other pending step returns the effects the run
-//! waits on.
+//!
+//! `waiting_for_input` means the main chain waits in `tasks.receive()`.
+//! [`Run::deliver`] or cancellation can wake it. Other tasks can still
+//! make progress as the caller answers their effects.
 //! The run ends at [`Step::Done`] with its result: the final text, or the
 //! [`Error`] that ended it. A cancel is the error whose code
 //! is [`ErrorCode::Canceled`].
 //! The caller makes a run's [`RunParams`] from its [`RunSeed`] and its
 //! start time, a [`Timestamp`], which a prompt reads as `sys.when`.
-//! Before the run starts, the caller puts on its [`RunParams`] the tools
-//! a run may offer, the Packs it holds, and the role map that fills the
-//! five model roles. The run's first step checks the params against what
-//! the prompt and every prompt it links require, and params that fall
-//! short end the run there with a
-//! [`RequirementsUnmet`](ErrorCode::RequirementsUnmet) failure that names
-//! every gap.
+//! The first step checks the versions of the prompt and its linked prompts,
+//! then the arguments, then requirements. A failed check can return
+//! [`Step::Done`] before the first event. The Engine checks required Packs
+//! when the caller supplies a roster through [`RunParams::with_packs`],
+//! and model requirements when the role map is nonempty. Such a map must
+//! include `default`. Reserved Pack ids in the tool catalog or roster also
+//! count as gaps. [`ErrorCode::RequirementsUnmet`] reports the gaps together.
 //!
 //! The crate's `greeter` example is the loop for a prompt that never waits on
 //! a message, so it takes no `waiting_for_input` arm.
@@ -42,10 +48,10 @@ pub use runvil_runtime::Step;
 
 /* Universal Error types
 */
-pub use runvil_engine_types::error::Error;
-pub use runvil_engine_types::error::ErrorCode;
-pub use runvil_engine_types::error::ErrorFact;
-pub use runvil_engine_types::error::SourceLoc;
+pub use runvil_types::Error;
+pub use runvil_types::ErrorCode;
+pub use runvil_types::ErrorFact;
+pub use runvil_types::SourceLoc;
 
 /* Tool descriptions and catalogs, and the output or error that answers
    a tool call.
@@ -59,29 +65,29 @@ pub use runvil_types::ToolInfo;
 /* The boxed future a trait method returns where the trait is used as a
    trait object.
 */
-pub use runvil_engine_types::future::BoxFuture;
+pub use runvil_types::BoxFuture;
 
 pub mod effect {
     //! The outside work a run asks for, the answers it takes back, and the
     //! records a run log stores for both.
 
+    pub use runvil_engine_types::tools::ToolCallOrigin;
+    pub use runvil_engine_types::tools::ToolCaller;
     pub use runvil_runtime::Effect;
     pub use runvil_runtime::EffectAnswer;
     pub use runvil_runtime::EffectId;
     pub use runvil_runtime::IssuedEffect;
     pub use runvil_runtime::PackToolSets;
-    pub use runvil_runtime::Round;
-    pub use runvil_runtime::ToolCallOrigin;
-    pub use runvil_runtime::ToolCaller;
     pub use runvil_runtime::VfsAsker;
     pub use runvil_runtime::VfsReceipt;
+    pub use runvil_types::Round;
 }
 
 pub mod event {
     //! The events a run reports for the caller to log.
 
     pub use runvil_engine_types::event::Event;
-    pub use runvil_engine_types::event::ReplyOrigin;
+    pub use runvil_types::ReplyOrigin;
 }
 
 pub mod ids {
@@ -91,20 +97,14 @@ pub mod ids {
     pub use runvil_engine_types::ids::AbandonReason;
     pub use runvil_engine_types::ids::ChainId;
     pub use runvil_engine_types::ids::Provenance;
-    pub use runvil_engine_types::ids::RoundId;
     pub use runvil_engine_types::ids::TaskId;
+    pub use runvil_types::RoundId;
 }
 
 pub mod model {
     //! Model descriptions and catalogs, the models a prompt's roles are
     //! bound to, and the request and ordered output of a model round.
 
-    pub use runvil_engine_types::models::ModelCatalog;
-    pub use runvil_engine_types::models::ModelId;
-    pub use runvil_engine_types::models::ModelInfo;
-    pub use runvil_engine_types::models::ModelKind;
-    pub use runvil_engine_types::models::ModelRole;
-    pub use runvil_engine_types::models::ThinkingMode;
     pub use runvil_types::ArgumentNames;
     pub use runvil_types::Block;
     pub use runvil_types::BlockIndex;
@@ -122,8 +122,13 @@ pub mod model {
     pub use runvil_types::InferenceResponse;
     pub use runvil_types::Message;
     pub use runvil_types::ModelBinding;
+    pub use runvil_types::ModelCatalog;
     pub use runvil_types::ModelControls;
+    pub use runvil_types::ModelId;
+    pub use runvil_types::ModelInfo;
     pub use runvil_types::ModelInvocation;
+    pub use runvil_types::ModelKind;
+    pub use runvil_types::ModelRole;
     pub use runvil_types::ProviderData;
     pub use runvil_types::RawExchange;
     pub use runvil_types::ResultPart;
@@ -131,6 +136,7 @@ pub mod model {
     pub use runvil_types::StopReason;
     pub use runvil_types::Temperature;
     pub use runvil_types::Thinking;
+    pub use runvil_types::ThinkingMode;
     pub use runvil_types::ThinkingOn;
     pub use runvil_types::ToolArguments;
     pub use runvil_types::ToolCall;
@@ -213,12 +219,12 @@ pub mod cancel {
 pub mod metrics {
     //! The token counts and timings of a model call.
 
-    pub use runvil_engine_types::metrics::CallMetrics;
-    pub use runvil_engine_types::metrics::ClientTiming;
-    pub use runvil_engine_types::metrics::LlamaTimings;
     pub use runvil_engine_types::metrics::ToolCallEvent;
-    pub use runvil_engine_types::metrics::Usage;
-    pub use runvil_engine_types::metrics::VllmMetrics;
+    pub use runvil_types::CallMetrics;
+    pub use runvil_types::ClientTiming;
+    pub use runvil_types::LlamaTimings;
+    pub use runvil_types::Usage;
+    pub use runvil_types::VllmMetrics;
 }
 
 pub mod markdown {

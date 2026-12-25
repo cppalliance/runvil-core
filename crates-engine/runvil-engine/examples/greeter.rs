@@ -64,7 +64,7 @@ pub fn answer(effect: Effect) -> EffectAnswer {
     }
 }
 
-/// Runs the greeter to its end and returns its text.
+/// Runs the greeter from `source` and returns its text.
 ///
 /// # Errors
 ///
@@ -74,11 +74,10 @@ pub fn answer(effect: Effect) -> EffectAnswer {
 ///
 /// # Panics
 ///
-/// Panics when the log does not open with the run's start, or when the
-/// run was canceled.
-pub fn greet() -> Result<String, Box<dyn Error>> {
+/// Panics if a successful run lacks its start event or was canceled.
+pub fn greet(source: &str) -> Result<String, Box<dyn Error>> {
     // 1. Parse the greeter. A prompt that fails to parse never runs.
-    let prompt = Prompt::parse(&|_: &str| Ok(GREETER.to_owned()), "greeter.md")?;
+    let prompt = Prompt::parse(&|_: &str| Ok(source.to_owned()), "greeter.md")?;
 
     // 2. Build the params. A live caller draws the seed's 32 bytes from a
     //    CSPRNG; the example fixes them.
@@ -134,17 +133,17 @@ pub fn greet() -> Result<String, Box<dyn Error>> {
         }
     };
 
-    // 6. The tool's output is the run's final text, and the log opens with
-    //    the run's start. A run that ends with an error reports its
-    //    located message.
+    // 6. A failed start can precede the first event. Check the log only
+    //    after the run succeeds.
+    let text = result
+        .map_err(|error| format!("the greeter did not finish: {}", error.located_message()))?;
     assert!(matches!(log.first(), Some(Event::RunStarted { .. })));
     assert!(!cancel.is_canceled());
-    result
-        .map_err(|error| format!("the greeter did not finish: {}", error.located_message()).into())
+    Ok(text)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let text = greet()?;
+    let text = greet(GREETER)?;
     assert_eq!(text, "HI THERE");
     println!("{text}");
     Ok(())

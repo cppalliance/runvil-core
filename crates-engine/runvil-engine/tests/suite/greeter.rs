@@ -119,6 +119,24 @@ fn a_cancel_from_another_thread_ends_the_run_canceled_once_held_effects_drop() -
 
 #[test]
 fn the_complete_greeter_returns_hi_there_and_its_log_opens_with_the_runs_start() -> TestResult {
-    assert_eq!(example::greet()?, "HI THERE");
+    assert_eq!(example::greet(GREETER)?, "HI THERE");
+    Ok(())
+}
+
+#[test]
+fn the_greeter_reports_a_version_failure_before_the_first_event() -> TestResult {
+    let source = GREETER.replace("runvil: 0", "runvil: 2");
+    let trace = Scenario::default().run(&source)?;
+    assert!(trace.events.is_empty());
+    assert_eq!(
+        trace.error()?.code,
+        runvil_engine::ErrorCode::UnsupportedVersion
+    );
+    let Err(error) = example::greet(&source) else {
+        return Err("the greeter accepted an unsupported version".into());
+    };
+    let message = error.to_string();
+    assert!(message.contains(&trace.error()?.message), "{message}");
+    assert!(message.contains("greeter.md:4"), "{message}");
     Ok(())
 }

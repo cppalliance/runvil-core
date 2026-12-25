@@ -62,7 +62,7 @@ A heading outside the set and a heading absent from the file get the same answer
 
 `Run::new(prompt, args, params)` builds a run, and `args` is the text of the run's arguments, one JSON object. The run holds `prompt` and every prompt it links, so a caller passes the prompt that `Prompt::parse` returned. `Run::step` advances it until it needs an answer and returns a `Step`. `Run::resume(id, answer)` delivers the answer to one effect. `Run::deliver(text)` queues a message for the main chain's inbox ([The Harness and the Host API](harness-and-host.md)). `Run::request_file(call, op)` reports one file request of an open tool call, and the next `Run::step` returns the operation as a `Vfs` effect. A chain is the Engine's record of one sequence of sections: the main walk, a `call` child, an `execute` child, or a task ([Tasks and fanout](tasks-and-fanout.md)). `Run` is `Send` and owns its prompt through an `Arc`.
 
-The caller answers effects one at a time, in any order. Parallel work in a fanout depends on that: the caller resumes one arm while the effects of the other arms are in flight.
+The caller answers effects one at a time, in any order. Each step lists only newly issued effects. After a partial answer the next step can return an empty list while earlier effects are still in flight, so the caller tracks outstanding ids across steps. Parallel work in a fanout depends on that: the caller resumes one arm while the effects of the other arms are in flight.
 
 ### A tool call stays open while its tool asks for files
 
@@ -102,7 +102,7 @@ These caller mistakes end the run with an `internal` error: an answer of the wro
 
 ### A step lists the effects it withdraws
 
-`withdrawn` lists the ids of effects whose answers the run will discard: an effect of a canceled or abandoned task, a `models.loop` round that a delivered message replaces, and every outstanding effect in the step that decides the run's result. The caller may skip or abort each one, and it still owes each the answer `Dropped`.
+`withdrawn` lists the ids of effects whose answers the run will discard: an effect of a canceled or abandoned task, a `models.loop` round that a delivered message replaces, and every outstanding effect in the step that decides the run's result. A step can withdraw an effect it just issued. The caller still owes each effect one answer and sends `Dropped` for work it skips or aborts.
 
 The step names the withdrawn effects in a list, because a shared cancel flag inside each effect would stop effects from being plain recorded data and would hide the withdrawal from logs and tests. A flag would also leave a running call running. The list covers every kind of effect, so the caller can abort a model round of a canceled task and save the cost of a reply that the run would discard.
 
@@ -124,7 +124,7 @@ A prompt has the contract of a tool: it takes one JSON object and returns text. 
 
 A run stalls when every chain that remains waits, all its awaited effects have their answers, and its main chain waits on something other than its inbox. The Engine then ends it. When tasks wait on their inboxes, the error has the code `stalled` and names them. Otherwise the error is `internal`, because only an Engine fault produces that state.
 
-A main chain that waits on its inbox is a different case: `Run::step` returns `Step::Pending` with `waiting_for_input` set, and the caller continues with `Run::deliver` or a cancel. The case differs because the main chain's inbox is the only one that code outside the Engine can fill.
+A main chain that waits on its inbox is a different case: `Run::step` returns `Step::Pending` with `waiting_for_input` set. The caller wakes the main chain with `Run::deliver` or a cancel. Other tasks can still advance as the caller answers their effects. The case differs because the main chain's inbox is the only one that code outside the Engine can fill.
 
 ## 4. Effects and their records
 
