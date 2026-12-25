@@ -289,8 +289,12 @@ impl VfsAccess for RoutingAccess {
     }
 
     fn exists(&self, path: &VfsPath) -> Result<bool, VfsError> {
-        let served = self.read_mount(path, |session, stripped| session.exists(stripped))?;
-        Ok(served || !self.mount_children(path).is_empty())
+        match self.read_mount(path, |session, stripped| session.exists(stripped)) {
+            Ok(false) | Err(VfsError::NotFound { .. }) if !self.mount_children(path).is_empty() => {
+                Ok(true)
+            }
+            served => served,
+        }
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<String>, VfsError> {

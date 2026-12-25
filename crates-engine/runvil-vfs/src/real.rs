@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{PathReason, VfsError};
-use crate::glob::{GlobToken, compile_glob, matches_tokens, validate_glob_pattern};
+use crate::glob::{GlobToken, compile_glob, matches_tokens, validate_canonical_glob};
 use crate::path::{VfsPath, canonicalize_absolute};
 use crate::stat::{Entry, Stat};
 use crate::traits::{AcquireContext, ExecId, Vfs, VfsAccess};
@@ -223,12 +223,7 @@ impl RealAccess {
     }
 
     fn run_glob(&self, pattern: &str, filter: GlobFilter) -> Result<Vec<String>, VfsError> {
-        if let Err(reason) = validate_glob_pattern(pattern) {
-            return Err(VfsError::InvalidPath {
-                path: pattern.to_owned(),
-                reason,
-            });
-        }
+        validate_canonical_glob(pattern)?;
         let walk_from = canonicalize_absolute(walk_root(pattern))?;
         let root = self.resolve(&walk_from)?;
         if !root.is_dir() {

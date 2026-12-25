@@ -389,10 +389,13 @@ impl Claims {
         let mut tables = self.tables();
         let view = scope.view(id, from)?;
         Self::check_subtree(&tables, scope, &view, from)?;
+        Self::check_subtree(&tables, scope, &view, to)?;
+        // Moving the tree can also create directories above its new root.
         Self::check_write(&tables, scope, &view, to)?;
         Self::record_subtree(&mut tables, scope, &view, from);
+        Self::record_subtree(&mut tables, scope, &view, to);
         Self::record_write(&mut tables, scope, &view, to);
-        Self::finish_claim(scope, id, &mut tables, view.own, 2);
+        Self::finish_claim(scope, id, &mut tables, view.own, 3);
         Ok(())
     }
 

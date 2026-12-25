@@ -4,9 +4,9 @@
 //! then matches stored paths with a bounded iterative dynamic program, so
 //! a hostile pattern cannot drive exponential time or blow the stack.
 
-use crate::error::PathReason;
+use crate::error::{PathReason, VfsError};
 
-/// The largest glob pattern, in bytes, a backend will attempt to match.
+/// The largest glob pattern, in bytes, a caller may supply.
 ///
 /// The recursion-free matcher is linear, but an unbounded pattern is still
 /// a cheap denial-of-service lever, so an over-long pattern is refused
@@ -28,6 +28,17 @@ pub(crate) fn validate_glob_pattern(pattern: &str) -> Result<(), PathReason> {
         return Err(PathReason::Backslash);
     }
     validate_glob_grammar(pattern).map_err(|_| PathReason::Wildcard)
+}
+
+/// A backend sees the root slash even for a relative pattern. Allow that
+/// byte only at the backend, after the caller's spelling has been checked.
+pub(crate) fn validate_canonical_glob(pattern: &str) -> Result<(), VfsError> {
+    validate_glob_pattern(pattern.strip_prefix('/').unwrap_or(pattern)).map_err(|reason| {
+        VfsError::InvalidPath {
+            path: pattern.to_owned(),
+            reason,
+        }
+    })
 }
 
 /// One unit of a validated glob pattern.
@@ -183,7 +194,8 @@ pub(crate) fn matches_tokens(tokens: &[GlobToken], text: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_GLOB_PATTERN_BYTES, compile_glob, matches_tokens, tokenize_glob, validate_glob_pattern,
+        MAX_GLOB_PATTERN_BYTES, compile_glob, matches_tokens, tokenize_glob,
+        validate_canonical_glob, validate_glob_pattern,
     };
     use crate::error::PathReason;
 
@@ -201,6 +213,8 @@ mod tests {
     fn pattern_validation_names_the_rule_each_broken_pattern_breaks() {
         let over_long = "a".repeat(MAX_GLOB_PATTERN_BYTES + 1);
         assert_eq!(validate_glob_pattern(&over_long), Err(PathReason::TooLong));
+        assert!(validate_canonical_glob(&over_long).is_err());
+        assert!(validate_canonical_glob(&format!("/{over_long}")).is_err());
         assert_eq!(validate_glob_pattern("a\u{0}b"), Err(PathReason::Control));
         assert_eq!(validate_glob_pattern("a\\b"), Err(PathReason::Backslash));
         assert_eq!(validate_glob_pattern("a/***/b"), Err(PathReason::Wildcard));

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{PathReason, VfsError};
-use crate::glob::{compile_glob, matches_tokens, validate_glob_pattern};
+use crate::glob::{compile_glob, matches_tokens, validate_canonical_glob};
 use crate::path::VfsPath;
 use crate::stat::{Entry, FileType, Stat};
 use crate::traits::{AcquireContext, ExecId, Vfs, VfsAccess};
@@ -291,12 +291,7 @@ impl VfsAccess for MemoryAccess {
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<String>, VfsError> {
-        if let Err(reason) = validate_glob_pattern(pattern) {
-            return Err(VfsError::InvalidPath {
-                path: pattern.to_owned(),
-                reason,
-            });
-        }
+        validate_canonical_glob(pattern)?;
         // Compile once, then reuse the tokens across every key, so the
         // per-key tokenization cost is not repeated while the storage
         // lock is held. Matching itself is bounded and non-backtracking.

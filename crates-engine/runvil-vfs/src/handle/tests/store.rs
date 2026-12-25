@@ -117,6 +117,45 @@ fn a_store_checks_claims_under_accesses_of_a_handle_that_checks_none() -> Result
 }
 
 #[test]
+fn a_store_rename_checks_both_trees_before_claiming_either() -> Result<(), VfsError> {
+    for observed in ["out/moved/file", "src/file", "out"] {
+        let store = Store::new();
+        let (parent, scope) = VfsRef::default().acquire_scope(test_origin())?;
+        let mover = store.view(&parent)?;
+        mover.write("src/file", b"data")?;
+        let reader = store.view(&scope.spawn(&parent, test_origin())?)?;
+        assert_eq!(reader.exists(observed)?, observed == "src/file");
+        conflict_message(mover.rename("src", "out/moved"));
+        // A refused rename must leave the other tree unclaimed.
+        assert_eq!(reader.read("src/file")?, b"data");
+        assert!(!reader.exists("out/moved/file")?);
+        scope.join(mover.id(), reader.id());
+        mover.rename("src", "out/moved")?;
+        assert_eq!(mover.read("out/moved/file")?, b"data");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_store_rename_claims_both_trees_and_new_parents_until_join() -> Result<(), VfsError> {
+    let store = Store::new();
+    let (parent, scope) = VfsRef::default().acquire_scope(test_origin())?;
+    let mover = store.view(&parent)?;
+    mover.write("src/file", b"data")?;
+    let reader = store.view(&scope.spawn(&parent, test_origin())?)?;
+    mover.rename("src", "out/moved")?;
+    for observed in ["out/moved/file", "src/file", "out"] {
+        conflict_message(reader.exists(observed));
+    }
+    conflict_message(reader.list("out/moved"));
+    conflict_message(reader.glob("out/moved/*"));
+    scope.join(reader.id(), mover.id());
+    assert_eq!(reader.read("out/moved/file")?, b"data");
+    assert!(!reader.exists("src/file")?);
+    Ok(())
+}
+
+#[test]
 fn two_stores_viewed_under_one_identity_share_no_file() -> Result<(), VfsError> {
     let access = access(&VfsRef::default())?;
     let first = Store::new().view(&access)?;
@@ -385,7 +424,15 @@ fn the_path_length_ceiling_is_1024_bytes() -> Result<(), VfsError> {
     let maximum = "a".repeat(1024);
     view.write(&maximum, b"at the ceiling")?;
     assert_eq!(view.read(&maximum)?, b"at the ceiling");
+    assert_eq!(view.glob(&maximum)?, [maximum.as_str()]);
     for too_long in ["a".repeat(1025), format!("/{maximum}")] {
+        assert_eq!(
+            view.glob(&too_long),
+            Err(VfsError::InvalidPath {
+                path: too_long.clone(),
+                reason: PathReason::TooLong,
+            })
+        );
         let refusal = view.read(&too_long);
         assert_eq!(
             refusal,

@@ -295,11 +295,14 @@ fn a_directory_only_glob_keeps_its_flag_across_a_mounted_handle() -> Result<(), 
 
 #[test]
 fn removing_an_absent_path_through_a_mounted_handle_reports_not_found() -> Result<(), VfsError> {
-    // The mount-forward chain at the backend level: the router's
-    // session resolves the mount, and the mounted handle's forward
-    // maps the capability's Ok(false) back onto the backend trait's
-    // NotFound spelling.
     let base = handle(TestFs::default());
+    let outer = VfsRef::builder().mount("/base", base.clone()).build();
+    let files = access(&outer)?;
+    files.write("/base/file", b"x")?;
+    assert!(files.remove("/base/file", false)?);
+    assert!(!files.remove("/base/file", false)?);
+
+    // The backend contract stays strict even through a mounted handle.
     let mut mounts = Mounts::new();
     mounts.insert(
         path("/base")?.to_buf(),
@@ -340,6 +343,24 @@ fn one_handle_serves_several_mounts_and_an_overlay_simultaneously() -> Result<()
     // The overlay mount exists only in the overlay's view.
     assert!(matches!(
         reader.read("/overlay/x.txt"),
+        Err(VfsError::NotFound { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn nested_mount_ancestors_exist_without_a_root_mount() -> Result<(), VfsError> {
+    let vfs = VfsRef::builder()
+        .mount("/a/b", MemoryBackend::new())
+        .build();
+    let files = access(&vfs)?;
+    for (dir, child) in [("/", "a"), ("/a", "b")] {
+        assert_eq!(files.stat(dir)?.file_type, FileType::Directory);
+        assert_eq!(files.list(dir)?[0].name, child);
+        assert!(files.exists(dir)?);
+    }
+    assert!(matches!(
+        files.exists("/other"),
         Err(VfsError::NotFound { .. })
     ));
     Ok(())

@@ -353,13 +353,7 @@ impl VfsAccess for HandleAccess {
     }
 
     fn remove(&mut self, path: &VfsPath, recursive: bool) -> Result<(), VfsError> {
-        if self.0.remove(path.as_str(), recursive)? {
-            Ok(())
-        } else {
-            Err(VfsError::NotFound {
-                path: path.to_string(),
-            })
-        }
+        self.0.remove_present(path.as_str(), recursive)
     }
 
     fn exists(&self, path: &VfsPath) -> Result<bool, VfsError> {
@@ -710,6 +704,7 @@ impl Access {
     }
 
     /// Removes the file, link, or directory at `path`.
+    /// Returns `true` on removal and `false` if the path was already absent.
     ///
     /// # Errors
     /// Returns an error when the policy denies the delete, on a claim conflict, or when the backend fails.
@@ -743,6 +738,7 @@ impl Access {
     }
 
     /// Returns the sorted paths of the files, or of the directories, that match `pattern`.
+    /// The pattern as written may contain up to 1,024 bytes, including any slashes.
     ///
     /// # Errors
     /// Returns an error when the pattern is malformed, when the policy denies the glob, on a claim conflict, or when the backend fails.

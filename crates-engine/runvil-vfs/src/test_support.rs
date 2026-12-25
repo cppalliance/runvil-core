@@ -388,12 +388,16 @@ pub(crate) fn assert_capability_semantics(
     assert_eq!(access.glob("*/")?, vec!["d"]);
 
     let access = make_access("glob_refuses_invalid_patterns_with_their_reasons")?;
-    let over_long = format!("/{}", "a".repeat(1024));
+    let maximum = "a".repeat(1024);
+    let absolute = format!("/{maximum}");
+    let over_long = format!("{maximum}a");
+    assert!(access.glob(&maximum)?.is_empty());
     for (pattern, reason) in [
         ("", PathReason::Empty),
         ("/a\\b", PathReason::Backslash),
         ("/a/***/b", PathReason::Wildcard),
         ("/a\u{0}b", PathReason::Control),
+        (absolute.as_str(), PathReason::TooLong),
         (over_long.as_str(), PathReason::TooLong),
     ] {
         assert_eq!(

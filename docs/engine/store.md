@@ -15,7 +15,7 @@ Use relative UTF-8 paths up to 1,024 bytes with `/` separators. Avoid leading sl
 
 ## Find files
 
-`store.glob(pattern)` returns paths in lexical order. Use `*` within a segment or `**` as a whole segment for zero or more levels. A trailing slash selects only directories and is omitted from results. Other patterns select only files.
+`store.glob(pattern)` returns paths in lexical order. The 1,024-byte limit counts the pattern as written, including a trailing slash. Use `*` within a segment or `**` as a whole segment for zero or more levels. A trailing slash selects only directories and is omitted from results. Other patterns select only files.
 
 ## Parallel writes
 

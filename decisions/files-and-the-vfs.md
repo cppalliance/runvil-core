@@ -54,9 +54,13 @@ The store follows this rule: it offers a subset of the operations of the VFS. A 
 
 The owner's reason for one list: "in principle, the store is just a virtual directory in the file system that is unique to a prompt." A `store` call and a tool's file request are two views of the same operations, and the Engine and the Harness handle the whole list, so either side gains an operation by adding a function. Each of the two reaches the list as a `Vfs` effect, which says who asked ([The Engine](engine.md)).
 
+For a Rust caller, `Access::remove` returns `true` when it removes an entry and `false` when the path was already absent. A mounted handle keeps the strict backend rule, so `Remove` still reports `NotFound` through another mount.
+
 ### Virtual paths have one POSIX form on every operating system
 
 A virtual path is rooted and uses forward slashes on every operating system. An `Access` canonicalizes each path when it receives it, so the policy, the claims table, and the backend see one spelling. A path without a leading `/` is relative to `/`.
+
+A glob pattern can use 1,024 bytes as written. A slash the caller writes counts toward that limit. The root slash that the VFS adds to a relative pattern does not, so a relative name at the limit still matches itself.
 
 With one canonical form, only `RealBackend` translates a path to the operating system's form. Case is significant. A claims table has an exception: below a rooted real mount on Windows and macOS it compares paths in lowercase, because a false conflict fails safe. That exception is unused while the Host's files are unchecked, because a store is memory (see Identities and conflicts).
 
@@ -65,6 +69,8 @@ With one canonical form, only `RealBackend` translates a path to the operating s
 `VfsRefBuilder::mount` installs a backend at a path prefix, and `build` returns the handle. The handle sends each operation to the mount with the longest matching prefix. `VfsRef::overlay` returns another handle with an extra mount above the first, under the first handle's policy and operation sink.
 
 A table fixed at construction makes routing immutable and a handle cheap to clone for each run.
+
+A mount at `/a/b` makes `/` and `/a` visible as directories to `exists`, `stat` and `list` even when the table starts with that one mount. This lets a caller walk down to the mount.
 
 ### The backend traits are synchronous and work on bytes
 
@@ -157,6 +163,8 @@ The ordering test is the one that the FastTrack race detector uses, and with it 
 ### A read claims the whole region it observes
 
 Where claims are checked, `read` and `exists` claim a path, `glob` claims its pattern, and `list` claims a directory's children. A write claims its path and each parent directory it may create. A `glob` therefore conflicts with an unordered write of a matching file, whichever runs second. Two unordered writes below one new directory pass.
+
+A rename claims both the source and destination trees and the parents it may create at the destination. A reader can observe a moved file under either name, so a store view checks all these claims before recording any of them.
 
 A `glob` or an `exists` that runs before a sibling task creates a matching file has to conflict as well, because its result would otherwise depend on timing. The claims are stricter than some cases need. That extra strictness is deterministic, and a missed conflict would be nondeterministic.
 
