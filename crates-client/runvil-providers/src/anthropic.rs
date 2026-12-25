@@ -66,6 +66,13 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
                 "Anthropic temperature must be at most 1",
             ));
         }
+        if options.thinking == Some(Thinking::Enabled)
+            && (temperature.get() - 1.0).abs() > f64::EPSILON
+        {
+            return Err(Error::invalid_request(
+                "Anthropic requires temperature to be unset or 1 when thinking is enabled",
+            ));
+        }
         body["temperature"] = json!(temperature);
     }
     if let Some(thinking) = options.thinking {
