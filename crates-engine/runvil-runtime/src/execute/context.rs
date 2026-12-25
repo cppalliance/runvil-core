@@ -20,7 +20,7 @@ use std::sync::{Arc, LazyLock};
 
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::emitter::{Emitter, EventSink};
-use runvil_engine_types::error::{ErrorCode, place};
+use runvil_engine_types::error::{ErrorCode, ErrorFact, place};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, TaskId};
 use runvil_engine_types::models::{ModelCatalog, ModelInfo, ModelRole, ThinkingMode};
@@ -738,7 +738,15 @@ impl Requirements {
             );
         }
         notice.push_str(&self.models);
-        let error = Error::from_text(ErrorCode::RequirementsUnmet, notice);
+        let mut error = Error::from_text(ErrorCode::RequirementsUnmet, notice);
+        if (unbound || !self.models.is_empty())
+            && self.missing.is_empty()
+            && self.unavailable.is_empty()
+        {
+            error
+                .facts
+                .insert(ErrorFact::Reason, "model_requirements".into());
+        }
         Some(match self.first {
             Some((prompt, key)) => place(
                 error,

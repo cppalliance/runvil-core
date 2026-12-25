@@ -403,6 +403,7 @@ async fn run_probe_lua(
             &control.cancel,
             &HostAttachments::default(),
             &HostResources::new(),
+            None,
         )
         .await
         .unwrap();

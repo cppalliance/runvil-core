@@ -42,6 +42,7 @@ pub(crate) struct Session {
     pub(crate) packs: Vec<(String, String, String)>,
     /// The tools a Pack creation, render or help query added, in order.
     pub(crate) tools: Vec<ToolInfo>,
+    pub(crate) catalog_bytes: usize,
     /// The Markdown help text an `RV_PACK_HELP` call supplied.
     pub(crate) help: Option<String>,
     /// The result a step finished its call with.
@@ -60,6 +61,7 @@ impl Session {
             described: None,
             packs: Vec::new(),
             tools: Vec::new(),
+            catalog_bytes: 0,
             help: None,
             result: None,
             request: None,

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use harness_plugin_loader::{
-    Plugin, PluginReport, load_plugin, load_plugin_dir, load_plugin_file, make_report, pack_failure,
+    Plugin, PluginReport, load_directory_with, load_file_with, load_with, make_report, pack_failure,
 };
 use runvil_engine::{Error, ErrorCode, ErrorFact};
 use runvil_plugin::{Pack, PackDescriptor, PackFactory, PackId, PackRegistry};
@@ -17,17 +17,48 @@ use crate::packs::{PackSet, PluginSlot};
 
 /// Immutable Plugin loads and accepted Packs shared by any number of Hosts.
 /// Keep the set between Hosts to keep the libraries loaded.
-#[derive(Debug)]
 pub struct PluginSet {
     plugins: Vec<Arc<Plugin>>,
+    credentials: Credentials,
     pub(crate) packs: PackSet,
 }
 
+impl fmt::Debug for PluginSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginSet")
+            .field("plugins", &self.plugins)
+            .field("packs", &self.packs)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PluginSet {
+    pub(crate) fn selected(
+        &self,
+        settings: &std::collections::BTreeMap<String, Value>,
+    ) -> Result<Arc<Self>, Error> {
+        for (name, value) in settings {
+            if !value.is_object() || self.plugins.iter().filter(|p| p.name() == name).count() != 1 {
+                return Err(Error::setup(
+                    "plugins",
+                    format!("expected one installed Plugin and object settings for {name}"),
+                ));
+            }
+        }
+        Ok(Arc::new(Self {
+            plugins: self.plugins.clone(),
+            packs: self.packs.selected(&self.plugins, settings),
+            credentials: self.credentials.clone(),
+        }))
+    }
+
     /// Starts an installation. An empty builder supplies the Harness built-ins.
     #[must_use]
     pub fn builder() -> PluginSetBuilder {
-        PluginSetBuilder { steps: Vec::new() }
+        PluginSetBuilder {
+            steps: Vec::new(),
+            credentials: Credentials::default(),
+        }
     }
 
     /// Distinct loads in installation order, including those offering zero Packs.
@@ -78,12 +109,31 @@ impl fmt::Debug for Step {
 /// Installations queued for [`Self::build`], in the order written.
 /// Loading runs foreign code. Supply only trusted libraries and entry
 /// points that follow the C contract and never unwind.
-#[derive(Debug)]
 pub struct PluginSetBuilder {
     steps: Vec<Step>,
+    credentials: Credentials,
+}
+
+#[derive(Default, Clone)]
+struct Credentials(Option<Arc<str>>);
+impl fmt::Debug for PluginSetBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginSetBuilder")
+            .field("steps", &self.steps)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PluginSetBuilder {
+    /// Supply the immutable application credential document to every queued load.
+    /// Preloaded instances cannot receive a new document. Mixing them is rejected
+    /// before any Plugin code runs, regardless of builder order.
+    #[must_use]
+    pub fn with_credentials(mut self, document: serde_json::Map<String, Value>) -> Self {
+        self.credentials = Credentials(Some(Value::Object(document).to_string().into()));
+        self
+    }
+
     /// Loads trusted libraries in file-name order. Duplicate Plugin names
     /// within the directory and individual load failures are reported
     /// without stopping the remaining libraries.
@@ -135,8 +185,17 @@ impl PluginSetBuilder {
     pub fn build(self) -> (Arc<PluginSet>, Vec<PluginReport>) {
         let mut installation = Installation::default();
         let mut reports = Vec::with_capacity(self.steps.len());
+        let conflict =
+            self.credentials.0.is_some() && self.steps.iter().any(|s| matches!(s, Step::Loaded(_)));
         for step in self.steps {
-            let report = installation.apply(step);
+            let report = if conflict {
+                make_report(Err(Error::from_text(
+                    ErrorCode::InvalidValue,
+                    "preloaded Plugins cannot receive new credentials",
+                )))
+            } else {
+                installation.apply(step, self.credentials.0.as_deref().unwrap_or("{}"))
+            };
             log_report(&report);
             reports.push(report);
         }
@@ -146,7 +205,14 @@ impl PluginSetBuilder {
             registrations,
         } = installation;
         let packs = PackSet::new(registry, &registrations);
-        (Arc::new(PluginSet { plugins, packs }), reports)
+        (
+            Arc::new(PluginSet {
+                plugins,
+                packs,
+                credentials: self.credentials,
+            }),
+            reports,
+        )
     }
 }
 
@@ -171,13 +237,13 @@ struct Installation {
 }
 
 impl Installation {
-    fn apply(&mut self, step: Step) -> PluginReport {
+    fn apply(&mut self, step: Step, credentials: &str) -> PluginReport {
         let loaded = match step {
             Step::Rust(install) => return make_report(install(&mut self.registry)),
-            Step::Entry(entry) => vec![load_plugin(entry)],
+            Step::Entry(entry) => vec![load_with(entry, credentials)],
             Step::Loaded(plugin) => vec![Ok(plugin)],
-            Step::File(path) => vec![load_plugin_file(&path)],
-            Step::Dir(path) => load_plugin_dir(&path),
+            Step::File(path) => vec![load_file_with(&path, credentials)],
+            Step::Dir(path) => load_directory_with(&path, credentials),
         };
         let mut metadata = Vec::new();
         let mut failures = Vec::new();

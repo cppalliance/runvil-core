@@ -1,5 +1,7 @@
 # Tools and Packs: design decisions
 
+A dynamic Pack may wait for discovery before publishing tools. The Harness waits for required Packs and lets optional Packs use already available tools. A journal records public catalog metadata with the tools so restoration can reconstruct the same prelude without contacting servers. A static Pack publishes its catalog at creation.
+
 This page covers tools, Packs, Plugins, the Plugin C contract, and the Packs that ship with Runvil. A Plugin installs Packs, a Pack installs tools, and a section's Lua offers tools to its model. The Engine asks for each tool call as an effect, and the Harness runs it.
 
 ## 1. Plugins, Packs, and names

@@ -25,6 +25,12 @@ use crate::call::Steps;
 use crate::plugin::{HostResources, Plugin, is_segment, new_call};
 use crate::scope::RunHandle;
 use crate::session::{self, Field, RESERVED, Shape, answer, field, rv_str, shape, size_field};
+use runvil_plugin_sys::{RV_PACK_PREPARE, RV_PENDING};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use std::task::Poll;
 
 #[cfg(test)]
 #[path = "pack-tests.rs"]
@@ -72,28 +78,175 @@ impl PackFactory for EntryPackFactory {
 }
 
 impl RunHandle {
-    /// Makes an instance of the Pack offered as `fqn` in this execution.
+    /// Creates a required Pack. Await [`Pack::ready`] before reading tools or calling the Pack.
     ///
     /// # Errors
     /// Returns an error for an unknown Pack, a refusal, callback misuse,
     /// failing status, or a tool that cannot be named under the offered Pack id.
     pub fn new_pack(self: &Arc<Self>, fqn: &str) -> Result<Arc<dyn Pack>, Error> {
+        self.make_pack(fqn, "\"required\"")
+    }
+
+    /// Create an undeclared Pack. Its catalog may omit servers still starting.
+    /// Await [`Pack::ready`] before use.
+    ///
+    /// # Errors
+    /// Returns the same creation errors as [`Self::new_pack`].
+    pub fn extra_pack(self: &Arc<Self>, fqn: &str) -> Result<Arc<dyn Pack>, Error> {
+        self.make_pack(fqn, "\"extra\"")
+    }
+
+    /// Restore one Pack using its recorded tools and public metadata. The caller
+    /// passes the complete recorded tool list, including other Packs. Await
+    /// [`Pack::ready`] and compare the resulting manifest before playback.
+    ///
+    /// # Errors
+    /// In addition to [`Self::new_pack`] failures, rejects an oversized catalog.
+    pub fn restore_pack(
+        self: &Arc<Self>,
+        fqn: &str,
+        recorded: &[Value],
+        metadata: &Value,
+    ) -> Result<Arc<dyn Pack>, Error> {
+        let id = self.plugin().offered_id(fqn)?.to_string();
+        let tools: Vec<_> = recorded
+            .iter()
+            .filter(|tool| tool["pack"] == id)
+            .cloned()
+            .map(|mut tool| {
+                if let Some(object) = tool.as_object_mut() {
+                    object.remove("pack");
+                }
+                tool
+            })
+            .collect();
+        let input = json!({"restore":{"tools":tools,"metadata":metadata}}).to_string();
+        if input.len() > 16 * 1024 * 1024 {
+            return Err(invalid_catalog("recorded catalog exceeds 16 MiB"));
+        }
+        self.make_pack(fqn, &input)
+    }
+
+    fn make_pack(self: &Arc<Self>, fqn: &str, mode: &str) -> Result<Arc<dyn Pack>, Error> {
         let id = self.plugin().offered_id(fqn)?;
-        let (instance, added) = send_pack_new(self, fqn)?;
-        // Take ownership before stamping tools so a naming failure
-        // still sends RV_PACK_DELETE.
+        let (instance, added, pending) = send_pack_new(self, fqn, mode)?;
         let handle = Arc::new(PackHandle {
             run: Arc::clone(self),
             instance,
         });
-        Ok(Arc::new(EntryPack {
-            handle,
-            tools: added
+        let catalog = OnceLock::new();
+        if !pending {
+            let tools = added
                 .into_iter()
                 .map(|tool| tool_info(&id, tool))
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, _>>()?;
+            let _ = catalog.set(Ok((tools, Value::Null)));
+        } else if !added.is_empty() || instance.is_null() {
+            return Err(invalid_catalog(
+                "pending Pack creation requires an instance and no tools",
+            ));
+        }
+        Ok(Arc::new(EntryPack {
+            handle,
+            catalog,
             id,
+            preparing: AtomicBool::new(false),
         }))
+    }
+}
+
+fn invalid_catalog(reason: impl Into<String>) -> Error {
+    Error::from_text(ErrorCode::ToolOther, reason.into())
+}
+
+/// Return the waker slot on normal completion and cancellation alike.
+struct PreparationSlot<'a>(&'a RunHandle, Arc<crate::call::Parked>);
+impl Drop for PreparationSlot<'_> {
+    fn drop(&mut self) {
+        self.0.plugin().slots.give_back(&self.1);
+    }
+}
+
+type Catalog = Result<(Vec<ToolInfo>, Value), Error>;
+
+impl EntryPack {
+    fn poll_catalog(
+        &self,
+        waker: runvil_plugin_sys::RvWaker,
+    ) -> Result<Option<(Vec<ToolInfo>, Value)>, Error> {
+        let mut call = self.handle.new_call(RV_PACK_PREPARE);
+        let (status, mut state) = session::open(RV_PACK_PREPARE, |ctx| {
+            let args = RvPackNewArgs {
+                size: size_field::<RvPackNewArgs>(),
+                reserved: 0,
+                ctx,
+                pack: rv_str(""),
+                refuse: session::refuse::<RV_PACK_PREPARE>,
+                add_tool: add_tool::<RV_PACK_PREPARE>,
+                preparation: rv_str(""),
+                waker,
+                set_metadata: metadata,
+            };
+            call.args = (&raw const args).cast();
+            // SAFETY: only the winning waiter polls this live Pack. The
+            // Plugin owns the waker slot until unload and borrows args here.
+            unsafe { self.handle.send(&mut call) }
+        });
+        if let Some(reason) = state
+            .refusal
+            .take()
+            .or_else(|| state.misuse.take().map(str::to_owned))
+        {
+            return Err(invalid_catalog(reason));
+        }
+        if status == RV_PENDING && state.tools.is_empty() && state.help.is_none() {
+            return Ok(None);
+        }
+        if status != RV_OK {
+            return Err(invalid_catalog(format!(
+                "Pack {} preparation failed with status {status}",
+                self.id
+            )));
+        }
+        let meta = state
+            .help
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| invalid_catalog("invalid catalog metadata"))?
+            .unwrap_or(Value::Null);
+        let tools = mem::take(&mut state.tools)
+            .into_iter()
+            .map(|t| tool_info(&self.id, t))
+            .collect::<Result<_, _>>()?;
+        Ok(Some((tools, meta)))
+    }
+
+    async fn prepare(&self) -> Result<(), Error> {
+        if let Some(result) = self.catalog.get() {
+            return result.as_ref().map(|_| ()).map_err(Clone::clone);
+        }
+        if self.preparing.swap(true, Ordering::AcqRel) {
+            return Err(invalid_catalog("catalog preparation already started"));
+        }
+        let slot = PreparationSlot(&self.handle.run, self.handle.run.plugin().slots.take());
+        let result = std::future::poll_fn(|cx| {
+            slot.1.clear();
+            match self.poll_catalog(slot.1.waker()) {
+                Ok(None) => {
+                    if slot.1.park(cx.waker()) {
+                        cx.waker().wake_by_ref();
+                    }
+                    Poll::Pending
+                }
+                Ok(Some(done)) => Poll::Ready(Ok(done)),
+                Err(error) => Poll::Ready(Err(error)),
+            }
+        })
+        .await;
+        let status = result.as_ref().map(|_| ()).map_err(Clone::clone);
+        let _ = self.catalog.set(result);
+        status
     }
 }
 
@@ -169,12 +322,28 @@ struct EntryPack {
     handle: Arc<PackHandle>,
     /// The Pack's id, which the ids of its tools start with.
     id: PackId,
-    tools: Vec<ToolInfo>,
+    catalog: OnceLock<Catalog>,
+    preparing: AtomicBool,
 }
 
 impl Pack for EntryPack {
     fn tools(&self) -> Vec<ToolInfo> {
-        self.tools.clone()
+        self.catalog
+            .get()
+            .and_then(|r| r.as_ref().ok())
+            .map(|(tools, _)| tools.clone())
+            .unwrap_or_default()
+    }
+
+    fn ready(&self) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(self.prepare())
+    }
+
+    fn catalog_metadata(&self) -> Value {
+        self.catalog
+            .get()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(Value::Null, |(_, meta)| meta.clone())
     }
 
     fn call<'a>(
@@ -344,6 +513,12 @@ pub(crate) unsafe extern "C" fn add_tool<const VERB: RvVerb>(
         }
         // SAFETY: the contract makes `info.json` valid for its length.
         let raw_json = unsafe { TOOL_JSON.read(info.json) }?;
+        if VERB == RV_PACK_PREPARE {
+            session.catalog_bytes += raw_json.len();
+            if session.catalog_bytes > 8_388_608 || session.tools.len() >= 4096 {
+                return Err("execution catalog exceeds 4096 tools or 8 MiB");
+            }
+        }
         let tool = serde_json::from_str::<ToolInfo>(&raw_json)
             .map_err(|_| "the tool's info is not valid ToolInfo JSON")?;
         validate_tool(&tool, &session.tools, twice)?;
@@ -423,7 +598,12 @@ fn is_wire_name(name: &str) -> bool {
 /// The message of each failure is the reason the run goes without the
 /// Pack: the Plugin's own reason for a refusal, how the Plugin broke the
 /// contract, or the status it returned.
-fn send_pack_new(run: &RunHandle, pack: &str) -> Result<(*mut c_void, Vec<ToolInfo>), Error> {
+fn send_pack_new(
+    run: &RunHandle,
+    pack: &str,
+    mode: &str,
+) -> Result<(*mut c_void, Vec<ToolInfo>, bool), Error> {
+    extern "C" fn unused(_: *mut c_void) {}
     let plugin = run.plugin();
     let mut call = run.new_call(RV_PACK_NEW);
     let (status, mut session) = session::open(RV_PACK_NEW, |ctx| {
@@ -434,6 +614,12 @@ fn send_pack_new(run: &RunHandle, pack: &str) -> Result<(*mut c_void, Vec<ToolIn
             pack: rv_str(pack),
             refuse: session::refuse::<RV_PACK_NEW>,
             add_tool: add_tool::<RV_PACK_NEW>,
+            preparation: rv_str(mode),
+            waker: runvil_plugin_sys::RvWaker {
+                ctx: ptr::null_mut(),
+                wake: unused,
+            },
+            set_metadata: metadata,
         };
         call.args = (&raw const args).cast();
         // SAFETY: inserting the Plugin required its entry point to follow
@@ -451,13 +637,17 @@ fn send_pack_new(run: &RunHandle, pack: &str) -> Result<(*mut c_void, Vec<ToolIn
             plugin.name()
         )));
     }
-    if status != RV_OK {
+    if status != RV_OK && status != RV_PENDING {
         return Err(unavailable(format!(
             "the Plugin {} answered RV_PACK_NEW with status {status}",
             plugin.name()
         )));
     }
-    Ok((call.pack_run, mem::take(&mut session.tools)))
+    Ok((
+        call.pack_run,
+        mem::take(&mut session.tools),
+        status == RV_PENDING,
+    ))
 }
 
 /// Records the Markdown help text a Plugin passes to `set_help` during
@@ -581,4 +771,16 @@ fn send_pack_help(
         )));
     }
     Ok((session.help.filter(|text| !text.is_empty()), session.tools))
+}
+
+const CATALOG_METADATA: Field = field!("the catalog metadata", 8_388_608, 8_388_608);
+unsafe extern "C" fn metadata(ctx: *mut c_void, help: RvStr) -> RvStatus {
+    answer(ctx, runvil_plugin_sys::RV_PACK_PREPARE, |session| {
+        if session.help.is_some() {
+            return Err("metadata was called twice");
+        }
+        // SAFETY: the contract makes `help` valid for its length during this call.
+        session.help = Some(unsafe { CATALOG_METADATA.read(help) }?);
+        Ok(RV_OK)
+    })
 }

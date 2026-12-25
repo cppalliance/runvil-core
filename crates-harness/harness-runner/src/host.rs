@@ -219,6 +219,32 @@ impl HostBuilder {
         self
     }
 
+    /// Bind the built-ins and exactly the named native Plugins to this Host.
+    /// Settings are per Plugin. An empty map grants just the built-ins.
+    /// # Errors
+    /// Unknown or ambiguous Plugins, invalid settings, or refused attachments
+    /// fail the whole operation before the Host is published.
+    pub fn build_selected(
+        self,
+        settings: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<Arc<Host>, Error> {
+        let Selection::Shared(set) = self.plugins else {
+            return Err(Error::setup(
+                "plugins",
+                "build_selected requires with_plugins",
+            ));
+        };
+        let plugins = set.selected(settings)?;
+        let attachments = HostAttachments::selected(plugins.plugins(), settings)?;
+        Ok(Arc::new(Host {
+            attachments,
+            plugins,
+            resources: self.resources,
+            prompts: self.prompts,
+            reports: Vec::new(),
+        }))
+    }
+
     /// Installs any queued Plugins, then attaches this Host once per
     /// loaded Plugin. A refusal makes just that Plugin's Packs unavailable
     /// on this Host.

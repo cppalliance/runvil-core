@@ -41,6 +41,11 @@ pub trait Pack: Send + Sync {
     ///   that run.
     fn tools(&self) -> Vec<ToolInfo>;
 
+    /// Public details needed to restore this catalog without discovery.
+    fn catalog_metadata(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+
     /// Resolves once the Pack's tool list is complete, or with the
     /// reason it can't serve now.
     ///

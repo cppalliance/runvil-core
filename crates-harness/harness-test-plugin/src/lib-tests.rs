@@ -355,7 +355,7 @@ fn host_with(size: u32, api_major: u32, api_minor: u32) -> RvHost {
 
 /// A table the way the loader builds it.
 fn host() -> RvHost {
-    host_with(size_of_u32::<RvHost>(), 0, 12)
+    host_with(size_of_u32::<RvHost>(), 0, 13)
 }
 
 /// The `ctx` the tests hand the Plugin. The Plugin never reads through it,
@@ -847,7 +847,7 @@ fn the_verbs_and_the_version_keep_their_numbers() {
     assert_eq!(RV_RUN_BEGIN, 12);
     assert_eq!(RV_RUN_END, 13);
     assert_eq!(RV_API_MAJOR, 0);
-    assert_eq!(RV_API_MINOR, 12);
+    assert_eq!(RV_API_MINOR, 13);
     assert_eq!(RV_CALLER_MODEL, 0);
     assert_eq!(RV_CALLER_SCRIPT, 1);
 }
@@ -938,7 +938,7 @@ fn a_host_reporting_version_0_2_is_unsupported_and_leaves_no_instance() {
 #[test]
 fn a_table_that_is_too_short_or_not_version_0_12_is_unsupported_and_leaves_no_instance() {
     let full = size_of_u32::<RvHost>();
-    let short = [0, 4, 8, 12, full - 1].map(|size| (size, 0, 12));
+    let short = [0, 4, 8, 12, full - 1].map(|size| (size, 0, 13));
     let versions = [
         (1, 12),
         (2, 12),
@@ -947,7 +947,8 @@ fn a_table_that_is_too_short_or_not_version_0_12_is_unsupported_and_leaves_no_in
         (0, 9),
         (0, 10),
         (0, 11),
-        (0, 13),
+        (0, 12),
+        (0, 14),
         (0, u32::MAX),
     ]
     .map(|(major, minor)| (full, major, minor));
@@ -968,7 +969,7 @@ fn a_table_that_is_too_short_or_not_version_0_12_is_unsupported_and_leaves_no_in
 
 #[test]
 fn a_table_longer_than_the_one_the_fixture_knows_still_loads() {
-    let host = host_with(size_of_u32::<RvHost>() + 32, 0, 12);
+    let host = host_with(size_of_u32::<RvHost>() + 32, 0, 13);
     let mut call = loaded(&host);
     assert!(!call.plugin.is_null());
     assert_eq!(unload(&mut call), RV_OK);

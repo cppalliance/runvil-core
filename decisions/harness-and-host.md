@@ -1,5 +1,7 @@
 # The Harness and the Host API: design decisions
 
+A Plugin set can receive one immutable JSON credential document before installation. Every trusted Plugin sees it on load. A Host may attach just the selected Plugins with public settings. All other native Packs are absent, even from the extra Packs available to Lua. Each attached Plugin starts a separate run for each execution.
+
 An application can share one `PluginSet` across Hosts. Each `Host` has its own Plugin attachments, default prompt finder and resource policy. For each execution the application supplies a `RunSetup` and creates one `Harness`. `Harness::run` steps the Engine, supplies live or recorded answers, records events, effects and answers, and returns a `RunReport`. A `RunControl` sends messages to the run, stops work in flight or cancels the run.
 
 ## 1. The layers and the `runvil` crate

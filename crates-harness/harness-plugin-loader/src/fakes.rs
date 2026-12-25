@@ -655,7 +655,7 @@ pub(crate) fn contract_holds(call: *mut RvCall, verb: RvVerb) -> bool {
         && args_hold
         && table.size == size_u32::<RvHost>()
         && table.api_major == 0
-        && table.api_minor == 12
+        && table.api_minor == 13
         && table.reserved == 0
 }
 

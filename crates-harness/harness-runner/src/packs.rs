@@ -134,6 +134,7 @@ const NO_USER: &str = "this run has no user";
 #[derive(Clone, Copy)]
 pub(crate) struct PluginSlot(pub(crate) usize);
 
+#[derive(Clone)]
 pub(crate) enum PackBinding {
     Builtin,
     Rust(Arc<dyn PackFactory>),
@@ -145,6 +146,24 @@ pub(crate) enum PackBinding {
 pub(crate) struct HostAttachments(Vec<Result<Arc<Attachment>, Error>>);
 
 impl HostAttachments {
+    pub(crate) fn selected(
+        plugins: &[Arc<Plugin>],
+        settings: &BTreeMap<String, Value>,
+    ) -> Result<Self, Error> {
+        let mut entries = Vec::new();
+        for plugin in plugins {
+            if let Some(value) = settings.get(plugin.name()) {
+                entries.push(Ok(plugin.attach_with(&value.to_string())?));
+            } else {
+                entries.push(Err(Error::setup(
+                    "plugins",
+                    "Plugin disabled for this Host",
+                )));
+            }
+        }
+        Ok(Self(entries))
+    }
+
     pub(crate) fn new(plugins: &[Arc<Plugin>]) -> Self {
         Self(plugins.iter().map(Plugin::attach).collect())
     }
@@ -159,6 +178,8 @@ struct Creation<'a> {
     attachments: &'a HostAttachments,
     resources: &'a HostResources,
     runs: PluginRuns,
+    required: bool,
+    saved: Option<&'a Value>,
 }
 
 impl Creation<'_> {
@@ -176,7 +197,19 @@ impl Creation<'_> {
                     .get_or_insert_with(|| host.begin_run(self.resources.clone()))
                     .as_ref()
                     .map_err(Clone::clone)?;
-                run.new_pack(&installed.info.fqn)
+                let id = installed.id.to_string();
+                if let Some(manifest) = self.saved
+                    && let Some(metadata) = manifest["metadata"].get(&id)
+                {
+                    let tools = manifest["tools"]
+                        .as_array()
+                        .ok_or_else(|| Error::setup("packs", "missing recorded tool list"))?;
+                    run.restore_pack(&installed.info.fqn, tools, metadata)
+                } else if self.required {
+                    run.new_pack(&installed.info.fqn)
+                } else {
+                    run.extra_pack(&installed.info.fqn)
+                }
             }
         }
     }
@@ -189,6 +222,7 @@ pub(crate) struct PackSet {
 
 /// One installed Pack: its Pack id, its descriptor, and its factory or
 /// the reason it was inserted unavailable.
+#[derive(Clone)]
 pub(crate) struct Installed {
     pub(crate) id: PackId,
     pub(crate) info: PackDescriptor,
@@ -261,6 +295,26 @@ impl PackStage {
 }
 
 impl PackSet {
+    pub(crate) fn selected(
+        &self,
+        plugins: &[Arc<Plugin>],
+        settings: &BTreeMap<String, Value>,
+    ) -> Self {
+        let installed = self
+            .installed
+            .iter()
+            .filter(|(_, entry)| match &entry.binding {
+                Ok(PackBinding::Plugin(PluginSlot(slot))) => {
+                    settings.contains_key(plugins[*slot].name())
+                }
+                Ok(PackBinding::Builtin) => true,
+                _ => false,
+            })
+            .map(|(key, item)| (key.clone(), item.clone()))
+            .collect();
+        Self { installed }
+    }
+
     /// A Rust installer can replace the registry. Match the actual factory,
     /// never a name that might now refer to another implementation.
     pub(crate) fn new(
@@ -333,6 +387,7 @@ impl PackSet {
         cancel: &CancelHandle,
         attachments: &HostAttachments,
         resources: &HostResources,
+        saved: Option<&Value>,
     ) -> Option<RunPacks> {
         if cancel.is_canceled() {
             return None;
@@ -341,6 +396,8 @@ impl PackSet {
             attachments,
             resources,
             runs: PluginRuns(vec![None; attachments.0.len()]),
+            required: false,
+            saved,
         };
         let (mut made, unresolved) = self.make(prompt, has_user, &mut creation);
         if !wait_ready(&mut made, cancel).await {
@@ -395,7 +452,9 @@ impl PackSet {
         }
         let made = fqns
             .into_iter()
-            .filter_map(|fqn| {
+            .enumerate()
+            .filter_map(|(index, fqn)| {
+                creation.required = index < declared_len;
                 let installed = self.installed.get(fqn)?;
                 let (pack, stage) = match &installed.binding {
                     Err(reason) => (Err(reason.clone()), PackStage::Registration),
@@ -803,12 +862,21 @@ impl RunPacks {
             .map(|(_, info)| serde_json::to_value(info.as_ref()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(make_recorder_error)?;
+        let metadata: serde_json::Map<String, Value> = self
+            .usable
+            .iter()
+            .filter_map(|(id, pack)| {
+                let value = pack.catalog_metadata();
+                (!value.is_null()).then(|| (id.to_string(), value))
+            })
+            .collect();
         Ok(Value::Object(
             [
                 ("plugins".into(), plugins.collect()),
                 ("roster".into(), roster.collect()),
                 ("preludes".into(), preludes.collect()),
                 ("tools".into(), Value::Array(tools)),
+                ("metadata".into(), Value::Object(metadata)),
             ]
             .into_iter()
             .collect(),
@@ -1036,6 +1104,7 @@ mod manifest_tests {
                 &CancelHandle::new(),
                 &HostAttachments::new(set.plugins()),
                 &resources,
+                None,
             )
             .await
             .unwrap();

@@ -433,6 +433,13 @@ unsafe impl Sync for Instance {}
 /// must follow the contract in `runvil-plugin-sys` and must not unwind.
 #[must_use]
 pub fn load_plugin_dir(directory: &Path) -> Vec<Result<Arc<Plugin>, Error>> {
+    load_directory_with(directory, "{}")
+}
+
+/// Load trusted directory entries with one borrowed credential object.
+/// Individual failures keep their ordering.
+#[must_use]
+pub fn load_directory_with(directory: &Path, credentials: &str) -> Vec<Result<Arc<Plugin>, Error>> {
     let entries = match plugin_files(directory) {
         Ok(entries) => entries,
         Err(error) => return vec![Err(error)],
@@ -442,7 +449,7 @@ pub fn load_plugin_dir(directory: &Path) -> Vec<Result<Arc<Plugin>, Error>> {
         .into_iter()
         .map(|entry| match entry {
             ListedEntry::File(path) => {
-                let plugin = load_library(&path)?;
+                let plugin = load_library(&path, credentials)?;
                 if !names.insert(plugin.name().to_owned()) {
                     let mut repeat = make_load_error(
                         "duplicate",
@@ -473,21 +480,28 @@ pub fn load_plugin_dir(directory: &Path) -> Vec<Result<Arc<Plugin>, Error>> {
 /// Returns `PluginLoadFailed` with the library path if the library cannot
 /// be opened, lacks `runvil_plugin`, or its Plugin fails to load.
 pub fn load_plugin_file(path: &Path) -> Result<Arc<Plugin>, Error> {
+    load_file_with(path, "{}")
+}
+
+/// Load a trusted library with the immutable application credentials.
+/// # Errors
+/// As for [`load_plugin_file`].
+pub fn load_file_with(path: &Path, credentials: &str) -> Result<Arc<Plugin>, Error> {
     let absolute = std::path::absolute(path).map_err(|cause| {
         let failure = make_load_error("open", "the library could not be opened").with_cause(&cause);
         with_path(failure, path)
     })?;
-    load_library(&absolute)
+    load_library(&absolute, credentials)
 }
 
 /// Both callers resolve the path before opening a library, as Windows requires.
-fn load_library(path: &Path) -> Result<Arc<Plugin>, Error> {
+fn load_library(path: &Path, credentials: &str) -> Result<Arc<Plugin>, Error> {
     open_entry(path)
         .and_then(|(library, entry)| {
             let source = PluginSource::Library(path.to_owned());
             // SAFETY: both public loading functions require a trusted entry
             // following the contract, and `library` owns that entry.
-            unsafe { load(source, entry, Some(library)) }
+            unsafe { load(source, entry, Some(library), credentials) }
         })
         .map_err(|error| with_path(error, path))
 }
@@ -499,8 +513,15 @@ fn load_library(path: &Path) -> Result<Arc<Plugin>, Error> {
 /// Returns `PluginLoadFailed` if the Plugin refuses, misuses a callback,
 /// returns an error status or fails to describe itself.
 pub fn load_plugin(entry: PluginEntry) -> Result<Arc<Plugin>, Error> {
-    // SAFETY: the Host supplies a trusted linked entry as documented above.
-    unsafe { load(PluginSource::Linked, entry, None) }
+    load_with(entry, "{}")
+}
+
+/// Load a trusted linked entry with the immutable application credentials.
+/// # Errors
+/// As for [`load_plugin`].
+pub fn load_with(entry: PluginEntry, credentials: &str) -> Result<Arc<Plugin>, Error> {
+    // SAFETY: the Host supplies a trusted linked entry as for load_plugin.
+    unsafe { load(PluginSource::Linked, entry, None, credentials) }
 }
 
 /// Loads trusted libraries as [`load_plugin_dir`] does and registers each
@@ -547,6 +568,7 @@ unsafe fn load(
     source: PluginSource,
     entry: PluginEntry,
     library: Option<libloading::Library>,
+    credentials: &str,
 ) -> Result<Arc<Plugin>, Error> {
     let mut call = new_call(RV_PLUGIN_LOAD, ptr::null_mut());
     let mut session = Box::new(Session::new(RV_PLUGIN_LOAD));
@@ -558,6 +580,7 @@ unsafe fn load(
             refuse: session::refuse::<RV_PLUGIN_LOAD>,
             describe_plugin,
             insert_pack,
+            credentials: session::rv_str(credentials),
         };
         call.args = (&raw const args).cast();
         // SAFETY: the caller guarantees `entry` follows the contract, and
@@ -566,6 +589,11 @@ unsafe fn load(
         unsafe { entry(&raw mut call) }
     });
     if let Some(reason) = session.refusal.take() {
+        let reason = if credentials == "{}" {
+            reason
+        } else {
+            "startup configuration declined".to_owned()
+        };
         return Err(make_load_error(
             "refused",
             format!("the Plugin refused: {reason}"),

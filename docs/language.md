@@ -1,5 +1,7 @@
 # Runvil Prompt Language Reference
 
+Each prompt declares the siblings it may execute in `prompts:`. The Host supplies their names and sources. Every linked prompt inherits the run’s role bindings and contributes its context requirements before execution.
+
 A Runvil prompt is a single Markdown file with YAML frontmatter (`---` ... `---`) followed by sections of prose and `lua` fenced blocks.
 
 ## Frontmatter

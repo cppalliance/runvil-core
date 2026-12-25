@@ -24,6 +24,10 @@ impl RunHistory for Shared {
         self.start_program(control, prompt, setup)
     }
 
+    fn recorded_packs(&self) -> Result<Option<serde_json::Value>, Error> {
+        self.saved_packs()
+    }
+
     fn models(&self) -> Result<Option<RunModels>, Error> {
         self.saved_models()
     }

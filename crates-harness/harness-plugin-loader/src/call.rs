@@ -59,7 +59,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// method clones one before it takes the lock, moves plain data under
 /// the lock, and lets go of the lock before it wakes or drops one.
 #[derive(Default)]
-struct Parked {
+pub(crate) struct Parked {
     state: Mutex<State>,
 }
 
@@ -81,7 +81,7 @@ impl Parked {
     /// The contract's waker over this slot, the same one each time. Its
     /// `ctx` points at the slot, so it is valid for as long as the
     /// [`Slots`] that made the slot live.
-    fn waker(self: &Arc<Self>) -> RvWaker {
+    pub(crate) fn waker(self: &Arc<Self>) -> RvWaker {
         RvWaker {
             ctx: Arc::as_ptr(self).cast_mut().cast(),
             wake,
@@ -92,7 +92,7 @@ impl Parked {
     /// step that begins calls it before the entry point is called: that
     /// step is the one the wakes so far asked for, and a wake from here
     /// on asks for the step after it.
-    fn clear(&self) {
+    pub(crate) fn clear(&self) {
         let before = {
             let mut state = lock(&self.state);
             mem::take(&mut *state)
@@ -109,7 +109,7 @@ impl Parked {
     /// wake that lands between a step's return and this call is not
     /// lost: it came first and is reported here, or it comes after and
     /// wakes `task`.
-    fn park(&self, task: &Waker) -> bool {
+    pub(crate) fn park(&self, task: &Waker) -> bool {
         let fresh = State::Waiting(task.clone());
         let (woken, spare) = {
             let mut state = lock(&self.state);
@@ -196,7 +196,7 @@ impl Slots {
     /// A slot for a call that starts: one that no call holds, or a new
     /// one when every slot is held. It starts clean, whatever wake came
     /// for the call that held it last.
-    fn take(&self) -> Arc<Parked> {
+    pub(crate) fn take(&self) -> Arc<Parked> {
         let slot = {
             let mut pool = lock(&self.pool);
             if let Some(free) = pool.free.pop() {
@@ -216,7 +216,7 @@ impl Slots {
     /// [`take`](Slots::take), when that call has ended. The task of that
     /// call is forgotten, so a late wake wakes no task of a call that
     /// ended.
-    fn give_back(&self, slot: &Arc<Parked>) {
+    pub(crate) fn give_back(&self, slot: &Arc<Parked>) {
         slot.clear();
         let free = Arc::clone(slot);
         lock(&self.pool).free.push(free);

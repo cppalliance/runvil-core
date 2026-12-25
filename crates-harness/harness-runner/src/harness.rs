@@ -655,6 +655,12 @@ async fn prepare(
     models: RunModels,
     cancel: &CancelHandle,
 ) -> Result<Option<(Run, RunPacks)>, Error> {
+    let saved = setup
+        .history
+        .as_ref()
+        .map(|h| h.recorded_packs())
+        .transpose()?
+        .flatten();
     let Some(mut packs) = host
         .plugins
         .packs
@@ -664,6 +670,7 @@ async fn prepare(
             cancel,
             &host.attachments,
             setup.resources.as_ref().unwrap_or(&host.resources),
+            saved.as_ref(),
         )
         .await
     else {

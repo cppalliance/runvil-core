@@ -460,6 +460,7 @@ pub fn runvil::Host::parse(&self, name: &str) -> core::result::Result<alloc::syn
 pub fn runvil::Host::parse_with(&self, finder: &dyn runvil::PromptFinder, name: &str) -> core::result::Result<alloc::sync::Arc<runvil::Prompt>, runvil::Error>
 pub fn runvil::Host::plugin_reports(&self) -> &[runvil::harness::PluginReport]
 pub fn runvil::HostBuilder::build(self) -> alloc::sync::Arc<runvil::Host>
+pub fn runvil::HostBuilder::build_selected(self, settings: &alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>) -> core::result::Result<alloc::sync::Arc<runvil::Host>, runvil::Error>
 pub fn runvil::HostBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> runvil::HostBuilder
 pub fn runvil::HostBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> runvil::HostBuilder
 pub fn runvil::HostBuilder::with_plugin_file(self, path: impl core::convert::Into<std::path::PathBuf>) -> runvil::HostBuilder
@@ -471,6 +472,7 @@ pub fn runvil::PluginSet::help(&self, scopes: &[runvil::HelpScope<'_>]) -> core:
 pub fn runvil::PluginSet::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackDescriptor>
 pub fn runvil::PluginSet::plugins(&self) -> &[alloc::sync::Arc<runvil::harness::Plugin>]
 pub fn runvil::PluginSetBuilder::build(self) -> (alloc::sync::Arc<runvil::PluginSet>, alloc::vec::Vec<runvil::harness::PluginReport>)
+pub fn runvil::PluginSetBuilder::with_credentials(self, document: serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> Self
 pub fn runvil::PluginSetBuilder::with_loaded_plugin(self, plugin: alloc::sync::Arc<runvil::harness::Plugin>) -> Self
 pub fn runvil::PluginSetBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> Self
 pub fn runvil::PluginSetBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> Self
@@ -578,6 +580,7 @@ pub fn runvil::harness::MemoryRecorder::records(&self, run: runvil::harness::Run
 pub fn runvil::harness::MemoryRecorder::result(&self, run: runvil::harness::RunId) -> core::option::Option<core::result::Result<alloc::string::String, runvil::Error>>
 pub fn runvil::harness::MemoryRecorder::stops(&self, run: runvil::harness::RunId) -> alloc::vec::Vec<runvil::harness::StopAt>
 pub fn runvil::harness::Plugin::attach(self: &alloc::sync::Arc<Self>) -> core::result::Result<alloc::sync::Arc<runvil::harness::Attachment>, runvil::Error>
+pub fn runvil::harness::Plugin::attach_with(self: &alloc::sync::Arc<Self>, settings: &str) -> core::result::Result<alloc::sync::Arc<runvil::harness::Attachment>, runvil::Error>
 pub fn runvil::harness::Plugin::catalog(&self, fqn: &str) -> core::result::Result<(alloc::vec::Vec<runvil::ToolInfo>, core::option::Option<alloc::string::String>), runvil::Error>
 pub fn runvil::harness::Plugin::help(&self, fqn: &str, tool: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil::Error>
 pub fn runvil::harness::Plugin::info(&self) -> runvil::harness::PluginInfo
@@ -598,13 +601,16 @@ pub fn runvil::harness::PromptSet::names(&self) -> alloc::vec::Vec<alloc::string
 pub fn runvil::harness::PromptSet::new() -> runvil::harness::PromptSet
 pub fn runvil::harness::PromptSet::rescan(&self) -> alloc::vec::Vec<runvil::Error>
 pub fn runvil::harness::RecordKind::parse(text: &str) -> core::option::Option<Self>
+pub fn runvil::harness::RunHandle::extra_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
 pub fn runvil::harness::RunHandle::new_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
+pub fn runvil::harness::RunHandle::restore_pack(self: &alloc::sync::Arc<Self>, fqn: &str, recorded: &[serde_json::value::Value], metadata: &serde_json::value::Value) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
 pub fn runvil::harness::RunHistory::answer(&self, answer: &runvil::effect::EffectAnswer, file: core::option::Option<&core::result::Result<runvil::vfs::VfsOutcome, runvil::vfs::VfsError>>) -> core::result::Result<(), runvil::Error>
 pub fn runvil::harness::RunHistory::cancel_at(&self, _point: runvil::harness::StopAt, canceled: bool) -> bool { .. }
 pub fn runvil::harness::RunHistory::effect(&self, effect: &runvil::effect::Effect) -> core::result::Result<(), runvil::Error>
 pub fn runvil::harness::RunHistory::inbox(&self, _after: u64) { .. }
 pub fn runvil::harness::RunHistory::models(&self) -> core::result::Result<core::option::Option<runvil::harness::RunModels>, runvil::Error>
 pub fn runvil::harness::RunHistory::prepared<'a>(&'a self, run: runvil::harness::RunId, models: &'a runvil::harness::RunModels, packs: serde_json::value::Value) -> runvil::BoxFuture<'a, core::result::Result<(), runvil::Error>>
+pub fn runvil::harness::RunHistory::recorded_packs(&self) -> core::result::Result<core::option::Option<serde_json::value::Value>, runvil::Error> { .. }
 pub fn runvil::harness::RunHistory::replay(&self, provenance: &runvil::ids::Provenance) -> core::result::Result<(runvil::harness::Replay, alloc::vec::Vec<(usize, runvil::vfs::VfsOp)>), runvil::Error>
 pub fn runvil::harness::RunHistory::start(&self, control: runvil::RunControl, prompt: &runvil::Prompt, setup: &mut runvil::RunSetup) -> core::result::Result<core::option::Option<runvil::Timestamp>, runvil::Error>
 pub fn runvil::harness::RunHistory::unread(&self, texts: &[alloc::string::String])
@@ -786,6 +792,7 @@ pub fn runvil::packs::PackId::parse(name: &str) -> core::result::Result<runvil::
 pub fn runvil::packs::PackRef::id(&self) -> &runvil::packs::PackId
 pub fn runvil::packs::PackRef::vendor(&self) -> &str
 pub fn runvil::plugin::Pack::call<'a>(&'a self, cx: runvil::plugin::ToolContext<'a>, args: serde_json::value::Value) -> runvil::BoxFuture<'a, core::result::Result<runvil::ToolOutput, runvil::Error>>
+pub fn runvil::plugin::Pack::catalog_metadata(&self) -> serde_json::value::Value { .. }
 pub fn runvil::plugin::Pack::native_prelude(&self) -> core::option::Option<runvil::plugin::NativePrelude> { .. }
 pub fn runvil::plugin::Pack::ready(&self) -> runvil::BoxFuture<'_, core::result::Result<(), runvil::Error>> { .. }
 pub fn runvil::plugin::Pack::render<'a>(&'a self, _cx: runvil::plugin::RenderContext<'a>, offered: alloc::vec::Vec<runvil::ToolInfo>) -> runvil::BoxFuture<'a, core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error>> { .. }

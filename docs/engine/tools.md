@@ -1,5 +1,7 @@
 # `tools`
 
+A Pack can prepare a catalog for one run. A static offer removes the same tool from the Dynamic Set in either offer order. Check the installed Pack help for prelude methods that select related tools.
+
 Use `tools.call` to run a tool from Lua. Use `tools.offer` to let the model decide when to call it.
 
 ## Direct calls

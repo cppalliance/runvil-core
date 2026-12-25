@@ -1,5 +1,7 @@
 # `models`
 
+The entry prompt and all linked prompts share one role map. The selected model for a role must meet every reachable minimum context requirement for that role, even on an untaken branch.
+
 Use `models.get` for one job and `models.use` to switch the chain. This review asks for the strongest available reasoning level without changing the current model:
 
 ```lua

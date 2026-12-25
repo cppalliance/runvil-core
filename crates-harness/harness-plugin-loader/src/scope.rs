@@ -69,6 +69,13 @@ impl Plugin {
     /// # Errors
     /// Returns the Plugin's refusal, callback misuse or failing status.
     pub fn attach(self: &Arc<Self>) -> Result<Arc<Attachment>, Error> {
+        self.attach_with("{}")
+    }
+
+    /// Attach using only this Plugin's public JSON settings.
+    /// # Errors
+    /// A refusal, callback misuse or failing status.
+    pub fn attach_with(self: &Arc<Self>, settings: &str) -> Result<Arc<Attachment>, Error> {
         let mut call = new_call(RV_HOST_ATTACH, self.instance.plugin);
         let (status, session) = session::open(RV_HOST_ATTACH, |ctx| {
             let args = RvAttachArgs {
@@ -76,6 +83,7 @@ impl Plugin {
                 reserved: 0,
                 ctx,
                 refuse: session::refuse::<RV_HOST_ATTACH>,
+                settings: session::rv_str(settings),
             };
             call.args = (&raw const args).cast();
             // SAFETY: this loaded Plugin owns the entry and instance.

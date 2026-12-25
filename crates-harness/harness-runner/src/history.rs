@@ -87,6 +87,13 @@ pub trait RunHistory: Send + Sync {
     /// Rejects incomplete configuration and invalid model identities.
     fn models(&self) -> Result<Option<RunModels>, Error>;
 
+    /// Restore only the public Pack catalog of a nonempty recorded prefix.
+    /// # Errors
+    /// Rejects incomplete or invalid startup manifests.
+    fn recorded_packs(&self) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
     /// Save or check the effective startup data before the first Engine step.
     fn prepared<'a>(
         &'a self,

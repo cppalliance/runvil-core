@@ -31,7 +31,7 @@
 //! - The entry point never unwinds: it has no `unwrap`, `expect`,
 //!   indexing, or arithmetic that can panic.
 //! - The entry point checks the call size and the `RvHost` table's exact
-//!   version 0.12 before reading `args` or the new scope fields.
+//!   version 0.13 before reading `args` or the new scope fields.
 //! - `RV_PLUGIN_LOAD` describes the Plugin exactly once, as `test-plugin`
 //!   at `0.1.0`, inserts its Packs, and sets the instance pointer only
 //!   when all succeed. A failing load frees what it made, and so does a
@@ -146,7 +146,7 @@ const RV_CALLER_SCRIPT: RvCaller = 1;
 /// The contract's major version, which the `RvHost` table must report.
 const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which the `RvHost` table must report.
-const RV_API_MINOR: u32 = 12;
+const RV_API_MINOR: u32 = 13;
 
 /// The name this Plugin gives `describe_plugin`.
 const NAME: &str = "test-plugin";
@@ -381,6 +381,7 @@ struct RvHost {
 #[repr(C)]
 #[derive(Debug)]
 struct RvLoadArgs {
+    // This fixture reads only the common prefix, never credentials.
     /// `size_of::<RvLoadArgs>()`.
     size: u32,
     /// Zero.
@@ -396,7 +397,7 @@ struct RvLoadArgs {
     insert_pack: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvPackInfo) -> RvStatus,
 }
 
-/// `RV_HOST_ATTACH` and `RV_RUN_BEGIN` have identical arguments.
+/// Common prefix used for Host attachment and run creation. This fixture ignores settings.
 #[repr(C)]
 #[derive(Debug)]
 struct RvAttachArgs {
@@ -413,6 +414,7 @@ type RvRunBeginArgs = RvAttachArgs;
 #[repr(C)]
 #[derive(Debug)]
 struct RvPackNewArgs {
+    // A static Pack uses only the synchronous prefix through add_tool.
     /// `size_of::<RvPackNewArgs>()`.
     size: u32,
     /// Zero.
@@ -882,7 +884,7 @@ unsafe fn args<'a, T>(call: *mut RvCall) -> Result<&'a T, RvStatus> {
     Ok(unsafe { &*args })
 }
 
-/// The fixture's Plugin entry point, speaking contract 0.12.
+/// The fixture's Plugin entry point, speaking contract 0.13.
 ///
 /// # Safety
 /// `call` must point to a valid `RvCall` made as the C contract requires:

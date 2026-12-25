@@ -6,7 +6,7 @@
 //! ## Invariants
 //!
 //! - May depend on: `runvil-plugin` among workspace crates, and
-//!   `runvil-plugin-sys`, the C contract at version 0.12, from its own
+//!   `runvil-plugin-sys`, the C contract at version 0.13, from its own
 //!   repository.
 //! - Every entry point gets the same calls, whether it came from a library
 //!   or was linked in. The only difference is that a library is opened
@@ -137,7 +137,7 @@ mod session;
 
 pub use plugin::{
     HostResources, Plugin, PluginInfo, PluginReport, PluginSource, insert_plugin,
-    insert_plugin_dir, insert_plugin_file, load_plugin, load_plugin_dir, load_plugin_file,
-    make_report, pack_failure,
+    insert_plugin_dir, insert_plugin_file, load_directory_with, load_file_with, load_plugin,
+    load_plugin_dir, load_plugin_file, load_with, make_report, pack_failure,
 };
 pub use scope::{Attachment, RunHandle};

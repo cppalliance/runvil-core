@@ -163,6 +163,17 @@ impl Shared {
         Ok(())
     }
 
+    pub(super) fn saved_packs(&self) -> Result<Option<Value>, Error> {
+        if self.saved_models()?.is_none() {
+            return Ok(None);
+        }
+        let raw = self.startup_manifest();
+        if !raw["packs"].is_object() {
+            return Err(incomplete());
+        }
+        Ok(Some(raw["packs"].clone()))
+    }
+
     pub(super) fn saved_models(&self) -> Result<Option<RunModels>, Error> {
         let started = self.state().control.is_some();
         let raw = self.startup_manifest();

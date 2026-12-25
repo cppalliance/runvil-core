@@ -1,5 +1,7 @@
 # Model calls and conversations: design decisions
 
+Every prompt reachable through declared links uses the same role bindings in a run. Each role must satisfy the largest minimum context specified for it anywhere in that graph. The check happens before executing the first section.
+
 This page covers how a prompt calls a model and what a conversation is: the `models` API, model roles, the model loop, replies, limits on a round, messages, compaction, and the client that sends a model request. A prompt names a model role, and the Host decides which model fills each role. Lua starts every model request: `models.infer` sends one prompt, `models.loop` runs rounds of model replies and tool calls over `messages`, the one conversation of a section entry, and `models.compact` compacts `messages` on demand. An adhoc tool declared with `stop = true` ends an active `models.loop` once its tool turn commits and returns its accepted scalar value. When `messages` exceeds the model's context window, the Engine compacts the conversation in Rust. The Engine asks for each round as an effect. The Harness supplies a recorded answer or calls the Host's broker for a live reply.
 
 ## 1. Model roles and the models that fill them
