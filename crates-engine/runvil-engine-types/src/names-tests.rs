@@ -16,6 +16,7 @@ use crate::tools::{ToolCatalog, ToolId};
 /// `message` as its message.
 fn assert_invalid_id(error: &Error, rejected: &str, message: &str) {
     assert_eq!(error.code, ErrorCode::InvalidValue, "{error:?}");
+    assert_eq!(error.facts.len(), 1, "{error:?}");
     assert_eq!(
         error.facts.get(&ErrorFact::Name),
         Some(&Value::from(rejected)),
@@ -60,6 +61,16 @@ fn every_id_type_rejects_with_an_invalid_value_naming_the_input() {
         &rejected(ModelId::gateway("").map(drop)),
         "",
         "invalid model id: name must not be empty",
+    );
+    assert_invalid_id(
+        &rejected(ModelId::gateway("\u{85}").map(drop)),
+        "\u{85}",
+        "invalid model id: name must not contain a control character",
+    );
+    assert_invalid_id(
+        &rejected(ModelId::new("local", " \u{2003} ").map(drop)),
+        " \u{2003} ",
+        "invalid model id: name must not be blank",
     );
 }
 

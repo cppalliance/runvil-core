@@ -23,7 +23,8 @@ pub enum Effort {
     Lowest,
     /// Last active level.
     Highest,
-    /// An advertised level, never a relative selector.
+    /// An active level. Serialization rejects relative selectors, off values,
+    /// empty names, whitespace and control characters.
     Exact(String),
 }
 
@@ -57,6 +58,13 @@ impl From<&str> for Effort {
 
 impl Serialize for Effort {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Self::Exact(level) = self
+            && !is_active_effort_name(level)
+        {
+            return Err(serde::ser::Error::custom(
+                "exact effort must name an active level",
+            ));
+        }
         serializer.serialize_str(self.as_str())
     }
 }
@@ -101,7 +109,7 @@ impl ModelInfo {
             Effort::Exact(name) => levels.iter().find(|level| *level == name),
         };
         if let Some(level) = level {
-            if !valid_level(level) {
+            if !is_active_effort_name(level) {
                 return Err(
                     self.reject("invalid_value", "catalog effort must name an active level")
                 );
@@ -117,7 +125,7 @@ impl ModelInfo {
             "unsupported_setting",
             format_args!("effort {} unavailable; {alternatives}", choice.as_str()),
         );
-        if requested_level && levels.iter().any(|level| valid_level(level)) {
+        if requested_level && levels.iter().any(|level| is_active_effort_name(level)) {
             return Err(with_fact(error, ErrorFact::Name, "effort"));
         }
         Err(error)
@@ -305,7 +313,9 @@ impl ModelInfo {
     }
 }
 
-fn valid_level(name: &str) -> bool {
+/// Whether a name can denote a literal active level, independent of deployment support.
+#[must_use]
+pub fn is_active_effort_name(name: &str) -> bool {
     !name.is_empty()
         && !matches!(name, "highest" | "lowest" | "off" | "none")
         && !name.chars().any(|ch| ch.is_control() || ch.is_whitespace())
@@ -329,7 +339,7 @@ pub(crate) fn resolve(
     has_tools: bool,
 ) -> Result<InferenceOptions, Error> {
     if let Some(Effort::Exact(level)) = &options.effort
-        && !valid_level(level)
+        && !is_active_effort_name(level)
     {
         return Err(info.reject(
             "invalid_value",

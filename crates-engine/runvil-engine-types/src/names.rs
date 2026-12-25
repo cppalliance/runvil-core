@@ -12,16 +12,16 @@
 //! never global names.
 //!
 //! Every id type and every catalog of ids rejects an id with an
-//! [`InvalidValue`](ErrorCode::InvalidValue) error, whether the id is built
+//! [`InvalidValue`](crate::error::ErrorCode::InvalidValue) error, whether the id is built
 //! on a name or not.
 
 use std::fmt;
 use std::str::FromStr;
 
 pub use runvil_types::is_alias;
-use serde_json::Value;
+pub(crate) use runvil_types::make_invalid_id_error;
 
-use crate::error::{Error, ErrorCode, ErrorFact};
+use crate::error::Error;
 
 #[cfg(test)]
 #[path = "names-tests.rs"]
@@ -52,7 +52,7 @@ impl GlobalName {
     ///
     /// # Errors
     ///
-    /// Returns an [`InvalidValue`](ErrorCode::InvalidValue) error when:
+    /// Returns an [`InvalidValue`](crate::error::ErrorCode::InvalidValue) error when:
     ///
     /// - a segment is empty, including the whole string being empty;
     /// - a segment contains a control byte;
@@ -123,18 +123,4 @@ fn validate_segment(segment: &str) -> Result<(), &'static str> {
         }
     }
     Ok(())
-}
-
-/// The error for an invalid id, or for a catalog that repeats one: an
-/// [`InvalidValue`](ErrorCode::InvalidValue) whose message says what was
-/// rejected and why, such as `invalid Pack id: segments must not be empty`,
-/// with the rejected text as its `Name` fact.
-pub(crate) fn make_invalid_id_error(message: String, rejected: &str) -> Error {
-    let mut error = Error::new(
-        ErrorCode::InvalidValue,
-        message,
-        ErrorCode::InvalidValue.prose(),
-    );
-    error.facts.insert(ErrorFact::Name, Value::from(rejected));
-    error
 }

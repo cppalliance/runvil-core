@@ -4,7 +4,7 @@ Use `runvil-client` on its own for model calls. The caller chooses a model, offe
 
 ## Ask a question
 
-Given a configured endpoint and its upstream model name, use the client's exact ID. Options control sampling, output length and thinking. The request selects the model once.
+Given a configured endpoint and its upstream model name, use the client's exact ID. `ModelId` rejects blank model names and control characters. It preserves spaces in a nonblank name. Options control sampling, output length and thinking. The request selects the model once.
 
 ```rust
 use runvil_client::{DirectClient, Endpoint, Error, InferenceBroker, InferenceRequest};
@@ -38,6 +38,8 @@ fn review(client: &DirectClient, text: &str, cap: NonZeroU32) -> Result<Inferenc
 ```
 
 `request.requested_options().effort` keeps `Highest`; `request.options().effort` holds the model's actual level, such as `high` for Gemini Carbon or `xhigh` for Neon. `Lowest` also selects an active level. Strings such as `"max"` are literal. `Thinking::Disabled` requests off, while `minimal` allows reasoning. Omit the choice to leave it to the provider. On a model that defaults to off, `default_effort` can describe the active level used when explicitly enabled.
+
+Use `Effort::Highest` or `Effort::Lowest` for a relative selection. `Effort::Exact` needs a nonempty level without whitespace or control characters. Serialization rejects the reserved names `highest`, `lowest`, `off` and `none` as exact levels.
 
 Use `with_thinking_budget(tokens)` for a positive native reasoning allowance. Only combine it with effort when the deployment honors both. A budget is neither an exact count nor a spending guarantee. `with_max_tokens(cap)` sets a separate per-call generation limit that includes reasoning where counted. For example, an Opus 4.6 manual budget of 4096 needs a cap above 4096. Opus 4.7 accepts adaptive thinking and rejects manual budgets. OpenAI Chat Completions sends `max_completion_tokens` to first-party OpenAI. Other Chat Completions deployments keep `max_tokens`.
 

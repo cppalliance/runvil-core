@@ -7,8 +7,8 @@ use axum::Router;
 use axum::http::{HeaderMap, Method, Uri, header};
 use axum::routing::post;
 use runvil_types::{
-    CallMetrics, InferenceOptions, LlamaTimings, Message, StopReason, Thinking, ToolDefinition,
-    Usage, VllmMetrics,
+    CallMetrics, Effort, InferenceOptions, LlamaTimings, Message, StopReason, Thinking,
+    ToolDefinition, Usage, VllmMetrics,
 };
 use serde_json::json;
 
@@ -68,6 +68,37 @@ async fn infer_posts_the_versioned_public_request_and_accepts_sse() {
         })
     );
     assert_eq!(reply.raw().unwrap().request(), &body);
+}
+
+#[test]
+fn gateway_preserves_relative_effort_and_nonblank_model_names() {
+    for effort in [Effort::Highest, Effort::Lowest, Effort::Exact("max".into())] {
+        let request =
+            prompt(" analyst ", "hi").with_options(InferenceOptions::default().with_effort(effort));
+        let bytes = gateway_protocol::encode_request(&request).unwrap();
+        assert_eq!(gateway_protocol::decode_request(&bytes).unwrap(), request);
+    }
+}
+
+#[tokio::test]
+async fn invalid_exact_effort_fails_before_gateway_dispatch() {
+    let calls = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&calls);
+    let client = client_for(Router::new().route(
+        "/v1/infer",
+        post(move || {
+            *count.lock().unwrap() += 1;
+            async { ([(header::CONTENT_TYPE, "text/event-stream")], ok_stream()) }
+        }),
+    ))
+    .await;
+    for level in ["highest", "lowest", "", "off", "none", "a b", "a\0"] {
+        let request = prompt("m", "hi")
+            .with_options(InferenceOptions::default().with_effort(Effort::Exact(level.into())));
+        let result = client.infer(request, None).await;
+        assert_eq!(*calls.lock().unwrap(), 0, "{level:?}");
+        assert_eq!(result.unwrap_err().code, ErrorCode::InvalidValue);
+    }
 }
 
 #[test]

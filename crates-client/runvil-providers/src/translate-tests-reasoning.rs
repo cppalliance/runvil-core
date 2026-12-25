@@ -31,6 +31,18 @@ fn off() -> InferenceOptions {
 }
 
 #[test]
+fn provider_encoding_rejects_reserved_exact_levels() {
+    let req = prompt("m", on().with_effort(Effort::Exact("highest".into())));
+    for (provider, dialect) in [
+        ("openai", OpenAi),
+        ("anthropic", Anthropic),
+        ("gemini", Gemini),
+    ] {
+        assert!(encode_for_provider(provider, dialect, &req).is_err());
+    }
+}
+
+#[test]
 fn first_party_caps_and_effort_depend_on_endpoint_not_model_or_server_name() {
     let req = prompt(
         "gpt-5.4-mini",

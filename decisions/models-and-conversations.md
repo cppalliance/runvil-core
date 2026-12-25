@@ -256,6 +256,8 @@ Direct startup uses local facts for the selected provider, protocol and model. A
 
 The request's `ModelId` is the only selection. The options describe how to run it, so a second model name cannot override the binding. A direct client targets an endpoint and upstream model. The Gateway resolves a public catalog name and reports that name on the reply. Both routes preserve the same conversation. A route that cannot replay it fails before contacting the provider.
 
+Model names must contain a non-whitespace character and be free of control characters, so the reply can name the same model verbatim. An exact effort must name an active level. Serialization rejects an exact `highest` or `lowest` because decoding would turn it into a relative choice.
+
 `InferenceOptions::resolve_for` checks standalone choices against the same deployment facts as a Lua handle. `InferenceRequest::resolve_for` freezes the selection for a request. Keeping the requested options alongside the effective ones explains which concrete level a relative choice selected without asking the caller to implement level ordering.
 
 ### Previews are for display, and only a finished reply permits dispatch

@@ -417,6 +417,16 @@ pub fn make_failure_error(code: ErrorCode, message: impl Into<String>) -> Error 
     Error::new(code, message, code.prose())
 }
 
+/// Reports an invalid or repeated ID with the rejected text as its only fact.
+#[must_use]
+pub fn make_invalid_id_error(message: String, rejected: &str) -> Error {
+    with_fact(
+        make_failure_error(ErrorCode::InvalidValue, message),
+        ErrorFact::Name,
+        rejected,
+    )
+}
+
 /// Gives `error` the fact `key` with `value`.
 #[must_use]
 pub fn with_fact(mut error: Error, key: ErrorFact, value: impl Into<Value>) -> Error {

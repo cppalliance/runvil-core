@@ -3,9 +3,9 @@
 use crate::sse::{SseEvent, SseReader};
 use crate::{Dialect, Endpoint, anthropic, gemini, openai, replay};
 use runvil_types::{
-    Block, BlockIndex, BlockKind, BlockType, CallMetrics, Delta, Effort, Error, ErrorCode,
-    ErrorFact, InferenceEvent, InferenceRequest, InferenceResponse, Message, ModelInfo, Role,
-    StopReason, Thinking, Usage, classify_http_failure, escape_controls, with_fact,
+    Block, BlockIndex, BlockKind, BlockType, CallMetrics, Delta, Error, ErrorCode, ErrorFact,
+    InferenceEvent, InferenceRequest, InferenceResponse, Message, ModelInfo, Role, StopReason,
+    Thinking, Usage, classify_http_failure, escape_controls, is_active_effort_name, with_fact,
 };
 use serde_json::Value;
 
@@ -96,7 +96,10 @@ pub fn encode_for_provider(
     request: &InferenceRequest,
 ) -> Result<Value, Error> {
     let options = request.options();
-    if matches!(options.effort, Some(Effort::Lowest | Effort::Highest))
+    if options
+        .effort
+        .as_ref()
+        .is_some_and(|level| !is_active_effort_name(level.as_str()))
         || (options.thinking.is_none()
             && (options.effort.is_some() || options.thinking_budget.is_some()))
     {

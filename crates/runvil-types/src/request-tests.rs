@@ -679,6 +679,7 @@ fn wire_requests_reject_invalid_selectors_settings_tools_and_messages() {
     let tool = json!({"name":"echo","input_schema":{}});
     for fields in [
         json!({"model":""}),
+        json!({"model":" \u{2003} "}),
         json!({"model":{"server":"private","name":"m"}}),
         json!({"options":{"temperature":2.01}}),
         json!({"options":{"max_tokens":0}}),

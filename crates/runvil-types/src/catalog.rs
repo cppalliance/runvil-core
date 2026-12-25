@@ -10,23 +10,9 @@ use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::error::{Error, ErrorCode, ErrorFact};
+use crate::error::{Error, make_invalid_id_error};
 use crate::request::Temperature;
-
-/// The error for an invalid id, or for a catalog that repeats one: an
-/// [`InvalidValue`](ErrorCode::InvalidValue) whose message says what was
-/// rejected and why, with the rejected text as its `Name` fact.
-fn make_invalid_id_error(message: String, rejected: &str) -> Error {
-    let mut error = Error::new(
-        ErrorCode::InvalidValue,
-        message,
-        ErrorCode::InvalidValue.prose(),
-    );
-    error.facts.insert(ErrorFact::Name, Value::from(rejected));
-    error
-}
 
 /// The stable identity of one catalogued model.
 ///
@@ -37,6 +23,7 @@ fn make_invalid_id_error(message: String, rejected: &str) -> Error {
 /// list.
 ///
 /// Both parts are always non-empty and free of control characters.
+/// The name must contain a non-whitespace character and is stored verbatim.
 /// [`ModelId::new`] and [`ModelId::gateway`] reject any other value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModelId {
@@ -51,9 +38,8 @@ impl ModelId {
     /// Builds an identity from its server namespace and model name.
     ///
     /// # Errors
-    /// Returns an [`InvalidValue`](ErrorCode::InvalidValue) error if `server`
-    /// or `name` is empty or contains a control character, so every `ModelId`
-    /// is usable.
+    /// Returns [`InvalidValue`](crate::ErrorCode::InvalidValue) for an empty
+    /// server, a blank name or a control character in either part.
     pub fn new(
         server: impl Into<String>,
         name: impl Into<String>,
@@ -62,6 +48,12 @@ impl ModelId {
         let name = name.into();
         Self::validate("server", &server)?;
         Self::validate("name", &name)?;
+        if name.trim().is_empty() {
+            return Err(make_invalid_id_error(
+                "invalid model id: name must not be blank".into(),
+                &name,
+            ));
+        }
         Ok(Self { server, name })
     }
 
@@ -70,8 +62,8 @@ impl ModelId {
     /// `name` is the name the gateway lists the model under.
     ///
     /// # Errors
-    /// Returns an [`InvalidValue`](ErrorCode::InvalidValue) error if `name` is
-    /// empty or contains a control character.
+    /// Returns [`InvalidValue`](crate::ErrorCode::InvalidValue) if `name` is
+    /// blank or contains a control character.
     pub fn gateway(name: impl Into<String>) -> std::result::Result<ModelId, Error> {
         Self::new(Self::GATEWAY, name)
     }
@@ -592,7 +584,7 @@ impl ModelCatalog {
     /// given in.
     ///
     /// # Errors
-    /// Returns an [`InvalidValue`](ErrorCode::InvalidValue) error when two
+    /// Returns an [`InvalidValue`](crate::ErrorCode::InvalidValue) error when two
     /// `ModelInfo` values share one stable [`ModelId`], so each identity in
     /// the catalog names exactly one model info.
     pub fn new(
