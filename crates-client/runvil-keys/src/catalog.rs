@@ -18,8 +18,6 @@ pub enum ProviderKind {
     Model,
     /// Web search.
     Search,
-    /// Runvil Gateway.
-    Gateway,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,8 +43,6 @@ pub enum ProbeKind {
     OpenrouterKey,
     /// Issue a Brave Search query.
     BraveSearch,
-    /// List models through the Runvil Gateway.
-    GatewayModels,
 }
 
 /// Provider endpoints for an OAuth authorization code flow with PKCE.
@@ -143,7 +139,18 @@ mod tests {
     #[test]
     fn embedded_catalog_matches_cloud_providers_and_has_unique_keys() {
         let entries = catalog();
-        assert_eq!(entries.len(), ALL_PROVIDERS.len() + 4);
+        let expected: BTreeSet<_> = ALL_PROVIDERS
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .chain(["unsloth", "runpod", "brave"])
+            .collect();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
         let mut names = BTreeSet::new();
         let mut url_envs = BTreeSet::new();
         for entry in entries {
@@ -175,10 +182,6 @@ mod tests {
         assert_eq!(runpod.kind, ProviderKind::Model);
         assert_eq!(runpod.key_env, "RUNPOD_API_KEY");
         assert_eq!(find_provider("brave").unwrap().kind, ProviderKind::Search);
-        assert_eq!(
-            find_provider("gateway").unwrap().kind,
-            ProviderKind::Gateway
-        );
     }
 
     #[test]

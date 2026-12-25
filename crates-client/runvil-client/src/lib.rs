@@ -94,8 +94,8 @@ mod transport;
 mod wire;
 
 pub use runvil_providers::{
-    ALL_PROVIDERS, BaseUrl, BaseUrl as GatewayEndpoint, Dialect, Endpoint, ProviderSpec,
-    SecretString, provider_by_name, resolve_model_slug,
+    ALL_PROVIDERS, BaseUrl, Dialect, Endpoint, ProviderSpec, SecretString, provider_by_name,
+    resolve_model_slug,
 };
 
 pub use crate::broker::{Broker, BrokerConfig};

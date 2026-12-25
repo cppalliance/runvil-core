@@ -133,10 +133,6 @@ pub struct ResolvedSecrets {
     pub role_models: BTreeMap<String, String>,
     /// Stored Brave key when the environment does not override it.
     pub brave_key: Option<String>,
-    /// Explicitly configured Gateway URL.
-    pub gateway_url: Option<String>,
-    /// Stored Gateway key when the environment does not override it.
-    pub gateway_key: Option<String>,
 }
 
 impl fmt::Debug for ResolvedSecrets {
@@ -145,7 +141,6 @@ impl fmt::Debug for ResolvedSecrets {
             .field("endpoint_count", &self.endpoints.len())
             .field("role_count", &self.role_models.len())
             .field("has_brave_key", &self.brave_key.is_some())
-            .field("has_gateway_key", &self.gateway_key.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -601,8 +596,8 @@ impl KeyStore {
     ///
     /// Set `include_store` to false to skip persistence. Return `None` for
     /// unset variables. Model keys and URLs prefer the environment over
-    /// storage. Brave and Gateway keys are stored fallbacks only: the Host
-    /// handles their environment keys and selects the search URL separately.
+    /// storage. The stored Brave key is a fallback: the Host
+    /// handles the environment key and selects the search URL separately.
     ///
     /// # Errors
     /// Returns an error for unreadable settings or keys. The Host handles
@@ -640,7 +635,7 @@ impl KeyStore {
             if !custom && url.is_none() {
                 url = cfg.urls.get(&entry.id).cloned();
             }
-            // The Host reads environment keys directly for search and Gateway.
+            // The Host reads the environment key directly for search.
             let key = self
                 .resolve_key(entry, include_store, &read_env)?
                 .filter(|(_, source)| {
@@ -674,10 +669,6 @@ impl KeyStore {
                             key,
                         )?);
                     }
-                }
-                ProviderKind::Gateway => {
-                    out.gateway_url = url;
-                    out.gateway_key = key;
                 }
                 ProviderKind::Search => out.brave_key = key,
             }

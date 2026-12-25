@@ -306,7 +306,7 @@ Lua has these kinds because a single kind, `internal`, would cover unrelated con
 
 `DirectClient` uses the endpoint's `SecretString` for both model discovery and inference. It sends a bearer token for Chat Completions, `x-api-key` for Anthropic and `x-goog-api-key` for Gemini. A keyless endpoint sends requests without authentication. The client redacts the key in debug output.
 
-The Host offers Gateway web search to contract Plugins separately through `provide_gateway_resources` for a keyed Gateway or `provide_web_search` for a keyless one. A keyed entry includes the key as plain text because the Plugin presents it to the Gateway itself ([The Harness and the Host API](harness-and-host.md)).
+The Host can offer Brave Search to trusted Plugins through `provide_web_search` independently of the selected model ([The Harness and the Host API](harness-and-host.md)).
 
 ## 8. Planned work
 

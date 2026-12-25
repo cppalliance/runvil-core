@@ -8,15 +8,15 @@ use std::time::Duration;
 use axum::extract::Query;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use runvil_types::ErrorCode;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::time::Instant;
 
 use super::*;
+use crate::SecretString;
 use crate::transport::tests::spawn_mock;
-use crate::{GatewayEndpoint, SecretString};
 
 const SECRET_KEY: &str = "bsa-secret-key-99+/=";
 
@@ -38,35 +38,7 @@ fn rate_limit_validates_positive_finite_inputs() {
 }
 
 #[test]
-fn web_search_resource_preserves_v1_gateway_json_supports_brave_and_redacts_debug() {
-    let endpoint = GatewayEndpoint::new("http://127.0.0.1:52814/v1").expect("endpoint");
-    let gw = WebSearchResource::gateway(&endpoint, Some(secret("...")));
-    assert!(gw.is_gateway());
-    assert!(!gw.is_brave());
-    let serialized = json!({ WEB_SEARCH_RESOURCE: gw }).to_string();
-    assert_eq!(
-        serialized,
-        r#"{"runvil/web-search":{"api_key":"...","url":"http://127.0.0.1:52814/v1/tools/web_search","version":1}}"#
-    );
-
-    let parsed_gw = WebSearchResource::from_resources_json(&serialized).expect("reads gateway");
-    assert!(parsed_gw.is_gateway());
-    assert_eq!(
-        format!("{parsed_gw:?}"),
-        "WebSearchResource { version: 1, .. }"
-    );
-
-    let keyless_json = json!({
-        WEB_SEARCH_RESOURCE: {
-            "version": 1,
-            "url": "http://127.0.0.1:52814/v1/tools/web_search",
-            "region": "us"
-        }
-    })
-    .to_string();
-    let parsed_keyless = WebSearchResource::read(&keyless_json).expect("reads keyless");
-    assert!(parsed_keyless.is_gateway());
-
+fn web_search_resource_preserves_brave_settings_and_redacts_debug() {
     let brave_default_json = json!({
         WEB_SEARCH_RESOURCE: {
             "version": 1,
@@ -76,7 +48,6 @@ fn web_search_resource_preserves_v1_gateway_json_supports_brave_and_redacts_debu
     })
     .to_string();
     let parsed_brave = WebSearchResource::from_resources_json(&brave_default_json).expect("brave");
-    assert!(parsed_brave.is_brave());
     assert_eq!(json!(parsed_brave)["base_url"], DEFAULT_BRAVE_BASE_URL);
     assert_eq!(parsed_brave.rate_limit(), None);
     let debug_text = format!("{parsed_brave:?}");
@@ -100,10 +71,15 @@ fn web_search_resource_preserves_v1_gateway_json_supports_brave_and_redacts_debu
     );
 
     for bad_entry in [
-        json!({ "version": 2, "url": "http://127.0.0.1:9/v1/tools/web_search", "api_key": SECRET_KEY }),
-        json!({ "version": 1, "provider": "brave" }),
-        json!({ "version": 1, "provider": "unknown", "api_key": SECRET_KEY }),
-        json!({ "version": 1, "url": "http://127.0.0.1:9", "max_rps": 0.0 }),
+        json!({"version":2,"provider":"brave","api_key":SECRET_KEY}),
+        json!({"version":1,"provider":"brave"}),
+        json!({"version":1,"provider":"brave","api_key":""}),
+        json!({"version":1,"provider":"brave","api_key":SECRET_KEY,"max_rps":0.0}),
+        json!({"version":1,"provider":"unknown","api_key":SECRET_KEY}),
+        json!({"version":1,"api_key":SECRET_KEY}),
+        json!({"version":1,"url":"http://private.test","api_key":SECRET_KEY}),
+        json!({"version":1,"provider":"gateway","url":"http://private.test","api_key":SECRET_KEY}),
+        json!({"version":1,"provider":"brave","url":"http://private.test","api_key":SECRET_KEY}),
     ] {
         let raw = json!({ WEB_SEARCH_RESOURCE: bad_entry }).to_string();
         let err = WebSearchResource::from_resources_json(&raw).expect_err("bad entry");
@@ -114,16 +90,7 @@ fn web_search_resource_preserves_v1_gateway_json_supports_brave_and_redacts_debu
 }
 
 #[test]
-fn web_search_resource_rejects_invalid_gateway_urls() {
-    reject_invalid_routes("gateway", "url");
-}
-
-#[test]
 fn web_search_resource_rejects_invalid_brave_bases() {
-    reject_invalid_routes("brave", "base_url");
-}
-
-fn reject_invalid_routes(provider: &str, field: &str) {
     for route in [
         "ftp://private.test/search",
         "relative/private.test",
@@ -133,7 +100,7 @@ fn reject_invalid_routes(provider: &str, field: &str) {
         " ",
     ] {
         let entry = json!({
-            "version": 1, "provider": provider, (field): route, "api_key": SECRET_KEY,
+            "version": 1, "provider": "brave", "base_url": route, "api_key": SECRET_KEY,
         });
         let raw = json!({ WEB_SEARCH_RESOURCE: entry }).to_string();
         let err = WebSearchResource::read(&raw).expect_err("invalid route");
@@ -147,29 +114,16 @@ fn reject_invalid_routes(provider: &str, field: &str) {
 
 #[test]
 fn web_search_resource_normalizes_supplied_routes_and_keeps_optional_fields() {
-    for (field, entry) in [
-        (
-            "url",
-            json!({"version": 1, "url": " HTTPS://EXAMPLE.TEST:443/search/// ", "region": "us"}),
-        ),
-        (
-            "base_url",
-            json!({"version": 1, "provider": "brave", "base_url": " HTTPS://EXAMPLE.TEST:443/search/// ", "api_key": SECRET_KEY}),
-        ),
-    ] {
-        let mut entry = entry;
-        entry["max_rps"] = json!(2.5);
-        let parsed =
-            WebSearchResource::read(&json!({WEB_SEARCH_RESOURCE: entry}).to_string()).unwrap();
-        let normalized = json!(parsed);
-        assert_eq!(normalized[field], "https://example.test/search");
-        assert_eq!(normalized["max_rps"], 2.5);
-        assert_eq!(normalized.get("api_key").is_some(), field == "base_url");
-    }
+    let entry = json!({"version": 1, "provider": "brave", "base_url": " HTTPS://EXAMPLE.TEST:443/search/// ", "api_key": SECRET_KEY, "max_rps": 2.5});
+    let parsed = WebSearchResource::read(&json!({WEB_SEARCH_RESOURCE: entry}).to_string()).unwrap();
+    let normalized = json!(parsed);
+    assert_eq!(normalized["base_url"], "https://example.test/search");
+    assert_eq!(normalized["max_rps"], 2.5);
+    assert_eq!(normalized["api_key"], SECRET_KEY);
 }
 
 #[test]
-fn search_request_validates_fields_and_matches_gateway_wire_shape() {
+fn search_request_validates_fields_and_omits_unset_options() {
     let req = SearchRequest::from_args(json!({
         "query": "rust async",
         "count": 5,
@@ -197,106 +151,6 @@ fn search_request_validates_fields_and_matches_gateway_wire_shape() {
         let err = SearchRequest::from_args(bad.clone()).expect_err("must reject");
         assert_eq!(err.code, ErrorCode::ToolInvalidArguments, "{bad}");
     }
-}
-
-#[tokio::test]
-async fn gateway_mode_handles_keyed_keyless_sanitized_errors_size_cap_and_blank_urls() {
-    let seen_auth = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
-    let seen_auth_cb = Arc::clone(&seen_auth);
-    let app = Router::new().route(
-        "/v1/tools/web_search",
-        post(move |headers: HeaderMap, Json(body): Json<Value>| {
-            let seen = Arc::clone(&seen_auth_cb);
-            async move {
-                let auth = headers
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned);
-                seen.lock().expect("lock").push(auth);
-                let q = body["query"].as_str().unwrap_or_default();
-                match q {
-                    "fail502" => (
-                        StatusCode::BAD_GATEWAY,
-                        format!("bad gateway\nforged line with {SECRET_KEY}"),
-                    )
-                        .into_response(),
-                    "oversized" => (StatusCode::OK, "x".repeat(256 * 1024 + 64)).into_response(),
-                    "blank_url" => Json(json!({
-                        "query": "blank_url",
-                        "results": [{ "title": "Bad", "url": "   ", "description": "no url" }]
-                    }))
-                    .into_response(),
-                    _ => Json(json!({
-                        "query": q,
-                        "results": [{
-                            "title": "Rust",
-                            "url": "https://www.rust-lang.org/",
-                            "description": "Systems programming.",
-                            "site_name": "rust-lang.org",
-                            "extra_snippets": ["Fast."]
-                        }]
-                    }))
-                    .into_response(),
-                }
-            }
-        }),
-    );
-    let base = spawn_mock(app).await;
-    let endpoint = GatewayEndpoint::new(&format!("{base}/v1")).expect("endpoint");
-    let client = WebSearchClient::try_new().expect("client");
-
-    // Keyed Gateway search.
-    let keyed = WebSearchResource::gateway(&endpoint, Some(secret(SECRET_KEY)));
-    let res = client
-        .search(&keyed, &SearchRequest::new("rust"))
-        .await
-        .expect("keyed search");
-    assert_eq!(
-        serde_json::to_string(&res).expect("compact json"),
-        r#"{"query":"rust","results":[{"title":"Rust","url":"https://www.rust-lang.org/","description":"Systems programming.","site_name":"rust-lang.org","extra_snippets":["Fast."]}]}"#
-    );
-
-    // Keyless loopback Gateway search sends no Authorization header.
-    let keyless = WebSearchResource::gateway(&endpoint, None);
-    client
-        .search(&keyless, &SearchRequest::new("rust"))
-        .await
-        .expect("keyless search");
-    assert_eq!(
-        *seen_auth.lock().expect("lock"),
-        vec![Some(format!("Bearer {SECRET_KEY}")), None]
-    );
-
-    // 502 escapes control characters, redacts key, and keeps server text out of prose.
-    let err = client
-        .search(&keyed, &SearchRequest::new("fail502"))
-        .await
-        .expect_err("502 must fail");
-    assert_eq!(err.code, ErrorCode::ToolBackend);
-    assert_eq!(err.prose, "web_search: backend returned 502");
-    assert!(err.message.contains("\\nforged line"));
-    assert!(!err.message.contains('\n'));
-    assert!(!err.message.contains(SECRET_KEY));
-    assert!(!err.prose.contains(SECRET_KEY));
-
-    // >256 KiB response body cap.
-    let cap_err = client
-        .search(&keyless, &SearchRequest::new("oversized"))
-        .await
-        .expect_err("oversized body must fail");
-    assert_eq!(cap_err.code, ErrorCode::ToolBackend);
-    assert!(cap_err.message.contains("exceeded"));
-
-    // Blank URL rejection.
-    let blank_err = client
-        .search(&keyless, &SearchRequest::new("blank_url"))
-        .await
-        .expect_err("blank url must fail");
-    assert_eq!(blank_err.code, ErrorCode::ToolBackend);
-    assert_eq!(
-        blank_err.message,
-        "web_search: malformed search response: result 0 has an empty url"
-    );
 }
 
 #[tokio::test]
@@ -547,7 +401,7 @@ async fn same_origin_redirects_use_the_brave_keys_next_send() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn rate_limiter_paces_concurrent_brave_calls_and_leaves_gateway_unpaced() {
+async fn rate_limiter_paces_concurrent_brave_calls() {
     let start = Instant::now();
     let brave_arrivals = Arc::new(Mutex::new(Vec::<u128>::new()));
     let brave_arrivals_cb = Arc::clone(&brave_arrivals);
@@ -647,61 +501,30 @@ async fn rate_limiter_paces_concurrent_brave_calls_and_leaves_gateway_unpaced() 
         unpaced_start.elapsed() < Duration::from_millis(100),
         "without_rate_limit must not sleep"
     );
-
-    // 4. Default Gateway mode has zero client-side rate-limit delay.
-    let gw_app = Router::new().route(
-        "/v1/tools/web_search",
-        post(|| async { Json(json!({ "query": "g", "results": [] })) }),
-    );
-    let gw_base = spawn_mock(gw_app).await;
-    let gw_endpoint = GatewayEndpoint::new(&format!("{gw_base}/v1")).expect("gw endpoint");
-    let gw_backend = WebSearchResource::gateway(&gw_endpoint, None);
-    let gw_start = Instant::now();
-    let gw_client = WebSearchClient::try_new().expect("client");
-    let mut gw_handles = Vec::new();
-    for _ in 0..4 {
-        let c = gw_client.clone();
-        let b = gw_backend.clone();
-        gw_handles.push(tokio::spawn(async move {
-            c.search(&b, &SearchRequest::new("g")).await.expect("gw")
-        }));
-    }
-    for h in gw_handles {
-        h.await.expect("join");
-    }
-    assert!(
-        gw_start.elapsed() < Duration::from_millis(100),
-        "Gateway mode defaults to zero client-side pacing"
-    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn terminal_brave_cooldown_follows_the_key_across_urls_rates_and_rotation() {
     let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
-    let app = Router::new()
-        .route(
-            "/gateway",
-            post(|| async { Json(json!({"query":"q","results":[]})) }),
-        )
-        .route(
-            "/{path}/web/search",
-            get(move |headers: HeaderMap| {
-                let key = headers["x-subscription-token"].to_str().unwrap().to_owned();
-                tx.send((key.clone(), Instant::now())).unwrap();
-                async move {
-                    if key == SECRET_KEY {
-                        (
-                            StatusCode::TOO_MANY_REQUESTS,
-                            [("retry-after", "35")],
-                            format!("rejected {key} at /private-path/web/search"),
-                        )
-                            .into_response()
-                    } else {
-                        Json(json!({"web":{"results":[]}})).into_response()
-                    }
+    let app = Router::new().route(
+        "/{path}/web/search",
+        get(move |headers: HeaderMap| {
+            let key = headers["x-subscription-token"].to_str().unwrap().to_owned();
+            tx.send((key.clone(), Instant::now())).unwrap();
+            async move {
+                if key == SECRET_KEY {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "35")],
+                        format!("rejected {key} at /private-path/web/search"),
+                    )
+                        .into_response()
+                } else {
+                    Json(json!({"web":{"results":[]}})).into_response()
                 }
-            }),
-        );
+            }
+        }),
+    );
     let root = spawn_mock(app).await;
     let resource = |key, path: &str, rps| {
         WebSearchResource::brave(secret(key))
@@ -717,8 +540,6 @@ async fn terminal_brave_cooldown_follows_the_key_across_urls_rates_and_rotation(
     assert_eq!(error.code, ErrorCode::ToolBackend);
     let (original, start) = seen.try_recv().unwrap();
     assert_eq!(original, SECRET_KEY);
-    let gateway = WebSearchResource::gateway_url(&format!("{root}/gateway"), None).unwrap();
-    client.search(&gateway, &query).await.unwrap();
     let other = resource("rotated", "private-path", 1.0);
     client.clone().search(&other, &query).await.unwrap();
     let (rotated, second) = seen.try_recv().unwrap();

@@ -30,7 +30,7 @@ const MAX_PER_HOST: usize = 2;
 /// Maximum redirects followed for a direct Brave request.
 const MAX_REDIRECTS: usize = 5;
 
-/// Maximum raw Brave JSON response size (8 MiB, matching the Gateway's limit).
+/// Maximum raw Brave JSON response size (8 MiB).
 const MAX_BRAVE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Field character caps applied to cleaned Brave result text.
@@ -247,14 +247,7 @@ pub(super) async fn execute_brave_search(
             .await?;
             if !response.status().is_success() {
                 client
-                    .retry(
-                        scope,
-                        started,
-                        attempt,
-                        response,
-                        Some(api_key),
-                        private_path,
-                    )
+                    .retry(scope, started, attempt, response, api_key, private_path)
                     .await?;
                 attempt += 1;
                 client.admit(scope, limit).await;

@@ -22,7 +22,6 @@ pub use runvil_client::ErrorCode
 pub use runvil_client::ErrorFact
 pub use runvil_client::EventSink
 pub use runvil_client::Executor
-pub use runvil_client::GatewayEndpoint
 pub use runvil_client::Image
 pub use runvil_client::InferenceBroker
 pub use runvil_client::InferenceEvent
@@ -98,43 +97,6 @@ impl serde_core::ser::Serialize for runvil_client::SafeSearch
 pub fn runvil_client::SafeSearch::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_client::SafeSearch
 pub fn runvil_client::SafeSearch::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for runvil_client::SafeSearch
-impl core::marker::Send for runvil_client::SafeSearch
-impl core::marker::Sync for runvil_client::SafeSearch
-impl core::marker::Unpin for runvil_client::SafeSearch
-impl core::marker::UnsafeUnpin for runvil_client::SafeSearch
-impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::SafeSearch
-impl core::panic::unwind_safe::UnwindSafe for runvil_client::SafeSearch
-impl<T, U> core::convert::Into<U> for runvil_client::SafeSearch where U: core::convert::From<T>
-pub fn runvil_client::SafeSearch::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::SafeSearch where U: core::convert::Into<T>
-pub type runvil_client::SafeSearch::Error = never
-pub fn runvil_client::SafeSearch::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::SafeSearch where U: core::convert::TryFrom<T>
-pub type runvil_client::SafeSearch::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::SafeSearch::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::SafeSearch where T: core::clone::Clone
-pub type runvil_client::SafeSearch::Owned = T
-pub fn runvil_client::SafeSearch::clone_into(&self, &mut T)
-pub fn runvil_client::SafeSearch::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::SafeSearch where T: 'static + ?core::marker::Sized
-pub fn runvil_client::SafeSearch::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::SafeSearch where T: ?core::marker::Sized
-pub fn runvil_client::SafeSearch::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::SafeSearch where T: ?core::marker::Sized
-pub fn runvil_client::SafeSearch::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::SafeSearch where T: core::clone::Clone
-pub unsafe fn runvil_client::SafeSearch::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::SafeSearch
-pub fn runvil_client::SafeSearch::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for runvil_client::SafeSearch where T: for<'de> serde_core::de::Deserialize<'de>
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::SafeSearch where T: ?core::marker::Sized
-pub fn runvil_client::SafeSearch::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::SafeSearch::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::SafeSearch
-impl<T> tracing::instrument::WithSubscriber for runvil_client::SafeSearch
-impl<T> typenum::type_operators::Same for runvil_client::SafeSearch
-pub type runvil_client::SafeSearch::Output = T
 pub enum runvil_client::SearchFreshness
 pub runvil_client::SearchFreshness::Pd
 pub runvil_client::SearchFreshness::Pm
@@ -155,43 +117,6 @@ impl serde_core::ser::Serialize for runvil_client::SearchFreshness
 pub fn runvil_client::SearchFreshness::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_client::SearchFreshness
 pub fn runvil_client::SearchFreshness::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for runvil_client::SearchFreshness
-impl core::marker::Send for runvil_client::SearchFreshness
-impl core::marker::Sync for runvil_client::SearchFreshness
-impl core::marker::Unpin for runvil_client::SearchFreshness
-impl core::marker::UnsafeUnpin for runvil_client::SearchFreshness
-impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::SearchFreshness
-impl core::panic::unwind_safe::UnwindSafe for runvil_client::SearchFreshness
-impl<T, U> core::convert::Into<U> for runvil_client::SearchFreshness where U: core::convert::From<T>
-pub fn runvil_client::SearchFreshness::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::SearchFreshness where U: core::convert::Into<T>
-pub type runvil_client::SearchFreshness::Error = never
-pub fn runvil_client::SearchFreshness::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::SearchFreshness where U: core::convert::TryFrom<T>
-pub type runvil_client::SearchFreshness::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::SearchFreshness::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::SearchFreshness where T: core::clone::Clone
-pub type runvil_client::SearchFreshness::Owned = T
-pub fn runvil_client::SearchFreshness::clone_into(&self, &mut T)
-pub fn runvil_client::SearchFreshness::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::SearchFreshness where T: 'static + ?core::marker::Sized
-pub fn runvil_client::SearchFreshness::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::SearchFreshness where T: ?core::marker::Sized
-pub fn runvil_client::SearchFreshness::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::SearchFreshness where T: ?core::marker::Sized
-pub fn runvil_client::SearchFreshness::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::SearchFreshness where T: core::clone::Clone
-pub unsafe fn runvil_client::SearchFreshness::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::SearchFreshness
-pub fn runvil_client::SearchFreshness::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for runvil_client::SearchFreshness where T: for<'de> serde_core::de::Deserialize<'de>
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::SearchFreshness where T: ?core::marker::Sized
-pub fn runvil_client::SearchFreshness::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::SearchFreshness::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::SearchFreshness
-impl<T> tracing::instrument::WithSubscriber for runvil_client::SearchFreshness
-impl<T> typenum::type_operators::Same for runvil_client::SearchFreshness
-pub type runvil_client::SearchFreshness::Output = T
 pub struct runvil_client::Broker
 impl runvil_client::Broker
 pub fn runvil_client::Broker::new(runvil_client::BrokerConfig) -> core::result::Result<Self, runvil_types::error::Error>
@@ -204,36 +129,6 @@ pub fn runvil_client::Broker::infer(&self, runvil_types::request::InferenceReque
 pub fn runvil_client::Broker::model_selection(&self) -> runvil_types::broker::ModelSelection
 pub fn runvil_client::Broker::models(&self) -> runvil_types::broker::BoxFuture<'static, core::result::Result<runvil_types::catalog::ModelCatalog, runvil_types::error::Error>>
 pub fn runvil_client::Broker::supports_streaming(&self) -> bool
-impl core::marker::Freeze for runvil_client::Broker
-impl core::marker::Send for runvil_client::Broker
-impl core::marker::Sync for runvil_client::Broker
-impl core::marker::Unpin for runvil_client::Broker
-impl core::marker::UnsafeUnpin for runvil_client::Broker
-impl !core::panic::unwind_safe::RefUnwindSafe for runvil_client::Broker
-impl !core::panic::unwind_safe::UnwindSafe for runvil_client::Broker
-impl<T, U> core::convert::Into<U> for runvil_client::Broker where U: core::convert::From<T>
-pub fn runvil_client::Broker::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::Broker where U: core::convert::Into<T>
-pub type runvil_client::Broker::Error = never
-pub fn runvil_client::Broker::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::Broker where U: core::convert::TryFrom<T>
-pub type runvil_client::Broker::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::Broker::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> core::any::Any for runvil_client::Broker where T: 'static + ?core::marker::Sized
-pub fn runvil_client::Broker::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::Broker where T: ?core::marker::Sized
-pub fn runvil_client::Broker::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::Broker where T: ?core::marker::Sized
-pub fn runvil_client::Broker::borrow_mut(&mut self) -> &mut T
-impl<T> core::convert::From<T> for runvil_client::Broker
-pub fn runvil_client::Broker::from(T) -> T
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::Broker where T: ?core::marker::Sized
-pub fn runvil_client::Broker::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::Broker::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::Broker
-impl<T> tracing::instrument::WithSubscriber for runvil_client::Broker
-impl<T> typenum::type_operators::Same for runvil_client::Broker
-pub type runvil_client::Broker::Output = T
 pub struct runvil_client::BrokerConfig
 impl runvil_client::BrokerConfig
 pub fn runvil_client::BrokerConfig::new(alloc::vec::Vec<runvil_providers::endpoint::Endpoint>) -> Self
@@ -249,42 +144,6 @@ impl core::clone::Clone for runvil_client::BrokerConfig
 pub fn runvil_client::BrokerConfig::clone(&self) -> runvil_client::BrokerConfig
 impl core::fmt::Debug for runvil_client::BrokerConfig
 pub fn runvil_client::BrokerConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Freeze for runvil_client::BrokerConfig
-impl core::marker::Send for runvil_client::BrokerConfig
-impl core::marker::Sync for runvil_client::BrokerConfig
-impl core::marker::Unpin for runvil_client::BrokerConfig
-impl core::marker::UnsafeUnpin for runvil_client::BrokerConfig
-impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::BrokerConfig
-impl core::panic::unwind_safe::UnwindSafe for runvil_client::BrokerConfig
-impl<T, U> core::convert::Into<U> for runvil_client::BrokerConfig where U: core::convert::From<T>
-pub fn runvil_client::BrokerConfig::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::BrokerConfig where U: core::convert::Into<T>
-pub type runvil_client::BrokerConfig::Error = never
-pub fn runvil_client::BrokerConfig::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::BrokerConfig where U: core::convert::TryFrom<T>
-pub type runvil_client::BrokerConfig::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::BrokerConfig::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::BrokerConfig where T: core::clone::Clone
-pub type runvil_client::BrokerConfig::Owned = T
-pub fn runvil_client::BrokerConfig::clone_into(&self, &mut T)
-pub fn runvil_client::BrokerConfig::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::BrokerConfig where T: 'static + ?core::marker::Sized
-pub fn runvil_client::BrokerConfig::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::BrokerConfig where T: ?core::marker::Sized
-pub fn runvil_client::BrokerConfig::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::BrokerConfig where T: ?core::marker::Sized
-pub fn runvil_client::BrokerConfig::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::BrokerConfig where T: core::clone::Clone
-pub unsafe fn runvil_client::BrokerConfig::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::BrokerConfig
-pub fn runvil_client::BrokerConfig::from(T) -> T
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::BrokerConfig where T: ?core::marker::Sized
-pub fn runvil_client::BrokerConfig::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::BrokerConfig::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::BrokerConfig
-impl<T> tracing::instrument::WithSubscriber for runvil_client::BrokerConfig
-impl<T> typenum::type_operators::Same for runvil_client::BrokerConfig
-pub type runvil_client::BrokerConfig::Output = T
 pub struct runvil_client::BrokerPool
 impl runvil_client::BrokerPool
 pub fn runvil_client::BrokerPool::prepare(&self, runvil_client::BrokerConfig, core::option::Option<&alloc::sync::Arc<runvil_client::Broker>>) -> core::result::Result<alloc::sync::Arc<runvil_client::Broker>, runvil_types::error::Error>
@@ -294,42 +153,6 @@ impl core::default::Default for runvil_client::BrokerPool
 pub fn runvil_client::BrokerPool::default() -> runvil_client::BrokerPool
 impl core::fmt::Debug for runvil_client::BrokerPool
 pub fn runvil_client::BrokerPool::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Freeze for runvil_client::BrokerPool
-impl core::marker::Send for runvil_client::BrokerPool
-impl core::marker::Sync for runvil_client::BrokerPool
-impl core::marker::Unpin for runvil_client::BrokerPool
-impl core::marker::UnsafeUnpin for runvil_client::BrokerPool
-impl !core::panic::unwind_safe::RefUnwindSafe for runvil_client::BrokerPool
-impl !core::panic::unwind_safe::UnwindSafe for runvil_client::BrokerPool
-impl<T, U> core::convert::Into<U> for runvil_client::BrokerPool where U: core::convert::From<T>
-pub fn runvil_client::BrokerPool::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::BrokerPool where U: core::convert::Into<T>
-pub type runvil_client::BrokerPool::Error = never
-pub fn runvil_client::BrokerPool::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::BrokerPool where U: core::convert::TryFrom<T>
-pub type runvil_client::BrokerPool::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::BrokerPool::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::BrokerPool where T: core::clone::Clone
-pub type runvil_client::BrokerPool::Owned = T
-pub fn runvil_client::BrokerPool::clone_into(&self, &mut T)
-pub fn runvil_client::BrokerPool::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::BrokerPool where T: 'static + ?core::marker::Sized
-pub fn runvil_client::BrokerPool::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::BrokerPool where T: ?core::marker::Sized
-pub fn runvil_client::BrokerPool::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::BrokerPool where T: ?core::marker::Sized
-pub fn runvil_client::BrokerPool::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::BrokerPool where T: core::clone::Clone
-pub unsafe fn runvil_client::BrokerPool::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::BrokerPool
-pub fn runvil_client::BrokerPool::from(T) -> T
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::BrokerPool where T: ?core::marker::Sized
-pub fn runvil_client::BrokerPool::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::BrokerPool::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::BrokerPool
-impl<T> tracing::instrument::WithSubscriber for runvil_client::BrokerPool
-impl<T> typenum::type_operators::Same for runvil_client::BrokerPool
-pub type runvil_client::BrokerPool::Output = T
 pub struct runvil_client::DirectClient
 impl runvil_client::DirectClient
 pub fn runvil_client::DirectClient::dialect(&self) -> runvil_providers::catalog::Dialect
@@ -355,42 +178,6 @@ impl runvil_types::broker::InferenceBroker for runvil_client::DirectClient
 pub fn runvil_client::DirectClient::infer(&self, runvil_types::request::InferenceRequest, core::option::Option<runvil_types::event::EventSink>) -> runvil_types::broker::BoxFuture<'static, core::result::Result<runvil_types::reply::InferenceResponse, runvil_types::error::Error>>
 pub fn runvil_client::DirectClient::models(&self) -> runvil_types::broker::BoxFuture<'static, core::result::Result<runvil_types::catalog::ModelCatalog, runvil_types::error::Error>>
 pub fn runvil_client::DirectClient::supports_streaming(&self) -> bool
-impl core::marker::Freeze for runvil_client::DirectClient
-impl core::marker::Send for runvil_client::DirectClient
-impl core::marker::Sync for runvil_client::DirectClient
-impl core::marker::Unpin for runvil_client::DirectClient
-impl core::marker::UnsafeUnpin for runvil_client::DirectClient
-impl !core::panic::unwind_safe::RefUnwindSafe for runvil_client::DirectClient
-impl !core::panic::unwind_safe::UnwindSafe for runvil_client::DirectClient
-impl<T, U> core::convert::Into<U> for runvil_client::DirectClient where U: core::convert::From<T>
-pub fn runvil_client::DirectClient::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::DirectClient where U: core::convert::Into<T>
-pub type runvil_client::DirectClient::Error = never
-pub fn runvil_client::DirectClient::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::DirectClient where U: core::convert::TryFrom<T>
-pub type runvil_client::DirectClient::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::DirectClient::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::DirectClient where T: core::clone::Clone
-pub type runvil_client::DirectClient::Owned = T
-pub fn runvil_client::DirectClient::clone_into(&self, &mut T)
-pub fn runvil_client::DirectClient::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::DirectClient where T: 'static + ?core::marker::Sized
-pub fn runvil_client::DirectClient::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::DirectClient where T: ?core::marker::Sized
-pub fn runvil_client::DirectClient::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::DirectClient where T: ?core::marker::Sized
-pub fn runvil_client::DirectClient::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::DirectClient where T: core::clone::Clone
-pub unsafe fn runvil_client::DirectClient::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::DirectClient
-pub fn runvil_client::DirectClient::from(T) -> T
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::DirectClient where T: ?core::marker::Sized
-pub fn runvil_client::DirectClient::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::DirectClient::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::DirectClient
-impl<T> tracing::instrument::WithSubscriber for runvil_client::DirectClient
-impl<T> typenum::type_operators::Same for runvil_client::DirectClient
-pub type runvil_client::DirectClient::Output = T
 pub struct runvil_client::RateLimit
 impl runvil_client::RateLimit
 pub fn runvil_client::RateLimit::every(core::time::Duration) -> core::result::Result<runvil_client::RateLimit, runvil_types::error::Error>
@@ -405,42 +192,6 @@ impl core::fmt::Debug for runvil_client::RateLimit
 pub fn runvil_client::RateLimit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for runvil_client::RateLimit
 impl core::marker::StructuralPartialEq for runvil_client::RateLimit
-impl core::marker::Freeze for runvil_client::RateLimit
-impl core::marker::Send for runvil_client::RateLimit
-impl core::marker::Sync for runvil_client::RateLimit
-impl core::marker::Unpin for runvil_client::RateLimit
-impl core::marker::UnsafeUnpin for runvil_client::RateLimit
-impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::RateLimit
-impl core::panic::unwind_safe::UnwindSafe for runvil_client::RateLimit
-impl<T, U> core::convert::Into<U> for runvil_client::RateLimit where U: core::convert::From<T>
-pub fn runvil_client::RateLimit::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::RateLimit where U: core::convert::Into<T>
-pub type runvil_client::RateLimit::Error = never
-pub fn runvil_client::RateLimit::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::RateLimit where U: core::convert::TryFrom<T>
-pub type runvil_client::RateLimit::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::RateLimit::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::RateLimit where T: core::clone::Clone
-pub type runvil_client::RateLimit::Owned = T
-pub fn runvil_client::RateLimit::clone_into(&self, &mut T)
-pub fn runvil_client::RateLimit::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::RateLimit where T: 'static + ?core::marker::Sized
-pub fn runvil_client::RateLimit::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::RateLimit where T: ?core::marker::Sized
-pub fn runvil_client::RateLimit::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::RateLimit where T: ?core::marker::Sized
-pub fn runvil_client::RateLimit::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::RateLimit where T: core::clone::Clone
-pub unsafe fn runvil_client::RateLimit::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::RateLimit
-pub fn runvil_client::RateLimit::from(T) -> T
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::RateLimit where T: ?core::marker::Sized
-pub fn runvil_client::RateLimit::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::RateLimit::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::RateLimit
-impl<T> tracing::instrument::WithSubscriber for runvil_client::RateLimit
-impl<T> typenum::type_operators::Same for runvil_client::RateLimit
-pub type runvil_client::RateLimit::Output = T
 pub struct runvil_client::SearchRequest
 pub runvil_client::SearchRequest::count: core::option::Option<u32>
 pub runvil_client::SearchRequest::country: core::option::Option<alloc::string::String>
@@ -466,43 +217,6 @@ impl serde_core::ser::Serialize for runvil_client::SearchRequest
 pub fn runvil_client::SearchRequest::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_client::SearchRequest
 pub fn runvil_client::SearchRequest::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for runvil_client::SearchRequest
-impl core::marker::Send for runvil_client::SearchRequest
-impl core::marker::Sync for runvil_client::SearchRequest
-impl core::marker::Unpin for runvil_client::SearchRequest
-impl core::marker::UnsafeUnpin for runvil_client::SearchRequest
-impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::SearchRequest
-impl core::panic::unwind_safe::UnwindSafe for runvil_client::SearchRequest
-impl<T, U> core::convert::Into<U> for runvil_client::SearchRequest where U: core::convert::From<T>
-pub fn runvil_client::SearchRequest::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::SearchRequest where U: core::convert::Into<T>
-pub type runvil_client::SearchRequest::Error = never
-pub fn runvil_client::SearchRequest::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::SearchRequest where U: core::convert::TryFrom<T>
-pub type runvil_client::SearchRequest::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::SearchRequest::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::SearchRequest where T: core::clone::Clone
-pub type runvil_client::SearchRequest::Owned = T
-pub fn runvil_client::SearchRequest::clone_into(&self, &mut T)
-pub fn runvil_client::SearchRequest::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::SearchRequest where T: 'static + ?core::marker::Sized
-pub fn runvil_client::SearchRequest::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::SearchRequest where T: ?core::marker::Sized
-pub fn runvil_client::SearchRequest::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::SearchRequest where T: ?core::marker::Sized
-pub fn runvil_client::SearchRequest::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::SearchRequest where T: core::clone::Clone
-pub unsafe fn runvil_client::SearchRequest::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::SearchRequest
-pub fn runvil_client::SearchRequest::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for runvil_client::SearchRequest where T: for<'de> serde_core::de::Deserialize<'de>
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::SearchRequest where T: ?core::marker::Sized
-pub fn runvil_client::SearchRequest::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::SearchRequest::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::SearchRequest
-impl<T> tracing::instrument::WithSubscriber for runvil_client::SearchRequest
-impl<T> typenum::type_operators::Same for runvil_client::SearchRequest
-pub type runvil_client::SearchRequest::Output = T
 pub struct runvil_client::SearchResult
 pub runvil_client::SearchResult::age: core::option::Option<alloc::string::String>
 pub runvil_client::SearchResult::description: alloc::string::String
@@ -522,43 +236,6 @@ impl serde_core::ser::Serialize for runvil_client::SearchResult
 pub fn runvil_client::SearchResult::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_client::SearchResult
 pub fn runvil_client::SearchResult::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for runvil_client::SearchResult
-impl core::marker::Send for runvil_client::SearchResult
-impl core::marker::Sync for runvil_client::SearchResult
-impl core::marker::Unpin for runvil_client::SearchResult
-impl core::marker::UnsafeUnpin for runvil_client::SearchResult
-impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::SearchResult
-impl core::panic::unwind_safe::UnwindSafe for runvil_client::SearchResult
-impl<T, U> core::convert::Into<U> for runvil_client::SearchResult where U: core::convert::From<T>
-pub fn runvil_client::SearchResult::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::SearchResult where U: core::convert::Into<T>
-pub type runvil_client::SearchResult::Error = never
-pub fn runvil_client::SearchResult::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::SearchResult where U: core::convert::TryFrom<T>
-pub type runvil_client::SearchResult::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::SearchResult::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::SearchResult where T: core::clone::Clone
-pub type runvil_client::SearchResult::Owned = T
-pub fn runvil_client::SearchResult::clone_into(&self, &mut T)
-pub fn runvil_client::SearchResult::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::SearchResult where T: 'static + ?core::marker::Sized
-pub fn runvil_client::SearchResult::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::SearchResult where T: ?core::marker::Sized
-pub fn runvil_client::SearchResult::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::SearchResult where T: ?core::marker::Sized
-pub fn runvil_client::SearchResult::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::SearchResult where T: core::clone::Clone
-pub unsafe fn runvil_client::SearchResult::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::SearchResult
-pub fn runvil_client::SearchResult::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for runvil_client::SearchResult where T: for<'de> serde_core::de::Deserialize<'de>
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::SearchResult where T: ?core::marker::Sized
-pub fn runvil_client::SearchResult::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::SearchResult::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::SearchResult
-impl<T> tracing::instrument::WithSubscriber for runvil_client::SearchResult
-impl<T> typenum::type_operators::Same for runvil_client::SearchResult
-pub type runvil_client::SearchResult::Output = T
 pub struct runvil_client::SearchResults
 pub runvil_client::SearchResults::query: alloc::string::String
 pub runvil_client::SearchResults::results: alloc::vec::Vec<runvil_client::SearchResult>
@@ -574,43 +251,6 @@ impl serde_core::ser::Serialize for runvil_client::SearchResults
 pub fn runvil_client::SearchResults::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for runvil_client::SearchResults
 pub fn runvil_client::SearchResults::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Freeze for runvil_client::SearchResults
-impl core::marker::Send for runvil_client::SearchResults
-impl core::marker::Sync for runvil_client::SearchResults
-impl core::marker::Unpin for runvil_client::SearchResults
-impl core::marker::UnsafeUnpin for runvil_client::SearchResults
-impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::SearchResults
-impl core::panic::unwind_safe::UnwindSafe for runvil_client::SearchResults
-impl<T, U> core::convert::Into<U> for runvil_client::SearchResults where U: core::convert::From<T>
-pub fn runvil_client::SearchResults::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::SearchResults where U: core::convert::Into<T>
-pub type runvil_client::SearchResults::Error = never
-pub fn runvil_client::SearchResults::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::SearchResults where U: core::convert::TryFrom<T>
-pub type runvil_client::SearchResults::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::SearchResults::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::SearchResults where T: core::clone::Clone
-pub type runvil_client::SearchResults::Owned = T
-pub fn runvil_client::SearchResults::clone_into(&self, &mut T)
-pub fn runvil_client::SearchResults::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::SearchResults where T: 'static + ?core::marker::Sized
-pub fn runvil_client::SearchResults::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::SearchResults where T: ?core::marker::Sized
-pub fn runvil_client::SearchResults::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::SearchResults where T: ?core::marker::Sized
-pub fn runvil_client::SearchResults::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::SearchResults where T: core::clone::Clone
-pub unsafe fn runvil_client::SearchResults::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::SearchResults
-pub fn runvil_client::SearchResults::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for runvil_client::SearchResults where T: for<'de> serde_core::de::Deserialize<'de>
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::SearchResults where T: ?core::marker::Sized
-pub fn runvil_client::SearchResults::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::SearchResults::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::SearchResults
-impl<T> tracing::instrument::WithSubscriber for runvil_client::SearchResults
-impl<T> typenum::type_operators::Same for runvil_client::SearchResults
-pub type runvil_client::SearchResults::Output = T
 pub struct runvil_client::WebSearchClient
 impl runvil_client::WebSearchClient
 pub fn runvil_client::WebSearchClient::new() -> runvil_client::WebSearchClient
@@ -625,50 +265,10 @@ impl core::default::Default for runvil_client::WebSearchClient
 pub fn runvil_client::WebSearchClient::default() -> Self
 impl core::fmt::Debug for runvil_client::WebSearchClient
 pub fn runvil_client::WebSearchClient::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Freeze for runvil_client::WebSearchClient
-impl core::marker::Send for runvil_client::WebSearchClient
-impl core::marker::Sync for runvil_client::WebSearchClient
-impl core::marker::Unpin for runvil_client::WebSearchClient
-impl core::marker::UnsafeUnpin for runvil_client::WebSearchClient
-impl !core::panic::unwind_safe::RefUnwindSafe for runvil_client::WebSearchClient
-impl !core::panic::unwind_safe::UnwindSafe for runvil_client::WebSearchClient
-impl<T, U> core::convert::Into<U> for runvil_client::WebSearchClient where U: core::convert::From<T>
-pub fn runvil_client::WebSearchClient::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::WebSearchClient where U: core::convert::Into<T>
-pub type runvil_client::WebSearchClient::Error = never
-pub fn runvil_client::WebSearchClient::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::WebSearchClient where U: core::convert::TryFrom<T>
-pub type runvil_client::WebSearchClient::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::WebSearchClient::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::WebSearchClient where T: core::clone::Clone
-pub type runvil_client::WebSearchClient::Owned = T
-pub fn runvil_client::WebSearchClient::clone_into(&self, &mut T)
-pub fn runvil_client::WebSearchClient::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::WebSearchClient where T: 'static + ?core::marker::Sized
-pub fn runvil_client::WebSearchClient::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::WebSearchClient where T: ?core::marker::Sized
-pub fn runvil_client::WebSearchClient::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::WebSearchClient where T: ?core::marker::Sized
-pub fn runvil_client::WebSearchClient::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::WebSearchClient where T: core::clone::Clone
-pub unsafe fn runvil_client::WebSearchClient::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::WebSearchClient
-pub fn runvil_client::WebSearchClient::from(T) -> T
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::WebSearchClient where T: ?core::marker::Sized
-pub fn runvil_client::WebSearchClient::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::WebSearchClient::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::WebSearchClient
-impl<T> tracing::instrument::WithSubscriber for runvil_client::WebSearchClient
-impl<T> typenum::type_operators::Same for runvil_client::WebSearchClient
-pub type runvil_client::WebSearchClient::Output = T
 pub struct runvil_client::WebSearchResource
 impl runvil_client::WebSearchResource
 pub fn runvil_client::WebSearchResource::brave(runvil_providers::endpoint::SecretString) -> runvil_client::WebSearchResource
 pub fn runvil_client::WebSearchResource::from_resources_json(&str) -> core::result::Result<runvil_client::WebSearchResource, runvil_types::error::Error>
-pub fn runvil_client::WebSearchResource::gateway(&runvil_providers::endpoint::BaseUrl, core::option::Option<runvil_providers::endpoint::SecretString>) -> runvil_client::WebSearchResource
-pub fn runvil_client::WebSearchResource::gateway_url(&str, core::option::Option<runvil_providers::endpoint::SecretString>) -> core::result::Result<runvil_client::WebSearchResource, runvil_types::error::Error>
-pub const fn runvil_client::WebSearchResource::is_brave(&self) -> bool
-pub const fn runvil_client::WebSearchResource::is_gateway(&self) -> bool
 pub fn runvil_client::WebSearchResource::rate_limit(&self) -> core::option::Option<runvil_client::RateLimit>
 pub fn runvil_client::WebSearchResource::read(&str) -> core::result::Result<runvil_client::WebSearchResource, runvil_types::error::Error>
 pub const fn runvil_client::WebSearchResource::version(&self) -> u32
@@ -682,43 +282,6 @@ impl serde_core::ser::Serialize for runvil_client::WebSearchResource
 pub fn runvil_client::WebSearchResource::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for runvil_client::WebSearchResource
 pub fn runvil_client::WebSearchResource::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-impl core::marker::Freeze for runvil_client::WebSearchResource
-impl core::marker::Send for runvil_client::WebSearchResource
-impl core::marker::Sync for runvil_client::WebSearchResource
-impl core::marker::Unpin for runvil_client::WebSearchResource
-impl core::marker::UnsafeUnpin for runvil_client::WebSearchResource
-impl core::panic::unwind_safe::RefUnwindSafe for runvil_client::WebSearchResource
-impl core::panic::unwind_safe::UnwindSafe for runvil_client::WebSearchResource
-impl<T, U> core::convert::Into<U> for runvil_client::WebSearchResource where U: core::convert::From<T>
-pub fn runvil_client::WebSearchResource::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for runvil_client::WebSearchResource where U: core::convert::Into<T>
-pub type runvil_client::WebSearchResource::Error = never
-pub fn runvil_client::WebSearchResource::try_from(U) -> core::result::Result<T, never>
-impl<T, U> core::convert::TryInto<U> for runvil_client::WebSearchResource where U: core::convert::TryFrom<T>
-pub type runvil_client::WebSearchResource::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn runvil_client::WebSearchResource::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for runvil_client::WebSearchResource where T: core::clone::Clone
-pub type runvil_client::WebSearchResource::Owned = T
-pub fn runvil_client::WebSearchResource::clone_into(&self, &mut T)
-pub fn runvil_client::WebSearchResource::to_owned(&self) -> T
-impl<T> core::any::Any for runvil_client::WebSearchResource where T: 'static + ?core::marker::Sized
-pub fn runvil_client::WebSearchResource::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for runvil_client::WebSearchResource where T: ?core::marker::Sized
-pub fn runvil_client::WebSearchResource::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for runvil_client::WebSearchResource where T: ?core::marker::Sized
-pub fn runvil_client::WebSearchResource::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for runvil_client::WebSearchResource where T: core::clone::Clone
-pub unsafe fn runvil_client::WebSearchResource::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for runvil_client::WebSearchResource
-pub fn runvil_client::WebSearchResource::from(T) -> T
-impl<T> serde_core::de::DeserializeOwned for runvil_client::WebSearchResource where T: for<'de> serde_core::de::Deserialize<'de>
-impl<T> tower_http::follow_redirect::policy::PolicyExt for runvil_client::WebSearchResource where T: ?core::marker::Sized
-pub fn runvil_client::WebSearchResource::and<P, B, E>(self, P) -> tower_http::follow_redirect::policy::and::And<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-pub fn runvil_client::WebSearchResource::or<P, B, E>(self, P) -> tower_http::follow_redirect::policy::or::Or<T, P> where T: core::marker::Sized + tower_http::follow_redirect::policy::Policy<B, E>, P: tower_http::follow_redirect::policy::Policy<B, E>
-impl<T> tracing::instrument::Instrument for runvil_client::WebSearchResource
-impl<T> tracing::instrument::WithSubscriber for runvil_client::WebSearchResource
-impl<T> typenum::type_operators::Same for runvil_client::WebSearchResource
-pub type runvil_client::WebSearchResource::Output = T
 pub const runvil_client::DEFAULT_BRAVE_BASE_URL: &str
 pub const runvil_client::WEB_SEARCH_RESOURCE: &str
 pub fn runvil_client::canonicalize_web_url(&str) -> core::option::Option<alloc::string::String>

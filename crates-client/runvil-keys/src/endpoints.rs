@@ -44,7 +44,7 @@ impl ProviderEntry {
             ProbeKind::OpenaiModels | ProbeKind::OpenrouterKey => CustomDialect::OpenAi,
             ProbeKind::AnthropicModels => CustomDialect::Anthropic,
             ProbeKind::GeminiModels => CustomDialect::Gemini,
-            ProbeKind::GatewayModels | ProbeKind::BraveSearch => return Err(invalid()),
+            ProbeKind::BraveSearch => return Err(invalid()),
         };
         if self.is_builtin()
             && let Some(provider) = provider_by_name(&self.id)

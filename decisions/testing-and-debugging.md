@@ -100,7 +100,7 @@ The Harness exercises both linked entry points and a dynamic library with a priv
 
 ### The Harness writes every effect, answer, and event of a run to the Host's recorder
 
-The Harness calls `RunRecorder::append` for each effect and answer and `RunRecorder::append_event` for each event, in the order of its effect loop (see [The Harness and the Host API](harness-and-host.md)). Workshop's recorder writes them to a database in its state directory, and a developer who debugs a run reads that database. Workshop runs prompts, and each facade has an example program.
+The Harness calls `RunRecorder::append` for each effect and answer and `RunRecorder::append_event` for each event, in the order of its effect loop (see [The Harness and the Host API](harness-and-host.md)). A Host can use the journal to inspect recorded runs.
 
 Stored JSON reads back as the identical value, so that a replay can compare the results of a second run against the stored ones.
 
@@ -116,9 +116,9 @@ Stored JSON reads back as the identical value, so that a replay can compare the 
 
 `RunParams::with_report_debug(true)` reports `Request` and `Response` when a model answer arrives. A successful answer supplies the attached exchange, or JSON null for both bodies when the caller omitted it. A failure, including an empty reply, reports a summary of the model, messages and advertised tools (or null if unavailable) and a synthesized response containing the error code and message. This lets a developer diagnose a failure even when the broker could not return an exchange. A summary can include the full prompt. A Harness run leaves these events off.
 
-### The Harness reports operational problems through `tracing`, and Workshop discards those lines
+### The Harness reports operational problems through `tracing`
 
-The Harness reports operational problems through `tracing`, such as the error `Pack factory panicked; the Pack is unavailable to this run`. Building a `PluginSet` logs each step's successful Plugin metadata at the info level and each failure as a `Plugin failed` warning. Attaching another Host to that set leaves installation logs unchanged. Workshop discards these lines because it lacks a `tracing` subscriber.
+The Harness reports operational problems through `tracing`, such as the error `Pack factory panicked; the Pack is unavailable to this run`. Building a `PluginSet` logs each step's successful Plugin metadata at the info level and each failure as a `Plugin failed` warning. Attaching another Host to that set leaves installation logs unchanged. The Host chooses the `tracing` subscriber.
 
 ## 6. Planned work
 

@@ -178,7 +178,6 @@ fn disabling_storage_keeps_environment_credentials_and_all_model_routes() -> Res
         "https://worker.test/v1"
     );
     assert!(resolved.role_models.is_empty());
-    assert!(resolved.gateway_url.is_none());
     Ok(())
 }
 
@@ -187,7 +186,6 @@ fn configured_routes_require_a_key_or_an_explicit_loopback_url() -> Result<(), E
     let store = KeyStore::in_memory();
     assert!(store.endpoints_with_env(true, |_| None)?.is_empty());
     store.set("brave", "search-only")?;
-    store.set("gateway", "gateway-only")?;
     store.set("runpod", "worker-only")?;
     store.set_base_url("openai", Some("http://localhost:1234/v1"))?;
     store.upsert_custom_endpoint("lab", "Lab", "http://[::1]/", Dialect::Gemini, None)?;
@@ -209,12 +207,7 @@ fn configured_routes_require_a_key_or_an_explicit_loopback_url() -> Result<(), E
     assert_eq!(items[3].dialect(), Dialect::Gemini);
     let resolved = store.resolve_for_run_with_env(true, read_env)?;
     assert!(endpoint(&resolved, "cloud").key().is_none());
-    assert!(
-        resolved
-            .endpoints
-            .iter()
-            .all(|item| !matches!(item.id(), "brave" | "gateway"))
-    );
+    assert!(resolved.endpoints.iter().all(|item| item.id() != "brave"));
     Ok(())
 }
 
@@ -239,35 +232,13 @@ fn saved_loopback_default_is_explicit_until_cleared() -> Result<(), Error> {
 }
 
 #[test]
-fn saved_gateway_default_is_explicit_until_cleared() -> Result<(), Error> {
-    let backend = Arc::new(TestBackend::default());
-    let open = || KeyStore::with_backend(backend.clone());
-    let gateway = runvil_keys::find_provider("gateway")?;
-    for clear in [None, Some(" ")] {
-        open().set_base_url("gateway", Some(&gateway.base_url))?;
-        let run = open().resolve_for_run_with_env(true, |_| None)?;
-        assert_eq!(run.gateway_url.as_deref(), Some(gateway.base_url.as_str()));
-        open().set_base_url("gateway", clear)?;
-        assert!(
-            open()
-                .resolve_for_run_with_env(true, |_| None)?
-                .gateway_url
-                .is_none()
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn model_conversion_requires_model_kind_and_a_direct_probe() -> Result<(), Error> {
-    for id in ["brave", "gateway"] {
-        let mut service = runvil_keys::find_provider(id)?.clone();
-        let mut model = runvil_keys::find_provider("gemini")?.clone();
-        std::mem::swap(&mut service.probe, &mut model.probe);
-        for entry in [model, service] {
-            let err = entry.model_provider().unwrap_err();
-            assert_eq!(err.facts[&ErrorFact::Reason], "invalid_provider");
-        }
+    let mut service = runvil_keys::find_provider("brave")?.clone();
+    let mut model = runvil_keys::find_provider("gemini")?.clone();
+    std::mem::swap(&mut service.probe, &mut model.probe);
+    for entry in [model, service] {
+        let err = entry.model_provider().unwrap_err();
+        assert_eq!(err.facts[&ErrorFact::Reason], "invalid_provider");
     }
     Ok(())
 }
@@ -443,8 +414,6 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
         .expect("isolated vault directory");
     let store = KeyStore::open_vault_only(dir.path().to_owned());
     store.set("brave", "brave-test-only")?;
-    store.set("gateway", "gateway-test-only")?;
-    store.set_base_url("gateway", Some("http://127.0.0.1:8189/test"))?;
     store.set("gemini", "  stored-test-only\r\n")?;
     store.upsert_custom_endpoint(
         "lab",
@@ -460,25 +429,19 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
     let store = KeyStore::open_vault_only(dir.path().to_owned());
     let stored = store.resolve_for_run_with_env(true, |_| None)?;
     assert_eq!(stored.brave_key.as_deref(), Some("brave-test-only"));
-    assert_eq!(stored.gateway_key.as_deref(), Some("gateway-test-only"));
-    assert_eq!(
-        stored.gateway_url.as_deref(),
-        Some("http://127.0.0.1:8189/test")
-    );
     assert_eq!(stored.role_models["strong"], "lab/example");
     assert_eq!(key(endpoint(&stored, "gemini")), Some("stored-test-only"));
     assert_eq!(key(endpoint(&stored, "lab")), Some("custom-test-only"));
     assert!(!format!("{store:?} {stored:?}").contains("test-only"));
 
     let overridden = store.resolve_for_run_with_env(true, |name| match name {
-        "GEMINI_API_KEY"
-        | "BRAVE_API_KEY"
-        | "RUNVIL_GATEWAY_API_KEY"
-        | "RUNVIL_CUSTOM_LAB_API_KEY" => Some("environment-test-only".into()),
-        "RUNVIL_GATEWAY_URL" | "RUNVIL_CUSTOM_LAB_BASE_URL" => Some("https://override.test".into()),
+        "GEMINI_API_KEY" | "BRAVE_API_KEY" | "RUNVIL_CUSTOM_LAB_API_KEY" => {
+            Some("environment-test-only".into())
+        }
+        "RUNVIL_CUSTOM_LAB_BASE_URL" => Some("https://override.test".into()),
         _ => None,
     })?;
-    assert!(overridden.brave_key.is_none() && overridden.gateway_key.is_none());
+    assert!(overridden.brave_key.is_none());
     assert_eq!(
         key(endpoint(&overridden, "gemini")),
         Some("environment-test-only")
@@ -486,10 +449,6 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
     let lab = endpoint(&overridden, "lab");
     assert_eq!(key(lab), Some("environment-test-only"));
     assert_eq!(lab.base_url().url(), "https://override.test");
-    assert_eq!(
-        overridden.gateway_url.as_deref(),
-        Some("https://override.test")
-    );
     assert!(!format!("{overridden:?}").contains("test-only"));
 
     store.set_role("strong", None)?;

@@ -73,6 +73,6 @@ let text = report.result?;
 
 ## Offer web search to Plugins
 
-`provide_gateway_resources` registers a keyed Gateway's web search in `HostResources`. Use `provide_web_search` for a keyless loopback Gateway or direct Brave Search. A Host can set defaults with `HostBuilder::with_resources` or replace them for one execution with `RunSetup::resources`. Every contract Plugin tool call in that execution receives the address and any key the selected reader supplies when the call starts. An empty replacement withholds the defaults even when Hosts share a `PluginSet`.
+`provide_web_search` registers a Brave Search resource in `HostResources`. Every Plugin that receives it can read the key. A Host can set defaults with `HostBuilder::with_resources` or replace them for one execution with `RunSetup::resources`. Every contract Plugin tool call in that execution receives the address and any key the selected reader supplies when the call starts. An empty replacement withholds the defaults even when Hosts share a `PluginSet`.
 
-The reader can rotate the endpoint and key together or return `None` to omit search for one call. A Gateway entry supplies the complete search `url`. Brave requires a key and uses `DEFAULT_BRAVE_BASE_URL` unless the entry supplies `base_url`. Both accept an optional positive `max_rps`. Supplied URLs must use HTTP or HTTPS and exclude credentials, queries and fragments.
+The reader can rotate the endpoint and key together or return `None` to omit search for one call. Brave requires a key and uses `DEFAULT_BRAVE_BASE_URL` unless the entry supplies `base_url`. The resource accepts an optional positive `max_rps`. Supplied URLs must use HTTP or HTTPS and exclude credentials, queries and fragments.

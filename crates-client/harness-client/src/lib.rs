@@ -58,10 +58,8 @@
 //!
 //! ## Web search and timing
 //!
-//! [`provide_web_search`] and [`provide_gateway_resources`] offer web search to
-//! the Plugins a Host loads through the C contract under the entry
-//! `runvil/web-search`, backed by either a Runvil Gateway (keyed or keyless
-//! loopback) or direct Brave Search through [`WebSearchResource`].
+//! [`provide_web_search`] offers Brave Search to trusted Plugins through
+//! the `runvil/web-search` resource. Each receiving Plugin can read the key.
 //!
 //! [`TokioTimer`] is the stock timer of a Host that runs on tokio. Each of
 //! its sleeps is one sleep on tokio's timer. It is in this crate because
@@ -73,7 +71,7 @@
 //!   constructors in `runvil-types`, so the model-independent reply
 //!   checks run on every decoded turn.
 //! - Credentials stay inside [`SecretString`] and [`WebSearchResource`];
-//!   [`provide_web_search`] and [`provide_gateway_resources`] serialize the
+//!   [`provide_web_search`] serializes the
 //!   `runvil/web-search` entry for Plugins through [`WebSearchResource`]
 //!   without calling `expose_secret` in this crate.
 
@@ -86,9 +84,9 @@ use runvil::harness::{HostResources, Timer};
 use runvil::{BoxFuture, Error};
 pub use runvil_client::{
     ALL_PROVIDERS, BaseUrl, Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Dialect,
-    DirectClient, Endpoint, GatewayEndpoint, ModelSelection, ProviderSpec, RateLimit, SafeSearch,
-    SearchFreshness, SearchRequest, SearchResult, SearchResults, SecretString, WEB_SEARCH_RESOURCE,
-    WebSearchClient, WebSearchResource, provider_by_name, resolve_model_slug,
+    DirectClient, Endpoint, ModelSelection, ProviderSpec, RateLimit, SafeSearch, SearchFreshness,
+    SearchRequest, SearchResult, SearchResults, SecretString, WEB_SEARCH_RESOURCE, WebSearchClient,
+    WebSearchResource, provider_by_name, resolve_model_slug,
 };
 use serde_json::Value;
 
@@ -97,8 +95,8 @@ use serde_json::Value;
 /// writes this same name on its side.
 const WEB_SEARCH: &str = WEB_SEARCH_RESOURCE;
 
-/// Offers `resources` a `runvil/web-search` entry backed by either a Runvil
-/// Gateway (keyed or keyless loopback) or direct Brave Search.
+/// Offers Brave Search to trusted Plugins. Each Plugin that receives
+/// the `runvil/web-search` resource can read the subscription key.
 ///
 /// `current` is asked as each tool call of a Plugin starts. It returns the
 /// [`WebSearchResource`] to use right now, or `None` when none is available,
@@ -121,64 +119,6 @@ pub fn provide_web_search(
 /// when it returns none.
 fn web_search_entry(current: &impl Fn() -> Option<WebSearchResource>) -> Option<Value> {
     serde_json::to_value(current()?).ok()
-}
-
-/// Offers `resources` everything the Gateway serves to Plugins.
-///
-/// `current` is asked as each tool call of a Plugin starts. It returns
-/// the current API root and bearer key, or `None` to skip search,
-/// which leaves the Gateway's resources out of that call. The Harness asks
-/// on the task that polls the run, so `current` returns at once.
-///
-/// The Gateway serves Plugins one resource, its web search, under the
-/// name `runvil/web-search`. The entry is a JSON object:
-///
-/// ```json
-/// {
-///   "version": 1,
-///   "url": "http://127.0.0.1:52814/v1/tools/web_search",
-///   "api_key": "..."
-/// }
-/// ```
-///
-/// What the entry tells the Plugin that reads it:
-///
-/// - `version` 1 means: send the Gateway's web search request as the
-///   JSON body of a POST to `url`, and read the Gateway's web search
-///   reply. The version is in the entry and never in the request body,
-///   because the Gateway refuses a body that holds a field it does not
-///   know.
-/// - `url` is the Gateway's web search route: the API root, then
-///   `/tools/web_search`.
-/// - `api_key`, when present, goes in the request as the header
-///   `Authorization: Bearer <api_key>`. An entry without it means a
-///   request with no `Authorization` header. This function always writes
-///   the key supplied by `current`. Use [`provide_web_search`] for a keyless
-///   loopback Gateway or direct Brave Search.
-///
-/// The entry holds the key as plain text, because the Plugin presents it
-/// to the Gateway itself. Every Plugin that is lent `resources` can
-/// therefore read the key.
-///
-/// # Errors
-/// Returns the [`InvalidValue`](runvil::ErrorCode::InvalidValue) error of
-/// [`HostResources::provide`], with the reason `duplicate_name`, when
-/// `resources` offers `runvil/web-search` already. The error names the
-/// resource and holds no key, and `resources` stays as it was.
-pub fn provide_gateway_resources(
-    resources: &mut HostResources,
-    current: impl Fn() -> Option<(GatewayEndpoint, SecretString)> + Send + Sync + 'static,
-) -> Result<(), Error> {
-    provide_web_search(resources, gateway_search(current))
-}
-
-fn gateway_search(
-    current: impl Fn() -> Option<(GatewayEndpoint, SecretString)>,
-) -> impl Fn() -> Option<WebSearchResource> {
-    move || {
-        let (endpoint, key) = current()?;
-        Some(WebSearchResource::gateway(&endpoint, Some(key)))
-    }
 }
 
 /// The timer of a Host that runs on tokio.

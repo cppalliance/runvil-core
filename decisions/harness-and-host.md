@@ -6,7 +6,7 @@ An application can share one `PluginSet` across Hosts. Each `Host` has its own P
 
 ### The Engine emits effects, the Harness answers them, and the Host decides policy
 
-The Engine emits an effect for a model reply, a Pack render, a Pack tool call, a timer or a file operation. A Host such as Workshop sets policy. The Harness owns the effect loop because it sees every request and answer in order, including work that a step withdraws.
+The Engine emits an effect for a model reply, a Pack render, a Pack tool call, a timer or a file operation. The Host sets policy. The Harness owns the effect loop because it sees every request and answer in order, including work that a step withdraws.
 
 The same loop drives recording, replay and live continuation. The journal owns storage and checks history. The Harness decides when an effect can run and when to deliver its answer. The Engine uses the same stepping API in each case.
 
@@ -62,7 +62,7 @@ Each Host attempts one attachment per distinct loaded Plugin. A refusal makes th
 
 ### `Harness::new` takes the `Host`, a parsed `Prompt`, and the `RunSetup`, and `run` consumes the Harness
 
-`Harness::new(host, prompt, setup)` creates the Harness for one run. `Harness::control()` returns a `RunControl`. `Harness::run()` takes the Harness by value and returns a `Send` future, so the Host takes the control first. A chat conversation is Workshop's own code around one run.
+`Harness::new(host, prompt, setup)` creates the Harness for one run. `Harness::control()` returns a `RunControl`. `Harness::run()` takes the Harness by value and returns a `Send` future, so the Host takes the control first. The Host manages the conversation around a run.
 
 ### `Host::parse` parses the prompt before a run exists, and a parse failure returns to the caller unrecorded
 
@@ -282,11 +282,9 @@ Relative paths resolve at build time. A directory step tries libraries in file-n
 
 `build()` runs foreign code. Opening a library runs its initialization code, and Rust cannot check that an entry point follows the C contract. A Host therefore names only libraries and entry points that it trusts.
 
-### A Host offers the Gateway to contract Plugins with `provide_gateway_resources`
+### A Host offers Brave Search to trusted Plugins
 
-A Host offers a keyed Gateway to contract Plugins with `harness_client::provide_gateway_resources(resources, current)`. The Harness calls `current` as each tool call starts. It returns the API root and bearer key as `Some((GatewayEndpoint, SecretString))`, or `None` to omit the resource for that call. For a keyless loopback Gateway, use `provide_web_search` with `WebSearchResource::gateway(&endpoint, None)`.
-
-Both helpers register `runvil/web-search` once per `HostResources`. The search tool of the `web` Pack reads this JSON entry ([Tools and Packs](tools-and-packs.md)). A version 1 Gateway entry gives the Plugin a `url` to POST the search request to and an optional `api_key` to send as a bearer key. The Plugin sends only the search request in the body and omits the `Authorization` header for keyless calls. A library Plugin makes its own HTTP request, so every Plugin receiving a keyed entry can read the key as plain text.
+`harness_client::provide_web_search(resources, current)` registers `runvil/web-search` once per `HostResources`. The Harness calls `current` as each tool call starts. It returns a `WebSearchResource` or `None` to omit the entry for that call. The [web Pack](tools-and-packs.md) makes its own HTTP request, so every Plugin receiving the entry can read the Brave key.
 
 `provide_web_search` also accepts direct Brave Search. The entry supplies a key and can override the Brave API root. When reading either route, `WebSearchResource` validates the supplied destination before a request can use the key. A missing entry returns `Transport`. An invalid entry returns `ToolOther` so a configuration error stays distinct from temporary unavailability.
 
@@ -296,7 +294,7 @@ Both helpers register `runvil/web-search` once per `HostResources`. The search t
 
 `RunRecorder` is a trait with the methods `begin_run(meta)`, `append(run, record)`, `append_event(run, record, event)`, `record_stop(run, stop)`, and `end_run(run, result)`.
 `begin_run` returns a `RunId`, `append` adds the record of one effect or one answer, `append_event` adds the record of one event, `record_stop` notes a stop the loop acts on, and `end_run` closes the run.
-The Host chooses the storage: `MemoryRecorder` stores runs in memory, and Workshop's recorder writes a Turso database.
+The Host chooses the storage: `MemoryRecorder` stores runs in memory, and `runvil-journal` persists them in SQLite.
 Calls for different runs may overlap, so each recorder locks its own state.
 
 History checks startup before `begin_run`. A refusal there skips the recorder. The Harness stops calling the recorder if history or the recorder refuses the run or the saved stops differ. It returns `RecorderFailed` with the run id if the recorder issued one. Only a run that reaches completion calls `end_run`.
@@ -347,7 +345,7 @@ Read-only inspection leaves older schemas in place. Execution requires the saved
 
 `RunControl` is a handle that the Host clones and calls from any thread. `send(text)` queues a message for the run's main chain. `stop_round()` drops the work in flight, and the run continues. `cancel()` ends the run.
 
-A stop is a call of its own because a cancel ends the run. After a cancel, Workshop would have to start another run with an empty history, and the model would forget a conversation that Workshop still shows. The handle omits an unsend, since a message that `send` accepted is committed.
+A stop is a call of its own because a cancel ends the run. Stopping the round lets the Host continue the conversation on the same run. The handle omits an unsend, since a message that `send` accepted is committed.
 
 ### `RunControl::send` queues text for the main chain, and `RunReport::unread` returns what the run left unread
 
@@ -412,7 +410,7 @@ Each of these items is still to be built.
 
 - **Small records for large answers.** Today an answer record stores the whole tool output, or the whole file text for a `store` call, so the record contains a copy of everything a script reads. For a file operation of a tool call the answer record holds a receipt, such as the number of bytes of a read.
 - **A step hook.** Pack code that rewrites an effect or its answer between `Run::step` and the performers. Today the loop starts each effect as `Run::step` returned it and resumes the run with each answer as its performer returned it.
-- **More for a Host to hand its Packs.** Secrets, a schedule, a model client for Packs, and the parent environment of a sub-run. Today a library Plugin is lent the Host's resources, such as the Gateway's web search, which a shipped Pack reads.
+- **More for a Host to hand its Packs.** Secrets, a schedule, a model client for Packs, and the parent environment of a sub-run. Today a library Plugin is lent the Host's resources, such as Brave Search, which a shipped Pack reads.
 - **One Plugin API.** `mcp` as a Plugin that follows the C contract, which a Host names with `with_plugin`, and with it contract functions for configuration, an unavailable Pack with its reason, and the origin of a call, and something in place of the runtime handle that the Host passes to `install`. Today the Plugin is a Rust function named `install`, compiled into the Host, which takes its list of servers and the Host's runtime handle as arguments ([Tools and Packs](tools-and-packs.md)).
 - **Approvals.** An approval as an effect of its own, with the dialog in the Host. Today the effect kinds are `Chat`, `Render`, `ToolCall`, `Vfs`, and `Timer`. When the `Policy` of `RunSetup.vfs` returns `Ask` for a file operation of a tool call, the file system refuses it with `VfsError::ApprovalRequired`, and a store operation passes the `Policy` by.
 - **Requirement gaps before a run.** A call that returns every gap as data before a run exists. Parsing checks installation and attachment; execution checks the requirements that depend on the run.

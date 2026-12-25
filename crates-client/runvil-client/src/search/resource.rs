@@ -1,16 +1,15 @@
-//! The `runvil/web-search` resource entry: Gateway and direct Brave Search
-//! backend descriptors, `HostResources` JSON parsing, and secret-redacting
-//! formatting.
+//! Version 1 Brave Search resources supplied by the caller.
 
 use std::fmt;
 
 use runvil_types::{Error, ErrorCode};
 use serde::de::Error as _;
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::RateLimit;
-use crate::{GatewayEndpoint, SecretString};
+use crate::{BaseUrl, SecretString};
 
 /// Resource key in `HostResources` naming the web search backend.
 pub const WEB_SEARCH_RESOURCE: &str = "runvil/web-search";
@@ -21,93 +20,31 @@ pub const DEFAULT_BRAVE_BASE_URL: &str = "https://api.search.brave.com/res/v1";
 /// Supported `runvil/web-search` resource schema version.
 const VERSION: u32 = 1;
 
-/// Internal backend target held inside [`WebSearchResource`].
-#[derive(Clone)]
-pub(super) enum BackendKind {
-    /// Runvil Gateway `POST {url}` endpoint (`.../v1/tools/web_search`).
-    Gateway {
-        url: String,
-        api_key: Option<SecretString>,
-    },
-    /// Direct Brave Search `GET {base_url}/web/search` endpoint.
-    Brave {
-        base_url: String,
-        api_key: SecretString,
-    },
-}
-
-/// Configures where [`super::WebSearchClient`] sends a search and serializes
-/// as the `"runvil/web-search"` entry in `HostResources`.
-///
-/// Supports both version-1 Gateway entries (`{"version": 1, "url": "...", "api_key": "..."}`)
-/// and direct Brave Search entries (`{"version": 1, "provider": "brave", "api_key": "...", "base_url": "..."}`),
-/// with an optional `"max_rps"` client-side rate limit. The Gateway key is
-/// optional. Brave requires a key and defaults to [`DEFAULT_BRAVE_BASE_URL`].
-/// Supplied routes follow the URL rules of [`GatewayEndpoint::new`].
-///
-/// Its [`fmt::Debug`] implementation prints only `version`, never exposing
-/// `api_key` or endpoint URLs.
+/// The `runvil/web-search` resource. Only trusted Plugins should receive
+/// the serialized entry because it includes the Brave subscription key.
 #[derive(Clone)]
 pub struct WebSearchResource {
-    pub(super) version: u32,
-    pub(super) backend: BackendKind,
-    pub(super) max_rps: Option<(f64, RateLimit)>,
+    pub(super) base_url: String,
+    pub(super) api_key: SecretString,
+    max_rps: Option<(f64, RateLimit)>,
 }
 
 impl fmt::Debug for WebSearchResource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebSearchResource")
-            .field("version", &self.version)
+            .field("version", &VERSION)
             .finish_non_exhaustive()
     }
 }
 
 impl WebSearchResource {
-    /// Builds a Gateway web-search resource targeting `{endpoint}/tools/web_search`,
-    /// presenting `api_key` as a bearer credential when `Some`.
-    #[must_use]
-    pub fn gateway(endpoint: &GatewayEndpoint, api_key: Option<SecretString>) -> WebSearchResource {
-        WebSearchResource {
-            version: VERSION,
-            backend: BackendKind::Gateway {
-                url: format!("{}/tools/web_search", endpoint.url()),
-                api_key,
-            },
-            max_rps: None,
-        }
-    }
-
-    /// Builds a Gateway web-search resource from an explicit `/tools/web_search`
-    /// route `url` and optional `api_key`.
-    ///
-    /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] if `url` is not a valid `http` or
-    /// `https` URL without embedded credentials, query, or fragment.
-    pub fn gateway_url(
-        url: &str,
-        api_key: Option<SecretString>,
-    ) -> Result<WebSearchResource, Error> {
-        let validated = GatewayEndpoint::new(url)?;
-        Ok(WebSearchResource {
-            version: VERSION,
-            backend: BackendKind::Gateway {
-                url: validated.url().to_owned(),
-                api_key,
-            },
-            max_rps: None,
-        })
-    }
-
     /// Builds a direct Brave Web Search resource authenticated with `api_key`,
     /// targeting [`DEFAULT_BRAVE_BASE_URL`].
     #[must_use]
     pub fn brave(api_key: SecretString) -> WebSearchResource {
         WebSearchResource {
-            version: VERSION,
-            backend: BackendKind::Brave {
-                base_url: DEFAULT_BRAVE_BASE_URL.to_owned(),
-                api_key,
-            },
+            base_url: DEFAULT_BRAVE_BASE_URL.to_owned(),
+            api_key,
             max_rps: None,
         }
     }
@@ -116,22 +53,10 @@ impl WebSearchResource {
     /// example to point at a local mock server).
     ///
     /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] if `self` is not a Brave resource
-    /// or if `base_url` is not a valid `http` or `https` base URL.
+    /// Returns [`ErrorCode::InvalidValue`] if [`BaseUrl::new`] rejects the URL.
     pub fn with_base_url(mut self, base_url: &str) -> Result<WebSearchResource, Error> {
-        let endpoint = GatewayEndpoint::new(base_url)?;
-        match &mut self.backend {
-            BackendKind::Brave {
-                base_url: target, ..
-            } => {
-                endpoint.url().clone_into(target);
-                Ok(self)
-            }
-            BackendKind::Gateway { .. } => Err(Error::setup(
-                "invalid_config",
-                "with_base_url applies only to a direct Brave web search resource",
-            )),
-        }
+        self.base_url = BaseUrl::new(base_url)?.into();
+        Ok(self)
     }
 
     /// Sets an explicit requests-per-second cap carried in `"max_rps"`.
@@ -147,19 +72,7 @@ impl WebSearchResource {
     /// Returns the schema version (`1`).
     #[must_use]
     pub const fn version(&self) -> u32 {
-        self.version
-    }
-
-    /// Returns whether this resource targets the Runvil Gateway.
-    #[must_use]
-    pub const fn is_gateway(&self) -> bool {
-        matches!(self.backend, BackendKind::Gateway { .. })
-    }
-
-    /// Returns whether this resource targets Brave Web Search directly.
-    #[must_use]
-    pub const fn is_brave(&self) -> bool {
-        matches!(self.backend, BackendKind::Brave { .. })
+        VERSION
     }
 
     /// Returns the explicit [`RateLimit`] configured via `"max_rps"`, when set.
@@ -183,10 +96,7 @@ impl WebSearchResource {
         let Some(entry) = map.get(WEB_SEARCH_RESOURCE) else {
             return Err(no_entry());
         };
-        if entry.get("version").and_then(Value::as_u64) != Some(u64::from(VERSION)) {
-            return Err(not_version_1());
-        }
-        WebSearchResource::deserialize(entry).map_err(|_| not_version_1())
+        WebSearchResource::deserialize(entry).map_err(|_| invalid_entry())
     }
 
     /// Alias for [`WebSearchResource::from_resources_json`].
@@ -200,86 +110,46 @@ impl WebSearchResource {
 
 impl Serialize for WebSearchResource {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = Map::new();
-        map.insert("version".to_owned(), Value::from(self.version));
-        match &self.backend {
-            BackendKind::Gateway { url, api_key } => {
-                map.insert("url".to_owned(), Value::String(url.clone()));
-                if let Some(key) = api_key {
-                    map.insert(
-                        "api_key".to_owned(),
-                        Value::String(key.expose_secret().to_owned()),
-                    );
-                }
-            }
-            BackendKind::Brave { base_url, api_key } => {
-                map.insert("provider".to_owned(), Value::String("brave".to_owned()));
-                map.insert("base_url".to_owned(), Value::String(base_url.clone()));
-                map.insert(
-                    "api_key".to_owned(),
-                    Value::String(api_key.expose_secret().to_owned()),
-                );
-            }
-        }
+        let mut entry = serializer
+            .serialize_struct("WebSearchResource", 4 + usize::from(self.max_rps.is_some()))?;
+        entry.serialize_field("version", &VERSION)?;
+        entry.serialize_field("provider", "brave")?;
+        entry.serialize_field("base_url", &self.base_url)?;
+        entry.serialize_field("api_key", self.api_key.expose_secret())?;
         if let Some((rps, _)) = self.max_rps {
-            map.insert("max_rps".to_owned(), Value::from(rps));
+            entry.serialize_field("max_rps", &rps)?;
         }
-        map.serialize(serializer)
+        entry.end()
     }
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawWebSearchResource {
     version: u32,
-    #[serde(default)]
-    provider: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
+    provider: String,
     base_url: Option<String>,
-    #[serde(default)]
-    api_key: Option<String>,
-    #[serde(default)]
+    api_key: String,
     max_rps: Option<f64>,
 }
 
 impl<'de> Deserialize<'de> for WebSearchResource {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = RawWebSearchResource::deserialize(deserializer)?;
-        if raw.version != VERSION {
-            return Err(D::Error::custom("unsupported web-search resource version"));
+        let raw = RawWebSearchResource::deserialize(deserializer)
+            .map_err(|_| D::Error::custom("invalid web-search resource"))?;
+        if raw.version != VERSION || raw.provider != "brave" {
+            return Err(D::Error::custom(
+                "expected a version 1 Brave search resource",
+            ));
         }
-        let resource = match raw.provider.as_deref() {
-            None | Some("gateway") => {
-                let url = raw
-                    .url
-                    .ok_or_else(|| D::Error::custom("gateway web-search entry requires url"))?;
-                let api_key = raw
-                    .api_key
-                    .filter(|k| !k.is_empty())
-                    .map(SecretString::new)
-                    .transpose()
-                    .map_err(|_| D::Error::custom("invalid gateway api_key"))?;
-                Self::gateway_url(&url, api_key)
-                    .map_err(|_| D::Error::custom("invalid gateway web-search url"))?
-            }
-            Some("brave") => {
-                let key_text = raw
-                    .api_key
-                    .filter(|k| !k.is_empty())
-                    .ok_or_else(|| D::Error::custom("brave web-search entry requires api_key"))?;
-                let api_key = SecretString::new(key_text)
-                    .map_err(|_| D::Error::custom("invalid brave api_key"))?;
-                let brave = Self::brave(api_key);
-                match raw.base_url {
-                    None => brave,
-                    Some(base) => brave
-                        .with_base_url(&base)
-                        .map_err(|_| D::Error::custom("invalid brave base_url"))?,
-                }
-            }
-            Some(_) => return Err(D::Error::custom("unknown web-search provider")),
-        };
+        let key = SecretString::new(raw.api_key)
+            .map_err(|_| D::Error::custom("invalid Brave api_key"))?;
+        let mut resource = Self::brave(key);
+        if let Some(base) = raw.base_url {
+            resource = resource
+                .with_base_url(&base)
+                .map_err(|_| D::Error::custom("invalid Brave base_url"))?;
+        }
         match raw.max_rps {
             None => Ok(resource),
             Some(rps) => resource
@@ -294,7 +164,7 @@ fn no_entry() -> Error {
     Error::new(ErrorCode::Transport, text, text)
 }
 
-fn not_version_1() -> Error {
-    let text = "web_search: the host's runvil/web-search entry is not version 1";
+fn invalid_entry() -> Error {
+    let text = "web_search: expected a valid version 1 runvil/web-search entry with provider brave and api_key";
     Error::new(ErrorCode::ToolOther, text, text)
 }

@@ -1,6 +1,4 @@
-//! Unified web search client supporting both the Runvil Gateway
-//! (`/v1/tools/web_search`) and direct Brave Web Search, with shared
-//! per-key pacing for direct searches.
+//! Brave Web Search with shared per-key pacing.
 
 mod brave;
 mod resource;
@@ -17,9 +15,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 pub use self::brave::{canonicalize_web_url, clean_web_url};
-use self::resource::BackendKind;
 pub use self::resource::{DEFAULT_BRAVE_BASE_URL, WEB_SEARCH_RESOURCE, WebSearchResource};
-use crate::SecretString;
 use crate::retry::{MAX_RETRY_BODY_BYTES, extract_retry_delay, search_retry_delay};
 
 /// Maximum accepted `query` length in characters (Brave's documented cap).
@@ -37,10 +33,6 @@ const MAX_DOMAINS: usize = 20;
 
 /// Largest error body read from an upstream failure response, in bytes.
 const MAX_ERROR_BODY: usize = 2000;
-
-/// Largest successful response body accepted from a Gateway `/tools/web_search`
-/// call (256 KiB).
-const MAX_GATEWAY_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// Default end-to-end deadline per search call.
 const DEFAULT_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -149,8 +141,7 @@ impl SafeSearch {
     }
 }
 
-/// Validated web-search arguments matching the Gateway `/v1/tools/web_search`
-/// request body.
+/// Validated web-search arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchRequest {
@@ -280,8 +271,7 @@ impl SearchRequest {
     }
 }
 
-/// Cleaned web-search response matching the Gateway `/v1/tools/web_search`
-/// reply shape.
+/// Cleaned web-search results for the caller.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SearchResults {
     /// Normalized query string.
@@ -312,44 +302,28 @@ pub struct SearchResult {
     pub extra_snippets: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum PacingPolicy {
-    /// Default policy: `1.0` req/s on direct Brave (unless overridden by
-    /// `backend.rate_limit()`), and unpaced on Gateway (unless `backend.rate_limit()`
-    /// is set).
-    Default,
-    /// Client-level rate limit applied unless `backend.rate_limit()` sets its own.
-    Fixed(RateLimit),
-    /// Client-side pacing disabled (`without_rate_limit()`).
-    Disabled,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum SearchScope {
-    Gateway,
-    Brave([u8; 32]),
-}
+struct SearchScope([u8; 32]);
 
 impl SearchScope {
     fn brave(key: &str) -> Self {
-        Self::Brave(Sha256::digest(key.as_bytes()).into())
+        Self(Sha256::digest(key.as_bytes()).into())
     }
 }
 
-/// Shared HTTP client for Gateway and direct Brave web searches.
+/// Shared HTTP client for Brave web searches.
 ///
-/// Clones share connection pools and one send deadline per Brave key.
+/// Clones share a connection pool and one send deadline per Brave key.
 /// Changing the API root or rate preserves any remaining wait. A new key
-/// starts independently. Gateway requests use a separate deadline.
+/// starts independently.
 /// Dropping a waiting request consumes no slot. Retries and authenticated
 /// Brave redirects compete with other requests. A `Retry-After` delay or
 /// HTTP date can outlast the rejected call.
 #[derive(Clone)]
 pub struct WebSearchClient {
-    gateway_http: Result<reqwest::Client, Error>,
     brave_http: Result<reqwest::Client, Error>,
     timeout: Duration,
-    pacing: PacingPolicy,
+    pacing: Option<RateLimit>,
     deadlines: Arc<Mutex<HashMap<SearchScope, Instant>>>,
 }
 
@@ -370,20 +344,19 @@ impl Default for WebSearchClient {
 
 impl WebSearchClient {
     /// Builds a [`WebSearchClient`] with a 30-second timeout, rustls TLS,
-    /// system proxy support, and default pacing (`1.0` req/s on direct Brave,
-    /// unpaced on Gateway).
+    /// system proxy support and one request per second per key.
     ///
     /// # Errors
     /// Returns [`ErrorCode::Transport`] if the underlying TLS HTTP client
     /// cannot be initialized.
     pub fn try_new() -> Result<WebSearchClient, Error> {
-        let gateway_http = build_http_client(reqwest::redirect::Policy::default(), true)?;
-        let brave_http = build_http_client(reqwest::redirect::Policy::none(), true)?;
+        let brave_http = build_http_client(true)?;
         Ok(WebSearchClient {
-            gateway_http: Ok(gateway_http),
             brave_http: Ok(brave_http),
             timeout: DEFAULT_SEARCH_TIMEOUT,
-            pacing: PacingPolicy::Default,
+            pacing: Some(RateLimit {
+                interval: DEFAULT_BRAVE_INTERVAL,
+            }),
             deadlines: Arc::default(),
         })
     }
@@ -399,10 +372,11 @@ impl WebSearchClient {
 
     fn new_fallback() -> WebSearchClient {
         WebSearchClient {
-            gateway_http: build_http_client(reqwest::redirect::Policy::default(), false),
-            brave_http: build_http_client(reqwest::redirect::Policy::none(), false),
+            brave_http: build_http_client(false),
             timeout: DEFAULT_SEARCH_TIMEOUT,
-            pacing: PacingPolicy::Default,
+            pacing: Some(RateLimit {
+                interval: DEFAULT_BRAVE_INTERVAL,
+            }),
             deadlines: Arc::default(),
         }
     }
@@ -419,7 +393,7 @@ impl WebSearchClient {
     /// rate takes precedence. All clones still respect the same deadlines.
     #[must_use]
     pub fn with_rate_limit(mut self, limit: RateLimit) -> WebSearchClient {
-        self.pacing = PacingPolicy::Fixed(limit);
+        self.pacing = Some(limit);
         self
     }
 
@@ -427,32 +401,14 @@ impl WebSearchClient {
     /// request still observes retry backoff and the exchange timeout.
     #[must_use]
     pub fn without_rate_limit(mut self) -> WebSearchClient {
-        self.pacing = PacingPolicy::Disabled;
+        self.pacing = None;
         self
-    }
-
-    fn effective_rate_limit(&self, backend: &WebSearchResource) -> Option<RateLimit> {
-        match self.pacing {
-            PacingPolicy::Disabled => None,
-            PacingPolicy::Fixed(limit) => Some(backend.rate_limit().unwrap_or(limit)),
-            PacingPolicy::Default => {
-                if let Some(limit) = backend.rate_limit() {
-                    Some(limit)
-                } else if backend.is_brave() {
-                    Some(RateLimit {
-                        interval: DEFAULT_BRAVE_INTERVAL,
-                    })
-                } else {
-                    None
-                }
-            }
-        }
     }
 
     // Charge only the task that can send now. A sleep may be interrupted
     // by cancellation or outlast a change to the shared cooldown.
     async fn admit(&self, scope: SearchScope, limit: Option<RateLimit>) {
-        if matches!(self.pacing, PacingPolicy::Disabled) {
+        if self.pacing.is_none() {
             return;
         }
         loop {
@@ -476,7 +432,7 @@ impl WebSearchClient {
     }
 
     fn defer(&self, scope: SearchScope, from: Instant, delay: Duration) {
-        if matches!(self.pacing, PacingPolicy::Disabled) {
+        if self.pacing.is_none() {
             return;
         }
         if let Some(until) = from.checked_add(delay) {
@@ -497,7 +453,7 @@ impl WebSearchClient {
         started: Instant,
         attempt: u32,
         response: reqwest::Response,
-        key: Option<&str>,
+        key: &str,
         private_path: &str,
     ) -> Result<(), Error> {
         let received = Instant::now();
@@ -531,10 +487,8 @@ impl WebSearchClient {
         let capped = &bytes[..bytes.len().min(MAX_ERROR_BODY)];
         let detail = if capped.is_empty() {
             "(empty body)".to_owned()
-        } else if let Some(key) = key {
-            brave::redact_error_body(code, capped, key, private_path)
         } else {
-            String::from_utf8_lossy(capped).into_owned()
+            brave::redact_error_body(code, capped, key, private_path)
         };
         Err(Error::new(
             ErrorCode::ToolBackend,
@@ -543,8 +497,7 @@ impl WebSearchClient {
         ))
     }
 
-    /// Executes `request` against `backend` (either a Runvil Gateway or direct
-    /// Brave Search), applying validation and rate limiting before sending.
+    /// Validates the request and applies the rate limit before sending it to Brave.
     ///
     /// # Errors
     /// Returns [`Error`] with [`ErrorCode::ToolInvalidArguments`] for invalid
@@ -557,102 +510,25 @@ impl WebSearchClient {
         backend: &WebSearchResource,
         request: &SearchRequest,
     ) -> Result<SearchResults, Error> {
-        let limit = self.effective_rate_limit(backend);
-        match &backend.backend {
-            BackendKind::Gateway { url, api_key } => {
-                request.validate()?;
-                self.search_gateway(
-                    url,
-                    api_key.as_ref().map(SecretString::expose_secret),
-                    request,
-                    limit,
-                )
-                .await
-            }
-            BackendKind::Brave { base_url, api_key } => {
-                let prepared = brave::validate_brave_request(request)?;
-                brave::execute_brave_search(
-                    self,
-                    base_url,
-                    api_key.expose_secret(),
-                    &prepared,
-                    limit,
-                )
-                .await
-            }
-        }
-    }
-
-    async fn search_gateway(
-        &self,
-        url: &str,
-        api_key: Option<&str>,
-        request: &SearchRequest,
-        limit: Option<RateLimit>,
-    ) -> Result<SearchResults, Error> {
-        let gateway_http = self.gateway_http.as_ref().map_err(Clone::clone)?;
-        let scope = SearchScope::Gateway;
-        self.admit(scope, limit).await;
-        let started = Instant::now();
-        let exchange = async {
-            let mut attempt = 0;
-            loop {
-                let mut post = gateway_http.post(url).json(request);
-                if let Some(key) = api_key.filter(|key| !key.is_empty()) {
-                    post = post.bearer_auth(key);
-                }
-                let response = post.send().await.map_err(|err| {
-                    if err.is_timeout() {
-                        tool_error(ErrorCode::Timeout, "web_search: request timed out")
-                    } else {
-                        tool_error(ErrorCode::Transport, "web_search: request failed")
-                    }
-                })?;
-
-                if !response.status().is_success() {
-                    self.retry(scope, started, attempt, response, api_key, "")
-                        .await?;
-                    attempt += 1;
-                    self.admit(scope, limit).await;
-                    continue;
-                }
-
-                let body = read_capped(response, MAX_GATEWAY_RESPONSE_BYTES).await?;
-                let results: SearchResults = serde_json::from_str(&body).map_err(|_| {
-                    tool_error(
-                        ErrorCode::ToolBackend,
-                        "web_search: malformed search response",
-                    )
-                })?;
-                if let Some(index) = results
-                    .results
-                    .iter()
-                    .position(|item| item.url.trim().is_empty())
-                {
-                    return Err(tool_error(
-                        ErrorCode::ToolBackend,
-                        format!(
-                            "web_search: malformed search response: result {index} has an empty url"
-                        ),
-                    ));
-                }
-                return Ok(results);
-            }
-        };
-
-        tokio::time::timeout(self.timeout, exchange)
-            .await
-            .map_err(|_| tool_error(ErrorCode::Timeout, "web_search: request timed out"))?
+        let prepared = brave::validate_brave_request(request)?;
+        let limit = self
+            .pacing
+            .map(|default| backend.rate_limit().unwrap_or(default));
+        brave::execute_brave_search(
+            self,
+            &backend.base_url,
+            backend.api_key.expose_secret(),
+            &prepared,
+            limit,
+        )
+        .await
     }
 }
 
-fn build_http_client(
-    redirect: reqwest::redirect::Policy,
-    use_system_proxy: bool,
-) -> Result<reqwest::Client, Error> {
+fn build_http_client(use_system_proxy: bool) -> Result<reqwest::Client, Error> {
     let mut builder = reqwest::Client::builder()
         .tls_backend_rustls()
-        .redirect(redirect);
+        .redirect(reqwest::redirect::Policy::none());
     if !use_system_proxy {
         builder = builder.no_proxy();
     }

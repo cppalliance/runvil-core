@@ -230,7 +230,7 @@ The journal checks confirmed store changes with the same path rules as the live 
 
 ### A run's store ends with the run, and the files of its tools last as long as the Host's mounts
 
-A run's store is memory: it is empty when the run starts and is gone when the run ends, so a run's store holds only the files that the run itself wrote. The store of an executed prompt is gone sooner, when that prompt ends. A prompt that built a file returns the file's text, as in `return store.read('report.md')`. The files of a run's tools are in the mounts of the run's handle: a `MemoryBackend` drops with its handle, and the files below a `RealBackend::rooted` mount are in a real directory, which outlasts the run. Workshop builds a default `VfsRef` for each run, so the files of a Workshop run's tools exist in memory until the run ends, and Workshop's workspace document is a separate file.
+A run's store is memory: it is empty when the run starts and is gone when the run ends, so a run's store holds only the files that the run itself wrote. The store of an executed prompt is gone sooner, when that prompt ends. A prompt that built a file returns the file's text, as in `return store.read('report.md')`. The files of a run's tools are in the mounts of the run's handle: a `MemoryBackend` drops with its handle, and the files below a `RealBackend::rooted` mount are in a real directory, which outlasts the run.
 
 A run has one way in, its arguments, and one way out, its result. The owner's reason: "If a prompt wants to return a file, it should return it as the string of its return value."
 
