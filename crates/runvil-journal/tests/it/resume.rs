@@ -112,15 +112,15 @@ async fn two_calls_alike_and_a_failed_round_each_get_their_own_answer_back() {
         .find_map(|row| {
             row.answer
                 .as_ref()?
-                .pointer("/Ok/tool_calls")?
+                .pointer("/Ok/output/0/blocks")?
                 .as_array()
-                .filter(|calls| !calls.is_empty())
+                .filter(|blocks| blocks[0]["type"] == "tool_call")
         })
         .unwrap();
     assert_eq!(calls.len(), 2);
     for call in calls {
         assert_eq!(
-            call["thought_signature"],
+            call["replay"]["payload"],
             format!("signature-{}", call["id"].as_str().unwrap())
         );
     }

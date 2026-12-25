@@ -9,13 +9,15 @@ use runvil_engine_types::error::{ErrorCode, ErrorFact};
 use runvil_engine_types::event::{Event, ReplyOrigin};
 use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::ids::RoundId;
-use runvil_engine_types::metrics::{CallMetrics, ToolCallEvent};
+use runvil_engine_types::metrics::ToolCallEvent;
 use runvil_engine_types::tools::ToolInfo;
 use runvil_lua::{
-    Answer, ChatOutcome, ChatResult, MessageList, OverflowReason, RenderedTools, ToolCallRecord,
-    binding_output_reserve, near_limit, precheck, project_messages, reply_message,
+    Answer, ChatOutcome, ChatResult, MessageList, OverflowReason, RenderedTools,
+    binding_output_reserve, near_limit, precheck,
 };
-use runvil_types::{Completion, CompletionResult, Message, ModelBinding, RawExchange};
+use runvil_types::{
+    InferenceResponse, Message, ModelBinding, RawExchange, StopReason, ToolDefinition,
+};
 use serde_json::{Value, json};
 
 use super::chain::Chain;
@@ -45,18 +47,9 @@ pub(super) fn debug_request_body(
             "messages": messages,
         })
     } else {
-        let wrapped: Vec<Value> = tools
+        let wrapped: Vec<_> = tools
             .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": tool.effective_wire_name(),
-                        "description": &tool.description,
-                        "parameters": &tool.input_schema,
-                    },
-                })
-            })
+            .map(|tool| ToolDefinition::from(tool.as_ref()))
             .collect();
         json!({
             "model": binding.id().name(),
@@ -104,46 +97,36 @@ pub(in crate::execute) fn advance_turn(turns: &AtomicU32) -> u32 {
         .saturating_add(1)
 }
 
-/// Reports one served completion's round-level events and returns its
-/// outcome beside `(finish_reason, model, metrics)`.
+/// Reports each channel once, even when the same turn also requests tools.
 pub(super) fn report_model_turn(
     emitter: &Emitter,
     section: &str,
     turn: u32,
     round: RoundId,
-    completion: Completion,
+    completion: &mut InferenceResponse,
     origin: ReplyOrigin,
-) -> (
-    CompletionResult,
-    Option<String>,
-    String,
-    Option<CallMetrics>,
-) {
-    let Completion {
-        result: outcome,
-        model,
-        finish_reason,
-        reasoning_content,
-        metrics,
-        metadata_diagnostics,
-        raw,
-    } = completion;
+) -> String {
+    let reasoning_content = completion.reasoning_content();
+    let finish_reason = completion.stop_reason().as_str().to_owned();
     if emitter.captures_debug() {
-        let (request, response) = raw.map_or((Value::Null, Value::Null), |raw| {
-            let RawExchange { request, response } = raw;
-            (request, response)
-        });
+        let (request, response) = completion
+            .raw
+            .take()
+            .map_or((Value::Null, Value::Null), |raw| {
+                let RawExchange { request, response } = raw;
+                (request, response)
+            });
         emitter.request(section, turn, request);
         emitter.response(
             section,
             turn,
             response,
-            finish_reason.clone(),
+            Some(finish_reason.clone()),
             reasoning_content.clone(),
         );
     }
     emitter.report(section, event_lifecycle::MODEL_TURN_COMPLETED);
-    for message in metadata_diagnostics {
+    for message in std::mem::take(&mut completion.metadata_diagnostics) {
         emitter.emit(section, |section, provenance| {
             Event::ModelMetadataDegraded {
                 section,
@@ -154,35 +137,36 @@ pub(super) fn report_model_turn(
         });
     }
     if let Some(thinking) = reasoning_content.as_deref().filter(|text| !text.is_empty()) {
-        emitter.thinking(section, turn, round, &model, thinking);
+        emitter.thinking(section, turn, round, completion.model(), thinking);
     }
-    if let CompletionResult::Text(text) = &outcome {
-        if finish_reason.as_deref() == Some("length") {
+    let text = completion.visible_text();
+    if !text.is_empty() || completion.metrics().is_some() || completion.pending_calls().is_empty() {
+        if completion.stop_reason() == &StopReason::Length {
             emitter.report(section, event_lifecycle::MODEL_TURN_TRUNCATED);
         }
         emitter.assistant_reply(
             section,
             turn,
             round,
-            text,
-            finish_reason.as_deref(),
-            &model,
-            metrics.as_ref(),
+            &text,
+            Some(&finish_reason),
+            completion.model(),
+            completion.metrics(),
             origin,
         );
     }
-    (outcome, finish_reason, model, metrics)
+    text
 }
 
 /// Applies one infer round's answer.
 pub(super) fn accept_infer(
-    result: std::result::Result<Box<Completion>, Error>,
+    result: std::result::Result<Box<InferenceResponse>, Error>,
     round: RoundId,
     debug_request: Option<Box<Value>>,
     reporting: &ReportingHandles,
     section: &str,
 ) -> Result<String> {
-    let completion = match result {
+    let mut completion = match result {
         Ok(completion) => *completion,
         Err(error) => {
             let turn = reporting.turns.load(Ordering::Relaxed).saturating_add(1);
@@ -194,19 +178,20 @@ pub(super) fn accept_infer(
         }
     };
     let turn = advance_turn(&reporting.turns);
-    let (outcome, _, _, _) = report_model_turn(
+    let text = report_model_turn(
         &reporting.emitter,
         section,
         turn,
         round,
-        completion,
+        &mut completion,
         ReplyOrigin::Infer,
     );
-    match outcome {
-        CompletionResult::Text(text) => Ok(text),
-        CompletionResult::ToolCalls(_) => Err(Error::malformed(
+    if completion.pending_calls().is_empty() {
+        Ok(text)
+    } else {
+        Err(Error::malformed(
             "the round sent tool calls, but no tools were advertised",
-        )),
+        ))
     }
 }
 
@@ -314,8 +299,7 @@ impl Scheduler {
         binding: Option<ModelBinding>,
         frozen: Option<Arc<RenderedTools>>,
     ) -> Result<Option<Answer>> {
-        let messages = list.to_records();
-        if messages.is_empty() {
+        if list.is_empty() {
             return Err(error::make_lua_runtime_error("messages must not be empty"));
         }
         let chain = &self.chains[id];
@@ -356,7 +340,7 @@ impl Scheduler {
             .iter()
             .map(|binding| Arc::clone(binding.info()))
             .collect();
-        let conversation = match project_messages(&messages) {
+        let conversation = match list.project() {
             Ok(conversation) => conversation,
             Err(failure) => {
                 emitter.report(section, event_lifecycle::MODEL_TURN_FAILED);
@@ -417,10 +401,10 @@ impl Scheduler {
         id: ChainIndex,
         round: RoundId,
         debug_request: Option<Box<Value>>,
-        result: Result<Box<Completion>>,
+        result: Result<Box<InferenceResponse>>,
     ) -> Result<Result<Answer>> {
-        let completion = match result {
-            Ok(completion) => *completion,
+        let mut completion = match result {
+            Ok(completion) => completion,
             Err(mut error) => {
                 let failure = {
                     let chain = &self.chains[id];
@@ -483,103 +467,87 @@ impl Scheduler {
                 return Ok(failure.map(Answer::Chat));
             }
         };
-        let (result, usage) = {
+        let turn = {
             let chain = &self.chains[id];
             let section = chain.section_name();
             let frame = chain.frame()?;
             let reporting = frame.reporting_handles();
             let turn = advance_turn(&reporting.turns);
-            let (outcome, finish_reason, model, metrics) = report_model_turn(
+            report_model_turn(
                 &reporting.emitter,
                 section,
                 turn,
                 round,
-                completion,
+                &mut completion,
                 ReplyOrigin::Chat,
             );
-            let result = match outcome {
-                CompletionResult::Text(text) => Ok(ChatResult {
-                    outcome: ChatOutcome::Reply(text),
-                    finish_reason,
-                    turn,
-                }),
-                CompletionResult::ToolCalls(calls) => {
-                    let vm = frame.vm();
-                    let frozen = vm.messages().rendered_tools().ok_or_else(|| {
-                        error::make_internal_error(
-                            "a parked chat round's section holds its frozen sets",
+            let calls = completion.pending_calls();
+            if !calls.is_empty() {
+                let vm = frame.vm();
+                let frozen = vm.messages().rendered_tools().ok_or_else(|| {
+                    error::make_internal_error(
+                        "a parked chat round's section holds its frozen sets",
+                    )
+                })?;
+                let tool_set = chain.ctx.tool_set();
+                let events: Vec<ToolCallEvent> = calls
+                    .iter()
+                    .map(|call| {
+                        let tool = frozen.binding(call.name()).map(|(binding, _)| binding.id());
+                        let vendor = tool.and_then(|id| tool_set.vendor_for(id));
+                        ToolCallEvent::new(
+                            call.id(),
+                            call.name(),
+                            Value::Object(call.arguments.clone()),
                         )
-                    })?;
-                    let tool_set = chain.ctx.tool_set();
-                    let events: Vec<ToolCallEvent> = calls
-                        .iter()
-                        .map(|call| {
-                            let tool = frozen.binding(call.name()).map(|(binding, _)| binding.id());
-                            let vendor = tool.and_then(|id| tool_set.vendor_for(id));
-                            ToolCallEvent::new(
-                                call.id(),
-                                call.name(),
-                                Value::Object(call.arguments.clone()),
-                            )
-                            .with_tool(tool.cloned())
-                            .with_vendor(vendor.map(str::to_owned))
-                        })
-                        .collect();
+                        .with_tool(tool.cloned())
+                        .with_vendor(vendor.map(str::to_owned))
+                    })
+                    .collect();
+                reporting.emitter.assistant_tool_calls(
+                    section,
+                    turn,
+                    round,
+                    completion.model(),
+                    &events,
+                );
+                if let Some(rogue) = calls
+                    .iter()
+                    .find(|call| frozen.binding(call.name()).is_none())
+                {
                     reporting
                         .emitter
-                        .assistant_tool_calls(section, turn, round, &model, &events);
-                    if let Some(rogue) = calls
+                        .report(section, event_lifecycle::TOOL_CALL_FAILED);
+                    let static_aliases: Vec<&str> = frozen
+                        .static_set
                         .iter()
-                        .find(|call| frozen.binding(call.name()).is_none())
-                    {
-                        reporting
-                            .emitter
-                            .report(section, event_lifecycle::TOOL_CALL_FAILED);
-                        let static_aliases: Vec<&str> = frozen
-                            .static_set
-                            .iter()
-                            .map(runvil_lua::ToolBinding::alias)
-                            .collect();
-                        let global_exists = tool_set
-                            .catalog()
-                            .tools()
-                            .iter()
-                            .any(|(_, info)| info.effective_wire_name() == rogue.name());
-                        Err(error::make_out_of_scope_tool_error(
-                            rogue.name(),
-                            global_exists,
-                            &static_aliases,
-                            !frozen.dynamic_set.is_empty(),
-                        ))
-                    } else {
-                        let records = calls
-                            .into_iter()
-                            .map(|call| {
-                                ToolCallRecord::new(
-                                    call.id,
-                                    call.name,
-                                    Value::Object(call.arguments),
-                                )
-                                .with_thought_signature(call.thought_signature)
-                            })
-                            .collect();
-                        Ok(ChatResult {
-                            outcome: ChatOutcome::ToolCalls(records),
-                            finish_reason,
-                            turn,
-                        })
-                    }
+                        .map(runvil_lua::ToolBinding::alias)
+                        .collect();
+                    let global_exists = tool_set
+                        .catalog()
+                        .tools()
+                        .iter()
+                        .any(|(_, info)| info.effective_wire_name() == rogue.name());
+                    let error = error::make_out_of_scope_tool_error(
+                        rogue.name(),
+                        global_exists,
+                        &static_aliases,
+                        !frozen.dynamic_set.is_empty(),
+                    );
+                    self.chains[id].anchor.settle(None, None);
+                    return Ok(Err(error));
                 }
-            };
-            let usage = metrics.and_then(|metrics| metrics.usage);
-            (result, usage)
+            }
+            turn
         };
-        let reply = result
-            .as_ref()
-            .ok()
-            .and_then(|chat_result| reply_message(&chat_result.outcome));
-        self.chains[id].anchor.settle(reply, usage.as_ref());
-        Ok(result.map(|result| Answer::Chat(Box::new(result))))
+        self.chains[id]
+            .anchor
+            .settle(Some(completion.output()), completion.usage());
+        Ok(Ok(Answer::Chat(Box::new(ChatResult {
+            finish_reason: Some(completion.stop_reason().as_str().to_owned()),
+            outcome: ChatOutcome::Reply(completion),
+            turn,
+        }))))
     }
 }
 

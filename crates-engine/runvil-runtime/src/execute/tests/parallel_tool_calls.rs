@@ -12,7 +12,7 @@
 
 use runvil_engine_types::event::{Event, ReplyOrigin};
 use runvil_prompt::test_support::one_section;
-use runvil_types::{Completion, CompletionResult, ToolCall};
+use runvil_types::{InferenceResponse, ToolCall};
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
@@ -75,8 +75,8 @@ fn calls_reply(calls: &[(&str, &str, Value)]) -> EffectAnswer {
             ToolCall::from_parts(*id, *name, arguments.clone()).expect("a scripted call is whole")
         })
         .collect();
-    let completion = Completion::from_result(CompletionResult::ToolCalls(calls), "test-model")
-        .expect("a scripted batch is accepted");
+    let completion =
+        InferenceResponse::tool_calls("test-model", calls).expect("a scripted batch is accepted");
     EffectAnswer::Chat(Ok(Box::new(completion)))
 }
 

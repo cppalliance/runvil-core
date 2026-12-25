@@ -4,21 +4,14 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use runvil_types::{CompletionResult, ErrorCode, Message, Role};
-
 use super::*;
 
 #[tokio::test]
-async fn complete_on_a_disabled_client_is_an_unavailable_error() {
+async fn infer_on_a_disabled_client_is_an_unavailable_error() {
     // F14: a disabled client never touches the network.
     let client = GatewayClient::disabled();
     let err = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect_err("a disabled client cannot complete");
     assert_eq!(err.code, ErrorCode::Unavailable);
@@ -40,15 +33,10 @@ async fn backend_error_prose_is_body_free_and_the_message_holds_the_escaped_body
             "forged\nlog: super-secret".to_owned(),
         )
     }
-    let app = Router::new().route("/v1/chat/completions", post(handler));
+    let app = Router::new().route("/v1/infer", post(handler));
     let client = client_for(app).await;
     let err = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect_err("a 502 must surface as a classified failure");
 
@@ -80,25 +68,15 @@ async fn backend_error_prose_is_body_free_and_the_message_holds_the_escaped_body
 }
 
 #[tokio::test]
-async fn complete_refuses_a_success_stream_over_the_size_cap() {
+async fn infer_refuses_a_success_stream_over_the_size_cap() {
     // F14 (body-size, success path): a 200 stream larger than the cap is
     // refused as the bytes arrive, before any further parsing.
-    let base = spawn_raw_gateway(
-        axum::http::StatusCode::OK,
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a long reply\"}}]}\n\n",
-    )
-    .await;
-    let client = keyed_client(&base).with_request_limits(
+    let client = sse_client(ok_stream()).await.with_request_limits(
         DEFAULT_RECEIVE_TIMEOUT,
         NonZeroU64::new(8).expect("non-zero cap"),
     );
     let err = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect_err("an oversize stream must be refused");
     assert_eq!(err.code, ErrorCode::MalformedResponse);
@@ -110,7 +88,7 @@ async fn complete_refuses_a_success_stream_over_the_size_cap() {
 }
 
 #[tokio::test]
-async fn complete_refuses_a_backend_error_body_over_the_size_cap() {
+async fn infer_refuses_a_backend_error_body_over_the_size_cap() {
     // F14 (body-size, error path): a non-success body larger than the cap is
     // also refused before it is buffered.
     let base = spawn_raw_gateway(
@@ -123,12 +101,7 @@ async fn complete_refuses_a_backend_error_body_over_the_size_cap() {
         NonZeroU64::new(8).expect("non-zero cap"),
     );
     let err = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect_err("an oversize error body must be refused");
     assert_eq!(err.code, ErrorCode::MalformedResponse);
@@ -145,18 +118,13 @@ async fn a_request_past_the_timeout_is_a_timeout_failure() {
     async fn stall() -> (axum::http::StatusCode, String) {
         std::future::pending().await
     }
-    let app = Router::new().route("/v1/chat/completions", post(stall));
+    let app = Router::new().route("/v1/infer", post(stall));
     let client = client_for(app).await.with_request_limits(
         Duration::from_millis(50),
         NonZeroU64::new(1024).expect("non-zero cap"),
     );
     let err = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect_err("a stalled gateway must time out");
     assert_eq!(
@@ -186,6 +154,7 @@ async fn read_request(sock: &mut tokio::net::TcpStream) {
             .and_then(|(_, value)| value.trim().parse::<usize>().ok())
             .unwrap_or(0);
         if request.len() >= end + 4 + length {
+            assert!(text.starts_with("POST /v1/infer HTTP/1.1\r\n"));
             return;
         }
     }
@@ -226,13 +195,6 @@ async fn spawn_paced_gateway(pieces: Vec<(Duration, String)>, stall: bool) -> St
     format!("http://{addr}/v1")
 }
 
-/// The stream's closing `stop` chunk and `[DONE]` sentinel.
-fn stream_close() -> String {
-    sse_body(&[serde_json::json!({
-        "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
-    })])
-}
-
 /// A keyed client for `base` whose timeout is `budget`.
 fn budgeted_client(base: &str, budget: Duration) -> GatewayClient {
     keyed_client(base).with_request_limits(budget, NonZeroU64::new(1024 * 1024).expect("non-zero"))
@@ -242,28 +204,20 @@ fn budgeted_client(base: &str, budget: Duration) -> GatewayClient {
 async fn a_steady_stream_longer_than_the_timeout_completes() {
     let gap = Duration::from_millis(50);
     let mut pieces: Vec<(Duration, String)> = (0..5)
-        .map(|_| (gap, format!("data: {}\n\n", content_chunk("tick"))))
+        .map(|_| (gap, gateway_protocol::event(&preview("tick")).unwrap()))
         .collect();
-    pieces.push((gap, stream_close()));
+    pieces.push((gap, text_frame("m", &"tick".repeat(5))));
     let base = spawn_paced_gateway(pieces, false).await;
     let completion = budgeted_client(&base, Duration::from_millis(100))
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect("a stream that keeps arriving is not timed out");
-    match completion.result() {
-        CompletionResult::Text(text) => assert_eq!(text, "tick".repeat(5).as_str()),
-        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
-    }
+    assert_eq!(completion.visible_text(), "tick".repeat(5));
 }
 
 #[tokio::test]
 async fn a_single_event_trickled_past_the_timeout_completes() {
-    let event = format!("data: {}\n\n", content_chunk("trickled"));
+    let event = gateway_protocol::event(&preview("trickled")).unwrap();
     let gap = Duration::from_millis(30);
     let step = event.len().div_ceil(10);
     let mut pieces: Vec<(Duration, String)> = event
@@ -272,37 +226,24 @@ async fn a_single_event_trickled_past_the_timeout_completes() {
         .map(|piece| (gap, String::from_utf8(piece.to_vec()).expect("ASCII event")))
         .collect();
     assert!(pieces.len() >= 9, "the event arrives in about ten pieces");
-    pieces.push((gap, stream_close()));
+    pieces.push((gap, text_frame("m", "trickled")));
     let base = spawn_paced_gateway(pieces, false).await;
     let completion = budgeted_client(&base, Duration::from_millis(100))
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect("every received piece restarts the timeout");
-    match completion.result() {
-        CompletionResult::Text(text) => assert_eq!(text, "trickled"),
-        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
-    }
+    assert_eq!(completion.visible_text(), "trickled");
 }
 
 #[tokio::test]
 async fn a_stream_that_stalls_after_the_headers_is_a_timeout_failure() {
     let pieces = vec![(
         Duration::ZERO,
-        format!("data: {}\n\n", content_chunk("half")),
+        gateway_protocol::event(&preview("half")).unwrap(),
     )];
     let base = spawn_paced_gateway(pieces, true).await;
     let err = budgeted_client(&base, Duration::from_millis(100))
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect_err("a stream that stops arriving must time out");
     assert_eq!(
@@ -310,6 +251,52 @@ async fn a_stream_that_stalls_after_the_headers_is_a_timeout_failure() {
         ErrorCode::Timeout,
         "the timeout must be recognizable: {err:?}"
     );
+}
+
+#[tokio::test]
+async fn a_disconnect_after_a_live_preview_is_a_transport_failure_without_replay() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::mpsc;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = budgeted_client(&format!("http://{addr}/v1"), Duration::from_secs(2));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: EventSink = Arc::new(move |event| tx.send(event).unwrap());
+    let mut turn = client.infer(prompt("m", "hi"), Some(sink));
+    let interrupt = async {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        read_request(&mut sock).await;
+        let event = gateway_protocol::event(&preview("visible")).unwrap();
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+             Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
+            event.len()
+        );
+        sock.write_all(wire.as_bytes()).await.unwrap();
+        // Wait until the preview reaches the caller, then drop the socket
+        // before the terminating zero-length HTTP chunk.
+        assert_eq!(rx.recv().await, Some(preview("visible")));
+        drop(sock);
+    };
+    tokio::select! {
+        () = interrupt => {}
+        result = &mut turn => panic!("turn ended before the disconnect: {result:?}"),
+    }
+    tokio::select! {
+        result = turn => assert_eq!(result.unwrap_err().code, ErrorCode::Transport),
+        _ = listener.accept() => panic!("the accepted turn was resubmitted"),
+    }
+}
+
+#[tokio::test]
+async fn a_response_frame_still_needs_eof() {
+    let base = spawn_paced_gateway(vec![(Duration::ZERO, ok_stream())], true).await;
+    let err = budgeted_client(&base, Duration::from_millis(100))
+        .infer(prompt("m", "hi"), None)
+        .await
+        .expect_err("a response alone cannot prove it is the last frame");
+    assert_eq!(err.code, ErrorCode::Timeout);
 }
 
 #[tokio::test]
@@ -366,12 +353,7 @@ async fn a_refused_connection_is_a_transport_failure() {
     let addr = listener.local_addr().unwrap();
     drop(listener);
     let err = keyed_client(&format!("http://{addr}/v1"))
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect_err("nothing listens on the port");
     assert_eq!(err.code, ErrorCode::Transport);
@@ -394,7 +376,7 @@ async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_excee
     let overloaded_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let overloaded_cb = std::sync::Arc::clone(&overloaded_calls);
     let overloaded_app = Router::new().route(
-        "/v1/chat/completions",
+        "/v1/infer",
         post(move || {
             let calls = std::sync::Arc::clone(&overloaded_cb);
             async move {
@@ -410,20 +392,12 @@ async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_excee
     let overloaded_client = client_for(overloaded_app).await;
     let start = tokio::time::Instant::now();
     let completion = overloaded_client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect("4th attempt succeeds");
     let elapsed_ms = start.elapsed().as_millis();
     assert_eq!(overloaded_calls.load(Ordering::SeqCst), 4);
-    assert_eq!(
-        completion.result(),
-        &CompletionResult::Text("ok".to_owned())
-    );
+    assert_eq!(completion.visible_text(), "ok");
     assert!(
         (7_000..=8_600).contains(&elapsed_ms),
         "expected 1s + 2s + 4s + jitter, got {elapsed_ms}ms"
@@ -434,7 +408,7 @@ async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_excee
     let long_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let long_cb = std::sync::Arc::clone(&long_calls);
     let long_app = Router::new().route(
-        "/v1/chat/completions",
+        "/v1/infer",
         post(move || {
             let calls = std::sync::Arc::clone(&long_cb);
             async move {
@@ -457,23 +431,13 @@ async fn gateway_retries_503_exponentially_and_fails_fast_when_retry_after_excee
     let sibling = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(5)).await;
         sibling_client
-            .complete(
-                &[Message::text(Role::User, "sibling")],
-                None,
-                &openai_options(),
-                |_| {},
-            )
+            .infer(prompt("m", "sibling"), None)
             .await
             .expect("sibling succeeds after 65s cooldown");
         long_start.elapsed()
     });
     let err = long_client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
+        .infer(prompt("m", "hi"), None)
         .await
         .expect_err("Retry-After > 65s must fail fast");
     assert_eq!(err.code, ErrorCode::RateLimited);
@@ -533,7 +497,7 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
     let fast_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let fast_cb = std::sync::Arc::clone(&fast_calls);
     let app = Router::new().route(
-        "/v1/chat/completions",
+        "/v1/infer",
         post(move |Json(body): Json<Value>| {
             let fast = std::sync::Arc::clone(&fast_cb);
             async move {
@@ -556,10 +520,14 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
                             "x-ratelimit-reset-tokens",
                             HeaderValue::from_static("300ms"),
                         );
-                        return (StatusCode::OK, headers, ok_stream()).into_response();
+                        return (StatusCode::OK, headers, text_frame(model, "ok")).into_response();
                     }
                 }
-                ([(header::CONTENT_TYPE, "text/event-stream")], ok_stream()).into_response()
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    text_frame(model, "ok"),
+                )
+                    .into_response()
             }
         }),
     );
@@ -567,12 +535,7 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
     let client = client_for(app).await;
     let t0 = tokio::time::Instant::now();
     client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &CompletionOptions::new("cloud-fast"),
-            |_| {},
-        )
+        .infer(prompt("cloud-fast", "hi"), None)
         .await
         .expect("first cloud-fast call");
 
@@ -580,12 +543,7 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
     let local_start = tokio::time::Instant::now();
     client
         .clone()
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &CompletionOptions::new("local-qwen"),
-            |_| {},
-        )
+        .infer(prompt("local-qwen", "hi"), None)
         .await
         .expect("local-qwen call unblocked");
     assert!(local_start.elapsed() < Duration::from_millis(50));
@@ -593,12 +551,7 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
     // A clone calling `cloud-fast` honors the shared proactive reset window and 1s min_gap.
     client
         .clone()
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &CompletionOptions::new("cloud-fast"),
-            |_| {},
-        )
+        .infer(prompt("cloud-fast", "hi"), None)
         .await
         .expect("second cloud-fast call paced");
     assert!(t0.elapsed() >= Duration::from_secs(1));
@@ -611,12 +564,12 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
     let fast_times_cb = std::sync::Arc::clone(&fast_model_times);
     let iso_t0 = tokio::time::Instant::now();
     let iso_app = Router::new().route(
-        "/v1/chat/completions",
+        "/v1/infer",
         post(move |Json(body): Json<Value>| {
             let slow = std::sync::Arc::clone(&slow_cb);
             let fast_times = std::sync::Arc::clone(&fast_times_cb);
             async move {
-                let model = body["model"].as_str().unwrap_or_default().to_owned();
+                let model = body["model"].as_str().expect("public selector");
                 if model == "provider-a/slow-probe" {
                     if slow.fetch_add(1, Ordering::SeqCst) == 0 {
                         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -627,7 +580,11 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
                         .expect("lock")
                         .push(iso_t0.elapsed().as_millis());
                 }
-                ([(header::CONTENT_TYPE, "text/event-stream")], ok_stream()).into_response()
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    text_frame(model, "ok"),
+                )
+                    .into_response()
             }
         }),
     );
@@ -635,12 +592,7 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
     let c_slow1 = iso_client.clone();
     let s1 = tokio::spawn(async move {
         c_slow1
-            .complete(
-                &[Message::text(Role::User, "s1")],
-                None,
-                &CompletionOptions::new("provider-a/slow-probe"),
-                |_| {},
-            )
+            .infer(prompt("provider-a/slow-probe", "s1"), None)
             .await
             .expect("s1");
         iso_t0.elapsed().as_millis()
@@ -648,12 +600,7 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
     let c_slow2 = iso_client.clone();
     let s2 = tokio::spawn(async move {
         c_slow2
-            .complete(
-                &[Message::text(Role::User, "s2")],
-                None,
-                &CompletionOptions::new("provider-a/slow-probe"),
-                |_| {},
-            )
+            .infer(prompt("provider-a/slow-probe", "s2"), None)
             .await
             .expect("s2");
         iso_t0.elapsed().as_millis()
@@ -661,24 +608,14 @@ async fn gateway_paces_concurrent_clones_per_model_without_blocking_other_models
     let c_fast1 = iso_client.clone();
     let f1 = tokio::spawn(async move {
         c_fast1
-            .complete(
-                &[Message::text(Role::User, "f1")],
-                None,
-                &CompletionOptions::new("provider-b/fast-model"),
-                |_| {},
-            )
+            .infer(prompt("provider-b/fast-model", "f1"), None)
             .await
             .expect("f1");
     });
     let c_fast2 = iso_client.clone();
     let f2 = tokio::spawn(async move {
         c_fast2
-            .complete(
-                &[Message::text(Role::User, "f2")],
-                None,
-                &CompletionOptions::new("provider-b/fast-model"),
-                |_| {},
-            )
+            .infer(prompt("provider-b/fast-model", "f2"), None)
             .await
             .expect("f2");
     });

@@ -1,16 +1,21 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use runvil_types::{CompletionResult, Message};
+use runvil_types::{Delta, InferenceOptions, Message, Thinking, ToolResult};
 
 use super::*;
 use crate::transport::tests::spawn_mock;
 use crate::{Endpoint, ErrorFact};
+
+fn prompt(client: &DirectClient, text: &str) -> InferenceRequest {
+    InferenceRequest::prompt(client.model_id().clone(), text)
+}
 
 fn assert_endpoint_headers(headers: &HeaderMap, dialect: Dialect, keyed: bool) {
     let (auth, value) = match dialect {
@@ -48,7 +53,9 @@ async fn keyed_and_keyless_endpoints_scope_models_and_send_only_the_upstream_nam
             "vendor/model",
             concat!(
                 "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
                 "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
                 "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
                 "data: {\"type\":\"message_stop\"}\n\n"
             ),
@@ -143,15 +150,33 @@ async fn check_endpoint_requests(
     assert_eq!(listed[0].id(), &expected);
     assert_eq!(listed[0].provider(), Some("custom"));
     let completion = client
-        .complete(
-            &[Message::user("Hi")],
-            None,
-            &CompletionOptions::new(""),
-            |_| {},
-        )
+        .infer(InferenceRequest::prompt(expected, "Hi"), None)
         .await
         .expect("completion");
-    assert_eq!(completion.result(), &CompletionResult::Text("ok".into()));
+    assert_eq!(completion.visible_text(), "ok");
+    assert_eq!(completion.model(), model);
+}
+
+#[tokio::test]
+async fn direct_rejects_other_models_and_endpoints_before_dispatch() {
+    let root = spawn_mock(Router::new().fallback(|| async { StatusCode::BAD_REQUEST })).await;
+    let client = DirectClient::with_endpoint(
+        "openai",
+        Dialect::OpenAi,
+        &root,
+        "gpt-5",
+        SecretString::new("test-key").expect("key"),
+    )
+    .expect("client");
+    for (server, model) in [("other", "gpt-5"), ("openai", "other")] {
+        let id = ModelId::new(server, model).expect("id");
+        let error = client
+            .infer(InferenceRequest::prompt(id, "hi"), None)
+            .await
+            .expect_err("unconfigured model");
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(!client.pacer().is_probed());
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -178,12 +203,7 @@ async fn direct_chat_tags_credential_rejections_by_status_without_echoing_the_re
             .expect("client")
             .with_request_limits(Duration::from_secs(300), NonZeroU64::MAX);
         let error = client
-            .complete(
-                &[Message::user("Hi")],
-                None,
-                &CompletionOptions::new(""),
-                |_| {},
-            )
+            .infer(prompt(&client, "Hi"), None)
             .await
             .expect_err("rejected");
         assert_eq!(error.code, ErrorCode::Unavailable);
@@ -264,10 +284,12 @@ async fn direct_anthropic_streams_text_and_sends_headers() {
                 concat!(
                     "event: message_start\n",
                     "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
                     "event: content_block_delta\n",
                     "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello \"}}\n\n",
                     "event: content_block_delta\n",
                     "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude\"}}\n\n",
+                    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
                     "event: message_delta\n",
                     "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n",
                     "event: message_stop\n",
@@ -289,29 +311,201 @@ async fn direct_anthropic_streams_text_and_sends_headers() {
     let deltas = Arc::new(Mutex::new(Vec::new()));
     let deltas_cb = Arc::clone(&deltas);
     let completion = client
-        .complete(
-            &[Message::user("Hi")],
-            None,
-            &CompletionOptions::new("claude-sonnet-4-5"),
-            move |delta| {
-                if let Delta::Text(text) = delta {
+        .infer(
+            prompt(&client, "Hi"),
+            Some(Arc::new(move |event| {
+                if let Some(Delta::Text(text)) = event.into_delta() {
                     deltas_cb.lock().expect("lock").push(text);
                 }
-            },
+            })),
         )
         .await
         .expect("anthropic completion");
 
-    assert_eq!(
-        completion.result(),
-        &CompletionResult::Text("Hello Claude".to_owned())
-    );
+    assert_eq!(completion.visible_text(), "Hello Claude");
     assert_eq!(deltas.lock().expect("lock").concat(), "Hello Claude");
+    let timing = completion
+        .metrics()
+        .and_then(|m| m.client.as_ref())
+        .expect("timing");
+    assert!(timing.ttft_ms.is_some());
+    assert!(timing.mean_itl_ms.is_some());
 
     let (key, version, body) = captured.lock().expect("lock").clone();
     assert_eq!(key, "sk-ant-test");
     assert_eq!(version, ANTHROPIC_VERSION);
     assert_eq!(body["model"], "claude-sonnet-4-5");
+    assert_eq!(completion.raw().expect("debug capture").request(), &body);
+}
+
+const SIGNED_TURN: &str = r#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-A"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"I'll check VERSION."}}
+
+data: {"type":"content_block_stop","index":1}
+
+data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_7","name":"read_file","input":{}}}
+
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"VERSION\"}"}}
+
+data: {"type":"content_block_stop","index":2}
+
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}
+
+"#;
+
+#[tokio::test(start_paused = true)]
+async fn native_mixed_turn_preserves_signed_output_with_or_without_previews() {
+    let app = Router::new().route(
+        "/messages",
+        post(|axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(body["thinking"]["type"], "adaptive");
+            format!("{SIGNED_TURN}data: {{\"type\":\"message_stop\"}}\n\n")
+        }),
+    );
+    let client = DirectClient::with_endpoint(
+        "anthropic",
+        Dialect::Anthropic,
+        &spawn_mock(app).await,
+        "claude",
+        SecretString::new("test-key").expect("key"),
+    )
+    .expect("client");
+    let expected: InferenceResponse = serde_json::from_str(include_str!(
+        "../../../crates/runvil-types/tests/fixtures/signed-turn.json"
+    ))
+    .expect("signed turn");
+    let request = prompt(&client, "Read VERSION").with_options(InferenceOptions {
+        thinking: Some(Thinking::Adaptive),
+        ..InferenceOptions::default()
+    });
+    let mut estimated_tokens = 0;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    let sink: EventSink = Arc::new(move |event| captured.lock().expect("events").push(event));
+    for callback in [None, Some(sink)] {
+        let reply = client
+            .infer(request.clone(), callback)
+            .await
+            .expect("mixed reply");
+        assert_eq!(reply.output(), expected.output());
+        assert_eq!(reply.stop_reason(), expected.stop_reason());
+        assert_eq!(reply.pending_calls()[0].id(), "toolu_7");
+        let sent = reply.raw().expect("captured turn").request();
+        estimated_tokens +=
+            estimate_prompt_tokens(serde_json::to_vec(sent).expect("wire body").len());
+        assert_eq!(client.pacer().rolling_tokens(), estimated_tokens);
+    }
+    let events = events.lock().expect("events");
+    assert!(events.iter().any(|event| matches!(event,
+        InferenceEvent::BlockDelta { at, piece: Delta::Text(text) }
+        if at.block == 1 && text == "I'll check VERSION."
+    )));
+    assert!(events.iter().any(|event| matches!(event,
+        InferenceEvent::BlockStart { at, kind: BlockType::ToolCall } if at.block == 2
+    )));
+}
+
+#[tokio::test]
+async fn native_eof_after_previews_fails_without_resubmission() {
+    for (provider, dialect, model, body) in [
+        ("anthropic", Dialect::Anthropic, "claude", SIGNED_TURN),
+        (
+            "gemini",
+            Dialect::Gemini,
+            "gemini-2.5-pro",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"preview\"},{\"functionCall\":{\"name\":\"find\",\"args\":{}}}]}}]}\n\n",
+        ),
+    ] {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&attempts);
+        let root = spawn_mock(Router::new().fallback(move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            body
+        }))
+        .await;
+        let client = DirectClient::with_endpoint(
+            provider,
+            dialect,
+            &root,
+            model,
+            SecretString::new("test-key").expect("key"),
+        )
+        .expect("client");
+        let previews = Arc::new(AtomicUsize::new(0));
+        let received = Arc::clone(&previews);
+        let sink: EventSink = Arc::new(move |event| {
+            if let Some(Delta::Text(_)) = event.into_delta() {
+                received.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let error = client
+            .infer(prompt(&client, "hi"), Some(sink))
+            .await
+            .expect_err("missing terminal");
+        assert_eq!(error.code, ErrorCode::MalformedResponse);
+        assert_eq!(previews.load(Ordering::SeqCst), 1);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn dropping_a_native_read_after_a_preview_releases_its_callback() {
+    let mut first = Some(Bytes::from_static(SIGNED_TURN.as_bytes()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    let mut stream = Box::pin(read_native_stream(
+        async move || match first.take() {
+            Some(chunk) => Ok(Some(chunk)),
+            None => std::future::pending().await,
+        },
+        NativeStream::new(Dialect::Anthropic, "claude").expect("decoder"),
+        Value::Null,
+        DEFAULT_MAX_RESPONSE_BYTES,
+        move |event| captured.lock().expect("events").push(event),
+        Instant::now(),
+    ));
+    tokio::select! {
+        biased;
+        result = &mut stream => panic!("turn ended before the terminal event: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    drop(stream);
+    let events = Arc::try_unwrap(events)
+        .expect("callback released")
+        .into_inner()
+        .expect("events");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, InferenceEvent::BlockDelta { .. }))
+    );
+}
+
+#[tokio::test]
+async fn native_byte_limit_counts_even_chunks_without_previews() {
+    let ping = Bytes::from_static(b"data: {\"type\":\"ping\"}\n\n");
+    let mut chunks = [ping.clone(), ping.clone()].into_iter();
+    let error = read_native_stream(
+        async move || Ok(chunks.next()),
+        NativeStream::new(Dialect::Anthropic, "claude").expect("decoder"),
+        Value::Null,
+        ping.len() as u64,
+        |_| panic!("ping produced a preview"),
+        Instant::now(),
+    )
+    .await
+    .expect_err("second ping exceeds wire limit");
+    assert_eq!(error.code, ErrorCode::MalformedResponse);
+    assert!(error.message.contains("byte limit"), "{error}");
 }
 
 #[tokio::test]
@@ -343,19 +537,11 @@ async fn direct_gemini_streams_text_and_sends_api_key_header() {
     .expect("client");
 
     let completion = client
-        .complete(
-            &[Message::user("Hi")],
-            None,
-            &CompletionOptions::new("gemini-2.5-pro"),
-            |_| {},
-        )
+        .infer(prompt(&client, "Hi"), None)
         .await
         .expect("gemini completion");
 
-    assert_eq!(
-        completion.result(),
-        &CompletionResult::Text("Hi Gemini".to_owned())
-    );
+    assert_eq!(completion.visible_text(), "Hi Gemini");
     assert_eq!(*captured_key.lock().expect("lock"), "gem-test-key");
 }
 
@@ -371,7 +557,7 @@ async fn direct_client_models_returns_matching_model_id() {
     let anthropic_info = catalog.get(&expected).expect("anthropic info");
     assert_eq!(anthropic_info.context(), Some(DEFAULT_CONTEXT_WINDOW));
     assert_eq!(anthropic_info.max_output(), None);
-    assert_eq!(anthropic_info.thinking(), Some(ThinkingMode::Never));
+    assert_eq!(anthropic_info.thinking(), Some(ThinkingMode::Switchable));
 
     let gemini = DirectClient::from_slug(
         "gemini/gemini-2.5-pro",
@@ -421,11 +607,12 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
     )
     .expect("client");
     let completion = client
-        .complete(
-            &[Message::user("Hi")],
+        .infer(
+            prompt(&client, "Hi").with_options(InferenceOptions {
+                thinking: Some(Thinking::Disabled),
+                ..InferenceOptions::default()
+            }),
             None,
-            &CompletionOptions::new("gemini-2.5-pro").with_thinking(false),
-            |_| {},
         )
         .await
         .expect("gemini usage completion");
@@ -462,12 +649,7 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
         )
         .expect("client");
         let err = bad_client
-            .complete(
-                &[Message::user("Hi")],
-                None,
-                &CompletionOptions::new("gemini-2.5-pro"),
-                |_| {},
-            )
+            .infer(prompt(&bad_client, "Hi"), None)
             .await
             .expect_err("must reject broken Gemini stream");
         assert_eq!(
@@ -479,7 +661,7 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
 }
 
 #[tokio::test]
-async fn direct_gemini_replays_thought_signature_while_openai_and_anthropic_strip_it() {
+async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes() {
     use serde_json::json;
 
     let gemini_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -514,65 +696,37 @@ async fn direct_gemini_replays_thought_signature_while_openai_and_anthropic_stri
     .expect("client");
 
     let round1 = gemini_client
-        .complete(
-            &[Message::user("search")],
-            None,
-            &CompletionOptions::new("gemini-2.5-pro"),
-            |_| {},
-        )
+        .infer(prompt(&gemini_client, "search"), None)
         .await
         .expect("round 1");
-    let CompletionResult::ToolCalls(calls) = round1.result() else {
-        panic!("expected tool calls");
-    };
+    let calls = round1.pending_calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].thought_signature(), Some("c2lnXzE="));
-    assert_eq!(calls[1].thought_signature(), None);
+    let blocks = &round1.output()[0].blocks;
+    assert!(blocks[0].replay.is_some());
+    assert!(blocks[1].replay.is_none());
 
-    let replayed_assistant = Message::from_parts(
-        runvil_types::Role::Assistant,
-        Value::String(String::new()),
-        None,
-        Some(vec![
-            json!({
-                "id": calls[0].id(),
-                "type": "function",
-                "function": {
-                    "name": calls[0].name(),
-                    "arguments": calls[0].arguments().to_json_string(),
-                },
-                "thought_signature": calls[0].thought_signature(),
-            }),
-            json!({
-                "id": calls[1].id(),
-                "type": "function",
-                "function": {
-                    "name": calls[1].name(),
-                    "arguments": calls[1].arguments().to_json_string(),
-                },
-            }),
-        ]),
+    let mut history = vec![Message::user("search")];
+    history.extend(
+        round1
+            .exchange(vec![
+                ToolResult::text(calls[0], "found rust"),
+                ToolResult::text(calls[1], "bare ok"),
+            ])
+            .expect("paired results"),
     );
-    let history = [
-        Message::user("search"),
-        replayed_assistant,
-        Message::tool("call_0", "found rust"),
-        Message::tool("call_1", "bare ok"),
-    ];
+    let request = InferenceRequest::new(
+        gemini_client.model_id().clone(),
+        history,
+        vec![],
+        InferenceOptions::default(),
+    )
+    .expect("history");
 
     let round2 = gemini_client
-        .complete(
-            &history,
-            None,
-            &CompletionOptions::new("gemini-2.5-pro"),
-            |_| {},
-        )
+        .infer(request.clone(), None)
         .await
         .expect("round 2");
-    assert_eq!(
-        round2.result(),
-        &CompletionResult::Text("All done".to_owned())
-    );
+    assert_eq!(round2.visible_text(), "All done");
 
     let sent_gemini = gemini_bodies.lock().expect("lock")[1].clone();
     assert_eq!(
@@ -586,85 +740,33 @@ async fn direct_gemini_replays_thought_signature_while_openai_and_anthropic_stri
         })
     );
 
-    // OpenAI dialect strips `thought_signature` from `messages[].tool_calls[]`.
-    let openai_captured = Arc::new(Mutex::new(Value::Null));
-    let openai_captured_cb = Arc::clone(&openai_captured);
-    let openai_app = Router::new().route(
-        "/chat/completions",
-        post(move |body: Bytes| {
-            let captured = Arc::clone(&openai_captured_cb);
-            async move {
-                *captured.lock().expect("lock") =
-                    serde_json::from_slice(&body).expect("openai json");
-                "data: {\"id\":\"1\",\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"1\",\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-            }
-        }),
-    );
-    let openai_url = spawn_mock(openai_app).await;
-    let openai_client = DirectClient::with_endpoint(
-        "openai",
-        Dialect::OpenAi,
-        &openai_url,
-        "gpt-5",
-        SecretString::new("sk-test").expect("key"),
-    )
-    .expect("client");
-    openai_client
-        .complete(&history, None, &CompletionOptions::new("gpt-5"), |_| {})
-        .await
-        .expect("openai round");
-    let sent_openai = openai_captured.lock().expect("lock").clone();
-    assert!(
-        !sent_openai.to_string().contains("thought_signature"),
-        "OpenAI wire request must strip thought_signature: {sent_openai}"
-    );
-
-    // Anthropic dialect never emits `thought_signature` on `tool_use` blocks.
-    let anthropic_captured = Arc::new(Mutex::new(Value::Null));
-    let anthropic_captured_cb = Arc::clone(&anthropic_captured);
-    let anthropic_app = Router::new().route(
-        "/messages",
-        post(move |body: Bytes| {
-            let captured = Arc::clone(&anthropic_captured_cb);
-            async move {
-                *captured.lock().expect("lock") =
-                    serde_json::from_slice(&body).expect("anthropic json");
-                concat!(
-                    "event: message_start\n",
-                    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":3}}}\n\n",
-                    "event: content_block_delta\n",
-                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
-                    "event: message_delta\n",
-                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
-                    "event: message_stop\n",
-                    "data: {\"type\":\"message_stop\"}\n\n"
-                )
-            }
-        }),
-    );
-    let anthropic_url = spawn_mock(anthropic_app).await;
-    let anthropic_client = DirectClient::with_endpoint(
-        "anthropic",
-        Dialect::Anthropic,
-        &anthropic_url,
-        "claude-sonnet-4-5",
-        SecretString::new("sk-ant").expect("key"),
-    )
-    .expect("client");
-    anthropic_client
-        .complete(
-            &history,
-            None,
-            &CompletionOptions::new("claude-sonnet-4-5"),
-            |_| {},
+    // Silently dropping a foreign signature would corrupt the next turn.
+    for (provider, dialect, model) in [
+        ("openai", Dialect::OpenAi, "gpt-5"),
+        ("anthropic", Dialect::Anthropic, "claude-sonnet-4-5"),
+    ] {
+        let contacted = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&contacted);
+        let root = spawn_mock(Router::new().fallback(move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            StatusCode::BAD_REQUEST
+        }))
+        .await;
+        let client = DirectClient::with_endpoint(
+            provider,
+            dialect,
+            &root,
+            model,
+            SecretString::new("test-key").expect("key"),
         )
-        .await
-        .expect("anthropic round");
-    let sent_anthropic = anthropic_captured.lock().expect("lock").clone();
-    assert!(
-        !sent_anthropic.to_string().contains("thought_signature"),
-        "Anthropic wire request must omit thought_signature: {sent_anthropic}"
-    );
+        .expect("client");
+        let error = client
+            .infer(request.clone().with_model(client.model_id().clone()), None)
+            .await
+            .expect_err("foreign replay");
+        assert_eq!(error.code, ErrorCode::InvalidValue);
+        assert_eq!(contacted.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -723,20 +825,12 @@ async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zer
 
     let start = tokio::time::Instant::now();
     let completion = tpm_client
-        .complete(
-            &[Message::user("Hi")],
-            None,
-            &CompletionOptions::new("gemini-2.5-pro"),
-            |_| {},
-        )
+        .infer(prompt(&tpm_client, "Hi"), None)
         .await
         .expect("TPM 429 should retry and succeed");
     let elapsed_ms = start.elapsed().as_millis();
     assert_eq!(tpm_attempts.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        completion.result(),
-        &CompletionResult::Text("Recovered".to_owned())
-    );
+    assert_eq!(completion.visible_text(), "Recovered");
     assert!(
         (32_530..=33_100).contains(&elapsed_ms),
         "expected 32.28s + 250..750ms safety pad, got {elapsed_ms}ms"
@@ -789,12 +883,7 @@ async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zer
 
     let free_start = tokio::time::Instant::now();
     let err = free_client
-        .complete(
-            &[Message::user("Hi")],
-            None,
-            &CompletionOptions::new("gemini-2.5-pro"),
-            |_| {},
-        )
+        .infer(prompt(&free_client, "Hi"), None)
         .await
         .expect_err("limit: 0 must fail immediately");
     assert_eq!(err.code, ErrorCode::QuotaExhausted);
@@ -855,23 +944,13 @@ async fn direct_openai_and_anthropic_200_headers_proactively_pace_without_hittin
 
     let start = tokio::time::Instant::now();
     openai_client
-        .complete(
-            &[Message::user("first")],
-            None,
-            &CompletionOptions::new("gpt-5"),
-            |_| {},
-        )
+        .infer(prompt(&openai_client, "first"), None)
         .await
         .expect("first openai call");
     assert_eq!(openai_client.pacer().rolling_tokens(), 42);
 
     openai_client
-        .complete(
-            &[Message::user("second")],
-            None,
-            &CompletionOptions::new("gpt-5"),
-            |_| {},
-        )
+        .infer(prompt(&openai_client, "second"), None)
         .await
         .expect("second openai call paced without 429");
     assert_eq!(
@@ -898,8 +977,10 @@ async fn direct_openai_and_anthropic_200_headers_proactively_pace_without_hittin
                 let body = concat!(
                     "event: message_start\n",
                     "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":55}}}\n\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
                     "event: content_block_delta\n",
                     "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
                     "event: message_delta\n",
                     "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
                     "event: message_stop\n",
@@ -944,23 +1025,13 @@ async fn direct_openai_and_anthropic_200_headers_proactively_pace_without_hittin
     .expect("client");
 
     anth_client
-        .complete(
-            &[Message::user("first")],
-            None,
-            &CompletionOptions::new("claude-sonnet-4-5"),
-            |_| {},
-        )
+        .infer(prompt(&anth_client, "first"), None)
         .await
         .expect("first anthropic call");
     assert_eq!(anth_client.pacer().rolling_tokens(), 55);
 
     anth_client
-        .complete(
-            &[Message::user("second")],
-            None,
-            &CompletionOptions::new("claude-sonnet-4-5"),
-            |_| {},
-        )
+        .infer(prompt(&anth_client, "second"), None)
         .await
         .expect("second anthropic call paced without 429");
     assert_eq!(anth_calls.load(Ordering::SeqCst), 2);
@@ -1037,14 +1108,9 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
     let start = tokio::time::Instant::now();
     let c1 = client.clone();
     let t1 = tokio::spawn(async move {
-        c1.complete(
-            &[Message::user("arm 1")],
-            None,
-            &CompletionOptions::new("gemini-2.5-pro"),
-            |_| {},
-        )
-        .await
-        .expect("arm 1 succeeds after retry");
+        c1.infer(prompt(&c1, "arm 1"), None)
+            .await
+            .expect("arm 1 succeeds after retry");
         start.elapsed()
     });
 
@@ -1052,14 +1118,9 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
     tokio::time::sleep(Duration::from_millis(50)).await;
     let c2 = client.clone();
     let t2 = tokio::spawn(async move {
-        c2.complete(
-            &[Message::user("arm 2")],
-            None,
-            &CompletionOptions::new("gemini-2.5-pro"),
-            |_| {},
-        )
-        .await
-        .expect("arm 2 waits behind shared cooldown");
+        c2.infer(prompt(&c2, "arm 2"), None)
+            .await
+            .expect("arm 2 waits behind shared cooldown");
         start.elapsed()
     });
 
@@ -1086,12 +1147,7 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
     // until arm 1's 60-second sliding window entry expires (~62.5s from start).
     let third_start = tokio::time::Instant::now();
     client
-        .complete(
-            &[Message::user("arm 3")],
-            None,
-            &CompletionOptions::new("gemini-2.5-pro"),
-            |_| {},
-        )
+        .infer(prompt(&client, "arm 3"), None)
         .await
         .expect("arm 3 paced smoothly by sliding 60s window");
     assert!(
@@ -1166,8 +1222,10 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
                 let sse = concat!(
                     "event: message_start\n",
                     "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":12}}}\n\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
                     "event: content_block_delta\n",
                     "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"anth\"}}\n\n",
+                    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
                     "event: message_delta\n",
                     "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
                     "event: message_stop\n",
@@ -1215,12 +1273,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
     let a1_client = anth_client.clone();
     let a1 = tokio::spawn(async move {
         a1_client
-            .complete(
-                &[Message::user("a1")],
-                None,
-                &CompletionOptions::new("claude-sonnet-4-5"),
-                |_| {},
-            )
+            .infer(prompt(&a1_client, "a1"), None)
             .await
             .expect("a1");
         t0.elapsed().as_millis()
@@ -1228,12 +1281,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
     let a2_client = anth_client.clone();
     let a2 = tokio::spawn(async move {
         a2_client
-            .complete(
-                &[Message::user("a2")],
-                None,
-                &CompletionOptions::new("claude-sonnet-4-5"),
-                |_| {},
-            )
+            .infer(prompt(&a2_client, "a2"), None)
             .await
             .expect("a2");
         t0.elapsed().as_millis()
@@ -1241,12 +1289,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
     let g1_client = gemini_client.clone();
     let g1 = tokio::spawn(async move {
         g1_client
-            .complete(
-                &[Message::user("g1")],
-                None,
-                &CompletionOptions::new("gemini-2.5-pro"),
-                |_| {},
-            )
+            .infer(prompt(&g1_client, "g1"), None)
             .await
             .expect("g1");
         t0.elapsed().as_millis()
@@ -1254,12 +1297,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
     let g2_client = gemini_client.clone();
     let g2 = tokio::spawn(async move {
         g2_client
-            .complete(
-                &[Message::user("g2")],
-                None,
-                &CompletionOptions::new("gemini-2.5-pro"),
-                |_| {},
-            )
+            .infer(prompt(&g2_client, "g2"), None)
             .await
             .expect("g2");
         t0.elapsed().as_millis()
@@ -1335,12 +1373,7 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
 
     let start = tokio::time::Instant::now();
     let err = no_retry_client
-        .complete(
-            &[Message::user("hi")],
-            None,
-            &CompletionOptions::new("gpt-5"),
-            |_| {},
-        )
+        .infer(prompt(&no_retry_client, "hi"), None)
         .await
         .expect_err("x-should-retry: FALSE must fail without retrying");
     assert_eq!(err.code, ErrorCode::RateLimited);
@@ -1365,8 +1398,10 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
             concat!(
                 "event: message_start\n",
                 "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_c\",\"usage\":{\"input_tokens\":20,\"cache_creation_input_tokens\":30,\"cache_read_input_tokens\":4950}}}\n\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
                 "event: content_block_delta\n",
                 "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"cached\"}}\n\n",
+                "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
                 "event: message_delta\n",
                 "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
                 "event: message_stop\n",
@@ -1385,12 +1420,7 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
     .expect("client");
 
     let completion = cache_client
-        .complete(
-            &[Message::user("warm prefix")],
-            None,
-            &CompletionOptions::new("claude-sonnet-4-5"),
-            |_| {},
-        )
+        .infer(prompt(&cache_client, "warm prefix"), None)
         .await
         .expect("anthropic cached completion");
     let usage = completion
@@ -1417,7 +1447,7 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
             if q.get("after_id").map(String::as_str) == Some("claude-opus-4-6") {
                 axum::Json(serde_json::json!({
                     "data": [
-                        { "id": "claude-haiku-4-5", "display_name": "Claude Haiku 4.5", "max_input_tokens": 200_000, "max_tokens": 8_192 }
+                        { "id": "claude-haiku-4-5", "display_name": "Claude Haiku 4.5", "max_input_tokens": 200_000, "max_tokens": 8_192, "capabilities": {"thinking": {"supported": false}} }
                     ],
                     "has_more": false,
                     "last_id": "claude-haiku-4-5"
@@ -1458,6 +1488,8 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
     assert_eq!(anth_models[0].id().server(), "anthropic");
     assert_eq!(anth_models[0].id().name(), "claude-opus-4-6");
     assert_eq!(anth_models[1].id().name(), "claude-haiku-4-5");
+    assert_eq!(anth_models[0].thinking(), Some(ThinkingMode::Switchable));
+    assert_eq!(anth_models[1].thinking(), Some(ThinkingMode::Never));
 
     let gem_app = Router::new().route(
         "/models",

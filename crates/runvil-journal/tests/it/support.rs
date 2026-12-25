@@ -10,14 +10,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use runvil::effect::Round;
 use runvil::harness::{
-    InferenceBroker, PieceSink, Record, RunId, RunMeta, RunRecorder, StopAt, Timer,
+    EventSink, InferenceBroker, Record, RunId, RunMeta, RunRecorder, StopAt, Timer,
 };
 use runvil::metrics::{CallMetrics, ClientTiming};
 use runvil::model::{
-    Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode, ToolCall,
+    Block, BlockKind, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId,
+    ModelInfo, ProviderData, Role, StopReason, ThinkingMode, ToolCall,
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, RenderContext, ToolContext};
@@ -604,20 +603,17 @@ impl InferenceBroker for Script {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        _options: CompletionOptions,
-        _round: Round,
-        _on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        request: InferenceRequest,
+        _: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         self.bound
             .lock()
             .unwrap()
-            .push(binding.id().name().to_owned());
-        let shown = messages
+            .push(request.model().name().to_owned());
+        let shown = request
+            .messages()
             .iter()
             .map(|message| format!("{message:?}"))
             .collect::<Vec<_>>();
@@ -628,16 +624,17 @@ impl InferenceBroker for Script {
             }
         }
         drop(seen);
-        let request = shown
+        let scrubbed = shown
             .iter()
             .map(|message| scrub(message))
             .collect::<Vec<_>>();
-        self.requests.lock().unwrap().push(request);
+        self.requests.lock().unwrap().push(scrubbed);
         let reply = self.replies.lock().unwrap().pop_front();
         self.started.send_modify(|started| *started += 1);
-        let tool = tools
+        let tool = request
+            .tools()
             .first()
-            .map(|tool| tool.effective_wire_name().into_owned())
+            .map(|tool| tool.name.clone())
             .unwrap_or_default();
         let mut released = self.released.subscribe();
         Box::pin(async move {
@@ -647,16 +644,17 @@ impl InferenceBroker for Script {
             match reply {
                 Some(Reply::Text(text) | Reply::Held(text)) => {
                     let metrics = CallMetrics::new().with_client(Some(ClientTiming::new(AWKWARD)));
-                    Completion::from_result(CompletionResult::Text(text.to_owned()), MODEL).map(
-                        |completion| {
-                            Box::new(
-                                completion
-                                    .with_finish_reason("stop")
-                                    .with_reasoning_content("Thinking it over.")
-                                    .with_metrics(metrics),
-                            )
-                        },
-                    )
+                    let output = Message::new(
+                        Role::Assistant,
+                        vec![
+                            Block::new(BlockKind::Reasoning {
+                                text: Some("Thinking it over.".into()),
+                            }),
+                            Block::text(text),
+                        ],
+                    );
+                    InferenceResponse::new(MODEL, vec![output], StopReason::Stop)
+                        .map(|response| response.with_metrics(metrics))
                 }
                 Some(Reply::Read) => calls(&tool, &["call-1"]),
                 Some(Reply::ReadTwice) => calls(&tool, &["call-1", "call-2"]),
@@ -936,30 +934,39 @@ fn desk(reads: &Arc<AtomicUsize>, script: &Arc<Script>) -> PackRegistry {
     registry
 }
 
-fn quiet(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
+fn quiet(tool: &str, ids: &[&str]) -> Result<InferenceResponse, Error> {
     with_args(tool, ids, &json!({ "quiet": true }))
 }
 
-fn writes(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
+fn writes(tool: &str, ids: &[&str]) -> Result<InferenceResponse, Error> {
     with_args(tool, ids, &json!({ "write": true }))
 }
 
-fn calls(tool: &str, ids: &[&str]) -> Result<Box<Completion>, Error> {
+fn calls(tool: &str, ids: &[&str]) -> Result<InferenceResponse, Error> {
     with_args(tool, ids, &json!({}))
 }
 
-fn with_args(tool: &str, ids: &[&str], args: &Value) -> Result<Box<Completion>, Error> {
-    let calls = ids
+fn with_args(tool: &str, ids: &[&str], args: &Value) -> Result<InferenceResponse, Error> {
+    let blocks = ids
         .iter()
         .map(|id| {
-            ToolCall::from_parts(*id, tool, args.clone())
-                .map(|call| call.with_thought_signature(format!("signature-{id}")))
+            ToolCall::from_parts(*id, tool, args.clone()).map(|call| {
+                Block::tool_call(call).with_replay(ProviderData {
+                    provider: "gemini".into(),
+                    format: "thought_signature.v1".into(),
+                    payload: json!(format!("signature-{id}")),
+                })
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
+    InferenceResponse::new(
+        MODEL,
+        vec![Message::new(Role::Assistant, blocks)],
+        StopReason::ToolCalls,
+    )
 }
 
-fn scan(tool: &str, ids: &[&str], at: usize) -> Result<Box<Completion>, Error> {
+fn scan(tool: &str, ids: &[&str], at: usize) -> Result<InferenceResponse, Error> {
     let args = if at == SCAN {
         json!({ "scan": true })
     } else {
@@ -969,7 +976,7 @@ fn scan(tool: &str, ids: &[&str], at: usize) -> Result<Box<Completion>, Error> {
         .iter()
         .map(|id| ToolCall::from_parts(*id, tool, args.clone()))
         .collect::<Result<Vec<_>, _>>()?;
-    Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
+    InferenceResponse::tool_calls(MODEL, calls)
 }
 
 fn outcome(tee: &Tee, script: &Script, reads: &AtomicUsize) -> Outcome {

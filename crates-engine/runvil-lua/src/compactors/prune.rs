@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use runvil_types::Role;
+use runvil_types::{BlockKind, Executor, Role};
 use serde_json::{Map, Value};
 
 use super::{CHARS_PER_TOKEN, MESSAGE_OVERHEAD_TOKENS, record_chars};
@@ -52,6 +52,22 @@ pub(crate) enum RecordUnit {
 }
 
 impl RecordUnit {
+    /// Provider replay may authenticate the surrounding exchange. Keep it
+    /// intact until the whole unit is summarized or discarded.
+    fn can_trim(&self) -> bool {
+        self.compact_hint() != CompactHint::Pin
+            && !self
+                .records()
+                .iter()
+                .flat_map(|record| &record.output)
+                .any(|message| {
+                    message.replay.is_some()
+                        || message.blocks.iter().any(|block| {
+                            block.replay.is_some() || matches!(block.kind, BlockKind::Opaque(_))
+                        })
+                })
+    }
+
     /// The records this unit contains, in conversation order.
     #[must_use]
     pub(crate) fn records(&self) -> &[Arc<MessageRecord>] {
@@ -201,7 +217,7 @@ pub(crate) fn elide_completed_tool_args(
             RecordUnit::ToolBatch(batch) => {
                 let older = seen_batches < elide_limit;
                 seen_batches += 1;
-                if !older || unit.compact_hint() == CompactHint::Pin {
+                if !older || !unit.can_trim() {
                     out.push(RecordUnit::ToolBatch(batch.clone()));
                     continue;
                 }
@@ -220,17 +236,29 @@ pub(crate) fn elide_completed_tool_args(
                                 id: call.id.clone(),
                                 name: call.name.clone(),
                                 arguments: args,
-                                thought_signature: call.thought_signature.clone(),
                             });
                         }
                         if record_changed {
-                            new_batch.push(Arc::new(MessageRecord {
-                                role: record.role,
-                                content: record.content.clone(),
-                                tool_calls: calls,
-                                tool_call_id: record.tool_call_id.clone(),
-                                meta: record.meta.clone(),
-                            }));
+                            let mut updated = MessageRecord::clone(record);
+                            let originals = updated
+                                .output
+                                .iter_mut()
+                                .flat_map(|message| &mut message.blocks)
+                                .filter_map(|block| match &mut block.kind {
+                                    BlockKind::ToolCall(call)
+                                        if call.executor == Executor::Client =>
+                                    {
+                                        Some(call)
+                                    }
+                                    _ => None,
+                                });
+                            for (original, view) in originals.zip(&calls) {
+                                if let Value::Object(args) = &view.arguments {
+                                    original.arguments.clone_from(args);
+                                }
+                            }
+                            updated.tool_calls = calls;
+                            new_batch.push(Arc::new(updated));
                         } else {
                             new_batch.push(Arc::clone(record));
                         }
@@ -310,7 +338,7 @@ pub(crate) fn clip_old_tool_outputs(
             RecordUnit::ToolBatch(batch) => {
                 let older = seen_batches < clip_limit;
                 seen_batches += 1;
-                if !older || unit.compact_hint() == CompactHint::Pin {
+                if !older || !unit.can_trim() {
                     out.push(RecordUnit::ToolBatch(batch.clone()));
                     continue;
                 }
@@ -333,11 +361,8 @@ pub(crate) fn clip_old_tool_outputs(
                             if clipped.len() < text.len() {
                                 changed = true;
                                 new_batch.push(Arc::new(MessageRecord {
-                                    role: record.role,
                                     content: MessageContent::Text(clipped),
-                                    tool_calls: record.tool_calls.clone(),
-                                    tool_call_id: record.tool_call_id.clone(),
-                                    meta: record.meta.clone(),
+                                    ..MessageRecord::clone(record)
                                 }));
                                 continue;
                             }

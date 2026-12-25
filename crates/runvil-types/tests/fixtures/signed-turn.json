@@ -1,0 +1,28 @@
+{
+  "model": "claude",
+  "output": [
+    {
+      "role": "assistant",
+      "blocks": [
+        {
+          "type": "reasoning",
+          "text": "",
+          "replay": {
+            "provider": "anthropic",
+            "format": "thinking.v1",
+            "payload": {"signature": "sig-A"}
+          }
+        },
+        {"type": "text", "text": "I'll check VERSION."},
+        {
+          "type": "tool_call",
+          "executor": "client",
+          "id": "toolu_7",
+          "name": "read_file",
+          "arguments": {"path": "VERSION"}
+        }
+      ]
+    }
+  ],
+  "stop_reason": "tool_calls"
+}

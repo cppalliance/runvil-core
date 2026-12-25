@@ -46,7 +46,7 @@ fn debug_capture_receives_request_and_response_when_set() {
     assert_eq!(captures[0].section, "Only");
     assert_eq!(captures[0].turn, 1);
     let round = gateway.last_request().expect("infer must reach the model");
-    assert_eq!(round.options.model(), "claude-sonnet-4-6");
+    assert_eq!(round.model.name(), "claude-sonnet-4-6");
     assert!(!round.messages.is_empty());
     // A scripted completion carries no raw exchange, so both bodies are
     // the `null` a broker without one reports.
@@ -62,7 +62,7 @@ fn debug_capture_receives_request_and_response_when_set() {
             finish_reason,
             reasoning_content,
         } => {
-            assert_eq!(finish_reason, &None);
+            assert_eq!(finish_reason.as_deref(), Some("stop"));
             assert_eq!(reasoning_content, &None);
             assert!(body.is_null(), "{body}");
         }
@@ -173,7 +173,7 @@ fn debug_capture_emits_request_and_response_for_empty_reply_in_models_loop() {
     match &captures[0].event {
         DebugEvent::Request { body } => {
             assert_eq!(body["model"], "test-model");
-            assert_eq!(body["messages"][0]["content"], "diagnose me");
+            assert_eq!(body["messages"][0]["blocks"][0]["text"], "diagnose me");
         }
         other @ DebugEvent::Response { .. } => panic!("expected request first, got {other:?}"),
     }
@@ -207,7 +207,7 @@ fn debug_capture_emits_request_and_response_for_failed_infer_round() {
     match &captures[0].event {
         DebugEvent::Request { body } => {
             assert_eq!(body["model"], "claude-sonnet-4-6");
-            assert_eq!(body["messages"][0]["content"], "Ask the model.");
+            assert_eq!(body["messages"][0]["blocks"][0]["text"], "Ask the model.");
         }
         other @ DebugEvent::Response { .. } => panic!("expected request first, got {other:?}"),
     }

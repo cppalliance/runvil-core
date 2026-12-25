@@ -4,21 +4,28 @@ use std::num::NonZeroU32;
 use runvil::effect::EffectAnswer;
 use runvil::harness::make_recorder_error;
 use runvil::metrics::CallMetrics;
-use runvil::model::{Completion, CompletionResult, RawExchange, ToolCall};
+use runvil::model::{InferenceResponse, Message, RawExchange, StopReason};
 use runvil::{Error, ErrorCode, ErrorFact, OutputTrust, SourceLoc, ToolOutput};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(crate) fn of_chat(result: &Result<Box<Completion>, Error>) -> Result<Value, Error> {
+pub(crate) fn of_chat(result: &Result<Box<InferenceResponse>, Error>) -> Result<Value, Error> {
     let stored = match result {
-        Ok(completion) => Ok(StoredCompletion::of(completion)),
+        Ok(response) => Ok(StoredResponse {
+            model: response.model().to_owned(),
+            output: response.output().to_vec(),
+            stop_reason: response.stop_reason().clone(),
+            metrics: response.metrics.clone(),
+            metadata_diagnostics: response.metadata_diagnostics.clone(),
+            raw: response.raw.clone(),
+        }),
         Err(error) => Err(StoredError::of(error)),
     };
     let encoded = serde_json::to_value(&stored).map_err(make_recorder_error)?;
     // JSON silently changes non-finite floats into null, including optional
     // timings where a subsequent decode could mistake null for missing data.
-    if let Ok(completion) = &stored
-        && let Some(metrics) = &completion.metrics
+    if let Ok(response) = &stored
+        && let Some(metrics) = &response.metrics
         && CallMetrics::deserialize(&encoded["Ok"]["metrics"]).map_err(make_recorder_error)?
             != *metrics
     {
@@ -32,10 +39,17 @@ pub(crate) fn of_chat(result: &Result<Box<Completion>, Error>) -> Result<Value, 
 // A recorded performer failure is an answer. Only a malformed recording
 // returns an outer error, which must stop the driver before resume.
 pub(crate) fn chat(answer: &Value) -> Result<EffectAnswer, Error> {
-    let stored = Result::<StoredCompletion, StoredError>::deserialize(answer)
-        .map_err(make_recorder_error)?;
+    let stored =
+        Result::<StoredResponse, StoredError>::deserialize(answer).map_err(make_recorder_error)?;
     Ok(EffectAnswer::Chat(match stored {
-        Ok(completion) => Ok(Box::new(completion.rebuild().map_err(make_recorder_error)?)),
+        Ok(saved) => {
+            let mut response = InferenceResponse::new(saved.model, saved.output, saved.stop_reason)
+                .map_err(make_recorder_error)?;
+            response.metrics = saved.metrics;
+            response.metadata_diagnostics = saved.metadata_diagnostics;
+            response.raw = saved.raw;
+            Ok(Box::new(response))
+        }
         Err(error) => Err(error.rebuild()?),
     }))
 }
@@ -60,32 +74,18 @@ pub(crate) fn tool(answer: &Value) -> Result<EffectAnswer, Error> {
     }))
 }
 
+// The wire response sends usage alone. Replay also needs local measurements,
+// diagnostics and any debug capture alongside the original ordered output.
 #[derive(Serialize, Deserialize)]
-struct StoredCompletion {
+#[serde(deny_unknown_fields)]
+struct StoredResponse {
     model: String,
-    finish_reason: Option<String>,
-    reasoning_content: Option<String>,
-    reply: Option<String>,
-    tool_calls: Vec<StoredCall>,
+    output: Vec<Message>,
+    stop_reason: StopReason,
     metrics: Option<CallMetrics>,
     metadata_diagnostics: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    raw: Option<StoredRawExchange>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct StoredRawExchange {
-    request: Value,
-    response: Value,
-}
-
-#[derive(Serialize, Deserialize)]
-struct StoredCall {
-    id: String,
-    name: String,
-    arguments: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thought_signature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raw: Option<RawExchange>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,79 +112,6 @@ struct StoredLoc {
     start_column: NonZeroU32,
     end_line: NonZeroU32,
     end_column: NonZeroU32,
-}
-
-impl StoredCompletion {
-    fn of(completion: &Completion) -> StoredCompletion {
-        let (reply, tool_calls) = match completion.result() {
-            CompletionResult::Text(text) => (Some(text.clone()), Vec::new()),
-            CompletionResult::ToolCalls(calls) => {
-                (None, calls.iter().map(StoredCall::of).collect())
-            }
-        };
-        StoredCompletion {
-            model: completion.model().to_owned(),
-            finish_reason: completion.finish_reason().map(str::to_owned),
-            reasoning_content: completion.reasoning_content().map(str::to_owned),
-            reply,
-            tool_calls,
-            metrics: completion.metrics().cloned(),
-            metadata_diagnostics: completion.metadata_diagnostics().to_vec(),
-            raw: completion.raw().map(|raw| StoredRawExchange {
-                request: raw.request().clone(),
-                response: raw.response().clone(),
-            }),
-        }
-    }
-
-    fn rebuild(self) -> Result<Completion, Error> {
-        let result = match self.reply {
-            Some(reply) if self.tool_calls.is_empty() => CompletionResult::Text(reply),
-            Some(_) => {
-                return Err(make_recorder_error(
-                    "model answer has both text and tool calls",
-                ));
-            }
-            None => CompletionResult::ToolCalls(
-                self.tool_calls
-                    .into_iter()
-                    .map(|call| {
-                        let mut built = ToolCall::from_parts(call.id, call.name, call.arguments)?;
-                        if let Some(sig) = call.thought_signature {
-                            built = built.with_thought_signature(sig);
-                        }
-                        Ok(built)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-        };
-        let mut completion = Completion::from_result(result, self.model)?
-            .with_metadata_diagnostics(self.metadata_diagnostics);
-        if let Some(finish_reason) = self.finish_reason {
-            completion = completion.with_finish_reason(finish_reason);
-        }
-        if let Some(reasoning_content) = self.reasoning_content {
-            completion = completion.with_reasoning_content(reasoning_content);
-        }
-        if let Some(metrics) = self.metrics {
-            completion = completion.with_metrics(metrics);
-        }
-        if let Some(raw) = self.raw {
-            completion = completion.with_raw(RawExchange::new(raw.request, raw.response));
-        }
-        Ok(completion)
-    }
-}
-
-impl StoredCall {
-    fn of(call: &ToolCall) -> StoredCall {
-        StoredCall {
-            id: call.id().to_owned(),
-            name: call.name().to_owned(),
-            arguments: Value::Object(call.arguments.clone()),
-            thought_signature: call.thought_signature().map(str::to_owned),
-        }
-    }
 }
 
 impl StoredOutput {
@@ -285,7 +212,7 @@ fn fact(name: &str) -> Option<ErrorFact> {
 #[cfg(test)]
 mod tests {
     use runvil::effect::EffectAnswer;
-    use runvil::model::{Completion, CompletionResult, RawExchange, ToolCall};
+    use runvil::model::{InferenceResponse, RawExchange, ToolCall};
     use serde_json::json;
 
     use super::{chat, of_chat};
@@ -296,8 +223,8 @@ mod tests {
             json!({ "model": "gpt-5", "messages": [] }),
             json!({ "id": "resp_1" }),
         );
-        let original = Completion::from_result(CompletionResult::Text(String::from("hi")), "gpt-5")
-            .expect("valid completion")
+        let original = InferenceResponse::text("gpt-5", "hi")
+            .expect("valid response")
             .with_raw(raw.clone());
         let stored = of_chat(&Ok(Box::new(original))).expect("completion serializes");
         let EffectAnswer::Chat(Ok(rebuilt)) = chat(&stored).expect("completion rebuilds") else {
@@ -308,34 +235,37 @@ mod tests {
     }
 
     #[test]
-    fn chat_answer_round_trips_tool_call_thought_signature_and_omits_when_none() {
+    fn decoding_revalidates_the_entire_batch_before_replay() {
         let first = ToolCall::from_parts(
             "c1",
             "find",
             json!({ "q": "x", "filters": [true, null, {"score": 0.12}] }),
         )
-        .expect("call 1")
-        .with_thought_signature("sig_first");
+        .expect("call 1");
         let second = ToolCall::from_parts("c2", "bare", json!({})).expect("call 2");
-        let original = Completion::from_result(
-            CompletionResult::ToolCalls(vec![first, second]),
-            "gemini-2.5-pro",
-        )
-        .expect("completion");
+        let original =
+            InferenceResponse::tool_calls("gemini-2.5-pro", vec![first, second]).unwrap();
         let stored = of_chat(&Ok(Box::new(original.clone()))).expect("serializes");
-        assert_eq!(
-            stored["Ok"]["tool_calls"][0]["thought_signature"],
-            "sig_first"
-        );
-        assert!(
-            stored["Ok"]["tool_calls"][1]
-                .get("thought_signature")
-                .is_none()
-        );
-
         let EffectAnswer::Chat(Ok(rebuilt)) = chat(&stored).expect("rebuilds") else {
-            panic!("expected completion");
+            panic!("expected response");
         };
-        assert_eq!(rebuilt.result(), original.result());
+        assert_eq!(*rebuilt, original);
+        for (path, value) in [
+            ("/Ok/output/0/blocks/1/id", json!("c1")),
+            ("/Ok/output/0/blocks/0/arguments", json!([])),
+            ("/Ok/output/0/role", json!("user")),
+            ("/Ok/output", json!([])),
+            ("/Ok/model", json!(" ")),
+            ("/Ok/stop_reason", json!("length")),
+            ("/Ok/stop_reason", json!("content_filter")),
+        ] {
+            let mut corrupt = stored.clone();
+            *corrupt.pointer_mut(path).unwrap() = value;
+            assert_eq!(
+                chat(&corrupt).unwrap_err().code,
+                runvil::ErrorCode::RecorderFailed,
+                "{path}"
+            );
+        }
     }
 }

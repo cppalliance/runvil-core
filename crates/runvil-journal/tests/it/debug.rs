@@ -6,16 +6,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use runvil::effect::Round;
 use runvil::event::Event;
 use runvil::harness::{
-    FindTextPrompt, InferenceBroker, LiveServices, LiveTarget, PieceSink, PromptSet, Record,
-    RecordKind, RunId, RunMeta, Timer,
+    EventSink, FindTextPrompt, InferenceBroker, LiveServices, PromptSet, Record, RecordKind, RunId,
+    RunMeta, Timer,
 };
 use runvil::metrics::{CallMetrics, ClientTiming, Usage};
 use runvil::model::{
-    Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ModelRole, ThinkingMode,
+    InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo, ModelRole, ThinkingMode,
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackFactory, PackInfo, ToolContext};
@@ -76,24 +74,16 @@ impl runvil_types::InferenceBroker for CountingBroker {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        binding: ModelBinding,
-        messages: Vec<Message>,
-        _tools: Vec<Arc<ToolInfo>>,
-        _options: CompletionOptions,
-        _round: Round,
-        _on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        request: InferenceRequest,
+        _: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        let model = binding.id().name().to_owned();
-        let prompt_hint = messages
-            .last()
-            .map(|msg| msg.content().to_owned())
-            .unwrap_or_default();
         Box::pin(async move {
+            let prompt_hint = request.messages().last().map_or("", |msg| msg.content());
             let reply = format!("reply-{n}:{prompt_hint}");
-            Completion::from_result(CompletionResult::Text(reply), model).map(Box::new)
+            InferenceResponse::text(request.model().name(), reply)
         })
     }
 }
@@ -540,8 +530,8 @@ impl RecordObserver for SecondAnswer {
 struct RefuseFreshCounter(AtomicUsize);
 
 impl LiveServices for RefuseFreshCounter {
-    fn prepare<'a>(&'a self, target: LiveTarget<'a>) -> BoxFuture<'a, Result<(), Error>> {
-        assert!(matches!(target, LiveTarget::Tool(tool) if tool.to_string() == "echo/say"));
+    fn prepare_tool<'a>(&'a self, tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
+        assert_eq!(tool.to_string(), "echo/say");
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Err(Error::unavailable()) })
     }
@@ -794,11 +784,13 @@ async fn fork_replays_steps_1_and_2_then_runs_edited_step_3_live() {
         model: None,
     });
     let (broker1, calls1) = CountingBroker::new();
-    let shared: Arc<dyn runvil_types::InferenceBroker> = broker1.clone();
+    let shared: Arc<dyn InferenceBroker> = broker1.clone();
     let setup1 = session1
         .setup(shared.clone(), Arc::new(FixedTimer))
         .unwrap();
-    assert!(Arc::ptr_eq(&setup1.broker, &shared));
+    assert!(
+        matches!(&setup1.broker, runvil::harness::BrokerSource::Ready(broker) if Arc::ptr_eq(broker, &shared))
+    );
     let report1 = pipeline(setup1).run().await.unwrap();
     let out1 = report1.result.unwrap();
     assert_eq!(broker1.catalogs.load(Ordering::SeqCst), 1);
@@ -1236,15 +1228,11 @@ impl InferenceBroker for PendingLiveBroker {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        _messages: Vec<Message>,
-        _tools: Vec<Arc<ToolInfo>>,
-        _options: CompletionOptions,
-        _round: Round,
-        _on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        _: InferenceRequest,
+        _: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let entered = Arc::clone(&self.entered);
         Box::pin(async move {
             entered.notify_waiters();
@@ -1578,22 +1566,15 @@ impl InferenceBroker for MetricsBroker {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        messages: Vec<Message>,
-        _tools: Vec<Arc<ToolInfo>>,
-        _options: CompletionOptions,
-        _round: Round,
-        _on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        request: InferenceRequest,
+        _: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         let n_u32 = u32::try_from(n).unwrap_or(1);
-        let prompt_hint = messages
-            .last()
-            .map(|msg| msg.content().to_owned())
-            .unwrap_or_default();
         Box::pin(async move {
+            let prompt_hint = request.messages().last().map_or("", |msg| msg.content());
             let prompt_tokens = 1_000 * n_u32;
             let cached_tokens = 600 * n_u32;
             let completion_tokens = 200 * n_u32;
@@ -1610,8 +1591,7 @@ impl InferenceBroker for MetricsBroker {
                 .with_usage(Some(usage))
                 .with_client(Some(client));
             let reply = format!("m-{n}:{prompt_hint}");
-            Completion::from_result(CompletionResult::Text(reply), MODEL)
-                .map(|c| Box::new(c.with_metrics(metrics)))
+            InferenceResponse::text(MODEL, reply).map(|response| response.with_metrics(metrics))
         })
     }
 }

@@ -24,6 +24,7 @@ fn event_too_large(limit: usize) -> Error {
 pub(crate) const DEFAULT_MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
 /// The end marker: `data: [DONE]` and a blank line.
+#[cfg(test)]
 pub(crate) const DONE: &str = "data: [DONE]\n\n";
 
 /// Maximum slice processed in one buffering step before checking caps.
@@ -389,6 +390,7 @@ fn decode(bytes: &mut Vec<u8>) -> String {
 }
 
 /// `json` written out as an event: `data: <json>` and a blank line.
+#[cfg(test)]
 pub(crate) fn written(json: &serde_json::Value) -> String {
     format!("data: {json}\n\n")
 }

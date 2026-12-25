@@ -22,8 +22,7 @@ fn assistant_calls(text: &str, calls: Vec<ToolCallRecord>) -> MessageRecord {
     }
 }
 
-/// Projects and serializes, so every assertion is about what the provider
-/// would receive on the wire.
+/// The shared item format before provider translation.
 fn wire(records: &[MessageRecord]) -> serde_json::Value {
     serde_json::to_value(project_messages(records).expect("the list must project"))
         .expect("wire messages serialize")
@@ -67,10 +66,10 @@ fn a_well_formed_conversation_projects_unchanged() {
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "system", "content": "be terse" },
-            { "role": "user", "content": "hi" },
-            { "role": "assistant", "content": "hello" },
-            { "role": "user", "content": "thanks" },
+            { "role": "system", "blocks": [{ "type": "text", "text": "be terse" }] },
+            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
+            { "role": "assistant", "blocks": [{ "type": "text", "text": "hello" }] },
+            { "role": "user", "blocks": [{ "type": "text", "text": "thanks" }] },
         ])
     );
 }
@@ -81,8 +80,8 @@ fn multiple_leading_system_messages_compose_into_one_without_mutating_the_source
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "system", "content": "be terse\n\nanswer in English" },
-            { "role": "user", "content": "hi" },
+            { "role": "system", "blocks": [{ "type": "text", "text": "be terse\n\nanswer in English" }] },
+            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
         ]),
         "the provider's single-system-message shape is composed, not rejected"
     );
@@ -105,16 +104,18 @@ fn a_single_leading_system_message_passes_through_verbatim() {
         tool_calls: Vec::new(),
         tool_call_id: None,
         meta: None,
+        output: Vec::new(),
+        is_error: false,
     };
     let records = vec![parts, user("hi")];
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "system", "content": [
+            { "role": "system", "blocks": [
                 { "type": "text", "text": "look" },
-                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AA" } },
+                { "type": "image", "url": "data:image/png;base64,AA" },
             ] },
-            { "role": "user", "content": "hi" },
+            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
         ]),
         "no composition means no flattening: one system message keeps its parts"
     );
@@ -126,9 +127,9 @@ fn consecutive_same_role_user_messages_normalize_into_one() {
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "user", "content": "one\n\ntwo" },
-            { "role": "assistant", "content": "a" },
-            { "role": "user", "content": "three" },
+            { "role": "user", "blocks": [{ "type": "text", "text": "one\n\ntwo" }] },
+            { "role": "assistant", "blocks": [{ "type": "text", "text": "a" }] },
+            { "role": "user", "blocks": [{ "type": "text", "text": "three" }] },
         ]),
         "two user utterances join with a blank line; alternation holds by construction"
     );
@@ -146,9 +147,9 @@ fn streaming_fragments_coalesce_into_one_assistant_result() {
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "user", "content": "hi" },
-            { "role": "assistant", "content": "Hello, world!" },
-            { "role": "user", "content": "next" },
+            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
+            { "role": "assistant", "blocks": [{ "type": "text", "text": "Hello, world!" }] },
+            { "role": "user", "blocks": [{ "type": "text", "text": "next" }] },
         ]),
         "fragments of one reply reassemble with no separator"
     );
@@ -166,7 +167,7 @@ fn streaming_fragments_coalesce_into_one_assistant_result() {
     ];
     assert_eq!(
         wire(&mixed),
-        json!([{ "role": "assistant", "content": [
+        json!([{ "role": "assistant", "blocks": [
             { "type": "text", "text": "a" },
             { "type": "text", "text": "b" },
         ] }]),
@@ -189,27 +190,21 @@ fn a_complete_tool_exchange_projects_verbatim() {
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "user", "content": "call the tools" },
-            { "role": "assistant", "content": "working", "tool_calls": [
-                { "id": "call_1", "type": "function", "function": { "name": "echo", "arguments": "{}" } },
-                { "id": "call_2", "type": "function", "function": { "name": "search", "arguments": "{}" } },
+            { "role": "user", "blocks": [{ "type": "text", "text": "call the tools" }] },
+            { "role": "assistant", "blocks": [{"type":"text", "text":"working"},
+                { "id": "call_1", "type": "tool_call", "executor":"client", "name": "echo", "arguments": {} },
+                { "id": "call_2", "type": "tool_call", "executor":"client", "name": "search", "arguments": {} },
             ] },
-            { "role": "tool", "content": "found", "tool_call_id": "call_2" },
-            { "role": "tool", "content": "echoed", "tool_call_id": "call_1" },
-            { "role": "assistant", "content": "done" },
+            { "role": "tool", "blocks": [{"type":"tool_result", "content":[{"type":"text", "text":"found"}], "call_id":"call_2", "is_error":false}] },
+            { "role": "tool", "blocks": [{"type":"tool_result", "content":[{"type":"text", "text":"echoed"}], "call_id":"call_1", "is_error":false}] },
+            { "role": "assistant", "blocks": [{ "type": "text", "text": "done" }] },
         ]),
         "results may answer in any order within the atomic block; nothing coalesces across it"
     );
 }
 
 #[test]
-fn a_two_call_assistant_turn_renders_the_openai_wire_shape() {
-    // The bug report's captured shape: a replayed assistant turn carrying
-    // two calls must be the OpenAI function-call shape, the same shape an
-    // OpenAI-compatible reply carries its tool calls in. Arguments are
-    // asserted by re-decoding the wire string, never by raw string
-    // equality, so a future `preserve_order` feature cannot make this
-    // brittle.
+fn a_two_call_assistant_turn_retains_parsed_arguments_and_order() {
     let records = vec![
         user("reproduce the bug"),
         assistant_calls(
@@ -232,9 +227,9 @@ fn a_two_call_assistant_turn_renders_the_openai_wire_shape() {
         assistant("done"),
     ];
     let wire = wire(&records);
-    let calls = wire[1]["tool_calls"]
-        .as_array()
-        .expect("the assistant turn holds a tool_calls array");
+    let blocks = wire[1]["blocks"].as_array().expect("assistant blocks");
+    assert_eq!(blocks[0], json!({"type":"text", "text":"checking"}));
+    let calls = &blocks[1..];
     assert_eq!(calls.len(), 2, "both calls replay in one turn");
     let expected = [
         (
@@ -249,23 +244,9 @@ fn a_two_call_assistant_turn_renders_the_openai_wire_shape() {
         ),
     ];
     for (call, (id, name, arguments)) in calls.iter().zip(expected) {
-        assert_eq!(call["id"], id, "the call id replays unchanged");
         assert_eq!(
-            call["type"], "function",
-            "the OpenAI discriminator is required: {call}"
-        );
-        assert_eq!(
-            call["function"]["name"], name,
-            "the name moves under function"
-        );
-        let encoded = call["function"]["arguments"]
-            .as_str()
-            .expect("arguments is a JSON-encoded string on the wire");
-        let decoded: serde_json::Value =
-            serde_json::from_str(encoded).expect("the encoded arguments re-decode as JSON");
-        assert_eq!(
-            decoded, arguments,
-            "re-decoding must recover the original object, not merely match a string"
+            call,
+            &json!({"type":"tool_call", "id":id, "name":name, "executor":"client", "arguments":arguments})
         );
     }
 }
@@ -285,10 +266,10 @@ fn abnormal_edges_heal_into_a_clean_alternation() {
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "system", "content": "s1\n\ns2" },
-            { "role": "user", "content": "hi" },
-            { "role": "assistant", "content": "answer" },
-            { "role": "user", "content": "next" },
+            { "role": "system", "blocks": [{ "type": "text", "text": "s1\n\ns2" }] },
+            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
+            { "role": "assistant", "blocks": [{ "type": "text", "text": "answer" }] },
+            { "role": "user", "blocks": [{ "type": "text", "text": "next" }] },
         ]),
         "empty fragments vanish into their runs instead of poisoning the join"
     );
@@ -306,12 +287,12 @@ fn a_text_fragment_merges_into_a_following_tool_call_turn() {
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "user", "content": "hi" },
-            { "role": "assistant", "content": "let me check", "tool_calls": [
-                { "id": "call_1", "type": "function", "function": { "name": "echo", "arguments": "{}" } },
+            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
+            { "role": "assistant", "blocks": [{"type":"text", "text":"let me check"},
+                { "id": "call_1", "type": "tool_call", "executor":"client", "name": "echo", "arguments": {} },
             ] },
-            { "role": "tool", "content": "echoed", "tool_call_id": "call_1" },
-            { "role": "assistant", "content": "done" },
+            { "role": "tool", "blocks": [{"type":"tool_result", "content":[{"type":"text", "text":"echoed"}], "call_id":"call_1", "is_error":false}] },
+            { "role": "assistant", "blocks": [{ "type": "text", "text": "done" }] },
         ]),
         "visible text merges into the tool-call turn rather than breaking alternation"
     );
@@ -331,10 +312,10 @@ fn metadata_beyond_the_contract_is_stripped_from_the_wire() {
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "user", "content": "hi" },
-            { "role": "assistant", "content": "hello" },
+            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
+            { "role": "assistant", "blocks": [{ "type": "text", "text": "hello" }] },
         ]),
-        "exactly role, content, tool_call_id, and tool_calls may reach the provider"
+        "only the authored content enters shared messages"
     );
 }
 
@@ -434,18 +415,23 @@ fn secrets_in_stripped_fields_never_reach_the_wire() {
     assert_eq!(
         wire(&records),
         json!([
-            { "role": "system", "content": "be terse" },
-            { "role": "user", "content": "hi" },
+            { "role": "system", "blocks": [{ "type": "text", "text": "be terse" }] },
+            { "role": "user", "blocks": [{ "type": "text", "text": "hi" }] },
         ])
     );
 }
 
 #[test]
 fn projection_preserves_thought_signature_on_wire_and_hides_it_from_record_json() {
-    let signed = ToolCallRecord::new("call_1", "find", json!({ "q": "rust" }))
-        .with_thought_signature(Some("c2lnXzE=".to_owned()));
+    let signed = ToolCallRecord::new("call_1", "find", json!({ "q": "rust" }));
     let unsigned = ToolCallRecord::new("call_2", "bare", json!({}));
-    let assistant_record = assistant_calls("", vec![signed, unsigned]);
+    let mut assistant_record = assistant_calls("", vec![signed, unsigned]);
+    let original = json!({"role":"assistant", "blocks":[
+        {"type":"tool_call","id":"call_1","name":"find","arguments":{"q":"rust"},"executor":"client",
+         "replay":{"provider":"gemini", "format":"thought_signature.v1", "payload":"c2lnXzE="}},
+        {"type":"tool_call","id":"call_2","name":"bare","arguments":{},"executor":"client"}
+    ]});
+    assistant_record.output = vec![serde_json::from_value(original.clone()).expect("valid calls")];
     assert_eq!(
         assistant_record.to_json()["tool_calls"],
         json!([
@@ -461,20 +447,5 @@ fn projection_preserves_thought_signature_on_wire_and_hides_it_from_record_json(
         tool("call_1", "found"),
         tool("call_2", "ok"),
     ];
-    assert_eq!(
-        wire(&records)[1]["tool_calls"],
-        json!([
-            {
-                "id": "call_1",
-                "type": "function",
-                "function": { "name": "find", "arguments": "{\"q\":\"rust\"}" },
-                "thought_signature": "c2lnXzE=",
-            },
-            {
-                "id": "call_2",
-                "type": "function",
-                "function": { "name": "bare", "arguments": "{}" },
-            },
-        ])
-    );
+    assert_eq!(wire(&records)[1], original);
 }

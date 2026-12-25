@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use harness_runner::Host;
-use harness_runner::performers::{Delta, InferenceBroker, PieceSink, Timer};
-use runvil_engine::effect::Round;
+use harness_runner::performers::{Delta, EventSink, InferenceBroker, InferenceEvent, Timer};
+use runvil_engine::effect::EffectAnswer;
 use runvil_engine::model::{
-    Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelInfo, ThinkingMode, ToolCall,
+    BlockIndex, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId, ModelInfo,
+    Role, ThinkingMode, ToolCall,
 };
 use runvil_engine::{Error, ErrorCode};
 use runvil_plugin::{
@@ -29,7 +29,7 @@ pub(crate) const MODEL: &str = "m";
 pub(crate) type Kept<T> = Arc<Mutex<Vec<T>>>;
 
 type ChatScript =
-    dyn Fn(Round, Vec<Message>) -> BoxFuture<'static, Result<Box<Completion>, Error>> + Send + Sync;
+    dyn Fn(usize, &[Message]) -> BoxFuture<'static, Result<InferenceResponse, Error>> + Send + Sync;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Listing {
@@ -42,21 +42,19 @@ pub(crate) enum Listing {
 }
 
 /// Lists the scripted model and plays every round through its script,
-/// keeping each round, last message, options, advertised tools, and
-/// callback presence.
+/// keeping the requests in dispatch order and whether each had a callback.
 pub(crate) struct ScriptedBroker {
     listing: Listing,
     script: Arc<ChatScript>,
-    rounds: Kept<Round>,
-    handed: Kept<(Round, bool)>,
-    asked: Kept<(String, Round, CompletionOptions, Vec<String>)>,
+    rounds: Kept<InferenceRequest>,
+    handed: Kept<bool>,
     listings: Arc<AtomicUsize>,
     pieces: Vec<Delta>,
 }
 
 impl ScriptedBroker {
     pub(crate) fn new(
-        script: impl Fn(Round, Vec<Message>) -> BoxFuture<'static, Result<Box<Completion>, Error>>
+        script: impl Fn(usize, &[Message]) -> BoxFuture<'static, Result<InferenceResponse, Error>>
         + Send
         + Sync
         + 'static,
@@ -66,7 +64,6 @@ impl ScriptedBroker {
             script: Arc::new(script),
             rounds: Kept::default(),
             handed: Kept::default(),
-            asked: Kept::default(),
             listings: Arc::default(),
             pieces: Vec::new(),
         }
@@ -93,16 +90,12 @@ impl ScriptedBroker {
         }
     }
 
-    pub(crate) fn rounds(&self) -> Kept<Round> {
+    pub(crate) fn rounds(&self) -> Kept<InferenceRequest> {
         Arc::clone(&self.rounds)
     }
 
-    pub(crate) fn handed(&self) -> Kept<(Round, bool)> {
+    pub(crate) fn handed(&self) -> Kept<bool> {
         Arc::clone(&self.handed)
-    }
-
-    pub(crate) fn asked(&self) -> Kept<(String, Round, CompletionOptions, Vec<String>)> {
-        Arc::clone(&self.asked)
     }
 
     pub(crate) fn listings(&self) -> Arc<AtomicUsize> {
@@ -127,39 +120,34 @@ impl InferenceBroker for ScriptedBroker {
         !self.pieces.is_empty()
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        options: CompletionOptions,
-        round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        self.rounds.lock().unwrap().push(round);
-        self.handed
-            .lock()
-            .unwrap()
-            .push((round, on_piece.is_some()));
-        let last = messages
-            .last()
-            .map(|m| m.content().to_owned())
-            .unwrap_or_default();
-        let advertised = tools
-            .iter()
-            .map(|t| t.effective_wire_name().into_owned())
-            .collect();
-        self.asked
-            .lock()
-            .unwrap()
-            .push((last, round, options, advertised));
-        let answer = (self.script)(round, messages);
-        let emission = on_piece.map(|sink| (sink, self.pieces.clone()));
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        let index = {
+            let mut rounds = self.rounds.lock().unwrap();
+            let index = rounds.len();
+            rounds.push(request.clone());
+            index
+        };
+        self.handed.lock().unwrap().push(on_event.is_some());
+        let answer = (self.script)(index, request.messages());
+        let emission = on_event.map(|sink| (sink, self.pieces.clone()));
         Box::pin(async move {
             if let Some((sink, pieces)) = emission {
-                for piece in pieces {
-                    sink(piece);
+                sink(InferenceEvent::MessageStart {
+                    index: 0,
+                    role: Role::Assistant,
+                });
+                for (index, piece) in pieces.into_iter().enumerate() {
+                    let at = BlockIndex {
+                        message: 0,
+                        block: u32::try_from(index).unwrap(),
+                    };
+                    sink(InferenceEvent::BlockDelta { at, piece });
                 }
+                sink(InferenceEvent::MessageEnd { index: 0 });
             }
             answer.await
         })
@@ -191,18 +179,22 @@ fn catalog_after(first: &str) -> ModelCatalog {
     .expect("two models of two ids are a valid catalog")
 }
 
-pub(crate) fn reply(text: impl Into<String>) -> Result<Box<Completion>, Error> {
-    Completion::from_result(CompletionResult::Text(text.into()), MODEL).map(Box::new)
+pub(crate) fn reply(text: impl Into<String>) -> Result<InferenceResponse, Error> {
+    InferenceResponse::text(MODEL, text)
+}
+
+pub(crate) fn recorded_reply(text: &str) -> Value {
+    EffectAnswer::Chat(Ok(Box::new(reply(text).expect("valid scripted reply")))).record()
 }
 
 pub(crate) fn calls_hold_once() -> ScriptedBroker {
-    ScriptedBroker::new(|round, _messages| {
+    ScriptedBroker::new(|index, _messages| {
         Box::pin(async move {
-            if round.id.get() > 0 {
+            if index > 0 {
                 return reply("done");
             }
             let call = ToolCall::from_parts("call-1", "harness_hold", json!({}))?;
-            Completion::from_result(CompletionResult::ToolCalls(vec![call]), MODEL).map(Box::new)
+            InferenceResponse::tool_calls(MODEL, vec![call])
         })
     })
 }

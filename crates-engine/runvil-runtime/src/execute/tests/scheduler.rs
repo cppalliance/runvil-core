@@ -86,7 +86,7 @@ pub(super) fn issued_prompts(rig: &RigTrace) -> Vec<String> {
         .iter()
         .filter_map(|record| match record {
             EffectRecord::Chat { messages, .. } => {
-                messages[0]["content"].as_str().map(str::to_owned)
+                messages[0]["blocks"][0]["text"].as_str().map(str::to_owned)
             }
             _ => None,
         })

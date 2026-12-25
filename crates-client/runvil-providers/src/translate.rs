@@ -1,244 +1,317 @@
-//! Shared provider translation trait, streaming chunk builders, and SSE stream
-//! driver.
+//! Portable turn boundary and bounded native stream driver.
 
-pub(crate) use crate::sse::SseEvent;
-use crate::sse::{SseReader, written};
-use runvil_types::Error;
-use serde_json::{Map, Value, json};
-use std::fmt;
+use crate::sse::{SseEvent, SseReader};
+use crate::{Dialect, anthropic, gemini, openai, replay};
+use runvil_types::{
+    Block, BlockIndex, BlockKind, BlockType, CallMetrics, Delta, Error, ErrorCode, ErrorFact,
+    InferenceEvent, InferenceRequest, InferenceResponse, Message, Role, StopReason, Usage,
+    classify_http_failure, escape_controls, with_fact,
+};
+use serde_json::Value;
 
-/// Minimum UTF-8 byte length (~1,024 tokens) before shaping outbound provider
-/// requests for KV prefix caching while leaving smaller payloads unchanged.
-pub(crate) const CACHE_CHECKPOINT_MIN_BYTES: usize = 4_096;
+pub(crate) const CACHE_CHECKPOINT_MIN_BYTES: usize = 4096;
 
-/// One provider's translation: its non-streaming reply converter and its
-/// streaming event translator.
-pub trait Provider: Send + fmt::Debug + 'static {
-    /// Starts a streaming translator for the public model `model` at `created`
-    /// (Unix seconds); `usage` when the chat asked for the usage chunk.
-    fn start(model: &str, created: u64, usage: bool) -> Self;
-    /// Translates the provider's non-streaming `answer` into an OpenAI chat
-    /// completion.
-    fn reply(answer: &Value, model: &str, created: u64) -> Value;
-    /// Translates one upstream SSE event into zero or more OpenAI SSE event
-    /// strings.
-    fn event(&mut self, event: &SseEvent) -> Vec<String>;
-    /// Flushes the stream's closing chunks (`finish_reason`, optional `usage`,
-    /// and `data: [DONE]`).
-    fn end(&mut self) -> Vec<String>;
-    /// Whether the stream has already emitted its closing or error event.
-    fn finished(&self) -> bool;
+/// Builds a streaming provider request. Gemini selects streaming in its URL.
+///
+/// ```text
+/// use runvil_providers::{Dialect, encode_request};
+/// use runvil_types::{Error, InferenceOptions, InferenceRequest, Message, ModelId};
+///
+/// let request = InferenceRequest::new(
+///     ModelId::new("openai", "gpt-4o")?,
+///     vec![Message::system("Be brief."), Message::user("What is a byte?")],
+///     vec![],
+///     InferenceOptions::default(),
+/// )?;
+/// let body = encode_request(Dialect::OpenAi, &request)?;
+/// assert_eq!(body["messages"][1]["content"], "What is a byte?");
+/// ```
+///
+/// # Errors
+/// Rejects options and history the target cannot represent, including unknown,
+/// misplaced, foreign or oversized private replay payloads.
+pub fn encode_request(dialect: Dialect, request: &InferenceRequest) -> Result<Value, Error> {
+    for item in request.messages() {
+        if item.replay.is_some() {
+            return Err(Error::invalid_request("unsupported message replay format"));
+        }
+        for block in &item.blocks {
+            replay::validate(dialect, item.role, block)?;
+        }
+    }
+    match dialect {
+        Dialect::Anthropic => anthropic::request(request),
+        Dialect::Gemini => gemini::request(request),
+        Dialect::OpenAi => openai::request(request),
+    }
 }
 
-/// Pairs an SSE stream reader with a [`Provider`] stream translator (S-16.17,
-/// S-16.20, S-16.23); all fields are private.
+pub(crate) fn inline_data(url: &str) -> Result<Option<(&str, &str)>, Error> {
+    url.strip_prefix("data:")
+        .map(|data| {
+            data.split_once(";base64,")
+                .filter(|(mime, bytes)| !mime.is_empty() && !bytes.is_empty())
+                .ok_or_else(|| {
+                    Error::invalid_request("inline media requires a MIME type and base64 data")
+                })
+        })
+        .transpose()
+}
+
+/// Decodes one buffered Anthropic Messages or Gemini response.
+///
+/// # Errors
+/// Rejects an unsupported dialect, provider errors, incomplete replies and
+/// malformed output using the same rules as [`NativeStream`].
+pub fn decode_reply(
+    dialect: Dialect,
+    model: &str,
+    body: &Value,
+) -> Result<InferenceResponse, Error> {
+    let mut stream = NativeStream::new(dialect, model)?;
+    check_error(body)?;
+    match &mut stream.decoder {
+        Decoder::Anthropic(state) => state.buffered(body, &mut stream.turn)?,
+        Decoder::Gemini(state) => state.event(body, &mut stream.turn, &mut Vec::new())?,
+    }
+    stream.finish()
+}
+
 #[derive(Debug)]
-pub struct ProviderStream<P> {
-    reader: SseReader,
-    translator: P,
+enum Decoder {
+    Anthropic(anthropic::Decoder),
+    Gemini(gemini::Decoder),
 }
 
-impl<P: Provider> ProviderStream<P> {
-    /// Creates a new [`ProviderStream`] starting `P` for `model`, `created`, and
-    /// `usage`.
-    #[must_use]
-    pub fn start(model: &str, created: u64, usage: bool) -> Self {
-        Self {
+/// A single native SSE response. A failed stream stays failed, including
+/// when the caller attempts to finish it after a preview.
+#[derive(Debug)]
+pub struct NativeStream {
+    reader: SseReader,
+    decoder: Decoder,
+    turn: Turn,
+    model: String,
+    failed: Option<Error>,
+}
+
+impl NativeStream {
+    /// Starts an Anthropic Messages or Gemini decoder.
+    ///
+    /// # Errors
+    /// Rejects Chat Completions and invalid model names.
+    pub fn new(dialect: Dialect, model: &str) -> Result<Self, Error> {
+        if model.trim().is_empty() || model.chars().any(char::is_control) {
+            return Err(Error::invalid_request("expected a valid model name"));
+        }
+        let decoder = match dialect {
+            Dialect::Anthropic => Decoder::Anthropic(anthropic::Decoder::default()),
+            Dialect::Gemini => Decoder::Gemini(gemini::Decoder::default()),
+            Dialect::OpenAi => return Err(Error::invalid_request("expected Anthropic or Gemini")),
+        };
+        Ok(Self {
             reader: SseReader::new(),
-            translator: P::start(model, created, usage),
-        }
+            decoder,
+            turn: Turn::default(),
+            model: model.into(),
+            failed: None,
+        })
     }
 
-    /// Feeds raw upstream `bytes`, returning `(spoke, chunks)` where `spoke` is
-    /// `true` if at least one whole event carrying `data:` arrived (the first
-    /// word, S-8.5, D-129).
+    /// Accepts arbitrarily chunked SSE bytes and returns indexed previews.
     ///
     /// # Errors
-    /// Returns [`Error`] with [`runvil_types::ErrorCode::MalformedResponse`]
-    /// if an upstream SSE frame exceeds the reader's buffer cap.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<(bool, Vec<String>), Error> {
-        let events = self.reader.push(bytes)?;
-        let mut sent = Vec::new();
-        for event in &events {
-            sent.extend(self.translator.event(event));
+    /// Reports oversized frames, provider failures and invalid events.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<InferenceEvent>, Error> {
+        if let Some(error) = &self.failed {
+            return Err(error.clone());
         }
-        let spoke = events.iter().any(|event| event.data.is_some());
-        Ok((spoke, sent))
+        self.reader
+            .push(bytes)
+            .and_then(|events| self.read(events))
+            .inspect_err(|error| {
+                self.failed = Some(error.clone());
+            })
     }
 
-    /// Flushes any trailing buffered event at upstream EOF, followed by the
-    /// translator's closing chunks.
-    ///
-    /// # Errors
-    /// Returns [`Error`] with [`runvil_types::ErrorCode::MalformedResponse`]
-    /// if flushing exceeds the reader's buffer cap.
-    pub fn end(&mut self) -> Result<Vec<String>, Error> {
-        let mut sent = Vec::new();
-        for event in self.reader.finish()? {
-            sent.extend(self.translator.event(&event));
+    fn read(&mut self, events: Vec<SseEvent>) -> Result<Vec<InferenceEvent>, Error> {
+        let mut previews = Vec::new();
+        for event in events {
+            let Some(raw) = event.data else {
+                if event.name.as_deref() == Some("error") {
+                    return Err(Error::malformed("provider error event missing data"));
+                }
+                continue;
+            };
+            let data: Value = serde_json::from_str(&raw)
+                .map_err(|e| Error::malformed("invalid native SSE JSON").with_cause(&e))?;
+            check_error(&data)?;
+            if event.name.as_deref() == Some("error") {
+                return Err(provider_error(&data));
+            }
+            match &mut self.decoder {
+                Decoder::Anthropic(state) => {
+                    state.event(event.name.as_deref(), &data, &mut self.turn, &mut previews)?;
+                }
+                Decoder::Gemini(state) => state.event(&data, &mut self.turn, &mut previews)?,
+            }
         }
-        sent.extend(self.translator.end());
-        Ok(sent)
+        Ok(previews)
     }
 
-    /// Whether the translated stream has finished.
+    /// Whether a terminal event or failure has arrived. Call [`Self::finish`]
+    /// to validate the entire batch before acting on it.
     #[must_use]
     pub fn finished(&self) -> bool {
-        self.translator.finished()
+        self.failed.is_some() || self.turn.stop.is_some()
+    }
+
+    /// Flushes a trailing frame, then validates and returns the complete turn.
+    ///
+    /// # Errors
+    /// EOF alone never completes a turn. Rejects missing provider terminals,
+    /// duplicate ids, malformed output and interrupted call batches.
+    pub fn finish(mut self) -> Result<InferenceResponse, Error> {
+        if let Some(error) = self.failed.take() {
+            return Err(error);
+        }
+        let events = self.reader.finish()?;
+        self.read(events)?;
+        let stop = self.turn.stop.ok_or_else(|| {
+            Error::malformed("native stream ended before the provider terminal event")
+        })?;
+        if self.turn.blocks.is_empty() {
+            return Err(if stop == StopReason::ContentFilter {
+                Error::phrased(ErrorCode::Refused)
+            } else {
+                // A normal empty stop can finish a round after a tool result.
+                // Only the conversation owner knows whether a tool ran.
+                with_fact(
+                    Error::empty_reply(false),
+                    ErrorFact::FinishReason,
+                    stop.as_str(),
+                )
+            });
+        }
+        let output = vec![Message::new(Role::Assistant, self.turn.blocks)];
+        let mut response = InferenceResponse::new(self.model, output, stop)
+            .map_err(|e| Error::malformed(e.message))?;
+        if let Some(usage) = self.turn.usage {
+            response = response.with_metrics(CallMetrics::new().with_usage(Some(usage)));
+        }
+        Ok(response)
     }
 }
 
-/// A provider's error inside a translated stream, written out in the contract's
-/// shape: `message`, and the `type` and `code` of S-16.21's rule for
-/// the HTTP status `status` the error counts as.
-pub(crate) fn error_event(message: &str, status: u16) -> String {
-    let (kind, code) = match status {
-        429 => ("rate_limit_error", "upstream_rate_limited"),
-        401 | 403 => ("authentication_error", "upstream_client_error"),
-        400..=499 => ("invalid_request_error", "upstream_client_error"),
-        _ => ("server_error", "upstream_error"),
-    };
-    written(&json!({"error": {
-        "message": message,
-        "type": kind,
-        "code": code,
-    }}))
+#[derive(Debug, Default)]
+pub(crate) struct Turn {
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) stop: Option<StopReason>,
+    usage: Option<Usage>,
 }
 
-/// A provider's malformed payload or terminal malformed reason inside a
-/// translated stream, written out with code `"malformed_response"` so the
-/// downstream stream reader classifies it as `MalformedResponse`.
-pub(crate) fn malformed_event(message: &str) -> String {
-    written(&json!({"error": {
-        "message": message,
-        "type": "server_error",
-        "code": "malformed_response",
-    }}))
-}
+impl Turn {
+    pub(crate) fn start_block(
+        &mut self,
+        dialect: Dialect,
+        block: Block,
+        events: &mut Vec<InferenceEvent>,
+    ) -> Result<BlockIndex, Error> {
+        replay::validate(dialect, Role::Assistant, &block)
+            .map_err(|e| Error::malformed(e.message))?;
+        let at = index(self.blocks.len())?;
+        let kind = match &block.kind {
+            BlockKind::Text { .. } => BlockType::Text,
+            BlockKind::Image(_) => BlockType::Image,
+            BlockKind::Document(_) => BlockType::Document,
+            BlockKind::Reasoning { .. } => BlockType::Reasoning,
+            BlockKind::ToolCall(_) => BlockType::ToolCall,
+            BlockKind::ToolResult(_) => BlockType::ToolResult,
+            BlockKind::Refusal { .. } => BlockType::Refusal,
+            BlockKind::Opaque(_) => BlockType::Opaque,
+        };
+        events.push(InferenceEvent::BlockStart { at, kind });
+        match &block.kind {
+            BlockKind::Text { text, .. } | BlockKind::Refusal { text } if !text.is_empty() => {
+                events.push(InferenceEvent::BlockDelta {
+                    at,
+                    piece: Delta::Text(text.clone()),
+                });
+            }
+            BlockKind::Reasoning { text: Some(text) } if !text.is_empty() => {
+                events.push(InferenceEvent::BlockDelta {
+                    at,
+                    piece: Delta::Reasoning(text.clone()),
+                });
+            }
+            _ => {}
+        }
+        self.blocks.push(block);
+        Ok(at)
+    }
 
-/// `chat`'s `field`, unless missing or `null`.
-pub(crate) fn given<'a>(chat: &'a Map<String, Value>, field: &str) -> Option<&'a Value> {
-    chat.get(field).filter(|value| !value.is_null())
-}
-
-/// Whether the chat asks for the usage chunk
-/// (`stream_options.include_usage: true`, S-16.15, S-16.17, S-16.20).
-#[must_use]
-pub fn wants_usage(chat: &Map<String, Value>) -> bool {
-    chat.get("stream_options")
-        .and_then(|options| options.get("include_usage"))
-        == Some(&Value::Bool(true))
-}
-
-/// A system or tool turn's text: the string, or the `text` of each text part
-/// joined with a line break, other parts ignored.
-pub(crate) fn texts(content: Option<&Value>) -> String {
-    match content {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
+    pub(crate) fn usage(&mut self, usage: Usage, events: &mut Vec<InferenceEvent>) {
+        events.push(InferenceEvent::Usage(usage.clone()));
+        self.usage = Some(usage);
     }
 }
 
-/// The OpenAI `usage` for a provider's input and output token counts, a missing
-/// one being 0.
-pub(crate) fn usage(input: Option<u64>, output: Option<u64>) -> Value {
-    let (prompt, completion) = (input.unwrap_or(0), output.unwrap_or(0));
-    json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "total_tokens": prompt.saturating_add(completion),
+pub(crate) fn index(block: usize) -> Result<BlockIndex, Error> {
+    Ok(BlockIndex {
+        message: 0,
+        block: u32::try_from(block).map_err(|_| Error::malformed("too many output blocks"))?,
     })
 }
 
-/// One chunk of the stream `id`, made at `created` for the public model `model`,
-/// with `delta` and `finish`, written out.
-pub(crate) fn chunk(
-    id: &str,
-    created: u64,
-    model: &str,
-    delta: &Value,
-    finish: Option<&str>,
-) -> String {
-    written(&json!({
-        "id": id,
-        "object": "chat.completion.chunk",
-        "created": created,
-        "model": model,
-        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-    }))
+pub(crate) fn string<'a>(object: &'a Value, key: &str) -> Result<&'a str, Error> {
+    object[key]
+        .as_str()
+        .ok_or_else(|| Error::malformed(format!("expected string field {key}")))
 }
 
-/// The usage chunk of the stream `id`: no choices, and `usage`.
-pub(crate) fn usage_chunk(id: &str, created: u64, model: &str, usage: &Value) -> String {
-    written(&json!({
-        "id": id,
-        "object": "chat.completion.chunk",
-        "created": created,
-        "model": model,
-        "choices": [],
-        "usage": usage,
-    }))
-}
-
-/// A provider's `error` object inside a stream as one event in the contract's
-/// shape: its message (default `provider error`), and the type and
-/// code for its numeric `code`, else for its name: Anthropic's `type`, or
-/// Google's `status` (question 3's recommendation).
-pub(crate) fn stream_error(error: Option<&Value>) -> String {
-    let field = |name: &str| error.and_then(|e| e.get(name));
-    let message = field("message")
-        .and_then(Value::as_str)
-        .unwrap_or("provider error");
-    let status = match field("code").and_then(Value::as_u64) {
-        Some(code) => u16::try_from(code).unwrap_or(500),
-        None => match field("type")
-            .or_else(|| field("status"))
-            .and_then(Value::as_str)
-        {
-            Some("rate_limit_error" | "RESOURCE_EXHAUSTED") => 429,
-            Some("authentication_error" | "UNAUTHENTICATED") => 401,
-            Some("permission_error" | "PERMISSION_DENIED") => 403,
-            Some(
-                "invalid_request_error"
-                | "not_found_error"
-                | "request_too_large"
-                | "INVALID_ARGUMENT"
-                | "NOT_FOUND"
-                | "FAILED_PRECONDITION"
-                | "OUT_OF_RANGE",
-            ) => 400,
-            _ => 500,
-        },
-    };
-    error_event(message, status)
-}
-
-#[cfg(test)]
-pub(crate) const TEST_CREATED: u64 = 1_700_000_000;
-
-#[cfg(test)]
-pub(crate) fn read_sse_events(written: &[String]) -> Vec<Value> {
-    written
-        .iter()
-        .map(|text| {
-            let data = text
-                .strip_prefix("data: ")
-                .and_then(|rest| rest.strip_suffix("\n\n"))
-                .unwrap_or_else(|| panic!("not one data event: {text:?}"));
-            if data == "[DONE]" {
-                json!(data)
-            } else {
-                serde_json::from_str(data)
-                    .unwrap_or_else(|err| panic!("invalid JSON SSE payload `{data}`: {err}"))
-            }
+pub(crate) fn count(data: &Value, key: &str) -> Result<Option<u32>, Error> {
+    data.get(key)
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| Error::malformed(format!("invalid token count {key}")))
         })
-        .collect()
+        .transpose()
+}
+
+fn check_error(body: &Value) -> Result<(), Error> {
+    if !body.is_object() {
+        return Err(Error::malformed("expected native provider object"));
+    }
+    if let Some(error) = body.get("error") {
+        return Err(provider_error(error));
+    }
+    Ok(())
+}
+
+fn provider_error(error: &Value) -> Error {
+    let message = error["message"].as_str().unwrap_or("provider error");
+    let status = error["code"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .unwrap_or_else(
+            || match error["type"].as_str().or_else(|| error["status"].as_str()) {
+                Some("rate_limit_error" | "RESOURCE_EXHAUSTED") => 429,
+                Some("authentication_error" | "UNAUTHENTICATED") => 401,
+                Some("permission_error" | "PERMISSION_DENIED") => 403,
+                Some("overloaded_error" | "UNAVAILABLE") => 503,
+                Some(
+                    "invalid_request_error"
+                    | "not_found_error"
+                    | "request_too_large"
+                    | "INVALID_ARGUMENT"
+                    | "NOT_FOUND"
+                    | "FAILED_PRECONDITION"
+                    | "OUT_OF_RANGE",
+                ) => 400,
+                _ => 500,
+            },
+        );
+    classify_http_failure(status, message, &escape_controls(message, 1024), false)
 }
 
 #[cfg(test)]

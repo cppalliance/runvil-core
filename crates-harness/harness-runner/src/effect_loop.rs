@@ -147,9 +147,9 @@ use runvil_engine::{Run, Step, ToolId};
 use tracing::Instrument as _;
 
 use crate::harness::{RunReport, RunSetup};
-use crate::history::{LiveTarget, Replay};
+use crate::history::Replay;
 use crate::packs::RunPacks;
-use crate::performers::{PieceSink, panic_message};
+use crate::performers::{EventSink, InferenceEvent, InferenceRequest, panic_message};
 use crate::recorder::{
     Record, RecordKind, RunId, RunRecorder, StopAt, StopCheck, make_recorder_error, refused,
 };
@@ -1004,26 +1004,27 @@ impl Driver<'_> {
                 round,
                 ..
             } => {
-                let broker = Arc::clone(&self.setup.broker);
+                let source = self.setup.broker.clone();
                 let model = binding.id().clone();
-                let options = binding.completion_options();
                 // An Infer round uses only the finished reply, so it gets None.
-                let on_piece: Option<PieceSink> = match (&self.setup.streaming, round.origin) {
+                let on_event: Option<EventSink> = match (&self.setup.streaming, round.origin) {
                     (Some(host), ReplyOrigin::Chat) => {
-                        // The round's future is `'static`, so its callback owns a handle
-                        // to the Host's callback: one count for each round that streams.
                         let host = Arc::clone(host);
-                        Some(Arc::new(move |piece| host(round, piece)))
+                        Some(Arc::new(move |event: InferenceEvent| {
+                            if let Some(piece) = event.into_delta() {
+                                host(round, piece);
+                            }
+                        }))
                     }
                     _ => None,
                 };
+                // Dispatch polls this only after history releases and binds the round.
                 let round = async move {
-                    let completion = broker
-                        .chat(binding, messages, tools, options, round, on_piece)
-                        .await;
-                    EffectAnswer::Chat(completion)
+                    let request = InferenceRequest::from_binding(&binding, messages, &tools)?;
+                    let broker = source.resolve(request.model()).await?;
+                    broker.infer(request, on_event).await.map(Box::new)
                 };
-                (Target::Chat(model), Box::pin(round))
+                (Target::Chat(model), Box::pin(round.map(EffectAnswer::Chat)))
             }
             Effect::Render {
                 entry,
@@ -1031,7 +1032,7 @@ impl Driver<'_> {
                 offered,
             } => {
                 if matches!(dispatch.replay, Replay::Live)
-                    && let Some(services) = &self.setup.live_services
+                    && let Some(services) = self.setup.tool_services()
                 {
                     let packs = offered
                         .iter()
@@ -1298,7 +1299,10 @@ impl Dispatch {
         live: BoxFuture<'static, EffectAnswer>,
     ) -> BoxFuture<'static, EffectAnswer> {
         let history = setup.history.clone();
-        let services = setup.live_services.clone();
+        let services = match &target {
+            Target::Tool(..) => setup.tool_services().cloned(),
+            _ => None,
+        };
         if history.is_none() && services.is_none() {
             return live;
         }
@@ -1322,20 +1326,10 @@ impl Dispatch {
                     history.bind(model).await;
                 }
             }
-            if let Some(services) = services {
-                match &target {
-                    Target::Chat(model) => {
-                        if let Err(error) = services.prepare(LiveTarget::Model(model)).await {
-                            return EffectAnswer::Chat(Err(error));
-                        }
-                    }
-                    Target::Tool(tool, _) => {
-                        if let Err(error) = services.prepare(LiveTarget::Tool(tool)).await {
-                            return EffectAnswer::ToolCall(Err(error));
-                        }
-                    }
-                    Target::Other => {}
-                }
+            if let (Some(services), Target::Tool(tool, _)) = (services, &target)
+                && let Err(error) = services.prepare_tool(tool).await
+            {
+                return EffectAnswer::ToolCall(Err(error));
             }
             live.await
         })

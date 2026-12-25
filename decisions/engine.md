@@ -24,7 +24,7 @@ The seed is 32 bytes, and the Engine derives from it, with SHA-256, the nonce of
 
 ### Plugin code and wire code are outside the Engine
 
-The Engine receives each tool as a `ToolInfo`, each Pack prelude as Lua source, and each model reply as a `Completion`. `runvil-plugin`, the crate with the `Pack` trait, depends on Engine crates, and the Engine crates are independent of it. The Engine sees only a Pack's descriptors, preludes, and ids. A Pack whose tool calls the Harness performs is a catalog Pack in Engine code. The name leaves the Harness out, because Engine crates name the Harness only to assign it a responsibility.
+The Engine receives each tool as a `ToolInfo`, each Pack prelude as Lua source, and each model reply as an `InferenceResponse`. `runvil-plugin`, the crate with the `Pack` trait, depends on Engine crates, and the Engine crates are independent of it. The Engine sees only a Pack's descriptors, preludes, and ids. A Pack whose tool calls the Harness performs is a catalog Pack in Engine code. The name leaves the Harness out, because Engine crates name the Harness only to assign it a responsibility.
 
 The Harness's gateway client parses SSE streams and OpenAI bodies, because the Engine is neutral about the transport.
 
@@ -135,6 +135,8 @@ A main chain that waits on its inbox is a different case: `Run::step` returns `S
 For a loop round, `frozen_tools` describes the section entry's validated Static Set and Dynamic Set. A `models.infer` round omits it. This lets a caller compare the tool choices available to the prompt separately from the definitions advertised to the model and the provider's wire format.
 
 The request settings are in the binding only: a second copy in the effect could differ from the binding, and the effect's record would then describe a request that differs from the one sent.
+
+The caller answers with the complete validated turn or an error. Text, reasoning and tool calls can share a turn. The Engine needs their original order and replay data because the next request can depend on more than the text the caller displays.
 
 ### The Engine numbers the model rounds of a run from 0
 

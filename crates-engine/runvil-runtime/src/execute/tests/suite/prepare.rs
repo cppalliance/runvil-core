@@ -13,7 +13,7 @@ use runvil_engine_types::event::Event;
 use runvil_engine_types::models::{ModelId, ModelInfo, ModelRole, ThinkingMode};
 use runvil_prompt::Prompt;
 use runvil_prompt::test_support::parse_ok;
-use runvil_types::{Completion, CompletionResult, ModelBinding, Temperature};
+use runvil_types::{InferenceResponse, ModelBinding, Temperature};
 use runvil_vfs::VfsRef;
 
 use crate::execute::context::ChainState;
@@ -287,14 +287,14 @@ fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
     .run();
     assert_eq!(trace.text(), "a|b");
     assert_eq!(trace.reply_turns(), [1, 2]);
-    let thinking: Vec<Option<bool>> = gateway
+    let thinking: Vec<_> = gateway
         .requests()
         .iter()
-        .map(|body| body.options.thinking())
+        .map(|body| body.options.thinking)
         .collect();
     assert_eq!(
         thinking,
-        [Some(true), None],
+        [Some(runvil_types::Thinking::Enabled), None],
         "the strong round asks for thinking and the fast round does not"
     );
 }
@@ -399,14 +399,13 @@ fn a_strong_round_attributes_its_request_and_its_events_to_the_strong_model() {
         let Effect::Chat { binding, .. } = effect else {
             panic!("a model round, got {effect:?}");
         };
-        let requested_name = binding.completion_options().model().to_owned();
+        let requested_name = binding.id().name().to_owned();
         recorder
             .lock()
             .expect("the recorder is not poisoned")
             .push(requested_name.clone());
         let completion =
-            Completion::from_result(CompletionResult::Text("pong".to_owned()), requested_name)
-                .expect("a text completion builds");
+            InferenceResponse::text(requested_name, "pong").expect("a text completion builds");
         EffectAnswer::Chat(Ok(Box::new(completion)))
     })
     .run();
@@ -473,7 +472,7 @@ fn models_use_of_a_handle_applies_its_options_on_top_of_the_handles_model() {
     assert_eq!(
         gateway.requests()[0]
             .options
-            .temperature()
+            .temperature
             .map(Temperature::get),
         Some(0.2),
         "the temperature applies on top of the handle's own binding"

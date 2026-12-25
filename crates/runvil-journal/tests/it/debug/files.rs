@@ -4,19 +4,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use runvil::effect::Round;
 use runvil::harness::{
-    FindTextPrompt, InferenceBroker, LiveServices, LiveTarget, PieceSink, PromptSet, RecordKind,
+    EventSink, FindTextPrompt, InferenceBroker, LiveServices, PromptSet, RecordKind,
 };
 use runvil::model::{
-    Completion, CompletionOptions, CompletionResult, Message, ModelBinding, ModelCatalog, ModelId,
-    ModelRole, ToolCall,
+    Block, BlockKind, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId,
+    ModelRole, ProviderData, Role, StopReason, ToolCall,
 };
 use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, RenderContext, ToolContext};
 use runvil::vfs::{Op, Origin, VfsError, VfsOp, VfsOutcome, VfsRef};
 use runvil::{
-    BoxFuture, Error, Harness, Host, PromptFinder, RunReport, ToolId, ToolInfo, ToolOutput,
+    BoxFuture, Error, Harness, Host, PromptFinder, RunReport, RunSetup, ToolId, ToolInfo,
+    ToolOutput,
 };
 use runvil_journal::{ForkPoint, Journal, Launch, RunStatus, Session, StopCondition};
 use serde_json::{Value, json};
@@ -128,9 +128,29 @@ struct Services {
     calls: AtomicUsize,
     renders: AtomicUsize,
     refuse_render: bool,
+    broker: Arc<Broker>,
+    files: FileProbe,
+}
+
+#[derive(Default)]
+struct Broker {
     catalogs: AtomicUsize,
     models: Mutex<Vec<String>>,
-    files: FileProbe,
+}
+
+impl Services {
+    fn setup(self: &Arc<Self>, session: &Session) -> RunSetup {
+        if session.recorded_models().unwrap().is_some() {
+            session
+                .setup_deferred(self.clone(), Arc::new(FixedTimer))
+                .unwrap()
+        } else {
+            session
+                .setup(self.broker.clone(), Arc::new(FixedTimer))
+                .unwrap()
+                .live_services(self.clone())
+        }
+    }
 }
 
 impl LiveServices for Services {
@@ -144,11 +164,19 @@ impl LiveServices for Services {
         Ok(())
     }
 
-    fn prepare<'a>(&'a self, target: LiveTarget<'a>) -> BoxFuture<'a, Result<(), Error>> {
+    fn resolve_broker<'a>(
+        &'a self,
+        model: &'a ModelId,
+    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
         self.dispatches.fetch_add(1, Ordering::SeqCst);
-        if let LiveTarget::Tool(tool) = target {
-            assert_eq!(tool.to_string(), "blobs/change");
-        }
+        assert_eq!(model.server(), ModelId::GATEWAY);
+        let broker: Arc<dyn InferenceBroker> = self.broker.clone();
+        Box::pin(std::future::ready(Ok(broker)))
+    }
+
+    fn prepare_tool<'a>(&'a self, tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
+        self.dispatches.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(tool.to_string(), "blobs/change");
         Box::pin(async { Ok(()) })
     }
 }
@@ -177,11 +205,7 @@ async fn drive(session: &Session, files: VfsRef, calls: usize, operations: &[Op]
     let services = Arc::new(Services::default());
     let host = with_blobs(FindTextPrompt::new("archive.md", PROGRAM), &services);
     let prompt = host.parse("archive.md").unwrap();
-    let setup = session
-        .setup(services.clone(), Arc::new(FixedTimer))
-        .unwrap()
-        .live_services(services.clone())
-        .vfs(services.files.mount(files));
+    let setup = services.setup(session).vfs(services.files.mount(files));
     let report = timeout(
         Duration::from_secs(10),
         Harness::new(host, prompt, setup).run(),
@@ -190,10 +214,10 @@ async fn drive(session: &Session, files: VfsRef, calls: usize, operations: &[Op]
     .unwrap()
     .unwrap();
     assert_eq!(
-        services.catalogs.load(Ordering::SeqCst),
+        services.broker.catalogs.load(Ordering::SeqCst),
         usize::from(session.replayed_prefix_len() == 0)
     );
-    assert!(services.models.lock().unwrap().is_empty());
+    assert!(services.broker.models.lock().unwrap().is_empty());
     assert_eq!(services.renders.load(Ordering::SeqCst), 0);
     assert_eq!(services.dispatches.load(Ordering::SeqCst), calls);
     assert_eq!(services.calls.load(Ordering::SeqCst), calls);
@@ -340,7 +364,7 @@ return text
 const DRAFT: &str = "---\nname: draft\ndescription: Draft\nrunvil: 0\n---\n\n## Only\n\n```lua\nreturn 'draft'\n```\n";
 const SIGNATURE: &str = "c2lnbmVk";
 
-impl InferenceBroker for Services {
+impl InferenceBroker for Broker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::ready(two_models()))
@@ -350,39 +374,51 @@ impl InferenceBroker for Services {
         false
     }
 
-    fn chat(
+    fn infer(
         &self,
-        binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        _: CompletionOptions,
-        _: Round,
-        _: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        let model = binding.id().name().to_owned();
+        request: InferenceRequest,
+        _: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        let model = request.model().name().to_owned();
         self.models.lock().unwrap().push(model.clone());
         Box::pin(async move {
+            let messages = request.messages();
+            let tools = request.tools();
             let last = messages.last().unwrap().content();
-            let result = if model == OTHER_MODEL {
+            if model == OTHER_MODEL {
                 assert_eq!(tools.len(), 1);
-                let wire = tools[0].effective_wire_name();
+                let wire = tools[0].name.as_str();
                 assert_eq!(wire, "strong_change");
-                if let Some(calls) = messages.iter().find_map(|m| m.tool_calls.as_ref()) {
-                    assert_eq!(calls[0]["thought_signature"], SIGNATURE);
+                let signature = ProviderData {
+                    provider: "gemini".into(),
+                    format: "thought_signature.v1".into(),
+                    payload: json!(SIGNATURE),
+                };
+                if let Some(block) = messages
+                    .iter()
+                    .flat_map(|m| &m.blocks)
+                    .find(|block| matches!(block.kind, BlockKind::ToolCall(_)))
+                {
+                    assert_eq!(block.replay.as_ref(), Some(&signature));
                     assert_eq!(last, "[0, 254, 255, 0]");
-                    CompletionResult::Text("verified".into())
+                    InferenceResponse::text(model, "verified")
                 } else {
                     assert_eq!(last, "Append and read");
-                    let call = ToolCall::from_parts("signed-1", wire, json!({"phase":"prefix"}))?
-                        .with_thought_signature(SIGNATURE);
-                    CompletionResult::ToolCalls(vec![call])
+                    let call = ToolCall::from_parts("signed-1", wire, json!({"phase":"prefix"}))?;
+                    let output = Message::new(
+                        Role::Assistant,
+                        vec![
+                            Block::text("Checking the file."),
+                            Block::tool_call(call).with_replay(signature),
+                        ],
+                    );
+                    InferenceResponse::new(model, vec![output], StopReason::ToolCalls)
                 }
             } else {
                 assert_eq!(model, MODEL);
                 assert!(tools.is_empty());
-                CompletionResult::Text(last.to_owned())
-            };
-            Completion::from_result(result, model).map(Box::new)
+                InferenceResponse::text(model, last)
+            }
         })
     }
 }
@@ -395,10 +431,8 @@ async fn run_signed(session: &Session, sources: &Value, expected_models: &[&str]
     let services = Arc::new(Services::default());
     let host = with_blobs(Arc::new(finder), &services);
     let prompt = host.parse("archive.md").unwrap();
-    let mut setup = session
-        .setup(services.clone(), Arc::new(FixedTimer))
-        .unwrap()
-        .live_services(services.clone())
+    let mut setup = services
+        .setup(session)
         .vfs(services.files.mount(VfsRef::default()));
     let recording = session.replayed_prefix_len() == 0;
     if recording {
@@ -415,14 +449,14 @@ async fn run_signed(session: &Session, sources: &Value, expected_models: &[&str]
     .unwrap()
     .unwrap();
     assert!(report.result.is_ok(), "{:?}", report.result);
-    assert_eq!(*services.models.lock().unwrap(), expected_models);
+    assert_eq!(*services.broker.models.lock().unwrap(), expected_models);
     let fresh = usize::from(recording);
-    assert_eq!(services.catalogs.load(Ordering::SeqCst), fresh);
+    assert_eq!(services.broker.catalogs.load(Ordering::SeqCst), fresh);
     assert_eq!(services.renders.load(Ordering::SeqCst), fresh);
     assert_eq!(services.calls.load(Ordering::SeqCst), fresh);
     assert_eq!(
         services.dispatches.load(Ordering::SeqCst),
-        fresh + expected_models.len()
+        if recording { 1 } else { expected_models.len() }
     );
     services.files.assert_operations(if recording {
         &[Op::Read, Op::Write, Op::Append, Op::Read]
@@ -474,7 +508,7 @@ async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_
     assert!(rows.iter().any(|row| {
         row.answer
             .as_ref()
-            .and_then(|v| v.pointer("/Ok/tool_calls/0/thought_signature"))
+            .and_then(|v| v.pointer("/Ok/output/0/blocks/1/replay/payload"))
             == Some(&json!(SIGNATURE))
     }));
     assert_eq!(archive.outputs(id).await.unwrap().unwrap(), outputs);
@@ -562,10 +596,7 @@ async fn replay_skips_the_render_guard_but_a_new_render_requires_private_state()
     });
     let host = with_blobs(Arc::new(finder), &services);
     let prompt = host.parse("archive.md").unwrap();
-    let setup = fork
-        .setup(services.clone(), Arc::new(FixedTimer))
-        .unwrap()
-        .live_services(services.clone());
+    let setup = services.setup(&fork);
     let error = Harness::new(host, prompt, setup).run().await.unwrap_err();
     assert!(
         error.message.contains("missing private render state"),

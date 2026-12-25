@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use harness_runner::Harness;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
 use runvil_engine::Error;
-use runvil_engine::model::{Completion, CompletionResult, ToolCall};
+use runvil_engine::model::{InferenceResponse, ToolCall};
 use runvil_plugin::{
     BoxFuture, ErrorCode, ModelInfo, Pack, PackFactory, PackId, PackInfo, PackRegistry,
     RenderContext, ToolContext, ToolId, ToolInfo, ToolOutput,
@@ -310,9 +310,7 @@ fn calling(script: Vec<(&'static str, Vec<ToolCall>)>) -> ScriptedBroker {
             .map(|(_, calls)| calls.clone());
         Box::pin(async move {
             match calls {
-                Some(calls) => {
-                    Completion::from_result(CompletionResult::ToolCalls(calls), MODEL).map(Box::new)
-                }
+                Some(calls) => InferenceResponse::tool_calls(MODEL, calls),
                 None => reply("done"),
             }
         })

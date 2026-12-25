@@ -46,7 +46,7 @@ pub(crate) mod scenario_serial;
     not(test),
     expect(
         dead_code,
-        reason = "the reply builders and the request accessors are read only by the in-crate suites; the non-test `test-support` build compiles this module for the bench, which names only `ScriptedChat`, `ScriptedReply`, its variant fields, `repeating`, `complete_now`, `call_count`, `drive`, and `perform_locally`"
+        reason = "the reply builders and the request accessors are read only by the in-crate suites; the non-test `test-support` build compiles this module for the bench, which names only `ScriptedChat`, `ScriptedReply`, its variant fields, `repeating`, `infer_now`, `call_count`, `drive`, and `perform_locally`"
     )
 )]
 pub mod scripted_chat;

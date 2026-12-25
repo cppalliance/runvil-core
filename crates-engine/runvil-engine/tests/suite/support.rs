@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use runvil_engine::ErrorCode;
-use runvil_engine::model::{CompletionResult, ModelId, ModelInfo, ThinkingMode, ToolCall};
+use runvil_engine::model::{
+    Block, Message, ModelId, ModelInfo, Role, StopReason, ThinkingMode, ToolCall,
+};
 use runvil_engine::vfs::VfsOp;
 use runvil_engine::{ToolId, ToolInfo, ToolOutput};
 use serde_json::Value;
@@ -109,18 +111,21 @@ fn push_trimmed(source: &mut String, text: &str) {
 }
 
 pub(super) enum Reply {
-    Completion(CompletionResult),
+    Output(Vec<Message>, StopReason),
     Failure(runvil_engine::Error),
 }
 
 pub(super) fn text(reply: &str) -> Reply {
-    Reply::Completion(CompletionResult::Text(reply.to_owned()))
+    Reply::Output(vec![Message::assistant(reply)], StopReason::Stop)
 }
 
 /// A scripted reply that calls the tool whose wire name is `name`.
 pub(super) fn calls(name: &str, args: Value) -> TestResult<Reply> {
     let call = ToolCall::from_parts("call_1", name, args)?;
-    Ok(Reply::Completion(CompletionResult::ToolCalls(vec![call])))
+    Ok(Reply::Output(
+        vec![Message::new(Role::Assistant, vec![Block::tool_call(call)])],
+        StopReason::ToolCalls,
+    ))
 }
 
 pub(super) fn fail(code: ErrorCode) -> Reply {

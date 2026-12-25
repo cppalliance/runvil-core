@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use harness_runner::performers::Timer;
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
 use harness_runner::{Harness, Host, RunReport, RunSetup};
-use runvil_engine::model::{Completion, CompletionResult, ToolCall};
+use runvil_engine::model::{InferenceResponse, ToolCall};
 use runvil_engine::vfs::{Origin, VfsRef};
 use runvil_engine::{Error, ErrorCode, ErrorFact, RunLimits, RunSeed, Timestamp};
 use runvil_plugin::{
@@ -364,16 +364,14 @@ const LOOPS_ON_ECHO: &str = "---\nname: loops\ndescription: d\nrunvil: 0\n\
 
 #[tokio::test]
 async fn the_setups_limits_reach_the_run() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let broker = ScriptedBroker::new(move |_round, _messages| {
-        let call = calls.fetch_add(1, Ordering::SeqCst);
+    let broker = ScriptedBroker::new(|call, _messages| {
         Box::pin(async move {
             let echo = ToolCall::from_parts(
                 format!("call_{call}"),
                 "tools_echo",
                 json!({ "value": "hi" }),
             )?;
-            Completion::from_result(CompletionResult::ToolCalls(vec![echo]), MODEL).map(Box::new)
+            InferenceResponse::tool_calls(MODEL, vec![echo])
         })
     });
     let rounds = broker.rounds();

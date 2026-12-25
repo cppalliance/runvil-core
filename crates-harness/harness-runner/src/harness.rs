@@ -18,12 +18,12 @@ use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ModelRole};
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, Run, RunLimits, RunParams, RunSeed};
 
-use crate::RunModels;
 use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
 use crate::host::Host;
 use crate::packs::RunPacks;
 use crate::performers::{Delta, InferenceBroker, Timer, panic_message};
 use crate::recorder::{RunId, RunMeta, RunRecorder, StopAt};
+use crate::{LiveServices, RunModels};
 
 /// The tool calls a run has in flight at once unless its setup says
 /// otherwise.
@@ -55,6 +55,34 @@ const DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturat
 /// the round `Dropped`.
 pub type HostSink = Arc<dyn Fn(Round, Delta) + Send + Sync>;
 
+/// How the Harness obtains a broker for a live model round.
+#[derive(Clone)]
+pub enum BrokerSource {
+    /// A configured broker, also used to discover models on fresh runs.
+    Ready(Arc<dyn InferenceBroker>),
+    /// Resolve the exact model from the saved catalog at live dispatch.
+    /// These services also prepare live tools and renders by default.
+    Deferred(Arc<dyn LiveServices>),
+}
+
+impl fmt::Debug for BrokerSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ready(_) => "Ready",
+            Self::Deferred(_) => "Deferred",
+        })
+    }
+}
+
+impl BrokerSource {
+    pub(crate) async fn resolve(self, model: &ModelId) -> Result<Arc<dyn InferenceBroker>, Error> {
+        match self {
+            Self::Ready(broker) => Ok(broker),
+            Self::Deferred(services) => services.resolve_broker(model).await,
+        }
+    }
+}
+
 /// Everything one run gets on top of its Host. The launcher builds one
 /// per run, and the Harness reads each field once and keeps it for the
 /// run.
@@ -63,10 +91,10 @@ pub struct RunSetup {
     pub recorder: Arc<dyn RunRecorder>,
     /// Optional startup and effect history paired with this run's recorder.
     pub history: Option<Arc<dyn crate::RunHistory>>,
-    /// Host services initialized on demand for live work.
-    pub live_services: Option<Arc<dyn crate::LiveServices>>,
-    /// Lists the models and performs model rounds.
-    pub broker: Arc<dyn InferenceBroker>,
+    /// Optional tool and render hooks overriding the broker source's defaults.
+    pub live_services: Option<Arc<dyn LiveServices>>,
+    /// Supplies the broker for live model rounds.
+    pub broker: BrokerSource,
     /// Stamps the run's start and performs the run's `Timer` effects.
     pub timer: Arc<dyn Timer>,
     /// The filesystem the run's tool calls work in. No store of the run is
@@ -137,6 +165,21 @@ impl RunSetup {
         timer: Arc<dyn Timer>,
     ) -> RunSetup {
         let selection = broker.model_selection();
+        let mut setup = Self::restored(recorder, BrokerSource::Ready(broker), timer);
+        setup.selected_model = selection.selected_model;
+        setup.role_models = selection.role_models;
+        setup
+    }
+
+    /// A setup whose [`RunSetup::history`] restores the model selection.
+    /// Both selection fields start empty so only explicit overrides reach
+    /// history. A deferred source requires a saved catalog and role map.
+    #[must_use]
+    pub fn restored(
+        recorder: Arc<dyn RunRecorder>,
+        broker: BrokerSource,
+        timer: Arc<dyn Timer>,
+    ) -> RunSetup {
         RunSetup {
             recorder,
             history: None,
@@ -145,8 +188,8 @@ impl RunSetup {
             timer,
             vfs: VfsRef::default(),
             resources: None,
-            selected_model: selection.selected_model,
-            role_models: selection.role_models,
+            selected_model: None,
+            role_models: BTreeMap::new(),
             args: "{}".to_owned(),
             limits: RunLimits::default(),
             max_tool_calls_in_flight: DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT,
@@ -165,12 +208,19 @@ impl RunSetup {
         self
     }
 
-    /// Defers the Host's service setup until live work needs it. Resource
-    /// readers can share the initialized values with these services.
+    /// Sets live tool and render hooks independently of broker resolution.
+    /// Resource readers can share the initialized values with these services.
     #[must_use]
-    pub fn live_services(mut self, services: Arc<dyn crate::LiveServices>) -> Self {
+    pub fn live_services(mut self, services: Arc<dyn LiveServices>) -> Self {
         self.live_services = Some(services);
         self
+    }
+
+    pub(crate) fn tool_services(&self) -> Option<&Arc<dyn LiveServices>> {
+        self.live_services.as_ref().or(match &self.broker {
+            BrokerSource::Ready(_) => None,
+            BrokerSource::Deferred(services) => Some(services),
+        })
     }
 
     /// Replaces the Host's resources for this execution, even when empty.
@@ -266,12 +316,12 @@ impl RunSetup {
 }
 
 impl fmt::Debug for RunSetup {
-    /// Shows every field but the recorder, the broker, and the timer. The
-    /// streaming callback shows as whether it is set.
+    /// Shows the broker source and whether the optional hooks are set.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunSetup")
             .field("history", &self.history.is_some())
-            .field("live_services", &self.live_services.is_some())
+            .field("broker", &self.broker)
+            .field("live_services", &self.tool_services().is_some())
             .field("vfs", &self.vfs)
             .field("resources", &self.resources)
             .field("selected_model", &self.selected_model)
@@ -375,8 +425,8 @@ impl Harness {
     /// runs a prompt again clones the handle and parses nothing.
     ///
     /// The run is recorded through `setup.recorder`. A history can restore
-    /// its start, models and answers. Live runs use `setup.broker` for
-    /// models and replies and `setup.timer` for time. The run uses
+    /// its start, models and answers. Live rounds obtain their broker
+    /// from `setup.broker`. The run uses `setup.timer` for time and
     /// `setup.limits`. It makes its own instance of each Pack of
     /// `host` that the prompt picks, and its tool calls go to those
     /// instances, which drop when the run ends; when `setup.has_user` is
@@ -476,10 +526,17 @@ impl Harness {
         let models = if let Some(models) = restored {
             models
         } else {
+            let BrokerSource::Ready(broker) = &setup.broker else {
+                return finish(Error::from_text(
+                    ErrorCode::RequirementsUnmet,
+                    "model discovery requires a ready broker; deferred setup requires a saved catalog",
+                ))
+                .await;
+            };
             let resolving = pin!(resolve_run_models(
                 setup.selected_model.as_ref(),
                 &setup.role_models,
-                &*setup.broker
+                broker.as_ref()
             ));
             match select(control.cancel.canceled(), resolving).await {
                 Either::Left(((), _)) => return finish(Error::canceled()).await,

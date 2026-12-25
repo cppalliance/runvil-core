@@ -46,7 +46,7 @@ fn models_get_returns_a_handle_without_changing_the_section_model() {
         .last_request()
         .expect("complete must reach the gateway");
     assert_eq!(
-        body.options.model(),
+        body.model.name(),
         "main-model",
         "models.get must not change the section's model"
     );
@@ -76,7 +76,7 @@ fn models_infer_uses_the_section_model_without_touching_reply() {
     let body = gateway
         .last_request()
         .expect("complete must reach the gateway");
-    assert_eq!(body.options.model(), "claude-sonnet-4-6");
+    assert_eq!(body.model.name(), "claude-sonnet-4-6");
     assert!(
         body.tools.is_empty(),
         "models.infer advertises no tools: {body:?}"
@@ -99,7 +99,7 @@ fn handle_infer_uses_that_model_regardless_of_the_section_model() {
         .last_request()
         .expect("complete must reach the gateway");
     assert_eq!(
-        body.options.model(),
+        body.model.name(),
         "strong-model",
         "models.infer on a handle must use the handle's model, not the section default"
     );
@@ -129,12 +129,12 @@ fn models_use_reselection_steers_the_next_round() {
         "both infer rounds must reach the gateway"
     );
     assert_eq!(
-        requests[0].options.model(),
+        requests[0].model.name(),
         "main-model",
         "the first round uses the initial selection"
     );
     assert_eq!(
-        requests[1].options.model(),
+        requests[1].model.name(),
         "strong-model",
         "the second round uses the re-selected model"
     );

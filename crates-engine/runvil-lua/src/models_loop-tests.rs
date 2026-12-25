@@ -347,9 +347,12 @@ fn envelope_failure_keeps_an_error_table_and_wraps_anything_else() {
 fn a_chat_answer_resumes_as_a_chat_result_userdata_the_step_takes_whole() {
     let lua = Lua::new();
     let served = ChatResult {
-        outcome: ChatOutcome::ToolCalls(vec![
-            echo_call("c1").with_thought_signature(Some("c2lnXzE=".to_owned())),
-        ]),
+        outcome: ChatOutcome::Reply(Box::new(
+            serde_json::from_str::<runvil_types::InferenceResponse>(include_str!(
+                "../../../crates/runvil-types/tests/fixtures/signed-turn.json"
+            ))
+            .expect("valid signed turn"),
+        )),
         finish_reason: Some("tool_calls".to_owned()),
         ..round()
     };

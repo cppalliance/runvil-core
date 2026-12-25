@@ -296,11 +296,9 @@ fn a_return_to_the_first_model_uses_the_estimate() {
 }
 
 #[test]
-fn a_coalesced_author_assistant_message_invalidates_the_anchor() {
-    // Round 1 reports a tiny anchor (15 tokens) on a short reply. Appending a
-    // large author assistant record coalesces into that reply slot on
-    // projection; the anchor must not treat the modified slot as its measured
-    // reply and skip the 5000-token body.
+fn an_author_assistant_message_after_the_measured_reply_counts_in_full() {
+    // Round 1 reports a tiny anchor (15 tokens) on a short reply. The
+    // additional assistant record is a 5000-token suffix of that reply.
     let section = "messages:user('hi')\n\
          models.loop()\n\
          messages:assistant(string.rep('x', 20000))\n\

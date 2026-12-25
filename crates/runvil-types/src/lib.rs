@@ -1,5 +1,41 @@
-//! Shared model, error, metrics, and broker vocabulary for chat-completions
-//! clients and Hosts.
+//! Shared vocabulary for one model turn, from request to replay.
+//!
+//! Start with [`InferenceRequest::prompt`] for a text prompt. Read the
+//! finished answer even if you also display previews from an [`EventSink`].
+//!
+//! ```text
+//! use runvil_types::{Error, InferenceBroker, InferenceRequest, ModelId};
+//!
+//! async fn ask(broker: &dyn InferenceBroker, model: ModelId) -> Result<String, Error> {
+//!     let request = InferenceRequest::prompt(model, "Which version do we ship?");
+//!     Ok(broker.infer(request, None).await?.visible_text())
+//! }
+//! ```
+//!
+//! For tools, authorize each pending call locally. Append the entire exchange,
+//! including signed blocks and errors, before submitting the next round.
+//!
+//! ```text
+//! use runvil_types::{Error, InferenceBroker, InferenceRequest, Message, ModelId,
+//!                    ToolCall, ToolDefinition, ToolResult};
+//!
+//! async fn follow_up(
+//!     broker: &dyn InferenceBroker, model: ModelId, tools: Vec<ToolDefinition>,
+//!     run_local: impl Fn(&ToolCall) -> Result<ToolResult, Error>,
+//! ) -> Result<String, Error> {
+//!     let mut history = vec![Message::user("Check VERSION.")];
+//!     let request = InferenceRequest::new(model.clone(), history.clone(), tools.clone(), Default::default())?;
+//!     let reply = broker.infer(request, None).await?;
+//!     let calls = reply.pending_calls();
+//!     if calls.is_empty() {
+//!         return Ok(reply.visible_text());
+//!     }
+//!     let results = calls.into_iter().map(run_local).collect::<Result<Vec<_>, _>>()?;
+//!     history.extend(reply.exchange(results)?);
+//!     let next = InferenceRequest::new(model, history, tools, Default::default())?;
+//!     Ok(broker.infer(next, None).await?.visible_text())
+//! }
+//! ```
 //!
 //! [`Error`], [`ErrorCode`], [`ErrorFact`], and [`SourceLoc`] form the
 //! universal failure record. [`make_classify_http_failure_error`],
@@ -10,13 +46,12 @@
 //! [`ModelId`], [`ModelInfo`], [`ModelKind`], [`ModelCatalog`], [`ModelRole`],
 //! and [`ThinkingMode`] describe catalogued models. [`ToolInfo`] describes
 //! callable tools, prompt contracts, and function schemas. [`Message`],
-//! [`Role`], [`Temperature`], [`ModelInvocation`], [`CompletionOptions`],
-//! [`ModelBinding`], [`ModelSet`], and [`build_request_body`] shape
-//! chat-completions requests. [`Completion`], [`CompletionResult`], [`ToolCall`], [`ToolArguments`], [`ArgumentNames`],
-//! [`RawExchange`], and [`Delta`] represent decoded model replies.
+//! [`Role`], [`Temperature`], [`ModelInvocation`], [`InferenceOptions`],
+//! [`ModelBinding`], and [`ModelSet`] shape requests. [`InferenceResponse`]
+//! preserves ordered output and exposes the work a caller may dispatch.
 //! [`CallMetrics`], [`Usage`], [`LlamaTimings`], [`VllmMetrics`], and
 //! [`ClientTiming`] record per-call measurements. [`InferenceBroker`],
-//! [`ModelSelection`], [`OfflineBroker`], [`PieceSink`], [`Round`],
+//! [`ModelSelection`], [`OfflineBroker`], [`EventSink`], [`Round`],
 //! [`RoundId`], [`ReplyOrigin`], and [`BoxFuture`] define the async inference seam.
 //!
 //! ## Invariants
@@ -24,24 +59,26 @@
 //! - Every failure is an [`Error`] with an [`ErrorCode`]. Model-facing wording
 //!   lives in [`Error::prose`] and never includes raw provider error bodies;
 //!   bounded, control-escaped provider text goes in [`Error::message`] only.
-//! - [`build_request_body`] is the single builder for streaming
-//!   chat-completions request JSON, and [`Temperature`] guarantees finite
-//!   sampling temperatures in `[0.0, 2.0]`.
-//! - [`ToolCall::from_parts`] and [`Completion::from_result`] validate
-//!   non-blank identifiers, object arguments, non-empty tool-call batches, and
-//!   unique tool-call ids within a turn.
+//! - [`InferenceRequest`] selects one model. Its wire name is the public
+//!   selector. The caller resolves it to a local [`ModelId`].
+//! - [`InferenceResponse`] checks calls across all output items. Only its
+//!   finished client calls are actionable. [`InferenceResponse::exchange`]
+//!   pairs them with exactly one result each, preserving original ids.
+//! - Wire decoding uses the same checks as construction. Translators check
+//!   the format, size, and compatibility of provider-specific replay data.
 
 mod broker;
 mod catalog;
 mod error;
+mod event;
+mod message;
 mod metrics;
 mod reply;
 mod request;
 mod tool;
 
 pub use crate::broker::{
-    BoxFuture, InferenceBroker, ModelSelection, OfflineBroker, PieceSink, ReplyOrigin, Round,
-    RoundId,
+    BoxFuture, InferenceBroker, ModelSelection, OfflineBroker, ReplyOrigin, Round, RoundId,
 };
 pub use crate::catalog::{ModelCatalog, ModelId, ModelInfo, ModelKind, ModelRole, ThinkingMode};
 pub use crate::error::{
@@ -49,12 +86,17 @@ pub use crate::error::{
     make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
     make_failure_error, make_invalid_parts_error, phrase, place, with_fact,
 };
+pub use crate::event::{BlockIndex, BlockType, Delta, EventSink, InferenceEvent};
+pub use crate::message::{
+    Block, BlockKind, Citation, Document, Executor, Image, Message, ProviderData, ResultPart,
+    ToolResult,
+};
 pub use crate::metrics::{CallMetrics, ClientTiming, LlamaTimings, Usage, VllmMetrics};
 pub use crate::reply::{
-    ArgumentNames, Completion, CompletionResult, Delta, RawExchange, ToolArguments, ToolCall,
+    ArgumentNames, InferenceResponse, RawExchange, StopReason, ToolArguments, ToolCall,
 };
 pub use crate::request::{
-    CompletionOptions, Message, ModelBinding, ModelInvocation, ModelSet, Role, Temperature,
-    build_request_body, is_alias, validate_tool_schema,
+    InferenceOptions, InferenceRequest, ModelBinding, ModelInvocation, ModelSet, Role, Temperature,
+    Thinking, ToolDefinition, is_alias, validate_tool_schema,
 };
 pub use crate::tool::ToolInfo;

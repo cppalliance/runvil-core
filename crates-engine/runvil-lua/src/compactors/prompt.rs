@@ -380,6 +380,8 @@ struct SummaryAssistantCalls<'a> {
 #[derive(serde::Serialize)]
 struct SummaryToolResult<'a> {
     tool_call_id: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_error: bool,
     content: Value,
 }
 
@@ -434,6 +436,7 @@ pub(crate) fn encode_record_at_level(record: &MessageRecord, level: ShrinkLevel)
         };
         serde_json::to_string(&SummaryToolResult {
             tool_call_id,
+            is_error: record.is_error,
             content,
         })
         .unwrap_or_else(|_| "\"\"".to_owned())

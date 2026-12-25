@@ -1,74 +1,194 @@
-use super::ProviderStream;
-use crate::anthropic::AnthropicStream;
-
-fn stream(usage: bool) -> ProviderStream<AnthropicStream> {
-    ProviderStream::start("m", 7, usage)
-}
-
-#[test]
-fn s16_17_s16_23_pieces_become_chunks_and_the_end_comes_once() {
-    let mut translated = stream(false);
-    let text = "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\r\n\r\n\
-                event: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"h\u{e9}\"}}";
-    let bytes = text.as_bytes();
-    // Cut inside `é`: nothing for the half event, then the first event.
-    let cut = text.find('\u{e9}').unwrap() + 1;
-    let (any, sent) = translated.push(&bytes[..20]).unwrap();
-    assert!(!any && sent.is_empty());
-    let (any, sent) = translated.push(&bytes[20..cut]).unwrap();
-    assert!(any);
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].contains("\"role\":\"assistant\""));
-    let (any, sent) = translated.push(&bytes[cut..]).unwrap();
-    assert!(!any && sent.is_empty());
-    assert!(!translated.finished());
-    // The stream ends without its blank line and without `message_stop`.
-    let sent = translated.end().unwrap();
-    assert_eq!(sent.len(), 3, "{sent:?}");
-    assert!(sent[0].contains("\"content\":\"h\u{e9}\""));
-    assert!(sent[1].contains("\"finish_reason\":\"stop\""));
-    assert_eq!(sent[2], "data: [DONE]\n\n");
-    assert!(translated.finished());
-    assert!(translated.end().unwrap().is_empty());
-}
+use crate::Dialect::{Anthropic, Gemini, OpenAi};
+use crate::test_support::{assistant, frames, request, signed_turn, stream};
+use crate::{NativeStream, decode_reply, encode_request};
+use runvil_types::{Block, BlockKind, ErrorCode, ErrorFact, Message, ProviderData, ToolResult};
+use serde_json::json;
 
 #[test]
-fn s8_5_s16_17_only_an_event_carrying_data_is_the_first_word() {
-    // D-129: blank lines, comments and an event with a name but no `data:`
-    // are not the provider's first word.
-    let mut translated = stream(false);
-    for bytes in [
-        &b"\n\n"[..],
-        b": keep-alive\n\n",
-        b"event: ping\n\n",
-        b"id: 1\r\n\r\n",
-    ] {
-        let (any, sent) = translated.push(bytes).unwrap();
-        assert!(!any && sent.is_empty(), "{bytes:?}");
-    }
-    let (any, _) = translated
-        .push(b"event: ping\ndata: {\"type\":\"ping\"}\n\n")
-        .unwrap();
-    assert!(any);
-}
-
-#[test]
-fn s16_22_an_error_event_finishes_the_translation() {
-    let mut translated = stream(true);
-    let (any, sent) = translated
-        .push(
-            b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow\"}}\n\n\
-              event: message_stop\ndata: {}\n\n",
-        )
-        .unwrap();
-    assert!(any);
-    assert_eq!(
-        sent,
-        vec![
-            "data: {\"error\":{\"code\":\"upstream_rate_limited\",\"message\":\"slow\",\
-             \"type\":\"rate_limit_error\"}}\n\n"
-        ]
+fn every_chunk_boundary_including_inside_utf8_and_last_frame_without_newline() {
+    let wire = concat!(
+        "event: message_start\r\ndata: {\"message\":{}}\r\n\r\n",
+        "event:\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hé\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        "data: {\"type\":\"message_stop\"}"
     );
-    assert!(translated.finished());
-    assert!(translated.end().unwrap().is_empty());
+    for cut in 0..=wire.len() {
+        let mut decoder = stream(Anthropic);
+        decoder.push(&wire.as_bytes()[..cut]).unwrap();
+        decoder.push(&wire.as_bytes()[cut..]).unwrap();
+        assert!(!decoder.finished());
+        assert_eq!(decoder.finish().unwrap().visible_text(), "hé");
+    }
+    let mut decoder = stream(Gemini);
+    decoder.push(br#"data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"#).unwrap();
+    assert_eq!(decoder.finish().unwrap().visible_text(), "ok");
+}
+
+#[test]
+fn comments_and_keepalives_never_complete_a_stream_or_yield_previews() {
+    assert!(NativeStream::new(OpenAi, "m").is_err());
+    for dialect in [Anthropic, Gemini] {
+        for end in ["", "data: [DONE]\n\n", "data: {broken\n\n", "data: {broken"] {
+            let mut decoder = stream(dialect);
+            assert!(
+                decoder
+                    .push(b": hello\n\nevent: ping\n\nid: 1\n\n")
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(!decoder.finished());
+            if let Err(error) = decoder.push(end.as_bytes()) {
+                assert_eq!(error.code, ErrorCode::MalformedResponse);
+                assert!(decoder.finished());
+            }
+            assert_eq!(
+                decoder.finish().unwrap_err().code,
+                ErrorCode::MalformedResponse
+            );
+        }
+    }
+}
+
+#[test]
+fn an_empty_native_turn_preserves_the_finish_reason_for_the_tool_loop() {
+    for (dialect, body, reason) in [
+        (
+            Anthropic,
+            json!({"content":[], "stop_reason":"end_turn"}),
+            "stop",
+        ),
+        (
+            Gemini,
+            json!({"candidates":[{"finishReason":"STOP"}]}),
+            "stop",
+        ),
+        (
+            Anthropic,
+            json!({"content":[], "stop_reason":"max_tokens"}),
+            "length",
+        ),
+    ] {
+        let error = decode_reply(dialect, "model", &body).unwrap_err();
+        assert_eq!(error.code, ErrorCode::EmptyReply);
+        assert_eq!(error.facts[&ErrorFact::FinishReason], reason);
+    }
+}
+
+#[test]
+fn provider_errors_use_shared_classification_and_are_terminal() {
+    for (dialect, error, expected) in [
+        (
+            Anthropic,
+            json!({"type":"rate_limit_error","message":"slow"}),
+            ErrorCode::RateLimited,
+        ),
+        (
+            Anthropic,
+            json!({"type":"authentication_error"}),
+            ErrorCode::Unavailable,
+        ),
+        (
+            Anthropic,
+            json!({"type":"overloaded_error"}),
+            ErrorCode::Overloaded,
+        ),
+        (
+            Anthropic,
+            json!({"type":"invalid_request_error"}),
+            ErrorCode::Rejected,
+        ),
+        (
+            Gemini,
+            json!({"status":"RESOURCE_EXHAUSTED"}),
+            ErrorCode::RateLimited,
+        ),
+        (
+            Gemini,
+            json!({"status":"PERMISSION_DENIED"}),
+            ErrorCode::Unavailable,
+        ),
+        (
+            Gemini,
+            json!({"status":"INVALID_ARGUMENT"}),
+            ErrorCode::Rejected,
+        ),
+        (
+            Gemini,
+            json!({"status":"RESOURCE_EXHAUSTED","code":500}),
+            ErrorCode::ServerError,
+        ),
+        (
+            Gemini,
+            json!({"code":429,"message":"insufficient_quota"}),
+            ErrorCode::QuotaExhausted,
+        ),
+    ] {
+        let data = json!({"error":error});
+        assert_eq!(
+            decode_reply(dialect, "m", &data).unwrap_err().code,
+            expected
+        );
+        let mut decoder = stream(dialect);
+        let error = decoder.push(frames(&[data]).as_bytes()).unwrap_err();
+        assert_eq!(error.code, expected);
+        assert!(decoder.finished());
+        assert_eq!(decoder.finish().unwrap_err(), error);
+    }
+}
+
+#[test]
+fn foreign_misplaced_oversized_and_unrecognized_replay_fails_before_dispatch() {
+    let reply = signed_turn();
+    let history = reply
+        .exchange(vec![ToolResult::text(reply.pending_calls()[0], "ok")])
+        .unwrap();
+    for dialect in [Gemini, OpenAi] {
+        assert!(encode_request(dialect, &request(history.clone())).is_err());
+    }
+    let signed = |signature: &str| ProviderData {
+        provider: "anthropic".into(),
+        format: "thinking.v1".into(),
+        payload: json!({"signature":signature}),
+    };
+    let mut item = Message::assistant("x");
+    item.replay = Some(signed("s"));
+    let huge = "a".repeat(crate::replay::MAX_REPLAY_BYTES);
+    for bad in [
+        item,
+        assistant(vec![Block::text("x").with_replay(signed("s"))]),
+        assistant(vec![Block::new(BlockKind::Opaque(ProviderData {
+            format: "future.v1".into(),
+            ..signed("s")
+        }))]),
+        assistant(vec![Block::new(BlockKind::Opaque(ProviderData {
+            format: "redacted_thinking.v1".into(),
+            payload: json!({"type":"tool_use","data":"s"}),
+            ..signed("s")
+        }))]),
+        assistant(vec![
+            Block::new(BlockKind::Reasoning {
+                text: Some(String::new()),
+            })
+            .with_replay(signed(&huge)),
+        ]),
+    ] {
+        assert_eq!(
+            encode_request(Anthropic, &request(vec![bad]))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidValue
+        );
+    }
+    let msg =
+        json!({"content":[{"type":"redacted_thinking","data":huge}],"stop_reason":"end_turn"});
+    assert_eq!(
+        decode_reply(Anthropic, "m", &msg).unwrap_err().code,
+        ErrorCode::MalformedResponse
+    );
+    let gemini = json!({"candidates":[{"content":{"parts":[{"text":"x","thoughtSignature":huge}]},"finishReason":"STOP"}]});
+    assert_eq!(
+        decode_reply(Gemini, "m", &gemini).unwrap_err().code,
+        ErrorCode::MalformedResponse
+    );
 }

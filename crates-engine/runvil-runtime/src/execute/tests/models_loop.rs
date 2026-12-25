@@ -134,12 +134,7 @@ fn models_loop_repeats_model_tool_rounds_and_appends_each_exchange() {
 }
 
 #[test]
-fn replayed_tool_calls_reach_the_chat_effect_in_the_openai_shape() {
-    // The bug report's failing sequence: one round requests a tool, the
-    // follow-up round replays the assistant call plus its result. The
-    // assertions below pin the exact shape on the replayed round; the
-    // request body carries the messages verbatim, which runvil-types's
-    // `build_request_body` tests check against the OpenAI schema.
+fn replayed_tool_calls_reach_the_chat_effect_as_typed_blocks() {
     let gateway = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", "{\"value\":\"one\"}")]),
         text("done"),
@@ -158,28 +153,18 @@ fn replayed_tool_calls_reach_the_chat_effect_in_the_openai_shape() {
     let bodies = gateway.requests();
     assert_eq!(bodies.len(), 2, "one tool round plus the terminal round");
     let messages = bodies[1].messages_json();
-    let assistant = messages
-        .as_array()
-        .expect("a round's messages serialize to an array")
-        .iter()
-        .find(|message| {
-            message["role"] == Role::Assistant.as_str() && message.get("tool_calls").is_some()
-        })
-        .expect("the replayed request carries the assistant tool-call turn");
-    let call = &assistant["tool_calls"][0];
-    assert_eq!(call["id"], "call_1", "the call id replays unchanged");
-    assert_eq!(call["type"], "function", "the OpenAI discriminator: {call}");
     assert_eq!(
-        call["function"]["name"], "echo",
-        "the name sits under function"
+        messages[1],
+        json!({"role":"assistant", "blocks":[{
+            "type":"tool_call", "id":"call_1", "name":"echo", "arguments":{"value":"one"}, "executor":"client"
+        }]})
     );
-    let arguments = call["function"]["arguments"]
-        .as_str()
-        .expect("arguments is a JSON-encoded string on the wire");
     assert_eq!(
-        serde_json::from_str::<Value>(arguments).expect("the arguments re-decode"),
-        json!({ "value": "one" }),
-        "the arguments string decodes back to the original object"
+        messages[2],
+        json!({"role":"tool", "blocks":[{
+            "type":"tool_result", "call_id":"call_1", "is_error":false,
+            "content":[{"type":"text", "text":"echoed: one"}]
+        }]})
     );
 }
 
@@ -267,7 +252,7 @@ fn a_handles_loop_runs_on_its_frozen_binding() {
     assert_eq!(bodies.len(), 2, "two loops, two requests");
     for body in &bodies {
         assert_eq!(
-            body.options.model(),
+            body.model.name(),
             "other-model",
             "the handle's frozen binding serves, not the section default: {bodies:?}"
         );

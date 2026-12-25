@@ -136,6 +136,41 @@ fn elide_completed_tool_args_replaces_large_leaves_and_preserves_path_keys_and_r
 }
 
 #[test]
+fn signed_output_and_its_results_compact_as_one_unit() {
+    use runvil_types::{Block, InferenceResponse, Message, Role, ToolCall};
+    let turn: InferenceResponse = serde_json::from_str(include_str!(
+        "../../../crates/runvil-types/tests/fixtures/signed-turn.json"
+    ))
+    .expect("signed turn");
+    let args = json!({"body":"x".repeat(ELIDE_ARG_MIN_BYTES + 1)});
+    let call = ToolCall::from_parts("toolu_7", "read_file", args.clone()).expect("valid call");
+    let mut signed = turn.output()[0].clone();
+    signed.blocks[2] = Block::tool_call(call);
+    let result = "y".repeat(CLIP_OUTPUT_MIN_BYTES + 500);
+    let mut records = tool_batch("toolu_7", "read_file", args, &result);
+    let assistant = Arc::make_mut(&mut records[0]);
+    assistant.output = vec![signed.clone(), Message::assistant("also")];
+    assistant.content = MessageContent::Text("I'll check VERSION.also".into());
+    let units = group_units(&records);
+    let (elided, changed) = elide_completed_tool_args(&units, 0);
+    assert!(!changed);
+    let (clipped, changed) = clip_old_tool_outputs(&elided, 0);
+    assert!(!changed);
+    let kept = project_messages(&flatten_units(clipped)).expect("whole exchange");
+    assert_eq!(
+        kept,
+        [
+            signed,
+            Message::assistant("also"),
+            Message::tool("toolu_7", result)
+        ]
+    );
+    assert_eq!(kept[0].role, Role::Assistant);
+    Arc::make_mut(&mut records[1]).meta = Some(json!({"compact":"discard"}));
+    assert!(super::super::prune_discard(&records).is_empty());
+}
+
+#[test]
 fn clip_old_tool_outputs_clips_on_utf8_boundaries_and_respects_pin_hints() {
     let multibyte = "é".repeat(CLIP_OUTPUT_MIN_BYTES);
     let mut records = Vec::new();

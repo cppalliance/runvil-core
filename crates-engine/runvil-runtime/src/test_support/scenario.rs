@@ -164,7 +164,7 @@ impl Answers {
                 ..
             } => match &self.chat {
                 Some(Chat::Script(chat)) => {
-                    let answer = chat.complete_now(messages, tools, &binding.completion_options());
+                    let answer = chat.infer_now(messages, tools, binding);
                     EffectAnswer::Chat(answer.map(Box::new))
                 }
                 Some(Chat::Closure(answer)) => answer(effect),

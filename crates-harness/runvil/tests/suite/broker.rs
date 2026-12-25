@@ -1,16 +1,13 @@
-//! The inference broker a launcher hands each run's `RunSetup`: a section's own
-//! round reaches it with origin `Chat`, and a nested `models.infer` round
-//! with origin `Infer`, each under its run-wide round id.
+//! Both kinds of round reach the selected model. The Harness keeps
+//! the round id and origin in each recorded reply.
 
 use std::sync::Arc;
 
 use harness_client::TokioTimer;
 use runvil::RunSetup;
-use runvil::effect::Round;
-use runvil::event::ReplyOrigin;
-use runvil::harness::MemoryRecorder;
-use runvil::ids::RoundId;
+use runvil::harness::{MemoryRecorder, RecordKind};
 use runvil::model::ModelId;
+use serde_json::json;
 
 use crate::support::{SuiteBroker, launch};
 
@@ -29,15 +26,12 @@ const INFERS_THEN_CHATS: &str = "---\nname: rounds\ndescription: infers then cha
     ```\n";
 
 #[tokio::test]
-async fn a_sections_round_reaches_the_broker_as_chat_and_a_nested_infer_round_as_infer() {
+async fn the_harness_records_the_id_and_origin_of_each_round_on_the_selected_model() {
     let model_id = ModelId::gateway(MODEL).expect("valid model id");
     let broker = SuiteBroker::echo(model_id.clone(), MODEL);
-    let setup = RunSetup::new(
-        Arc::new(MemoryRecorder::new()),
-        broker.clone(),
-        Arc::new(TokioTimer),
-    )
-    .selected_model(model_id);
+    let recorder = Arc::new(MemoryRecorder::new());
+    let setup = RunSetup::new(recorder.clone(), broker.clone(), Arc::new(TokioTimer))
+        .selected_model(model_id.clone());
     let report = launch(INFERS_THEN_CHATS, setup)
         .run()
         .await
@@ -48,12 +42,29 @@ async fn a_sections_round_reaches_the_broker_as_chat_and_a_nested_infer_round_as
         Ok("re: infer round|re: chat round".to_owned())
     );
     assert_eq!(
-        *broker.rounds.lock().expect("the round log is healthy"),
+        *broker.requested.lock().expect("the request log is healthy"),
+        [model_id.clone(), model_id]
+    );
+    let replies: Vec<_> = recorder
+        .records(report.run_id)
+        .into_iter()
+        .filter(|record| {
+            record.kind == RecordKind::Event && record.payload["kind"] == "assistant_reply"
+        })
+        .map(|record| {
+            json!([
+                record.payload["round"],
+                record.payload["origin"],
+                record.payload["text"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        replies,
         [
-            Round::new(RoundId::new(0), ReplyOrigin::Infer),
-            Round::new(RoundId::new(1), ReplyOrigin::Chat),
-        ],
-        "each round reaches the broker numbered in dispatch order, under the path that sent it"
+            json!([0, "infer", "re: infer round"]),
+            json!([1, "chat", "re: chat round"])
+        ]
     );
 }
 
@@ -63,10 +74,10 @@ async fn a_non_gateway_model_id_can_be_selected_from_the_brokers_catalog() {
     let broker = SuiteBroker::echo(local_id.clone(), MODEL);
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        broker,
+        broker.clone(),
         Arc::new(TokioTimer),
     )
-    .selected_model(local_id);
+    .selected_model(local_id.clone());
     let report = launch(INFERS_THEN_CHATS, setup)
         .run()
         .await
@@ -74,5 +85,9 @@ async fn a_non_gateway_model_id_can_be_selected_from_the_brokers_catalog() {
     assert_eq!(
         report.result,
         Ok("re: infer round|re: chat round".to_owned())
+    );
+    assert_eq!(
+        *broker.requested.lock().expect("the request log is healthy"),
+        [local_id.clone(), local_id]
     );
 }

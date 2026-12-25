@@ -1,6 +1,6 @@
 # harness-client
 
-Pass a configured `Broker` straight to the Harness. This crate re-exports it from `runvil-client` and supplies `TokioTimer` for Hosts on Tokio. Each run takes its choices from `InferenceBroker`, defined in `runvil-types` and re-exported by `runvil::harness`.
+Pass a configured `Broker` straight to the Harness. This crate re-exports it from `runvil-client` and supplies `TokioTimer` for Hosts on Tokio. Fresh runs take their choices from `runvil::harness::InferenceBroker`. For standalone calls, see [shared inference](../../docs/inference.md).
 
 ## Share direct models across Hosts
 
@@ -41,11 +41,25 @@ let broker = Arc::new(client);
 let setup = RunSetup::new(recorder, broker.clone(), Arc::new(TokioTimer));
 ```
 
-For a Gateway, use `GatewayClient::new(endpoint, key)` or `GatewayClient::keyless(endpoint)` for a loopback Gateway that accepts keyless requests. Both clients take a `Duration` and a `NonZeroU64` in `with_request_limits`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. Each run sets its own streaming callback and has its own cancellation handle.
+For a Gateway, use `GatewayClient::new(endpoint, key)` or `GatewayClient::keyless(endpoint)` for a loopback Gateway that accepts keyless requests. The API root includes `/v1`. The server must support [the inference protocol](../../docs/inference.md#gateway-wire-contract). The client never falls back to Chat Completions.
+
+Both clients take a `Duration` and a `NonZeroU64` in `with_request_limits`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. `RunSetup::streaming` receives live text and reasoning deltas with the local round. The Harness waits for `infer` to succeed before the Engine acts on any calls.
 
 The direct client lists one model, `broker.model_id()` in the example. The Gateway lists its catalog. To pick a Gateway model, call `setup.selected_model(ModelId::gateway(name)?)` with `runvil::model::ModelId`. An explicit `default` in `role_models` takes priority over `selected_model`. The Harness picks the first catalog entry only when both are omitted. An unknown ID fails the run.
 
-For a journaled run, pass the same handles to `session.setup(broker.clone(), timer)?`. On a fresh run `Launch.model` is a Gateway name. With a direct client, leave it unset and use the client's default or select `broker.model_id().clone()` on the setup. The Harness replays recorded rounds from the saved catalog, bindings and answers. Only live rounds call the client. Check `harness.run().await?` for recording or history errors, then `report.result?` for the prompt's outcome.
+## Restore a run before opening connections
+
+Use `session.setup(broker.clone(), timer)?` when a broker is ready. A fresh run or a fork at record zero needs that broker for discovery. `Launch.model` selects a Gateway name. For direct inference leave it unset and use the broker's default or an exact ID on the setup.
+
+For a resume (even before the first record) or a fork with a recorded prefix, the journal restores the saved roles and catalog. Both setup forms skip `model_selection()` and `models()`. To create the broker only when needed, give the session an `Arc` implementing `runvil::harness::LiveServices`:
+
+```rust
+let setup = session.setup_deferred(services, timer)?;
+let report = runvil::Harness::new(host, prompt, setup).run().await?;
+let text = report.result?;
+```
+
+`resolve_broker` receives the exact saved `ModelId` only after replay permits a live round. Check the deployment and return the configured broker itself. The Harness calls `infer` on that broker. The services also supply `prepare_tool` and `prepare_render`. With a ready broker, `RunSetup::live_services` installs just those hooks. Check `run().await?` for recording or history errors, then `report.result?` for the prompt's outcome.
 
 ## Offer web search to Plugins
 

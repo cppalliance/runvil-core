@@ -161,7 +161,7 @@ pub use crate::prelude::native::{
 };
 pub use crate::prelude::{NativePrelude, install_preludes};
 pub use crate::program::LuaProgram;
-pub use crate::projection::{project_messages, reply_message};
+pub use crate::projection::project_messages;
 pub use crate::prose::{GlobalLookup, ProseState};
 pub use crate::protocol::{
     AdhocToolOutcome, Answer, Blocked, ChatOutcome, ChatResult, CompactHint, ContentPart,

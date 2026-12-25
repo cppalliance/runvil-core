@@ -1,10 +1,8 @@
 //! The request a round sends, from messages, tools, and options that a real
 //! Engine run produced: the OpenAI function-call shape of a replayed tool
 //! turn, message order, tool wrapping, and the option fields. Each test
-//! sends the round through the client to a mock gateway and reads back the
-//! body the gateway received. An assistant tool-call message has no public
-//! constructor, so [`tool_round`] takes its round from a facade `Run` that
-//! went through one tool round.
+//! sends the request through `DirectClient` to a loopback OpenAI-compatible
+//! endpoint and reads back the body it received.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,26 +10,21 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use runvil::ToolInfo;
-use runvil::effect::Round as EffectRound;
-use runvil::event::ReplyOrigin;
 use runvil::harness::InferenceBroker;
-use runvil::ids::RoundId;
-use runvil::model::{CompletionOptions, Message};
 use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect};
 use runvil_engine::model::{
-    Completion, CompletionResult, ModelId, ModelInfo, ModelRole, ThinkingMode, ToolCall,
+    Block, InferenceOptions, InferenceRequest, InferenceResponse, Message, ModelId, ModelInfo,
+    ModelRole, Role, Temperature, Thinking, ThinkingMode, ToolCall,
 };
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
 use runvil_engine::{ToolCatalog, ToolId, ToolOutput};
 use serde_json::{Value, json};
 
-use crate::test_support::{binding, client_for, content_chunk, sse_body};
+use crate::test_support::{openai_body, serve};
+use crate::{Dialect, DirectClient, SecretString};
 
-/// What a run's second `Chat` effect sent, after one tool round.
-struct Round {
-    messages: Vec<Message>,
-    tools: Vec<Arc<ToolInfo>>,
-    options: CompletionOptions,
+fn model_id() -> ModelId {
+    ModelId::new("local", "analyst").expect("a valid direct model id")
 }
 
 /// One tool a round offers: its name, description, and parameters schema.
@@ -47,7 +40,7 @@ type Offered = (&'static str, &'static str, Value);
 /// `call_1` with `{"value":"one"}`; the tool call with the trusted output
 /// `echoed: one`; and the second `Chat` effect, recorded here, with the
 /// text `done`.
-fn tool_round(offered: &[Offered]) -> Round {
+fn tool_round(offered: &[Offered]) -> InferenceRequest {
     let mut offers = String::new();
     for (name, _, _) in offered {
         writeln!(offers, "tools.offer('example/test/{name}')").expect("a String takes every write");
@@ -70,7 +63,7 @@ fn tool_round(offered: &[Offered]) -> Round {
         })
         .collect();
     let model = ModelInfo::new(
-        ModelId::gateway("m").expect("a valid model id"),
+        model_id(),
         "Plays the model from a script",
         NonZeroU32::new(8_192).expect("8192 is non-zero"),
         ThinkingMode::Never,
@@ -102,16 +95,15 @@ fn tool_round(offered: &[Offered]) -> Round {
                             json!({ "value": "one" }),
                         )
                         .expect("a whole call");
-                        CompletionResult::ToolCalls(vec![call])
+                        InferenceResponse::tool_calls(binding.id().name(), vec![call])
                     } else {
-                        CompletionResult::Text("done".to_owned())
+                        InferenceResponse::text(binding.id().name(), "done")
                     };
-                    rounds.push(Round {
-                        messages,
-                        tools,
-                        options: binding.completion_options(),
-                    });
-                    EffectAnswer::Chat(Completion::from_result(reply, "m").map(Box::new))
+                    rounds.push(
+                        InferenceRequest::from_binding(&binding, messages, &tools)
+                            .expect("the Engine produced a valid round"),
+                    );
+                    EffectAnswer::Chat(reply.map(Box::new))
                 }
                 Effect::Render { offered, .. } => EffectAnswer::Render(offered),
                 Effect::ToolCall { .. } => {
@@ -144,8 +136,7 @@ fn echo() -> Offered {
     )
 }
 
-/// A mock gateway that records the JSON body of each completion it is sent
-/// and answers it with a one-chunk reply.
+/// Records the OpenAI request and answers it with a one-chunk reply.
 fn recording_app(sent: Arc<Mutex<Option<Value>>>) -> axum::Router {
     use axum::Router;
     use axum::routing::post;
@@ -155,11 +146,8 @@ fn recording_app(sent: Arc<Mutex<Option<Value>>>) -> axum::Router {
         post(move |axum::Json(body): axum::Json<Value>| {
             let sent = Arc::clone(&sent);
             async move {
+                let reply = openai_body(body["model"].as_str().unwrap(), &["ok"]);
                 *sent.lock().unwrap() = Some(body);
-                let reply = sse_body(&[
-                    content_chunk("ok"),
-                    json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] }),
-                ]);
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
                     reply,
@@ -169,30 +157,26 @@ fn recording_app(sent: Arc<Mutex<Option<Value>>>) -> axum::Router {
     )
 }
 
-/// Sends one round through the client to a recording mock gateway and returns
-/// the JSON body the gateway received.
-async fn body_sent(
-    messages: Vec<Message>,
-    tools: Vec<Arc<ToolInfo>>,
-    options: CompletionOptions,
-) -> Value {
+/// Returns the JSON body the direct endpoint received.
+async fn body_sent(request: InferenceRequest) -> Value {
     let sent = Arc::new(Mutex::new(None));
-    let client = client_for(recording_app(Arc::clone(&sent))).await;
+    let root = serve(recording_app(Arc::clone(&sent))).await;
+    let client = DirectClient::with_endpoint(
+        request.model().server(),
+        Dialect::OpenAi,
+        &root,
+        request.model().name(),
+        SecretString::new("tok").unwrap(),
+    )
+    .expect("a loopback OpenAI endpoint");
     client
-        .chat(
-            binding(),
-            messages,
-            tools,
-            options,
-            EffectRound::new(RoundId::new(0), ReplyOrigin::Chat),
-            None,
-        )
+        .infer(request, None)
         .await
         .expect("the mock round completes");
     sent.lock()
         .unwrap()
         .take()
-        .expect("the gateway received the request")
+        .expect("the direct endpoint received the request")
 }
 
 /// Checks every `messages[].tool_calls[]` entry against the OpenAI
@@ -259,7 +243,14 @@ fn check_openai_tool_calls(body: &Value) -> Result<(), String> {
 #[tokio::test]
 async fn a_replayed_tool_call_turn_serializes_in_the_openai_function_shape() {
     let round = tool_round(&[echo()]);
-    let body = body_sent(round.messages, Vec::new(), round.options).await;
+    let request = InferenceRequest::new(
+        round.model().clone(),
+        round.messages().to_vec(),
+        Vec::new(),
+        round.options().clone(),
+    )
+    .unwrap();
+    let body = body_sent(request).await;
     assert_eq!(check_openai_tool_calls(&body), Ok(()), "{body}");
     let call = &body["messages"][1]["tool_calls"][0];
     assert_eq!(call["id"], "call_1");
@@ -273,17 +264,31 @@ async fn a_replayed_tool_call_turn_serializes_in_the_openai_function_shape() {
 
 #[tokio::test]
 async fn messages_go_out_verbatim_in_order() {
+    let call = ToolCall::from_parts("call_1", "echo", json!({"value":"one"})).unwrap();
     let messages = vec![
         Message::user("draft text"),
-        Message::assistant("done"),
+        Message::new(
+            Role::Assistant,
+            vec![Block::text("done"), Block::tool_call(call)],
+        ),
         Message::tool("call_1", "echoed: one"),
     ];
-    let body = body_sent(messages, Vec::new(), CompletionOptions::new("m")).await;
+    let request = InferenceRequest::new(
+        model_id(),
+        messages,
+        Vec::new(),
+        InferenceOptions::default(),
+    )
+    .unwrap();
+    let body = body_sent(request).await;
     assert_eq!(
         body["messages"],
         json!([
             { "role": "user", "content": "draft text" },
-            { "role": "assistant", "content": "done" },
+            { "role": "assistant", "content": "done", "tool_calls": [{
+                "id": "call_1", "type": "function",
+                "function": { "name": "echo", "arguments": "{\"value\":\"one\"}" }
+            }] },
             { "role": "tool", "content": "echoed: one", "tool_call_id": "call_1" },
         ])
     );
@@ -296,12 +301,7 @@ async fn each_tool_is_wrapped_as_a_function_with_its_schema_in_order() {
         echo(),
         ("grab", "Grab a value", json!({ "type": "object" })),
     ]);
-    let body = body_sent(
-        vec![Message::user("hi")],
-        round.tools,
-        CompletionOptions::new("m"),
-    )
-    .await;
+    let body = body_sent(round).await;
     assert_eq!(
         body["tools"],
         json!([
@@ -327,12 +327,7 @@ async fn each_tool_is_wrapped_as_a_function_with_its_schema_in_order() {
 
 #[tokio::test]
 async fn unset_options_send_no_option_fields() {
-    let body = body_sent(
-        vec![Message::user("hi")],
-        Vec::new(),
-        CompletionOptions::new("analyst"),
-    )
-    .await;
+    let body = body_sent(InferenceRequest::prompt(model_id(), "hi")).await;
     assert_eq!(body["model"], "analyst");
     for field in ["temperature", "max_tokens", "chat_template_kwargs"] {
         assert!(body.get(field).is_none(), "{field} is absent: {body}");
@@ -341,12 +336,7 @@ async fn unset_options_send_no_option_fields() {
 
 #[tokio::test]
 async fn the_body_always_streams_and_asks_for_usage() {
-    let body = body_sent(
-        vec![Message::user("hi")],
-        Vec::new(),
-        CompletionOptions::new("analyst"),
-    )
-    .await;
+    let body = body_sent(InferenceRequest::prompt(model_id(), "hi")).await;
     assert_eq!(body["model"], "analyst");
     assert_eq!(body["stream"], true);
     assert_eq!(body["stream_options"]["include_usage"], true);
@@ -356,13 +346,13 @@ async fn the_body_always_streams_and_asks_for_usage() {
 
 #[tokio::test]
 async fn options_and_tools_reach_the_body() {
-    let options = CompletionOptions::new("analyst")
-        .with_temperature(0.0)
-        .expect("0.0 is valid")
-        .with_max_tokens(NonZeroU32::new(128).expect("128 is non-zero"))
-        .with_thinking(false);
+    let options = InferenceOptions {
+        temperature: Some(Temperature::new(0.0).expect("0.0 is valid")),
+        max_tokens: NonZeroU32::new(128),
+        thinking: Some(Thinking::Disabled),
+    };
     let round = tool_round(&[("echo", "Echo.", json!({ "type": "object" }))]);
-    let body = body_sent(vec![Message::user("hi")], round.tools, options).await;
+    let body = body_sent(round.with_options(options)).await;
     assert_eq!(body["temperature"], 0.0);
     assert_eq!(body["max_tokens"], 128);
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
@@ -373,12 +363,7 @@ async fn options_and_tools_reach_the_body() {
 
 #[tokio::test]
 async fn an_empty_tool_list_sends_no_tools_field() {
-    let body = body_sent(
-        vec![Message::user("hi")],
-        Vec::new(),
-        CompletionOptions::new("m"),
-    )
-    .await;
+    let body = body_sent(InferenceRequest::prompt(model_id(), "hi")).await;
     assert!(body.get("tools").is_none());
     assert!(body.get("tool_choice").is_none());
 }

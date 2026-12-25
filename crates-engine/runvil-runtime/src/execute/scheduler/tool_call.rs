@@ -198,6 +198,16 @@ impl Chain {
     }
 }
 
+/// Local tools produce one text part. Trust has already been applied
+/// before this point and is independent of a tool reporting an error.
+fn model_result(call_id: String, text: String, is_error: bool) -> runvil_types::ToolResult {
+    runvil_types::ToolResult {
+        call_id,
+        content: vec![runvil_types::ResultPart::Text { text }],
+        is_error,
+    }
+}
+
 impl Scheduler {
     /// Dispatches a `tool_call` request.
     pub(super) fn dispatch_tool_call(
@@ -265,7 +275,7 @@ impl Scheduler {
         id: ChainIndex,
         calls: &[ToolCallRecord],
         turn: u32,
-    ) -> Option<Result<Vec<String>>> {
+    ) -> Option<Result<Vec<runvil_types::ToolResult>>> {
         let mut stop_calls: Vec<(usize, ToolBinding)> = Vec::new();
         for (slot, call) in calls.iter().enumerate() {
             match self.chains[id].stop_target(call) {
@@ -342,7 +352,10 @@ impl Scheduler {
                     OutputTrust::Trusted,
                 );
             }
-            Ok(vec![detail; calls.len()])
+            Ok(calls
+                .iter()
+                .map(|call| model_result(call.id.clone(), detail.clone(), true))
+                .collect())
         })())
     }
 
@@ -458,6 +471,7 @@ impl Scheduler {
                     call_id,
                     turn: call.report.turn,
                 };
+                let is_error = result.is_err();
                 prepare_model_dispatch(
                     &call.binding,
                     vendor.as_deref(),
@@ -467,7 +481,13 @@ impl Scheduler {
                     &section,
                     &report,
                 )
-                .map(|outcome| ToolCallOutcome::Plain(outcome.into_content()))
+                .map(|outcome| {
+                    ToolCallOutcome::Model(model_result(
+                        report.call_id,
+                        outcome.into_content(),
+                        is_error,
+                    ))
+                })
             }
             CallSite::Script => {
                 let emitter = chain.ctx.emitter();
@@ -502,10 +522,10 @@ impl Scheduler {
         answer: Result<Answer>,
     ) -> Result<()> {
         let landed = match answer {
-            Ok(Answer::ToolCallResult(ToolCallOutcome::Plain(text))) => Ok(text),
+            Ok(Answer::ToolCallResult(ToolCallOutcome::Model(result))) => Ok(result),
             Err(error) => Err(error),
             Ok(_) => Err(error::make_internal_error(
-                "a batched call lands as plain text or a failure",
+                "a batched call lands as a tool result or a failure",
             )),
         };
         let open = match &mut self.chains[id].parked {
@@ -532,7 +552,7 @@ impl Scheduler {
         let answer = std::mem::take(batch)
             .into_iter()
             .flatten()
-            .collect::<Result<Vec<String>>>();
+            .collect::<Result<Vec<_>>>();
         self.answer_inline(id, answer.map(Answer::ToolCallsResult))
     }
 
@@ -608,7 +628,9 @@ impl Scheduler {
                         &detail,
                         OutputTrust::Trusted,
                     );
-                    return Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Plain(detail))));
+                    return Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Model(
+                        model_result(call_id, detail, true),
+                    ))));
                 }
             }
         }
@@ -634,7 +656,9 @@ impl Scheduler {
                 &detail,
                 OutputTrust::Trusted,
             );
-            return Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Plain(detail))));
+            return Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Model(
+                model_result(call_id.clone(), detail, true),
+            ))));
         }
         let report = ScriptReport { turn };
         let call_id = match site {
@@ -689,6 +713,7 @@ impl Scheduler {
                 call = DiscoveryTool::Call.wire_name(),
             )),
         };
+        let is_error = matches!(discovered, Discovered::Refused(_));
         let (text, trust, boundary) = match discovered {
             Discovered::Reached(target, args) => {
                 if let Some(adhoc) = self.chains[id]
@@ -734,7 +759,11 @@ impl Scheduler {
             &text,
             trust,
         );
-        Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Plain(text))))
+        let outcome = match site.call_id() {
+            Some(id) => ToolCallOutcome::Model(model_result(id.to_owned(), text, is_error)),
+            None => ToolCallOutcome::Plain(text),
+        };
+        Ok(Some(Answer::ToolCallResult(outcome)))
     }
 
     /// Issues a call under the `binding` its route resolved.

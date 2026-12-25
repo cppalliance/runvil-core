@@ -11,7 +11,7 @@
 use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::packs::PackId;
 use runvil_engine_types::tools::OutputTrust;
-use runvil_types::{CompletionResult, RawExchange, ToolCall};
+use runvil_types::{RawExchange, ToolCall};
 use serde_json::json;
 
 use super::*;
@@ -75,7 +75,7 @@ fn a_chat_record_copies_after_and_keep_and_logs_only_the_messages_after_keep() {
     assert_eq!(*keep, 2);
     assert_eq!(
         *messages,
-        vec![json!({ "role": "user", "content": "again" })],
+        vec![json!({ "role": "user", "blocks": [{"type":"text", "text":"again"}] })],
         "the first two messages repeat round 2's request"
     );
     let Effect::Chat { messages, .. } = &effect else {
@@ -201,21 +201,18 @@ fn a_first_send_records_no_after_and_logs_every_message() {
 
 /// A completion with `finish_reason` and both bodies set: what a
 /// transport hands the loop, as opposed to the bare canned one.
-fn finished_completion(result: CompletionResult, finish_reason: &str) -> Completion {
+fn finished_completion(result: InferenceResponse, finish_reason: &str) -> InferenceResponse {
     let raw = RawExchange::new(
-        json!({ "messages": [{ "role": "user", "content": "ask" }] }),
+        json!({ "messages": [{ "role": "user", "blocks": [{"type":"text", "text":"ask"}] }] }),
         json!({ "model": "test-model", "choices": [{ "index": 0, "finish_reason": finish_reason }] }),
     );
-    Completion::from_result(result, "test-model")
-        .expect("a whole result is accepted")
-        .with_finish_reason(finish_reason)
-        .with_raw(raw)
+    result.with_raw(raw)
 }
 
 #[test]
 fn a_chat_answer_records_the_reply_model_and_finish_reason_without_the_bodies() {
     let answer = EffectAnswer::Chat(Ok(Box::new(finished_completion(
-        CompletionResult::Text("the reply".to_owned()),
+        InferenceResponse::text("test-model", "the reply").expect("valid reply"),
         "stop",
     ))));
     let record = answer.to_record();
@@ -235,10 +232,14 @@ fn a_chat_answer_records_the_reply_model_and_finish_reason_without_the_bodies() 
 
 #[test]
 fn a_chat_answer_with_tool_calls_records_their_names_in_call_order_and_no_reply() {
-    let calls = CompletionResult::ToolCalls(vec![
-        ToolCall::from_parts("call-1", "grab", json!({ "value": "hi" })).expect("a whole call"),
-        ToolCall::from_parts("call-2", "echo", json!({})).expect("a whole call"),
-    ]);
+    let calls = InferenceResponse::tool_calls(
+        "test-model",
+        vec![
+            ToolCall::from_parts("call-1", "grab", json!({ "value": "hi" })).expect("a whole call"),
+            ToolCall::from_parts("call-2", "echo", json!({})).expect("a whole call"),
+        ],
+    )
+    .expect("valid calls");
     let answer = EffectAnswer::Chat(Ok(Box::new(finished_completion(calls, "tool_calls"))));
     let record = answer.to_record();
     assert_eq!(
@@ -256,16 +257,15 @@ fn a_chat_answer_with_tool_calls_records_their_names_in_call_order_and_no_reply(
 }
 
 #[test]
-fn a_canned_chat_answer_records_no_finish_reason() {
+fn a_canned_chat_answer_records_normal_stop() {
     let completion =
-        Completion::from_result(CompletionResult::Text("canned".to_owned()), "canned-model")
-            .expect("a text result is accepted");
+        InferenceResponse::text("canned-model", "canned").expect("a text result is accepted");
     let answer = EffectAnswer::Chat(Ok(Box::new(completion)));
     assert_eq!(
         answer.to_record(),
-        AnswerRecord::Chat(Ok(
-            ChatAnswerRecord::new("canned-model").with_reply(Some("canned".to_owned()))
-        ))
+        AnswerRecord::Chat(Ok(ChatAnswerRecord::new("canned-model")
+            .with_finish_reason(Some("stop".into()))
+            .with_reply(Some("canned".to_owned()))))
     );
 }
 
@@ -448,7 +448,7 @@ fn every_kinds_public_record_is_json_that_round_trips_exactly() {
     }
     let answers = [
         EffectAnswer::Chat(Ok(Box::new(finished_completion(
-            CompletionResult::Text("the reply".to_owned()),
+            InferenceResponse::text("test-model", "the reply").expect("valid reply"),
             "stop",
         )))),
         EffectAnswer::Chat(Err(Error::from_text(

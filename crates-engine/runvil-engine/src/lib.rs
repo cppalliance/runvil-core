@@ -97,7 +97,7 @@ pub mod ids {
 
 pub mod model {
     //! Model descriptions and catalogs, the models a prompt's roles are
-    //! bound to, and the chat vocabulary of a model round.
+    //! bound to, and the request and ordered output of a model round.
 
     pub use runvil_engine_types::models::ModelCatalog;
     pub use runvil_engine_types::models::ModelId;
@@ -106,17 +106,31 @@ pub mod model {
     pub use runvil_engine_types::models::ModelRole;
     pub use runvil_engine_types::models::ThinkingMode;
     pub use runvil_types::ArgumentNames;
-    pub use runvil_types::Completion;
-    pub use runvil_types::CompletionOptions;
-    pub use runvil_types::CompletionResult;
+    pub use runvil_types::Block;
+    pub use runvil_types::BlockIndex;
+    pub use runvil_types::BlockKind;
+    pub use runvil_types::BlockType;
+    pub use runvil_types::Citation;
+    pub use runvil_types::Document;
+    pub use runvil_types::Executor;
+    pub use runvil_types::Image;
+    pub use runvil_types::InferenceOptions;
+    pub use runvil_types::InferenceRequest;
+    pub use runvil_types::InferenceResponse;
     pub use runvil_types::Message;
     pub use runvil_types::ModelBinding;
     pub use runvil_types::ModelInvocation;
+    pub use runvil_types::ProviderData;
     pub use runvil_types::RawExchange;
+    pub use runvil_types::ResultPart;
     pub use runvil_types::Role;
+    pub use runvil_types::StopReason;
     pub use runvil_types::Temperature;
+    pub use runvil_types::Thinking;
     pub use runvil_types::ToolArguments;
     pub use runvil_types::ToolCall;
+    pub use runvil_types::ToolDefinition;
+    pub use runvil_types::ToolResult;
     pub use runvil_types::make_context_overflow_error;
     pub use runvil_types::phrase;
 }

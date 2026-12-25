@@ -1,17 +1,27 @@
 //! Tests for the streaming accumulator and the SSE data-line scanner.
 
-use runvil_types::{CompletionResult, Delta, ErrorCode, ErrorFact};
+use runvil_providers::{Dialect, encode_request};
+use runvil_types::{
+    Block, BlockKind, Delta, ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, ModelId,
+    StopReason, ToolResult,
+};
 use serde_json::Value;
 
 use super::*;
-use crate::transport::tests::content_chunk;
 
 #[path = "stream-tests-metrics.rs"]
 mod metrics;
 #[path = "read-tests.rs"]
 mod read;
 
-fn no_delta(_: Delta) {}
+fn no_delta(_: InferenceEvent) {}
+
+fn content_chunk(text: &str) -> Value {
+    json!({
+        "model": "qwen3-30b",
+        "choices": [{ "index": 0, "delta": { "content": text }, "finish_reason": null }]
+    })
+}
 
 /// Feeds every `data:` payload into a fresh accumulator and returns it.
 fn accumulate(payloads: &[Value]) -> StreamAccumulator {
@@ -28,10 +38,19 @@ fn accumulate(payloads: &[Value]) -> StreamAccumulator {
 fn scanner_splits_data_lines_and_skips_noise() {
     let mut scanner = SseScanner::new();
     scanner.extend(b": comment\nevent: message\ndata: {\"a\":1}\r\n\ndata: [DO");
-    assert_eq!(scanner.next_data().as_deref(), Some("{\"a\":1}"));
-    assert_eq!(scanner.next_data(), None, "partial line stays buffered");
+    assert_eq!(scanner.next_data().unwrap().as_deref(), Some("{\"a\":1}"));
+    assert_eq!(
+        scanner.next_data().unwrap(),
+        None,
+        "partial line stays buffered"
+    );
     scanner.extend(b"NE]\n");
-    assert_eq!(scanner.next_data().as_deref(), Some("[DONE]"));
+    assert_eq!(scanner.next_data().unwrap().as_deref(), Some("[DONE]"));
+    scanner.extend(b"data: {\"content\":\"\xff\"}\n");
+    assert_eq!(
+        scanner.next_data().unwrap_err().code,
+        ErrorCode::MalformedResponse
+    );
 }
 
 #[test]
@@ -44,7 +63,7 @@ fn a_data_line_read_one_byte_at_a_time_is_returned_whole_once_its_newline_arrive
     let mut returned = Vec::new();
     for (index, byte) in stream.iter().enumerate() {
         scanner.extend(std::slice::from_ref(byte));
-        while let Some(data) = scanner.next_data() {
+        while let Some(data) = scanner.next_data().expect("valid UTF-8") {
             returned.push((index, data));
         }
     }
@@ -136,11 +155,9 @@ fn finish_normalizes_the_turn_and_returns_the_metadata() {
     let completion = accumulator
         .finish(request.clone(), None)
         .expect("a streamed text turn finishes");
-    match completion.result() {
-        CompletionResult::Text(text) => assert_eq!(text, "Hello!"),
-        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
-    }
-    assert_eq!(completion.finish_reason(), Some("stop"));
+    assert_eq!(completion.visible_text(), "Hello!");
+    assert!(completion.pending_calls().is_empty());
+    assert_eq!(completion.stop_reason(), &StopReason::Stop);
     assert_eq!(
         completion.model(),
         "m",
@@ -196,9 +213,10 @@ fn finish_fails_a_tool_call_batch_sharing_an_id_as_a_retryable_malformed_reply()
             "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }]
         }),
     ])
-    .finish(Value::Null, None)
+    .finish(json!({"model":"m"}), None)
     .expect_err("two calls sharing an id must fail");
     assert_eq!(error.code, ErrorCode::MalformedResponse);
+    assert!(error.prose.contains("duplicate tool call id"));
     assert!(!error.prose.contains("provider_secret_call_99"));
     assert!(!error.message.contains("provider_secret_call_99"));
 }
@@ -213,11 +231,9 @@ fn finish_returns_truncated_text_with_its_finish_reason() {
     ])
     .finish(Value::Null, None)
     .expect("truncated text is still a product");
-    match completion.result() {
-        CompletionResult::Text(text) => assert_eq!(text, "partial answ"),
-        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
-    }
-    assert_eq!(completion.finish_reason(), Some("length"));
+    assert_eq!(completion.visible_text(), "partial answ");
+    assert!(completion.pending_calls().is_empty());
+    assert_eq!(completion.stop_reason(), &StopReason::Length);
 }
 
 #[test]
@@ -276,18 +292,22 @@ fn tool_call_fragments_buffer_across_chunks_by_index() {
 }
 
 #[test]
-fn tool_call_thought_signature_survives_stream_finish() {
+fn chat_completions_replays_each_signature_in_its_original_field() {
     let completion = accumulate(&[
+        json!({"choices":[{"index":0,"delta":{"reasoning_content":"plan","content":"checking"}}]}),
         serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [
             { "index": 0, "id": "call_0", "type": "function",
               "function": { "name": "search", "arguments": "{\"q\":\"x\"}" },
               "thought_signature": "c2lnXzA=" },
             { "index": 1, "id": "call_1", "type": "function",
               "function": { "name": "fetch", "arguments": "{}" },
-              "extra_content": { "google": { "thought_signature": "c2lnXzE=" } } },
+              "extra_content": { "google": { "thought_signature": "c2ln" } } },
             { "index": 2, "id": "call_2", "type": "function",
               "function": { "name": "noop", "arguments": "{}" } }
         ] } }] }),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[
+            {"index":1,"extra_content":{"google":{"thought_signature":"XzE="}}}
+        ]}}]}),
         serde_json::json!({
             "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }]
         }),
@@ -295,20 +315,72 @@ fn tool_call_thought_signature_survives_stream_finish() {
     .finish(serde_json::json!({ "model": "gemini-2.5-pro" }), None)
     .expect("stream finishes");
 
-    let CompletionResult::ToolCalls(calls) = completion.result() else {
-        panic!("expected tool calls");
-    };
-    assert_eq!(calls.len(), 3);
-    assert_eq!(calls[0].thought_signature(), Some("c2lnXzA="));
-    assert_eq!(calls[1].thought_signature(), Some("c2lnXzE="));
-    assert_eq!(calls[2].thought_signature(), None);
+    assert_eq!(completion.pending_calls().len(), 3);
+    let blocks = &completion.output()[0].blocks[2..];
+    for (block, signature) in blocks.iter().zip(["c2lnXzA=", "c2lnXzE="]) {
+        let replay = block
+            .replay
+            .as_ref()
+            .expect("signature belongs on the call");
+        assert_eq!(replay.provider, "openai");
+        assert_eq!(replay.payload, json!({"signature": signature}));
+    }
+    assert_eq!(blocks[2].replay, None);
+    let results = completion
+        .pending_calls()
+        .into_iter()
+        .map(|call| ToolResult::text(call, "ok"))
+        .collect();
+    let request = InferenceRequest::new(
+        ModelId::new("compat", "gemini-2.5-pro").unwrap(),
+        completion.exchange(results).unwrap(),
+        vec![],
+        InferenceOptions::default(),
+    )
+    .unwrap();
+    let body = encode_request(Dialect::OpenAi, &request).unwrap();
+    let assistant = &body["messages"][0];
+    assert_eq!(assistant["reasoning_content"], "plan");
+    assert_eq!(assistant["content"], "checking");
+    assert_eq!(
+        assistant["tool_calls"],
+        json!([
+            {"id":"call_0","type":"function","function":{"name":"search","arguments":"{\"q\":\"x\"}"},"thought_signature":"c2lnXzA="},
+            {"id":"call_1","type":"function","function":{"name":"fetch","arguments":"{}"},"extra_content":{"google":{"thought_signature":"c2lnXzE="}}},
+            {"id":"call_2","type":"function","function":{"name":"noop","arguments":"{}"}}
+        ])
+    );
+    for dialect in [Dialect::Gemini, Dialect::Anthropic] {
+        assert_eq!(
+            encode_request(dialect, &request).unwrap_err().code,
+            ErrorCode::InvalidValue
+        );
+    }
+}
+
+#[test]
+fn malformed_or_oversized_signatures_never_yield_pending_calls() {
+    for sig in [json!(""), json!(" "), json!("a".repeat(1024 * 1024))] {
+        let chunk = json!({"choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[
+            {"index":0,"id":"call","function":{"name":"find","arguments":"{}"},
+             "extra_content":{"google":{"thought_signature":sig}}}
+        ]}}]});
+        let error = accumulate(&[chunk])
+            .finish(json!({"model":"m"}), None)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::MalformedResponse);
+    }
 }
 
 #[test]
 fn reasoning_and_text_deltas_reach_the_callback_separated_in_order() {
     let seen = std::sync::Mutex::new(Vec::new());
     let mut accumulator = StreamAccumulator::new();
-    let record = |delta: Delta| seen.lock().expect("delta log").push(delta);
+    let record = |event: InferenceEvent| {
+        if let Some(delta) = event.into_delta() {
+            seen.lock().expect("delta log").push(delta);
+        }
+    };
     for payload in [
         serde_json::json!({ "choices": [{ "index": 0,
             "delta": { "reasoning_content": "think" } }] }),
@@ -339,6 +411,133 @@ fn reasoning_and_text_deltas_reach_the_callback_separated_in_order() {
             .and_then(Value::as_str),
         Some("answer")
     );
+}
+
+#[test]
+fn mixed_runs_and_parallel_calls_keep_their_preview_positions() {
+    let mut accumulator = StreamAccumulator::new();
+    let events = std::cell::RefCell::new(Vec::new());
+    let record = |event| events.borrow_mut().push(event);
+    for delta in [
+        json!({"thinking":"why"}),
+        json!({"content":"before 🦀"}),
+        json!({"tool_calls":[{"index":1,"id":"b","function":{"name":"second","arguments":"{}"}}]}),
+        json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"first","arguments":"{\"a\":"}}]}),
+        json!({"content":"after"}),
+        json!({"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}),
+        json!({"reasoning":"more"}),
+    ] {
+        let choice = json!({"choices":[{"index":0,"delta":delta}]});
+        accumulator
+            .apply(&choice.to_string(), &record)
+            .expect("valid delta");
+    }
+    let finish = json!({"choices":[{"index":0,"finish_reason":"stop"}]});
+    accumulator
+        .apply(&finish.to_string(), &record)
+        .expect("normal stop");
+    accumulator.apply("[DONE]", &record).expect("complete");
+    let reply = accumulator
+        .finish(json!({"model":"m"}), None)
+        .expect("mixed turn");
+    assert_eq!(reply.stop_reason(), &StopReason::Stop);
+    assert_eq!(reply.visible_text(), "before 🦀after");
+    assert_eq!(reply.reasoning_content().as_deref(), Some("whymore"));
+    let calls = reply.pending_calls();
+    assert_eq!([calls[0].id(), calls[1].id()], ["a", "b"]);
+    assert_eq!(calls[0].arguments["a"], 1);
+    assert_eq!(
+        reply.output()[0].blocks,
+        [
+            Block::new(BlockKind::Reasoning {
+                text: Some("why".into())
+            }),
+            Block::text("before 🦀"),
+            Block::tool_call(calls[0].clone()),
+            Block::tool_call(calls[1].clone()),
+            Block::text("after"),
+            Block::new(BlockKind::Reasoning {
+                text: Some("more".into())
+            }),
+        ]
+    );
+    let events = events.into_inner();
+    let mut open = [false; 6];
+    let mut starts = Vec::new();
+    let mut arguments = Vec::new();
+    let mut display = Vec::new();
+    for event in &events {
+        match event {
+            InferenceEvent::BlockStart { at, kind } => {
+                assert_eq!(at.message, 0);
+                assert_eq!(at.block as usize, starts.len());
+                starts.push(*kind);
+                open[at.block as usize] = true;
+            }
+            InferenceEvent::BlockEnd { at } => {
+                assert!(open[at.block as usize]);
+                open[at.block as usize] = false;
+            }
+            InferenceEvent::BlockDelta { at, piece } => {
+                assert!(open[at.block as usize]);
+                assert_ne!(starts[at.block as usize], BlockType::ToolCall);
+                display.push(piece.clone());
+            }
+            InferenceEvent::ArgumentDelta { at, fragment } => {
+                assert!(open[at.block as usize]);
+                assert_eq!(starts[at.block as usize], BlockType::ToolCall);
+                arguments.push((at.block, fragment.as_str()));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        starts,
+        [
+            BlockType::Reasoning,
+            BlockType::Text,
+            BlockType::ToolCall,
+            BlockType::ToolCall,
+            BlockType::Text,
+            BlockType::Reasoning
+        ]
+    );
+    assert_eq!(open, [false; 6]);
+    assert_eq!(arguments, [(2, "{\"a\":"), (3, "{}"), (2, "1}")]);
+    assert_eq!(
+        display,
+        [
+            Delta::Reasoning("why".into()),
+            Delta::Text("before 🦀".into()),
+            Delta::Text("after".into()),
+            Delta::Reasoning("more".into())
+        ]
+    );
+}
+
+#[test]
+fn complete_json_alone_never_authorizes_a_tool_batch() {
+    for reason in [
+        None,
+        Some("incomplete"),
+        Some("unexpected_tool_call"),
+        Some("malformed_function_call"),
+    ] {
+        let error = accumulate(&[json!({"choices":[{"index":0, "finish_reason":reason, "delta":{
+            "content":"Checking", "tool_calls":[{"index":0, "id":"a","function":{"name":"x","arguments":"{}"}}]
+        }}]})]).finish(json!({"model":"m"}), None).expect_err("missing or invalid finish");
+        assert_eq!(error.code, ErrorCode::MalformedResponse, "{reason:?}");
+    }
+}
+
+#[test]
+fn a_later_stop_cannot_overwrite_a_truncation() {
+    let mut accumulator = accumulate(&[json!({"choices":[{"index":0,"finish_reason":"length"}]})]);
+    let other = json!({"choices":[{"index":0,"finish_reason":"stop"}]});
+    let error = accumulator
+        .apply(&other.to_string(), &no_delta)
+        .expect_err("conflicting finishes");
+    assert_eq!(error.code, ErrorCode::MalformedResponse);
 }
 
 #[test]
@@ -404,7 +603,24 @@ fn error_envelope_naming_a_context_limit_is_a_context_overflow() {
 
 const MALFORMED_CHUNKS: &[(&str, &str)] = &[
     ("not json", "undecodable payload"),
+    ("[]", "non-object chunk"),
+    (
+        r#"{"choices":[{"index":0,"delta":{"content":"text","extra_content":{"google":{"thought_signature":"s"}}}}]}"#,
+        "signature outside a tool call",
+    ),
+    (
+        r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":7}}}]}}]}"#,
+        "non-string Google signature",
+    ),
+    (
+        r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"thought_signature":"a","extra_content":{"google":{"thought_signature":"b"}}}]}}]}"#,
+        "ambiguous signature",
+    ),
     ("{\"choices\":{}}", "non-array choices"),
+    (
+        r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"custom"}]}}]}"#,
+        "non-function call",
+    ),
     (
         "{\"choices\":[{\"index\":0,\"delta\":{\"content\":7}}]}",
         "non-string content",

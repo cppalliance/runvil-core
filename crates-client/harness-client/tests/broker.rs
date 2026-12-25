@@ -12,7 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, Uri};
 use harness_client::TokioTimer;
-use runvil::harness::{FindTextPrompt, InferenceBroker, MemoryRecorder};
+use runvil::harness::{BrokerSource, FindTextPrompt, InferenceBroker, MemoryRecorder};
 use runvil::model::{ModelId, ModelInfo, ModelRole};
 use runvil::{Harness, Host, RunSetup};
 use runvil_client::{BaseUrl, Broker, BrokerConfig, Endpoint, SecretString, provider_by_name};
@@ -135,7 +135,10 @@ async fn ordinary_and_journaled_hosts_share_routes_and_a_connection_without_disc
         })
         .setup(broker.clone(), Arc::new(TokioTimer))
         .unwrap();
-    assert!(Arc::ptr_eq(&ordinary.broker, &recorded.broker));
+    assert!(matches!(
+        (&ordinary.broker, &recorded.broker),
+        (BrokerSource::Ready(a), BrokerSource::Ready(b)) if Arc::ptr_eq(a, b)
+    ));
     let catalog = broker.models().await.unwrap();
     let ids: Vec<_> = catalog.models().iter().map(ModelInfo::id).collect();
     assert_eq!(ids, [&id(FLASH), &id(PRO)]);

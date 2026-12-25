@@ -1,12 +1,4 @@
-//! Chat-completions request vocabulary, model bindings, and request-body
-//! construction: [`Role`], [`Message`], [`Temperature`], [`ModelInvocation`],
-//! [`CompletionOptions`], [`ModelBinding`], [`ModelSet`], and
-//! [`build_request_body`].
-//!
-//! [`build_request_body`] takes any slice of items that `serde` writes as
-//! chat-completions message objects, together with optional [`ToolInfo`]
-//! definitions and [`CompletionOptions`], and returns the one JSON request
-//! body every streaming chat-completions transport sends.
+//! Model bindings and portable inference requests.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -14,12 +6,13 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde_json::Value;
 
 use crate::catalog::{ModelId, ModelInfo, ThinkingMode};
 use crate::error::{Error, ErrorCode, ErrorFact};
 use crate::tool::ToolInfo;
+use crate::{BlockKind, Executor, Message};
 
 #[cfg(test)]
 #[path = "request-tests.rs"]
@@ -28,7 +21,7 @@ mod tests;
 /// The largest sampling temperature the backend accepts.
 const TEMPERATURE_MAX: f64 = 2.0;
 
-/// Names who speaks one message in a chat-completions conversation.
+/// Names who speaks one message in a conversation.
 ///
 /// It serializes as its lowercase wire name: `system`, `user`, `assistant`,
 /// or `tool`.
@@ -83,103 +76,6 @@ impl FromStr for Role {
         let mut error = Error::from_text(ErrorCode::InvalidValue, text);
         error.facts.insert(ErrorFact::Name, Value::from(name));
         Err(error)
-    }
-}
-
-/// One message in a chat-completions conversation.
-///
-/// A message serializes to a JSON object with `role` and `content` keys.
-/// The optional `tool_call_id` and `tool_calls` keys appear only when set,
-/// so a plain `user` message serializes to just `{"role":..,"content":..}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Message {
-    /// Who speaks the message.
-    pub role: Role,
-    /// The message content, serialized into the request verbatim: a JSON
-    /// string for a plain text message, or an `OpenAI` content-parts array for
-    /// a multimodal message built through [`Message::from_parts`].
-    pub content: Value,
-    /// For a `tool` message, the id of the tool call this result answers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-    /// For an `assistant` turn that requested tools, the `tool_calls` array
-    /// as received from the backend or reprojected into `OpenAI` function-call
-    /// shape.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_calls: Option<Vec<Value>>,
-}
-
-impl Message {
-    /// Constructs a plain text message for `role`.
-    #[must_use]
-    pub fn text(role: Role, content: impl Into<String>) -> Message {
-        Message {
-            role,
-            content: Value::String(content.into()),
-            tool_call_id: None,
-            tool_calls: None,
-        }
-    }
-
-    /// Constructs a `system` message.
-    #[must_use]
-    pub fn system(content: impl Into<String>) -> Message {
-        Message::text(Role::System, content)
-    }
-
-    /// Constructs a `user` message.
-    #[must_use]
-    pub fn user(content: impl Into<String>) -> Message {
-        Message::text(Role::User, content)
-    }
-
-    /// Constructs a plain `assistant` text turn that serializes to just
-    /// `role` and `content`.
-    #[must_use]
-    pub fn assistant(content: impl Into<String>) -> Message {
-        Message::text(Role::Assistant, content)
-    }
-
-    /// Constructs a `tool` message holding the result of a tool call.
-    ///
-    /// `tool_call_id` must match the `id` of the tool call this answers.
-    #[must_use]
-    pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Message {
-        Message {
-            role: Role::Tool,
-            content: Value::String(content.into()),
-            tool_call_id: Some(tool_call_id.into()),
-            tool_calls: None,
-        }
-    }
-
-    /// Constructs a message from parts a caller has already validated.
-    #[must_use]
-    pub fn from_parts(
-        role: Role,
-        content: Value,
-        tool_call_id: Option<String>,
-        tool_calls: Option<Vec<Value>>,
-    ) -> Message {
-        Message {
-            role,
-            content,
-            tool_call_id,
-            tool_calls,
-        }
-    }
-
-    /// Returns who speaks the message.
-    #[must_use]
-    pub fn role(&self) -> Role {
-        self.role
-    }
-
-    /// Returns the message text, or `""` when the content is a multimodal
-    /// content-parts array.
-    #[must_use]
-    pub fn content(&self) -> &str {
-        self.content.as_str().unwrap_or("")
     }
 }
 
@@ -238,10 +134,16 @@ fn make_schema_error(reason: &'static str, message: String, name: &str) -> Error
 /// A temperature enters a request only as a `Temperature`, so the backend
 /// receives only valid temperatures. Being finite, it compares as a total
 /// equivalence.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Temperature(f64);
 
 impl Eq for Temperature {}
+
+impl<'de> Deserialize<'de> for Temperature {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Self::new(f64::deserialize(de)?).map_err(de::Error::custom)
+    }
+}
 
 impl Temperature {
     /// Builds a temperature from a finite `value` within `[0.0, 2.0]`.
@@ -303,8 +205,7 @@ pub struct ModelInvocation {
     /// The cap is at least one, so it always allows some output.
     /// `models.use` rejects a zero cap when it is called.
     pub max_tokens: Option<NonZeroU32>,
-    /// The thinking switch, sent as `chat_template_kwargs.enable_thinking`,
-    /// when set.
+    /// Optional thinking switch requested by the role.
     pub thinking: Option<bool>,
 }
 
@@ -488,118 +389,71 @@ impl ModelBinding {
             None => info,
         }
     }
-
-    /// Builds the [`CompletionOptions`] for a completion made under this
-    /// binding, from the model's name and the binding's request settings.
-    #[must_use]
-    pub fn completion_options(&self) -> CompletionOptions {
-        CompletionOptions::new(self.id.name()).with_invocation(self.invocation.clone())
-    }
 }
 
-/// Per-call settings merged into a chat-completions request body.
-///
-/// Build one with [`CompletionOptions::new`] and its `with_*` setters.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompletionOptions {
-    /// The caller-facing model name sent on the wire.
-    model: String,
-    /// Every request setting the options apply, held as one value so the
-    /// getters and the setters cannot disagree.
-    invocation: ModelInvocation,
+/// Thinking requested for this turn. The translator checks support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Thinking {
+    /// Request reasoning using the model's configured budget.
+    Enabled,
+    /// Request a turn without reasoning.
+    Disabled,
+    /// Let the model choose its reasoning budget.
+    Adaptive,
 }
 
-impl CompletionOptions {
-    /// Builds options for `model`, with the temperature, token cap, and
-    /// thinking switch set to `None`.
-    #[must_use]
-    pub fn new(model: impl Into<String>) -> CompletionOptions {
-        CompletionOptions {
-            model: model.into(),
-            invocation: ModelInvocation::new(),
+/// Portable request settings. Model selection lives on the request alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceOptions {
+    /// Sampling temperature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<Temperature>,
+    /// Maximum generated tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<NonZeroU32>,
+    /// Reasoning preference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Thinking>,
+}
+
+impl From<&ModelInvocation> for InferenceOptions {
+    fn from(invocation: &ModelInvocation) -> Self {
+        Self {
+            temperature: invocation.temperature,
+            max_tokens: invocation.max_tokens,
+            thinking: invocation.thinking.map(|enabled| {
+                if enabled {
+                    Thinking::Enabled
+                } else {
+                    Thinking::Disabled
+                }
+            }),
         }
     }
+}
 
-    /// Sets the sampling temperature after validating it is finite and within
-    /// the backend-supported range `[0.0, 2.0]`.
-    ///
-    /// # Errors
-    /// Returns the [`InvalidValue`](ErrorCode::InvalidValue) error of
-    /// [`Temperature::new`] when `temperature` is `NaN` or an infinity, or
-    /// falls outside `[0.0, 2.0]`, so only a valid temperature is sent.
-    pub fn with_temperature(
-        mut self,
-        temperature: f64,
-    ) -> std::result::Result<CompletionOptions, Error> {
-        self.invocation.temperature = Some(Temperature::new(temperature)?);
-        Ok(self)
-    }
+/// The part of a tool definition that the model sees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolDefinition {
+    /// Effective wire name.
+    pub name: String,
+    /// Description shown to the model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// JSON Schema for the arguments.
+    pub input_schema: Value,
+}
 
-    /// Sets the maximum number of tokens to generate.
-    ///
-    /// The cap is a [`NonZeroU32`], so it always allows some output.
-    #[must_use]
-    pub fn with_max_tokens(mut self, max_tokens: NonZeroU32) -> CompletionOptions {
-        self.invocation.max_tokens = Some(max_tokens);
-        self
-    }
-
-    /// Sets the thinking switch, sent as `chat_template_kwargs.enable_thinking`.
-    #[must_use]
-    pub fn with_thinking(mut self, thinking: bool) -> CompletionOptions {
-        self.invocation.thinking = Some(thinking);
-        self
-    }
-
-    /// Replaces the request settings the options carry.
-    ///
-    /// A binding passes its own frozen [`ModelInvocation`] here, so the
-    /// options apply exactly the settings the binding holds.
-    #[must_use]
-    pub fn with_invocation(mut self, invocation: ModelInvocation) -> CompletionOptions {
-        self.invocation = invocation;
-        self
-    }
-
-    /// Replaces the model name sent in the request and keeps every other
-    /// setting.
-    ///
-    /// When the caller serves a request with a substitute for the bound model,
-    /// it sets the substitute's name here so the request names it.
-    #[must_use]
-    pub fn with_model(mut self, model: impl Into<String>) -> CompletionOptions {
-        self.model = model.into();
-        self
-    }
-
-    /// Returns the caller-facing model name sent in the request.
-    #[must_use]
-    pub fn model(&self) -> &str {
-        &self.model
-    }
-
-    /// Returns the request settings the options apply.
-    #[must_use]
-    pub fn invocation(&self) -> &ModelInvocation {
-        &self.invocation
-    }
-
-    /// Returns the sampling temperature, when one was set.
-    #[must_use]
-    pub fn temperature(&self) -> Option<Temperature> {
-        self.invocation.temperature
-    }
-
-    /// Returns the maximum number of tokens to generate, when a cap was set.
-    #[must_use]
-    pub fn max_tokens(&self) -> Option<NonZeroU32> {
-        self.invocation.max_tokens
-    }
-
-    /// Returns the `enable_thinking` switch, when it was set.
-    #[must_use]
-    pub fn thinking(&self) -> Option<bool> {
-        self.invocation.thinking
+impl From<&ToolInfo> for ToolDefinition {
+    fn from(tool: &ToolInfo) -> Self {
+        Self {
+            name: tool.effective_wire_name().into_owned(),
+            description: tool.description.clone(),
+            input_schema: tool.input_schema.clone(),
+        }
     }
 }
 
@@ -630,102 +484,193 @@ impl ModelSet {
     }
 }
 
-/// Builds the JSON body of a streaming chat-completions request.
-///
-/// The body names the model given by `options.model()` and holds `messages`
-/// as `serde` writes them. Every request streams, so `stream` is always true.
-/// The body also sets `stream_options.include_usage`. That asks the backend
-/// to send token usage in a final chunk with an empty `choices` list, so
-/// token counts still arrive when the reply streams as server-sent events.
-///
-/// When `tools` is `Some` and holds at least one tool, the body validates each
-/// tool's [`ToolInfo::effective_wire_name`] and [`ToolInfo::input_schema`] via
-/// [`validate_tool_schema`] and sends each tool in its `tools` array as an
-/// `OpenAI` function tool. Each entry is an object with `type` set to
-/// `"function"` and a `function` object that holds the tool's effective wire
-/// `name`, `description`, and `parameters`. The body then also sets
-/// `tool_choice` to `"auto"`. When `tools` is `None` or an empty slice, the
-/// body omits both fields and the request is a plain chat completion.
-///
-/// The optional settings in `options` extend the body only when set.
-/// `temperature` and `max_tokens` become fields of the same name. `thinking`
-/// becomes `chat_template_kwargs.enable_thinking`.
-///
-/// # Errors
-/// Returns an [`Error`] with code [`ErrorCode::InvalidValue`] when the
-/// messages do not write as JSON, or do not write as an array of objects that
-/// each have a string `role`, or [`ErrorCode::ToolSchemaInvalid`] when a tool
-/// in a non-empty `tools` slice fails [`validate_tool_schema`] or shares an
-/// effective wire name with an earlier tool.
-pub fn build_request_body<M: Serialize>(
-    messages: &[M],
-    tools: Option<&[Arc<ToolInfo>]>,
-    options: &CompletionOptions,
-) -> Result<Value, Error> {
-    let messages = serde_json::to_value(messages).map_err(|error| {
-        Error::invalid_request("the messages could not be written as JSON").with_cause(&error)
-    })?;
-    build_request_body_inner(messages, tools, options)
+/// A single validated invocation. Serialization sends the model name alone;
+/// deserialization places that public selector in the Gateway namespace.
+/// Resolve it locally and use [`Self::with_model`] to select a deployment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InferenceRequest {
+    #[serde(serialize_with = "selector")]
+    model: ModelId,
+    messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<ToolDefinition>,
+    #[serde(skip_serializing_if = "default_options")]
+    options: InferenceOptions,
 }
 
-fn build_request_body_inner(
-    messages: Value,
-    tools: Option<&[Arc<ToolInfo>]>,
-    options: &CompletionOptions,
-) -> Result<Value, Error> {
-    let Value::Array(items) = &messages else {
-        return Err(Error::invalid_request(
-            "the messages did not write as a JSON array",
-        ));
-    };
-    for (index, item) in items.iter().enumerate() {
-        if !matches!(item.get("role"), Some(Value::String(_))) {
-            return Err(Error::invalid_request(format!(
-                "message {index} has no string `role`"
-            )));
+fn selector<S: Serializer>(model: &ModelId, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(model.name())
+}
+
+fn default_options(options: &InferenceOptions) -> bool {
+    options == &InferenceOptions::default()
+}
+
+impl<'de> Deserialize<'de> for InferenceRequest {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            model: String,
+            messages: Vec<Message>,
+            #[serde(default)]
+            tools: Vec<ToolDefinition>,
+            #[serde(default)]
+            options: InferenceOptions,
+        }
+        let wire = Wire::deserialize(de)?;
+        let model = ModelId::gateway(wire.model).map_err(de::Error::custom)?;
+        Self::new(model, wire.messages, wire.tools, wire.options).map_err(de::Error::custom)
+    }
+}
+
+impl InferenceRequest {
+    /// Asks one question using provider defaults.
+    #[must_use]
+    pub fn prompt(model: ModelId, text: impl Into<String>) -> Self {
+        Self {
+            model,
+            messages: vec![Message::user(text)],
+            tools: Vec::new(),
+            options: InferenceOptions::default(),
         }
     }
-    let mut body = json!({
-        "model": options.model(),
-        "stream": true,
-        "stream_options": { "include_usage": true },
-    });
-    body["messages"] = messages;
-    if let Some(tools) = tools.filter(|tools| !tools.is_empty()) {
+
+    /// Builds a request from complete conversation history.
+    ///
+    /// # Errors
+    /// Rejects invalid blocks, unpaired calls and results, invalid tool
+    /// schemas, and repeated tool definitions.
+    pub fn new(
+        model: ModelId,
+        messages: Vec<Message>,
+        tools: Vec<ToolDefinition>,
+        options: InferenceOptions,
+    ) -> Result<Self, Error> {
+        validate_history(&messages)?;
         let mut seen = HashSet::with_capacity(tools.len());
-        let mut wrapped = Vec::with_capacity(tools.len());
-        for tool in tools {
-            let wire_name = tool.effective_wire_name();
-            validate_tool_schema(&wire_name, &tool.input_schema)?;
-            if !seen.insert(wire_name.clone()) {
+        for tool in &tools {
+            validate_tool_schema(&tool.name, &tool.input_schema)?;
+            if !seen.insert(&tool.name) {
                 return Err(make_schema_error(
                     "duplicate_name",
-                    format!("duplicate tool wire name {wire_name:?}"),
-                    &wire_name,
+                    format!("duplicate tool wire name {:?}", tool.name),
+                    &tool.name,
                 ));
             }
-            wrapped.push(json!({
-                "type": "function",
-                "function": {
-                    "name": wire_name,
-                    "description": &tool.description,
-                    "parameters": &tool.input_schema,
-                },
-            }));
         }
-        body["tools"] = Value::Array(wrapped);
-        body["tool_choice"] = Value::String("auto".into());
+        Ok(Self {
+            model,
+            messages,
+            tools,
+            options,
+        })
     }
-    if let Some(temperature) = options.temperature() {
-        body["temperature"] = json!(temperature.get());
+
+    /// Uses the bound identity and settings and projects just the advertised
+    /// name, description and input schema of each tool.
+    ///
+    /// # Errors
+    /// Returns the history and tool errors of [`Self::new`].
+    pub fn from_binding(
+        binding: &ModelBinding,
+        messages: Vec<Message>,
+        tools: &[Arc<ToolInfo>],
+    ) -> Result<Self, Error> {
+        Self::new(
+            binding.id().clone(),
+            messages,
+            tools
+                .iter()
+                .map(|tool| ToolDefinition::from(tool.as_ref()))
+                .collect(),
+            binding.invocation().into(),
+        )
     }
-    if let Some(max_tokens) = options.max_tokens() {
-        body["max_tokens"] = json!(max_tokens.get());
+
+    /// Selects the resolved deployment, keeping history and settings intact.
+    #[must_use]
+    pub fn with_model(mut self, model: ModelId) -> Self {
+        self.model = model;
+        self
     }
-    if let Some(thinking) = options.thinking() {
-        body["chat_template_kwargs"] = json!({
-            "enable_thinking": thinking,
-        });
+
+    /// Replaces the request settings.
+    #[must_use]
+    pub fn with_options(mut self, options: InferenceOptions) -> Self {
+        self.options = options;
+        self
     }
-    Ok(body)
+
+    /// Exact target including its local server namespace.
+    #[must_use]
+    pub fn model(&self) -> &ModelId {
+        &self.model
+    }
+
+    /// Ordered conversation to send.
+    #[must_use]
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// Advertised tools in caller order.
+    #[must_use]
+    pub fn tools(&self) -> &[ToolDefinition] {
+        &self.tools
+    }
+
+    /// Sampling, output, and thinking settings.
+    #[must_use]
+    pub fn options(&self) -> &InferenceOptions {
+        &self.options
+    }
+}
+
+fn validate_history(messages: &[Message]) -> Result<(), Error> {
+    let mut batch = HashSet::new();
+    let mut pending = HashSet::new();
+    let mut previous = None;
+    for message in messages {
+        message.validate()?;
+        if message.role == Role::Tool {
+            for block in &message.blocks {
+                if let BlockKind::ToolResult(result) = &block.kind
+                    && !pending.remove(result.call_id.as_str())
+                {
+                    return Err(Error::invalid_request(
+                        "tool result needs a matching unanswered client call",
+                    ));
+                }
+            }
+        } else {
+            // Multiple output items can belong to one provider turn. Once
+            // results begin, finish the batch before starting another turn.
+            if previous != Some(Role::Assistant) || message.role != Role::Assistant {
+                if !pending.is_empty() {
+                    return Err(Error::invalid_request(
+                        "missing tool result before the next turn",
+                    ));
+                }
+                batch.clear();
+            }
+            for call in message.tool_calls() {
+                if !batch.insert(call.id()) {
+                    return Err(Error::invalid_request(
+                        "duplicate tool call id within one turn",
+                    ));
+                }
+                if call.executor == Executor::Client {
+                    pending.insert(call.id());
+                }
+            }
+        }
+        previous = Some(message.role);
+    }
+    if !pending.is_empty() {
+        return Err(Error::invalid_request(
+            "missing tool result at end of history",
+        ));
+    }
+    Ok(())
 }

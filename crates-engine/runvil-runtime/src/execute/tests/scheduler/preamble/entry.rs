@@ -49,7 +49,7 @@ fn a_preamble_models_infer_resolves_the_default_model_without_touching_sys() {
     let body = gateway
         .last_request()
         .expect("infer must reach the gateway");
-    assert_eq!(body.options.model(), "claude-sonnet-4-6");
+    assert_eq!(body.model.name(), "claude-sonnet-4-6");
     assert!(body.tools.is_empty(), "{body:?}");
     assert_eq!(body.messages.len(), 1, "{body:?}");
 }

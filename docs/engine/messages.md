@@ -18,13 +18,15 @@ Pass a string or a nonempty list of parts such as `{type="text", text="..."}` or
 
 `#messages` counts local records. Indexing and iteration with `pairs` or `ipairs` expose read-only records with `role`, `content`, `tool_calls`, `tool_call_id` and `meta`.
 
+For a model reply, `content` joins visible text and refusals. `tool_calls` lists the calls for local tools, even when the same reply includes text. Reasoning, signatures and provider work stay private. Pass the record view itself to `append` or `replace` to preserve the original output. A JSON copy contains only the visible fields.
+
 - `messages:replace(first, last, ...)` replaces an inclusive range atomically. Omit replacement records to delete. Forbidden during a loop or compaction.
 - `messages:prune()` drops units marked `meta.compact = "discard"`, including leading system records. `"pin"` protects a tool batch.
 - `messages:clear()` empties the conversation and leaves frozen tool sets intact.
 
 ## What the model sees
 
-The Engine combines leading system records, joins consecutive user texts with `"\n\n"`, concatenates adjacent text-only assistant replies and omits metadata when sending a request. These changes leave local indices intact.
+The Engine combines leading system records, joins consecutive user texts with `"\n\n"` and combines adjacent assistant text you wrote in Lua. `meta` stays local. The next round sends model output in its original order, including signed empty blocks, followed by the matching tool results and their error status. These changes leave local indices intact.
 
 ```lua
 messages:user("Summarize the report.")
@@ -35,4 +37,4 @@ models.loop()
 return messages[#messages].content
 ```
 
-Put system records first. Each assistant tool batch must be followed immediately by one tool result per call. Call IDs must be unique across the conversation.
+Put system records first. Follow each local tool batch immediately with one result per call. Local call IDs must be unique across the conversation. If the model reuses an earlier ID, the loop adds a suffix such as `_2` to the local call and result and uses the original ID in the next request.

@@ -109,7 +109,9 @@ fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
             alias: "writer".to_owned(),
             after: None,
             keep: 0,
-            messages: vec![json!({ "role": "user", "content": "ask" })],
+            messages: vec![
+                json!({ "role": "user", "blocks": [{ "type": "text", "text": "ask" }] })
+            ],
             tools: vec!["grab".to_owned()],
             temperature: Some(0.2),
             max_tokens: Some(256),

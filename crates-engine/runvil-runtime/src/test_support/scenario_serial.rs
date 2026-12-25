@@ -9,7 +9,7 @@ use std::ops::{Deref, DerefMut};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, Provenance, RoundId, TaskId};
 use runvil_engine_types::tools::{OutputTrust, ToolId, ToolInfo};
-use runvil_types::{Completion, CompletionResult};
+use runvil_types::InferenceResponse;
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::Value;
 
@@ -130,18 +130,18 @@ impl ChatAnswerRecord {
     }
 }
 
-impl From<&Completion> for ChatAnswerRecord {
-    fn from(completion: &Completion) -> Self {
-        let (reply, tool_calls) = match completion.result() {
-            CompletionResult::Text(text) => (Some(text.clone()), Vec::new()),
-            CompletionResult::ToolCalls(calls) => (
-                None,
-                calls.iter().map(|call| call.name().to_owned()).collect(),
-            ),
-        };
+impl From<&InferenceResponse> for ChatAnswerRecord {
+    fn from(completion: &InferenceResponse) -> Self {
+        let text = completion.visible_text();
+        let tool_calls: Vec<_> = completion
+            .pending_calls()
+            .into_iter()
+            .map(|call| call.name.clone())
+            .collect();
+        let reply = (!text.is_empty() || tool_calls.is_empty()).then_some(text);
         ChatAnswerRecord {
             model: completion.model().to_owned(),
-            finish_reason: completion.finish_reason().map(str::to_owned),
+            finish_reason: Some(completion.stop_reason().as_str().to_owned()),
             reply,
             tool_calls,
         }
@@ -166,9 +166,9 @@ impl ToolAnswerRecord {
 }
 
 /// The answer a `Chat` effect gets from the scripted model's `reply`,
-/// built as [`ScriptedChat::complete_now`] builds it.
+/// built as [`ScriptedChat::infer_now`] builds it.
 ///
-/// [`ScriptedChat::complete_now`]: super::scripted_chat::ScriptedChat::complete_now
+/// [`ScriptedChat::infer_now`]: super::scripted_chat::ScriptedChat::infer_now
 pub(crate) fn chat_answer(reply: &ScriptedReply) -> EffectAnswer {
     EffectAnswer::Chat(reply.answer().map(Box::new))
 }
@@ -235,7 +235,7 @@ pub(crate) fn infer_prompt(effect: &Effect) -> String {
     let EffectRecord::Chat { messages, .. } = effect.to_record() else {
         panic!("a chat effect records its messages: {effect:?}");
     };
-    messages[0]["content"]
+    messages[0]["blocks"][0]["text"]
         .as_str()
         .expect("an infer round includes one user message")
         .to_owned()

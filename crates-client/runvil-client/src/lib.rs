@@ -1,5 +1,9 @@
-//! A client for chat-completions servers, plus the few opt-in extras that the
-//! Runvil Gateway adds.
+//! Run one model turn through a direct provider or the Runvil Gateway.
+//! Use [`InferenceRequest::prompt`] for a question, or [`InferenceRequest::new`]
+//! for a conversation with tools. Both routes implement [`InferenceBroker::infer`].
+//! Read [`InferenceResponse::visible_text`] for the answer. Authorize only
+//! [`InferenceResponse::pending_calls`] and use [`InferenceResponse::exchange`]
+//! to append the complete reply and its matching tool results to history.
 //!
 //! For a configured set of direct models, build a [`Broker`] from
 //! [`BrokerConfig`]. It supplies the selected model and role bindings to
@@ -18,11 +22,9 @@
 //!
 //! [`GatewayClient`] sends one round to one server URL and presents the
 //! server's shared bearer key when built with one. Every
-//! request streams: the server's `/chat/completions` endpoint answers with
-//! server-sent events (SSE). [`GatewayClient::complete`] sends the request
-//! body and reads the stream within the client's byte cap and per-receive
-//! timeout. It calls the caller's callback with each [`Delta`] as it arrives
-//! and returns the one [`Completion`] the round produced.
+//! request uses `/v1/infer`. The optional callback receives previews while
+//! the client waits for one validated final response. A broken stream fails
+//! the round, even when the previews looked complete.
 //! [`GatewayClient::fetch_models`] and [`InferenceBroker::models`] list the
 //! server's models.
 //!
@@ -38,10 +40,8 @@
 //! for its name and [`Dialect`], a [`BaseUrl`] and an optional [`SecretString`].
 //! [`BrokerPool`] shares HTTP connections and quota state across direct brokers.
 //!
-//! A round takes its messages as any type that serde writes as a
-//! chat-completions message, so a caller with its own message type passes it
-//! as it is. [`Message`] is for a caller that has none. [`ToolInfo`] and
-//! [`CompletionOptions`] describe the tools and the request settings.
+//! [`Message`] preserves the order of blocks and provider replay data.
+//! [`ToolDefinition`] and [`InferenceOptions`] describe tools and settings.
 //!
 //! ## Invariants
 //!
@@ -60,17 +60,18 @@
 //!   or when [`Gateway::find_env`] finds no key for a loopback URL. A client
 //!   built with [`GatewayClient::disabled`] holds no key and sends no
 //!   requests.
-//! - The reply of a round has passed one set of rules: the byte cap, the
-//!   `[DONE]` sentinel, the truncation rule for a batch of tool calls, and the
-//!   strict turn parse.
+//! - Each decoder enforces the response byte cap and its protocol's terminal
+//!   signal. Validation rejects partial calls before a tool can run.
 
 pub use runvil_types::{
-    ArgumentNames, BoxFuture, CallMetrics, ClientTiming, Completion, CompletionOptions,
-    CompletionResult, Delta, Error, ErrorCode, ErrorFact, InferenceBroker, LlamaTimings, Message,
-    ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation, ModelKind, ModelRole,
-    ModelSelection, ModelSet, OfflineBroker, PieceSink, RawExchange, ReplyOrigin, Role, Round,
-    RoundId, SourceLoc, Temperature, ThinkingMode, ToolArguments, ToolCall, ToolInfo, Usage,
-    VllmMetrics, build_request_body, classify_http_failure, coordinates, escape_controls, is_alias,
+    ArgumentNames, Block, BlockIndex, BlockKind, BlockType, BoxFuture, CallMetrics, Citation,
+    ClientTiming, Delta, Document, Error, ErrorCode, ErrorFact, EventSink, Executor, Image,
+    InferenceBroker, InferenceEvent, InferenceOptions, InferenceRequest, InferenceResponse,
+    LlamaTimings, Message, ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation,
+    ModelKind, ModelRole, ModelSelection, ModelSet, OfflineBroker, ProviderData, RawExchange,
+    ReplyOrigin, ResultPart, Role, Round, RoundId, SourceLoc, StopReason, Temperature, Thinking,
+    ThinkingMode, ToolArguments, ToolCall, ToolDefinition, ToolInfo, ToolResult, Usage,
+    VllmMetrics, classify_http_failure, coordinates, escape_controls, is_alias,
     make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
     make_failure_error, make_invalid_parts_error, phrase, place, validate_tool_schema, with_fact,
 };
@@ -80,6 +81,7 @@ mod direct;
 #[cfg(feature = "discovery")]
 mod discovery;
 mod gateway;
+pub mod gateway_protocol;
 mod pacer;
 mod pool;
 mod retry;

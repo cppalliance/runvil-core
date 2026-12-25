@@ -13,13 +13,13 @@
 //! A stock broker, [`performers::OfflineBroker`], serves a Host that runs
 //! prompts without a model.
 //! A launcher hands each run a [`RunSetup`] with everything that
-//! run gets on top of the Host: the recorder, the broker, and the timer
+//! run gets on top of the Host: the recorder, a broker source, and the timer
 //! it waits on, its own inputs, and, when it sets one, the callback that
 //! receives each live piece of a section's own model rounds
 //! ([`RunSetup::streaming`]). A [`Harness`] over the Host, the parsed
 //! prompt, and the setup begins the run at the setup's recorder with the
-//! inputs the Engine refuses to draw itself, resolves the run's model
-//! through the setup's broker, prepares an Engine `Run` (making the run's
+//! inputs the Engine refuses to draw itself, restores the run's models
+//! or lists them with a ready broker, prepares an Engine `Run` (making the run's
 //! instance of each of its Packs and taking the run's snapshot of them),
 //! steps it, performs each chat, render, tool-call, and timer effect
 //! through its performer and answers each Vfs effect inline, feeds the
@@ -117,10 +117,10 @@ pub mod recorder;
 mod tool_files;
 
 pub use effect_loop::RunControl;
-pub use harness::{Harness, HostSink, RunReport, RunSetup};
+pub use harness::{BrokerSource, Harness, HostSink, RunReport, RunSetup};
 pub use harness_plugin_loader::{HostResources, Plugin, PluginInfo, PluginReport, PluginSource};
 pub use help::HelpScope;
-pub use history::{LiveServices, LiveTarget, Replay, RunHistory, RunModels};
+pub use history::{LiveServices, Replay, RunHistory, RunModels};
 pub use host::{Host, HostBuilder};
 pub use plugins::{PluginSet, PluginSetBuilder};
 pub use prompt_finders::{FindFilePrompt, FindTextPrompt, PromptSet};

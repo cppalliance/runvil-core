@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
 use runvil_engine_types::metrics::CallMetrics;
 use runvil_types::{
-    Completion, CompletionOptions, CompletionResult, Message, Role, ToolCall, ToolInfo, phrase,
+    Block, BlockKind, InferenceOptions, InferenceResponse, Message, ModelBinding, ModelId, Role,
+    StopReason, ToolCall, ToolInfo, phrase,
 };
 use serde_json::Value;
 
@@ -93,6 +94,8 @@ pub(crate) fn fail(code: ErrorCode, status: u16, body: &str) -> ScriptedReply {
 /// One scripted answer to a round.
 #[derive(Clone, Debug)]
 pub enum ScriptedReply {
+    /// An already validated turn, including mixed or signed output.
+    Turn(Box<InferenceResponse>),
     /// A text reply.
     ///
     /// Whitespace-only `content` is an empty reply.
@@ -131,9 +134,10 @@ pub enum ScriptedReply {
 
 impl ScriptedReply {
     /// Answers a round with this reply: the answer
-    /// [`ScriptedChat::complete_now`] gives.
-    pub(crate) fn answer(&self) -> Result<Completion, Error> {
+    /// [`ScriptedChat::infer_now`] gives.
+    pub(crate) fn answer(&self) -> Result<InferenceResponse, Error> {
         match self {
+            ScriptedReply::Turn(turn) => Ok(turn.as_ref().clone()),
             ScriptedReply::Text {
                 model,
                 content,
@@ -151,14 +155,25 @@ impl ScriptedReply {
                     }
                     return Err(error);
                 }
-                let mut completion =
-                    Completion::from_result(CompletionResult::Text(content.clone()), model)?;
-                if let Some(reason) = finish_reason {
-                    completion = completion.with_finish_reason(reason);
+                let stop = match finish_reason.as_deref() {
+                    Some("stop") | None => StopReason::Stop,
+                    Some("length") => StopReason::Length,
+                    Some("content_filter") => StopReason::ContentFilter,
+                    Some("tool_calls") => StopReason::ToolCalls,
+                    Some(other) => StopReason::Unknown(other.to_owned()),
+                };
+                let mut blocks = Vec::new();
+                if let Some(text) = reasoning {
+                    blocks.push(Block::new(BlockKind::Reasoning {
+                        text: Some(text.to_owned()),
+                    }));
                 }
-                if let Some(reasoning) = reasoning {
-                    completion = completion.with_reasoning_content(reasoning);
-                }
+                blocks.push(Block::text(content));
+                let mut completion = InferenceResponse::new(
+                    model,
+                    vec![Message::new(Role::Assistant, blocks)],
+                    stop,
+                )?;
                 if let Some(metrics) = metrics {
                     completion = completion.with_metrics(metrics.as_ref().clone());
                 }
@@ -169,7 +184,7 @@ impl ScriptedReply {
                     .iter()
                     .map(|(id, name, arguments)| ToolCall::from_parts(id, name, arguments.clone()))
                     .collect::<Result<Vec<_>, _>>()?;
-                Completion::from_result(CompletionResult::ToolCalls(calls), model)
+                InferenceResponse::tool_calls(model, calls)
             }
             ScriptedReply::Failure {
                 code,
@@ -195,7 +210,9 @@ pub(crate) struct ScriptedCall {
     /// The tools the round advertised, in order.
     pub(crate) tools: Vec<Arc<ToolInfo>>,
     /// The options the round ran under.
-    pub(crate) options: CompletionOptions,
+    pub(crate) options: InferenceOptions,
+    /// The exact model selected by the binding.
+    pub(crate) model: ModelId,
 }
 
 impl ScriptedCall {
@@ -299,7 +316,7 @@ impl ScriptedChat {
     pub(crate) fn requested_models(&self) -> Vec<String> {
         self.requests()
             .iter()
-            .map(|body| body.options.model().to_owned())
+            .map(|body| body.model.name().to_owned())
             .collect()
     }
 
@@ -359,19 +376,20 @@ impl ScriptedChat {
     /// # Panics
     /// When the round is past the end of the script, naming the round and
     /// the length of the script.
-    pub fn complete_now(
+    pub fn infer_now(
         &self,
         messages: &[Message],
         tools: &[Arc<ToolInfo>],
-        options: &CompletionOptions,
-    ) -> Result<Completion, Error> {
+        binding: &ModelBinding,
+    ) -> Result<InferenceResponse, Error> {
         let index = {
             let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
             let index = requests.len();
             requests.push(ScriptedCall {
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
-                options: options.clone(),
+                options: binding.invocation().into(),
+                model: binding.id().clone(),
             });
             index
         };
@@ -389,7 +407,7 @@ impl ScriptedChat {
 
 #[cfg(test)]
 mod tests {
-    use runvil_types::CompletionOptions;
+    use runvil_types::{ModelBinding, ModelId};
 
     use super::{MOCK_MODEL, ScriptedChat, text};
 
@@ -399,10 +417,16 @@ mod tests {
     )]
     fn a_round_after_a_nonempty_script_is_spent_panics() {
         let chat = ScriptedChat::new(vec![text("only")]);
-        let options = CompletionOptions::new(MOCK_MODEL);
-        let first = chat.complete_now(&[], &[], &options);
+        let binding = ModelBinding::new(
+            "default",
+            "",
+            ModelId::gateway(MOCK_MODEL).expect("valid model"),
+            runvil_types::ModelInvocation::default(),
+            None,
+        );
+        let first = chat.infer_now(&[], &[], &binding);
         assert!(first.is_ok(), "the script answers round 1: {first:?}");
-        // lint-allow(drop-call-result): should_panic test expects complete_now to panic
-        let _ = chat.complete_now(&[], &[], &options);
+        // lint-allow(drop-call-result): should_panic test expects infer_now to panic
+        let _ = chat.infer_now(&[], &[], &binding);
     }
 }

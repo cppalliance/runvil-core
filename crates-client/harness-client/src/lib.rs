@@ -49,6 +49,12 @@
 //! [`setup.selected_model(ModelId::gateway(name)?)`](runvil::RunSetup::selected_model).
 //! An explicit `default` in [`runvil::RunSetup::role_models`] takes precedence.
 //!
+//! The Harness sends each round through [`runvil::harness::InferenceBroker::infer`].
+//! A direct client speaks the provider's protocol. A Gateway client sends a
+//! versioned request to `/v1/infer` and expects the public model selector in
+//! the final reply. [`runvil::RunSetup::streaming`] gives the Host live text
+//! and reasoning previews. Only the final reply determines which tools run.
+//!
 //! [`runvil::Harness::run`] returns recording or history errors directly.
 //! Check [`runvil::RunReport::result`] for the final text or the error that
 //! ended the run, including model failures and cancellation.
@@ -66,7 +72,7 @@
 //!
 //! ## Invariants
 //!
-//! - Every `Completion` and `ToolCall` is built through the validating
+//! - Every `InferenceResponse` and `ToolCall` is built through the validating
 //!   constructors in `runvil-types`, so the model-independent reply
 //!   checks run on every decoded turn.
 //! - Credentials stay inside [`SecretString`] and [`WebSearchResource`];

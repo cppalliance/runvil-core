@@ -8,7 +8,7 @@ use runvil::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsAske
 use runvil::event::ReplyOrigin;
 use runvil::harness::{RecordKind, make_recorder_error};
 use runvil::ids::RoundId;
-use runvil::model::{ModelBinding, Temperature};
+use runvil::model::{InferenceOptions, ModelBinding};
 use runvil::vfs::{VfsError, VfsOutcome};
 use runvil::{Error, ToolId, ToolInfo};
 use serde::{Deserialize, Serialize};
@@ -34,21 +34,12 @@ struct Binding<'a> {
     context: Option<NonZeroU32>,
     max_output: Option<NonZeroU32>,
     provider: Option<&'a str>,
-    options: Options<'a>,
+    options: InferenceOptions,
     render_info: Model,
-}
-
-#[derive(Serialize)]
-struct Options<'a> {
-    model: &'a str,
-    temperature: Option<f64>,
-    max_tokens: Option<NonZeroU32>,
-    thinking: Option<bool>,
 }
 
 impl<'a> From<&'a ModelBinding> for Binding<'a> {
     fn from(binding: &'a ModelBinding) -> Self {
-        let invocation = binding.invocation();
         Self {
             id: Identity::from(binding.id()),
             alias: binding.alias(),
@@ -56,12 +47,7 @@ impl<'a> From<&'a ModelBinding> for Binding<'a> {
             context: binding.context(),
             max_output: binding.max_output(),
             provider: binding.provider(),
-            options: Options {
-                model: binding.id().name(),
-                temperature: invocation.temperature.map(Temperature::get),
-                max_tokens: invocation.max_tokens,
-                thinking: invocation.thinking,
-            },
+            options: binding.invocation().into(),
             render_info: Model::from(&binding.render_info()),
         }
     }

@@ -6,11 +6,12 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{
-    BaseUrl, BoxFuture, BrokerPool, Completion, CompletionOptions, DirectClient, Endpoint, Error,
-    ErrorCode, ErrorFact, InferenceBroker, Message, ModelBinding, ModelCatalog, ModelId, ModelRole,
-    ModelSelection, PieceSink, Round, ToolInfo, with_fact,
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, EventSink, InferenceBroker, InferenceRequest,
+    InferenceResponse, ModelCatalog, ModelId, ModelRole, ModelSelection, with_fact,
 };
+
+use crate::{BaseUrl, BrokerPool, DirectClient, Endpoint};
 
 /// Direct endpoints and the models a Host wants to serve. A selector is
 /// `endpoint/upstream-model`. Only the first slash separates the endpoint.
@@ -171,7 +172,7 @@ fn conflict(detail: &'static str) -> Error {
 /// configured catalog in model ID order, without contacting any provider.
 /// For live discovery use [`DirectClient::fetch_models`] instead.
 ///
-/// Each chat goes to the exact bound model, including its endpoint. On
+/// Each request selects an exact model, including its endpoint. On
 /// HTTP 401 or 403 the error facts name `provider_rejected_key` as the
 /// reason, the key variable as `Name` and the original selector as `Path`.
 /// Correct the credential before starting another run. A failure during
@@ -351,31 +352,24 @@ impl InferenceBroker for Broker {
         true
     }
 
-    fn chat(
+    fn infer(
         &self,
-        binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        options: CompletionOptions,
-        round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
-        let Some(route) = self.routes.get(binding.id()) else {
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        let Some(route) = self.routes.get(request.model()) else {
             return Box::pin(async move {
                 Err(Error::specific(
                     ErrorCode::Unavailable,
                     format!(
                         "no direct provider client configured for `{}/{}`",
-                        binding.id().server(),
-                        binding.id().name()
+                        request.model().server(),
+                        request.model().name()
                     ),
                 ))
             });
         };
-        let options = options.with_model(binding.id().name());
-        let reply = route
-            .client
-            .chat(binding, messages, tools, options, round, on_piece);
+        let reply = route.client.infer(request, on_event);
         let selector = route.selector.clone();
         Box::pin(async move {
             reply.await.map_err(|error| {

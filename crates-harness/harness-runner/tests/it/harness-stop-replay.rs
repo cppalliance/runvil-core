@@ -7,7 +7,7 @@ use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck,
 };
 use harness_runner::{Host, RunControl, RunSetup};
-use runvil_engine::model::{Completion, CompletionResult, ToolCall};
+use runvil_engine::model::{InferenceResponse, ToolCall};
 use runvil_engine::{Error, ErrorCode, ErrorFact};
 use runvil_plugin::{
     BoxFuture, Pack, PackId, PackInfo, ToolContext, ToolId, ToolInfo, ToolOutput, VfsOp,
@@ -1281,14 +1281,13 @@ fn asks_host(asking: Asking, asked: &Arc<AtomicBool>) -> Arc<Host> {
 }
 
 fn calls_ask_once() -> ScriptedBroker {
-    ScriptedBroker::new(|round, _messages| {
+    ScriptedBroker::new(|index, _messages| {
         Box::pin(async move {
-            if round.id.get() > 0 {
+            if index > 0 {
                 return reply("done");
             }
             let call = ToolCall::from_parts("c1", "asks_ask", json!({}))?;
-            Completion::from_result(CompletionResult::ToolCalls(Vec::from([call])), MODEL)
-                .map(Box::new)
+            InferenceResponse::tool_calls(MODEL, vec![call])
         })
     })
 }

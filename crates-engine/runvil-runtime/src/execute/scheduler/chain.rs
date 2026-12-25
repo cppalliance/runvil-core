@@ -170,7 +170,7 @@ pub(super) enum Parked {
     Simple(Blocked),
     /// The answers of a `tool_calls` batch, in call order: `None` while a
     /// call is in flight, its text or failure once it lands.
-    Batch(Vec<Option<Result<String>>>),
+    Batch(Vec<Option<Result<runvil_types::ToolResult>>>),
     /// The tasks of a `join_any` wait.
     Tasks(Vec<TaskId>),
     /// The inbox of the chain's task, read by `tasks.receive()`, or by
@@ -290,7 +290,7 @@ impl ChatAnchor {
     /// sent messages.
     pub(in crate::execute::scheduler) fn settle(
         &mut self,
-        reply: Option<Message>,
+        reply: Option<&[Message]>,
         usage: Option<&Usage>,
     ) {
         let sent = self.in_flight.take();
@@ -1061,7 +1061,7 @@ mod tests {
     fn a_round_that_reported_usage_becomes_the_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(reply()), Some(&usage(100, 20)));
+        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
         let measured = anchor
             .measured(&model("a"))
             .expect("the round reported usage");
@@ -1072,9 +1072,9 @@ mod tests {
     fn the_newest_round_that_reported_usage_replaces_the_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(reply()), Some(&usage(100, 20)));
+        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
         anchor.sending(model("a"), request("second"));
-        anchor.settle(Some(reply()), Some(&usage(300, 40)));
+        anchor.settle(Some(&[reply()]), Some(&usage(300, 40)));
         assert_eq!(
             anchor.measured(&model("a")).map(UsageAnchor::tokens),
             Some(340)
@@ -1085,9 +1085,9 @@ mod tests {
     fn a_round_with_no_usage_keeps_the_older_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(reply()), Some(&usage(100, 20)));
+        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
         anchor.sending(model("a"), request("second"));
-        anchor.settle(Some(reply()), None);
+        anchor.settle(Some(&[reply()]), None);
         assert_eq!(
             anchor.measured(&model("a")).map(UsageAnchor::tokens),
             Some(120),
@@ -1100,7 +1100,7 @@ mod tests {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
         anchor.settle(None, None);
-        anchor.settle(Some(reply()), Some(&usage(100, 20)));
+        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
         assert!(anchor.measured(&model("a")).is_none());
     }
 
@@ -1108,7 +1108,7 @@ mod tests {
     fn the_measurement_is_offered_only_to_the_model_that_made_it() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(reply()), Some(&usage(100, 20)));
+        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
         assert_eq!(
             anchor.measured(&model("a")).map(UsageAnchor::tokens),
             Some(120),
@@ -1129,9 +1129,9 @@ mod tests {
     fn a_round_on_another_model_replaces_the_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(reply()), Some(&usage(100, 20)));
+        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
         anchor.sending(model("b"), request("second"));
-        anchor.settle(Some(reply()), Some(&usage(300, 40)));
+        anchor.settle(Some(&[reply()]), Some(&usage(300, 40)));
         assert_eq!(
             anchor.measured(&model("b")).map(UsageAnchor::tokens),
             Some(340)
@@ -1146,9 +1146,9 @@ mod tests {
     fn a_round_on_another_model_with_no_usage_keeps_the_older_measurement() {
         let mut anchor = ChatAnchor::default();
         anchor.sending(model("a"), request("first"));
-        anchor.settle(Some(reply()), Some(&usage(100, 20)));
+        anchor.settle(Some(&[reply()]), Some(&usage(100, 20)));
         anchor.sending(model("b"), request("second"));
-        anchor.settle(Some(reply()), None);
+        anchor.settle(Some(&[reply()]), None);
         assert_eq!(
             anchor.measured(&model("a")).map(UsageAnchor::tokens),
             Some(120),

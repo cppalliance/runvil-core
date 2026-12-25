@@ -55,7 +55,7 @@ fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round(
             RoundId::new(0),
             None,
             0,
-            &[json!({ "role": "user", "content": "xxxxx" })][..]
+            &[json!({ "role": "user", "blocks": [{"type":"text", "text":"xxxxx"}] })][..]
         )
     );
     assert_eq!(
@@ -65,8 +65,8 @@ fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round(
             Some(RoundId::new(0)),
             1,
             &[
-                json!({ "role": "assistant", "content": "ok" }),
-                json!({ "role": "user", "content": "zz" }),
+                json!({ "role": "assistant", "blocks": [{"type":"text", "text":"ok"}] }),
+                json!({ "role": "user", "blocks": [{"type":"text", "text":"zz"}] }),
             ][..]
         ),
         "the resend extends round 0, and keep counts against round 0's one-message \

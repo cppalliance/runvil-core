@@ -7,11 +7,25 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use runvil_types::{ClientTiming, CompletionResult, Error, ErrorCode};
+use runvil_types::{ClientTiming, Error, ErrorCode, StopReason, Usage};
 use serde_json::json;
 
 use super::super::*;
-use crate::transport::tests::{sse_body, sse_events};
+
+fn sse_events(events: &[Value]) -> String {
+    use std::fmt::Write;
+    let mut body = String::new();
+    for event in events {
+        write!(body, "data: {event}\n\n").expect("writing to a string");
+    }
+    body
+}
+
+fn sse_body(events: &[Value]) -> String {
+    let mut body = sse_events(events);
+    body.push_str("data: [DONE]\n\n");
+    body
+}
 
 /// A chunk source over canned chunks; it never pends, so the tests need
 /// no executor.
@@ -105,6 +119,7 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
         text_chunk("hel"),
         text_chunk("lo"),
         json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] }),
+        json!({"choices":[], "usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}}),
     ]);
     let (head, tail) = body.split_at(body.len() / 2);
     let mut source = Canned::of(&[head, tail]);
@@ -121,17 +136,43 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
         async || source.next_chunk(),
         json!({ "model": "m" }),
         1024,
-        |delta| seen.borrow_mut().push(delta),
+        |event| seen.borrow_mut().push(event),
         started,
         now,
     ))
     .expect("a whole stream reassembles");
+    assert_eq!(completion.visible_text(), "hello");
+    assert_eq!(completion.stop_reason(), &StopReason::Stop);
+    let at = BlockIndex {
+        message: 0,
+        block: 0,
+    };
+    let usage = Usage::new(7, 2, 9);
+    assert_eq!(completion.usage(), Some(&usage));
     assert_eq!(
-        completion.result(),
-        &CompletionResult::Text("hello".to_owned())
+        seen.into_inner(),
+        [
+            InferenceEvent::MessageStart {
+                index: 0,
+                role: Role::Assistant
+            },
+            InferenceEvent::BlockStart {
+                at,
+                kind: BlockType::Text
+            },
+            InferenceEvent::BlockDelta {
+                at,
+                piece: Delta::Text("hel".into())
+            },
+            InferenceEvent::BlockDelta {
+                at,
+                piece: Delta::Text("lo".into())
+            },
+            InferenceEvent::BlockEnd { at },
+            InferenceEvent::Usage(usage),
+            InferenceEvent::MessageEnd { index: 0 },
+        ]
     );
-    assert_eq!(completion.finish_reason(), Some("stop"));
-    assert_eq!(seen.borrow().len(), 2, "one live delta per text fragment");
     let timing = completion
         .metrics()
         .and_then(|metrics| metrics.client.as_ref())
@@ -281,6 +322,41 @@ fn read_completion_stream_refuses_a_stream_without_the_sentinel() {
 completion stream ended without the [DONE] sentinel"
     );
     assert_eq!(err.message, err.prose);
+}
+
+#[test]
+fn a_finished_tool_call_without_done_is_only_a_preview() {
+    let body = sse_events(
+        &[json!({"choices":[{"index":0, "finish_reason":"tool_calls",
+            "delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"run","arguments":"{}"}}]}
+        }]})],
+    );
+    let mut source = Canned::of(&[&body]);
+    let events = std::cell::RefCell::new(Vec::new());
+    let error = block_on(read_completion_stream(
+        async || source.next_chunk(),
+        json!({"model":"m"}),
+        1024,
+        |event| events.borrow_mut().push(event),
+        Instant::now(),
+        Instant::now,
+    ))
+    .expect_err("a finished choice does not replace the sentinel");
+    assert_eq!(error.code, ErrorCode::MalformedResponse);
+    assert!(error.prose.contains("[DONE]"));
+    let events = events.into_inner();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        InferenceEvent::BlockStart {
+            kind: BlockType::ToolCall,
+            ..
+        }
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, InferenceEvent::MessageEnd { .. }))
+    );
 }
 
 #[test]

@@ -45,6 +45,39 @@ fn a_resend_with_no_changes_keeps_every_message() {
 }
 
 #[test]
+fn private_replay_and_tool_error_status_both_change_the_request_delta() {
+    use runvil_types::{BlockKind, InferenceResponse, Message, ToolResult};
+    let turn: InferenceResponse = serde_json::from_str(include_str!(
+        "../../../crates/runvil-types/tests/fixtures/signed-turn.json"
+    ))
+    .expect("signed turn");
+    let vm = TestVm::new().build();
+    let list = vm.messages();
+    let mut messages = vec![Message::user("go")];
+    messages.extend(
+        turn.exchange(vec![ToolResult::text(turn.pending_calls()[0], "value")])
+            .expect("complete exchange"),
+    );
+    assert_eq!(
+        list.commit(RoundId::new(0), model("claude"), &messages),
+        None
+    );
+    messages[1].blocks[0].replay = None;
+    assert_eq!(
+        list.commit(RoundId::new(1), model("claude"), &messages),
+        Some((RoundId::new(0), 1))
+    );
+    let BlockKind::ToolResult(result) = &mut messages[2].blocks[0].kind else {
+        panic!("exchange ends with a tool result");
+    };
+    result.is_error = true;
+    assert_eq!(
+        list.commit(RoundId::new(2), model("claude"), &messages),
+        Some((RoundId::new(1), 2))
+    );
+}
+
+#[test]
 fn appends_keep_the_whole_previous_request() {
     let vm = TestVm::new().build();
     let list = vm.messages();

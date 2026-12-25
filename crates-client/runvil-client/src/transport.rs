@@ -1,11 +1,4 @@
-//! The HTTP transport: the gateway client, catalog fetching, and bounded SSE
-//! response reading.
-//!
-//! The request body, the stream reassembly, and the read loop that applies
-//! the byte cap and measures the timing are the shared wire code in
-//! `wire` and `runvil-types`; this file owns only what touches the wire:
-//! sending, the per-receive timeout, the chunk closure, and the clock the read
-//! loop is handed.
+//! Gateway HTTP transport, catalog fetching and bounded inference streams.
 
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -15,23 +8,23 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use reqwest::Client;
 use runvil_types::{
-    BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
-    ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, Temperature,
-    ThinkingMode, ToolInfo, build_request_body, escape_controls,
+    BoxFuture, Error, ErrorCode, EventSink, InferenceBroker, InferenceRequest, InferenceResponse,
+    ModelCatalog, ModelId, ModelInfo, ModelKind, Temperature, ThinkingMode, escape_controls,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::time;
 use tokio::time::error::Elapsed;
 
 use crate::gateway::{GatewayEndpoint, SecretString};
+use crate::gateway_protocol;
 use crate::pacer::{ModelPacers, estimate_prompt_tokens};
 use crate::retry::{
     MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, classify_model_http_failure, extract_retry_delay,
     is_retryable_model_failure, model_retry_delay,
 };
-use crate::wire::stream::{read_body_capped, read_completion_stream};
+use crate::wire::stream::read_body_capped;
 
-/// A client that sends chat-completion and model-list requests to one gateway
+/// A client that sends inference and model-list requests to one Gateway
 /// URL and implements [`InferenceBroker`].
 ///
 /// The client usually presents the gateway's shared bearer key on every
@@ -407,86 +400,20 @@ impl GatewayClient {
         Ok(models)
     }
 
-    /// Sends a list of messages to the gateway and returns the model's
-    /// [`Completion`].
-    ///
-    /// `messages` is a slice of anything that serde writes as a
-    /// chat-completions message. The client checks only that the slice writes
-    /// as an array of objects that each have a string `role`.
-    ///
-    /// The request always streams. It asks for server-sent events (SSE) and
-    /// sets `stream_options.include_usage`, so the stream ends with a
-    /// summary chunk that reports token usage. The client reassembles the
-    /// streamed fragments into the body a buffered chat completion response
-    /// would carry. It calls `on_delta` with each text or reasoning
-    /// fragment, as a [`Delta`], as soon as the fragment arrives. A
-    /// caller that ignores the fragments passes an empty closure.
-    ///
-    /// The returned [`Completion`] holds the reassembled turn, the usage and
-    /// backend timings parsed from the stream, and a
-    /// [`ClientTiming`](crate::ClientTiming) measured on this client's own
-    /// clock: time to first token, mean inter-token latency, and end-to-end
-    /// time.
-    ///
-    /// When `tools` is `Some` and holds at least one tool, the request
-    /// carries a `tools` array with one `OpenAI` function tool per tool:
-    /// an object whose `type` is `function` and whose `function` holds the
-    /// tool's name, description, and parameters. The request also sets
-    /// `tool_choice` to `auto`. Passing `None` or an empty slice omits the
-    /// `tools` field, so the request is a plain chat completion.
-    ///
-    /// The request names the model that `options` names, and the returned
-    /// completion is labeled with that name, whatever name the response gave.
-    /// The optional `temperature`, `max_tokens`, and `thinking` settings in
-    /// `options` extend the request when present.
-    ///
-    /// # Errors
-    /// Returns an [`Error`] whose [`code`](Error::code) is always one of the
-    /// following:
-    /// - `Unavailable` when this client was built with [`GatewayClient::disabled`],
-    ///   or when the gateway answers 401 or 403.
-    /// - `InvalidValue` when `messages` does not write as an array of
-    ///   objects that each have a string `role`.
-    /// - `ToolSchemaInvalid` when a tool in a non-empty `tools` slice has an
-    ///   invalid effective wire name, a non-object `input_schema`, or a
-    ///   duplicate effective wire name.
-    /// - `Timeout` when the request timeout elapses before the response
-    ///   headers or the next body chunk arrive.
-    /// - `Transport` on any other transport failure, such as a failed
-    ///   connection, or when the stream carries a mid-stream error envelope
-    ///   that names no known cause.
-    /// - `ContextOverflow`, `RateLimited`, `QuotaExhausted`, `Overloaded`,
-    ///   `Refused`, `ServerError`, or `Rejected` when the gateway answers
-    ///   with a status outside the 2xx range.
-    /// - `MalformedResponse` when the stream exceeds the response size cap,
-    ///   a chunk fails to parse as usable JSON (a JSON decode error is kept
-    ///   in the error's message), or the stream ends before the `[DONE]`
-    ///   sentinel. It is also the code when a `length` or `content_filter`
-    ///   finish reason cuts off a batch of tool calls, because partial
-    ///   arguments must not run.
-    /// - `EmptyReply` when the turn has zero tool calls and blank text.
-    pub async fn complete<M: Serialize + Sync>(
+    async fn send_turn(
         &self,
-        messages: &[M],
-        tools: Option<&[Arc<ToolInfo>]>,
-        options: &CompletionOptions,
-        on_delta: impl Fn(Delta),
-    ) -> Result<Completion, Error> {
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> Result<InferenceResponse, Error> {
         let Some(http) = &self.http else {
             return Err(Error::unavailable());
         };
-        let request_body = build_request_body(messages, tools, options)?;
-        let body_bytes = Bytes::from(serde_json::to_vec(&request_body).map_err(|err| {
-            Error::specific(
-                ErrorCode::InvalidValue,
-                "failed to serialize chat request body",
-            )
-            .with_cause(&err)
-        })?);
+        let body_bytes = Bytes::from(gateway_protocol::encode_request(&request)?);
+        let model = request.model().name().to_owned();
+        drop(request);
         let est_prompt_tokens = estimate_prompt_tokens(body_bytes.len());
-        let pacer = self.pacers.for_model(options.model());
-
-        let url = format!("{}/chat/completions", self.base_url);
+        let pacer = self.pacers.for_model(&model);
+        let url = format!("{}/infer", self.base_url);
         let timeout = self.receive_timeout;
         let (mut response, started, mut permit) = {
             let mut attempt = 0;
@@ -498,6 +425,7 @@ impl GatewayClient {
                 // The timeout bounds the headers here and each chunk receive below.
                 let mut request = http
                     .post(&url)
+                    .header(reqwest::header::ACCEPT, "text/event-stream")
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .body(body_bytes.clone());
                 if let Some(key) = &self.key {
@@ -578,17 +506,15 @@ impl GatewayClient {
                 .map_err(from_reqwest)
         };
 
-        // The byte cap, the `[DONE]` rule, the truncation rule, the strict
-        // turn normalizer, and the timing arithmetic all run inside the
-        // shared read loop: one rule set for every transport. This client
-        // contributes the chunks and the clock.
-        let result = read_completion_stream(
+        // An accepted stream can already have exposed previews. A failure
+        // belongs to this turn, even if the Gateway reports throttling.
+        let result = gateway_protocol::read_stream(
             next_chunk,
-            request_body,
+            &body_bytes,
+            &model,
             self.max_response_bytes,
-            on_delta,
+            on_event,
             started,
-            Instant::now,
         )
         .await;
         if let Ok(completion) = &result {
@@ -611,28 +537,13 @@ impl InferenceBroker for GatewayClient {
         true
     }
 
-    fn chat(
+    fn infer(
         &self,
-        _binding: ModelBinding,
-        messages: Vec<Message>,
-        tools: Vec<Arc<ToolInfo>>,
-        options: CompletionOptions,
-        _round: Round,
-        on_piece: Option<PieceSink>,
-    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        request: InferenceRequest,
+        on_event: Option<EventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let client = self.clone();
-        Box::pin(async move {
-            let tools = (!tools.is_empty()).then_some(tools.as_slice());
-            let on_delta = move |delta: Delta| {
-                if let Some(sink) = on_piece.as_ref() {
-                    sink(delta);
-                }
-            };
-            client
-                .complete(&messages, tools, &options, on_delta)
-                .await
-                .map(Box::new)
-        })
+        Box::pin(async move { client.send_turn(request, on_event).await })
     }
 }
 

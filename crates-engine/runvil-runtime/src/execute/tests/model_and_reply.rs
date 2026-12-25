@@ -19,8 +19,8 @@ fn run_events(trace: &Trace) -> Vec<(String, String)> {
 }
 
 #[test]
-fn models_use_forwards_binding_completion_options_to_the_gateway() {
-    // models.use -> completion_options -> GatewayChat::complete must set
+fn models_use_forwards_binding_inference_options_to_the_gateway() {
+    // A models.use selection must set
     // the binding's model, the thinking switch, and the
     // section's `models.use` sampling options on the chat body. Roles
     // declare no sampling fields, so a round on the `default` role sends
@@ -62,21 +62,21 @@ fn models_use_forwards_binding_completion_options_to_the_gateway() {
     let requests = gateway.requests();
     assert_eq!(requests.len(), 2, "one round per section: {requests:?}");
     let selected = &requests[0];
-    assert_eq!(selected.options.model(), "small-model");
-    assert_eq!(selected.options.thinking(), Some(false));
+    assert_eq!(selected.model.name(), "small-model");
     assert_eq!(
-        selected.options.temperature().map(Temperature::get),
+        selected.options.thinking,
+        Some(runvil_types::Thinking::Disabled)
+    );
+    assert_eq!(
+        selected.options.temperature.map(Temperature::get),
         Some(0.0)
     );
-    assert_eq!(
-        selected.options.max_tokens().map(NonZeroU32::get),
-        Some(256)
-    );
+    assert_eq!(selected.options.max_tokens.map(NonZeroU32::get), Some(256));
     let defaulted = &requests[1];
-    assert_eq!(defaulted.options.model(), "main-model");
-    assert_eq!(defaulted.options.thinking(), None);
+    assert_eq!(defaulted.model.name(), "main-model");
+    assert_eq!(defaulted.options.thinking, None);
     assert!(
-        defaulted.options.temperature().is_none() && defaulted.options.max_tokens().is_none(),
+        defaulted.options.temperature.is_none() && defaulted.options.max_tokens.is_none(),
         "a round on the `default` role sends neither option: {defaulted:?}"
     );
 }

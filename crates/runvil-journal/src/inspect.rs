@@ -823,7 +823,10 @@ impl From<io::Error> for JournalError {
 
 #[cfg(test)]
 mod tests {
+    use runvil::effect::EffectAnswer;
     use runvil::harness::{Record, RecordKind};
+    use runvil::metrics::{CallMetrics, ClientTiming, Usage};
+    use runvil::model::InferenceResponse;
     use serde_json::json;
 
     use super::{
@@ -986,52 +989,26 @@ mod tests {
 
     fn stored_chat_ok(spec: &ChatFixture<'_>) -> StoredRecord {
         let total = spec.prompt_tokens + spec.completion_tokens;
-        let mut usage = json!({
-            "prompt_tokens": spec.prompt_tokens,
-            "completion_tokens": spec.completion_tokens,
-            "total_tokens": total,
-        });
-        if let Some(cached) = spec.cached_tokens {
-            usage["cached_tokens"] = json!(cached);
-        }
-        if let Some(reasoning) = spec.reasoning_tokens {
-            usage["reasoning_tokens"] = json!(reasoning);
-        }
-        let mut client = json!({ "e2e_ms": spec.e2e_ms });
-        if let Some(ttft) = spec.ttft_ms {
-            client["ttft_ms"] = json!(ttft);
-        }
+        let usage = Usage::new(spec.prompt_tokens, spec.completion_tokens, total)
+            .with_cached_tokens(spec.cached_tokens)
+            .with_reasoning_tokens(spec.reasoning_tokens);
+        let client = ClientTiming::new(spec.e2e_ms).with_ttft_ms(spec.ttft_ms);
+        let metrics = CallMetrics::new()
+            .with_usage(Some(usage))
+            .with_client(Some(client));
+        let response = InferenceResponse::text(spec.model, "ok")
+            .unwrap()
+            .with_metrics(metrics);
+        let result = EffectAnswer::Chat(Ok(Box::new(response)));
         StoredRecord {
             record: Record {
                 task_id: spec.task.to_owned(),
                 task_seq: spec.task_seq,
                 kind: RecordKind::Answer,
                 effect_id: Some(spec.effect_id),
-                payload: json!({
-                    "Chat": {
-                        "Ok": {
-                            "model": spec.model,
-                            "finish_reason": "stop",
-                            "reply": "ok",
-                            "tool_calls": [],
-                        }
-                    }
-                }),
+                payload: result.record(),
             },
-            answer: Some(json!({
-                "Ok": {
-                    "model": spec.model,
-                    "finish_reason": "stop",
-                    "reasoning_content": null,
-                    "reply": "ok",
-                    "tool_calls": [],
-                    "metrics": {
-                        "usage": usage,
-                        "client": client,
-                    },
-                    "metadata_diagnostics": [],
-                }
-            })),
+            answer: crate::history_codec::answer(&result, None).unwrap(),
         }
     }
 

@@ -66,9 +66,17 @@ auto runvil_engine::metrics::ToolCallEvent: Freeze, RefUnwindSafe, Send, Sync, U
 auto runvil_engine::metrics::Usage: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::metrics::VllmMetrics: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::ArgumentNames: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_engine::model::Completion: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_engine::model::CompletionOptions: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-auto runvil_engine::model::CompletionResult: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::Block: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::BlockIndex: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::BlockKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::BlockType: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::Citation: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::Document: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::Executor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::Image: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::InferenceOptions: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::InferenceRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::InferenceResponse: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::Message: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::ModelBinding: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::ModelCatalog: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -77,12 +85,18 @@ auto runvil_engine::model::ModelInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, 
 auto runvil_engine::model::ModelInvocation: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::ModelKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::ModelRole: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::ProviderData: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::RawExchange: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::ResultPart: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::Role: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::StopReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::Temperature: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::Thinking: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::ThinkingMode: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::ToolArguments: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::model::ToolCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::ToolDefinition: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::model::ToolResult: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::GlobalName: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::PackId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -157,10 +171,18 @@ derives runvil_engine::metrics::ToolCallEvent: Clone, Debug, Deserialize, Eq, Pa
 derives runvil_engine::metrics::Usage: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::metrics::VllmMetrics: Clone, Debug, Default, Deserialize, PartialEq, Serialize
 derives runvil_engine::model::ArgumentNames: Clone, Debug
-derives runvil_engine::model::Completion: Clone, Debug, PartialEq
-derives runvil_engine::model::CompletionOptions: Clone, Debug, Eq, PartialEq
-derives runvil_engine::model::CompletionResult: Clone, Debug, Eq, PartialEq
-derives runvil_engine::model::Message: Clone, Debug, Eq, PartialEq, Serialize
+derives runvil_engine::model::Block: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::BlockIndex: Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
+derives runvil_engine::model::BlockKind: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::BlockType: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::Citation: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::Document: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::Executor: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::Image: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::InferenceOptions: Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::InferenceRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::InferenceResponse: Clone, Debug, Deserialize, PartialEq, Serialize
+derives runvil_engine::model::Message: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::model::ModelBinding: Clone, Debug, Eq, PartialEq
 derives runvil_engine::model::ModelCatalog: Clone, Debug, Default, Eq, PartialEq
 derives runvil_engine::model::ModelId: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
@@ -168,12 +190,18 @@ derives runvil_engine::model::ModelInfo: Clone, Debug, Eq, PartialEq
 derives runvil_engine::model::ModelInvocation: Clone, Debug, Default, Eq, PartialEq
 derives runvil_engine::model::ModelKind: Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil_engine::model::ModelRole: Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd
-derives runvil_engine::model::RawExchange: Clone, Debug, Eq, PartialEq
+derives runvil_engine::model::ProviderData: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::RawExchange: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::ResultPart: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::model::Role: Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
-derives runvil_engine::model::Temperature: Clone, Copy, Debug, Eq, PartialEq
+derives runvil_engine::model::StopReason: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::Temperature: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::Thinking: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::model::ThinkingMode: Clone, Copy, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::model::ToolArguments: Clone, Copy, Debug
 derives runvil_engine::model::ToolCall: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::ToolDefinition: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_engine::model::ToolResult: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
 derives runvil_engine::packs::PackId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil_engine::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
@@ -207,6 +235,8 @@ derives runvil_engine::vfs::VfsPathBuf: Clone, Debug, Eq, Hash, Ord, PartialEq, 
 derives runvil_engine::vfs::VfsRef: Clone, Debug, Default
 derives runvil_engine::vfs::VfsRefBuilder: Debug
 derives runvil_engine::vfs::Writability: Clone, Copy, Debug, Eq, Hash, PartialEq
+impl core::convert::From<&runvil_engine::ToolInfo> for runvil_engine::model::ToolDefinition
+impl core::convert::From<&runvil_engine::model::ModelInvocation> for runvil_engine::model::InferenceOptions
 impl core::convert::From<runvil_engine::ids::ChainId> for runvil_engine::ids::TaskId
 impl core::convert::From<runvil_engine::vfs::VfsPath> for runvil_engine::vfs::VfsPathBuf
 impl core::error::Error for runvil_engine::Error
@@ -291,10 +321,15 @@ pub enum runvil_engine::effect::Effect
 pub enum runvil_engine::effect::EffectAnswer
 pub enum runvil_engine::effect::VfsAsker
 pub enum runvil_engine::event::ReplyOrigin
-pub enum runvil_engine::model::CompletionResult
+pub enum runvil_engine::model::BlockKind
+pub enum runvil_engine::model::BlockType
+pub enum runvil_engine::model::Executor
 pub enum runvil_engine::model::ModelKind
 pub enum runvil_engine::model::ModelRole
+pub enum runvil_engine::model::ResultPart
 pub enum runvil_engine::model::Role
+pub enum runvil_engine::model::StopReason
+pub enum runvil_engine::model::Thinking
 pub enum runvil_engine::model::ThinkingMode
 pub enum runvil_engine::packs::RosterEntry
 pub enum runvil_engine::vfs::VfsOp
@@ -430,41 +465,49 @@ pub fn runvil_engine::metrics::VllmMetrics::with_mean_itl_ms(self, ms: core::opt
 pub fn runvil_engine::metrics::VllmMetrics::with_queue_time_ms(self, ms: core::option::Option<f64>) -> runvil_engine::metrics::VllmMetrics
 pub fn runvil_engine::metrics::VllmMetrics::with_time_to_first_token_ms(self, ms: core::option::Option<f64>) -> runvil_engine::metrics::VllmMetrics
 pub fn runvil_engine::metrics::VllmMetrics::with_tokens_per_second(self, rate: core::option::Option<f64>) -> runvil_engine::metrics::VllmMetrics
-pub fn runvil_engine::model::Completion::finish_reason(&self) -> core::option::Option<&str>
-pub fn runvil_engine::model::Completion::from_result(result: runvil_engine::model::CompletionResult, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<runvil_engine::model::Completion, runvil_engine::Error>
-pub fn runvil_engine::model::Completion::metadata_diagnostics(&self) -> &[alloc::string::String]
-pub fn runvil_engine::model::Completion::metrics(&self) -> core::option::Option<&runvil_engine::metrics::CallMetrics>
-pub fn runvil_engine::model::Completion::model(&self) -> &str
-pub fn runvil_engine::model::Completion::raw(&self) -> core::option::Option<&runvil_engine::model::RawExchange>
-pub fn runvil_engine::model::Completion::reasoning_content(&self) -> core::option::Option<&str>
-pub fn runvil_engine::model::Completion::result(&self) -> &runvil_engine::model::CompletionResult
-pub fn runvil_engine::model::Completion::with_finish_reason(self, finish_reason: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::Completion
-pub fn runvil_engine::model::Completion::with_metadata_diagnostics(self, diagnostics: alloc::vec::Vec<alloc::string::String>) -> runvil_engine::model::Completion
-pub fn runvil_engine::model::Completion::with_metrics(self, metrics: runvil_engine::metrics::CallMetrics) -> runvil_engine::model::Completion
-pub fn runvil_engine::model::Completion::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::Completion
-pub fn runvil_engine::model::Completion::with_raw(self, raw: runvil_engine::model::RawExchange) -> runvil_engine::model::Completion
-pub fn runvil_engine::model::Completion::with_reasoning_content(self, reasoning_content: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::Completion
-pub fn runvil_engine::model::CompletionOptions::invocation(&self) -> &runvil_engine::model::ModelInvocation
-pub fn runvil_engine::model::CompletionOptions::max_tokens(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
-pub fn runvil_engine::model::CompletionOptions::model(&self) -> &str
-pub fn runvil_engine::model::CompletionOptions::new(model: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::CompletionOptions
-pub fn runvil_engine::model::CompletionOptions::temperature(&self) -> core::option::Option<runvil_engine::model::Temperature>
-pub fn runvil_engine::model::CompletionOptions::thinking(&self) -> core::option::Option<bool>
-pub fn runvil_engine::model::CompletionOptions::with_invocation(self, invocation: runvil_engine::model::ModelInvocation) -> runvil_engine::model::CompletionOptions
-pub fn runvil_engine::model::CompletionOptions::with_max_tokens(self, max_tokens: core::num::nonzero::NonZeroU32) -> runvil_engine::model::CompletionOptions
-pub fn runvil_engine::model::CompletionOptions::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::CompletionOptions
-pub fn runvil_engine::model::CompletionOptions::with_temperature(self, temperature: f64) -> core::result::Result<runvil_engine::model::CompletionOptions, runvil_engine::Error>
-pub fn runvil_engine::model::CompletionOptions::with_thinking(self, thinking: bool) -> runvil_engine::model::CompletionOptions
-pub fn runvil_engine::model::Message::assistant(content: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::Message
+pub fn runvil_engine::model::Block::new(kind: runvil_engine::model::BlockKind) -> Self
+pub fn runvil_engine::model::Block::text(text: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_engine::model::Block::tool_call(call: runvil_engine::model::ToolCall) -> Self
+pub fn runvil_engine::model::Block::with_replay(self, replay: runvil_engine::model::ProviderData) -> Self
+pub fn runvil_engine::model::InferenceRequest::from_binding(binding: &runvil_engine::model::ModelBinding, messages: alloc::vec::Vec<runvil_engine::model::Message>, tools: &[alloc::sync::Arc<runvil_engine::ToolInfo>]) -> core::result::Result<Self, runvil_engine::Error>
+pub fn runvil_engine::model::InferenceRequest::messages(&self) -> &[runvil_engine::model::Message]
+pub fn runvil_engine::model::InferenceRequest::model(&self) -> &runvil_engine::model::ModelId
+pub fn runvil_engine::model::InferenceRequest::new(model: runvil_engine::model::ModelId, messages: alloc::vec::Vec<runvil_engine::model::Message>, tools: alloc::vec::Vec<runvil_engine::model::ToolDefinition>, options: runvil_engine::model::InferenceOptions) -> core::result::Result<Self, runvil_engine::Error>
+pub fn runvil_engine::model::InferenceRequest::options(&self) -> &runvil_engine::model::InferenceOptions
+pub fn runvil_engine::model::InferenceRequest::prompt(model: runvil_engine::model::ModelId, text: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_engine::model::InferenceRequest::tools(&self) -> &[runvil_engine::model::ToolDefinition]
+pub fn runvil_engine::model::InferenceRequest::with_model(self, model: runvil_engine::model::ModelId) -> Self
+pub fn runvil_engine::model::InferenceRequest::with_options(self, options: runvil_engine::model::InferenceOptions) -> Self
+pub fn runvil_engine::model::InferenceResponse::exchange(&self, results: alloc::vec::Vec<runvil_engine::model::ToolResult>) -> core::result::Result<alloc::vec::Vec<runvil_engine::model::Message>, runvil_engine::Error>
+pub fn runvil_engine::model::InferenceResponse::metadata_diagnostics(&self) -> &[alloc::string::String]
+pub fn runvil_engine::model::InferenceResponse::metrics(&self) -> core::option::Option<&runvil_engine::metrics::CallMetrics>
+pub fn runvil_engine::model::InferenceResponse::model(&self) -> &str
+pub fn runvil_engine::model::InferenceResponse::new(model: impl core::convert::Into<alloc::string::String>, output: alloc::vec::Vec<runvil_engine::model::Message>, stop_reason: runvil_engine::model::StopReason) -> core::result::Result<Self, runvil_engine::Error>
+pub fn runvil_engine::model::InferenceResponse::output(&self) -> &[runvil_engine::model::Message]
+pub fn runvil_engine::model::InferenceResponse::pending_calls(&self) -> alloc::vec::Vec<&runvil_engine::model::ToolCall>
+pub fn runvil_engine::model::InferenceResponse::raw(&self) -> core::option::Option<&runvil_engine::model::RawExchange>
+pub fn runvil_engine::model::InferenceResponse::reasoning_content(&self) -> core::option::Option<alloc::string::String>
+pub fn runvil_engine::model::InferenceResponse::stop_reason(&self) -> &runvil_engine::model::StopReason
+pub fn runvil_engine::model::InferenceResponse::text(model: impl core::convert::Into<alloc::string::String>, text: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_engine::Error>
+pub fn runvil_engine::model::InferenceResponse::tool_calls(model: impl core::convert::Into<alloc::string::String>, calls: alloc::vec::Vec<runvil_engine::model::ToolCall>) -> core::result::Result<Self, runvil_engine::Error>
+pub fn runvil_engine::model::InferenceResponse::usage(&self) -> core::option::Option<&runvil_engine::metrics::Usage>
+pub fn runvil_engine::model::InferenceResponse::visible_text(&self) -> alloc::string::String
+pub fn runvil_engine::model::InferenceResponse::with_metadata_diagnostics(self, diagnostics: alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn runvil_engine::model::InferenceResponse::with_metrics(self, metrics: runvil_engine::metrics::CallMetrics) -> Self
+pub fn runvil_engine::model::InferenceResponse::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_engine::Error>
+pub fn runvil_engine::model::InferenceResponse::with_raw(self, raw: runvil_engine::model::RawExchange) -> Self
+pub fn runvil_engine::model::Message::assistant(content: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_engine::model::Message::content(&self) -> &str
-pub fn runvil_engine::model::Message::from_parts(role: runvil_engine::model::Role, content: serde_json::value::Value, tool_call_id: core::option::Option<alloc::string::String>, tool_calls: core::option::Option<alloc::vec::Vec<serde_json::value::Value>>) -> runvil_engine::model::Message
+pub fn runvil_engine::model::Message::new(role: runvil_engine::model::Role, blocks: alloc::vec::Vec<runvil_engine::model::Block>) -> Self
 pub fn runvil_engine::model::Message::role(&self) -> runvil_engine::model::Role
-pub fn runvil_engine::model::Message::system(content: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::Message
-pub fn runvil_engine::model::Message::text(role: runvil_engine::model::Role, content: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::Message
-pub fn runvil_engine::model::Message::tool(tool_call_id: impl core::convert::Into<alloc::string::String>, content: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::Message
-pub fn runvil_engine::model::Message::user(content: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::Message
+pub fn runvil_engine::model::Message::system(content: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_engine::model::Message::text(role: runvil_engine::model::Role, content: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_engine::model::Message::tool(call_id: impl core::convert::Into<alloc::string::String>, content: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_engine::model::Message::tool_calls(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_engine::model::ToolCall>
+pub fn runvil_engine::model::Message::tool_result(result: runvil_engine::model::ToolResult) -> Self
+pub fn runvil_engine::model::Message::user(content: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_engine::model::Message::visible_text(&self) -> alloc::string::String
 pub fn runvil_engine::model::ModelBinding::alias(&self) -> &str
-pub fn runvil_engine::model::ModelBinding::completion_options(&self) -> runvil_engine::model::CompletionOptions
 pub fn runvil_engine::model::ModelBinding::context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_engine::model::ModelBinding::description(&self) -> &str
 pub fn runvil_engine::model::ModelBinding::id(&self) -> &runvil_engine::model::ModelId
@@ -518,6 +561,7 @@ pub fn runvil_engine::model::ModelInvocation::with_thinking(self, thinking: core
 pub fn runvil_engine::model::RawExchange::new(request: serde_json::value::Value, response: serde_json::value::Value) -> runvil_engine::model::RawExchange
 pub fn runvil_engine::model::RawExchange::request(&self) -> &serde_json::value::Value
 pub fn runvil_engine::model::RawExchange::response(&self) -> &serde_json::value::Value
+pub fn runvil_engine::model::StopReason::as_str(&self) -> &str
 pub fn runvil_engine::model::Temperature::get(self) -> f64
 pub fn runvil_engine::model::Temperature::new(value: f64) -> core::result::Result<runvil_engine::model::Temperature, runvil_engine::Error>
 pub fn runvil_engine::model::ToolArguments::contains(&self, key: &str) -> bool
@@ -528,8 +572,9 @@ pub fn runvil_engine::model::ToolCall::arguments(&self) -> runvil_engine::model:
 pub fn runvil_engine::model::ToolCall::from_parts(id: impl core::convert::Into<alloc::string::String>, name: impl core::convert::Into<alloc::string::String>, arguments: serde_json::value::Value) -> core::result::Result<runvil_engine::model::ToolCall, runvil_engine::Error>
 pub fn runvil_engine::model::ToolCall::id(&self) -> &str
 pub fn runvil_engine::model::ToolCall::name(&self) -> &str
-pub fn runvil_engine::model::ToolCall::thought_signature(&self) -> core::option::Option<&str>
-pub fn runvil_engine::model::ToolCall::with_thought_signature(self, thought_signature: impl core::convert::Into<alloc::string::String>) -> runvil_engine::model::ToolCall
+pub fn runvil_engine::model::ToolCall::with_executor(self, executor: runvil_engine::model::Executor) -> Self
+pub fn runvil_engine::model::ToolResult::error(call: &runvil_engine::model::ToolCall, text: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_engine::model::ToolResult::text(call: &runvil_engine::model::ToolCall, text: impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_engine::model::make_context_overflow_error(prompt_tokens: core::option::Option<u32>, window: core::option::Option<u32>, message: impl core::convert::Into<alloc::string::String>) -> runvil_engine::Error
 pub fn runvil_engine::model::phrase(code: runvil_engine::ErrorCode) -> &'static str
 pub fn runvil_engine::packs::GlobalName::parse(s: &str) -> core::result::Result<runvil_engine::packs::GlobalName, runvil_engine::Error>
@@ -787,7 +832,7 @@ pub runvil_engine::effect::Effect::Vfs::access: alloc::sync::Arc<runvil_engine::
 pub runvil_engine::effect::Effect::Vfs::asker: runvil_engine::effect::VfsAsker
 pub runvil_engine::effect::Effect::Vfs::op: runvil_engine::vfs::VfsOp
 pub runvil_engine::effect::EffectAnswer::Chat(..)
-pub runvil_engine::effect::EffectAnswer::Chat::0: core::result::Result<alloc::boxed::Box<runvil_engine::model::Completion>, runvil_engine::Error>
+pub runvil_engine::effect::EffectAnswer::Chat::0: core::result::Result<alloc::boxed::Box<runvil_engine::model::InferenceResponse>, runvil_engine::Error>
 pub runvil_engine::effect::EffectAnswer::Dropped
 pub runvil_engine::effect::EffectAnswer::Render(..)
 pub runvil_engine::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_engine::effect::PackToolSets<runvil_engine::ToolInfo>>
@@ -1066,21 +1111,50 @@ pub runvil_engine::metrics::VllmMetrics::mean_itl_ms: core::option::Option<f64>
 pub runvil_engine::metrics::VllmMetrics::queue_time_ms: core::option::Option<f64>
 pub runvil_engine::metrics::VllmMetrics::time_to_first_token_ms: core::option::Option<f64>
 pub runvil_engine::metrics::VllmMetrics::tokens_per_second: core::option::Option<f64>
-pub runvil_engine::model::Completion::finish_reason: core::option::Option<alloc::string::String>
-pub runvil_engine::model::Completion::metadata_diagnostics: alloc::vec::Vec<alloc::string::String>
-pub runvil_engine::model::Completion::metrics: core::option::Option<runvil_engine::metrics::CallMetrics>
-pub runvil_engine::model::Completion::model: alloc::string::String
-pub runvil_engine::model::Completion::raw: core::option::Option<runvil_engine::model::RawExchange>
-pub runvil_engine::model::Completion::reasoning_content: core::option::Option<alloc::string::String>
-pub runvil_engine::model::Completion::result: runvil_engine::model::CompletionResult
-pub runvil_engine::model::CompletionResult::Text(..)
-pub runvil_engine::model::CompletionResult::Text::0: alloc::string::String
-pub runvil_engine::model::CompletionResult::ToolCalls(..)
-pub runvil_engine::model::CompletionResult::ToolCalls::0: alloc::vec::Vec<runvil_engine::model::ToolCall>
-pub runvil_engine::model::Message::content: serde_json::value::Value
+pub runvil_engine::model::Block::kind: runvil_engine::model::BlockKind
+pub runvil_engine::model::Block::replay: core::option::Option<runvil_engine::model::ProviderData>
+pub runvil_engine::model::BlockIndex::block: u32
+pub runvil_engine::model::BlockIndex::message: u32
+pub runvil_engine::model::BlockKind::Document(..)
+pub runvil_engine::model::BlockKind::Document::0: runvil_engine::model::Document
+pub runvil_engine::model::BlockKind::Image(..)
+pub runvil_engine::model::BlockKind::Image::0: runvil_engine::model::Image
+pub runvil_engine::model::BlockKind::Opaque(..)
+pub runvil_engine::model::BlockKind::Opaque::0: runvil_engine::model::ProviderData
+pub runvil_engine::model::BlockKind::Reasoning { .. }
+pub runvil_engine::model::BlockKind::Reasoning::text: core::option::Option<alloc::string::String>
+pub runvil_engine::model::BlockKind::Refusal { .. }
+pub runvil_engine::model::BlockKind::Refusal::text: alloc::string::String
+pub runvil_engine::model::BlockKind::Text { .. }
+pub runvil_engine::model::BlockKind::Text::citations: alloc::vec::Vec<runvil_engine::model::Citation>
+pub runvil_engine::model::BlockKind::Text::text: alloc::string::String
+pub runvil_engine::model::BlockKind::ToolCall(..)
+pub runvil_engine::model::BlockKind::ToolCall::0: runvil_engine::model::ToolCall
+pub runvil_engine::model::BlockKind::ToolResult(..)
+pub runvil_engine::model::BlockKind::ToolResult::0: runvil_engine::model::ToolResult
+pub runvil_engine::model::BlockType::Document
+pub runvil_engine::model::BlockType::Image
+pub runvil_engine::model::BlockType::Opaque
+pub runvil_engine::model::BlockType::Reasoning
+pub runvil_engine::model::BlockType::Refusal
+pub runvil_engine::model::BlockType::Text
+pub runvil_engine::model::BlockType::ToolCall
+pub runvil_engine::model::BlockType::ToolResult
+pub runvil_engine::model::Citation::title: core::option::Option<alloc::string::String>
+pub runvil_engine::model::Citation::url: alloc::string::String
+pub runvil_engine::model::Document::url: alloc::string::String
+pub runvil_engine::model::Executor::Client
+pub runvil_engine::model::Executor::Provider
+pub runvil_engine::model::Image::url: alloc::string::String
+pub runvil_engine::model::InferenceOptions::max_tokens: core::option::Option<core::num::nonzero::NonZeroU32>
+pub runvil_engine::model::InferenceOptions::temperature: core::option::Option<runvil_engine::model::Temperature>
+pub runvil_engine::model::InferenceOptions::thinking: core::option::Option<runvil_engine::model::Thinking>
+pub runvil_engine::model::InferenceResponse::metadata_diagnostics: alloc::vec::Vec<alloc::string::String>
+pub runvil_engine::model::InferenceResponse::metrics: core::option::Option<runvil_engine::metrics::CallMetrics>
+pub runvil_engine::model::InferenceResponse::raw: core::option::Option<runvil_engine::model::RawExchange>
+pub runvil_engine::model::Message::blocks: alloc::vec::Vec<runvil_engine::model::Block>
+pub runvil_engine::model::Message::replay: core::option::Option<runvil_engine::model::ProviderData>
 pub runvil_engine::model::Message::role: runvil_engine::model::Role
-pub runvil_engine::model::Message::tool_call_id: core::option::Option<alloc::string::String>
-pub runvil_engine::model::Message::tool_calls: core::option::Option<alloc::vec::Vec<serde_json::value::Value>>
 pub runvil_engine::model::ModelInfo::adaptive_thinking: bool
 pub runvil_engine::model::ModelInfo::context: core::option::Option<core::num::nonzero::NonZeroU32>
 pub runvil_engine::model::ModelInfo::default_effort: core::option::Option<alloc::string::String>
@@ -1110,19 +1184,41 @@ pub runvil_engine::model::ModelRole::Default
 pub runvil_engine::model::ModelRole::Fast
 pub runvil_engine::model::ModelRole::Small
 pub runvil_engine::model::ModelRole::Strong
+pub runvil_engine::model::ProviderData::format: alloc::string::String
+pub runvil_engine::model::ProviderData::payload: serde_json::value::Value
+pub runvil_engine::model::ProviderData::provider: alloc::string::String
 pub runvil_engine::model::RawExchange::request: serde_json::value::Value
 pub runvil_engine::model::RawExchange::response: serde_json::value::Value
+pub runvil_engine::model::ResultPart::Image(..)
+pub runvil_engine::model::ResultPart::Image::0: runvil_engine::model::Image
+pub runvil_engine::model::ResultPart::Text { .. }
+pub runvil_engine::model::ResultPart::Text::text: alloc::string::String
 pub runvil_engine::model::Role::Assistant
 pub runvil_engine::model::Role::System
 pub runvil_engine::model::Role::Tool
 pub runvil_engine::model::Role::User
+pub runvil_engine::model::StopReason::ContentFilter
+pub runvil_engine::model::StopReason::Length
+pub runvil_engine::model::StopReason::Stop
+pub runvil_engine::model::StopReason::ToolCalls
+pub runvil_engine::model::StopReason::Unknown(..)
+pub runvil_engine::model::StopReason::Unknown::0: alloc::string::String
+pub runvil_engine::model::Thinking::Adaptive
+pub runvil_engine::model::Thinking::Disabled
+pub runvil_engine::model::Thinking::Enabled
 pub runvil_engine::model::ThinkingMode::Always
 pub runvil_engine::model::ThinkingMode::Never
 pub runvil_engine::model::ThinkingMode::Switchable
 pub runvil_engine::model::ToolCall::arguments: serde_json::map::Map<alloc::string::String, serde_json::value::Value>
+pub runvil_engine::model::ToolCall::executor: runvil_engine::model::Executor
 pub runvil_engine::model::ToolCall::id: alloc::string::String
 pub runvil_engine::model::ToolCall::name: alloc::string::String
-pub runvil_engine::model::ToolCall::thought_signature: core::option::Option<alloc::string::String>
+pub runvil_engine::model::ToolDefinition::description: alloc::string::String
+pub runvil_engine::model::ToolDefinition::input_schema: serde_json::value::Value
+pub runvil_engine::model::ToolDefinition::name: alloc::string::String
+pub runvil_engine::model::ToolResult::call_id: alloc::string::String
+pub runvil_engine::model::ToolResult::content: alloc::vec::Vec<runvil_engine::model::ResultPart>
+pub runvil_engine::model::ToolResult::is_error: bool
 pub runvil_engine::packs::RosterEntry::Unavailable { .. }
 pub runvil_engine::packs::RosterEntry::Unavailable::reason: alloc::string::String
 pub runvil_engine::packs::RosterEntry::Usable { .. }
@@ -1312,18 +1408,27 @@ pub struct runvil_engine::metrics::LlamaTimings { .. }
 pub struct runvil_engine::metrics::Usage { .. }
 pub struct runvil_engine::metrics::VllmMetrics { .. }
 pub struct runvil_engine::model::ArgumentNames<'a> { /* private fields */ }
-pub struct runvil_engine::model::Completion { .. }
-pub struct runvil_engine::model::CompletionOptions { /* private fields */ }
+pub struct runvil_engine::model::Block { .. }
+pub struct runvil_engine::model::BlockIndex { .. }
+pub struct runvil_engine::model::Citation { .. }
+pub struct runvil_engine::model::Document { .. }
+pub struct runvil_engine::model::Image { .. }
+pub struct runvil_engine::model::InferenceOptions { .. }
+pub struct runvil_engine::model::InferenceRequest { /* private fields */ }
+pub struct runvil_engine::model::InferenceResponse { /* private fields */ }
 pub struct runvil_engine::model::Message { .. }
 pub struct runvil_engine::model::ModelBinding { /* private fields */ }
 pub struct runvil_engine::model::ModelCatalog { /* private fields */ }
 pub struct runvil_engine::model::ModelId { /* private fields */ }
 pub struct runvil_engine::model::ModelInfo { .. }
 pub struct runvil_engine::model::ModelInvocation { .. }
+pub struct runvil_engine::model::ProviderData { .. }
 pub struct runvil_engine::model::RawExchange { .. }
 pub struct runvil_engine::model::Temperature(/* private fields */)
 pub struct runvil_engine::model::ToolArguments<'a> { /* private fields */ }
 pub struct runvil_engine::model::ToolCall { .. }
+pub struct runvil_engine::model::ToolDefinition { .. }
+pub struct runvil_engine::model::ToolResult { .. }
 pub struct runvil_engine::packs::GlobalName { /* private fields */ }
 pub struct runvil_engine::packs::PackRef { /* private fields */ }
 pub struct runvil_engine::packs::Prelude { /* private fields */ }
