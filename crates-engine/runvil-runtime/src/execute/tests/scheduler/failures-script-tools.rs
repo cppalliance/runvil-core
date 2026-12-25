@@ -134,7 +134,16 @@ fn an_untrusted_script_tools_call_result_is_nonce_wrapped() {
 }
 
 #[test]
-fn structured_binding_resumes_as_table_and_rejects_invalid_or_untrusted_json() {
+fn structured_binding_resumes_as_decoded_json_and_rejects_invalid_or_untrusted_json() {
+    let boolean = script_scenario(
+        "local r = tools.call('tools/structured', {})\n\
+         assert(r == false)\n\
+         return type(r)",
+    )
+    .offer("form", structured_tool("false", true))
+    .run();
+    assert_eq!(boolean.text(), "boolean");
+
     let trace = script_scenario(
         "tools.offer('tools/structured')\n\
          local r = tools.call('tools/structured', {})\n\

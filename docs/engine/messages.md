@@ -12,7 +12,9 @@ These methods return `messages` for chaining.
 - `messages:tool(content, tool_call_id [, meta])`
 - `messages:append(record)`
 
-Pass a string or a nonempty list of parts such as `{type="text", text="..."}` or `{type="image_url", image_url={url="..."}}`. Optional `meta` is a JSON object up to 8,192 compact bytes.
+Pass a string or a nonempty list of parts such as `{type="text", text="..."}` or `{type="image_url", image_url={url="..."}}`. Optional `meta` accepts any JSON value up to 8,192 bytes as compact JSON. `json.null` means absent.
+
+Each authored `tool_calls` entry needs nonblank strings for `id` and `name`. Supply an object for `arguments` or omit it for `{}`. A blank field raises an error naming the record and call positions before the list changes.
 
 ## Inspect and edit local history
 

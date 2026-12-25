@@ -98,6 +98,44 @@ fn per_record_rules_refuse_invalid_roles_parts_and_tool_calls_at_their_index() {
 }
 
 #[test]
+fn blank_authored_call_fields_leave_the_list_unchanged() {
+    let vm = TestVm::new().build();
+    vm.exec("messages:user('kept'):user('also kept')");
+    let before = vm.messages().to_records();
+    for field in ["id", "name"] {
+        for blank in ["", " \t", "\u{2003}"] {
+            vm.exec(&format!(
+                "calls = {{ {{ id = 'one', name = 'echo' }}, {{ id = 'two', name = 'echo' }} }}
+                 calls[2].{field} = '{blank}'
+                 record = {{ role = 'assistant', content = '', tool_calls = calls }}"
+            ));
+            let error = format!("tool_calls[2] must set a nonblank {field}");
+            vm.assert_raises(&[
+                (
+                    "messages:assistant('', calls)",
+                    &format!("messages[3] {error}"),
+                ),
+                ("messages:append(record)", &format!("messages[3] {error}")),
+                (
+                    "messages:replace(2, 2, record)",
+                    &format!("messages[2] {error}"),
+                ),
+            ]);
+            assert_eq!(vm.messages().to_records(), before);
+        }
+    }
+}
+
+#[test]
+fn scalar_meta_keeps_its_json_type() {
+    let vm = TestVm::new().build();
+    vm.exec(
+        "messages:user('a', false):append({role='user', content='b', meta=42})
+             assert(messages[1].meta == false and messages[2].meta == 42)",
+    );
+}
+
+#[test]
 fn meta_of_8192_compact_json_bytes_is_kept_and_one_byte_more_is_refused() {
     let vm = TestVm::new().build();
     vm.exec("messages:user('fits', { k = string.rep('x', 8184) })");

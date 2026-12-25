@@ -38,13 +38,13 @@ pub struct ToolCallRecord {
     pub id: String,
     /// The wire name of the tool the model asked for.
     pub name: String,
-    /// The call arguments; always an object, normalized to `{}` when the
-    /// record had none.
+    /// Authored arguments are objects, defaulting to `{}`. In transit the
+    /// loop preserves the supplied JSON value for dispatch.
     pub arguments: serde_json::Value,
 }
 
 impl ToolCallRecord {
-    /// Builds a normalized tool-call record.
+    /// Keeps the supplied arguments verbatim.
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -437,22 +437,20 @@ pub(crate) fn parse_record(
                         "messages[{index}] tool_calls[{call_index}] must be a table"
                     ));
                 };
-                let id = match call.get("id") {
-                    Some(serde_json::Value::String(id)) => id.clone(),
-                    _ => {
-                        return Err(format!(
-                            "messages[{index}] tool_calls[{call_index}] must set a string id"
-                        ));
+                let required = |field: &str| {
+                    let refusal = |kind| {
+                        format!(
+                            "messages[{index}] tool_calls[{call_index}] must set a {kind} {field}"
+                        )
+                    };
+                    match call.get(field).and_then(serde_json::Value::as_str) {
+                        None => Err(refusal("string")),
+                        Some(value) if value.trim().is_empty() => Err(refusal("nonblank")),
+                        Some(value) => Ok(value),
                     }
                 };
-                let name = match call.get("name") {
-                    Some(serde_json::Value::String(name)) => name.clone(),
-                    _ => {
-                        return Err(format!(
-                            "messages[{index}] tool_calls[{call_index}] must set a string name"
-                        ));
-                    }
-                };
+                let id = required("id")?;
+                let name = required("name")?;
                 let arguments = match call.get("arguments") {
                     None | Some(serde_json::Value::Null) => {
                         serde_json::Value::Object(serde_json::Map::new())

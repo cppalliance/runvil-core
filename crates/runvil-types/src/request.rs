@@ -685,6 +685,16 @@ impl<'de> Deserialize<'de> for InferenceRequest {
     }
 }
 
+/// Whether the round advertises tools or continues a tool exchange.
+/// Pass the full history, including any prefix reused from an earlier round.
+#[must_use]
+pub fn chat_has_tools<T>(messages: &[Message], tools: &[T]) -> bool {
+    !tools.is_empty()
+        || messages
+            .iter()
+            .any(|message| message.role == Role::Tool || message.tool_calls().next().is_some())
+}
+
 impl InferenceRequest {
     /// Asks one question using provider defaults.
     #[must_use]
@@ -760,11 +770,7 @@ impl InferenceRequest {
     }
 
     fn has_tools(&self) -> bool {
-        !self.tools.is_empty()
-            || self
-                .messages
-                .iter()
-                .any(|message| message.role == Role::Tool || message.tool_calls().next().is_some())
+        chat_has_tools(&self.messages, &self.tools)
     }
 
     fn freeze(&mut self, info: Arc<ModelInfo>, effective: InferenceOptions) {

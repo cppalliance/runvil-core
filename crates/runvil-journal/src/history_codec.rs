@@ -8,9 +8,10 @@ use runvil::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsAske
 use runvil::event::ReplyOrigin;
 use runvil::harness::{RecordKind, make_recorder_error};
 use runvil::ids::RoundId;
-use runvil::model::{InferenceOptions, ModelBinding, Role};
+use runvil::model::{InferenceOptions, ModelBinding};
 use runvil::vfs::{VfsError, VfsOutcome};
 use runvil::{Error, ToolId, ToolInfo};
+use runvil_types::chat_has_tools;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -103,14 +104,8 @@ pub(crate) fn request(effect: &Effect) -> Result<Value, Error> {
             {
                 return Err(make_recorder_error("invalid conversation prefix"));
             }
-            // A follow-up can contain a tool exchange even without definitions
-            // on this round. Check the whole history, including the kept prefix.
-            let has_tools = !tools.is_empty()
-                || messages.iter().any(|message| {
-                    message.role == Role::Tool || message.tool_calls().next().is_some()
-                });
             Request::Chat {
-                binding: Binding::new(binding, has_tools)?,
+                binding: Binding::new(binding, chat_has_tools(messages, tools))?,
                 round: round.id,
                 origin: round.origin,
                 tools: tools.iter().map(AsRef::as_ref).collect(),

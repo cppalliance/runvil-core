@@ -19,7 +19,7 @@ use runvil_engine_types::tools::{ToolId, ToolInfo, ToolOutput};
 use runvil_prompt::Prompt;
 pub use runvil_types::Round;
 use runvil_types::{
-    InferenceResponse, Message, ModelBinding, ModelInfo, Role, Temperature, ToolCall,
+    InferenceResponse, Message, ModelBinding, ModelInfo, Temperature, ToolCall, chat_has_tools,
 };
 use runvil_vfs::{Access, FileType, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
@@ -567,15 +567,6 @@ fn vfs_receipt_record(receipt: &VfsReceipt) -> Value {
         VfsReceipt::Bool(flag) => json!({ "Bool": flag }),
         VfsReceipt::Stat(stat) => json!({ "Stat": stat_record(stat) }),
     }
-}
-
-/// A round can continue a tool exchange without advertising any tools.
-/// Inspect the full conversation before compacting the record's prefix.
-pub(super) fn chat_has_tools(messages: &[Message], tools: &[Arc<ToolInfo>]) -> bool {
-    !tools.is_empty()
-        || messages
-            .iter()
-            .any(|message| message.role == Role::Tool || message.tool_calls().next().is_some())
 }
 
 impl Effect {

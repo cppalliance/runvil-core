@@ -17,13 +17,14 @@ use runvil_lua::{
 };
 use runvil_types::{
     InferenceResponse, Message, ModelBinding, RawExchange, StopReason, ToolDefinition,
+    chat_has_tools,
 };
 use serde_json::{Value, json};
 
 use super::chain::Chain;
 use super::{ChainIndex, Continuation, Scheduler};
 use crate::execute::context::ReportingHandles;
-use crate::execute::run::{Effect, PackToolSets, chat_has_tools};
+use crate::execute::run::{Effect, PackToolSets};
 use crate::execute::scope::{
     SectionOffers, freeze_tool_sets, frozen_tools, offered_packs, validate_binding_schema,
 };

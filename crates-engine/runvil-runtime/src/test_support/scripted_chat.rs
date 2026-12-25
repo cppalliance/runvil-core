@@ -22,7 +22,7 @@ use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
 use runvil_engine_types::metrics::CallMetrics;
 use runvil_types::{
     Block, BlockKind, InferenceOptions, InferenceResponse, Message, ModelBinding, ModelId,
-    ModelInvocation, Role, StopReason, ToolCall, ToolInfo, phrase,
+    ModelInvocation, Role, StopReason, ToolCall, ToolInfo, chat_has_tools, phrase,
 };
 use serde_json::Value;
 
@@ -385,7 +385,7 @@ impl ScriptedChat {
         tools: &[Arc<ToolInfo>],
         binding: &ModelBinding,
     ) -> Result<InferenceResponse, Error> {
-        let options = binding.effective_options(!tools.is_empty())?;
+        let options = binding.effective_options(chat_has_tools(messages, tools))?;
         let index = {
             let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
             let index = requests.len();
@@ -412,9 +412,40 @@ impl ScriptedChat {
 
 #[cfg(test)]
 mod tests {
-    use runvil_types::{ModelBinding, ModelId};
+    use runvil_types::{
+        Block, ControlSupport, ErrorFact, Message, ModelBinding, ModelId, Role, ToolCall,
+    };
 
     use super::{MOCK_MODEL, ScriptedChat, text};
+
+    #[test]
+    fn history_only_tool_rejection_preserves_the_script() {
+        let chat = ScriptedChat::new(vec![text("only")]);
+        let binding = ModelBinding::new(
+            "default",
+            "",
+            ModelId::gateway(MOCK_MODEL).expect("valid model"),
+            runvil_types::ModelInvocation::default(),
+            None,
+        );
+        let mut info = binding.render_info();
+        info.controls.tools = ControlSupport::Unsupported;
+        let binding = binding.with_catalog_info(info);
+        let call = ToolCall::from_parts("a", "check", serde_json::json!({})).expect("valid call");
+        let history = [
+            Message::new(Role::Assistant, vec![Block::tool_call(call)]),
+            Message::tool("a", "done"),
+        ];
+        let error = chat
+            .infer_now(&history, &[], &binding)
+            .expect_err("history requires tools");
+        assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
+        assert_eq!(chat.call_count(), 0);
+        assert!(
+            chat.infer_now(&[Message::user("hi")], &[], &binding)
+                .is_ok()
+        );
+    }
 
     #[test]
     #[should_panic(

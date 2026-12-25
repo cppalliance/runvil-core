@@ -262,9 +262,8 @@ end
 
 -- Suspending dispatch of a tool. The first argument is a tool id or a tool
 -- object; the polymorphism decodes once, in the protocol parse. The driver
--- resumes a bound tool's result by the binding's declared output kind: a
--- plain binding's text as a string, a structured binding's JSON output as
--- a table.
+-- resumes a bound tool's result by the binding's declared output kind:
+-- plain text as a string, structured JSON as its decoded Lua value.
 local function tools_call(id_or_tool, args)
   return dispatch_tool({ op = "tool_call", alias = id_or_tool, args = args })
 end

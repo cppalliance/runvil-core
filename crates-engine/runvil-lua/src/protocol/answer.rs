@@ -13,7 +13,7 @@ use crate::json::json_of_text;
 /// One dispatched `tools.call`'s successful answer: a bound tool's output,
 /// classified by the binding's declared [`crate::ToolOutputKind`] so the envelope
 /// resumes the right Lua shape (plain text as a Lua string, structured
-/// JSON as a Lua table, the Engine performing the one conversion), or an
+/// JSON as its decoded Lua value), or an
 /// adhoc tool's handler for the shim to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCallOutcome {
@@ -22,7 +22,7 @@ pub enum ToolCallOutcome {
     Plain(String),
     /// A model call's result, including its provider id and failure status.
     Model(ToolResult),
-    /// A structured binding's parsed JSON output, resumed as a Lua table.
+    /// A structured binding's parsed JSON output, including scalar values.
     Structured(serde_json::Value),
     /// An adhoc tool's call, resumed as `(true, nil, handler, args, stop)`:
     /// the handler `tools.adhoc` registered under the wire name `alias`,
