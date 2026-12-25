@@ -169,6 +169,50 @@ fn a_render_is_lent_the_entry_the_model_as_sorted_json_and_the_tools_as_the_cata
 }
 
 #[test]
+fn validation_and_render_bound_the_same_json_without_the_pack() {
+    let mut tool = ToolInfo::new("big", "A tool.", json!({"x": "é"}))
+        .with_structured_output(true)
+        .with_survives_stop(true)
+        .with_describes_tools(true)
+        .with_model_only_call(true)
+        .with_changes_files(true);
+    let padding = RV_MAX_TOOL_JSON - serde_json::to_string(&tool).unwrap().len();
+    tool.input_schema["x"] = json!(format!("é{}", "x".repeat(padding)));
+    let expected = serde_json::to_string(&tool).unwrap();
+    assert_eq!(expected.len(), RV_MAX_TOOL_JSON);
+    let raw = expected.clone();
+    let pack = made(script_render(
+        move |call| {
+            set_pack_run(call, instance(PACK_TAG));
+            add_tool_str(call, &raw)
+        },
+        move |call| {
+            let args = render_args(call);
+            assert_eq!(args.offered_len, 1);
+            // SAFETY: the loader lends the one offered tool for this callback.
+            let offered = unsafe { &*args.offered };
+            assert_eq!(text(offered.json), expected);
+            RV_ERR_UNSUPPORTED
+        },
+    ));
+    let mut stamped = tool.with_pack("fake");
+    assert_eq!(
+        render(&pack, &model(), pack.tools()).unwrap(),
+        [stamped.clone()]
+    );
+    stamped.description.push('!');
+    assert_eq!(
+        super::super::validate_tool(&stamped, &[], "duplicate"),
+        Err("the tool's JSON is longer than 262144 bytes")
+    );
+    let err = render(&pack, &model(), vec![stamped]).unwrap_err();
+    assert_eq!(
+        err.message,
+        "the tool big of the Pack fake exceeds the 262144-byte JSON limit for RV_PACK_RENDER"
+    );
+}
+
+#[test]
 fn a_render_may_rename_leave_out_list_model_only_tools_and_fallback_on_unsupported() {
     let pack = made(script_render(add_two_tools, |call| {
         let offered = offered_tools(call);

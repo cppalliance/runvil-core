@@ -659,7 +659,10 @@ impl PluginReport {
         &self.plugins
     }
 
-    /// Every failure, in the order it happened. A failed load and a Pack
+    /// Failures follow the order of the load results, by file name for
+    /// a directory. Each successful load contributes its Pack refusals
+    /// in declaration order at that position, even though loading the
+    /// directory finishes before registration starts. A failed load and a Pack
     /// the registry refused are each a `PluginLoadFailed` error whose
     /// message says why, with the failure's kind as its `Reason` fact,
     /// the library's path as its `Path` fact when the Plugin came from a

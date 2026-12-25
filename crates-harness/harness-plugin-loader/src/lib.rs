@@ -34,9 +34,10 @@
 //! - A render of a Pack instance sends one `RV_PACK_RENDER`, which is
 //!   ready when the call returns, and it leaves the instance as it was.
 //!   It lends the section entry, the model as the JSON text of an object
-//!   with sorted keys, and the offered tools with each name as it is
-//!   within its Pack, each parameter schema as compact JSON text, and the
-//!   one flag the contract carries; `offered` is NULL for no tool. An
+//!   with sorted keys, and each offered tool as compact `ToolInfo` JSON
+//!   without `pack`. This includes schemas, hints and execution flags:
+//!   `structured_output`, `survives_stop`, `describes_tools`,
+//!   `model_only_call` and `changes_files`. An empty offer uses NULL. An
 //!   `RV_ERR_UNSUPPORTED` answer lists the offered tools as they are. A
 //!   refusal, a misuse, and any other status fail the render with a
 //!   message that names the Plugin and the Pack. What the Plugin lists

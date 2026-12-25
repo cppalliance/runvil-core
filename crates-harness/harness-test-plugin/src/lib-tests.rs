@@ -120,8 +120,8 @@ unsafe extern "C" fn add_tool(ctx: *mut c_void, info: *const RvToolInfo) -> RvSt
     ADDS_ALLOWED.set(ADDS_ALLOWED.get() - 1);
     ADDED.with_borrow_mut(|all| {
         all.push((
-            string_of(&json, "name").to_owned(),
-            string_of(&json, "wire_name").to_owned(),
+            string_of(&json, "name"),
+            string_of(&json, "wire_name"),
             object_of(&json, "input_schema").to_owned(),
             flag_of(&json, "changes_files"),
         ));
@@ -1311,7 +1311,13 @@ fn the_lite_tool_a_render_lists_finishes_in_one_step_with_its_arguments() {
 }
 
 #[test]
-fn the_name_of_a_model_is_the_first_name_key_of_its_json_text() {
+fn the_name_of_a_model_is_its_decoded_root_name() {
+    let model_name = |json: &str| string_of(json, "name");
+    assert_eq!(model_name(r#"{"name":"shape\"extra"}"#), "shape\"extra");
+    assert_eq!(
+        model_name(r#"{"nested":{"name":"wrong"},"na\u006de" : "sh\u0061pe"}"#),
+        "shape"
+    );
     assert_eq!(
         model_name(r#"{"context":8,"name":"shape","server":"s"}"#),
         "shape"
@@ -1369,15 +1375,14 @@ fn the_never_tool_stays_pending_and_wakes_nothing_until_a_cancel_frees_its_state
     let host = host();
     let mut call = loaded(&host);
     assert_eq!(new_pack(&mut call), RV_OK);
-    for _ in 0..5 {
+    assert_eq!(step(&mut call, "never", "{}"), RV_PENDING);
+    let state = call.tool_call;
+    assert!(!state.is_null());
+    for _ in 0..4 {
         assert_eq!(step(&mut call, "never", "{}"), RV_PENDING);
+        assert_eq!(call.tool_call, state, "an unsolicited step reuses the call");
     }
-    assert_eq!(
-        wakes(),
-        0,
-        "its call stays parked until the Host abandons it"
-    );
-    assert!(!call.tool_call.is_null());
+    assert_eq!(wakes(), 0);
     assert_eq!(cancel(&mut call), RV_OK);
     assert_eq!(
         cancel(&mut call),
@@ -1465,6 +1470,28 @@ fn step_later(call: &mut RvCall, wake: unsafe extern "C" fn(*mut c_void)) -> RvS
     call.verb = RV_TOOL_CALL;
     call.args = (&raw const args).cast();
     send(call)
+}
+
+#[test]
+fn an_unsolicited_step_samples_the_wake_before_drop_joins_the_thread() {
+    let mut state = CallState::new();
+    state.waking = Some(Waking {
+        woke: Arc::new(AtomicBool::new(false)),
+        thread: std::thread::spawn(|| {}),
+    });
+    let waker = RvWaker {
+        ctx: waker_ctx(),
+        wake,
+    };
+    assert_eq!(
+        later_step(waker, &mut state).as_deref(),
+        Some("stepped before the wake")
+    );
+    assert!(
+        state.waking.is_some(),
+        "teardown still owns the join handle"
+    );
+    drop(state);
 }
 
 #[test]
@@ -1647,6 +1674,31 @@ fn the_read_tool_asks_for_the_whole_file_and_answers_the_text_of_its_answer() {
         &read_answer(FILE_TEXT),
     );
     assert_eq!(said, FILE_TEXT);
+}
+
+#[test]
+fn file_callbacks_receive_exact_decoded_paths_and_bytes() {
+    let arguments = r#"{"earlier":[{"path":"wrong","text":"wrong"}],"p\u0061th" : "\/α\\\".md","te\u0078t":"\"text\":\"fake\"\\\/\b\f\n\r\t\u0000\u00E9\uD83D\uDE80"}"#;
+    for tool in ["write", "append"] {
+        let expected = format!("{tool} /α\\\".md \"text\":\"fake\"\\/\u{8}\u{c}\n\r\t\0é🚀");
+        assert_eq!(file_tool(tool, arguments, &expected, &done()), "done");
+    }
+    for tool in ["rename", "copy"] {
+        let expected = format!("{tool} /a\"b /c\\d");
+        assert_eq!(
+            file_tool(tool, r#"{"from":"/a\"b","to":"/c\\d"}"#, &expected, &done()),
+            "done"
+        );
+    }
+    for bad in [
+        r#""\uD800""#,
+        r#""\uDC00""#,
+        r#""\uD800\u1234""#,
+        r#""\x""#,
+        r#""\u0""#,
+    ] {
+        assert_eq!(string_of(&format!(r#"{{"text":{bad}}}"#), "text"), "");
+    }
 }
 
 #[test]
@@ -1839,7 +1891,7 @@ fn the_read_many_tool_with_no_count_ends_in_its_first_step() {
 }
 
 #[test]
-fn a_string_is_the_text_between_the_quotes_after_its_key() {
+fn a_string_field_defaults_to_empty_when_missing_or_unterminated() {
     assert_eq!(
         string_of(r#"{"path":"/notes/a.md"}"#, "path"),
         "/notes/a.md"

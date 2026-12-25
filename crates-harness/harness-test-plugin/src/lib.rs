@@ -43,11 +43,11 @@
 //! - A tool call's state is freed by the step that ends the call or by
 //!   `RV_TOOL_CANCEL`, never by both.
 //! - A step that returns `RV_PENDING` with no file request parks its
-//!   call, and only a wake through the waker the step is lent brings the
-//!   call's next step. A step of `steps` or `resources` wakes its call
+//!   call. A wake requests another step, and the Host can also send an
+//!   unsolicited step. A step of `steps` or `resources` wakes its call
 //!   before it returns, and the first step of `later` starts a thread
-//!   that wakes the call a little later. The `never` tool wakes nothing,
-//!   so its call stays parked until the Host abandons it.
+//!   that wakes the call a little later. The `never` tool returns
+//!   `RV_PENDING` on every step until the Host abandons it.
 //! - The thread that a `later` call starts is joined when the call's
 //!   state is freed, so no thread outlives its call, and none is left
 //!   when `RV_PLUGIN_UNLOAD` comes.
@@ -86,9 +86,8 @@ const RV_ERR_MISUSE: RvStatus = 4;
 const RV_ERR_REFUSED: RvStatus = 5;
 /// The Plugin does not know the verb it was sent.
 const RV_ERR_UNSUPPORTED: RvStatus = 6;
-/// The tool call is parked. The Host sends its next step after the Plugin
-/// wakes the call, or, when the step made a file request, when the answer
-/// is ready.
+/// The call can receive a requested or unsolicited step. An outstanding
+/// file request delays the next step until the Host has the answer.
 const RV_PENDING: RvStatus = 7;
 /// A file operation failed: the `status` of an `RvFileAnswer` whose
 /// `error` says how.
@@ -180,14 +179,14 @@ const HELLO: &str = "hello";
 /// The tool that ends in its third step, with `3 steps`. It wakes its
 /// call before each step that returns `RV_PENDING`.
 const STEPS: &str = "steps";
-/// The tool that never ends and wakes nothing, so its call stays parked.
+/// The tool that answers even unsolicited steps with `RV_PENDING`.
 const NEVER: &str = "never";
 /// The tool that ends in its second step, with the Host's resources as
 /// that step is lent them.
 const RESOURCES: &str = "resources";
 /// The tool whose first step starts a thread that wakes the call after
 /// [`LATER_DELAY`]. It ends in its second step: with `woken` when the
-/// thread's wake had come by then, and with `stepped before the wake`
+/// thread has set the wake flag, and with `stepped before the wake`
 /// when the Host sent that step first.
 const LATER: &str = "later";
 /// How long the thread of a `later` call waits before it wakes the call.
@@ -628,8 +627,7 @@ struct CallState {
     bytes: u64,
     /// How many reads of a `read_many` call failed.
     failed: u64,
-    /// The thread that the first step of a `later` call started, until
-    /// the call's second step or the drop of this state has joined it.
+    /// The thread the first step of a `later` call started. Drop joins it.
     waking: Option<Waking>,
 }
 
@@ -1212,16 +1210,6 @@ unsafe fn list_tools(
     RV_OK
 }
 
-/// The name in the JSON text of a model, or the empty string when the
-/// text has none. The loader sorts the keys of that text and escapes a
-/// quote in a string, so the first `"name":"` is the model's name.
-fn model_name(model: &str) -> &str {
-    model
-        .split_once("\"name\":\"")
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map_or("", |(name, _)| name)
-}
-
 /// Handles `RV_PACK_HELP`: supplies fixture Markdown help for `fixture/test`
 /// and its `hello` tool.
 ///
@@ -1297,7 +1285,7 @@ unsafe fn pack_render(call: *mut RvCall) -> RvStatus {
     }
     // SAFETY: the loader keeps the model text valid for the call.
     let model = unsafe { text(args.model) };
-    match model_name(model) {
+    match string_of(model, "name").as_str() {
         "unsupported" => RV_ERR_UNSUPPORTED,
         "refuse" => {
             let reason = rv_str("no tools for this model");
@@ -1504,13 +1492,11 @@ unsafe fn tool_call(call: *mut RvCall) -> RvStatus {
 
 /// Runs one step of a `later` call, which is lent `waker`. The first step
 /// starts a thread that wakes the call after [`LATER_DELAY`], and the
-/// call goes on. The second step joins that thread and ends the call
-/// with whether the thread's wake had come when the step began. Returns
-/// the text the call ends with, or `None` for a call that goes on.
+/// call goes on. Sample the flag before teardown joins the thread:
+/// an unsolicited second step can arrive before the wake.
 fn later_step(waker: RvWaker, state: &mut CallState) -> Option<String> {
-    if let Some(waking) = state.waking.take() {
+    if let Some(waking) = &state.waking {
         let woke = waking.woke.load(Ordering::SeqCst);
-        let _joined = waking.thread.join();
         let said = if woke {
             "woken"
         } else {
@@ -1538,23 +1524,90 @@ fn later_step(waker: RvWaker, state: &mut CallState) -> Option<String> {
     }
 }
 
-/// The value of the string `key` in `arguments`, the JSON text of an
-/// object, or the empty string when it has none. It reads up to the next
-/// `"`, so it serves only a value with no `"` and no `\` in it, which is
-/// all the tests send.
-fn string_of<'a>(arguments: &'a str, key: &str) -> &'a str {
-    arguments
-        .split_once(&format!(r#""{key}":""#))
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map_or("", |(value, _)| value)
+/// Decode a JSON string and leave the input after the closing quote.
+/// Keys and values use the same escapes, including UTF-16 pairs.
+fn quoted(input: &str) -> Option<(String, &str)> {
+    fn unit(chars: &mut std::str::Chars<'_>) -> Option<u16> {
+        let mut value = 0_u16;
+        for _ in 0..4 {
+            value = (value << 4) | u16::try_from(chars.next()?.to_digit(16)?).ok()?;
+        }
+        Some(value)
+    }
+
+    let mut chars = input.strip_prefix('"')?.chars();
+    let mut text = String::new();
+    loop {
+        text.push(match chars.next()? {
+            '"' => return Some((text, chars.as_str())),
+            '\\' => match chars.next()? {
+                ch @ ('"' | '\\' | '/') => ch,
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'u' => {
+                    let first = unit(&mut chars)?;
+                    if (0xd800..=0xdbff).contains(&first) {
+                        chars = chars.as_str().strip_prefix("\\u")?.chars();
+                        char::decode_utf16([first, unit(&mut chars)?])
+                            .next()?
+                            .ok()?
+                    } else {
+                        char::from_u32(u32::from(first))?
+                    }
+                }
+                _ => return None,
+            },
+            '\0'..='\u{1f}' => return None,
+            ch => ch,
+        });
+    }
+}
+
+/// The loader supplies JSON objects. Split only at root member boundaries
+/// so nested metadata and quoted punctuation cannot become arguments.
+fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let mut rest = json.trim_start().strip_prefix('{')?;
+    loop {
+        let (name, tail) = quoted(rest.trim_start())?;
+        let value = tail.trim_start().strip_prefix(':')?.trim_start();
+        let mut depth = 0_usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        let end = value.char_indices().find_map(|(index, ch)| {
+            match ch {
+                _ if escaped => escaped = false,
+                '\\' if in_string => escaped = true,
+                '"' => in_string = !in_string,
+                _ if in_string => {}
+                ',' | '}' if depth == 0 => return Some(index),
+                '{' | '[' => depth = depth.saturating_add(1),
+                '}' | ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            None
+        })?;
+        if name == key {
+            return Some(value.get(..end)?.trim_end());
+        }
+        rest = value.get(end..)?.strip_prefix(',')?;
+    }
+}
+
+fn string_of(json: &str, key: &str) -> String {
+    match field(json, key).and_then(quoted) {
+        Some((text, "")) => text,
+        _ => String::new(),
+    }
 }
 
 /// The value of the whole number `key` in `arguments`, the JSON text of
 /// an object, or zero when it has none: the digits that follow the key.
 fn number_of(arguments: &str, key: &str) -> u64 {
-    arguments
-        .split_once(&format!(r#""{key}":"#))
-        .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next())
+    field(arguments, key)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
         .and_then(|digits| digits.parse().ok())
         .unwrap_or(0)
 }
@@ -1562,80 +1615,15 @@ fn number_of(arguments: &str, key: &str) -> u64 {
 /// Whether `json`, the JSON text of an object, sets the root boolean
 /// property `key` to `true`, ignoring nested objects and strings.
 fn flag_of(json: &str, key: &str) -> bool {
-    let needle = format!(r#""{key}""#);
-    let mut depth = 0_usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (index, &byte) in json.as_bytes().iter().enumerate() {
-        if escaped {
-            escaped = false;
-        } else if in_string {
-            if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-        } else if byte == b'"' {
-            if depth == 1
-                && let Some(after_key) = json
-                    .get(index..)
-                    .and_then(|tail| tail.strip_prefix(&needle))
-                && let Some(after_colon) = after_key.trim_start().strip_prefix(':')
-            {
-                let value = after_colon.trim_start();
-                if let Some(rest) = value.strip_prefix("true")
-                    && rest
-                        .as_bytes()
-                        .first()
-                        .is_none_or(|b| matches!(b, b',' | b'}' | b' ' | b'\t' | b'\r' | b'\n'))
-                {
-                    return true;
-                }
-            }
-            in_string = true;
-        } else if byte == b'{' || byte == b'[' {
-            depth = depth.saturating_add(1);
-        } else if byte == b'}' || byte == b']' {
-            depth = depth.saturating_sub(1);
-        }
-    }
-    false
+    field(json, key) == Some("true")
 }
 
 /// The JSON text of the object at `key` in `json`, or [`NO_PARAMETERS`]
 /// when `json` holds no balanced object there.
 fn object_of<'a>(json: &'a str, key: &str) -> &'a str {
-    let Some((_, after_key)) = json.split_once(&format!(r#""{key}":"#)) else {
-        return NO_PARAMETERS;
-    };
-    let rest = after_key.trim_start();
-    if !rest.starts_with('{') {
-        return NO_PARAMETERS;
-    }
-    let mut depth = 0_usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (index, &byte) in rest.as_bytes().iter().enumerate() {
-        if escaped {
-            escaped = false;
-        } else if in_string {
-            if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-        } else if byte == b'"' {
-            in_string = true;
-        } else if byte == b'{' {
-            depth = depth.saturating_add(1);
-        } else if byte == b'}' {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return rest.get(..=index).unwrap_or(NO_PARAMETERS);
-            }
-        }
-    }
-    NO_PARAMETERS
+    field(json, key)
+        .filter(|value| value.starts_with('{') && value.ends_with('}'))
+        .unwrap_or(NO_PARAMETERS)
 }
 
 /// Runs one step of a call of the file tool `tool`, a call that is in
@@ -1671,11 +1659,10 @@ unsafe fn file_step(
 /// `args` must be the arguments of the step open on this thread.
 #[expect(unsafe_code, reason = "reads and writes C ABI pointers")]
 unsafe fn ask(args: &RvToolCallArgs, tool: &str, arguments: &str) -> RvStatus {
-    let path = rv_str(string_of(arguments, "path"));
-    let (from, to) = (
-        rv_str(string_of(arguments, "from")),
-        rv_str(string_of(arguments, "to")),
-    );
+    let path = string_of(arguments, "path");
+    let from = string_of(arguments, "from");
+    let to = string_of(arguments, "to");
+    let (path, from, to) = (rv_str(&path), rv_str(&from), rv_str(&to));
     let written = string_of(arguments, "text");
     let bytes = RvBytes {
         ptr: written.as_ptr(),

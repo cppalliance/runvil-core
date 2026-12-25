@@ -88,16 +88,12 @@ fn harness_recorded(host: &Arc<Host>, vfs: VfsRef, recorder: Arc<dyn RunRecorder
 /// that is missing.
 const WAKE_LIMIT: Duration = Duration::from_secs(60);
 
-/// Runs `harness` to its end. A run whose tool call the library parked
-/// and never woke would wait for good: it fails its test after 60
-/// seconds, with a message that says so, and does not hang it.
+/// Bound the wait for calls that rely on the library to request a step.
+/// The Host can also send unsolicited steps, but the library cannot count on them.
 async fn run_woken(harness: Harness) -> RunReport {
     tokio::time::timeout(WAKE_LIMIT, harness.run())
         .await
-        .expect(
-            "the run ends within 60 seconds: a tool call whose step returned RV_PENDING with no \
-             file request goes on only after the library wakes it",
-        )
+        .expect("the run finishes within 60 seconds, including waits for the library to wake it")
         .expect("the recorder takes the run")
 }
 

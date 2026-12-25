@@ -136,6 +136,41 @@ fn a_second_copy_with_the_same_plugin_name_fails_as_a_duplicate() {
 }
 
 #[test]
+fn directory_failures_follow_file_order_across_load_and_registration() {
+    let dir = scratch("directory_failures_follow_file_order");
+    let first = copy_fixture(&dir, "a");
+    let garbage = dir.join(format!("b.{}", std::env::consts::DLL_EXTENSION));
+    fs::write(&garbage, b"not a library").unwrap();
+    let repeat = copy_fixture(&dir, "c");
+    let mut packs = PackRegistry::new();
+    let resources = HostResources::new();
+    let initial = insert_plugin_file(&mut packs, &first, &resources);
+    assert!(initial.failures().is_empty());
+
+    let report = insert_plugin_dir(&mut packs, &dir, &resources);
+    let failures: Vec<_> = report
+        .failures()
+        .iter()
+        .map(|err| {
+            (
+                fact(err, ErrorFact::Reason).unwrap(),
+                fact(err, ErrorFact::Path).unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        failures,
+        [
+            ("pack", library_path(&first)),
+            ("open", library_path(&garbage)),
+            ("duplicate", library_path(&repeat)),
+        ]
+    );
+    drop((initial, report, packs));
+    remove(&dir);
+}
+
+#[test]
 fn a_pack_the_registry_already_holds_is_reported_and_its_plugin_still_loads() {
     let first_dir = scratch("a_pack_the_registry_already_holds_first");
     let second_dir = scratch("a_pack_the_registry_already_holds_second");

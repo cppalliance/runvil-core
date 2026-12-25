@@ -278,6 +278,8 @@ Each `PluginReport` owns the name, version and source of each successful contrac
 
 Relative paths resolve at build time. A directory step tries libraries in file-name order, accepts the first successful load of each Plugin name and reports individual failures while continuing with the rest. An unreadable directory produces one `PluginLoadFailed` with reason `directory`. Separate steps may load the same Plugin name.
 
+`PluginReport::failures` follows file order so each library's diagnostics stay together. The Harness loads the directory before registration, but lists each Plugin's Pack refusals in declaration order at that library's position, before any failure from the next file.
+
 `build()` runs foreign code. Opening a library runs its initialization code, and Rust cannot check that an entry point follows the C contract. A Host therefore names only libraries and entry points that it trusts.
 
 ### A Host offers the Gateway to contract Plugins with `provide_gateway_resources`

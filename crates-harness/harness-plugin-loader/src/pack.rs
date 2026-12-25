@@ -244,21 +244,18 @@ impl EntryPack {
         let model = model_text(cx.model);
         let mut jsons = Vec::with_capacity(offered.len());
         for tool in &offered {
-            let mut lent = tool.clone();
-            lent.pack = None;
-            let json = serde_json::to_string(&lent).map_err(|error| {
+            let json = tool_json(tool).map_err(|error| {
                 failed(format!(
                     "the tool {} of the Pack {} could not be serialized for RV_PACK_RENDER",
                     tool.name, self.id
                 ))
                 .with_cause(&error)
-            })?;
-            if json.len() > RV_MAX_TOOL_JSON {
-                return Err(failed(format!(
+            })?.ok_or_else(|| {
+                failed(format!(
                     "the tool {} of the Pack {} exceeds the {RV_MAX_TOOL_JSON}-byte JSON limit for RV_PACK_RENDER",
                     tool.name, self.id
-                )));
-            }
+                ))
+            })?;
             jsons.push(json);
         }
         let infos: Vec<RvToolInfo> = jsons
@@ -393,15 +390,20 @@ fn validate_tool(
     if tool.output_schema.as_ref().is_some_and(|s| !s.is_object()) {
         return Err("the tool's output schema is not a JSON object");
     }
-    let mut canonical = tool.clone();
-    canonical.pack = None;
-    let canonical_len = serde_json::to_string(&canonical)
+    tool_json(tool)
         .map_err(|_| "the tool's info is not valid ToolInfo JSON")?
-        .len();
-    if canonical_len > RV_MAX_TOOL_JSON {
-        return Err("the tool's JSON is longer than 262144 bytes");
-    }
-    Ok(())
+        .map(|_| ())
+        .ok_or("the tool's JSON is longer than 262144 bytes")
+}
+
+/// The loader stamps the Pack id locally. Bound the same compact JSON
+/// at registration and render, since a parsed number can expand on output.
+/// `None` means the encoding exceeds the contract's byte limit.
+fn tool_json(tool: &ToolInfo) -> Result<Option<String>, serde_json::Error> {
+    let mut lent = tool.clone();
+    lent.pack = None;
+    let json = serde_json::to_string(&lent)?;
+    Ok((json.len() <= RV_MAX_TOOL_JSON).then_some(json))
 }
 
 /// Whether `name` starts with an ASCII letter followed by ASCII letters,
