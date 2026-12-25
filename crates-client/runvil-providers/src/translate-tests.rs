@@ -5,6 +5,31 @@ use runvil_types::{Block, BlockKind, ErrorCode, ErrorFact, Message, ProviderData
 use serde_json::json;
 
 #[test]
+fn nullable_provider_error_does_not_hide_success_or_failure() {
+    let mut body =
+        json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]});
+    assert_eq!(
+        decode_reply(Gemini, "m", &body).unwrap().visible_text(),
+        "ok"
+    );
+    body["error"] = json!(null);
+    assert_eq!(
+        decode_reply(Gemini, "m", &body).unwrap().visible_text(),
+        "ok"
+    );
+    body["error"] = json!("bad shape");
+    assert_eq!(
+        decode_reply(Gemini, "m", &body).unwrap_err().code,
+        ErrorCode::MalformedResponse
+    );
+    body["error"] = json!({"code":429,"message":"slow down"});
+    assert_eq!(
+        decode_reply(Gemini, "m", &body).unwrap_err().code,
+        ErrorCode::RateLimited
+    );
+}
+
+#[test]
 fn every_chunk_boundary_including_inside_utf8_and_last_frame_without_newline() {
     let wire = concat!(
         "event: message_start\r\ndata: {\"message\":{}}\r\n\r\n",

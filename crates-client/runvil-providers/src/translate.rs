@@ -386,8 +386,12 @@ fn check_error(body: &Value) -> Result<(), Error> {
     if !body.is_object() {
         return Err(Error::malformed("expected native provider object"));
     }
-    if let Some(error) = body.get("error") {
-        return Err(provider_error(error));
+    if let Some(error) = body.get("error").filter(|value| !value.is_null()) {
+        return if error.is_object() {
+            Err(provider_error(error))
+        } else {
+            Err(Error::malformed("expected provider error object"))
+        };
     }
     Ok(())
 }
