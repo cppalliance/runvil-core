@@ -256,6 +256,10 @@ The endpoint uses those same facts when deciding whether to send a reasoning swi
 
 ### One request selects one model
 
+The built-in OpenAI credential serves both `openai` for Chat Completions and `openai-responses` for Responses. The Host selects the route explicitly because the protocols differ in reasoning and tool support. Both use the same configured API root.
+
+Responses sends the selected local history each round with provider storage disabled. A private item can travel only to its original endpoint ID and API root. Switching models on that endpoint is allowed. Editing the prefix, changing models or compacting history can cause the provider to discard reasoning. A truncated turn never authorizes tool calls.
+
 `InferenceBroker::infer(request, on_event)` runs one turn. `InferenceRequest::prompt(model, text)` asks a question. `InferenceRequest::new` accepts the full conversation, tool definitions and options. A tool advertises its effective wire name, description and input schema. The caller decides which tools it will run.
 
 The Gemini route removes `$defs` from tool schemas. It rejects a local reference into those definitions before sending the request because the provider would receive a reference without its target. A property name or example that looks like a reference remains data.
@@ -298,7 +302,7 @@ Pacing in the client lets a prompt keep one concurrency setting across provider 
 
 ### A model failure's prose is a fixed phrase, and provider text is only in the message
 
-A failed round is an `Error` with a model code such as `Overloaded`, `Timeout`, or `ContextOverflow` ([The Engine](engine.md)). Its `prose` field, the text that a model reads, is the code's fixed phrase, with ` (status N)` appended for an HTTP status. The client appends the provider's escaped text to the error's message, and Lua receives the prose. In Lua a caught failure has the kind `model_failure`, and a round on a chain that lacks a model has `model_required`.
+A failed round is an `Error` with a model code such as `Overloaded`, `Timeout`, or `ContextOverflow` ([The Engine](engine.md)). Its `prose` field, the text that a model reads, is the code's fixed phrase, with ` (status N)` appended for an HTTP status. The client can append escaped provider text to the error's message. Responses omits upstream inference error details because they can echo private history. Lua receives the prose. In Lua a caught failure has the kind `model_failure`, and a round on a chain that lacks a model has `model_required`.
 
 Lua has these kinds because a single kind, `internal`, would cover unrelated conditions, and a model that reads a caught 503 would see `internal`.
 

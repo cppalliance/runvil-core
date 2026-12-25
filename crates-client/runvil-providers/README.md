@@ -2,6 +2,8 @@
 
 Shared provider types, dialect translation, and Server-Sent Events framing for `runvil-client`. Failures use `runvil_types::Error`.
 
+For the built-in OpenAI route, `endpoint.responses_sibling()` selects `openai-responses` with the same key and API root. For a custom deployment set `Dialect::OpenAiResponses` explicitly. Use `NativeStream::for_endpoint` or `Endpoint::decode_reply` so the next request can verify the origin of private replay data. A dialect-only decoder can inspect a reply but cannot establish replay ownership. Each output item retains its own assistant message. Only the terminal snapshot authorizes client work.
+
 - `ProviderSpec` describes a provider's defaults and wire dialect. `provider_by_name` returns the shared built-in specification. Custom providers use the same type.
 - `Endpoint` pairs a routing ID with an `Arc<ProviderSpec>`, an effective `BaseUrl` and an optional `SecretString`. Two Unsloth installations can use the same specification but different IDs and ports. In `lab/qwen3`, `lab` selects the endpoint and `qwen3` selects the upstream model.
 - `BaseUrl` validates HTTP and HTTPS API roots, strips trailing slashes, and recognizes loopback addresses.

@@ -145,27 +145,26 @@ fn encode(
             "a manual thinking budget requires thinking enabled",
         ));
     }
-    if dialect == Dialect::OpenAiResponses {
-        return responses::request(
-            request,
-            provider,
-            deployment,
-            endpoint.map(responses::Origin::new).as_ref(),
-        );
-    }
-    for item in request.messages() {
-        if item.replay.is_some() {
-            return Err(Error::invalid_request("unsupported message replay format"));
-        }
-        for block in &item.blocks {
-            replay::validate(dialect, item.role, block)?;
+    if dialect != Dialect::OpenAiResponses {
+        for item in request.messages() {
+            if item.replay.is_some() {
+                return Err(Error::invalid_request("unsupported message replay format"));
+            }
+            for block in &item.blocks {
+                replay::validate(dialect, item.role, block)?;
+            }
         }
     }
     match dialect {
         Dialect::Anthropic => anthropic::request(request),
         Dialect::Gemini => gemini::request(request),
         Dialect::OpenAi => openai::request(provider, request, deployment),
-        Dialect::OpenAiResponses => unreachable!("handled above"),
+        Dialect::OpenAiResponses => responses::request(
+            request,
+            provider,
+            deployment,
+            endpoint.map(responses::Origin::new).as_ref(),
+        ),
     }
 }
 
@@ -192,14 +191,13 @@ pub fn decode_reply(
     body: &Value,
 ) -> Result<InferenceResponse, Error> {
     let mut stream = NativeStream::new(dialect, model)?;
-    if let Decoder::Responses(state) = &stream.decoder {
-        return responses_reply::decode(model, state.origin.as_ref(), body);
+    if !matches!(stream.decoder, Decoder::Responses(_)) {
+        check_error(body)?;
     }
-    check_error(body)?;
     match &mut stream.decoder {
         Decoder::Anthropic(state) => state.buffered(body, &mut stream.turn)?,
         Decoder::Gemini(state) => state.event(body, &mut stream.turn, &mut Vec::new())?,
-        Decoder::Responses(_) => unreachable!("handled above"),
+        Decoder::Responses(_) => return responses_reply::decode(model, None, body),
     }
     stream.finish()
 }
@@ -299,26 +297,26 @@ impl NativeStream {
             };
             let data: Value = serde_json::from_str(&raw)
                 .map_err(|e| Error::malformed("invalid native SSE JSON").with_cause(&e))?;
-            if let Decoder::Responses(state) = &mut self.decoder {
-                if let Some(name) = event.name.as_deref()
-                    && name != "message"
-                    && Some(name) != data["type"].as_str()
-                {
-                    return Err(Error::malformed("Responses event type mismatch"));
+            if !matches!(self.decoder, Decoder::Responses(_)) {
+                check_error(&data)?;
+                if event.name.as_deref() == Some("error") {
+                    return Err(provider_error(&data));
                 }
-                state.event(&self.model, &data, &mut previews)?;
-                continue;
-            }
-            check_error(&data)?;
-            if event.name.as_deref() == Some("error") {
-                return Err(provider_error(&data));
             }
             match &mut self.decoder {
                 Decoder::Anthropic(state) => {
                     state.event(event.name.as_deref(), &data, &mut self.turn, &mut previews)?;
                 }
                 Decoder::Gemini(state) => state.event(&data, &mut self.turn, &mut previews)?,
-                Decoder::Responses(_) => unreachable!("handled above"),
+                Decoder::Responses(state) => {
+                    if let Some(name) = event.name.as_deref()
+                        && name != "message"
+                        && Some(name) != data["type"].as_str()
+                    {
+                        return Err(Error::malformed("Responses event type mismatch"));
+                    }
+                    state.event(&self.model, &data, &mut previews)?;
+                }
             }
         }
         Ok(previews)

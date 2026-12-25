@@ -526,13 +526,12 @@ impl DirectClient {
                     "response body",
                 )
                 .await?;
-                let error = classify_model_http_failure(
+                let mut error = classify_model_http_failure(
                     status.as_u16(),
                     &headers,
                     &raw_body,
                     MAX_ERROR_BODY_CHARS,
                 );
-                let mut error = error;
                 if self.dialect() == Dialect::OpenAiResponses {
                     error.message.clone_from(&error.prose);
                 }

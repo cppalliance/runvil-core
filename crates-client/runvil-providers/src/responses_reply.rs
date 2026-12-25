@@ -19,7 +19,7 @@ fn array<'a>(data: &'a Value, key: &str) -> Result<&'a [Value], Error> {
         .ok_or_else(malformed)
 }
 
-fn part(data: &Value) -> Result<Block, Error> {
+fn part(data: &Value, ranges: &mut Vec<(u32, u32)>) -> Result<Block, Error> {
     Ok(Block::new(match string(data, "type")? {
         "output_text" => {
             let mut citations = Vec::new();
@@ -28,6 +28,12 @@ fn part(data: &Value) -> Result<Block, Error> {
                     if string(annotation, "type")? != "url_citation" {
                         return Err(Error::malformed("unsupported Responses citation"));
                     }
+                    let start = count(annotation, "start_index")?.ok_or_else(malformed)?;
+                    let end = count(annotation, "end_index")?.ok_or_else(malformed)?;
+                    if end < start {
+                        return Err(malformed());
+                    }
+                    ranges.push((start, end));
                     citations.push(Citation {
                         url: string(annotation, "url")?.into(),
                         title: annotation["title"].as_str().map(str::to_owned),
@@ -59,12 +65,26 @@ fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<Messa
                 return Err(malformed());
             }
             let phase = optional(data, "phase")?;
+            let mut blocks = Vec::new();
+            let mut annotations = Vec::new();
+            for content in array(data, "content")? {
+                let mut ranges = Vec::new();
+                blocks.push(part(content, &mut ranges)?);
+                annotations.push(ranges);
+            }
+            let completed = match data.get("status").and_then(Value::as_str) {
+                Some("completed") => true,
+                Some("incomplete") if !complete => false,
+                None => complete,
+                _ => return Err(malformed()),
+            };
             (
-                array(data, "content")?
-                    .iter()
-                    .map(part)
-                    .collect::<Result<Vec<_>, _>>()?,
-                Item::Message { phase },
+                blocks,
+                Item::Message {
+                    phase,
+                    completed,
+                    annotations,
+                },
             )
         }
         "reasoning" => {
@@ -213,6 +233,9 @@ impl Decoder {
             return Err(Error::malformed("event after Responses terminal"));
         }
         let name = string(data, "type")?;
+        if !data["error"].is_null() {
+            return Err(failure(&data["error"]));
+        }
         match name {
             "error" => return Err(failure(data)),
             "response.failed" | "response.cancelled" => {

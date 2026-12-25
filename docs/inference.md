@@ -4,7 +4,16 @@ Use `runvil-client` on its own for model calls. The caller chooses a model, offe
 
 ## Ask a question
 
-Use Anthropic Messages, Gemini or OpenAI Chat Completions. For a compatible server, configure an `Endpoint` with `Dialect::OpenAi` and the API root, such as `http://127.0.0.1:8081/v1`. The client appends `/chat/completions` for inference.
+Use Anthropic Messages, Gemini, OpenAI Chat Completions or OpenAI Responses. For a compatible server, configure an `Endpoint` with the desired dialect and the API root, such as `http://127.0.0.1:8081/v1`.
+
+| Broker selector | Wire dialect | Path appended to the API root |
+|---|---|---|
+| `openai/gpt-5.4-mini` | `Dialect::OpenAi` | `/chat/completions` |
+| `openai-responses/gpt-5.4-mini` | `Dialect::OpenAiResponses` | `/responses` |
+
+The built-in routes share the OpenAI credential and API root override. Choose Responses to combine reasoning and function tools on GPT-5.4 mini. A custom endpoint keeps its own credential. Discovery through `fetch_models()` returns one route, while `fetch_route_models()` includes the built-in sibling using the same model list.
+
+Responses streams each request with `store: false`. Use `reply.exchange(results)` to keep reasoning items, message phases and function calls in order. Private items require the original endpoint ID and effective API root. Changing the model on that route is allowed. The provider may discard reasoning after a model switch, edits or compaction. Runvil supports client functions and local history here. Hosted tools, background jobs and server-managed conversations are outside this interface.
 
 Given a configured endpoint and its upstream model name, use the client's exact ID. `ModelId` rejects blank model names and control characters. It preserves spaces in a nonblank name. Options control sampling, output length and thinking. The request selects the model once.
 
@@ -85,7 +94,7 @@ Only after verifying both values of `chat_template_kwargs.enable_thinking` for a
 
 Pass `Some(sink)` instead of `None` to receive indexed `InferenceEvent` previews. The [streaming example](../crates-client/runvil-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
 
-For Anthropic and Gemini streams, the event size limit applies to the current unfinished event. If a chunk ends partway through a UTF-8 character, its bytes count toward the event where the character starts, even when the same chunk finishes an earlier event.
+For Responses, Anthropic and Gemini streams, the event size limit applies to the current unfinished event. If a chunk ends partway through a UTF-8 character, its bytes count toward the event where the character starts, even when the same chunk finishes an earlier event.
 
 Wait for `infer` to succeed before acting, even if an argument fragment parses or a block has ended. An interrupted stream fails the turn. Discard the previews and keep the previous history. The clients can retry transient HTTP refusals before accepting a stream. They never resubmit a partial stream, even with `None`.
 

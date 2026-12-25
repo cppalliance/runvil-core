@@ -44,6 +44,28 @@ fn body() -> Value {
 }
 
 #[test]
+fn citations_and_partial_message_status_survive_replay() {
+    let ep = route("lab", "https://example.test");
+    let mut data = body();
+    data["status"] = json!("incomplete");
+    data["incomplete_details"] = json!({"reason":"max_output_tokens"});
+    data["output"] = json!([body()["output"][3]]);
+    data["output"][0]["status"] = json!("incomplete");
+    data["output"][0]["content"][1]["annotations"] = json!([{
+        "type":"url_citation","url":"https://example.test/source","title":"Source","start_index":0,"end_index":2
+    }]);
+    let reply = ep.decode_reply("m", &data).unwrap();
+    let wire = encode(
+        &ep,
+        "m",
+        reply.output().to_vec(),
+        InferenceOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(wire["input"], data["output"]);
+}
+
+#[test]
 fn ordered_round_trip_and_endpoint_ownership() {
     let ep = route("lab", "https://example.test");
     let data = body();

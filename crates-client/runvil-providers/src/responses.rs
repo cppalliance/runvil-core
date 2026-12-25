@@ -40,6 +40,8 @@ pub(crate) struct Metadata {
 pub(crate) enum Item {
     Message {
         phase: Option<String>,
+        completed: bool,
+        annotations: Vec<Vec<(u32, u32)>>,
     },
     Reasoning {
         encrypted_content: Option<String>,
@@ -103,7 +105,16 @@ pub(crate) fn request(
     }
     let mut body = json!({"model":req.model().name(),"input":input,"store":false,"stream":true});
     if !req.tools().is_empty() {
-        body["tools"]=req.tools().iter().map(|tool|json!({"type":"function","name":tool.name,"description":tool.description,"parameters":tool.input_schema,"strict":false})).collect();
+        body["tools"] = req
+            .tools()
+            .iter()
+            .map(|tool| {
+                json!({
+                    "type":"function","name":tool.name,"description":tool.description,
+                    "parameters":tool.input_schema,"strict":false
+                })
+            })
+            .collect();
     }
     let options = req.options();
     if let Some(max) = options.max_tokens {
@@ -203,55 +214,87 @@ fn append(
     mut meta: Option<Metadata>,
 ) -> Result<(), Error> {
     let mut parts = Vec::new();
-    for block in &message.blocks {
+    for (index, block) in message.blocks.iter().enumerate() {
         match &block.kind {
-            BlockKind::ToolResult(result)=>input.push(json!({"type":"function_call_output","call_id":result.call_id,"output":result_output(result)?})),
-            BlockKind::ToolCall(call) if call.executor==Executor::Client=>{
-                if meta.is_some() && message.blocks.len()!=1 {return Err(invalid())}
-                if !parts.is_empty(){input.push(json!({"role":"assistant","content":std::mem::take(&mut parts)}));}
-                let mut item=json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":Value::Object(call.arguments.clone()).to_string()});
-                if let Some(data)=meta.take(){
-                    let Item::Call{arguments}=data.item else{return Err(invalid())};
-                    if serde_json::from_str::<Value>(&arguments).map_err(|_|invalid())?!=Value::Object(call.arguments.clone()){return Err(invalid())}
-                    item["arguments"]=arguments.into();
-                    item["id"]=data.id.into();
-                    item["status"]="completed".into();
+            BlockKind::ToolResult(result) => input.push(json!({
+                "type":"function_call_output",
+                "call_id":result.call_id,
+                "output":result_output(result)?
+            })),
+            BlockKind::ToolCall(call) if call.executor == Executor::Client => {
+                if meta.is_some() && message.blocks.len() != 1 {
+                    return Err(invalid());
                 }
-                input.push(item);
+                if !parts.is_empty() {
+                    input.push(json!({"role":"assistant","content":std::mem::take(&mut parts)}));
+                }
+                input.push(function_call(call, meta.take())?);
             }
-            BlockKind::Reasoning{text}=>{
-                let data=meta.take().ok_or_else(invalid)?;
-                let Item::Reasoning{encrypted_content,summary}=data.item else{return Err(invalid())};
-                if message.blocks.len()!=1 || summary.concat()!=text.as_deref().unwrap_or_default() {return Err(invalid())}
-                let mut item=json!({"type":"reasoning","id":data.id,"summary":summary.iter().map(|s|json!({"type":"summary_text","text":s})).collect::<Vec<_>>()});
-                if let Some(encrypted)=encrypted_content {item["encrypted_content"]=encrypted.into();}
-                input.push(item);
+            BlockKind::Reasoning { text } => {
+                if message.blocks.len() != 1 {
+                    return Err(invalid());
+                }
+                input.push(reasoning(
+                    meta.take().ok_or_else(invalid)?,
+                    text.as_deref(),
+                )?);
             }
-            BlockKind::Text{text,citations} if meta.is_some()=>{
-                parts.push(json!({"type":"output_text","text":text,"annotations":citations.iter().map(|c|json!({"type":"url_citation","url":c.url,"title":c.title})).collect::<Vec<_>>()}));
+            BlockKind::Text { text, citations } if meta.is_some() => {
+                let Some(Metadata {
+                    item: Item::Message { annotations, .. },
+                    ..
+                }) = &meta
+                else {
+                    return Err(invalid());
+                };
+                let sources = annotations.get(index).ok_or_else(invalid)?;
+                if sources.len() != citations.len() {
+                    return Err(invalid());
+                }
+                let annotations = sources
+                    .iter()
+                    .zip(citations)
+                    .map(|(range, c)| {
+                        json!({
+                            "type":"url_citation","url":c.url,"title":c.title,
+                            "start_index":range.0,"end_index":range.1
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                parts.push(json!({"type":"output_text","text":text,"annotations":annotations}));
             }
-            BlockKind::Text{text,..}=>parts.push(json!({"type":"input_text","text":text})),
-            BlockKind::Refusal{text} if meta.is_some()=>parts.push(json!({"type":"refusal","refusal":text})),
-            BlockKind::Image(img) if message.role==Role::User=>parts.push(image(&img.url)?),
-            BlockKind::Document(doc) if message.role==Role::User=>{
-                if doc.url.starts_with("https://") || doc.url.starts_with("http://"){
-                    parts.push(json!({"type":"input_file","file_url":doc.url}));
-                }else if doc.url.starts_with("data:application/pdf;base64,"){
-                    parts.push(json!({"type":"input_file","filename":"document.pdf","file_data":doc.url}));
-                }else{return Err(Error::invalid_request("Responses requires a document URL or inline PDF"))}
+            BlockKind::Text { text, .. } => parts.push(json!({"type":"input_text","text":text})),
+            BlockKind::Refusal { text } if meta.is_some() => {
+                parts.push(json!({"type":"refusal","refusal":text}));
             }
-            _=>return Err(Error::invalid_request("unsupported block in Responses input")),
+            BlockKind::Image(img) if message.role == Role::User => parts.push(image(&img.url)?),
+            BlockKind::Document(doc) if message.role == Role::User => {
+                parts.push(document(&doc.url)?);
+            }
+            _ => {
+                return Err(Error::invalid_request(
+                    "unsupported block in Responses input",
+                ));
+            }
         }
     }
     if !parts.is_empty() {
         let mut item = json!({"role":message.role.as_str(),"content":parts});
         if let Some(data) = meta {
-            let Item::Message { phase } = data.item else {
+            let Item::Message {
+                phase,
+                annotations,
+                completed,
+            } = data.item
+            else {
                 return Err(invalid());
             };
+            if annotations.len() != parts.len() {
+                return Err(invalid());
+            }
             item["id"] = data.id.into();
             item["type"] = "message".into();
-            item["status"] = "completed".into();
+            item["status"] = if completed { "completed" } else { "incomplete" }.into();
             if let Some(value) = phase {
                 item["phase"] = value.into();
             }
@@ -259,4 +302,58 @@ fn append(
         input.push(item);
     }
     Ok(())
+}
+
+fn document(url: &str) -> Result<Value, Error> {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        Ok(json!({"type":"input_file","file_url":url}))
+    } else if url.starts_with("data:application/pdf;base64,") {
+        Ok(json!({"type":"input_file","filename":"document.pdf","file_data":url}))
+    } else {
+        Err(Error::invalid_request(
+            "Responses requires a document URL or inline PDF",
+        ))
+    }
+}
+
+fn function_call(call: &runvil_types::ToolCall, meta: Option<Metadata>) -> Result<Value, Error> {
+    let args = Value::Object(call.arguments.clone());
+    let mut item = json!({"type":"function_call","call_id":call.id,"name":call.name});
+    if let Some(data) = meta {
+        let Item::Call { arguments } = data.item else {
+            return Err(invalid());
+        };
+        // Keep the provider's original whitespace without trusting stale arguments.
+        if serde_json::from_str::<Value>(&arguments).map_err(|_| invalid())? != args {
+            return Err(invalid());
+        }
+        item["arguments"] = arguments.into();
+        item["id"] = data.id.into();
+        item["status"] = "completed".into();
+    } else {
+        item["arguments"] = args.to_string().into();
+    }
+    Ok(item)
+}
+
+fn reasoning(data: Metadata, text: Option<&str>) -> Result<Value, Error> {
+    let Item::Reasoning {
+        encrypted_content,
+        summary,
+    } = data.item
+    else {
+        return Err(invalid());
+    };
+    if summary.concat() != text.unwrap_or_default() {
+        return Err(invalid());
+    }
+    let parts = summary
+        .iter()
+        .map(|s| json!({"type":"summary_text","text":s}))
+        .collect::<Vec<_>>();
+    let mut item = json!({"type":"reasoning","id":data.id,"summary":parts});
+    if let Some(encrypted) = encrypted_content {
+        item["encrypted_content"] = encrypted.into();
+    }
+    Ok(item)
 }
