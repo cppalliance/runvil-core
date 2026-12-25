@@ -2,7 +2,7 @@
 //! enclosing ancestor before it runs, and gives back while it waits.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroUsize;
 
 use runvil_engine_types::event::Event;
@@ -54,9 +54,14 @@ impl ChainTree<'_> {
         self.chains[id].concurrency
     }
 
-    /// The call parent blocked on `id`, when it is a `call` child.
-    fn call_parent(&self, id: ChainIndex) -> Option<ChainIndex> {
-        self.chains[id].kind.parent()
+    /// Calls and executes use their task's slots. Follow the live call
+    /// path even when a timeout returned through several callers before
+    /// the next request. The main walk and its calls are exempt.
+    fn slot_owner(&self, mut id: ChainIndex) -> Option<ChainIndex> {
+        while let Some(parent) = self.kind(id).parent() {
+            id = parent;
+        }
+        matches!(self.kind(id), ChainKind::Task).then_some(id)
     }
 
     /// The chain enclosing `id` in the task tree.
@@ -95,16 +100,12 @@ impl ChainTree<'_> {
 /// holding them.
 #[derive(Debug, Default)]
 pub(super) struct Admission {
-    /// Chains parked on a task wait or an inbox wait that gave their
-    /// admission slots back, waiting to take them again.
-    resuming: VecDeque<ChainIndex>,
+    /// Each chain waiting to resume and the task whose slots it needs.
+    resuming: VecDeque<(ChainIndex, ChainIndex)>,
     /// Freshly spawned task chains waiting for admission, in spawn order.
     spawned: VecDeque<(ChainIndex, SpawnRecord)>,
     /// The task chains holding their admission slots now.
     holding: HashSet<ChainIndex>,
-    /// Each call chain parked on a task wait or an inbox wait that gave
-    /// back its nearest holding ancestor's slots, with that ancestor.
-    gave_back: HashMap<ChainIndex, ChainIndex>,
 }
 
 impl Admission {
@@ -129,11 +130,10 @@ impl Admission {
             tree.count_slot(&mut used, holder);
         }
         let mut resumed: Vec<(ChainIndex, ChainIndex)> = Vec::new();
-        let mut kept_resuming: VecDeque<ChainIndex> = VecDeque::new();
-        for &id in &self.resuming {
-            let holder = self.gave_back.get(&id).copied().unwrap_or(id);
+        let mut kept_resuming = VecDeque::new();
+        for &(id, holder) in &self.resuming {
             if !tree.can_admit(&used, holder) {
-                kept_resuming.push_back(id);
+                kept_resuming.push_back((id, holder));
                 continue;
             }
             if !matches!(tree.kind(holder), ChainKind::Task) || self.is_queued(holder) {
@@ -171,7 +171,6 @@ impl Admission {
         let mut admitted = Vec::with_capacity(resumed.len() + started_order.len());
         for (id, holder) in resumed {
             self.holding.insert(holder);
-            self.gave_back.remove(&id);
             admitted.push(Admit::Resumed(id));
         }
         self.resuming = kept_resuming;
@@ -193,75 +192,30 @@ impl Admission {
 
     /// Parks `id` on a task wait or an inbox wait.
     pub(super) fn park(&mut self, id: ChainIndex, tree: &ChainTree<'_>, waits_on_tasks: bool) {
-        if !waits_on_tasks {
-            return;
-        }
-        if self.holding.remove(&id) {
-            return;
-        }
-        let mut at = tree.call_parent(id);
-        while let Some(ancestor) = at {
-            if self.holding.remove(&ancestor) {
-                self.gave_back.insert(id, ancestor);
-                return;
-            }
-            at = tree.call_parent(ancestor);
+        if waits_on_tasks && let Some(holder) = tree.slot_owner(id) {
+            self.holding.remove(&holder);
         }
     }
 
-    /// Wakes `id` from a task wait or an inbox wait, and reports whether it
-    /// was queued to take its slots back.
-    fn wake(&mut self, id: ChainIndex, tree: &ChainTree<'_>) -> bool {
-        let requeue = match tree.kind(id) {
-            ChainKind::Call { .. } => self.gave_back.contains_key(&id),
-            ChainKind::Task => !self.holding.contains(&id),
-            ChainKind::Root => false,
-        };
-        if requeue {
-            self.resuming.push_back(id);
-        }
-        requeue
-    }
-
-    /// Reclaims `id`'s admission slots unconditionally for a timer firing or
-    /// drop, bypassing [`ChainTree::can_admit`].
-    pub(super) fn reclaim_for_timer(&mut self, id: ChainIndex, tree: &ChainTree<'_>) {
-        self.resuming.retain(|queued| *queued != id);
-        self.reclaim_slots_for_timer(id, tree);
-    }
-
-    /// Removes `id` from `resuming` and reclaims its slots unconditionally
-    /// when a timer fires or drops while `id` is `Parked::Simple(Blocked::Queued)`
-    /// between wait rounds. Returns `true` when `id` was waiting in `resuming`.
-    pub(super) fn reclaim_resuming_for_timer(
-        &mut self,
-        id: ChainIndex,
-        tree: &ChainTree<'_>,
-    ) -> bool {
-        let Some(pos) = self.resuming.iter().position(|queued| *queued == id) else {
+    /// Queues `id` for normal resumption if its task gave back its slots.
+    pub(super) fn wake(&mut self, id: ChainIndex, tree: &ChainTree<'_>) -> bool {
+        let Some(holder) = tree.slot_owner(id) else {
             return false;
         };
-        self.resuming.remove(pos);
-        self.reclaim_slots_for_timer(id, tree);
+        if self.holding.contains(&holder) {
+            return false;
+        }
+        self.resuming.push_back((id, holder));
         true
     }
 
-    /// Restores `id`'s slot holding (or its call-chain ancestor's) without
-    /// touching `resuming`.
-    fn reclaim_slots_for_timer(&mut self, id: ChainIndex, tree: &ChainTree<'_>) {
-        match tree.kind(id) {
-            ChainKind::Root => {}
-            ChainKind::Task => {
-                if !self.is_queued(id) {
-                    self.holding.insert(id);
-                }
-            }
-            ChainKind::Call { .. } => {
-                if let Some(holder) = self.gave_back.remove(&id) {
-                    self.holding.insert(holder);
-                }
-            }
-        }
+    /// A timer can wake a join between rounds without taking any slots.
+    pub(super) fn take_resuming(&mut self, id: ChainIndex) -> bool {
+        let Some(pos) = self.resuming.iter().position(|&(queued, _)| queued == id) else {
+            return false;
+        };
+        self.resuming.remove(pos);
+        true
     }
 
     /// Releases `id`'s slots at its chain end.
@@ -271,10 +225,9 @@ impl Admission {
 
     /// Drops an aborted chain.
     pub(super) fn drop_aborted(&mut self, id: ChainIndex) {
-        self.resuming.retain(|queued| *queued != id);
+        self.resuming.retain(|(queued, _)| *queued != id);
         self.spawned.retain(|(queued, _)| *queued != id);
         self.holding.remove(&id);
-        self.gave_back.remove(&id);
     }
 
     /// Drops every queued chain and every held slot: the run's teardown.
@@ -282,7 +235,6 @@ impl Admission {
         self.resuming.clear();
         self.spawned.clear();
         self.holding.clear();
-        self.gave_back.clear();
     }
 
     /// Marks the task chain `id` holding its slots, so a test can fill a
@@ -304,7 +256,12 @@ impl Scheduler {
         for admit in self.admission.plan(&tree)? {
             match admit {
                 Admit::Resumed(id) => {
-                    self.chains[id].parked = None;
+                    if matches!(
+                        self.chains[id].parked,
+                        Some(Parked::Simple(Blocked::Queued))
+                    ) {
+                        self.chains[id].parked = None;
+                    }
                     self.ready.push_back(id);
                 }
                 Admit::Started(id, record) => self.admit_chain(id, &record)?,

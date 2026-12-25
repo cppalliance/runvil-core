@@ -26,6 +26,8 @@ Both waits take a nonempty list of owned tasks. Optional `timeout` is in **secon
 - `tasks.join_any(list [, opts]) -> handle, ok, result` delivers one ready task, breaking ties in list order. A timeout returns `nil`.
 - A failed child delivers `ok = false` and its error as `result`. Joining makes the child's preceding store writes visible. Joining a consumed final result raises `task_consumed`.
 
+After a timeout, you can immediately inspect, message, cancel or join children and return. A task needs its slot back before it can start a model request, tool call, `store` operation, `call`, `execute` or `tasks.spawn`. If a stuck child holds the last slot, **cancel it first** with `tasks.cancel(child)`. Otherwise the next request waits for that child to free the slot.
+
 ## Exchanging messages
 
 `tasks.reply(value)` gives the owner an intermediate result and waits for a message. The owner can join again for the next reply or final return.

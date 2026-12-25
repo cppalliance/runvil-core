@@ -778,9 +778,7 @@ impl Scheduler {
         self.wake_waiter_for_timer(owner, task, false)
     }
 
-    /// Wakes `owner` for a fired (`fired = true`) or dropped (`fired = false`)
-    /// timer, reclaiming admission slots unconditionally so a timed wait never
-    /// deadlocks behind a saturated concurrency limit.
+    /// Run recovery immediately, leaving released slots for normal admission.
     fn wake_waiter_for_timer(
         &mut self,
         owner: ChainIndex,
@@ -793,20 +791,15 @@ impl Scheduler {
             } else {
                 Err(Error::canceled())
             };
-            self.chains[owner].deliver(answer)?;
-            let tree = ChainTree {
-                chains: &self.chains,
-                tasks: &self.tasks,
-            };
-            self.admission.reclaim_for_timer(owner, &tree);
-            self.ready.push_back(owner);
-            return Ok(());
+            return self.answer_inline(owner, answer);
         }
-        let tree = ChainTree {
-            chains: &self.chains,
-            tasks: &self.tasks,
-        };
-        if self.admission.reclaim_resuming_for_timer(owner, &tree) {
+        // Between join rounds keep the member answer already delivered.
+        // The next round observes the timer's terminal state.
+        if matches!(
+            self.chains[owner].parked,
+            Some(Parked::Simple(Blocked::Queued))
+        ) && self.admission.take_resuming(owner)
+        {
             self.chains[owner].parked = None;
             self.ready.push_back(owner);
         }

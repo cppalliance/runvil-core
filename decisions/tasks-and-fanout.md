@@ -110,9 +110,15 @@ A queued task costs very little, so the arms of a fanout over 500 members have a
 
 ### A task that waits on tasks or on its inbox releases its slots
 
-A task that waits in `tasks.join_any` or `tasks.join` releases its slot at its owner and at every ancestor, and takes the slots again before it resumes. A task that waits on its inbox does the same. A task that waits on a model call or a tool call still counts against the limit.
+A task that waits on another task in `tasks.join_any` or `tasks.join` releases its slot at its owner and at every ancestor. It takes the slots again to resume with a child result. A task that waits on its inbox does the same. A task that waits on a model call or a tool call still counts against the limit.
 
 The release prevents a deadlock: a full set of outer arms that wait on their own inner arms would otherwise fill every slot.
+
+### A timeout permits immediate recovery, then new work waits for admission
+
+When a timer fires or is dropped, the waiting task can inspect, signal, cancel or join its children, manage timers and return immediately. This lets a task cancel a child even when the child holds the last slot. If a join already received a member's answer, it keeps that answer and checks the timer on its next round.
+
+Before starting inference, a tool call, a `store` operation, `call`, `execute` or `tasks.spawn`, the task takes its slots back with normal resumption priority. A nested `call` or `execute` uses the enclosing task's slots, even if recovery returns to a caller before starting work. The main walk and its calls stay exempt. Cancel a stuck child first: asking for work that needs its slot waits until it releases that slot.
 
 ### `tasks.concurrency` sets a chain's limit and clamps it to the parent's
 

@@ -285,7 +285,7 @@ fn a_resumption_whose_slots_belong_to_no_admitted_task_is_an_internal_error() {
         admission.plan(&tree.view()),
         Err(error) if error.code == ErrorCode::Internal
     ));
-    assert!(admission.resuming.contains(&queued));
+    assert!(admission.resuming.contains(&(queued, queued)));
 }
 
 #[test]
@@ -332,8 +332,7 @@ fn a_pass_that_fails_after_admitting_a_resumption_leaves_its_slots_given_back() 
         admission.plan(&tree.view()),
         Err(error) if error.code == ErrorCode::Internal
     ));
-    assert_eq!(admission.gave_back.get(&call), Some(&task));
-    assert!(admission.resuming.contains(&call));
+    assert!(admission.resuming.contains(&(call, task)));
     assert!(!admission.holding.contains(&task));
     admission.drop_aborted(stray);
     assert_eq!(

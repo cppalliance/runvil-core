@@ -11,7 +11,7 @@ use runvil_engine_types::error::{ErrorCode, place};
 use runvil_engine_types::ids::{AbandonReason, ChainId, TaskId};
 use runvil_engine_types::metrics::Usage;
 use runvil_engine_types::models::ModelId;
-use runvil_lua::{Answer, Blocked, LibraryKey, UsageAnchor};
+use runvil_lua::{Answer, Blocked, LibraryKey, Request, UsageAnchor};
 use runvil_prompt::{Block, BodyText, Section};
 use runvil_types::{Message, ModelBinding};
 use runvil_vfs::Access;
@@ -168,6 +168,9 @@ pub(super) enum Parked {
     /// A simple suspension whose status is directly `Blocked` (`Chat`,
     /// `ToolCall`, `Store`, `Call`, or `Queued`).
     Simple(Blocked),
+    /// Work yielded during timer recovery, awaiting admission before
+    /// dispatch. The suspended coroutine still has to receive its answer.
+    Deferred(Box<Request>),
     /// The answers of a `tool_calls` batch, in call order: `None` while a
     /// call is in flight, its text or failure once it lands.
     Batch(Vec<Option<Result<runvil_types::ToolResult>>>),
@@ -186,6 +189,7 @@ impl Parked {
     fn blocked(&self) -> Blocked {
         match self {
             Parked::Simple(blocked) => *blocked,
+            Parked::Deferred(_) => Blocked::Queued,
             Parked::Batch(_) => Blocked::ToolCall,
             Parked::Tasks(_) => Blocked::Tasks,
             Parked::Inbox { .. } => Blocked::Inbox,

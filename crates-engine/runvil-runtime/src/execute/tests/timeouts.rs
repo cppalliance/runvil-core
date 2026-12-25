@@ -6,7 +6,7 @@
 use std::num::NonZeroUsize;
 
 use super::context::task;
-use super::scheduler::{asks, is_timer};
+use super::scheduler::{asks, ceiling, is_timer, issued_prompts};
 use super::waits::main_with_tasks;
 use super::*;
 use crate::execute::scheduler::test_hooks::TaskState;
@@ -300,7 +300,164 @@ fn timed_wait_inside_a_task_under_concurrency_one_wakes_and_cancels_slow_child()
 }
 
 #[test]
+fn fired_timer_recovery_waits_for_the_childs_slot_before_starting_another_round() {
+    assert_recovery_waits_for_slot(false);
+}
+
+#[test]
+fn dropped_timer_recovery_waits_for_the_childs_slot_before_starting_another_round() {
+    assert_recovery_waits_for_slot(true);
+}
+
+fn assert_recovery_waits_for_slot(dropped: bool) {
+    let gateway = ScriptedChat::new(vec![text("child"), text("second"), text("fresh")]);
+    let scenario = main_with_tasks(
+        "local outer = tasks.spawn('../Outer')\n\
+             local fresh = tasks.spawn('../Fresh')\n\
+             local results = tasks.join({ outer, fresh })\n\
+             assert(results[1].ok, tostring(results[1].result))\n\
+             return results[1].result .. ':' .. results[2].result",
+        &[
+            (
+                "Outer",
+                &format!(
+                    "local slow = tasks.spawn('../Slow')\n\
+                         local ok, result = pcall(tasks.join_any, {{ slow }}, {{ timeout = 1 }})\n\
+                         assert(ok == {fired})\n\
+                         if ok then assert(result == nil) else assert(result.kind == 'canceled') end\n\
+                         assert(tasks.status(slow).blocked == 'chat')\n\
+                         local next = models.infer('second')\n\
+                         local _, done, answer = tasks.join_any({{ slow }})\n\
+                         assert(done, tostring(answer))\n\
+                         return answer .. ':' .. next",
+                    fired = !dropped,
+                ),
+            ),
+            ("Slow", "return models.infer('child')"),
+            ("Fresh", "return models.infer('fresh')"),
+        ],
+    );
+    let mut rig = Rig::start(
+        scenario
+            .limits(ceiling(1))
+            .chat(&gateway)
+            .hold(|effect| asks("child")(effect) || is_timer(effect)),
+    );
+    rig.settle();
+    if dropped {
+        rig.drop_held(is_timer);
+    } else {
+        rig.release(is_timer);
+    }
+    rig.settle();
+    assert!(
+        gateway.requests().is_empty(),
+        "the only slot belongs to the child"
+    );
+    rig.release(asks("child"));
+    let rig = rig.finish();
+    assert_eq!(issued_prompts(&rig), ["child", "second", "fresh"]);
+    assert_eq!(rig.trace().text(), "child:second:fresh");
+}
+
+#[test]
+fn a_nested_timeout_can_cancel_and_return_before_its_caller_needs_the_slot() {
+    let gateway = ScriptedChat::new(vec![text("held"), text("next")]);
+    let scenario = main_with_tasks(
+        "local outer = tasks.spawn('../Outer')\n\
+         local other = tasks.spawn('../Other')\n\
+         local results = tasks.join({ outer, other })\n\
+         assert(results[1].ok, tostring(results[1].result))\n\
+         return results[1].result",
+        &[
+            ("Outer", "return call('../Middle')"),
+            (
+                "Middle",
+                "assert(call('../Inner') == 'recovered')\n\
+                 return models.infer('next')",
+            ),
+            (
+                "Inner",
+                "local slow = tasks.spawn('../Slow')\n\
+                 assert(tasks.join_any({ slow }, { timeout = 1 }) == nil)\n\
+                 tasks.cancel(slow)\n\
+                 local _, ok, err = tasks.join_any({ slow })\n\
+                 assert(not ok and err.kind == 'canceled')\n\
+                 return 'recovered'",
+            ),
+            ("Slow", "return tasks.receive()"),
+            ("Other", "return models.infer('held')"),
+        ],
+    );
+    let mut rig = Rig::start(
+        scenario
+            .limits(ceiling(1))
+            .chat(&gateway)
+            .hold(|effect| asks("held")(effect) || is_timer(effect)),
+    );
+    rig.settle();
+    rig.release(is_timer);
+    rig.settle();
+    assert_eq!(
+        rig.scheduler_for_test()
+            .task_state_for_test(&task("0.0.0.0.0")),
+        Some(TaskState::Canceled)
+    );
+    assert!(gateway.requests().is_empty());
+    rig.release(asks("held"));
+    let rig = rig.finish();
+    assert_eq!(issued_prompts(&rig), ["held", "next"]);
+    assert_eq!(rig.trace().text(), "next");
+}
+
+#[test]
+fn aborting_recovery_discards_the_queued_request() {
+    let gateway = ScriptedChat::new(vec![text("go")]);
+    let scenario = main_with_tasks(
+        "local outer = tasks.spawn('../Outer')\n\
+         models.infer('gate')\n\
+         local status = tasks.status(outer)\n\
+         assert(status.note == 'recovered' and status.blocked == 'queued')\n\
+         tasks.cancel(outer)\n\
+         return 'canceled'",
+        &[
+            (
+                "Outer",
+                "local slow = tasks.spawn('../Slow')\n\
+                 tasks.join_any({ slow }, { timeout = 1 })\n\
+                 tasks.note('recovered')\n\
+                 store.write('deferred', 'text')\n\
+                 return models.infer('unexpected')",
+            ),
+            ("Slow", "return models.infer('child')"),
+        ],
+    );
+    let mut rig = Rig::start(
+        scenario
+            .limits(ceiling(1))
+            .chat(&gateway)
+            .hold(|effect| asks("child")(effect) || asks("gate")(effect) || is_timer(effect)),
+    );
+    rig.settle();
+    rig.release(is_timer);
+    rig.settle();
+    rig.release(asks("gate"));
+    let rig = rig.finish();
+    assert_eq!(rig.trace().text(), "canceled");
+    assert_eq!(rig.issued().len(), 3, "only the gate, timer and child");
+}
+
+#[test]
 fn dropped_timer_while_owner_is_queued_between_join_rounds_raises_canceled() {
+    assert_timer_between_join_rounds(true);
+}
+
+#[test]
+fn fired_timer_between_join_rounds_preserves_the_delivered_result() {
+    assert_timer_between_join_rounds(false);
+}
+
+fn assert_timer_between_join_rounds(dropped: bool) {
     let gateway = ScriptedChat::new(vec![text("go"), text("fast-done"), text("watcher-done")]);
     let scenario = main_with_tasks(
         "local watcher = tasks.spawn('../Watcher')\n\
@@ -341,12 +498,21 @@ fn dropped_timer_while_owner_is_queued_between_join_rounds_raises_canceled() {
     rig.settle();
     rig.release(asks("fast"));
     rig.settle();
-    rig.drop_held(is_timer);
+    if dropped {
+        rig.drop_held(is_timer);
+    } else {
+        rig.release(is_timer);
+    }
     rig.settle();
     assert_eq!(
         rig.scheduler_for_test().task_state_for_test(&task("0.1")),
-        Some(TaskState::Delivered { ok: false })
+        Some(TaskState::Delivered { ok: !dropped })
     );
     rig.release(asks("watcher"));
-    assert_eq!(rig.finish().trace().text(), "false:canceled");
+    let expected = if dropped {
+        "false:canceled"
+    } else {
+        "true:returned:true:fast-done"
+    };
+    assert_eq!(rig.finish().trace().text(), expected);
 }

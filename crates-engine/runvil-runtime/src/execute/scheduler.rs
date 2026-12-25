@@ -35,7 +35,7 @@ use crate::execute::run::{Effect, EffectAnswer, EffectId, Step, VfsAsker};
 use crate::execute::section_context::TaskSeed;
 use crate::section_path::{SectionIndex, SectionPos};
 use crate::{Error, Result, error};
-use admission::Admission;
+use admission::{Admission, ChainTree};
 use chain::{Chain, ChainArena, ChainIndex, ChainKind, Parked, Running};
 use chat::accept_infer;
 use effects::{
@@ -505,12 +505,15 @@ impl Scheduler {
     /// Runs one ready chain to its next suspension point. Returns
     /// `Ok(Some(result))` when the step ended the run.
     fn step_chain(&mut self, id: ChainIndex) -> Result<Option<Result<String>>> {
+        if let Some(Parked::Deferred(request)) = self.chains[id].parked.take() {
+            self.dispatch(id, *request)?;
+            return Ok(None);
+        }
         let Chain {
             ctx,
             walk,
             entered,
             entered_name,
-            parked,
             ..
         } = &mut self.chains[id];
         let Some(entered) = entered.as_mut() else {
@@ -533,7 +536,6 @@ impl Scheduler {
                     "a ready chain's suspended coroutine waits on its answer",
                 ));
             };
-            *parked = None;
             let Some(Block::Lua(program)) = entered.block_in(blocks) else {
                 return Err(error::make_internal_error(
                     "a suspended coroutine's block is Lua",
@@ -620,6 +622,28 @@ impl Scheduler {
 
     /// Dispatches one validated request from a suspended chain.
     fn dispatch(&mut self, id: ChainIndex, request: Request) -> Result<()> {
+        // Timer recovery can inspect, signal or cancel the task holding
+        // the last slot. Queue new work before it produces any effects.
+        if matches!(
+            request,
+            Request::Infer { .. }
+                | Request::Chat { .. }
+                | Request::ToolCall { .. }
+                | Request::ToolCalls { .. }
+                | Request::Store { .. }
+                | Request::Call { .. }
+                | Request::Execute { .. }
+                | Request::Spawn { .. }
+        ) && self.admission.wake(
+            id,
+            &ChainTree {
+                chains: &self.chains,
+                tasks: &self.tasks,
+            },
+        ) {
+            self.chains[id].parked = Some(Parked::Deferred(Box::new(request)));
+            return Ok(());
+        }
         self.chains[id].parked = parked_on(&request);
         match request {
             Request::Infer { prompt, binding } => self.dispatch_infer(id, &prompt, binding),
