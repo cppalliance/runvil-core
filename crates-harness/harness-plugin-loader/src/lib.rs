@@ -137,6 +137,6 @@ mod session;
 pub use plugin::{
     HostResources, Plugin, PluginInfo, PluginReport, PluginSource, insert_plugin,
     insert_plugin_dir, insert_plugin_file, load_plugin, load_plugin_dir, load_plugin_file,
-    make_report,
+    make_report, pack_failure,
 };
 pub use scope::{Attachment, RunHandle};

@@ -143,9 +143,9 @@ pub use runvil_engine_types::tools::{
 };
 pub use runvil_vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOp, VfsOutcome};
 
-/// Engine-internal native prelude host types for `harness-plugin-loader`
-/// and `harness-runner`.
+/// Pack identities and native prelude types for the Harness.
 pub mod detail {
+    pub use crate::registry::{BuiltinPack, pack_id};
     pub use runvil_engine_types::packs::detail::with_native;
     pub use runvil_lua::{
         LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MAX_LINE_BYTES, MAX_NAME_BYTES,

@@ -455,6 +455,14 @@ async fn registration_uses_the_winning_factory_not_its_name() {
     assert_eq!(failure.code, ErrorCode::PluginLoadFailed);
     assert_eq!(failure.facts[&ErrorFact::Name], "acme/left");
     assert_eq!(failure.facts[&ErrorFact::Reason], "pack");
+    assert!(!failure.facts.contains_key(&ErrorFact::Path));
+    assert!(
+        failure
+            .message
+            .ends_with(": Pack `acme/left` is already in the registry")
+    );
+    assert_eq!(reports[1].failures().len(), 1);
+    assert!(set.packs().any(|info| info.fqn.as_ref() == "acme/right"));
     let h = host(&set);
     let prompt = h.parse("check.md").unwrap();
     let error = execute(&h, &prompt, setup()).await.unwrap_err();

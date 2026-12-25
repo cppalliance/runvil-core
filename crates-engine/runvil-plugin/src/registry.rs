@@ -137,8 +137,9 @@ impl PackRegistry {
                 fqn,
             ));
         }
-        if let Some(builtin) = BUILTIN
+        if let Some(builtin) = BuiltinPack::ALL
             .into_iter()
+            .map(BuiltinPack::fqn)
             .find(|held_fqn| pack_id(held_fqn).is_some_and(|held| held == id))
         {
             return Err(make_refusal_error(
@@ -203,14 +204,33 @@ fn make_refusal_error(reason: &'static str, message: String, fqn: &str) -> Error
     error
 }
 
-/// The built-in Packs, by FQN. Every Host has both, and the Harness makes
-/// them itself, so no registry holds one. Each still holds its Pack id:
-/// a Plugin's Pack can take neither the name nor the Pack id of one.
-const BUILTIN: [&str; 2] = ["runvil/subagents", "runvil/user"];
+/// The registry reserves these identities for the Harness.
+#[derive(Clone, Copy, Debug)]
+pub enum BuiltinPack {
+    /// Reserved for subagent tools.
+    Subagents,
+    /// Marks a prompt that needs a person.
+    User,
+}
+
+impl BuiltinPack {
+    /// The Packs the Harness adds to every installation.
+    pub const ALL: [Self; 2] = [Self::Subagents, Self::User];
+
+    /// The fully qualified name that determines the reserved Pack id.
+    #[must_use]
+    pub const fn fqn(self) -> &'static str {
+        match self {
+            Self::Subagents => "runvil/subagents",
+            Self::User => "runvil/user",
+        }
+    }
+}
 
 /// The Pack id of the FQN `vendor/name`: its second segment, when both
 /// segments are valid one-segment names.
-fn pack_id(fqn: &str) -> Option<PackId> {
+#[must_use]
+pub fn pack_id(fqn: &str) -> Option<PackId> {
     let (vendor, name) = fqn.split_once('/')?;
     PackId::parse(vendor).ok()?;
     PackId::parse(name).ok()

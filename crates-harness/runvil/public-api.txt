@@ -580,7 +580,7 @@ pub fn runvil::harness::Plugin::info(&self) -> runvil::harness::PluginInfo
 pub fn runvil::harness::Plugin::name(&self) -> &str
 pub fn runvil::harness::Plugin::packs(&self) -> &[runvil::plugin::PackDescriptor]
 pub fn runvil::harness::Plugin::source(&self) -> &runvil::harness::PluginSource
-pub fn runvil::harness::Plugin::tool_info(&self, fqn: &str, id: &runvil::packs::PackId) -> core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error>
+pub fn runvil::harness::Plugin::tool_info(&self, fqn: &str) -> core::result::Result<alloc::vec::Vec<runvil::ToolInfo>, runvil::Error>
 pub fn runvil::harness::Plugin::version(&self) -> &str
 pub fn runvil::harness::PluginInfo::name(&self) -> &str
 pub fn runvil::harness::PluginInfo::source(&self) -> &runvil::harness::PluginSource
@@ -595,7 +595,7 @@ pub fn runvil::harness::PromptSet::names(&self) -> alloc::vec::Vec<alloc::string
 pub fn runvil::harness::PromptSet::new() -> runvil::harness::PromptSet
 pub fn runvil::harness::PromptSet::rescan(&self) -> alloc::vec::Vec<runvil::Error>
 pub fn runvil::harness::RecordKind::parse(text: &str) -> core::option::Option<Self>
-pub fn runvil::harness::RunHandle::new_pack(self: &alloc::sync::Arc<Self>, fqn: &str, id: &runvil::packs::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
+pub fn runvil::harness::RunHandle::new_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::Pack>, runvil::Error>
 pub fn runvil::harness::RunHistory::answer(&self, answer: &runvil::effect::EffectAnswer, file: core::option::Option<&core::result::Result<runvil::vfs::VfsOutcome, runvil::vfs::VfsError>>) -> core::result::Result<(), runvil::Error>
 pub fn runvil::harness::RunHistory::bind<'a>(&'a self, model: &'a runvil::model::ModelId) -> runvil::BoxFuture<'a, ()>
 pub fn runvil::harness::RunHistory::cancel_at(&self, _point: runvil::harness::StopAt, canceled: bool) -> bool { .. }

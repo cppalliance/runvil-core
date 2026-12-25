@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use harness_plugin_loader::{
-    Plugin, PluginReport, PluginSource, load_plugin, load_plugin_dir, load_plugin_file, make_report,
+    Plugin, PluginReport, load_plugin, load_plugin_dir, load_plugin_file, make_report, pack_failure,
 };
 use runvil_engine::{Error, ErrorCode, ErrorFact};
 use runvil_plugin::{Pack, PackDescriptor, PackFactory, PackId, PackRegistry};
@@ -216,23 +216,6 @@ impl Installation {
             }
         }
     }
-}
-
-fn pack_failure(plugin: &Plugin, fqn: &str, refusal: &Error) -> Error {
-    let code = ErrorCode::PluginLoadFailed;
-    let message = format!(
-        "the Pack {fqn} of the Plugin {} was not inserted: {refusal}",
-        plugin.name()
-    );
-    let mut error = Error::new(code, message, code.prose()).with_cause(refusal);
-    error.facts.insert(ErrorFact::Reason, "pack".into());
-    error.facts.insert(ErrorFact::Name, fqn.into());
-    if let PluginSource::Library(path) = plugin.source() {
-        error
-            .facts
-            .insert(ErrorFact::Path, path.display().to_string().into());
-    }
-    error
 }
 
 fn log_report(report: &PluginReport) {

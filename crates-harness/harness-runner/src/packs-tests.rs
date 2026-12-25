@@ -23,7 +23,8 @@ use runvil_plugin::{
 use serde_json::{Value, json};
 
 use super::{
-    BUILTIN, Builtin, Creation, HostAttachments, HostResources, Made, PackSet, PluginRuns, RunPacks,
+    Builtin, BuiltinPack, Creation, HostAttachments, HostResources, Made, PackSet, PluginRuns,
+    RunPacks,
 };
 
 #[path = "packs-tests-linked.rs"]
@@ -276,7 +277,15 @@ fn refusal(run: &RunPacks, prompt: &Prompt) -> String {
 
 #[test]
 fn builtins_have_valid_descriptions_no_tools_or_prelude_and_reserve_their_pack_ids() {
-    for info in BUILTIN {
+    let empty_host = host(&[]);
+    assert_eq!(
+        empty_host
+            .list()
+            .map(|info| info.fqn.as_ref())
+            .collect::<Vec<_>>(),
+        BuiltinPack::ALL.map(BuiltinPack::fqn)
+    );
+    for info in empty_host.list() {
         let (_, id_str) = info.fqn.split_once('/').unwrap();
         let id = PackId::parse(id_str).unwrap();
         assert!(!id.is_reserved(), "{} takes a reserved Pack id", info.fqn);
@@ -284,13 +293,13 @@ fn builtins_have_valid_descriptions_no_tools_or_prelude_and_reserve_their_pack_i
         assert!(!info.description.is_empty(), "{}", info.fqn);
         assert!(Builtin.tools().is_empty());
 
-        let other_vendor: &'static str = String::leak(format!("acme/{id_str}"));
-        for fqn in [info.fqn, other_vendor] {
+        for fqn in [info.fqn.clone(), format!("acme/{id_str}").into()] {
+            let mut offered = info.clone();
+            offered.fqn = fqn;
             let err = PackRegistry::new()
-                .insert(
-                    PackInfo::new(fqn),
-                    |_: &PackId| -> Result<Arc<dyn Pack>, Error> { Ok(Arc::new(Builtin)) },
-                )
+                .insert(offered, |_: &PackId| -> Result<Arc<dyn Pack>, Error> {
+                    Ok(Arc::new(Builtin))
+                })
                 .expect_err("the registry refuses a built-in's name and its Pack id");
             assert_eq!(
                 err.facts.get(&ErrorFact::Reason),
@@ -299,7 +308,6 @@ fn builtins_have_valid_descriptions_no_tools_or_prelude_and_reserve_their_pack_i
         }
     }
 
-    let empty_host = host(&[]);
     assert_eq!(usable(&empty_host, &prompt("")), ["subagents"]);
     assert!(catalog_ids(&empty_host, &prompt("")).is_empty());
     let declares = prompt("uses:\n  - subagents\n");

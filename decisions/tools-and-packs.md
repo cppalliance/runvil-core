@@ -14,6 +14,8 @@ A Pack installs tools, and a Rust Pack can also set a Lua prelude. A Plugin is a
 
 A Pack's fully qualified name joins a vendor segment and a name segment, as in `runvil/web`. The name segment is the Pack id, and every tool id in the Pack starts with it, as in `web/fetch`.
 
+For a C Plugin, `RunHandle::new_pack` and `Plugin::tool_info` take the full name the Plugin offered. The loader derives the same id from that name for execution and help. A standalone factory keeps the offered name even if its Rust caller supplies another id.
+
 ### A registry holds one Pack for each Pack id
 
 `PackRegistry` refuses a Pack whose id it already holds, whatever the vendor of either Pack. The first Pack that a Plugin inserts keeps the id, and the second insert fails with the reason `pack_id_taken` and a message that names the holder, as in ``Pack `acme/web` cannot take the Pack id web, which `runvil/web` holds``. A Pack that a Plugin inserted as unavailable holds its id too. The owner's rule: "runvil/web and acme/web cannot both be in the host's PackRegistry".
@@ -429,7 +431,7 @@ The resources are text because a Rust object stays on the Host's side of the con
 
 A Pack from the contract passes each tool through `RvToolInfo` as the JSON text of a unified `ToolInfo` object: required `name`, `description`, and `input_schema`, plus optional `pack`, `wire_name` (starting with an ASCII letter, followed by ASCII letters, digits, `_`, and `-`), `title`, `output_schema`, the four MCP behavior hints (`read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint`), and the five execution flags (`structured_output`, `survives_stop`, `describes_tools`, `model_only_call`, `changes_files`). A Pack may also shape its tools for a model: the contract's render verb lends it the section entry, the model as JSON text, and the tools the section offered as `RvToolInfo` JSON, and it lists the tools the model is shown. A Pack may also supply a Lua source prelude in `RvPackInfo.lua_prelude` and a native opener via `RV_PACK_OPEN` using `RvLua`. `ready`, a configuration at `install`, and a Pack inserted as unavailable exist in the Rust API alone. The contract is still to gain the ones that a shipped Pack uses.
 
-`PluginSet::plugins()` exposes the live handles. Each step's `PluginReport` contains only owned metadata and errors. A rejected Pack appears beside its Plugin's successful load metadata, and retaining the report never delays unload.
+`PluginSet::plugins()` exposes the live handles. Each step's `PluginReport` contains only owned metadata and errors. A rejected Pack appears beside its Plugin's successful load metadata, and retaining the report never delays unload. Both standalone registration and a Plugin set report `PluginLoadFailed` with reason `pack`, the full Pack name, the registry's explanation and, for a library, its path. Registration continues with the next Pack from that load.
 
 Loading happens in the Harness, and the Engine receives data: the tool catalog, the roster of the run's Packs, and the prelude text. The reason is that the Engine is pure: tool calls are effects that the Harness performs, and a replay can feed recorded results back to the Engine in place of calls to the Plugins.
 

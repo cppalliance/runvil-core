@@ -56,6 +56,7 @@ use runvil_engine::model::ModelInfo;
 use runvil_engine::packs::{PackRef, Prelude, RosterEntry};
 use runvil_engine::{BoxFuture, Error, ErrorCode};
 use runvil_engine::{ToolCatalog, ToolId, ToolInfo, ToolOutput};
+use runvil_plugin::detail::{BuiltinPack, pack_id};
 use runvil_plugin::{
     Pack, PackDescriptor, PackFactory, PackId, PackInfo, PackRegistry, RenderContext, ToolContext,
     ToolFiles,
@@ -71,22 +72,25 @@ use crate::recorder::make_recorder_error;
 /// `runvil/subagents`, and `runvil/user`, which marks a prompt that needs
 /// a human. Neither offers tools or has a prelude. A run holds
 /// `runvil/user` only when its setup has a user.
-const BUILTIN: [PackInfo; 2] = [
-    PackInfo::new("runvil/subagents")
-        .description(
-            "Reserves the subagents name for the Engine's subagent tools, which are not built yet",
-        )
-        .help(
-            "# `runvil/subagents`\n\nReserved Pack name for future Engine subagent tools. Declaring `uses: [subagents]` succeeds, but this Pack currently offers no tools or prelude globals.\n",
-        ),
-    PackInfo::new("runvil/user")
-        .description("Marks a prompt that needs a human; only a run with a user holds it")
-        .help(
-            "# `runvil/user`\n\nDeclare `uses: [user]` in frontmatter when a prompt expects interactive human messages delivered to the main chain via `tasks.receive()`. Runs launched without an interactive user mark `runvil/user` unavailable.\n",
-        ),
-];
+fn builtin_info(pack: BuiltinPack) -> PackInfo {
+    let info = PackInfo::new(pack.fqn());
+    match pack {
+        BuiltinPack::Subagents => info
+            .description(
+                "Reserves the subagents name for the Engine's subagent tools, which are not built yet",
+            )
+            .help(
+                "# `runvil/subagents`\n\nReserved Pack name for future Engine subagent tools. Declaring `uses: [subagents]` succeeds, but this Pack currently offers no tools or prelude globals.\n",
+            ),
+        BuiltinPack::User => info
+            .description("Marks a prompt that needs a human; only a run with a user holds it")
+            .help(
+                "# `runvil/user`\n\nDeclare `uses: [user]` in frontmatter when a prompt expects interactive human messages delivered to the main chain via `tasks.receive()`. Runs launched without an interactive user mark `runvil/user` unavailable.\n",
+            ),
+    }
+}
 
-/// The instance of a built-in Pack, which offers no tools; see [`BUILTIN`].
+/// The instance of a built-in Pack, which offers no tools; see [`builtin_info`].
 struct Builtin;
 
 impl Pack for Builtin {
@@ -121,7 +125,7 @@ const TOOLS_PANICKED: &str = "the Pack panicked in tools";
 const READY_PANICKED: &str = "the Pack panicked in ready";
 
 /// The built-in a run holds only when a user answers its main chain.
-const USER: &str = "runvil/user";
+const USER: &str = BuiltinPack::User.fqn();
 
 /// The reason [`USER`] is unavailable to a run with no user.
 const NO_USER: &str = "this run has no user";
@@ -163,17 +167,16 @@ impl Creation<'_> {
         binding: &PackBinding,
         installed: &Installed,
     ) -> Result<Arc<dyn Pack>, Error> {
-        let id = &installed.id;
         match binding {
             PackBinding::Builtin => Ok(Arc::new(Builtin)),
-            PackBinding::Rust(factory) => factory.new_pack(id),
+            PackBinding::Rust(factory) => factory.new_pack(&installed.id),
             PackBinding::Plugin(PluginSlot(index)) => {
                 let host = self.attachments.0[*index].as_ref().map_err(Clone::clone)?;
                 let run = self.runs.0[*index]
                     .get_or_insert_with(|| host.begin_run(self.resources.clone()))
                     .as_ref()
                     .map_err(Clone::clone)?;
-                run.new_pack(&installed.info.fqn, id)
+                run.new_pack(&installed.info.fqn)
             }
         }
     }
@@ -286,9 +289,9 @@ impl PackSet {
             });
             (Arc::clone(&info.fqn), Installed { id, info, binding })
         });
-        let builtins = BUILTIN.into_iter().filter_map(|info| {
-            let (_, name) = info.fqn.split_once('/')?;
-            let id = PackId::parse(name).ok()?;
+        let builtins = BuiltinPack::ALL.into_iter().filter_map(|pack| {
+            let info = builtin_info(pack);
+            let id = pack_id(info.fqn)?;
             let installed = Installed {
                 id,
                 info: info.into(),

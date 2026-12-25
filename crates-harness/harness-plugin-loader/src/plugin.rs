@@ -672,6 +672,24 @@ impl PluginReport {
     }
 }
 
+/// Reports a registry refusal for either a scoped or a standalone Pack.
+#[must_use]
+pub fn pack_failure(plugin: &Plugin, fqn: &str, refusal: &Error) -> Error {
+    let mut error = make_load_error(
+        "pack",
+        format!(
+            "the Pack {fqn} of the Plugin {} was not inserted",
+            plugin.name()
+        ),
+    )
+    .with_cause(refusal);
+    error.facts.insert(ErrorFact::Name, fqn.into());
+    match plugin.source() {
+        PluginSource::Library(path) => with_path(error, path),
+        PluginSource::Linked => error,
+    }
+}
+
 fn register(
     packs: &mut PackRegistry,
     loaded: impl IntoIterator<Item = Result<Arc<Plugin>, Error>>,
@@ -688,26 +706,15 @@ fn register(
         };
         report.plugins.push(plugin.info());
         for info in plugin.packs() {
-            let fqn = info.fqn.as_ref();
             let factory = crate::pack::EntryPackFactory::new(
                 Arc::clone(&plugin),
                 Arc::clone(&info.fqn),
                 resources.clone(),
             );
             if let Err(refusal) = packs.insert(info.clone(), factory) {
-                let mut error = make_load_error(
-                    "pack",
-                    format!(
-                        "the Pack {fqn} of the Plugin {} was not inserted: {refusal}",
-                        plugin.name()
-                    ),
-                )
-                .with_cause(&refusal);
-                error.facts.insert(ErrorFact::Name, fqn.into());
-                report.failures.push(match plugin.source() {
-                    PluginSource::Library(path) => with_path(error, path),
-                    PluginSource::Linked => error,
-                });
+                report
+                    .failures
+                    .push(pack_failure(&plugin, &info.fqn, &refusal));
             }
         }
     }

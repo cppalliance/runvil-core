@@ -9,7 +9,7 @@ use std::mem;
 use std::ptr;
 use std::sync::Arc;
 
-use runvil_plugin::detail::NativePrelude;
+use runvil_plugin::detail::{NativePrelude, pack_id};
 use runvil_plugin::{
     BoxFuture, Error, ErrorCode, ModelInfo, Pack, PackFactory, PackId, RenderContext, ThinkingMode,
     ToolContext, ToolId, ToolInfo, ToolOutput,
@@ -53,15 +53,15 @@ impl EntryPackFactory {
 }
 
 impl PackFactory for EntryPackFactory {
-    fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
+    fn new_pack(&self, _id: &PackId) -> Result<Arc<dyn Pack>, Error> {
         self.plugin
             .attach()?
             .begin_run(self.resources.clone())?
-            .new_pack(&self.fqn, id)
+            .new_pack(&self.fqn)
     }
 
-    fn tool_info(&self, id: &PackId) -> Result<Vec<ToolInfo>, Error> {
-        self.plugin.tool_info(&self.fqn, id)
+    fn tool_info(&self, _id: &PackId) -> Result<Vec<ToolInfo>, Error> {
+        self.plugin.tool_info(&self.fqn)
     }
 
     fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
@@ -82,9 +82,9 @@ impl RunHandle {
     ///
     /// # Errors
     /// Returns an error for an unknown Pack, a refusal, callback misuse,
-    /// failing status, or a tool that cannot be named under `id`.
-    pub fn new_pack(self: &Arc<Self>, fqn: &str, id: &PackId) -> Result<Arc<dyn Pack>, Error> {
-        self.plugin().check_pack(fqn)?;
+    /// failing status, or a tool that cannot be named under the offered Pack id.
+    pub fn new_pack(self: &Arc<Self>, fqn: &str) -> Result<Arc<dyn Pack>, Error> {
+        let id = self.plugin().offered_id(fqn)?;
         let (instance, added) = send_pack_new(self, fqn)?;
         // Take ownership before stamping tools so a naming failure
         // still sends RV_PACK_DELETE.
@@ -94,16 +94,16 @@ impl RunHandle {
         });
         Ok(Arc::new(EntryPack {
             handle,
-            id: id.clone(),
             tools: added
                 .into_iter()
-                .map(|tool| tool_info(id, tool))
+                .map(|tool| tool_info(&id, tool))
                 .collect::<Result<_, _>>()?,
+            id,
         }))
     }
 }
 
-/// Stamps the Host's Pack id `id` onto `tool` and verifies the resulting
+/// Stamps the offered Pack id `id` onto `tool` and verifies the resulting
 /// [`ToolId`].
 fn tool_info(id: &PackId, tool: ToolInfo) -> Result<ToolInfo, Error> {
     let stamped = tool.with_pack(id.to_string());
@@ -478,15 +478,17 @@ unsafe extern "C" fn set_help(ctx: *mut c_void, help: RvStr) -> RvStatus {
 }
 
 impl Plugin {
-    fn check_pack(&self, fqn: &str) -> Result<(), Error> {
-        if self.packs().iter().any(|info| info.fqn.as_ref() == fqn) {
-            Ok(())
-        } else {
-            Err(Error::from_text(
-                ErrorCode::ToolOther,
-                format!("the Plugin {} did not offer the Pack {fqn}", self.name()),
-            ))
-        }
+    fn offered_id(&self, fqn: &str) -> Result<PackId, Error> {
+        self.packs()
+            .iter()
+            .find(|info| info.fqn.as_ref() == fqn)
+            .and_then(|info| pack_id(&info.fqn))
+            .ok_or_else(|| {
+                Error::from_text(
+                    ErrorCode::ToolOther,
+                    format!("the Plugin {} did not offer the Pack {fqn}", self.name()),
+                )
+            })
     }
 
     /// Queries model-independent schemas directly on the loaded Plugin.
@@ -494,9 +496,10 @@ impl Plugin {
     /// # Errors
     /// Returns an error for an unknown Pack, refusal, callback misuse,
     /// failing status or invalid tool name.
-    pub fn tool_info(&self, fqn: &str, id: &PackId) -> Result<Vec<ToolInfo>, Error> {
+    pub fn tool_info(&self, fqn: &str) -> Result<Vec<ToolInfo>, Error> {
+        let id = self.offered_id(fqn)?;
         let (_, tools) = send_pack_help(self, fqn, "")?;
-        tools.into_iter().map(|tool| tool_info(id, tool)).collect()
+        tools.into_iter().map(|tool| tool_info(&id, tool)).collect()
     }
 
     /// Queries Pack help when `tool` is empty or notes for a named tool.
@@ -512,6 +515,7 @@ impl Plugin {
                 format!("invalid tool name {tool} for the Pack {fqn}"),
             ));
         }
+        self.offered_id(fqn)?;
         send_pack_help(self, fqn, tool).map(|(help, _)| help)
     }
 }
@@ -528,7 +532,6 @@ fn send_pack_help(
     pack: &str,
     tool: &str,
 ) -> Result<(Option<String>, Vec<ToolInfo>), Error> {
-    plugin.check_pack(pack)?;
     let mut call = new_call(RV_PACK_HELP, plugin.instance.plugin);
     let (status, mut session) = session::open(RV_PACK_HELP, |ctx| {
         let args = RvPackHelpArgs {

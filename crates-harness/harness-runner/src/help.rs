@@ -531,9 +531,7 @@ fn pack_tools(packs: &PluginSet, installed: &Installed) -> Result<Vec<ToolInfo>,
         Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
         Ok(PackBinding::Builtin) => Ok(Vec::new()),
         Ok(PackBinding::Rust(factory)) => factory.tool_info(&installed.id),
-        Ok(PackBinding::Plugin(slot)) => {
-            packs.plugins()[slot.0].tool_info(&installed.info.fqn, &installed.id)
-        }
+        Ok(PackBinding::Plugin(slot)) => packs.plugins()[slot.0].tool_info(&installed.info.fqn),
     }))
     .unwrap_or_else(|_| {
         Err(Error::from_text(

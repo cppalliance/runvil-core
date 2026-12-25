@@ -106,15 +106,29 @@ fn events() -> Vec<Event> {
     })
 }
 
-fn id(name: &str) -> PackId {
-    PackId::parse(name).expect("valid Pack id")
-}
-
 fn pair(run: &Arc<RunHandle>) -> [Arc<dyn Pack>; 2] {
     [
-        run.new_pack(FAKE_PACK, &id("fake")).expect("first Pack"),
-        run.new_pack(SECOND, &id("second")).expect("second Pack"),
+        run.new_pack(FAKE_PACK).expect("first Pack"),
+        run.new_pack(SECOND).expect("second Pack"),
     ]
+}
+
+#[test]
+fn scoped_queries_require_the_exact_offer_before_calling_the_plugin() {
+    let plugin = loaded(entry);
+    let host = plugin.attach().expect("Host");
+    let run = host.begin_run(HostResources::new()).expect("run");
+    events();
+    for name in ["other/fake", "fake", "acme/unknown"] {
+        assert!(run.new_pack(name).is_err());
+        assert!(plugin.tool_info(name).is_err());
+        assert!(plugin.help(name, "").is_err());
+    }
+    assert!(events().is_empty());
+    assert_eq!(
+        pair(&run).map(|p| p.tools()[0].qualified_name().into_owned()),
+        ["fake/tool", "second/tool"]
+    );
 }
 
 #[test]
@@ -202,7 +216,7 @@ fn stateless_scopes_end_even_when_the_pack_refuses() {
     );
     TRACE.with_borrow_mut(|trace| trace.refuse = Some(RV_PACK_NEW));
     let run = host.begin_run(HostResources::new()).expect("another run");
-    assert!(run.new_pack(FAKE_PACK, &id("fake")).is_err());
+    assert!(run.new_pack(FAKE_PACK).is_err());
     drop((plugin, host, run));
     let expected = [
         RV_PLUGIN_LOAD,
@@ -247,11 +261,10 @@ fn a_bad_refusal_context_rejects_the_scope_even_if_the_entry_returns_ok() {
 #[test]
 fn rendering_with_run_pointers_leaves_generic_help_unchanged() {
     let plugin = loaded(entry);
-    let id = id("fake");
-    let generic = plugin.tool_info(FAKE_PACK, &id).expect("schemas");
+    let generic = plugin.tool_info(FAKE_PACK).expect("schemas");
     let host = plugin.attach().expect("Host");
     let run = host.begin_run(HostResources::new()).expect("run");
-    let pack = run.new_pack(FAKE_PACK, &id).expect("Pack");
+    let pack = run.new_pack(FAKE_PACK).expect("Pack");
     let model = ModelInfo::new(
         ModelId::gateway("small").expect("valid model id"),
         "Small model",
@@ -262,7 +275,7 @@ fn rendering_with_run_pointers_leaves_generic_help_unchanged() {
         block_on(pack.render(RenderContext::new("0.1", &model), pack.tools())).expect("render");
     assert_eq!(rendered[0].description, "Short");
     assert_eq!(generic[0].description, "A fake tool.");
-    let after = plugin.tool_info(FAKE_PACK, &id).expect("schemas");
+    let after = plugin.tool_info(FAKE_PACK).expect("schemas");
     assert_eq!(after[0].description, generic[0].description);
     assert_eq!(after[0].input_schema, rendered[0].input_schema);
     assert_eq!(
@@ -284,7 +297,7 @@ fn pending_call_cancels_before_pack_run_host_and_plugin_teardown() {
     let plugin = loaded(entry);
     let host = plugin.attach().expect("Host");
     let run = host.begin_run(HostResources::new()).expect("run");
-    let pack = run.new_pack(FAKE_PACK, &id("fake")).expect("Pack");
+    let pack = run.new_pack(FAKE_PACK).expect("Pack");
     let call = test_call("tool");
     {
         let mut future = pack.call(call.context(), json!(null));
@@ -307,6 +320,24 @@ fn pending_call_cancels_before_pack_run_host_and_plugin_teardown() {
             (RV_HOST_DETACH, 1, 0, 0),
             (RV_PLUGIN_UNLOAD, 0, 0, 0),
         ]
+    );
+}
+
+#[test]
+fn standalone_factory_uses_the_offered_name_even_with_a_different_id() {
+    let mut registry = PackRegistry::new();
+    drop(insert_plugin(&mut registry, entry, &HostResources::new()));
+    let (_, _, factory) = registry.into_entries().next().expect("a Pack");
+    let factory = factory.expect("registered");
+    let other = PackId::parse("second").expect("valid Pack id");
+    let schemas = factory.tool_info(&other).expect("schemas");
+    let pack = factory.new_pack(&other).expect("Pack");
+    assert_eq!(
+        [
+            schemas[0].qualified_name(),
+            pack.tools()[0].qualified_name()
+        ],
+        ["fake/tool", "fake/tool"]
     );
 }
 

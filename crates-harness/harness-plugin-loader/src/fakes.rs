@@ -20,8 +20,8 @@ use std::time::Duration;
 pub(crate) use runvil_plugin::ToolInfo;
 use runvil_plugin::testing::TestCall;
 use runvil_plugin::{
-    BoxFuture, Error, Pack, PackId, PackRegistry, ToolContext, ToolFiles, ToolId, ToolOutput,
-    VfsError, VfsOp, VfsOutcome,
+    BoxFuture, Error, Pack, PackRegistry, ToolContext, ToolFiles, ToolId, ToolOutput, VfsError,
+    VfsOp, VfsOutcome,
 };
 pub(crate) use runvil_plugin_sys::{
     PluginEntry, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FILE, RV_ERR_MISUSE, RV_ERR_REFUSED,
@@ -429,9 +429,7 @@ pub(crate) fn made_with(
     let plugin = loaded(entry);
     let host = plugin.attach().expect("the Host attaches");
     let run = host.begin_run(resources.clone()).expect("the run begins");
-    let pack = run
-        .new_pack(FAKE_PACK, &PackId::parse("fake").expect("valid Pack id"))
-        .expect("the Pack instance is made");
+    let pack = run.new_pack(FAKE_PACK).expect("the Pack instance is made");
     (plugin, pack)
 }
 
