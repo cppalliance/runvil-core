@@ -117,6 +117,11 @@ impl<'a> PromptBody<'a> {
                         seen_element = true;
                     }
                 }
+                Event::SoftBreak | Event::HardBreak => {
+                    if let Some((_, _, ref mut title, _)) = current {
+                        title.push(' ');
+                    }
+                }
                 Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(label))) => {
                     seen_element = true;
                     let line_start = body[..range.start]

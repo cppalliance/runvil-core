@@ -21,7 +21,7 @@ var.code = last and last.text or ""
 
 ## Parse and render
 
-`markdown.parse(text)` accepts up to 1,048,576 bytes, removes a leading BOM and normalizes CRLF and CR to LF. Each block in the marked list has `kind`, 1-based `line`, `source` and any fields below.
+`markdown.parse(text)` accepts up to 1,048,576 bytes, removes a leading BOM and normalizes CRLF and CR to LF. Blank-only input gives an empty list. Each block in the marked list has `kind`, 1-based `line`, `source` and any fields below.
 
 | Kind | Fields |
 |---|---|
@@ -31,5 +31,7 @@ var.code = last and last.text or ""
 | `fence` | `lang` (first info token or `""`), `info`, `text` |
 | `list` | `ordered` (boolean), `items` (strings) |
 | `rule` | No extra fields |
+
+Section titles use decoded text, with one space per soft or hard line break in an underlined heading. List items omit the marker and its indentation. Extra indentation stays in the item so indented code remains code when you parse the item again.
 
 `markdown.render(blocks)` joins sources recursively. A section's `source` contains its heading and following spacing. Its `blocks` hold the body including subsections. Lookups return the original tables. To change rendered output, edit `source`, preserving separators such as blank lines. Editing `title` or `text` alone leaves the output unchanged.

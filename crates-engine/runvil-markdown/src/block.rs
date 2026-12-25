@@ -10,7 +10,7 @@ use serde_json::Value as Json;
 /// parsed.
 ///
 /// Every block also holds its `source`: the lines it was read from,
-/// exactly as written and each with its line ending, and the blank lines
+/// after byte order mark and line ending normalization, and the blank lines
 /// after them. Blank lines at the very top of the text are in the first
 /// block's source. A section's source is its heading's, since the blocks
 /// under the heading hold their own. So no character is in two sources,
@@ -36,7 +36,8 @@ pub enum Block {
         source: String,
         /// The heading's level, 1 to 6.
         level: u8,
-        /// The heading's text with inline markup removed, trimmed.
+        /// The trimmed heading text with inline markup removed and each
+        /// soft or hard break read as a space.
         title: String,
         /// The blocks under the heading: the section's own content, then
         /// its subsections.
@@ -77,7 +78,7 @@ pub enum Block {
         source: String,
         /// Whether the list is numbered.
         ordered: bool,
-        /// Each item's source with its marker removed.
+        /// Each item's source without its marker and continuation indent.
         items: Vec<String>,
     },
     /// A thematic break.

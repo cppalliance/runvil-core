@@ -41,6 +41,24 @@ fn the_top_level_is_the_shallowest_heading_level() {
 }
 
 #[test]
+fn setext_breaks_separate_words_in_sibling_names() {
+    for line_break in ["\n", "  \n", "\\\n"] {
+        let source = format!(
+            "---\nname: t\ndescription: d\n---\n\nAlpha{line_break}Beta\n---\n\nfirst\n\n## AlphaBeta\n\nsecond\n"
+        );
+        let prompt = parse_ok(&source);
+        assert_eq!(prompt.source(), source);
+        assert_eq!(names(&prompt.sections), ["Alpha Beta", "AlphaBeta"]);
+        assert_eq!(prompt.sections[0].markdown(), "first");
+        assert_eq!(prompt.sections[0].markdown_line().get(), 10);
+        let duplicate = source.replace("## AlphaBeta", "## Alpha Beta");
+        let error = parse_err(&duplicate);
+        assert_eq!(error.code, ErrorCode::StructureInvalid);
+        assert!(error.message.contains("Alpha Beta"), "{error}");
+    }
+}
+
+#[test]
 fn a_leading_h1_title_is_ignored_and_h2_sections_stay_top_level() {
     for title in ["# The Briefer", "The Briefer\n==="] {
         let src = format!(

@@ -400,6 +400,8 @@ Each waiter on `CancelHandle::canceled()` registers separately on the handle and
 
 `PluginSet::help` renders Markdown for `HelpScope::Index`, `All`, `Engine` or `Topic`. An empty request returns the index. `Host::help` delegates to the same set. Pack prose, generic tool schemas and per-tool notes come from the loaded Plugin or Rust factory. Help works even if execution would be refused because it skips attachment, run setup, Pack creation, model selection and rendering. [Tools and Packs](tools-and-packs.md) describes the metadata queries.
 
+When the Harness nests documentation under a help topic, it shifts the headings down to fit, up to level six. It writes underlined headings with leading hashes and escapes a literal trailing hash when Markdown would read it as the end of the heading. This keeps the hash in the displayed title.
+
 ## 7. Planned work
 
 Each of these items is still to be built.

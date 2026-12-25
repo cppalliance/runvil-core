@@ -76,7 +76,7 @@ Ignoring a leading H1 lets an author give a Markdown prompt a normal `# Title` h
 
 ### A section's name is its heading's text, and sibling sections have distinct names
 
-A section's name is the text of its heading as the Markdown parser decodes it, so a heading written `## Q&amp;A` has the name `Q&A`. Sibling sections have distinct names, and the parser refuses a duplicate.
+A section's name is the text of its heading as the Markdown parser decodes it, so a heading written `## Q&amp;A` has the name `Q&A`. Each soft or hard line break in an underlined heading becomes one space, as it does in `markdown.parse`. This keeps words separate when an author wraps a heading. Sibling sections have distinct names: `Alpha` and `Beta` on successive lines match `Alpha Beta`, while `AlphaBeta` names a different section.
 
 With names in raw source form, an author would have to write the entity `&amp;` in Lua to name that section.
 
@@ -410,6 +410,8 @@ The Engine globals that are the data of the run are `args`, `item`, `messages`, 
 Other pages cover `models` and `messages` ([Model calls and conversations](models-and-conversations.md)), `tools` and `untrusted` ([Tools and Packs](tools-and-packs.md)), `tasks` and `item` ([Tasks and fanout](tasks-and-fanout.md)), and `store` ([Files and the VFS](files-and-the-vfs.md)).
 
 The functions of `markdown` work over Markdown text from outside the prompt's own sections. `markdown.parse` reads text into a list of blocks, which are plain tables. `markdown.section` returns the one section that a path names, or one block of it, and raises when it is absent, and `markdown.section_or` returns nil for that miss. `markdown.select` collects every block that a selector matches, and `markdown.render` writes the blocks back as one text.
+
+The parser removes a leading byte order mark and reads line endings as LF. The blocks keep that normalized source for rendering. A list also gives each item as Markdown with the marker and its share of the indentation removed. Extra indentation belongs to the item, even when its first line holds only the marker, so code stays code when the author parses the item again.
 
 ### A handle is a plain value, and its operations are functions of a namespace table
 

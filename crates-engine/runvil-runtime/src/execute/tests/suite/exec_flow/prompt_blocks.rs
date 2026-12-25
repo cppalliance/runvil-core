@@ -72,6 +72,21 @@ fn report(write: &str, template: &str) -> String {
 }
 
 #[test]
+fn setext_names_match_in_markdown_and_prompt_paths() {
+    for line_break in ["\n", "  \n", "\\\n"] {
+        let headings = format!("Alpha{line_break}Beta\n---\n\nfirst\n\n## AlphaBeta\n\nsecond\n");
+        let source = format!(
+            "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n## Read\n\n```lua\n\
+             local blocks = markdown.parse([[{headings}]])\n\
+             local name = markdown.section(blocks, '/Alpha Beta').title\n\
+             return prompt.section('../' .. name) .. '|' .. prompt.section('/AlphaBeta')\n\
+             ```\n\n{headings}"
+        );
+        assert_eq!(Scenario::new(source).run().text(), "first|second");
+    }
+}
+
+#[test]
 fn a_section_reads_one_block_of_a_child_a_sibling_or_any_section() {
     let write = probes(
         &[

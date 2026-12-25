@@ -6,8 +6,8 @@ use crate::{Block, Kind};
 /// order, a section's before those of the blocks under it.
 ///
 /// Nothing is rebuilt from a block's other fields, so the blocks that
-/// [`parse`](fn@crate::parse) gave are written as the text they were read
-/// from. Blocks put together any other way are written through a
+/// [`parse`](fn@crate::parse) gave reproduce the normalized text, except
+/// that blank-only input produces an empty string. Other blocks use a
 /// [`Writer`], which keeps two of them from running into each other.
 #[must_use]
 pub fn render(blocks: &[Block]) -> String {
@@ -34,8 +34,10 @@ fn source_bytes(blocks: &[Block]) -> usize {
 }
 
 /// Writes Markdown `text` directly into `out`, shifting every top-level
-/// heading down by `delta` levels (clamped at level 6) while leaving fenced
-/// code blocks and all other Markdown intact.
+/// heading down by `delta` levels (clamped at level 6). A zero shift copies
+/// the input verbatim. Otherwise the parser removes a leading byte order
+/// mark and normalizes line endings to LF. Blank-only input yields no blocks.
+/// Headings become ATX headings; other blocks keep their normalized source.
 pub fn write_shifted(text: &str, delta: u8, out: &mut String) {
     if text.is_empty() {
         return;
@@ -96,7 +98,15 @@ fn write_shifted_heading(source: &str, new_level: u8, title: &str, out: &mut Str
     }
     if !content.is_empty() {
         out.push(' ');
-        out.push_str(&content);
+        // A literal hash run at the end of the title would close the new
+        // ATX heading, even if the original heading had its own closer.
+        if let Some(prefix) = before_closing_hashes(&content) {
+            out.push_str(prefix);
+            out.push('\\');
+            out.push_str(&content[prefix.len()..]);
+        } else {
+            out.push_str(&content);
+        }
     }
     if had_newline || !trailing_blanks.is_empty() {
         out.push('\n');
@@ -104,6 +114,13 @@ fn write_shifted_heading(source: &str, new_level: u8, title: &str, out: &mut Str
     for line in trailing_blanks {
         out.push_str(line);
     }
+}
+
+/// The prefix before a terminal run of hashes that ATX treats as a closer.
+fn before_closing_hashes(text: &str) -> Option<&str> {
+    let prefix = text.trim_end_matches('#');
+    (prefix.len() < text.len() && (prefix.is_empty() || prefix.ends_with([' ', '\t'])))
+        .then_some(prefix)
 }
 
 /// Extracts the inline Markdown text of an ATX or setext heading's lines,
@@ -117,17 +134,11 @@ fn extract_heading_text(heading_lines: &[&str], title: &str) -> String {
     if heading_lines.len() == 1 && after_indent.starts_with('#') {
         let rest = after_indent.trim_start_matches('#');
         let rest = rest.trim_start_matches([' ', '\t']);
-        // Strip optional CommonMark closing `#` sequence preceded by whitespace.
         let without_trailing_ws = rest.trim_end_matches([' ', '\t']);
-        let stripped = without_trailing_ws.trim_end_matches('#');
-        let body = if stripped.len() < without_trailing_ws.len()
-            && (stripped.is_empty() || stripped.ends_with([' ', '\t']))
-        {
-            stripped.trim_end_matches([' ', '\t'])
-        } else {
-            without_trailing_ws
-        };
-        return body.to_owned();
+        return before_closing_hashes(without_trailing_ws)
+            .unwrap_or(without_trailing_ws)
+            .trim_end_matches([' ', '\t'])
+            .to_owned();
     }
     // Setext heading: all lines except the final underline (`===` or `---`).
     let text_lines = if heading_lines.len() >= 2 {
@@ -167,7 +178,7 @@ fn write_blocks(writer: &mut Writer, blocks: &[Block]) {
 ///
 /// A source is written as it is. The writer adds a line ending of its own
 /// in two cases, neither of which occurs between two blocks of one parse,
-/// so a parsed document is written exactly:
+/// so a parsed document keeps its normalized source:
 ///
 /// 1. Every block starts on a new line. When the text so far does not end
 ///    with a line ending, one is written first. Of parsed blocks, only

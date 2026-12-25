@@ -158,15 +158,15 @@ pub struct Section {
     pub(crate) blocks: Vec<Block>,
     /// Child sections nested under this one (deeper heading levels).
     pub(crate) children: Vec<Section>,
-    /// The section's own raw Markdown, without its heading line or children.
+    /// The section's own raw Markdown, without its heading or children.
     pub(crate) markdown: BodyText,
     /// The 1-based line of the prompt file that `markdown` starts on.
     pub(crate) markdown_line: NonZeroU32,
 }
 
 impl Section {
-    /// Returns the heading text (the section's address), which is empty
-    /// for the preamble alone.
+    /// Returns the heading text (the section's address), with a space for
+    /// each soft or hard line break. The preamble's name is empty.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -190,7 +190,7 @@ impl Section {
         &self.children
     }
 
-    /// The section's own raw Markdown: from just after its heading line to the next
+    /// The section's own raw Markdown: from just after its heading to the next
     /// heading of any level, leading blank lines and trailing whitespace trimmed.
     #[must_use]
     pub fn markdown(&self) -> &str {

@@ -292,9 +292,37 @@ fn write_shifted_demotes_atx_and_setext_headings_clamps_at_six_and_skips_fences(
 }
 
 #[test]
-fn write_shifted_zero_delta_copies_verbatim() {
-    let input = "# Title\n\nBody\n";
+fn shifted_headings_keep_literal_terminal_hashes() {
+    for (input, expected, title) in [
+        ("Topic #\n---\n", "### Topic \\#\n", "Topic #"),
+        ("*Title* ###\n===\n\n", "## *Title* \\###\n\n", "Title ###"),
+        ("C#\n===", "## C#", "C#"),
+        ("## Topic # ##\n", "### Topic \\#\n", "Topic #"),
+        ("## Topic \\#\n", "### Topic \\#\n", "Topic #"),
+        ("## Topic ###\n", "### Topic\n", "Topic"),
+    ] {
+        let blocks = parse(input);
+        assert_eq!(render(&blocks), input);
+        let mut out = String::new();
+        crate::write_shifted(input, 1, &mut out);
+        assert_eq!(out, expected);
+        assert!(
+            matches!(parse(&out).as_slice(),
+            [Block::Section { title: actual, .. }] if actual == title),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn write_shifted_only_normalizes_source_for_a_nonzero_delta() {
+    let input = "\u{feff}# Title\r\n\rBody\r\n\r\n```\r# example\r```\r";
     let mut out = String::new();
     crate::write_shifted(input, 0, &mut out);
     assert_eq!(out, input);
+    out.clear();
+    crate::write_shifted(input, 1, &mut out);
+    assert_eq!(out, "## Title\n\nBody\n\n```\n# example\n```\n");
+    crate::write_shifted(" \r\n\t", 1, &mut out);
+    assert_eq!(out, "## Title\n\nBody\n\n```\n# example\n```\n");
 }

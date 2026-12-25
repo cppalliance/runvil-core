@@ -241,28 +241,20 @@ fn fence(line: usize, info: &str, mut text: String) -> Block {
 
 /// Returns an item's source with its marker removed.
 ///
-/// The text starts where the item's content starts. Each later line loses
-/// as much leading whitespace as the marker gave the first, so nested
-/// content keeps its own shape and parses again as Markdown.
+/// Remove only the columns the marker owns, even if the first content
+/// comes on a later line. A tab crossing that boundary leaves spaces.
 fn item_text(body: &str, item: &Item) -> String {
-    let Some(start) = item.content else {
-        return String::new();
-    };
-    let (Some(before), Some(source)) = (body.get(..start), body.get(start..item.range.end)) else {
-        return String::new();
-    };
-    let width = start - before.rfind('\n').map_or(0, |at| at + 1);
-    let mut lines = source.split('\n');
+    let source = &body[item.marker_end..item.range.end];
+    let mut column = item.marker_end - line_start(body, item.marker_end);
     let mut text = String::with_capacity(source.len());
-    text.push_str(lines.next().unwrap_or_default());
-    for line in lines {
-        let indent = line
-            .bytes()
-            .take(width)
-            .take_while(|byte| matches!(byte, b' ' | b'\t'))
-            .count();
-        text.push('\n');
-        text.push_str(line.get(indent..).unwrap_or_default());
+    for line in source.split_inclusive('\n') {
+        let (end, rest) = events::indentation(line, column, item.indent);
+        column = 0;
+        if text.is_empty() && rest.trim_matches(BLANK).is_empty() {
+            continue;
+        }
+        text.extend(std::iter::repeat_n(' ', end.saturating_sub(item.indent)));
+        text.push_str(rest);
     }
     text.truncate(text.trim_end_matches(BLANK).len());
     text

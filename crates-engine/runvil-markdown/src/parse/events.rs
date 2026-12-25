@@ -68,9 +68,10 @@ pub(super) enum What<'a> {
 pub(super) struct Item {
     /// The bytes of the body the item covers, its marker included.
     pub(super) range: Range<usize>,
-    /// The byte the item's content starts at, or `None` for an item that
-    /// has none.
-    pub(super) content: Option<usize>,
+    /// The byte after the bullet or ordered marker, before any padding.
+    pub(super) marker_end: usize,
+    /// Columns before the item's content, including the marker's own indent.
+    pub(super) indent: usize,
 }
 
 /// Returns the top-level headings, fences, lists, and rules of `body`, in
@@ -147,52 +148,41 @@ impl<'a> Reader<'a> {
         let Some(What::List { items, .. }) = self.open.as_mut().map(|mark| &mut mark.what) else {
             return;
         };
-        let content = item_content_start(self.body, &range);
-        items.push(Item { range, content });
+        let source = &self.body[range.clone()];
+        // The parser has recognized a bullet or digits followed by `.` or `)`.
+        let suffix = source
+            .trim_start_matches(' ')
+            .trim_start_matches(|c: char| c.is_ascii_digit());
+        let marker_end = range.end - suffix.len() + 1;
+        let column = marker_end - super::line_start(self.body, marker_end);
+        let rest = &self.body[marker_end..range.end];
+        let (padding, after) = indentation(rest, column, column + 5);
+        // CommonMark counts one space for an empty marker line or when
+        // indented code starts on the marker line.
+        let indent = if padding > column + 4 || after.is_empty() || after.starts_with('\n') {
+            column + 1
+        } else {
+            padding
+        };
+        items.push(Item {
+            range,
+            marker_end,
+            indent,
+        });
     }
 }
 
-/// Byte offset where the list item's content begins after its CommonMark
-/// marker, or `None` when the item holds only blank lines.
-fn item_content_start(body: &str, range: &Range<usize>) -> Option<usize> {
-    let bytes = body.get(range.clone())?.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
-        i += 1;
-    }
-    if i >= bytes.len() {
-        return None;
-    }
-    if matches!(bytes[i], b'-' | b'+' | b'*') {
-        i += 1;
-    } else {
-        let digits_start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
+/// Reads indentation up to `limit` columns. A tab can end past the limit.
+pub(super) fn indentation(mut line: &str, mut column: usize, limit: usize) -> (usize, &str) {
+    while column < limit {
+        match line.as_bytes().first() {
+            Some(b' ') => column += 1,
+            Some(b'\t') => column += 4 - column % 4,
+            _ => break,
         }
-        if i == digits_start || i >= bytes.len() || !matches!(bytes[i], b'.' | b')') {
-            return None;
-        }
-        i += 1;
+        line = &line[1..];
     }
-    let first_eol = bytes[i..]
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .map_or(bytes.len(), |off| i + off);
-    let mut j = i;
-    while j < first_eol && matches!(bytes[j], b' ' | b'\t') {
-        j += 1;
-    }
-    if j < first_eol {
-        let has_tab = bytes[i..j].contains(&b'\t');
-        let start = if !has_tab && j - i >= 5 { i + 1 } else { j };
-        return Some(range.start + start);
-    }
-    let mut k = first_eol;
-    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\n') {
-        k += 1;
-    }
-    (k < bytes.len()).then_some(range.start + k)
+    (column, line)
 }
 
 /// Returns what a mark records for the top-level construct `tag` opens,
@@ -331,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn a_list_reports_each_of_its_own_items_and_where_its_content_starts() {
+    fn a_list_reports_each_of_its_own_items_and_the_marker_indent() {
         let body = "1. first\n   - nested\n2.\n3. third\n";
         let marks = marks(body);
         let [
@@ -344,23 +334,36 @@ mod tests {
             panic!("the body is one list");
         };
         assert!(*ordered);
-        // Each item as the text it covers, and its content when it has any.
-        let items: Vec<(&str, Option<&str>)> = items
+        let items: Vec<_> = items
             .iter()
             .map(|item| {
                 (
                     &body[item.range.clone()],
-                    item.content.map(|at| &body[at..item.range.end]),
+                    &body[item.marker_end..item.range.end],
+                    item.indent,
                 )
             })
             .collect();
         assert_eq!(
             items,
             [
-                ("1. first\n   - nested\n", Some("first\n   - nested\n")),
-                ("2.\n", None),
-                ("3. third\n", Some("third\n")),
+                ("1. first\n   - nested\n", " first\n   - nested\n", 3),
+                ("2.\n", "\n", 3),
+                ("3. third\n", " third\n", 3),
             ]
         );
+    }
+
+    #[test]
+    fn code_after_an_empty_marker_reparses_as_indented_code() {
+        use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+
+        let [crate::Block::List { items, .. }] = &crate::parse("-\n      # sample\n")[..] else {
+            panic!("expected a list");
+        };
+        assert!(matches!(
+            Parser::new(&items[0]).next(),
+            Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)))
+        ));
     }
 }

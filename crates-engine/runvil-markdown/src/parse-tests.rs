@@ -318,6 +318,29 @@ fn an_item_with_no_content_is_the_empty_string() {
 }
 
 #[test]
+fn list_items_keep_indented_code_when_parsed_again() {
+    for text in [
+        "-\n      # sample\n      # next\n",
+        "-   \n      # sample\n      # next\n",
+        "  +\n        # sample\n        # next\n",
+        "10)\n        # sample\n        # next\n",
+        "-     # sample\n      # next\n",
+        "-\n\t  # sample\n\t  # next\n",
+    ] {
+        let blocks = parse(text);
+        assert_eq!(crate::render(&blocks), text);
+        let [Block::List { items, .. }] = blocks.as_slice() else {
+            panic!("expected one list for {text:?}");
+        };
+        let [item] = items.as_slice() else {
+            panic!("expected one item for {text:?}");
+        };
+        assert_eq!(item, "    # sample\n    # next", "{text:?}");
+        assert_eq!(fields(item), [prose(1, item)]);
+    }
+}
+
+#[test]
 fn an_item_that_spans_lines_keeps_them_as_markdown() {
     assert_eq!(
         fields("- first line\n  second line\n\n  second paragraph\n- next\n"),
