@@ -189,7 +189,7 @@ pub(crate) async fn read_stream(
                     finish_reason,
                 } => {
                     let code = ErrorCode::from_tag(&code)
-                        .filter(|code| model_failure(*code))
+                        .filter(|code| model_failure(*code) || *code == ErrorCode::ServerError)
                         .ok_or_else(|| Error::malformed("unknown inference failure"))?;
                     let mut error = Error::phrased(code);
                     if let Some(reason) = finish_reason {
