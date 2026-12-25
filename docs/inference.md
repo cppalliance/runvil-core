@@ -77,6 +77,8 @@ Pass `Some(sink)` instead of `None` to receive indexed `InferenceEvent` previews
 
 Wait for `infer` to succeed before acting, even if an argument fragment parses or a block has ended. An interrupted stream fails the turn. Discard the previews and keep the previous history. The clients can retry transient HTTP refusals before accepting a stream. They never resubmit a partial stream, even with `None`.
 
+A `RateLimited` error can reach you immediately if the provider asks you to wait longer than 65 seconds. A hard quota, including a zero limit, gives `QuotaExhausted` even when the provider also suggests a short retry delay.
+
 ## Continue a tool turn on either route
 
 For a fresh Gateway conversation, set `RUNVIL_GATEWAY_URL` to the API root including `/v1` and `RUNVIL_GATEWAY_API_KEY` to the Gateway key (optional on loopback). Use `Gateway::find_env()?.client()` and `ModelId::gateway(name)?` with a public name from `client.fetch_models().await?`. Pass those in place of the direct client and its ID. The loop stays the same.

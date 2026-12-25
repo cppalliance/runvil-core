@@ -104,7 +104,7 @@ pub use crate::catalog::{
 pub use crate::error::{
     Error, ErrorCode, ErrorFact, SourceLoc, classify_http_failure, coordinates, escape_controls,
     make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
-    make_failure_error, make_invalid_parts_error, phrase, place, with_fact,
+    make_failure_error, make_invalid_parts_error, phrase, place, prose_retry_seconds, with_fact,
 };
 pub use crate::event::{BlockIndex, BlockType, Delta, EventSink, InferenceEvent};
 pub use crate::message::{

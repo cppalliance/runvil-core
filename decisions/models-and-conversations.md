@@ -278,6 +278,8 @@ The timeout restarts with each chunk because a cap of 120 seconds on the whole r
 
 Clones of a client share one adaptive rate-limit pacer per model. When a provider reports remaining token or request budgets and reset times on a reply, or rejects a request with a transient rate-limit or overload status within a 65-second wait horizon, the client holds sibling requests behind a shared cooldown with staggered wake jitter, tracks a rolling 60-second prompt-token window reconciled from reported usage, and retries transient failures up to three times before surfacing an error. Requests whose estimated tokens exceed a learned per-minute limit wait only for active tokens in the window to age out before trying.
 
+For a 429, a hard quota such as a zero limit takes precedence over a retry hint. Otherwise the client reads the whole delay in phrases such as “retry in 5 minutes 1 second”. A delay above five minutes rules out treating a quota message as transient. The shorter wait limit for a model request still applies, so a rate-limit error can reach the caller without a retry.
+
 Pacing in the client lets a prompt keep one concurrency setting across provider tiers instead of stampeding an endpoint that is already throttling.
 
 ### A model failure's prose is a fixed phrase, and provider text is only in the message

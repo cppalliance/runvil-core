@@ -66,8 +66,6 @@ const HARD_QUOTA_PHRASES: &[&str] = &[
 /// rate limit even when the provider calls the bucket a "quota".
 const TRANSIENT_429_PHRASES: &[&str] = &[
     "retrydelay",
-    "please retry in ",
-    "try again in ",
     "perminute",
     "per_minute",
     "per minute",
@@ -538,20 +536,23 @@ pub fn make_classify_http_failure_error(status: u16, body: &str) -> Error {
 /// 403 is [`ErrorCode::Unavailable`], and its prose uses
 /// `the model backend did not accept the credentials` in place of the phrase.
 ///
+/// A 400 or 413 that names a context limit is [`ErrorCode::ContextOverflow`].
+/// Otherwise a 400 that names a content policy is [`ErrorCode::Refused`].
+///
 /// On status 429, classification evaluates three ordered tiers:
 /// 1. Hard or long-horizon quota markers (`insufficient_quota`, hard-zero
 ///    `limit: 0` or `"quotaValue": "0"`, daily/monthly limits, or exhausted
 ///    credit balance) classify as [`ErrorCode::QuotaExhausted`].
-/// 2. Transient rate-limit signals (`has_retry_after` or per-minute/per-second
-///    and retry-delay markers whose stated delay does not exceed 300 seconds)
-///    classify as [`ErrorCode::RateLimited`].
+/// 2. A short retry header, a rate-limit marker or a parsed retry hint
+///    classifies as [`ErrorCode::RateLimited`] if the longest delay in the
+///    body is at most 300 seconds or the body specifies no delay.
 /// 3. Remaining bodies mentioning `quota`, `billing`, or `credit` classify as
 ///    [`ErrorCode::QuotaExhausted`], and any other 429 is
 ///    [`ErrorCode::RateLimited`].
 ///
-/// For other statuses, a 503 or 529 (or any 5xx mentioning `overloaded`) is
-/// [`ErrorCode::Overloaded`], any other 5xx is [`ErrorCode::ServerError`], and
-/// any other status except 401 and 403 is [`ErrorCode::Rejected`].
+/// A 503 or 529 (or any 5xx mentioning `overloaded`) is
+/// [`ErrorCode::Overloaded`]. Other 5xx responses are [`ErrorCode::ServerError`].
+/// Remaining failures are [`ErrorCode::Rejected`].
 #[must_use]
 pub fn classify_http_failure(
     status: u16,
@@ -587,9 +588,10 @@ fn classify_429(lower: &str, has_retry_after: bool) -> ErrorCode {
     if names_any(lower, HARD_QUOTA_PHRASES) || has_hard_zero_quota(lower) {
         return ErrorCode::QuotaExhausted;
     }
-    let within_cap =
-        max_body_retry_seconds(lower).is_none_or(|secs| secs <= MAX_TRANSIENT_429_RETRY_SECS);
-    if within_cap && (has_retry_after || names_any(lower, TRANSIENT_429_PHRASES)) {
+    let delay = max_body_retry_seconds(lower);
+    if delay.is_none_or(|secs| secs <= MAX_TRANSIENT_429_RETRY_SECS)
+        && (delay.is_some() || has_retry_after || names_any(lower, TRANSIENT_429_PHRASES))
+    {
         return ErrorCode::RateLimited;
     }
     if names_any(lower, QUOTA_WORDS) {
@@ -620,10 +622,7 @@ fn has_hard_zero_quota(lower: &str) -> bool {
 }
 
 fn max_body_retry_seconds(lower: &str) -> Option<f64> {
-    let mut max_secs: Option<f64> = None;
-    let mut record = |secs: f64| {
-        max_secs = Some(max_secs.map_or(secs, |prev| prev.max(secs)));
-    };
+    let mut max_secs = prose_retry_seconds(lower);
     for (idx, matched) in lower.match_indices("retrydelay") {
         let after = lower[idx + matched.len()..]
             .trim_start_matches('\\')
@@ -634,13 +633,22 @@ fn max_body_retry_seconds(lower: &str) -> Option<f64> {
             .map(|s| s.trim_start_matches('\\'))
             .and_then(|s| s.strip_prefix('"'));
         if let Some(secs) = after.and_then(parse_leading_duration_secs) {
-            record(secs);
+            max_secs = Some(max_secs.map_or(secs, |prev| prev.max(secs)));
         }
     }
+    max_secs
+}
+
+/// Returns the longest delay after "retry in" or "try again in" in a
+/// lowercased message. Units can be adjacent (`1m2s`) or spaced
+/// (`1 minute 2 seconds`). The caller applies its own wait limit.
+#[must_use]
+pub fn prose_retry_seconds(lower: &str) -> Option<f64> {
+    let mut max_secs: Option<f64> = None;
     for marker in ["retry in ", "try again in "] {
         for (idx, matched) in lower.match_indices(marker) {
             if let Some(secs) = parse_leading_duration_secs(&lower[idx + matched.len()..]) {
-                record(secs);
+                max_secs = Some(max_secs.map_or(secs, |prev| prev.max(secs)));
             }
         }
     }
@@ -675,7 +683,7 @@ fn parse_leading_duration_secs(text: &str) -> Option<f64> {
         };
         total += value * scale;
         matched = true;
-        rest = tail;
+        rest = tail.trim_start();
     }
     matched.then_some(total)
 }

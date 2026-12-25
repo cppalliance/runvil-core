@@ -944,6 +944,23 @@ fn in_stream_error_envelopes_apply_body_rules_without_a_status() {
 }
 
 #[test]
+fn quota_prose_requires_a_valid_hint_within_five_minutes() {
+    for (hint, expected) in [
+        ("Retry in 2 seconds.", RateLimited),
+        ("Try again in 5 minutes.", RateLimited),
+        ("Please retry in 5 minutes 1 second.", QuotaExhausted),
+        ("Try again in 2 secondsx.", QuotaExhausted),
+    ] {
+        let body = format!("Quota reached. {hint}");
+        assert_eq!(
+            classify_http_failure(429, &body, "", false).code,
+            expected,
+            "{hint}"
+        );
+    }
+}
+
+#[test]
 fn three_tier_429_distinguishes_hard_quota_from_transient_tpm_and_fallback_quota() {
     // Tier 1: hard or long-horizon quota stays QuotaExhausted even with retry hints or Retry-After.
     let gemini_free_tier = concat!(

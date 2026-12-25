@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
-use runvil_types::{Error, ErrorCode, classify_http_failure, escape_controls};
+use runvil_types::{Error, ErrorCode, classify_http_failure, escape_controls, prose_retry_seconds};
 use serde_json::Value;
 
 /// Maximum retry attempts for model completion and catalog requests (4 total attempts).
@@ -250,7 +250,8 @@ fn extract_json_body_retry_delay(raw_body: &[u8]) -> Option<Duration> {
     }
 
     if let Some(message) = error_obj.get("message").and_then(Value::as_str)
-        && let Some(delay) = extract_prose_retry_delay(message)
+        && let Some(seconds) = prose_retry_seconds(&message.to_lowercase())
+        && let Ok(delay) = Duration::try_from_secs_f64(seconds)
     {
         record(delay);
     }
@@ -350,64 +351,6 @@ pub(crate) fn parse_go_duration_or_secs(raw: &str) -> Option<Duration> {
         .flatten()
 }
 
-fn extract_prose_retry_delay(message: &str) -> Option<Duration> {
-    let lower = message.to_lowercase();
-    let mut max_secs: Option<f64> = None;
-    for marker in ["retry in ", "try again in "] {
-        for (idx, matched) in lower.match_indices(marker) {
-            if let Some(secs) = parse_prose_duration_secs(&lower[idx + matched.len()..]) {
-                max_secs = Some(max_secs.map_or(secs, |prev| prev.max(secs)));
-            }
-        }
-    }
-    max_secs.and_then(|secs| Duration::try_from_secs_f64(secs).ok())
-}
-
-fn parse_prose_duration_secs(text: &str) -> Option<f64> {
-    let mut rest = text.trim_start();
-    let mut total = 0.0_f64;
-    let mut matched = false;
-    while !rest.is_empty() {
-        let Some((num, after_num)) = parse_float_prefix(rest) else {
-            break;
-        };
-        let after_space = after_num.strip_prefix(' ').unwrap_or(after_num);
-        let (scale, tail) = if let Some(t) =
-            strip_prose_unit(after_space, &["milliseconds", "millisecond", "ms"])
-        {
-            (1e-3, t)
-        } else if let Some(t) =
-            strip_prose_unit(after_space, &["seconds", "second", "secs", "sec", "s"])
-        {
-            (1.0, t)
-        } else if let Some(t) =
-            strip_prose_unit(after_space, &["minutes", "minute", "mins", "min", "m"])
-        {
-            (60.0, t)
-        } else if let Some(t) = strip_prose_unit(after_space, &["hours", "hour", "hrs", "hr", "h"])
-        {
-            (3_600.0, t)
-        } else {
-            break;
-        };
-        total += num * scale;
-        matched = true;
-        rest = tail;
-    }
-    matched.then_some(total)
-}
-
-fn strip_prose_unit<'a>(text: &'a str, units: &[&str]) -> Option<&'a str> {
-    for &unit in units {
-        if let Some(tail) = text.strip_prefix(unit)
-            && !tail.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        {
-            return Some(tail);
-        }
-    }
-    None
-}
-
 fn parse_float_prefix(text: &str) -> Option<(f64, &str)> {
     let int_len = text
         .find(|c: char| !c.is_ascii_digit())
@@ -451,6 +394,35 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
 
     use super::*;
+
+    #[test]
+    fn prose_retry_hints_use_the_full_duration_for_classification_and_scheduling() {
+        let headers = HeaderMap::new();
+        let short = br#"{"error":{"message":"Quota reached. Retry in 2 seconds."}}"#;
+        let long =
+            br#"{"error":{"message":"Quota reached. Please try again in 5 minutes 1 second."}}"#;
+        let classify = |body: &[u8]| classify_model_http_failure(429, &headers, body, 2000).code;
+        assert_eq!(
+            extract_retry_delay(&headers, long),
+            Some(Duration::from_secs(301))
+        );
+        assert_eq!(classify(long), ErrorCode::QuotaExhausted);
+        assert_eq!(model_retry_delay_seeded(0, &headers, long, 0), None);
+        assert_eq!(classify(short), ErrorCode::RateLimited);
+        assert_eq!(
+            model_retry_delay_seeded(0, &headers, short, 0),
+            Some(Duration::from_millis(2250))
+        );
+
+        let malformed = br#"{"message":"Retry in 2 secondsx. Try again in -1 minute."}"#;
+        assert_eq!(extract_retry_delay(&headers, malformed), None);
+        let zero = br#"{"message":"Quota limit: 0, please retry in 2 seconds."}"#;
+        assert_eq!(classify(zero), ErrorCode::QuotaExhausted);
+        assert_eq!(
+            search_retry_delay_seeded(0, 429, &headers, zero, Duration::from_secs(30), 0),
+            None
+        );
+    }
 
     #[test]
     fn retry_after_date_uses_the_receipt_clock_and_preserves_millisecond_priority() {
