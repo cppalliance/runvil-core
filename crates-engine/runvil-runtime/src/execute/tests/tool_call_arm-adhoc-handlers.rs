@@ -188,18 +188,13 @@ fn a_handlers_text_stays_trusted_and_a_bound_tools_wrapper_survives() {
         .split_once("||")
         .expect("the block joins both results");
     assert_eq!(plain, "plain text");
-    assert!(
-        wrapped.contains("<untrusted_input_")
-            && wrapped.contains("</untrusted_input_")
-            && wrapped.contains("echoed: hi"),
-        "{wrapped}"
-    );
+    assert_eq!(wrapped, "echoed: hi");
     let lines = tool_result_lines(&trace);
     assert!(lines.contains(
         &"Only: tool_result id= alias=plain trust=Trusted content=plain text".to_owned()
     ));
     assert!(lines.iter().any(|line| {
         line.starts_with("Only: tool_result id= alias=grab trust=Trusted content=")
-            && line.contains("<untrusted_input_")
+            && line.ends_with("content=echoed: hi")
     }));
 }

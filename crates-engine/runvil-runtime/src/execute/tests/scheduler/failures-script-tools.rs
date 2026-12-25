@@ -121,7 +121,7 @@ fn cancellation_cancels_a_slow_script_tools_call() {
 }
 
 #[test]
-fn an_untrusted_script_tools_call_result_is_nonce_wrapped() {
+fn an_untrusted_script_tools_call_result_is_verbatim() {
     let trace = script_scenario(
         "tools.offer('tools/untrusted_echo')\n\
          return tools.call('tools/untrusted_echo', { value = 'hi' })",
@@ -129,12 +129,11 @@ fn an_untrusted_script_tools_call_result_is_nonce_wrapped() {
     .offer("fetch", untrusted_echo_tool())
     .run();
     let out = trace.text();
-    assert!(out.contains("<untrusted_input_") && out.contains("</untrusted_input_"));
-    assert!(out.contains("echoed: hi"));
+    assert_eq!(out, "echoed: hi");
 }
 
 #[test]
-fn structured_binding_resumes_as_decoded_json_and_rejects_invalid_or_untrusted_json() {
+fn structured_binding_resumes_as_decoded_json_and_rejects_invalid_json_regardless_of_trust() {
     let boolean = script_scenario(
         "local r = tools.call('tools/structured', {})\n\
          assert(r == false)\n\
@@ -151,12 +150,12 @@ fn structured_binding_resumes_as_decoded_json_and_rejects_invalid_or_untrusted_j
     )
     .offer(
         "form",
-        structured_tool("{\"text\":\"typed\",\"images\":[]}", true),
+        structured_tool("{\"text\":\"typed\",\"images\":[]}", false),
     )
     .run();
     assert_eq!(trace.text(), "typed|0");
 
-    for (payload, trusted) in [("not json", true), ("{\"text\":\"typed\"}", false)] {
+    for (payload, trusted) in [("not json", true), ("also invalid", false)] {
         let trace = script_scenario(
             "tools.offer('tools/structured')\n\
              return tools.call('tools/structured', {})",

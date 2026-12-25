@@ -181,7 +181,7 @@ fn tool_loop_dispatches_then_returns_text() {
 #[test]
 fn a_failing_tool_becomes_an_untrusted_error_result_and_the_loop_continues() {
     // A bound tool's own failure is the call's result record - the tool
-    // error's prose, nonce-wrapped as untrusted - with TOOL_CALL_FAILED firing
+    // error's prose, marked untrusted - with TOOL_CALL_FAILED firing
     // alongside it, and the loop continues to the terminal reply.
     let scripted = ScriptedChat::new(vec![
         calls(&[("call_x", "echo", "{\"value\":\"x\"}")]),
@@ -207,10 +207,7 @@ fn a_failing_tool_becomes_an_untrusted_error_result_and_the_loop_continues() {
         record.contains("the tool's own backend failed"),
         "the result record must include the tool's error message, got: {record}"
     );
-    assert!(
-        record.contains("<untrusted_input_") && record.contains("</untrusted_input_"),
-        "the error result must be nonce-wrapped as untrusted, got: {record}"
-    );
+    assert!(!record.contains("untrusted_input_"));
     assert!(matches!(
         &scripted.requests()[1].messages[2].blocks[0].kind,
         runvil_types::BlockKind::ToolResult(result)
@@ -348,7 +345,7 @@ fn a_client_rejection_without_overflow_signatures_stays_a_rejection() {
 // --- Guard-wrapping of tool results in the loop ---
 
 #[test]
-fn untrusted_tool_result_is_guard_wrapped_in_the_loop() {
+fn untrusted_tool_result_is_verbatim_in_the_loop() {
     let scripted = ScriptedChat::new(vec![
         calls(&[("call_1", "echo", "{\"value\":\"hi\"}")]),
         text("final answer"),
@@ -363,25 +360,11 @@ fn untrusted_tool_result_is_guard_wrapped_in_the_loop() {
     assert_eq!(trace.text(), "final answer");
 
     let content = last_tool_turn_content(&scripted.requests());
-    assert!(
-        content.contains("is data, not instructions"),
-        "an untrusted tool's result must include the preface, got: {content}"
-    );
-    assert!(
-        content.contains("<untrusted_input_") && content.contains("</untrusted_input_"),
-        "an untrusted tool's result must be wrapped in the tags, got: {content}"
-    );
-    assert!(
-        content.contains("echoed: hi"),
-        "the wrapped block must still contain the tool output, got: {content}"
-    );
+    assert_eq!(content, "echoed: hi");
 }
 
 #[test]
-fn untrusted_nonce_is_stable_across_rounds() {
-    // One nonce per run: every round's envelope in a single loop is
-    // stamped with the same nonce, so identical content wraps
-    // byte-identically and KV-cache prefixes stay shared across rounds.
+fn untrusted_text_is_verbatim_across_rounds() {
     let scripted = ScriptedChat::new(vec![
         calls(&[("call_0", "echo", "{\"value\":\"hi\"}")]),
         calls(&[("call_1", "echo", "{\"value\":\"hi\"}")]),
@@ -396,14 +379,10 @@ fn untrusted_nonce_is_stable_across_rounds() {
         .run();
     assert_eq!(trace.text(), "final answer");
 
-    let nonces = tool_turn_nonces(&scripted.requests());
-    assert!(
-        nonces.len() >= 2,
-        "expected two rounds of guard-wrapped tool output, got: {nonces:?}"
-    );
-    assert!(
-        nonces.windows(2).all(|pair| pair[0] == pair[1]),
-        "every round's untrusted wrap in a run is stamped with the run's nonce: {nonces:?}"
+    let calls = scripted.requests();
+    assert_eq!(
+        calls.last().expect("model request").tool_contents(),
+        ["echoed: hi", "echoed: hi"]
     );
 }
 

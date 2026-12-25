@@ -15,7 +15,7 @@ fn binding(alias: &str, tool: &ToolInfo) -> ToolBinding {
 }
 
 #[test]
-fn prepare_dispatch_wraps_a_canned_untrusted_output_and_reports_it() {
+fn prepare_dispatch_preserves_a_canned_untrusted_output_and_reports_it() {
     let recorder = Recorder::default();
     let echo = binding("echo", &echo_tool());
     let nonce = test_nonce();
@@ -32,7 +32,7 @@ fn prepare_dispatch_wraps_a_canned_untrusted_output_and_reports_it() {
     assert_eq!(
         outcome.content(),
         nonce.wrap("canned output"),
-        "an untrusted canned output is nonce-wrapped byte for byte"
+        "an untrusted canned output is passed through byte for byte"
     );
     assert_eq!(
         outcome.trust(),
@@ -220,7 +220,7 @@ fn a_scripts_listing_call_passes_its_untrusted_text_verbatim_and_reports_it_untr
 }
 
 #[test]
-fn a_models_listing_call_receives_the_envelope() {
+fn a_models_listing_call_receives_the_verbatim_text() {
     let listing = binding("mcp_get_dynamic_tools", &listing_tool());
     let nonce = test_nonce();
     let outcome = prepare_model_dispatch(

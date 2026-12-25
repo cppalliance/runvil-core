@@ -76,26 +76,8 @@ fn last_tool_turn_content(bodies: &[ScriptedCall]) -> String {
         .expect("the re-sent conversation must include the tool turn")
 }
 
-/// Extracts the guard-tag nonce from every `tool`-role turn in the last
-/// recorded round.
-fn tool_turn_nonces(bodies: &[ScriptedCall]) -> Vec<String> {
-    bodies
-        .last()
-        .expect("the loop must send a final request")
-        .tool_contents()
-        .into_iter()
-        .filter_map(|content| {
-            let marker = "<untrusted_input_";
-            let start = content.find(marker)? + marker.len();
-            let rest = &content[start..];
-            let end = rest.find('>')?;
-            Some(rest[..end].to_string())
-        })
-        .collect()
-}
-
 #[test]
-fn untrusted_nonce_differs_across_runs_under_different_seeds() {
+fn untrusted_text_is_verbatim_across_seeds() {
     use runvil_prompt::test_support::PromptSource;
 
     let source = PromptSource::new()
@@ -106,26 +88,14 @@ fn untrusted_nonce_differs_across_runs_under_different_seeds() {
         )
         .build();
     let mut rng = Seeded::new(0x5EED);
-    let mut run_nonces = Vec::new();
     for seed in [rng.run_seed(), rng.run_seed()] {
         let trace = Scenario::new(&source)
             .seed(seed)
             .bound()
             .tool(untrusted_echo_tool())
             .run();
-        let out = trace.text();
-        let marker = "<untrusted_input_";
-        let start = out.find(marker).expect("the result is guard-wrapped") + marker.len();
-        let end = out[start..]
-            .find('>')
-            .map(|end| start + end)
-            .expect("the guard tag closes");
-        run_nonces.push(out[start..end].to_string());
+        assert_eq!(trace.text(), "echoed: hi");
     }
-    rng.check(
-        run_nonces[0] != run_nonces[1],
-        "each run must mint its own nonce",
-    );
 }
 
 /// The two-section fixture the fall-through test uses: the first section

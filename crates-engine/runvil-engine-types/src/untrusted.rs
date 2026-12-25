@@ -1,4 +1,6 @@
-//! Guard-wrapping for untrusted external data.
+//! Guard-wrapping for untrusted external data, currently disabled.
+//!
+//! The following describes the retained encoder when enabled.
 //!
 //! Tool results from untrusted sources and stored content bound for a model
 //! are wrapped in an XML-style envelope whose tag name includes a random
@@ -255,8 +257,15 @@ impl GuardNonce {
         &self.0
     }
 
-    /// Wraps `content` in a self-contained guard block under this nonce.
-    ///
+    /// Returns the original content, preserving its trust classification separately.
+    #[must_use]
+    pub fn wrap(&self, content: &str) -> String {
+        // Intentionally commented out while we evaluate raw tool and Lua output.
+        // self.envelope(content)
+        content.to_owned()
+    }
+
+    /// Retained for testing and for restoring the envelope.
     /// The returned string is the preface sentence (naming the tag without
     /// angle brackets), then an XML-style open tag `<untrusted_input_{nonce}>`
     /// on its own line, then `content` encoded, then the
@@ -267,8 +276,14 @@ impl GuardNonce {
     /// needs no `<` (the bracket family, so `[INST]` becomes `[ INST]`) and breaks
     /// every occurrence of the run's nonce, so content can neither forge template
     /// structure nor quote the envelope's own marker back at the model.
-    #[must_use]
-    pub fn wrap(&self, content: &str) -> String {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the envelope is intentionally disabled outside its tests"
+        )
+    )]
+    fn envelope(&self, content: &str) -> String {
         let n = self.as_str();
         // Fixed envelope overhead with a 32-byte nonce is 214 bytes.
         let mut out = String::with_capacity(content.len().saturating_add(224));

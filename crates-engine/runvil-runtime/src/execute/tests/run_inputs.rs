@@ -33,14 +33,6 @@ fn run_seeded(md: &str, seed: RunSeed) -> Result<String, crate::Error> {
     result
 }
 
-/// The nonce between `<untrusted_input_` and `>` in a wrapped envelope.
-fn nonce_in(text: &str) -> String {
-    let marker = "<untrusted_input_";
-    let start = text.find(marker).expect("the text includes an envelope") + marker.len();
-    let end = text[start..].find('>').expect("the open tag closes") + start;
-    text[start..end].to_owned()
-}
-
 const WHEN_AND_WRAP: &str = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
     ## Only\n\n\
     ```lua\n\
@@ -48,7 +40,7 @@ const WHEN_AND_WRAP: &str = "---\nname: t\ndescription: d\nrunvil: 0\n---\n\n\
     ```\n";
 
 #[test]
-fn two_runs_with_the_same_seed_and_started_at_produce_identical_nonces_and_sys_when() {
+fn two_runs_with_the_same_seed_and_started_at_produce_identical_text_and_sys_when() {
     let mut rng = Seeded::new(DRAWS);
     let seed = rng.run_seed();
     let first = text_of(run_seeded(WHEN_AND_WRAP, seed));
@@ -63,22 +55,15 @@ fn two_runs_with_the_same_seed_and_started_at_produce_identical_nonces_and_sys_w
         first.starts_with(&format!("{STARTED_AT_RFC3339}|")),
         "sys.when is the params' started_at rendered as RFC 3339: {first}"
     );
-    assert_eq!(
-        nonce_in(&first).len(),
-        32,
-        "the nonce keeps its 32 hex digits"
-    );
+    assert_eq!(first, format!("{STARTED_AT_RFC3339}|data"));
 }
 
 #[test]
-fn a_different_seed_changes_the_nonce_but_not_sys_when() {
+fn a_different_seed_leaves_untrusted_text_and_sys_when_unchanged() {
     let mut rng = Seeded::new(DRAWS);
     let one = text_of(run_seeded(WHEN_AND_WRAP, rng.run_seed()));
     let other = text_of(run_seeded(WHEN_AND_WRAP, rng.run_seed()));
-    rng.check(
-        nonce_in(&one) != nonce_in(&other),
-        "the nonce is the seed's",
-    );
+    rng.check_eq(&one, &other, "different seeds, same text");
     rng.check(
         other.starts_with(&format!("{STARTED_AT_RFC3339}|")),
         format_args!("sys.when does not depend on the seed: {other}"),

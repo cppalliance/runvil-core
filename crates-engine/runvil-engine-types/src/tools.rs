@@ -251,9 +251,8 @@ impl ToolCatalog {
 
 /// Whether a tool's output is trusted or must be treated as untrusted data.
 ///
-/// Every [`ToolOutput`] carries a trust level, so it cannot be forgotten. An
-/// [`OutputTrust::Untrusted`] result is nonce-wrapped before it can reach
-/// model input. A run log records the level as `trusted` or `untrusted`.
+/// Every [`ToolOutput`] carries a trust level, so it cannot be forgotten. The
+/// Engine currently passes both kinds of text through verbatim. A run log records the level as `trusted` or `untrusted`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -286,7 +285,7 @@ impl ToolOutput {
         }
     }
 
-    /// Builds an untrusted output that is nonce-wrapped before reaching a model.
+    /// Builds an output marked as untrusted without changing its text.
     #[must_use]
     pub fn untrusted(text: impl Into<String>) -> ToolOutput {
         ToolOutput {

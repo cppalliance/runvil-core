@@ -58,10 +58,7 @@ fn a_model_call_to_the_wrapper_gives_the_model_the_catalog_calls_text_byte_for_b
     let (_, direct) = called("tools.offer('tools/untrusted_echo')", "untrusted_echo");
     let (trace, through) = called(WRAPPER, "search");
     let text = last_tool_turn_content(&direct);
-    assert!(
-        text.contains("<untrusted_input_") && text.contains("echoed: hi"),
-        "the catalog tool's result is enveloped: {text}"
-    );
+    assert_eq!(text, "echoed: hi");
     assert_eq!(last_tool_turn_content(&through), text);
     let result = trace
         .events()

@@ -60,13 +60,10 @@ fn a_failing_bound_tool_with_a_call_id_resumes_with_untrusted_failure_text() {
         .chat(&scripted)
         .run();
     let out = trace.text();
-    assert!(
-        out.contains("<untrusted_input_") && out.contains("</untrusted_input_"),
-        "the failure text is nonce-wrapped as untrusted, got: {out}"
-    );
+    assert!(!out.contains("untrusted_input_"));
     assert!(
         out.contains("the tool's own backend failed"),
-        "the wrapped text includes the tool's message, got: {out}"
+        "the text includes the tool's message, got: {out}"
     );
     assert!(
         trace

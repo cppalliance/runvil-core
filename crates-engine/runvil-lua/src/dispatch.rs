@@ -1,7 +1,7 @@
 //! The tool-dispatch bodies the executor applies when a bound tool's answer lands.
 //!
 //! [`prepare_dispatch`] is the one place a bound tool's answer composes the
-//! succeeded/failed observation, the untrusted nonce wrap, and the
+//! succeeded/failed observation, the trust marking, and the
 //! `ToolResult` report. It is synchronous and takes the tool's
 //! outcome as a value; [`prepare_model_dispatch`] is
 //! the same body under the model-issued rule (a tool's own failure resumes
@@ -34,8 +34,7 @@ pub struct ScriptReport {
     pub turn: u32,
 }
 
-/// The resolved outcome of one dispatched tool call: the final content -
-/// nonce-wrapped when untrusted, except a script's listing - beside its
+/// The resolved outcome of one dispatched tool call: the final content beside its
 /// trust marking. [`prepare_model_dispatch`] reports the pair through the
 /// `ToolResult` event under the model's call id; a script-initiated
 /// dispatch reads only the content, its report already fired inside
@@ -49,8 +48,7 @@ pub struct ToolDispatch {
 }
 
 impl ToolDispatch {
-    /// The final content: trusted output and a script's listing verbatim,
-    /// anything else nonce-wrapped.
+    /// The final content passed to the caller.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn content(&self) -> &str {
@@ -58,8 +56,7 @@ impl ToolDispatch {
     }
 
     /// The content's trust marking: [`OutputTrust::Trusted`] for trusted
-    /// output, [`OutputTrust::Untrusted`] for the nonce-wrapped envelope
-    /// and for a script's listing.
+    /// output, [`OutputTrust::Untrusted`] for external output.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn trust(&self) -> OutputTrust {
@@ -93,13 +90,8 @@ impl ToolDispatch {
 /// Applies the dispatch rules to one bound tool call's answer: the
 /// synchronous body the executor runs once the tool has spoken.
 ///
-/// The sequence is fixed: the succeeded/failed observation, then the trust
-/// rule - a trusted output passes verbatim, anything else is
-/// nonce-wrapped before it can reach a model turn or a calling script,
-/// except that a script-initiated call to a binding that describes tools
-/// receives its untrusted output verbatim, still marked untrusted, as a
-/// listing the script reads. It also fires the `ToolResult` event with the
-/// final content and `vendor`, the vendor of the tool's Pack.
+/// Reports the final content with its trust marking. The envelope is
+/// currently disabled, including for model-issued calls.
 ///
 /// `call_result` is the tool's own answer, however the caller obtained it.
 ///
@@ -149,28 +141,19 @@ pub(crate) fn dispatch_body(
             return Err(tool(error));
         }
     };
-    // Trust travels with the output: an untrusted result is nonce-wrapped
-    // before it can reach the next model turn or the calling script, except
-    // a listing a script reads, which passes verbatim. Its `listing` flag
-    // lets the Engine mark the innermost open adhoc call, whose result is
-    // then wrapped before a model reads it; the untrusted marking keeps
-    // this call's result event `trusted` false. Every wrap in the run
-    // shares the run's nonce, so identical content yields a byte-identical
-    // envelope and KV-cache prefixes stay shared across rounds and fanout
-    // arms; the `<`-escaping is what actually blocks a forged close tag, so
-    // the reuse costs nothing.
+    // Trust still travels with the result while wrapping is disabled.
+    // The listing flag propagates through the innermost adhoc call.
     let (content, trust, listing) = match output.trust() {
         OutputTrust::Trusted => (output.text().to_owned(), OutputTrust::Trusted, false),
         OutputTrust::Untrusted if script.is_some() && binding.describes_tools() => {
             (output.text().to_owned(), OutputTrust::Untrusted, true)
         }
         // `OutputTrust` is `#[non_exhaustive]` in the contract crate: an
-        // unknown future variant takes the safe path and is nonce-wrapped
-        // as untrusted.
+        // unknown future variant is marked untrusted.
         _ => (nonce.wrap(output.text()), OutputTrust::Untrusted, false),
     };
     // For script calls to structured tools, validate and parse the output as
-    // JSON before emitting `TOOL_CALL_SUCCEEDED` so invalid or untrusted
+    // JSON before emitting `TOOL_CALL_SUCCEEDED` so invalid
     // output reports `TOOL_CALL_FAILED` instead of succeeding first.
     let structured = if script.is_some() && binding.output_kind() == ToolOutputKind::Structured {
         match ToolCallOutcome::parse_structured(binding.alias(), &content) {
@@ -210,7 +193,7 @@ pub(crate) fn dispatch_body(
 /// under the model's call id.
 ///
 /// A model-issued call always resumes with content: the tool's own failure
-/// becomes the call's result - its prose nonce-wrapped as untrusted - so
+/// becomes the call's result - its prose marked untrusted - so
 /// the model reads the failure and the round continues; the shared rules
 /// have already fired the failed observation. Every other dispatch failure
 /// still propagates.

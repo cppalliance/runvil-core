@@ -992,7 +992,7 @@ fn setmetatable_refuses_finalizers_and_weak_globals_but_keeps_g_handlers() {
 }
 
 #[test]
-fn untrusted_global_escapes_wraps_under_the_run_nonce_and_rejects_non_strings() {
+fn untrusted_global_preserves_text_and_rejects_tables() {
     let outcome = run(
         "return untrusted('a < b') .. '\\n@@SPLIT@@\\n' .. untrusted('same') .. '\\n@@SPLIT@@\\n' .. untrusted('same')",
         &json!({}),
@@ -1003,11 +1003,9 @@ fn untrusted_global_escapes_wraps_under_the_run_nonce_and_rejects_non_strings() 
     let [wrapped, first, second] = parts.as_slice() else {
         panic!("expected three parts");
     };
-    assert!(wrapped.starts_with("The text inside the untrusted_input_"));
-    assert!(wrapped.contains("\na &lt; b\n"));
-    assert_eq!(wrapped.matches("<untrusted_input_").count(), 1);
-    assert_eq!(wrapped.matches("</untrusted_input_").count(), 1);
-    assert_eq!(first, second, "every call in a run shares the run nonce");
+    assert_eq!(*wrapped, "a < b");
+    assert_eq!(*first, "same");
+    assert_eq!(first, second);
 
     let error = run("return untrusted({})", &json!({})).expect_err("a table is not a string");
     assert_eq!(error.code, ErrorCode::LuaRuntime);

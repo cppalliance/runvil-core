@@ -46,7 +46,7 @@ pub(super) fn make_model_only_tool_error() -> FnTool {
 }
 
 /// The fixture Pack's `tools/untrusted_echo`, which echoes its `value`
-/// argument as untrusted external data, so its output is guard-wrapped.
+/// argument as untrusted external data.
 #[track_caller]
 pub(super) fn untrusted_echo_tool() -> FnTool {
     FnTool::new("tools/untrusted_echo", value_schema(), |args| {
@@ -76,10 +76,7 @@ fn require_string_arg<'a>(
 
 /// `tools/structured`, a structured tool returning `body` as its exact
 /// output text, so a script `tools.call` resumes valid JSON as a Lua
-/// table and garbage as the invalid-JSON tool error. An untrusted output
-/// is nonce-wrapped before the structured classification, so even valid
-/// JSON fails the parse: the ordering that restricts structured output to
-/// trusted tools.
+/// table and garbage as the invalid-JSON tool error for either trust value.
 #[track_caller]
 pub(super) fn structured_tool(body: &'static str, trusted: bool) -> FnTool {
     FnTool::new("tools/structured", no_arguments(), move |_| {

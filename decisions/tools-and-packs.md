@@ -183,7 +183,7 @@ Checking arguments in the Engine keeps malformed model calls from triggering raw
 
 ### A failing adhoc handler raises at `models.loop`
 
-When a handler raises an error, the Engine raises the same value at the place the tool was called. For a call the model made, that place is `models.loop`, so the loop ends unless the prompt wraps it in `pcall`. The Engine raises the value unaltered so that a structured error table still has its `kind`. The Engine sends a successful result to the model as written, marked trusted, because the prompt author wrote the handler. The exception is a handler whose own `tools.call` read an untrusted tool listing: the Engine wraps that handler's result and marks it untrusted. `mcp/get_dynamic_tools` is flagged `describes_tools` and returns untrusted output for all callers, so Lua scripts still read raw JSON while any adhoc handler that calls it has its return text wrapped in the untrusted envelope (see Trust of tool output).
+When a handler raises an error, the Engine raises the same value at the place the tool was called. For a call the model made, that place is `models.loop`, so the loop ends unless the prompt wraps it in `pcall`. The Engine raises the value unaltered so that a structured error table still has its `kind`. The Engine sends a successful result to the model as written, marked trusted, because the prompt author wrote the handler. A handler that reads an untrusted tool listing returns text marked untrusted. The Engine preserves its contents.
 
 The Engine raises because a handler is the author's own Lua, so its failure is a bug in the prompt. A prompt that wants the model to read a handler's failure calls `pcall` inside the handler and returns the text.
 
@@ -223,7 +223,7 @@ The model calls the tools in its section's Static Set and Dynamic Set, by wire n
 
 ### A Pack tool's failure returns to the model as text and raises in a script
 
-On `Caller::Model`, the shipped Packs (`std`, `bash`, `web`) return domain, argument, and fetch errors as plain-text `ToolOutput::trusted` so the model can read the message and recover without emitting `ToolCallFailed`, while on `Caller::Script` they return structured `ToolError` values that raise at the call site with kind `tool`. When a Pack does return a `ToolError` for a model call, the Engine converts that failure into the call's result, wrapped as untrusted text, and the loop continues so the model can still recover when a backend fails outside the prompt author's control.
+On `Caller::Model`, the shipped Packs (`std`, `bash`, `web`) return domain, argument, and fetch errors as plain-text `ToolOutput::trusted` so the model can read the message and recover without emitting `ToolCallFailed`, while on `Caller::Script` they return structured `ToolError` values that raise at the call site with kind `tool`. When a Pack does return a `ToolError` for a model call, the Engine converts that failure into the call's result, marked as untrusted text, and the loop continues so the model can still recover when a backend fails outside the prompt author's control.
 
 Some failures raise at `models.loop` itself. A model call to a name outside the Static Set and the Dynamic Set fails the whole round with `out_of_scope_tool`. A call that the Harness drops, after a stop or a cancel, raises the canceled error.
 
@@ -259,39 +259,15 @@ A tool whose `ToolInfo` sets `survives_stop` continues to run through a stop. Th
 
 ## 6. Trust of tool output
 
-### The Pack marks each output, and the Engine wraps untrusted text
+### The Pack marks trust separately from content
 
-`Pack::call` returns `ToolOutput::trusted(text)` or `ToolOutput::untrusted(text)`. A library Plugin ends a call with the result kind `RV_RESULT_TRUSTED` or `RV_RESULT_UNTRUSTED`, and the loader builds the same `ToolOutput` from it. Marking output as untrusted is optional in the API, available for Hosts and Packs that opt in to wrapping text that embeds attacker-influenced data. When a Pack returns untrusted text, the Engine wraps it in a guard-nonce envelope before the model or the script receives it. The exception is a script's call of a tool flagged `describes_tools`: the script receives the untrusted listing as written. The code's docs describe the envelope as "defense in depth, not a security boundary".
+`Pack::call` returns `ToolOutput::trusted(text)` or `ToolOutput::untrusted(text)`. The Engine preserves both the original text and its trust flag. The guard envelope is intentionally disabled so a model receives exact source text and Lua can decode JSON directly. The Lua helper `untrusted(s)` passes the text through unchanged. The Engine retains the per-run nonce and the encoder for testing.
 
-### The envelope is a tag named with a per-run nonce
-
-The envelope is an XML-style tag whose name includes a nonce. A sentence at its top tells the model that the enclosed text is data. A run has one nonce, derived from the run's seed with SHA-256.
-
-Each result includes the sentence because a rule stated next to the data aids compliance. The nonce is the same across a run because a fresh nonce for each call would break the byte-identical envelopes that prompt caching needs. The hash is one-way because a reversible derivation would let a reader of one nonce compute the seed.
-
-### The Engine escapes `<`, control markup, and the nonce inside wrapped text
-
-The Engine writes each `<` in wrapped text as `&lt;`, so a fake closing tag inside a page is plain text, and the data block ends only at the real tag. It puts a space after the first character of each chat-template delimiter in a fixed list, so `[INST]` becomes `[ INST]`. It breaks each copy of the run's nonce the same way, because mimicry of the delimiter is the documented counter-attack against nonce envelopes.
-
-The list of delimiters is closed on purpose. The `AGENTS.md` of the `runvil-types` crate states the rule: "The control-markup inventory is closed: add table entries, each with a family rationale, and never generalize the matcher."
-
-### The envelope lowers the risk of injection, and a section's offers decide which tools a misled model can call
-
-A model can still follow an instruction inside the envelope. The envelope only lowers the probability that it does. The checks of `web/fetch` stop a request to an internal address. They leave the query string of a public URL as written, so a model that follows an instruction in a fetched page can put run data into it. The URL check accepts such a request because the destination is public and the payload looks the same as an ordinary query.
-
-The control that works is the prompt author's, applied with `tools.offer`: the author leaves the tools that could exfiltrate text out of each section that reads untrusted text.
-
-### Lua reads metadata and decoded JSON as plain text
-
-Lua reads `tool.description`, `tool.parameters`, and a Pack's `name` and `tools` as the declared text, outside the envelope. The owner's rule: "when Lua asks for tool descriptions and such, it should never arrive in the untrusted envelope". Strings from `json.decode` are plain Lua strings as well, and an author who sends them to a model wraps them with `untrusted(s)`.
-
-### The shipped Packs (`std`, `bash`, `web`) return trusted output
-
-The guard-nonce envelope is optional in the API, and the shipped library Packs (`std`, `bash`, `web`) currently do not use it: they return `ToolOutput::trusted` for their outputs so tool text reaches the model verbatim without `<` escaping or tag noise while section-level `tools.offer` scoping remains the control that keeps exfiltration tools away from sensitive sections. On `Caller::Model`, they also return domain, argument, and fetch errors as plain-text `ToolOutput::trusted` so the model can recover without emitting `ToolCallFailed`, while on `Caller::Script` they return structured `ToolError` values. A discovery listing is untrusted because Packs and their servers write the descriptions. `tasks.receive()` returns the operator's messages as plain text, because a wrapped answer would hide the operator's own words from the script.
+A model may follow instructions in external data. A section's offers determine which tools it can call. Keep tools that could disclose sensitive data out of sections that read external text.
 
 ### The `mcp` Pack marks listings untrusted and calls by caller
 
-`mcp/get_dynamic_tools` returns untrusted output for every caller and sets `describes_tools`, so Lua scripts still receive raw JSON to decode while recorded listings stay untrusted and any adhoc handler that calls it has its output wrapped in the untrusted envelope. For `mcp/call_dynamic_tool`, the `mcp` Pack reads the caller from its `ToolContext`: model calls receive untrusted output, and a script's `tools.call` receives trusted text so the script reads the server's text without the envelope. A library Pack receives the call's origin and the requesting round's model in `RvToolCallArgs` as well: `caller` (`RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`), `section`, `entry`, and `model` (the JSON text describing the round's model on a model call, and empty on a script call).
+`mcp/get_dynamic_tools` returns untrusted output for every caller and sets `describes_tools`, so Lua scripts still receive raw JSON to decode while recorded listings stay untrusted and any adhoc handler that calls it has its output marked untrusted. For `mcp/call_dynamic_tool`, the `mcp` Pack reads the caller from its `ToolContext`: model calls receive untrusted output, and a script's `tools.call` receives trusted text so the script reads the server's text without the envelope. A library Pack receives the call's origin and the requesting round's model in `RvToolCallArgs` as well: `caller` (`RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`), `section`, `entry`, and `model` (the JSON text describing the round's model on a model call, and empty on a script call).
 
 ## 7. Writing a Pack
 
@@ -337,7 +313,7 @@ The owner's rule: "The tool can't keep the access. ... it has to give it up, aft
 
 1. Return to the poll quickly. A call sends blocking or CPU-heavy work to the Host's runtime, because the Harness polls every effect of a run on the same task. A call awaits a file operation that it asks for through its files, and the Harness performs it between two polls of the call.
 2. Report failure as an `Error` on `Caller::Script`, or as plain-text `ToolOutput::trusted` on `Caller::Model` when the Pack wants the model to recover from a domain, argument, or fetch error without emitting `ToolCallFailed`. The Harness answers a panicking call as `Dropped` and logs the panic.
-3. Use `ToolOutput::untrusted` if the Pack opts into guard-nonce marking for attacker-influenced data; the guard-nonce envelope is optional in the API and currently unused by the shipped Packs (`std`, `bash`, `web`), which return `ToolOutput::trusted`.
+3. Use `ToolOutput::untrusted` if the Pack marks externally influenced data; the guard-nonce envelope is optional in the API and currently unused by the shipped Packs (`std`, `bash`, `web`), which return `ToolOutput::trusted`.
 4. Expect to be dropped. The Harness drops the call's future on a stop, on a cancel, and when the calling task ends.
 5. Finish independently of the run's other calls. A call that waits for a sibling queued behind the limit on calls in progress can stall the run.
 

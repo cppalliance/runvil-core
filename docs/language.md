@@ -77,7 +77,7 @@ Query `engine/<name>` for full signatures, rules, and examples:
 - `engine/sys` - read-only run and entry metadata
 - `engine/tasks` - async tasks, fanout, inbox steering, and concurrency control
 - `engine/tools` - `tools.offer`, `tools.offer_dynamic`, `tools.adhoc`, `tools.call`, `tools.get`, `tools.packs`, `tools.stats`
-- `engine/untrusted` - nonce-wrapped untrusted text helper
+- `engine/untrusted` - pass-through text helper (envelope disabled)
 - `engine/var` - JSON-backed variables shared across sections in a chain
 
 ## Searching evidence across sections

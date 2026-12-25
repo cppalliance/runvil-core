@@ -545,7 +545,7 @@ async fn a_round_in_flight_in_another_task_waits_for_the_replay_to_end() {
 }
 
 #[tokio::test]
-async fn a_resumed_run_guards_tool_output_with_the_nonce_it_began_with() {
+async fn a_resumed_run_keeps_tool_output_free_of_guard_tags() {
     let path = journal_path("nonce");
     let replies = [
         Reply::Read,
@@ -562,7 +562,7 @@ async fn a_resumed_run_guards_tool_output_with_the_nonce_it_began_with() {
         ])
         .await;
     let before = phase.cut().await;
-    assert_eq!(before.nonces.len(), 1);
+    assert!(before.nonces.is_empty());
 
     let phase = Phase::journaled(&path, DESK, &replies[2..]).await;
     phase.replayed().await;

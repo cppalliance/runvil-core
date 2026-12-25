@@ -132,7 +132,7 @@ fn untrusted_global_is_callable_before_engine_values_inject() {
     vm.uninjected_lua()
         .load(
             "local wrapped = untrusted('a < b')\n\
-             assert(wrapped:find('a &lt; b', 1, true), 'the caller sees the escaped body')",
+             assert(wrapped == 'a < b', 'the caller sees the original body')",
         )
         .exec()
         .expect("untrusted must be callable right after construction");
