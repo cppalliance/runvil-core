@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub use runvil_providers::Dialect as CustomDialect;
 use runvil_providers::{BaseUrl, ProviderSpec, provider_by_name};
+use runvil_types::ModelRole;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -13,7 +14,15 @@ use crate::catalog::{
 };
 
 /// Model roles that can be assigned to model slugs.
-pub const VALID_ROLES: [&str; 5] = ["default", "strong", "small", "fast", "creative"];
+pub const VALID_ROLES: [&str; ModelRole::ALL.len()] = {
+    let mut roles = [""; ModelRole::ALL.len()];
+    let mut i = 0;
+    while i < roles.len() {
+        roles[i] = ModelRole::ALL[i].as_str();
+        i += 1;
+    }
+    roles
+};
 
 impl ProviderEntry {
     pub(crate) fn is_builtin(&self) -> bool {
@@ -27,16 +36,15 @@ impl ProviderEntry {
     /// # Errors
     /// Rejects non-model services and invalid custom API roots.
     pub fn model_provider(&self) -> Result<Arc<ProviderSpec>, Error> {
+        let invalid = || Error::setup("invalid_provider", "expected a direct model provider");
+        if self.kind != ProviderKind::Model {
+            return Err(invalid());
+        }
         let dialect = match self.probe {
             ProbeKind::OpenaiModels | ProbeKind::OpenrouterKey => CustomDialect::OpenAi,
             ProbeKind::AnthropicModels => CustomDialect::Anthropic,
             ProbeKind::GeminiModels => CustomDialect::Gemini,
-            ProbeKind::GatewayModels | ProbeKind::BraveSearch => {
-                return Err(Error::setup(
-                    "invalid_provider",
-                    "expected a direct model provider",
-                ));
-            }
+            ProbeKind::GatewayModels | ProbeKind::BraveSearch => return Err(invalid()),
         };
         if self.is_builtin()
             && let Some(provider) = provider_by_name(&self.id)
@@ -154,7 +162,10 @@ pub(crate) fn validate_role_name(raw: &str) -> Result<&'static str, Error> {
         .ok_or_else(|| {
             Error::setup(
                 "invalid_role",
-                "unknown model role; use default, strong, small, fast or creative",
+                format!(
+                    "unknown model role; choose one of: {}",
+                    VALID_ROLES.join(", ")
+                ),
             )
         })
 }

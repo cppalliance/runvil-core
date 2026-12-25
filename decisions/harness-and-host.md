@@ -28,6 +28,12 @@ The owner's goal: "I want the outside world to only see one runvil crate, not ru
 
 `runvil::effect` exposes typed requests and answers for history. Code that steps a run itself imports `Run`, `Step` and `RunParams` from `runvil-engine`, as the Harness does. A Host drives the Harness and cancels through `RunControl`.
 
+### The Host controls saved destinations separately from keys
+
+With `KeyStore`, saving a built-in URL makes the choice explicit even when the URL matches the catalog. This lets the Host distinguish an intended local route from a suggested address. A blank URL or `None` clears that choice for a built-in and leaves a custom endpoint unchanged.
+
+`KeyStore::reset_settings` discards URL overrides, custom definitions and role assignments even when the settings cannot be decoded. Keys stay in independent accounts. The Host must get approval before sending a retained key to a different destination, including a restored default.
+
 ### A Host can pass a configured client directly to the Harness
 
 `harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool`, `DirectClient` and `GatewayClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `BrokerConfig`. Pass `Arc::new(Broker::new(config)?)` to each setup by cloning the `Arc`. A Host can also use `DirectClient` for one model or `GatewayClient` for a Gateway.

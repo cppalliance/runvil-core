@@ -9,7 +9,7 @@ use runvil_keys::{
     CustomDialect, Error, KeyBackend, KeyStore, ResolvedSecrets, StorageKind, catalog,
 };
 use runvil_providers::{ALL_PROVIDERS, Dialect, Endpoint, SecretString};
-use runvil_types::ErrorFact;
+use runvil_types::{ErrorFact, ModelRole};
 
 fn endpoint<'a>(settings: &'a ResolvedSecrets, id: &str) -> &'a Endpoint {
     settings
@@ -215,6 +215,137 @@ fn configured_routes_require_a_key_or_an_explicit_loopback_url() -> Result<(), E
             .iter()
             .all(|item| !matches!(item.id(), "brave" | "gateway"))
     );
+    Ok(())
+}
+
+#[test]
+fn saved_loopback_default_is_explicit_until_cleared() -> Result<(), Error> {
+    let backend = Arc::new(TestBackend::default());
+    let open = || KeyStore::with_backend(backend.clone());
+    let local = runvil_keys::find_provider("unsloth")?;
+    for clear in [None, Some(" \t ")] {
+        let store = open();
+        assert!(store.endpoints_with_env(true, |_| None)?.is_empty());
+        store.set_base_url("unsloth-desktop", Some(&format!(" {}/ ", local.base_url)))?;
+        let reopened = open();
+        let configured = reopened.endpoints_with_env(true, |_| None)?;
+        assert_eq!(configured.len(), 1);
+        assert_eq!(configured[0].id(), local.id);
+        assert!(configured[0].key().is_none());
+        reopened.set_base_url("unsloth", clear)?;
+        assert!(open().endpoints_with_env(true, |_| None)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn saved_gateway_default_is_explicit_until_cleared() -> Result<(), Error> {
+    let backend = Arc::new(TestBackend::default());
+    let open = || KeyStore::with_backend(backend.clone());
+    let gateway = runvil_keys::find_provider("gateway")?;
+    for clear in [None, Some(" ")] {
+        open().set_base_url("gateway", Some(&gateway.base_url))?;
+        let run = open().resolve_for_run_with_env(true, |_| None)?;
+        assert_eq!(run.gateway_url.as_deref(), Some(gateway.base_url.as_str()));
+        open().set_base_url("gateway", clear)?;
+        assert!(
+            open()
+                .resolve_for_run_with_env(true, |_| None)?
+                .gateway_url
+                .is_none()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn model_conversion_requires_model_kind_and_a_direct_probe() -> Result<(), Error> {
+    for id in ["brave", "gateway"] {
+        let mut service = runvil_keys::find_provider(id)?.clone();
+        let mut model = runvil_keys::find_provider("gemini")?.clone();
+        std::mem::swap(&mut service.probe, &mut model.probe);
+        for entry in [model, service] {
+            let err = entry.model_provider().unwrap_err();
+            assert_eq!(err.facts[&ErrorFact::Reason], "invalid_provider");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn settings_fold_each_canonical_model_role() -> Result<(), Error> {
+    assert_eq!(
+        runvil_keys::VALID_ROLES,
+        ModelRole::ALL.map(ModelRole::as_str)
+    );
+    let store = KeyStore::in_memory();
+    for name in runvil_keys::VALID_ROLES {
+        store.set_role(&format!(" {} ", name.to_ascii_uppercase()), Some("lab/m"))?;
+        assert_eq!(store.roles()?[name], "lab/m");
+    }
+    Ok(())
+}
+
+#[test]
+fn reset_damaged_settings_keeps_independent_accounts() -> Result<(), Error> {
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    store.set("gemini", "synthetic-model")?;
+    let lab = store.upsert_custom_endpoint(
+        "lab",
+        "Lab",
+        "https://lab.test",
+        Dialect::OpenAi,
+        Some("synthetic-custom"),
+    )?;
+    backend.set_bytes("config", &[1, 0, 7])?;
+    let err = store.set_role("strong", Some("lab/m")).unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "config_decode");
+    let reads = backend.reads.load(Ordering::Relaxed);
+    assert!(store.reset_settings()?);
+    assert!(!store.reset_settings()?);
+    assert_eq!(backend.reads.load(Ordering::Relaxed), reads);
+    let reopened = KeyStore::with_backend(backend.clone());
+    assert!(reopened.roles()?.is_empty());
+    assert!(reopened.lookup_provider("lab").is_err());
+    assert!(
+        backend
+            .get_bytes("GEMINI_API_KEY")?
+            .is_some_and(|key| key == b"synthetic-model")
+    );
+    assert!(
+        backend
+            .get_bytes(&lab.key_env)?
+            .is_some_and(|key| key == b"synthetic-custom")
+    );
+    reopened.set_role("strong", Some("gemini/m"))?;
+    assert_eq!(reopened.roles()?["strong"], "gemini/m");
+    Ok(())
+}
+
+#[test]
+fn removing_custom_definition_can_retry_after_key_deletion() -> Result<(), Error> {
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    store.set_role("strong", Some("gemini/m"))?;
+    let lab = store.upsert_custom_endpoint(
+        "lab",
+        "Lab",
+        "https://lab.test",
+        Dialect::OpenAi,
+        Some("synthetic-custom"),
+    )?;
+    for clear in [None, Some(" ")] {
+        store.set_base_url("lab", clear)?;
+        assert_eq!(store.lookup_provider("lab")?.0, lab);
+    }
+    backend.fail_next_write.store(true, Ordering::Relaxed);
+    assert!(store.remove("lab").is_err());
+    assert!(backend.get_bytes(&lab.key_env)?.is_none());
+    assert!(store.remove("lab")?);
+    let err = store.remove("lab").unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "unknown_provider");
+    assert!(!store.remove("gemini")?);
     Ok(())
 }
 

@@ -306,7 +306,9 @@ impl KeyStore {
     }
 
     /// Removes a key and, for a custom endpoint, its definition.
-    /// Built-in providers keep their URL overrides.
+    /// Built-ins keep their URL overrides and return `false` on repeat removal.
+    /// Removing a custom definition returns `true` even if its key was absent.
+    /// After success, another lookup of that custom endpoint fails.
     ///
     /// # Errors
     /// Returns an error if lookup, removal or saving the settings fails.
@@ -323,8 +325,9 @@ impl KeyStore {
         Ok(removed || custom)
     }
 
-    /// Updates a custom endpoint or overrides a built-in API root.
-    /// `None` or a blank URL clears a built-in override.
+    /// Updates a custom endpoint or explicitly sets a built-in API root,
+    /// even if it matches the catalog default. `None` or a blank URL clears
+    /// a built-in override and leaves a custom endpoint unchanged.
     ///
     /// # Errors
     /// Returns an error on lookup, URL validation or storage failure.
@@ -342,7 +345,7 @@ impl KeyStore {
             {
                 endpoint.base_url = url;
             }
-        } else if let Some(url) = url.filter(|url| url != &entry.base_url) {
+        } else if let Some(url) = url {
             cfg.urls.insert(entry.id, url);
         } else {
             cfg.urls.remove(&entry.id);
@@ -398,6 +401,18 @@ impl KeyStore {
             self.write(&entry.key_env, key.as_bytes())?;
         }
         Ok(entry)
+    }
+
+    /// Removes saved URL overrides, custom definitions and roles without
+    /// decoding them. Returns whether a settings account existed.
+    ///
+    /// All keys remain stored. Before using them again, the Host must
+    /// confirm any change of destination, including a restored default.
+    ///
+    /// # Errors
+    /// Returns an error if either backend fails to remove its settings.
+    pub fn reset_settings(&self) -> Result<bool, Error> {
+        self.delete(CONFIG_ACCOUNT)
     }
 
     /// Returns the saved role names and model slugs.
@@ -686,7 +701,7 @@ impl KeyStore {
 
     fn save_config(&self, cfg: &StoredConfig) -> Result<(), Error> {
         if cfg.is_empty() {
-            self.delete(CONFIG_ACCOUNT)?;
+            self.reset_settings()?;
         } else {
             self.write(CONFIG_ACCOUNT, &encode_config(cfg)?)?;
         }
