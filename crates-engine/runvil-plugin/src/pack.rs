@@ -178,25 +178,24 @@ pub trait PackFactory: Send + Sync {
     /// to this run, with the error's message as the reason.
     fn new_pack(&self, id: &PackId) -> Result<Arc<dyn Pack>, Error>;
 
-    /// Returns the model-independent catalog for documentation before a
-    /// Host attaches. Share schema constructors with [`Pack::tools`].
-    /// A dynamic Pack can describe its capabilities in [`Self::help`].
+    /// Returns the model-independent catalog and any Pack notes supplied
+    /// with it before attachment. Share schema constructors with [`Pack::tools`].
+    /// A C Plugin supplies both in one `RV_PACK_HELP` response.
     ///
     /// # Errors
     /// Returns an [`Error`] when the Plugin refuses the metadata query.
-    fn tool_info(&self, _id: &PackId) -> Result<Vec<ToolInfo>, Error> {
-        Ok(Vec::new())
+    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+        Ok((Vec::new(), None))
     }
 
     /// Returns optional UTF-8 Markdown documenting the Pack's Lua or native
     /// prelude (with headings starting at `#`), or `Ok(None)` when unset.
     ///
-    /// Called on the cold path when a Host builds documentation, without
-    /// instantiating a Pack run.
+    /// The Harness requests these separate notes only when neither the
+    /// descriptor nor [`Self::catalog`] supplies Pack prose.
     ///
     /// # Errors
-    /// Returns an [`Error`] when a C Plugin refuses or violates the
-    /// `RV_PACK_HELP` contract.
+    /// Returns an [`Error`] when the factory refuses the notes query.
     fn help(&self, id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
         let _ = id;
         Ok(None)

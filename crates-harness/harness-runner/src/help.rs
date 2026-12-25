@@ -2,6 +2,7 @@
 //! every installed Pack in a [`PluginSet`].
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -56,6 +57,18 @@ impl<'a> From<&'a str> for HelpScope<'a> {
 /// Returns [`ErrorCode::InvalidValue`] naming any unknown Pack or tool topic
 /// and listing the valid scopes in this set.
 pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
+    // Scope validation, index estimates and rendering share one response
+    // per query. The next request can see a different catalog.
+    let pages: Vec<_> = packs
+        .packs
+        .entries()
+        .map(|installed| Page {
+            packs,
+            installed,
+            catalog: OnceCell::new(),
+            help: OnceCell::new(),
+        })
+        .collect();
     let effective = if scopes.is_empty() {
         &[HelpScope::Index][..]
     } else {
@@ -87,15 +100,15 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
                     resolved.push(ResolvedScope::Engine);
                 } else if let Some((name, body)) = find_engine_topic(topic) {
                     resolved.push(ResolvedScope::EngineTopic(name, body));
-                } else if let Some(installed) = find_pack(packs, topic) {
-                    requested_packs.insert(installed.info.fqn.as_ref());
-                    resolved.push(ResolvedScope::Pack(installed));
+                } else if let Some(page) = find_pack(&pages, topic) {
+                    requested_packs.insert(page.installed.info.fqn.as_ref());
+                    resolved.push(ResolvedScope::Pack(page));
                 } else if topic == "practices" {
                     resolved.push(ResolvedScope::Practices);
-                } else if let Some((installed, tool)) = find_tool(packs, topic)? {
-                    resolved.push(ResolvedScope::Tool(installed, tool));
+                } else if let Some((page, tool)) = find_tool(&pages, topic)? {
+                    resolved.push(ResolvedScope::Tool(page, tool));
                 } else {
-                    return Err(unknown_topic_error(packs, topic));
+                    return Err(unknown_topic_error(&pages, topic));
                 }
             }
         }
@@ -118,7 +131,7 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
                 }
                 emitted_all = true;
                 push_section_break(&mut out);
-                write_all(packs, &mut out);
+                write_all(&pages, &mut out);
             }
             ResolvedScope::Index => {
                 if emitted_index {
@@ -126,7 +139,7 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
                 }
                 emitted_index = true;
                 push_section_break(&mut out);
-                write_index(packs, &mut out);
+                write_index(&pages, &mut out);
             }
             ResolvedScope::Practices => {
                 if !wants_all && !emitted_practices {
@@ -150,23 +163,23 @@ pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<Stri
                 push_section_break(&mut out);
                 write_engine_topic(name, body, 1, &mut out);
             }
-            ResolvedScope::Pack(installed) => {
-                if wants_all || !emitted_packs.insert(installed.info.fqn.as_ref()) {
+            ResolvedScope::Pack(page) => {
+                if wants_all || !emitted_packs.insert(page.installed.info.fqn.as_ref()) {
                     continue;
                 }
                 push_section_break(&mut out);
-                write_pack(packs, installed, 1, &mut out);
+                write_pack(page, 1, &mut out);
             }
-            ResolvedScope::Tool(installed, tool) => {
-                let key = format!("{}/{}", installed.id, tool.name);
+            ResolvedScope::Tool(page, tool) => {
+                let key = format!("{}/{}", page.installed.id, tool.info.name);
                 if wants_all
-                    || requested_packs.contains(installed.info.fqn.as_ref())
+                    || requested_packs.contains(page.installed.info.fqn.as_ref())
                     || !emitted_tools.insert(key)
                 {
                     continue;
                 }
                 push_section_break(&mut out);
-                write_tool(packs, installed, &tool, 1, &mut out);
+                write_tool(page, tool, 1, &mut out);
             }
         }
     }
@@ -181,8 +194,8 @@ enum ResolvedScope<'a> {
     Practices,
     Engine,
     EngineTopic(&'static str, &'static str),
-    Pack(&'a Installed),
-    Tool(&'a Installed, ToolInfo),
+    Pack(&'a Page<'a>),
+    Tool(&'a Page<'a>, &'a Tool),
 }
 
 /// Inserts a Markdown horizontal rule separator when `out` already holds content.
@@ -196,17 +209,15 @@ fn push_section_break(out: &mut String) {
 }
 
 /// Writes the compact master index card for all scopes in this set.
-fn write_index(packs: &PluginSet, out: &mut String) {
+fn write_index(pages: &[Page<'_>], out: &mut String) {
     let engine_bytes = estimate_engine_bytes();
     let mut pack_summaries = Vec::new();
     let mut total_pack_bytes = 0usize;
 
-    for installed in packs.packs.entries() {
-        let tools_result = pack_tools(packs, installed);
-        let help = pack_help(packs, installed, "");
-        let approx = estimate_pack_bytes(packs, installed, &tools_result, help.as_deref());
+    for page in pages {
+        let approx = estimate_pack_bytes(page);
         total_pack_bytes += approx;
-        pack_summaries.push((installed, tools_result, help.is_some(), approx));
+        pack_summaries.push((page, approx));
     }
 
     let approx_all = engine_bytes + total_pack_bytes + PRACTICES.len();
@@ -223,7 +234,7 @@ fn write_index(packs: &PluginSet, out: &mut String) {
         format_bytes(approx_all)
     );
     let _ = writeln!(out, "- `index` - This compact scope directory");
-    if find_pack(packs, "practices").is_none() {
+    if find_pack(pages, "practices").is_none() {
         let _ = writeln!(
             out,
             "- `practices` (~{}) - Best practices for stages, state, model calls and replay",
@@ -245,7 +256,8 @@ fn write_index(packs: &PluginSet, out: &mut String) {
     let _ = writeln!(out, "  - Topics: {}\n", engine_topics.join(", "));
     let _ = writeln!(out, "## Installed Packs\n");
 
-    for (installed, tools_result, has_help, approx) in pack_summaries {
+    for (page, approx) in pack_summaries {
+        let installed = page.installed;
         let _ = write!(
             out,
             "- `{}` (`uses: [{}]`, ~{})",
@@ -258,12 +270,12 @@ fn write_index(packs: &PluginSet, out: &mut String) {
         }
         let _ = writeln!(out);
 
-        match tools_result {
+        match page.tools() {
             Ok(tools) => {
                 if !tools.is_empty() {
                     let ids: Vec<String> = tools
                         .iter()
-                        .map(|tool| format!("`{}/{}`", installed.id, tool.name))
+                        .map(|tool| format!("`{}/{}`", installed.id, tool.info.name))
                         .collect();
                     let _ = writeln!(out, "  - Tools: {}", ids.join(", "));
                 }
@@ -272,7 +284,7 @@ fn write_index(packs: &PluginSet, out: &mut String) {
                 let _ = writeln!(out, "  - Unavailable: {}", err.prose);
             }
         }
-        if has_help {
+        if page.help().is_some() {
             let _ = writeln!(out, "  - Request `{}`", installed.id);
         }
     }
@@ -280,7 +292,7 @@ fn write_index(packs: &PluginSet, out: &mut String) {
 
 /// Writes the complete manual: synthetic `engine` Pack followed by every
 /// installed Pack.
-fn write_all(packs: &PluginSet, out: &mut String) {
+fn write_all(pages: &[Page<'_>], out: &mut String) {
     write_engine_pack(out);
     push_section_break(out);
     out.push_str(PRACTICES);
@@ -288,9 +300,9 @@ fn write_all(packs: &PluginSet, out: &mut String) {
     out.push_str(
         "Declare a Pack in frontmatter under `uses:` to require it and load its prelude.\n",
     );
-    for installed in packs.packs.entries() {
+    for page in pages {
         out.push('\n');
-        write_pack(packs, installed, 3, out);
+        write_pack(page, 3, out);
     }
 }
 
@@ -325,7 +337,8 @@ fn declaration_name(installed: &Installed) -> &str {
 }
 
 /// Writes one Pack section starting at heading level `base_level` (1..=6).
-fn write_pack(packs: &PluginSet, installed: &Installed, base_level: u8, out: &mut String) {
+fn write_pack(page: &Page<'_>, base_level: u8, out: &mut String) {
+    let installed = page.installed;
     write_hashes(base_level, out);
     let _ = writeln!(
         out,
@@ -340,12 +353,12 @@ fn write_pack(packs: &PluginSet, installed: &Installed, base_level: u8, out: &mu
     let sub_level = base_level.saturating_add(1).min(6);
     let tool_level = base_level.saturating_add(2).min(6);
 
-    match pack_tools(packs, installed) {
+    match page.tools() {
         Ok(tools) if !tools.is_empty() => {
             write_hashes(sub_level, out);
             let _ = writeln!(out, " Tools\n");
-            for tool in &tools {
-                write_tool(packs, installed, tool, tool_level, out);
+            for tool in tools {
+                write_tool(page, tool, tool_level, out);
             }
         }
         Ok(_) => {}
@@ -354,7 +367,7 @@ fn write_pack(packs: &PluginSet, installed: &Installed, base_level: u8, out: &mu
         }
     }
 
-    if let Some(help) = pack_help(packs, installed, "") {
+    if let Some(help) = page.help() {
         write_hashes(sub_level, out);
         let _ = writeln!(out, " Pack documentation\n");
         write_shifted(help.trim_end(), sub_level, out);
@@ -367,14 +380,9 @@ fn write_pack(packs: &PluginSet, installed: &Installed, base_level: u8, out: &mu
 
 /// Writes one tool's full documentation (Lua id, wire name, flags, description,
 /// complete input/output JSON schemas, and any `tool_help` authoring notes).
-fn write_tool(
-    packs: &PluginSet,
-    installed: &Installed,
-    tool: &ToolInfo,
-    heading_level: u8,
-    out: &mut String,
-) {
-    let lua_id = format!("{}/{}", installed.id, tool.name);
+fn write_tool(page: &Page<'_>, entry: &Tool, heading_level: u8, out: &mut String) {
+    let tool = &entry.info;
+    let lua_id = format!("{}/{}", page.installed.id, tool.name);
     let wire_name = tool.effective_wire_name();
     write_hashes(heading_level, out);
     if wire_name == lua_id {
@@ -387,7 +395,11 @@ fn write_tool(
     if !flags.is_empty() {
         let _ = writeln!(out, "- Flags: {}", flags.join(", "));
     }
-    let _ = writeln!(out, "- Lua call: `tools.call(\"{lua_id}\", {{ ... }})`\n");
+    if tool.model_only_call {
+        let _ = writeln!(out, "- Offer to the model: `tools.offer(\"{lua_id}\")`\n");
+    } else {
+        let _ = writeln!(out, "- Lua call: `tools.call(\"{lua_id}\", {{ ... }})`\n");
+    }
     let _ = writeln!(out, "{}\n", tool.description.trim_end());
 
     let _ = writeln!(out, "Input schema:\n");
@@ -410,7 +422,7 @@ fn write_tool(
         let _ = writeln!(out, "\n```\n");
     }
 
-    if let Some(notes) = pack_help(packs, installed, &tool.name) {
+    if let Some(notes) = page.notes(entry) {
         let _ = writeln!(out, "Authoring notes:\n");
         write_shifted(notes.trim_end(), heading_level, out);
         if !out.ends_with('\n') {
@@ -475,14 +487,10 @@ fn estimate_engine_bytes() -> usize {
 }
 
 /// Finds an installed Pack by exact FQN (`"runvil/web"`) or Pack id (`"web"`).
-fn find_pack<'a>(packs: &'a PluginSet, topic: &str) -> Option<&'a Installed> {
-    packs.packs.entries().find(|installed| {
-        installed.info.fqn.as_ref() == topic
-            || installed
-                .info
-                .fqn
-                .split_once('/')
-                .is_some_and(|(_, id)| id == topic)
+fn find_pack<'a>(pages: &'a [Page<'a>], topic: &str) -> Option<&'a Page<'a>> {
+    pages.iter().find(|page| {
+        let fqn = page.installed.info.fqn.as_ref();
+        fqn == topic || fqn.split_once('/').is_some_and(|(_, id)| id == topic)
     })
 }
 
@@ -492,96 +500,149 @@ fn find_pack<'a>(packs: &'a PluginSet, topic: &str) -> Option<&'a Installed> {
 /// Returns an [`Error`] naming the Pack's unavailability reason when the Pack
 /// exists in this set but cannot supply its tool list.
 fn find_tool<'a>(
-    packs: &'a PluginSet,
+    pages: &'a [Page<'a>],
     topic: &str,
-) -> Result<Option<(&'a Installed, ToolInfo)>, Error> {
+) -> Result<Option<(&'a Page<'a>, &'a Tool)>, Error> {
     let Some((pack_id, tool_name)) = topic.split_once('/') else {
         return Ok(None);
     };
-    let Some(installed) = packs.packs.entries().find(|installed| {
-        installed
-            .info
-            .fqn
-            .split_once('/')
-            .is_some_and(|(_, id)| id == pack_id)
-    }) else {
+    let Some(page) = find_pack(pages, pack_id) else {
         return Ok(None);
     };
-    let tools = match pack_tools(packs, installed) {
+    let tools = match page.tools() {
         Ok(tools) => tools,
         Err(cause) => {
             let prose = format!(
                 "cannot inspect tool `{topic}` because Pack `{}` is unavailable: {}",
-                installed.info.fqn, cause.prose
+                page.installed.info.fqn, cause.prose
             );
-            let mut error = Error::new(cause.code, prose.clone(), prose).with_cause(&cause);
+            let mut error = Error::new(cause.code, prose.clone(), prose).with_cause(cause);
             error.facts.insert(ErrorFact::Name, Value::from(topic));
             return Err(error);
         }
     };
     Ok(tools
-        .into_iter()
-        .find(|tool| tool.name == tool_name)
-        .map(|tool| (installed, tool)))
+        .iter()
+        .find(|tool| tool.info.name == tool_name)
+        .map(|tool| (page, tool)))
 }
 
-/// Generic schemas belong to the load or Rust factory, not a run.
-fn pack_tools(packs: &PluginSet, installed: &Installed) -> Result<Vec<ToolInfo>, Error> {
-    catch_unwind(AssertUnwindSafe(|| match &installed.binding {
-        Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
-        Ok(PackBinding::Builtin) => Ok(Vec::new()),
-        Ok(PackBinding::Rust(factory)) => factory.tool_info(&installed.id),
-        Ok(PackBinding::Plugin(slot)) => packs.plugins()[slot.0].tool_info(&installed.info.fqn),
-    }))
-    .unwrap_or_else(|_| {
-        Err(Error::from_text(
-            ErrorCode::ToolOther,
-            "the Pack panicked in tool_info",
-        ))
-    })
+struct Page<'a> {
+    packs: &'a PluginSet,
+    installed: &'a Installed,
+    catalog: OnceCell<Result<Catalog, Error>>,
+    help: OnceCell<Option<Cow<'static, str>>>,
 }
 
-/// An empty tool name requests general Pack prose.
-fn pack_help<'a>(packs: &PluginSet, installed: &'a Installed, tool: &str) -> Option<Cow<'a, str>> {
-    if tool.is_empty()
-        && let Some(help) = installed.info.help.as_deref()
-        && !help.is_empty()
-    {
-        return Some(Cow::Borrowed(help));
+struct Catalog {
+    tools: Vec<Tool>,
+    notes: Option<String>,
+}
+
+struct Tool {
+    info: ToolInfo,
+    notes: OnceCell<Option<Cow<'static, str>>>,
+}
+
+impl Page<'_> {
+    fn catalog(&self) -> &Result<Catalog, Error> {
+        let installed = self.installed;
+        self.catalog.get_or_init(|| {
+            let (tools, notes) = catch_unwind(AssertUnwindSafe(|| match &installed.binding {
+                Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
+                Ok(PackBinding::Builtin) => Ok((Vec::new(), None)),
+                Ok(PackBinding::Rust(factory)) => factory.catalog(&installed.id),
+                Ok(PackBinding::Plugin(slot)) => {
+                    self.packs.plugins()[slot.0].catalog(&installed.info.fqn)
+                }
+            }))
+            .map_err(|_| {
+                Error::from_text(ErrorCode::ToolOther, "the Pack panicked in catalog")
+            })??;
+            let tools = tools
+                .into_iter()
+                .map(|info| Tool {
+                    info,
+                    notes: OnceCell::new(),
+                })
+                .collect();
+            Ok(Catalog { tools, notes })
+        })
     }
-    let binding = installed.binding.as_ref().ok()?;
-    match catch_unwind(AssertUnwindSafe(|| match binding {
-        PackBinding::Builtin => Ok(None),
-        PackBinding::Rust(factory) if tool.is_empty() => factory.help(&installed.id),
-        PackBinding::Rust(factory) => factory.tool_help(&installed.id, tool),
-        PackBinding::Plugin(slot) => packs.plugins()[slot.0]
-            .help(&installed.info.fqn, tool)
-            .map(|notes| notes.map(Cow::Owned)),
-    })) {
+
+    fn tools(&self) -> Result<&[Tool], &Error> {
+        self.catalog()
+            .as_ref()
+            .map(|catalog| catalog.tools.as_slice())
+    }
+
+    fn help(&self) -> Option<&str> {
+        if let Some(text) = self
+            .installed
+            .info
+            .help
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            return Some(text);
+        }
+        if let Ok(catalog) = self.catalog()
+            && let Some(text) = &catalog.notes
+            && !text.is_empty()
+        {
+            return Some(text);
+        }
+        let Ok(PackBinding::Rust(factory)) = &self.installed.binding else {
+            return None;
+        };
+        self.help
+            .get_or_init(|| optional_notes(|| factory.help(&self.installed.id)))
+            .as_deref()
+    }
+
+    fn notes<'a>(&self, tool: &'a Tool) -> Option<&'a str> {
+        let installed = self.installed;
+        tool.notes
+            .get_or_init(|| {
+                optional_notes(|| match &installed.binding {
+                    Ok(PackBinding::Rust(factory)) => {
+                        factory.tool_help(&installed.id, &tool.info.name)
+                    }
+                    Ok(PackBinding::Plugin(slot)) => self.packs.plugins()[slot.0]
+                        .help(&installed.info.fqn, &tool.info.name)
+                        .map(|notes| notes.map(Cow::Owned)),
+                    _ => Ok(None),
+                })
+            })
+            .as_deref()
+    }
+}
+
+fn optional_notes(
+    query: impl FnOnce() -> Result<Option<Cow<'static, str>>, Error>,
+) -> Option<Cow<'static, str>> {
+    match catch_unwind(AssertUnwindSafe(query)) {
         Ok(Ok(Some(text))) if !text.is_empty() => Some(text),
         _ => None,
     }
 }
 
 /// Estimates the rendered byte length of one Pack section for the index card.
-fn estimate_pack_bytes(
-    packs: &PluginSet,
-    installed: &Installed,
-    tools_result: &Result<Vec<ToolInfo>, Error>,
-    help: Option<&str>,
-) -> usize {
+fn estimate_pack_bytes(page: &Page<'_>) -> usize {
+    let installed = page.installed;
     let mut bytes = installed.info.fqn.len() + installed.info.description.len() + 32;
-    if let Some(text) = help {
+    if let Some(text) = page.help() {
         bytes += text.len() + 24;
     }
-    if let Ok(tools) = tools_result {
-        for tool in tools {
+    if let Ok(tools) = page.tools() {
+        for entry in tools {
+            let tool = &entry.info;
             bytes +=
                 tool.name.len() + tool.description.len() + tool.input_schema.to_string().len() + 96;
             if let Some(schema) = &tool.output_schema {
                 bytes += schema.to_string().len() + 32;
             }
-            if let Some(notes) = pack_help(packs, installed, &tool.name) {
+            if let Some(notes) = page.notes(entry) {
                 bytes += notes.len() + 24;
             }
         }
@@ -612,17 +673,17 @@ fn write_hashes(level: u8, out: &mut String) {
 
 /// Builds a model-readable `InvalidValue` error naming the unknown help topic
 /// and listing every valid scope in this set.
-fn unknown_topic_error(packs: &PluginSet, topic: &str) -> Error {
+fn unknown_topic_error(pages: &[Page<'_>], topic: &str) -> Error {
     let mut valid = vec!["index".to_owned(), "all".to_owned(), "engine".to_owned()];
-    if find_pack(packs, "practices").is_none() {
+    if find_pack(pages, "practices").is_none() {
         valid.push("practices".to_owned());
     }
-    for installed in packs.packs.entries() {
-        valid.push(installed.id.to_string());
+    for page in pages {
+        valid.push(page.installed.id.to_string());
     }
     let (prefix, name) = topic.split_once('/').unwrap_or((topic, topic));
-    let suggestion = if let Some(pack) = find_pack(packs, name) {
-        format!("Request the Pack as `{}`.", pack.id)
+    let suggestion = if let Some(page) = find_pack(pages, name) {
+        format!("Request the Pack as `{}`.", page.installed.id)
     } else if let Some((global, _)) = find_engine_topic(&format!("engine/{prefix}")) {
         format!("Request `engine/{global}` for this Lua API.")
     } else {
@@ -671,20 +732,24 @@ mod tests {
                 Ok(None)
             }
         }
-        fn tool_info(&self, _id: &PackId) -> Result<Vec<ToolInfo>, Error> {
-            Ok(vec![
-                ToolInfo::new(
-                    "echo",
-                    "Echo text back.",
-                    json!({
-                        "type": "object",
-                        "properties": { "text": { "type": "string" } },
-                        "required": ["text"]
-                    }),
-                )
-                .with_wire_name("Echo")
-                .with_read_only_hint(Some(true)),
-            ])
+        fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+            Ok((
+                vec![
+                    ToolInfo::new(
+                        "echo",
+                        "Echo text back.",
+                        json!({
+                            "type": "object",
+                            "properties": { "text": { "type": "string" } },
+                            "required": ["text"]
+                        }),
+                    )
+                    .with_wire_name("Echo")
+                    .with_read_only_hint(Some(true)),
+                    ToolInfo::new("ask", "Ask a question.", json!({})).with_model_only_call(true),
+                ],
+                None,
+            ))
         }
     }
 
@@ -694,6 +759,14 @@ mod tests {
             .with_rust_plugin(move |packs| packs.insert(info, DemoFactory))
             .build()
             .0
+    }
+
+    #[test]
+    fn examples_offer_model_only_tools_and_call_ordinary_tools() {
+        let text = host_with_demo().help(&["demo".into()]).unwrap();
+        assert!(text.contains(r#"tools.offer("demo/ask")"#));
+        assert!(!text.contains(r#"tools.call("demo/ask""#));
+        assert!(text.contains(r#"tools.call("demo/echo", { ... })"#));
     }
 
     #[test]

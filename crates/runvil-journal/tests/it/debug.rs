@@ -119,12 +119,8 @@ impl PackFactory for EchoFactory {
         }))
     }
 
-    fn tool_info(&self, id: &PackId) -> Result<Vec<ToolInfo>, Error> {
-        Ok(vec![echo_tool(id)?])
-    }
-
-    fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
-        Ok(Some(Cow::Borrowed("# Echo Pack notes")))
+    fn catalog(&self, id: &PackId) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+        Ok((vec![echo_tool(id)?], Some("# Echo Pack notes".to_owned())))
     }
 
     fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {

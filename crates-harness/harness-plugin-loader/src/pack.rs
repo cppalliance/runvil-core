@@ -60,14 +60,8 @@ impl PackFactory for EntryPackFactory {
             .new_pack(&self.fqn)
     }
 
-    fn tool_info(&self, _id: &PackId) -> Result<Vec<ToolInfo>, Error> {
-        self.plugin.tool_info(&self.fqn)
-    }
-
-    fn help(&self, _id: &PackId) -> Result<Option<Cow<'static, str>>, Error> {
-        self.plugin
-            .help(&self.fqn, "")
-            .map(|text| text.map(Cow::Owned))
+    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+        self.plugin.catalog(&self.fqn)
     }
 
     fn tool_help(&self, _id: &PackId, tool: &str) -> Result<Option<Cow<'static, str>>, Error> {
@@ -491,15 +485,19 @@ impl Plugin {
             })
     }
 
-    /// Queries model-independent schemas directly on the loaded Plugin.
+    /// Queries model-independent schemas and optional Pack notes together.
     ///
     /// # Errors
     /// Returns an error for an unknown Pack, refusal, callback misuse,
     /// failing status or invalid tool name.
-    pub fn tool_info(&self, fqn: &str) -> Result<Vec<ToolInfo>, Error> {
+    pub fn catalog(&self, fqn: &str) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
         let id = self.offered_id(fqn)?;
-        let (_, tools) = send_pack_help(self, fqn, "")?;
-        tools.into_iter().map(|tool| tool_info(&id, tool)).collect()
+        let (notes, tools) = send_pack_help(self, fqn, "")?;
+        let tools = tools
+            .into_iter()
+            .map(|tool| tool_info(&id, tool))
+            .collect::<Result<_, _>>()?;
+        Ok((tools, notes))
     }
 
     /// Queries Pack help when `tool` is empty or notes for a named tool.

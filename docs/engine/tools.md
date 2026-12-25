@@ -10,6 +10,8 @@ Use `tools.call` to run a tool from Lua. Use `tools.offer` to let the model deci
 local page = tools.call("std/read", { path = "/notes.md" })
 ```
 
+When `tools.get(id).model_only_call` is true, use `tools.offer(id)` to let the model call the tool. A direct call raises `model_only_tool`.
+
 ## Offering tools to a model
 
 Make all offers **before the first round of `models.loop()`**. That round freezes both sets for the section entry. Later offers raise even after `messages:clear()`. Start another section to change tools. A standalone `models.infer` leaves offers open.

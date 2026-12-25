@@ -25,6 +25,8 @@ const PLAIN: &str = "---\nname: check\ndescription: d\nrunvil: 0\n---\n\n\
 #[derive(Default)]
 struct Counts {
     loads: usize,
+    catalogs: usize,
+    notes: usize,
     attaches: usize,
     begins: usize,
     packs: Vec<(String, String)>,
@@ -94,11 +96,17 @@ impl<const EMPTY: bool> sdk::Plugin for Fixture<EMPTY> {
         ))))
     }
 
-    fn tools(&self, _: &str) -> Vec<sdk::ToolInfo> {
+    fn tools(&self, pack: &str) -> Vec<sdk::ToolInfo> {
+        if pack == "acme/left" {
+            self.0.lock().unwrap().catalogs += 1;
+        }
         schemas()
     }
 
-    fn tool_help(&self, _: &str, _: &str) -> &'static str {
+    fn tool_help(&self, pack: &str, tool: &str) -> &'static str {
+        if pack == "acme/left" && tool == "read" {
+            self.0.lock().unwrap().notes += 1;
+        }
         "Each execution gets its own id."
     }
 }
@@ -325,6 +333,45 @@ async fn two_hosts_share_one_load_and_each_execution_shares_one_run_between_two_
         assert_eq!(names, ["acme/left", "acme/right"], "{run}");
     }
     assert_eq!((c.deletes, c.ends, c.detaches, c.unloads), (8, 4, 2, 1));
+}
+
+#[test]
+fn help_queries_each_catalog_and_named_note_once_per_request() {
+    for standalone in [false, true] {
+        let counts = trace();
+        let entry = sdk::entry::<Fixture<false>>;
+        let builder = PluginSet::builder();
+        let builder = if standalone {
+            builder.with_rust_plugin(move |registry| {
+                let report =
+                    harness_plugin_loader::insert_plugin(registry, entry, &HostResources::new());
+                assert!(report.failures().is_empty());
+                Ok(())
+            })
+        } else {
+            builder.with_plugin(entry)
+        };
+        let (set, _) = builder.build();
+        let tool = HelpScope::Topic("left/read");
+        let pack = HelpScope::Topic("left");
+        for scopes in [
+            &[][..],
+            &[pack],
+            &[HelpScope::All],
+            &[tool, tool],
+            &[tool, pack, HelpScope::Index, HelpScope::All],
+        ] {
+            let text = set.help(scopes).unwrap();
+            assert!(text.contains("`left/read`"));
+            let mut c = counts.lock().unwrap();
+            let actual = (
+                std::mem::take(&mut c.catalogs),
+                std::mem::take(&mut c.notes),
+            );
+            drop(c);
+            assert_eq!(actual, (1, 1), "{scopes:?}, standalone={standalone}");
+        }
+    }
 }
 
 #[test]

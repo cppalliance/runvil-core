@@ -23,6 +23,7 @@ struct Trace {
     refuse: Option<RvVerb>,
     misuse: Option<RvVerb>,
     stateless: bool,
+    omit_help: bool,
     bad_call: bool,
 }
 
@@ -84,6 +85,9 @@ extern "C" fn entry(call: *mut RvCall) -> RvStatus {
                 } else {
                     "Tool notes"
                 };
+                if trace.omit_help {
+                    return RV_OK;
+                }
                 // SAFETY: this is the open query's context with static text.
                 unsafe { (args.set_help)(args.ctx, rv_str(help)) }
             }
@@ -121,7 +125,7 @@ fn scoped_queries_require_the_exact_offer_before_calling_the_plugin() {
     events();
     for name in ["other/fake", "fake", "acme/unknown"] {
         assert!(run.new_pack(name).is_err());
-        assert!(plugin.tool_info(name).is_err());
+        assert!(plugin.catalog(name).is_err());
         assert!(plugin.help(name, "").is_err());
     }
     assert!(events().is_empty());
@@ -261,7 +265,8 @@ fn a_bad_refusal_context_rejects_the_scope_even_if_the_entry_returns_ok() {
 #[test]
 fn rendering_with_run_pointers_leaves_generic_help_unchanged() {
     let plugin = loaded(entry);
-    let generic = plugin.tool_info(FAKE_PACK).expect("schemas");
+    let (generic, notes) = plugin.catalog(FAKE_PACK).expect("schemas");
+    assert_eq!(notes.as_deref(), Some("Pack help"));
     let host = plugin.attach().expect("Host");
     let run = host.begin_run(HostResources::new()).expect("run");
     let pack = run.new_pack(FAKE_PACK).expect("Pack");
@@ -275,7 +280,7 @@ fn rendering_with_run_pointers_leaves_generic_help_unchanged() {
         block_on(pack.render(RenderContext::new("0.1", &model), pack.tools())).expect("render");
     assert_eq!(rendered[0].description, "Short");
     assert_eq!(generic[0].description, "A fake tool.");
-    let after = plugin.tool_info(FAKE_PACK).expect("schemas");
+    let (after, _) = plugin.catalog(FAKE_PACK).expect("schemas");
     assert_eq!(after[0].description, generic[0].description);
     assert_eq!(after[0].input_schema, rendered[0].input_schema);
     assert_eq!(
@@ -330,7 +335,7 @@ fn standalone_factory_uses_the_offered_name_even_with_a_different_id() {
     let (_, _, factory) = registry.into_entries().next().expect("a Pack");
     let factory = factory.expect("registered");
     let other = PackId::parse("second").expect("valid Pack id");
-    let schemas = factory.tool_info(&other).expect("schemas");
+    let (schemas, _) = factory.catalog(&other).expect("schemas");
     let pack = factory.new_pack(&other).expect("Pack");
     assert_eq!(
         [
@@ -348,11 +353,8 @@ fn standalone_help_validates_schemas_before_any_execution() {
     drop(insert_plugin(&mut registry, entry, &HostResources::new()));
     let (_, id, factory) = registry.into_entries().next().expect("a Pack");
     let factory = factory.expect("registered");
-    assert_eq!(
-        factory.help(&id).expect("help").as_deref(),
-        Some("Pack help")
-    );
-    let tools = factory.tool_info(&id).expect("schemas");
+    let (tools, notes) = factory.catalog(&id).expect("schemas");
+    assert_eq!(notes.as_deref(), Some("Pack help"));
     assert_eq!(tools[0].qualified_name(), "fake/tool");
     assert_eq!(
         factory.tool_help(&id, "tool").expect("notes").as_deref(),
@@ -368,8 +370,23 @@ fn standalone_help_validates_schemas_before_any_execution() {
         RV_PACK_HELP,
         RV_PACK_HELP,
         RV_PACK_HELP,
-        RV_PACK_HELP,
         RV_PLUGIN_UNLOAD,
     ];
     assert_eq!(events(), expected.map(|verb| (verb, 0, 0, 0)));
+}
+
+#[test]
+fn omitted_notes_are_distinct_from_a_refusal() {
+    let plugin = loaded(entry);
+    TRACE.with_borrow_mut(|trace| trace.omit_help = true);
+    let (tools, notes) = plugin.catalog(FAKE_PACK).unwrap();
+    assert_eq!(tools[0].qualified_name(), "fake/tool");
+    assert_eq!(notes, None);
+    assert_eq!(plugin.help(FAKE_PACK, "tool").unwrap(), None);
+    TRACE.with_borrow_mut(|trace| trace.refuse = Some(RV_PACK_HELP));
+    assert_eq!(plugin.catalog(FAKE_PACK).unwrap_err().message, "declined");
+    assert_eq!(
+        plugin.help(FAKE_PACK, "tool").unwrap_err().message,
+        "declined"
+    );
 }

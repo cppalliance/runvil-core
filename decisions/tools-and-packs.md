@@ -14,7 +14,7 @@ A Pack installs tools, and a Rust Pack can also set a Lua prelude. A Plugin is a
 
 A Pack's fully qualified name joins a vendor segment and a name segment, as in `runvil/web`. The name segment is the Pack id, and every tool id in the Pack starts with it, as in `web/fetch`.
 
-For a C Plugin, `RunHandle::new_pack` and `Plugin::tool_info` take the full name the Plugin offered. The loader derives the same id from that name for execution and help. A standalone factory keeps the offered name even if its Rust caller supplies another id.
+For a C Plugin, `RunHandle::new_pack` and `Plugin::catalog` take the full name the Plugin offered. The loader derives the same id from that name for execution and help. A standalone factory keeps the offered name even if its Rust caller supplies another id.
 
 ### A registry holds one Pack for each Pack id
 
@@ -527,7 +527,9 @@ The Pack wraps `rmcp`'s Streamable HTTP transport with a no-redirect `reqwest::C
 
 ### Help describes capabilities independently of the model
 
-`PluginSet::help` queries the loaded Plugin directly. An empty tool name in `RV_PACK_HELP` requests Pack documentation through `set_help` and generic schemas through `add_tool`. A named query accepts notes for that tool only. Rust factories supply schemas with `PackFactory::tool_info` (empty by default), Pack prose with `PackInfo::help` or `PackFactory::help`, and notes with `PackFactory::tool_help`.
+Each `PluginSet::help` request shares one catalog per Pack across topic lookup, index estimates and the manual. For a C Plugin, `Plugin::catalog` and a standalone factory's `PackFactory::catalog` use one `RV_PACK_HELP` with an empty tool name for both Pack documentation and generic schemas. A named query supplies notes for that tool only. A refusal makes the catalog unavailable. Omitted notes leave the schemas usable.
+
+Nonempty `PackInfo::help` takes precedence over catalog notes. Rust factories can also supply separate prose with `PackFactory::help` and named notes with `PackFactory::tool_help`. Help shows `tools.offer` for a tool marked `model_only_call` and `tools.call` for a tool Lua can invoke directly.
 
 Help works before attachment and even when Pack creation would fail. A dynamic Pack can describe its capabilities in prose. `Pack::tools` supplies the execution catalog. A render may shorten a description for a small model while keeping the schema of a retained name. Render-only names belong to that model's tool list.
 
