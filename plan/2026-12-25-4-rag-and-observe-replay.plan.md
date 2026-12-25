@@ -4,34 +4,34 @@ overview: Let a Pack rebuild private state from recorded tool calls. Ship a CPU 
 todos:
   - id: contract
     content: Exercise Lua calls, replay, cancellation and continuation with a small stateful test Pack.
-    status: pending
+    status: completed
   - id: observe
     content: Implement observe_replay across the catalog, Rust Pack, Plugin contract, SDK, loader and Harness.
-    status: pending
+    status: completed
   - id: queue
     content: Implement one bounded FIFO worker per named index and the same mutation protocol on live and replay paths.
-    status: pending
+    status: completed
   - id: retrieval
     content: Implement chunking, hybrid ranking, filtering, provenance and in-process CPU embeddings.
-    status: pending
+    status: completed
   - id: assets
     content: Pass the cache directory and download policy from each Host and test anonymous and authenticated Hub downloads, offline reuse and isolation.
-    status: pending
+    status: completed
   - id: agent
     content: Register the linked Plugin, handle continuation policy and ship validated runtime and model assets.
-    status: pending
+    status: in_progress
   - id: briefer
     content: Use retrieval in Briefer and verify evidence boundaries against the lexical baseline.
-    status: pending
+    status: in_progress
   - id: help
     content: Embed RAG in the live help system and test Pack discovery, tool schemas and Lua examples.
-    status: pending
+    status: completed
   - id: guide
     content: Update the runvil-docs language guide and quick reference, then build and verify the published books.
-    status: pending
+    status: completed
   - id: release
     content: Require both documentation deliverables, run replay and packaging acceptance tests and verify every affected repository.
-    status: pending
+    status: in_progress
 isProject: false
 ---
 

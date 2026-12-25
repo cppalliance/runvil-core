@@ -60,7 +60,6 @@ impl AssetEndpoint {
     pub(crate) fn resolve(
         base_url: BaseUrl,
         credential: Option<(String, CredentialSource)>,
-        allow_env: bool,
     ) -> Result<Self, Error> {
         let mut endpoint = Self {
             base_url,
@@ -70,7 +69,7 @@ impl AssetEndpoint {
         };
         if let Some((raw, source)) = credential {
             let token = if source == CredentialSource::Env {
-                allow_env.then_some(raw)
+                Some(raw)
             } else {
                 let saved: SavedToken = serde_json::from_str(&raw).map_err(|_| {
                     Error::setup(

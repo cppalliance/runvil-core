@@ -250,19 +250,27 @@ fn hub_token_is_bound_to_the_saved_root_across_vault_reopen_and_reset() -> Resul
         .unwrap();
     assert_eq!(override_root.base_url.url(), "https://other.test");
     assert!(override_root.token.is_none());
-    let env_only = store
+    let mirror = store
         .resolve_for_run_with_env(true, |name| {
             (name == "HF_TOKEN").then(|| "hf_unrelated_env".into())
         })?
         .huggingface
         .unwrap();
-    assert!(env_only.token.is_none());
+    assert_eq!(mirror.source, CredentialSource::Vault);
+    assert_eq!(mirror.token.unwrap().expose_secret(), "hf_test_stored");
     store.reset_settings()?;
     assert!(resolve().token.is_none());
     store.set_base_url("huggingface", Some("https://mirror.test/hub"))?;
     assert_eq!(resolve().source, CredentialSource::Vault);
     assert!(store.remove("hugging-face")?);
     assert!(!store.remove("hf")?);
+    let no_saved_token = store
+        .resolve_for_run_with_env(true, |name| {
+            (name == "HF_TOKEN").then(|| "hf_unrelated_env".into())
+        })?
+        .huggingface
+        .unwrap();
+    assert!(no_saved_token.token.is_none());
     assert_eq!(resolve().base_url.url(), "https://mirror.test/hub");
     assert!(resolve().token.is_none());
     Ok(())

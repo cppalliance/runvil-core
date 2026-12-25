@@ -514,8 +514,10 @@ impl KeyStore {
         };
         // A saved mirror cannot opt into receiving a token from the environment.
         let allow_env = override_url.is_some() || base_url.url() == entry.base_url;
-        let credential = self.resolve_key(entry, include_store, read_env)?;
-        AssetEndpoint::resolve(base_url, credential, allow_env).map(Some)
+        let credential = self.resolve_key(entry, include_store, &|name| {
+            if allow_env { read_env(name) } else { None }
+        })?;
+        AssetEndpoint::resolve(base_url, credential).map(Some)
     }
 
     /// Returns the environment override, saved URL or catalog default, in that order.
