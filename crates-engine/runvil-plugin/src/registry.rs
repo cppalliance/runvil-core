@@ -20,7 +20,8 @@ mod tests;
 /// unavailable. It holds one Pack per Pack id, whatever the vendor.
 ///
 /// The build of a Host owns the registry; a Plugin only inserts its
-/// Packs into it, by calling [`insert`](PackRegistry::insert) or
+/// Packs into it, by calling [`insert`](PackRegistry::insert),
+/// [`insert_with`](PackRegistry::insert_with) or
 /// [`insert_unavailable`](PackRegistry::insert_unavailable) from its
 /// `install` function. The build makes the registry with
 /// [`new`](PackRegistry::new), which starts empty, and lends it to each
@@ -77,7 +78,7 @@ impl PackRegistry {
         info: impl Into<PackDescriptor>,
         factory: impl PackFactory + 'static,
     ) -> Result<(), Error> {
-        self.insert_shared(info, Arc::new(factory))
+        self.insert_with(info, || Ok(Arc::new(factory)))
     }
 
     /// Like [`insert`](Self::insert), preserving the factory's identity
@@ -90,7 +91,7 @@ impl PackRegistry {
         info: impl Into<PackDescriptor>,
         factory: Arc<dyn PackFactory>,
     ) -> Result<(), Error> {
-        self.add(info.into(), Ok(factory))
+        self.insert_with(info, || Ok(factory))
     }
 
     /// Adds the Pack `info` names as a Plugin's Pack that is unavailable for
@@ -105,16 +106,23 @@ impl PackRegistry {
         info: impl Into<PackDescriptor>,
         reason: Error,
     ) -> Result<(), Error> {
-        self.add(info.into(), Err(reason))
+        self.insert_with(info, || Err(reason))
     }
 
-    /// Adds `info` as a Plugin's Pack with `factory`, or refuses it as
-    /// [`insert`](PackRegistry::insert) documents.
-    fn add(
+    /// Checks the name and Pack id before calling `setup` once. Use this
+    /// when building the factory starts work shared by the Pack's runs.
+    /// An error from `setup` registers an unavailable Pack with that reason
+    /// and keeps its Pack id, just like [`insert_unavailable`](Self::insert_unavailable).
+    ///
+    /// # Errors
+    /// Returns the same registration refusals as [`insert`](Self::insert).
+    /// A refusal skips `setup` and leaves the registry unchanged.
+    pub fn insert_with(
         &mut self,
-        info: PackDescriptor,
-        factory: Result<Arc<dyn PackFactory>, Error>,
+        info: impl Into<PackDescriptor>,
+        setup: impl FnOnce() -> Result<Arc<dyn PackFactory>, Error>,
     ) -> Result<(), Error> {
+        let info = info.into();
         let fqn = info.fqn.as_ref();
         let id = pack_id(fqn).ok_or_else(|| {
             make_refusal_error(
@@ -158,6 +166,7 @@ impl PackRegistry {
                 fqn,
             ));
         }
+        let factory = setup();
         self.entries
             .insert(Arc::clone(&info.fqn), (info, id, factory));
         Ok(())

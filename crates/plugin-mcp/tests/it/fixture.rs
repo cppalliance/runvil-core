@@ -50,6 +50,7 @@ pub(crate) struct Shared {
     pub(crate) cancel_arrived: Notify,
     /// Answers every `POST` with `401` while set.
     reject: AtomicBool,
+    last_page: Mutex<Value>,
 }
 
 pub(crate) struct Fixture {
@@ -81,6 +82,7 @@ impl Fixture {
             hang_started: Notify::new(),
             cancel_arrived: Notify::new(),
             reject: AtomicBool::new(reject),
+            last_page: Mutex::new(json!({ "tools": [tool("hang", "Never answers.")] })),
         });
         let app = Router::new()
             .route("/mcp", post(post_mcp).get(get_mcp).delete(delete_mcp))
@@ -109,6 +111,11 @@ impl Fixture {
     /// Stops rejecting, so the next connection attempt succeeds.
     pub(crate) fn accept(&self) {
         self.shared.reject.store(false, Ordering::SeqCst);
+    }
+
+    pub(crate) fn set_last_page(&self, names: &[&str]) {
+        let tools: Vec<_> = names.iter().map(|name| tool(name, "Last page")).collect();
+        *self.shared.last_page.lock().expect("lock") = json!({ "tools": tools });
     }
 }
 
@@ -210,7 +217,7 @@ async fn post_mcp(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: B
                     "tools": [tool("Echo", "Echoes its arguments."), tool("fail", "Always fails.")],
                     "nextCursor": "page-two"
                 }),
-                Some(_) => json!({ "tools": [tool("hang", "Never answers.")] }),
+                Some(_) => shared.last_page.lock().expect("lock").clone(),
             };
             json_response(&rpc(id, page))
         }

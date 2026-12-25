@@ -230,6 +230,78 @@ fn rmcp_transport_error_logs_omit_url_secrets() {
 }
 
 #[tokio::test]
+async fn both_post_methods_guard_startup_streams_and_keep_their_event_limits() {
+    use super::{HttpClient, StartupGate, StartupGuard};
+    use futures_util::StreamExt as _;
+    use rmcp::transport::streamable_http_client::{
+        StreamableHttpClient as _, StreamableHttpPostResponse,
+    };
+
+    let (url, server) = spawn_mcp_router(|_, _, _, mut headers| {
+        headers.insert(
+            "content-type",
+            axum::http::HeaderValue::from_static("text/event-stream"),
+        );
+        (
+            headers,
+            "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n",
+        )
+            .into_response()
+    })
+    .await;
+    let inner = reqwest::Client::new();
+    for (limit, cancel) in [
+        (None, true),
+        (Some(1024), true),
+        (None, false),
+        (Some(8), false),
+    ] {
+        let (tx, startup) = watch::channel(StartupGate::Active);
+        let guard = StartupGuard(Some(tx));
+        let client = HttpClient {
+            inner: inner.clone(),
+            startup,
+        };
+        let message = serde_json::from_value(json!({"jsonrpc":"2.0", "id":1, "method":"ping"}))
+            .expect("ping");
+        let uri = Arc::from(url.as_str());
+        let response = match limit {
+            None => {
+                client
+                    .post_message(uri, message, None, None, HashMap::new())
+                    .await
+            }
+            Some(bytes) => {
+                client
+                    .post_message_with_max_sse_event_size(
+                        uri,
+                        message,
+                        None,
+                        None,
+                        HashMap::new(),
+                        bytes,
+                    )
+                    .await
+            }
+        }
+        .expect("SSE response");
+        let StreamableHttpPostResponse::Sse(mut stream, id) = response else {
+            panic!("expected an SSE stream");
+        };
+        assert_eq!(id.as_deref(), Some("sess-1"));
+        if cancel {
+            drop(guard);
+            assert!(stream.next().await.is_none());
+        } else {
+            guard.disarm();
+            let event = stream.next().await.expect("one event");
+            assert_eq!(event.is_err(), limit.is_some());
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn handshake_timeout_and_abort_close_hanging_tcp_and_sse_sockets() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 

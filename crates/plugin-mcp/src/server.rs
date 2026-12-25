@@ -170,6 +170,15 @@ impl HttpClient {
         }
     }
 
+    fn guard_post(&self, response: StreamableHttpPostResponse) -> StreamableHttpPostResponse {
+        match response {
+            StreamableHttpPostResponse::Sse(stream, id) => {
+                StreamableHttpPostResponse::Sse(self.guard_sse(stream), id)
+            }
+            other => other,
+        }
+    }
+
     /// Wraps an SSE stream returned during startup so dropping [`StartupGuard`]
     /// drops the inner HTTP stream and closes its TCP socket immediately.
     fn guard_sse(&self, stream: BoxedSseResponse) -> BoxedSseResponse {
@@ -207,21 +216,15 @@ impl StreamableHttpClient for HttpClient {
         auth_header: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        let res = self
-            .run_guarded(self.inner.post_message(
-                uri,
-                message,
-                session_id,
-                auth_header,
-                custom_headers,
-            ))
-            .await?;
-        Ok(match res {
-            StreamableHttpPostResponse::Sse(s, id) => {
-                StreamableHttpPostResponse::Sse(self.guard_sse(s), id)
-            }
-            other => other,
-        })
+        self.run_guarded(self.inner.post_message(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+        ))
+        .await
+        .map(|response| self.guard_post(response))
     }
 
     async fn post_message_with_max_sse_event_size(
@@ -233,22 +236,16 @@ impl StreamableHttpClient for HttpClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
         max_sse_event_size: usize,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        let res = self
-            .run_guarded(self.inner.post_message_with_max_sse_event_size(
-                uri,
-                message,
-                session_id,
-                auth_header,
-                custom_headers,
-                max_sse_event_size,
-            ))
-            .await?;
-        Ok(match res {
-            StreamableHttpPostResponse::Sse(s, id) => {
-                StreamableHttpPostResponse::Sse(self.guard_sse(s), id)
-            }
-            other => other,
-        })
+        self.run_guarded(self.inner.post_message_with_max_sse_event_size(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+            max_sse_event_size,
+        ))
+        .await
+        .map(|response| self.guard_post(response))
     }
 
     async fn delete_session(
@@ -411,6 +408,10 @@ async fn list_ready(
         }
         for tool in result.tools {
             let info = Arc::new(mcp_tool_info(namespace, tool));
+            let std::collections::btree_map::Entry::Vacant(slot) = catalog.entry(info.name.clone())
+            else {
+                return Err("the MCP server listed a duplicate tool name".to_owned());
+            };
             let name_json = json_str(&info.name)?;
             let desc_json = json_str(&info.description)?;
             let schema_json = serde_json::to_string(&info.input_schema)
@@ -449,8 +450,8 @@ async fn list_ready(
                 "description": &info.description,
                 "tool": &info.name,
             }));
-            tools.entry(info.name.clone()).or_insert(single_json);
-            catalog.entry(info.name.clone()).or_insert(info);
+            tools.insert(info.name.clone(), single_json);
+            slot.insert(info);
         }
         match result.next_cursor {
             Some(next) if !next.is_empty() => {
@@ -486,8 +487,9 @@ async fn list_ready(
 
 /// Connects to `entry`, the server named `server` in the configuration,
 /// and publishes `Ready` or `Failed` on `state`, giving each attempt
-/// `deadline`. After a failure it logs the reason, waits [`retry_delay`],
-/// and tries again, until an attempt succeeds. Then it keeps the
+/// `deadline`. Failure to build the HTTP client ends the task. After a
+/// handshake or listing failure it logs the reason, waits [`retry_delay`],
+/// and tries again until an attempt succeeds. Then it keeps the
 /// connection open until the task is aborted or the transport ends.
 /// Neither end changes the published state.
 pub(crate) async fn run(

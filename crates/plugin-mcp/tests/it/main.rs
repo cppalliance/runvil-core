@@ -240,8 +240,8 @@ async fn all_redirect_statuses_are_refused_without_following() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_install_rejects_without_spawning_servers_or_logging_warnings() {
-    use runvil_plugin::{ErrorCode, PackId, PackRegistry};
-    use std::fmt;
+    use runvil_plugin::{Error, ErrorCode, ErrorFact, PackInfo, PackRegistry};
+    use tokio::net::TcpListener;
 
     struct CountWarnings(Arc<AtomicUsize>);
     impl tracing::Subscriber for CountWarnings {
@@ -262,38 +262,30 @@ async fn duplicate_install_rejects_without_spawning_servers_or_logging_warnings(
         fn exit(&self, _span: &tracing::span::Id) {}
     }
 
-    #[derive(Debug)]
-    struct StubPack;
-    impl runvil_plugin::Pack for StubPack {
-        fn tools(&self) -> Vec<runvil_plugin::ToolInfo> {
-            Vec::new()
-        }
-        fn call<'a>(
-            &'a self,
-            _cx: runvil_plugin::ToolContext<'a>,
-            _args: Value,
-        ) -> runvil_plugin::BoxFuture<'a, Result<runvil_plugin::ToolOutput, runvil_plugin::Error>>
-        {
-            Box::pin(async { Ok(runvil_plugin::ToolOutput::trusted("")) })
-        }
-    }
-    let _ = std::marker::PhantomData::<fn(&dyn fmt::Debug)>;
-
-    for existing_fqn in ["runvil/mcp", "acme/mcp"] {
-        let fixture = Fixture::start().await;
+    for (existing_fqn, reason) in [
+        ("runvil/mcp", "duplicate_pack"),
+        ("acme/mcp", "pack_id_taken"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}/mcp", listener.local_addr().expect("address"));
         let mut packs = PackRegistry::new();
-        packs
-            .insert(
-                runvil_plugin::PackInfo::new(existing_fqn),
-                |_id: &PackId| Ok(Arc::new(StubPack) as Arc<dyn runvil_plugin::Pack>),
-            )
-            .expect("initial pack registers");
+        if existing_fqn == "runvil/mcp" {
+            plugin_mcp::install(&mut packs, Value::Null, tokio::runtime::Handle::current())
+                .expect("first install");
+        } else {
+            packs
+                .insert_unavailable(
+                    PackInfo::new(existing_fqn),
+                    Error::from_text(ErrorCode::ToolOther, "offline"),
+                )
+                .expect("unavailable Pack reserves its id");
+        }
 
         let warnings = Arc::new(AtomicUsize::new(0));
         let handle = tokio::runtime::Handle::current();
         let config = json!({
             "local": { "command": "npx" },
-            "live": remote(&fixture, &json!({})),
+            "live": { "url": url },
         });
         let err = tracing::subscriber::with_default(CountWarnings(Arc::clone(&warnings)), || {
             plugin_mcp::install(&mut packs, config, handle)
@@ -301,9 +293,14 @@ async fn duplicate_install_rejects_without_spawning_servers_or_logging_warnings(
         .expect_err("duplicate or colliding mcp pack id must be refused");
 
         assert_eq!(err.code, ErrorCode::InvalidValue, "{existing_fqn}: {err}");
+        assert_eq!(err.facts[&ErrorFact::Reason], reason);
+        assert_eq!(err.facts[&ErrorFact::Name], "runvil/mcp");
         assert_eq!(warnings.load(Ordering::SeqCst), 0, "{existing_fqn}");
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let seen = fixture.shared.recorded.lock().expect("lock").seen.len();
-        assert_eq!(seen, 0, "{existing_fqn}");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                .await
+                .is_err(),
+            "{existing_fqn}"
+        );
     }
 }

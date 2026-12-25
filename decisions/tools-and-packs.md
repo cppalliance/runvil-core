@@ -299,6 +299,8 @@ The two crates are separate APIs over one design. The Rust API has abilities tha
 
 `PluginSetBuilder::with_rust_plugin` queues a function that receives the set's `PackRegistry` at installation. The function passes the registry and any other arguments to `install`. For example, `plugin_mcp::install` takes the list of MCP servers and a tokio runtime handle. For each Pack the installer calls `PackRegistry::insert` with `PackInfo` and a factory, or `PackRegistry::insert_unavailable` with a reason.
 
+When setup starts work, `PackRegistry::insert_with` checks the name and id first. A refusal skips setup. Once the registry accepts the name, it runs setup once and keeps either the shared factory or the reason the Pack is unavailable. Both outcomes reserve the id.
+
 Rust checks the installer's arguments at compile time. The builder freezes the accepted entries when it builds the set, so every Host sharing the set uses the same Rust factories.
 
 ### Pack listings share text independently of a Plugin's lifetime
@@ -489,7 +491,11 @@ Jaro-Winkler and edit distance compare at most 4,096 Unicode scalar values per s
 
 ### `mcp` is a Pack with static tools for remote servers
 
-The Plugin's `install` takes the whole `mcpServers` object as its list of servers, beside the handle of the Host's tokio runtime, and the Pack connects to each server in the background. It offers `mcp/get_dynamic_tools`, which lists the servers and their tools, and `mcp/call_dynamic_tool`, which calls one. The listing shows each server as `ready`, `loading`, or `error`. The owner's rule: "there should just be 2 static tools that the mcp pack offers".
+The Plugin's `install` takes the whole `mcpServers` object as its list of servers, beside the handle of the Host's tokio runtime. The registry checks the Pack's name and id before the Plugin parses entries, logs warnings or starts connections. It offers `mcp/get_dynamic_tools`, which lists the servers and their tools, and `mcp/call_dynamic_tool`, which calls one. The listing shows each server as `ready`, `loading`, or `error`. The owner's rule: "there should just be 2 static tools that the mcp pack offers".
+
+Namespaces appear in name order. Each namespace keeps the server's tool order across pages. A tool name must be unique within that namespace because a call identifies its target by namespace and exact name. A duplicate fails the entire listing for that server before any of its tools become available. Other namespaces continue independently.
+
+Each attempt has two minutes to complete the handshake and list all pages. After a failure or timeout the namespace shows `error` until a retry succeeds. The first retry waits one second and each subsequent wait doubles up to one minute. Entry validation and HTTP client construction happen once per installation, so failures there require reinstallation.
 
 The client speaks Streamable HTTP through the `rmcp` SDK and returns results as text. An entry for a local server, one started with a `command`, shows as `error`. Local servers are still to be built, because each one needs a launcher program (`npx`, `uvx`), a job object or process group so that the server dies with Workshop, and handling for Windows `.cmd` shims.
 
@@ -503,7 +509,7 @@ The Pack refuses the legacy `sse` type and `headers` that set `accept`, `Mcp-Ses
 
 A value in an entry's `env` or `headers` is often a secret. Each refusal reason, log line, `Debug` output, and tool error of the Pack may name a key and omits the value. The Pack leaves the values out because a reason appears in the notice of a refusal, and a secret inside it would appear there too.
 
-The Pack wraps `rmcp`'s Streamable HTTP transport with a no-redirect `reqwest::Client` adapter that strips request URLs from `reqwest` errors before they reach `rmcp`'s logs, and cancels in-flight startup requests and SSE streams when the startup deadline expires or the server drops.
+The Pack wraps `rmcp`'s Streamable HTTP transport with a no-redirect `reqwest::Client` adapter that strips request URLs from `reqwest` errors before they reach `rmcp`'s logs. A timeout or cancellation during the handshake closes pending HTTP requests and SSE streams. Once the handshake succeeds the service manages its streams.
 
 ### `user` marks a prompt that needs a person
 

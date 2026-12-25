@@ -94,6 +94,48 @@ fn a_new_registry_is_empty_and_lists_every_pack_in_fqn_order() {
 }
 
 #[test]
+fn lazy_insert_checks_every_name_rule_before_setup_and_keeps_the_result() {
+    let mut packs = PackRegistry::new();
+    let factory: Arc<dyn crate::PackFactory> = Arc::new(idle);
+    let mut calls = 0;
+    packs
+        .insert_with(fixture("first/web"), || {
+            calls += 1;
+            Ok(Arc::clone(&factory))
+        })
+        .unwrap();
+    assert_eq!(calls, 1);
+    for (fqn, reason) in [
+        ("bad", "invalid_fqn"),
+        ("first/web", "duplicate_pack"),
+        ("other/engine", "reserved_pack_id"),
+        ("other/user", "pack_id_taken"),
+        ("other/web", "pack_id_taken"),
+    ] {
+        refused(
+            packs.insert_with(fixture(fqn), || panic!("setup ran for {fqn}")),
+            reason,
+            fqn,
+        );
+    }
+    let offline = Error::from_text(ErrorCode::ToolOther, "offline");
+    packs
+        .insert_with(fixture("second/data"), || Err(offline.clone()))
+        .unwrap();
+    refused(
+        packs.insert(fixture("third/data"), idle),
+        "pack_id_taken",
+        "third/data",
+    );
+    let mut entries = packs.into_entries();
+    let (_, _, registered) = entries.next().unwrap();
+    assert!(Arc::ptr_eq(&registered.unwrap(), &factory));
+    let (_, _, unavailable) = entries.next().unwrap();
+    assert_eq!(unavailable.err(), Some(offline));
+    assert!(entries.next().is_none());
+}
+
+#[test]
 fn add_refuses_an_fqn_that_is_not_a_vendor_name_pair() {
     for bad in [
         "web",

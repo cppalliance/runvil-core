@@ -18,7 +18,9 @@
 //! For each Pack it offers, it calls [`PackRegistry::insert`] with a
 //! [`PackFactory`] holding what the Pack's instances share, or
 //! [`PackRegistry::insert_unavailable`] with the reason its setup failed,
-//! and returns the first error. A Plugin can also be a C entry
+//! and returns the first registration error. [`PackRegistry::insert_with`]
+//! defers setup until the registry accepts the Pack's name and id.
+//! A Plugin can also be a C entry
 //! point that follows the C contract in the `runvil-plugin-sys` crate: a
 //! dynamic library exports it as `runvil_plugin`, or a Plugin crate links
 //! it in under a name of its own.

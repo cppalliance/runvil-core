@@ -11,11 +11,9 @@
 //! of the Host's tokio runtime. The Pack has no prelude, so declaring it,
 //! as in `uses: [mcp]`, only makes it required.
 //!
-//! This Pack is compiled into the Host and is not a library Plugin. It
-//! uses parts of the Rust Pack API that the C contract has no form for:
-//! the `describes_tools` flag, and a configuration at `install`. Its
-//! servers' tools are meant to join a section's Dynamic Set through
-//! `Pack::render`.
+//! This Pack uses a Rust installer so the Host can supply configuration
+//! and a runtime handle at installation. Both the Rust API and the C
+//! contract support `describes_tools` in tool metadata.
 //!
 //! The Pack offers exactly two tools under the Pack id its factory
 //! receives, such as `mcp/get_dynamic_tools` under `mcp`, modeled on
@@ -25,9 +23,10 @@
 //!   `toolName` and answers JSON text. It describes tools, so a script's
 //!   call receives the text as the servers wrote it and reads it with
 //!   `json.decode`, while a model's call receives it in the untrusted
-//!   envelope. With no arguments it lists each server's namespace,
-//!   status, and tool names, in name order; with `namespace`, that
-//!   server's tools with their input schemas; with both, one tool.
+//!   envelope. With no arguments it lists namespaces in name order with
+//!   their status and tool names; with `namespace`, that server's tools
+//!   with their input schemas; with both, one tool. Both lists keep the
+//!   server's tool order across pages.
 //! - `call_dynamic_tool` takes the strings `namespace` and `toolName` and
 //!   an optional object `arguments`, which defaults to `{}`, and calls that
 //!   server's tool.
@@ -61,15 +60,19 @@
 //! form passes through unchanged. `headers` may not set `accept`,
 //! `Mcp-Session-Id`, or `Last-Event-Id`, which the client owns.
 //!
-//! Installing the Pack does no I/O. `install` starts one background task
-//! per parsed entry on the Host's runtime, and the task connects, runs
-//! the handshake, and lists every page of tools within two minutes. A
+//! After the registry accepts the Pack's name and id, `install` starts
+//! one background task per valid entry on the Host's runtime. Each task
+//! builds its HTTP client once. A refused entry or a failure to build
+//! that client leaves the namespace in `error` until reinstallation.
+//! Each attempt has two minutes for the handshake and all `tools/list`
+//! pages. Duplicate tool names within or across pages fail the attempt
+//! before any tools from that namespace become available. A
 //! call to a server's tool is spawned on that runtime too. Every instance
 //! the Pack's factory makes shares those servers, so every run sees the
 //! same server states. The Pack's `ready` resolves at once, so a run can
 //! see the two tools while servers are still connecting, and the listing
-//! shows each such server as `loading`. A server that fails to start
-//! shows as `error` with the reason, and its task keeps trying in the
+//! shows each such server as `loading`. A failed handshake, failed tool
+//! listing or timeout shows as `error` with the reason. The task retries in the
 //! background, waiting 1 second after the first failure and doubling up
 //! to a minute, so the server lists its tools once it answers. A server
 //! that is ready stays ready, and a later failure shows as a transport
@@ -134,7 +137,8 @@ const MCP: PackInfo =
 /// The Plugin: inserts the `mcp` Pack into `packs`. `servers` is the
 /// `mcpServers` object of an `mcp.json` file, which holds each server's
 /// entry under the server's name, and `null` means no servers. `runtime`
-/// is the handle of the Host's tokio runtime. `install` starts one
+/// is the handle of the Host's tokio runtime. After the registry accepts
+/// the Pack's name and id, `install` starts one
 /// connection task per good server entry on `runtime`, into servers
 /// every instance shares. A `servers` that is not `null` or an object
 /// inserts the Pack unavailable, naming the problem. A bad entry is
@@ -145,24 +149,19 @@ const MCP: PackInfo =
 /// [`InvalidValue`](runvil_plugin::ErrorCode::InvalidValue) error with the
 /// reason `duplicate_pack` when `packs` holds `runvil/mcp` already.
 pub fn install(packs: &mut PackRegistry, servers: Value, runtime: Handle) -> Result<(), Error> {
-    if packs
-        .list()
-        .any(|info| info.fqn.split_once('/').is_some_and(|(_, id)| id == "mcp"))
-    {
-        return packs.insert_unavailable(MCP, Error::from_text(ErrorCode::ToolOther, ""));
-    }
+    packs.insert_with(MCP, || setup(servers, runtime))
+}
+
+fn setup(servers: Value, runtime: Handle) -> Result<Arc<dyn PackFactory>, Error> {
     let entries = match servers {
         Value::Null => Map::new(),
         Value::Object(entries) => entries,
         _ => {
-            return packs.insert_unavailable(
-                MCP,
-                Error::from_text(
-                    ErrorCode::ToolOther,
-                    "the MCP configuration must be a JSON object of servers by name, as the \
+            return Err(Error::from_text(
+                ErrorCode::ToolOther,
+                "the MCP configuration must be a JSON object of servers by name, as the \
                      `mcpServers` object of an mcp.json file is",
-                ),
-            );
+            ));
         }
     };
     let env = |key: &str| std::env::var(key).ok();
@@ -194,14 +193,10 @@ pub fn install(packs: &mut PackRegistry, servers: Value, runtime: Handle) -> Res
         };
         namespaces.insert(server, srv);
     }
-    let namespaces = Arc::new(namespaces);
-    packs.insert(
-        MCP,
-        McpFactory {
-            namespaces,
-            runtime,
-        },
-    )
+    Ok(Arc::new(McpFactory {
+        namespaces: Arc::new(namespaces),
+        runtime,
+    }))
 }
 
 /// [`PackFactory`] for `runvil/mcp`, serving both per-run instances and

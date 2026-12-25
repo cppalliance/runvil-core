@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use crate::fixture::Fixture;
 use crate::support::{
-    SECRET, Silent, invoke, invoke_as_script, list, pack_over, ready, ready_github, remote,
+    SECRET, Silent, call, invoke, invoke_as_script, list, pack_over, ready, ready_github, remote,
+    settled,
 };
 
 fn named_tools() -> Value {
@@ -98,6 +99,71 @@ async fn listing_shapes_for_all_namespaces_one_namespace_one_tool_and_script_cal
             "description": "Echoes its arguments.",
             "inputSchema": schema
         })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_names_fail_only_that_namespace_until_a_complete_retry() {
+    let bad = Fixture::start().await;
+    bad.set_last_page(&["Echo"]);
+    let good = Fixture::start().await;
+    let pack = pack_over(json!({
+        "working": remote(&good, &json!({})),
+        "broken": remote(&bad, &json!({})),
+    }));
+    ready(&pack, "working").await;
+    let failed = settled(&pack, "broken").await;
+    assert_eq!(failed["status"], "error", "{failed}");
+    assert!(
+        failed["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("duplicate tool name")
+    );
+    assert!(failed.get("tools").is_none());
+    assert_eq!(
+        list(&pack, json!({"namespace":"broken", "toolName":"Echo"})).await,
+        failed
+    );
+    let summary = list(&pack, json!({})).await;
+    assert_eq!(summary["namespaces"][0], failed);
+    assert_eq!(summary["namespaces"][1]["tools"], named_tools());
+    let err = call(&pack, "broken", "Echo", json!({}))
+        .await
+        .expect_err("unavailable");
+    assert_eq!(err.code, ErrorCode::ToolOther);
+    assert!(!bad.methods().iter().any(|m| m == "tools/call"));
+    call(&pack, "working", "Echo", json!({}))
+        .await
+        .expect("sibling works");
+
+    bad.set_last_page(&["echo", "Alpha"]);
+    let full = ready(&pack, "broken").await;
+    let summary = list(&pack, json!({})).await;
+    for entry in [&full, &summary["namespaces"][0]] {
+        let names: Vec<_> = entry["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .map(|tool| tool["tool"].as_str().expect("tool name"))
+            .collect();
+        assert_eq!(names, ["Echo", "fail", "echo", "Alpha"]);
+    }
+    assert!(bad.methods().iter().filter(|m| *m == "initialize").count() >= 2);
+}
+
+#[tokio::test]
+async fn duplicate_names_on_one_page_also_fail_startup() {
+    let fixture = Fixture::start().await;
+    fixture.set_last_page(&["same", "same"]);
+    let pack = pack_over(json!({"remote": remote(&fixture, &json!({}))}));
+    let failed = settled(&pack, "remote").await;
+    assert_eq!(failed["status"], "error", "{failed}");
+    assert!(
+        failed["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("duplicate tool name")
     );
 }
 

@@ -796,6 +796,7 @@ pub fn runvil::plugin::PackFactory::tool_info(&self, _id: &runvil::packs::PackId
 pub fn runvil::plugin::PackRegistry::insert(&mut self, info: impl core::convert::Into<runvil::plugin::PackDescriptor>, factory: impl runvil::plugin::PackFactory + 'static) -> core::result::Result<(), runvil::Error>
 pub fn runvil::plugin::PackRegistry::insert_shared(&mut self, info: impl core::convert::Into<runvil::plugin::PackDescriptor>, factory: alloc::sync::Arc<dyn runvil::plugin::PackFactory>) -> core::result::Result<(), runvil::Error>
 pub fn runvil::plugin::PackRegistry::insert_unavailable(&mut self, info: impl core::convert::Into<runvil::plugin::PackDescriptor>, reason: runvil::Error) -> core::result::Result<(), runvil::Error>
+pub fn runvil::plugin::PackRegistry::insert_with(&mut self, info: impl core::convert::Into<runvil::plugin::PackDescriptor>, setup: impl core::ops::function::FnOnce() -> core::result::Result<alloc::sync::Arc<dyn runvil::plugin::PackFactory>, runvil::Error>) -> core::result::Result<(), runvil::Error>
 pub fn runvil::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil::plugin::PackDescriptor, runvil::packs::PackId, core::result::Result<alloc::sync::Arc<dyn runvil::plugin::PackFactory>, runvil::Error>)>
 pub fn runvil::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil::plugin::PackDescriptor>
 pub fn runvil::plugin::PackRegistry::new() -> runvil::plugin::PackRegistry
