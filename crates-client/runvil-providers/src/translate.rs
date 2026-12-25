@@ -2,6 +2,7 @@
 
 use crate::sse::{SseEvent, SseReader};
 use crate::{Dialect, Endpoint, anthropic, gemini, openai, replay};
+use crate::{responses, responses_reply};
 use runvil_types::{
     Block, BlockIndex, BlockKind, BlockType, CallMetrics, Delta, Error, ErrorCode, ErrorFact,
     InferenceEvent, InferenceRequest, InferenceResponse, Message, ModelInfo, Role, StopReason,
@@ -19,7 +20,9 @@ impl Endpoint {
             Dialect::Anthropic => {
                 info.controls.default_max_tokens = Some(anthropic::default_max_tokens(info));
             }
-            Dialect::OpenAi => openai::apply_defaults(&self.provider().name, info),
+            Dialect::OpenAi | Dialect::OpenAiResponses => {
+                openai::apply_defaults(&self.provider().name, info);
+            }
             Dialect::Gemini => {}
         }
     }
@@ -52,7 +55,13 @@ impl Endpoint {
             info
         };
         let request = request.resolve_for(info)?;
-        encode(&self.provider().name, self.dialect(), &request, Some(info))
+        encode(
+            &self.provider().name,
+            self.dialect(),
+            &request,
+            Some(info),
+            Some(self),
+        )
     }
 }
 
@@ -107,7 +116,7 @@ pub fn encode_for_provider(
     dialect: Dialect,
     request: &InferenceRequest,
 ) -> Result<Value, Error> {
-    encode(provider, dialect, request, None)
+    encode(provider, dialect, request, None, None)
 }
 
 fn encode(
@@ -115,6 +124,7 @@ fn encode(
     dialect: Dialect,
     request: &InferenceRequest,
     deployment: Option<&ModelInfo>,
+    endpoint: Option<&Endpoint>,
 ) -> Result<Value, Error> {
     let options = request.options();
     if options
@@ -135,6 +145,14 @@ fn encode(
             "a manual thinking budget requires thinking enabled",
         ));
     }
+    if dialect == Dialect::OpenAiResponses {
+        return responses::request(
+            request,
+            provider,
+            deployment,
+            endpoint.map(responses::Origin::new).as_ref(),
+        );
+    }
     for item in request.messages() {
         if item.replay.is_some() {
             return Err(Error::invalid_request("unsupported message replay format"));
@@ -147,6 +165,7 @@ fn encode(
         Dialect::Anthropic => anthropic::request(request),
         Dialect::Gemini => gemini::request(request),
         Dialect::OpenAi => openai::request(provider, request, deployment),
+        Dialect::OpenAiResponses => unreachable!("handled above"),
     }
 }
 
@@ -162,7 +181,7 @@ pub(crate) fn inline_data(url: &str) -> Result<Option<(&str, &str)>, Error> {
         .transpose()
 }
 
-/// Decodes one buffered Anthropic Messages or Gemini response.
+/// Decodes a buffered response. Use [`Endpoint::decode_reply`] to retain Responses replay ownership.
 ///
 /// # Errors
 /// Rejects an unsupported dialect, provider errors, incomplete replies and
@@ -173,16 +192,21 @@ pub fn decode_reply(
     body: &Value,
 ) -> Result<InferenceResponse, Error> {
     let mut stream = NativeStream::new(dialect, model)?;
+    if let Decoder::Responses(state) = &stream.decoder {
+        return responses_reply::decode(model, state.origin.as_ref(), body);
+    }
     check_error(body)?;
     match &mut stream.decoder {
         Decoder::Anthropic(state) => state.buffered(body, &mut stream.turn)?,
         Decoder::Gemini(state) => state.event(body, &mut stream.turn, &mut Vec::new())?,
+        Decoder::Responses(_) => unreachable!("handled above"),
     }
     stream.finish()
 }
 
 #[derive(Debug)]
 enum Decoder {
+    Responses(Box<responses_reply::Decoder>),
     Anthropic(anthropic::Decoder),
     Gemini(gemini::Decoder),
 }
@@ -198,8 +222,32 @@ pub struct NativeStream {
     failed: Option<Error>,
 }
 
+impl Endpoint {
+    /// Decode a buffered reply bound to this endpoint for subsequent replay.
+    ///
+    /// # Errors
+    /// Rejects invalid replies and unsupported dialects.
+    pub fn decode_reply(&self, model: &str, body: &Value) -> Result<InferenceResponse, Error> {
+        if self.dialect() == Dialect::OpenAiResponses {
+            return responses_reply::decode(model, Some(&responses::Origin::new(self)), body);
+        }
+        decode_reply(self.dialect(), model, body)
+    }
+}
+
 impl NativeStream {
-    /// Starts an Anthropic Messages or Gemini decoder.
+    /// Start a decoder that preserves endpoint ownership for replay.
+    ///
+    /// # Errors
+    /// Rejects invalid model names and Chat Completions.
+    pub fn for_endpoint(endpoint: &Endpoint, model: &str) -> Result<Self, Error> {
+        let mut stream = Self::new(endpoint.dialect(), model)?;
+        if let Decoder::Responses(state) = &mut stream.decoder {
+            state.origin = Some(responses::Origin::new(endpoint));
+        }
+        Ok(stream)
+    }
+    /// Starts a native decoder without endpoint ownership.
     ///
     /// # Errors
     /// Rejects Chat Completions and invalid model names.
@@ -210,7 +258,10 @@ impl NativeStream {
         let decoder = match dialect {
             Dialect::Anthropic => Decoder::Anthropic(anthropic::Decoder::default()),
             Dialect::Gemini => Decoder::Gemini(gemini::Decoder::default()),
-            Dialect::OpenAi => return Err(Error::invalid_request("expected Anthropic or Gemini")),
+            Dialect::OpenAiResponses => Decoder::Responses(Box::default()),
+            Dialect::OpenAi => {
+                return Err(Error::invalid_request("expected a native stream dialect"));
+            }
         };
         Ok(Self {
             reader: SseReader::new(),
@@ -248,6 +299,16 @@ impl NativeStream {
             };
             let data: Value = serde_json::from_str(&raw)
                 .map_err(|e| Error::malformed("invalid native SSE JSON").with_cause(&e))?;
+            if let Decoder::Responses(state) = &mut self.decoder {
+                if let Some(name) = event.name.as_deref()
+                    && name != "message"
+                    && Some(name) != data["type"].as_str()
+                {
+                    return Err(Error::malformed("Responses event type mismatch"));
+                }
+                state.event(&self.model, &data, &mut previews)?;
+                continue;
+            }
             check_error(&data)?;
             if event.name.as_deref() == Some("error") {
                 return Err(provider_error(&data));
@@ -257,6 +318,7 @@ impl NativeStream {
                     state.event(event.name.as_deref(), &data, &mut self.turn, &mut previews)?;
                 }
                 Decoder::Gemini(state) => state.event(&data, &mut self.turn, &mut previews)?,
+                Decoder::Responses(_) => unreachable!("handled above"),
             }
         }
         Ok(previews)
@@ -266,7 +328,9 @@ impl NativeStream {
     /// to validate the entire batch before acting on it.
     #[must_use]
     pub fn finished(&self) -> bool {
-        self.failed.is_some() || self.turn.stop.is_some()
+        self.failed.is_some()
+            || self.turn.stop.is_some()
+            || matches!(&self.decoder,Decoder::Responses(state) if state.reply.is_some())
     }
 
     /// Flushes a trailing frame, then validates and returns the complete turn.
@@ -280,6 +344,11 @@ impl NativeStream {
         }
         let events = self.reader.finish()?;
         self.read(events)?;
+        if let Decoder::Responses(state) = self.decoder {
+            return state
+                .reply
+                .ok_or_else(|| Error::malformed("Responses stream ended before terminal event"));
+        }
         let stop = self.turn.stop.ok_or_else(|| {
             Error::malformed("native stream ended before the provider terminal event")
         })?;

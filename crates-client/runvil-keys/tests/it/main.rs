@@ -151,7 +151,10 @@ fn disabling_storage_keeps_environment_credentials_and_all_model_routes() -> Res
     let resolved = store.resolve_for_run_with_env(false, read_env)?;
     let configured = store.endpoints_with_env(false, read_env)?;
     assert_eq!(backend.reads.load(Ordering::Relaxed), 0);
-    assert_eq!(resolved.endpoints.len(), ALL_PROVIDERS.len() + 2);
+    assert_eq!(resolved.endpoints.len(), ALL_PROVIDERS.len() + 3);
+    let responses = endpoint(&resolved, "openai-responses");
+    assert_eq!(responses.dialect(), Dialect::OpenAiResponses);
+    assert!(responses.key().is_none());
     for provider in ALL_PROVIDERS.iter() {
         let route = endpoint(&resolved, &provider.name);
         assert!(Arc::ptr_eq(route.provider(), provider));
@@ -201,10 +204,11 @@ fn configured_routes_require_a_key_or_an_explicit_loopback_url() -> Result<(), E
     let items = store.endpoints_with_env(true, read_env)?;
     assert_eq!(
         items.iter().map(Endpoint::id).collect::<Vec<_>>(),
-        ["openai", "unsloth", "runpod", "lab"]
+        ["openai", "openai-responses", "unsloth", "runpod", "lab"]
     );
-    assert_eq!(key(&items[2]), Some("worker-only"));
-    assert_eq!(items[3].dialect(), Dialect::Gemini);
+    assert_eq!(items[1].base_url(), items[0].base_url());
+    assert_eq!(key(&items[3]), Some("worker-only"));
+    assert_eq!(items[4].dialect(), Dialect::Gemini);
     let resolved = store.resolve_for_run_with_env(true, read_env)?;
     assert!(endpoint(&resolved, "cloud").key().is_none());
     assert!(resolved.endpoints.iter().all(|item| item.id() != "brave"));

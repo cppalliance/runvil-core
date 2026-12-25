@@ -662,12 +662,10 @@ impl KeyStore {
                     let explicit_loopback = (custom || url.is_some()) && base_url.is_loopback();
                     if scope == Resolution::Run || key.is_some() || explicit_loopback {
                         let key = key.map(SecretString::new).transpose()?;
-                        out.endpoints.push(Endpoint::new(
-                            entry.id.clone(),
-                            provider,
-                            base_url,
-                            key,
-                        )?);
+                        let route = Endpoint::new(entry.id.clone(), provider, base_url, key)?;
+                        let sibling = route.responses_sibling();
+                        out.endpoints.push(route);
+                        out.endpoints.extend(sibling);
                     }
                 }
                 ProviderKind::Search => out.brave_key = key,
@@ -678,6 +676,15 @@ impl KeyStore {
             visit(entry, false)?;
         }
         for custom in cfg.custom {
+            if custom
+                .id
+                .eq_ignore_ascii_case(CustomDialect::OpenAiResponses.as_str())
+            {
+                return Err(Error::setup(
+                    "invalid_endpoint_id",
+                    "custom endpoint conflicts with openai-responses",
+                ));
+            }
             visit(&custom.to_provider_entry(), true)?;
         }
         Ok(out)
@@ -1010,20 +1017,49 @@ mod tests {
         store.set_base_url("openai", Some("https://proxy.test"))?;
         store.set("openai", "builtin-test-only")?;
         let routes = store.endpoints_with_env(true, |_| None)?;
-        assert_eq!(routes.len(), 2);
+        assert_eq!(routes.len(), 3);
         assert_eq!(routes[0].base_url().url(), "https://proxy.test");
         assert_eq!(routes[0].dialect(), CustomDialect::OpenAi);
         assert_eq!(
             routes[0].key().unwrap().expose_secret(),
             "builtin-test-only"
         );
-        assert_eq!(routes[1].base_url().url(), entry.base_url);
-        assert_eq!(routes[1].dialect(), CustomDialect::Anthropic);
-        assert_eq!(routes[1].key().unwrap().expose_secret(), "custom-test-only");
+        assert_eq!(routes[1].id(), "openai-responses");
+        assert_eq!(routes[1].dialect(), CustomDialect::OpenAiResponses);
+        assert_eq!(routes[1].key(), routes[0].key());
+        assert_eq!(routes[1].base_url(), routes[0].base_url());
+        assert_eq!(routes[2].base_url().url(), entry.base_url);
+        assert_eq!(routes[2].dialect(), CustomDialect::Anthropic);
+        assert_eq!(routes[2].key().unwrap().expose_secret(), "custom-test-only");
         let status = store.status_with_cfg(&entry, true, &store.load_config()?, &|_| None)?;
         assert_eq!(status.effective_base_url, entry.base_url);
         store.remove(&entry.key_env)?;
-        assert_eq!(store.endpoints_with_env(true, |_| None)?, &routes[..1]);
+        assert_eq!(store.endpoints_with_env(true, |_| None)?, &routes[..2]);
+        store.remove("openai")?;
+        assert!(store.endpoints_with_env(true, |_| None)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn responses_custom_endpoint_keeps_its_own_protocol_and_credential() -> Result<(), Error> {
+        let store = KeyStore::in_memory();
+        store.upsert_custom_endpoint(
+            "lab",
+            "Lab",
+            "https://example.test",
+            CustomDialect::OpenAiResponses,
+            Some("custom-test-only"),
+        )?;
+        let endpoints = store.endpoints_with_env(true, |_| None)?;
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].dialect(), CustomDialect::OpenAiResponses);
+        assert_eq!(endpoints[0].id(), "lab");
+        assert_eq!(
+            endpoints[0].key().unwrap().expose_secret(),
+            "custom-test-only"
+        );
+        let (collision, _) = store_with_reserved_id("openai-responses")?;
+        assert!(collision.resolve_for_run_with_env(true, |_| None).is_err());
         Ok(())
     }
 

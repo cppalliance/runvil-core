@@ -2,7 +2,7 @@
 //! framing, provider defaults and configured inference endpoints.
 //!
 //! [`encode_request`] writes a portable turn directly in its target dialect.
-//! [`NativeStream`] and [`decode_reply`] decode Anthropic Messages and Gemini
+//! [`NativeStream`] and [`decode_reply`] decode Responses, Anthropic Messages and Gemini
 //! replies into the same ordered output. Only a finished response authorizes
 //! inspection of pending calls. Previews exclude private replay data.
 //!
@@ -28,6 +28,8 @@ mod gemini_reply;
 mod openai;
 mod profiles;
 mod replay;
+mod responses;
+mod responses_reply;
 mod sse;
 #[cfg(test)]
 mod test_support;

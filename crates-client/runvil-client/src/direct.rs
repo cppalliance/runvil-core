@@ -274,6 +274,19 @@ impl DirectClient {
     /// Returns an [`Error`] if the request fails, a page exceeds the configured
     /// limits or the provider returns a malformed listing.
     pub async fn fetch_models(&self) -> Result<Vec<ModelInfo>, Error> {
+        self.discover(None).await
+    }
+
+    /// Include the built-in OpenAI Responses sibling in a single discovery pass.
+    /// Each route applies its own profile to the original provider fields.
+    ///
+    /// # Errors
+    /// Returns the same discovery errors as [`Self::fetch_models`].
+    pub async fn fetch_route_models(&self) -> Result<Vec<ModelInfo>, Error> {
+        self.discover(self.endpoint.responses_sibling()).await
+    }
+
+    async fn discover(&self, sibling: Option<Endpoint>) -> Result<Vec<ModelInfo>, Error> {
         const MAX_PAGES: usize = 32;
 
         let url = format!("{}/models", self.endpoint.base_url().url());
@@ -283,6 +296,9 @@ impl DirectClient {
             let body = self.fetch_models_page(&url, cursor.as_deref()).await?;
             let (mut page_models, next_cursor) = parse_direct_models_body(&self.endpoint, &body)?;
             all_models.append(&mut page_models);
+            if let Some(route) = &sibling {
+                all_models.extend(parse_direct_models_body(route, &body)?.0);
+            }
             match next_cursor {
                 Some(next) if !next.is_empty() && cursor.as_deref() != Some(next.as_str()) => {
                     cursor = Some(next);
@@ -296,13 +312,13 @@ impl DirectClient {
     fn with_endpoint_headers(&self, request: RequestBuilder) -> RequestBuilder {
         let request = match self.dialect() {
             Dialect::Anthropic => request.header("anthropic-version", ANTHROPIC_VERSION),
-            Dialect::OpenAi | Dialect::Gemini => request,
+            Dialect::OpenAi | Dialect::OpenAiResponses | Dialect::Gemini => request,
         };
         let Some(key) = self.endpoint.key() else {
             return request;
         };
         match self.dialect() {
-            Dialect::OpenAi => request.bearer_auth(key.expose_secret()),
+            Dialect::OpenAi | Dialect::OpenAiResponses => request.bearer_auth(key.expose_secret()),
             Dialect::Anthropic => request.header("x-api-key", key.expose_secret()),
             Dialect::Gemini => request.header("x-goog-api-key", key.expose_secret()),
         }
@@ -315,7 +331,7 @@ impl DirectClient {
             loop {
                 let req = self.with_endpoint_headers(self.http.get(url));
                 let req = match self.dialect() {
-                    Dialect::OpenAi => req,
+                    Dialect::OpenAi | Dialect::OpenAiResponses => req,
                     Dialect::Anthropic => {
                         let req = req.query(&[("limit", "1000")]);
                         match cursor {
@@ -445,6 +461,7 @@ impl DirectClient {
         let base_url = self.endpoint.base_url().url();
         let url = match self.dialect() {
             Dialect::OpenAi => format!("{base_url}/chat/completions"),
+            Dialect::OpenAiResponses => format!("{base_url}/responses"),
             Dialect::Anthropic => format!("{base_url}/messages"),
             Dialect::Gemini => gemini_address(base_url, self.model_id().name(), true)?,
         };
@@ -515,6 +532,10 @@ impl DirectClient {
                     &raw_body,
                     MAX_ERROR_BODY_CHARS,
                 );
+                let mut error = error;
+                if self.dialect() == Dialect::OpenAiResponses {
+                    error.message.clone_from(&error.prose);
+                }
                 if is_retryable_model_failure(status.as_u16(), error.code)
                     && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
                 {
@@ -572,10 +593,10 @@ impl DirectClient {
                 )
                 .await?
             }
-            dialect @ (Dialect::Anthropic | Dialect::Gemini) => {
+            Dialect::Anthropic | Dialect::Gemini | Dialect::OpenAiResponses => {
                 read_native_stream(
                     next_chunk,
-                    NativeStream::new(dialect, self.model_id().name())?,
+                    NativeStream::for_endpoint(&self.endpoint, self.model_id().name())?,
                     request_body,
                     self.max_response_bytes,
                     emit,
@@ -908,7 +929,7 @@ fn parse_direct_models_body(
     body: &[u8],
 ) -> Result<(Vec<ModelInfo>, Option<String>), Error> {
     match endpoint.dialect() {
-        Dialect::OpenAi => {
+        Dialect::OpenAi | Dialect::OpenAiResponses => {
             let list: CompatiblePage = serde_json::from_slice(body).map_err(|error| {
                 Error::malformed("model list response was not valid JSON").with_cause(&error)
             })?;

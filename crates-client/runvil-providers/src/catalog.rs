@@ -13,6 +13,9 @@ pub enum Dialect {
     /// OpenAI-compatible `POST <base_url>/chat/completions` endpoint.
     #[default]
     OpenAi,
+    /// OpenAI Responses with client-managed conversation history.
+    #[serde(rename = "openai-responses")]
+    OpenAiResponses,
     /// Anthropic Messages API (`POST <base_url>/messages`).
     Anthropic,
     /// Google Gemini `generateContent` / `streamGenerateContent` API.
@@ -25,6 +28,7 @@ impl Dialect {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OpenAi => "openai",
+            Self::OpenAiResponses => "openai-responses",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
         }
@@ -204,6 +208,7 @@ mod tests {
         assert!(Arc::ptr_eq(&google, &gemini));
         for (dialect, name) in [
             (Dialect::OpenAi, "openai"),
+            (Dialect::OpenAiResponses, "openai-responses"),
             (Dialect::Gemini, "gemini"),
             (Dialect::Anthropic, "anthropic"),
         ] {

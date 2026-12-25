@@ -39,9 +39,12 @@ pub fn apply_profile(provider: &str, dialect: Dialect, info: &mut ModelInfo) {
     if info.kind.is_some_and(|kind| kind != ModelKind::Chat) {
         return;
     }
+    // The same deployments have different tool restrictions on Chat Completions.
+    let responses = dialect == Dialect::OpenAiResponses && provider == "openai";
+    let route_dialect = if responses { Dialect::OpenAi } else { dialect };
     let Some(profile) = ROUTES
         .iter()
-        .find(|route| route.provider == provider && route.dialect == dialect)
+        .find(|route| route.provider == provider && route.dialect == route_dialect)
         .and_then(|route| {
             route
                 .models
@@ -60,6 +63,9 @@ pub fn apply_profile(provider: &str, dialect: Dialect, info: &mut ModelInfo) {
     info.effort_levels = profile.levels.iter().map(|s| (*s).to_owned()).collect();
     info.default_effort = profile.default.map(str::to_owned);
     info.controls.clone_from(&profile.controls);
+    if responses && info.controls.tools == WithoutThinking {
+        info.controls.tools = Supported;
+    }
 }
 
 static ROUTES: LazyLock<Vec<Route>> = LazyLock::new(|| {

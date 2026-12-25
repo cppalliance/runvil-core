@@ -65,6 +65,23 @@ impl Endpoint {
         &self.id
     }
 
+    /// Derive the Responses route for the built-in OpenAI credential.
+    /// Preserve the selected root, including an explicit override.
+    #[must_use]
+    pub fn responses_sibling(&self) -> Option<Self> {
+        if self.id() != "openai"
+            || self.provider.name != "openai"
+            || self.dialect() != Dialect::OpenAi
+            || self.provider.key_env != "OPENAI_API_KEY"
+        {
+            return None;
+        }
+        let mut route = self.clone();
+        Dialect::OpenAiResponses.as_str().clone_into(&mut route.id);
+        Arc::make_mut(&mut route.provider).dialect = Dialect::OpenAiResponses;
+        Some(route)
+    }
+
     /// Shared provider defaults for this route.
     #[must_use]
     pub fn provider(&self) -> &Arc<ProviderSpec> {

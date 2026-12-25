@@ -56,7 +56,7 @@ impl ProviderEntry {
             display_name: self.display_name.clone(),
             base_url: parse_base_url(&self.base_url)?,
             key_env: self.key_env.clone(),
-            dialect,
+            dialect: self.dialect.unwrap_or(dialect),
         }))
     }
 }
@@ -107,8 +107,9 @@ impl CustomEndpoint {
             base_url: self.base_url.clone(),
             console_url: self.base_url.clone(),
             key_prefix: String::new(),
+            dialect: Some(self.dialect),
             probe: match self.dialect {
-                CustomDialect::OpenAi => ProbeKind::OpenaiModels,
+                CustomDialect::OpenAi | CustomDialect::OpenAiResponses => ProbeKind::OpenaiModels,
                 CustomDialect::Anthropic => ProbeKind::AnthropicModels,
                 CustomDialect::Gemini => ProbeKind::GeminiModels,
             },
@@ -189,7 +190,7 @@ pub(crate) fn validate_custom_id(raw: &str) -> Result<String, Error> {
             "start the endpoint ID with an ASCII letter or digit; use only ASCII letters, digits, hyphens and underscores",
         ));
     }
-    if find_provider(&id).is_ok() {
+    if id == CustomDialect::OpenAiResponses.as_str() || find_provider(&id).is_ok() {
         return Err(Error::setup(
             "invalid_endpoint_id",
             "custom endpoint ID matches a built-in provider name, alias or key variable; choose another ID",
@@ -272,6 +273,11 @@ mod tests {
         for (dialect, name, probe) in [
             (CustomDialect::OpenAi, "openai", ProbeKind::OpenaiModels),
             (
+                CustomDialect::OpenAiResponses,
+                "openai-responses",
+                ProbeKind::OpenaiModels,
+            ),
+            (
                 CustomDialect::Anthropic,
                 "anthropic",
                 ProbeKind::AnthropicModels,
@@ -287,6 +293,7 @@ mod tests {
             assert_eq!(entry.key_env, "RUNVIL_CUSTOM_LAB_BOX_2_API_KEY");
             assert_eq!(entry.url_env, "RUNVIL_CUSTOM_LAB_BOX_2_BASE_URL");
             assert_eq!(entry.probe, probe);
+            assert_eq!(entry.model_provider().unwrap().dialect, dialect);
             assert_eq!(dialect.as_str(), name);
             assert_eq!(serde_json::to_value(dialect).unwrap(), name);
         }

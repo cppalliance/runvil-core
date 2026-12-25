@@ -311,7 +311,7 @@ async fn discovered_profile_is_installed_explicitly_and_drives_the_wire() {
 
 fn assert_endpoint_headers(headers: &HeaderMap, dialect: Dialect, keyed: bool) {
     let (auth, value) = match dialect {
-        Dialect::OpenAi => ("authorization", "Bearer test-key"),
+        Dialect::OpenAi | Dialect::OpenAiResponses => ("authorization", "Bearer test-key"),
         Dialect::Anthropic => ("x-api-key", "test-key"),
         Dialect::Gemini => ("x-goog-api-key", "test-key"),
     };
@@ -330,6 +330,12 @@ fn assert_endpoint_headers(headers: &HeaderMap, dialect: Dialect, keyed: bool) {
 #[tokio::test]
 async fn keyed_and_keyless_endpoints_scope_models_and_send_only_the_upstream_name() {
     for (dialect, path, model, stream) in [
+        (
+            Dialect::OpenAiResponses,
+            "/v1/responses",
+            "vendor/model",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":null,\"output\":[{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n",
+        ),
         (
             Dialect::OpenAi,
             "/v1/chat/completions",
@@ -381,7 +387,7 @@ async fn check_endpoint_requests(
                     Dialect::Gemini => {
                         serde_json::json!({"models": [{"name": format!("models/{model}")}]})
                     }
-                    Dialect::OpenAi | Dialect::Anthropic => {
+                    Dialect::OpenAi | Dialect::OpenAiResponses | Dialect::Anthropic => {
                         serde_json::json!({"data": [{"id": model}]})
                     }
                 })
@@ -394,6 +400,10 @@ async fn check_endpoint_requests(
                       uri: axum::http::Uri,
                       axum::Json(body): axum::Json<Value>| async move {
                     assert_endpoint_headers(&headers, dialect, keyed);
+                    if dialect == Dialect::OpenAiResponses {
+                        assert_eq!(body["store"], false);
+                        assert_eq!(body["stream"], true);
+                    }
                     if dialect == Dialect::Gemini {
                         assert_eq!(
                             uri.path(),
@@ -452,6 +462,70 @@ async fn check_endpoint_requests(
         .expect("completion");
     assert_eq!(completion.visible_text(), "ok");
     assert_eq!(completion.model(), model);
+}
+
+#[tokio::test]
+async fn one_discovery_request_yields_distinct_openai_profiles() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let root = spawn_mock(Router::new().route(
+        "/models",
+        get(move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            axum::Json(serde_json::json!({"data":[{"id":"gpt-5.4"}]}))
+        }),
+    ))
+    .await;
+    let endpoint = Endpoint::new(
+        "openai",
+        provider_by_name("openai").unwrap(),
+        BaseUrl::new(&root).unwrap(),
+        None,
+    )
+    .unwrap();
+    let client = DirectClient::from_endpoint(endpoint, "gpt-5.4").unwrap();
+    let models = client.fetch_route_models().await.unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id().server(), "openai");
+    assert_eq!(models[1].id().server(), "openai-responses");
+    assert_ne!(models[0].controls.tools, models[1].controls.tools);
+}
+
+#[tokio::test]
+async fn responses_errors_do_not_repeat_private_input() {
+    for (status, reply) in [
+        (StatusCode::BAD_REQUEST, "PRIVATE context_length_exceeded"),
+        (
+            StatusCode::OK,
+            "data: {\"type\":\"error\",\"message\":\"PRIVATE\"}\n\n",
+        ),
+        (
+            StatusCode::OK,
+            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"PRIVATE\"}}}\n\n",
+        ),
+    ] {
+        let root = spawn_mock(
+            Router::new().route("/responses", post(move || async move { (status, reply) })),
+        )
+        .await;
+        let client = DirectClient::with_endpoint(
+            "lab",
+            Dialect::OpenAiResponses,
+            &root,
+            "m",
+            SecretString::new("test-key").unwrap(),
+        )
+        .unwrap();
+        let error = client
+            .infer(prompt(&client, "hello"), None)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?}").contains("PRIVATE"));
+        if status == StatusCode::BAD_REQUEST {
+            assert_eq!(error.code, ErrorCode::ContextOverflow);
+        }
+    }
 }
 
 #[tokio::test]

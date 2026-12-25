@@ -80,6 +80,9 @@ pub struct ProviderEntry {
     pub key_prefix: String,
     /// How a caller can check the credential.
     pub probe: ProbeKind,
+    /// Custom inference protocol, independent of the credential probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dialect: Option<runvil_providers::Dialect>,
     /// Login endpoints for providers that support OAuth with PKCE.
     pub oauth: Option<OAuthPkceSpec>,
 }

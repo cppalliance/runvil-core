@@ -12,8 +12,8 @@ pub(crate) fn signature(dialect: Dialect, value: &str) -> ProviderData {
         format: match dialect {
             Dialect::Anthropic => "thinking.v1",
             Dialect::Gemini => "thought_signature.v1",
-            Dialect::OpenAi => {
-                unreachable!("Chat Completions signatures use the wire field format")
+            Dialect::OpenAi | Dialect::OpenAiResponses => {
+                unreachable!("OpenAI dialects use separate replay formats")
             }
         }
         .into(),
