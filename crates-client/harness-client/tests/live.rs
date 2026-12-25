@@ -1,13 +1,12 @@
-//! A Host other than Workshop reaches a real Gateway: the shipped
-//! `hello.md` runs through the Harness with `GatewayClient` against
-//! the Gateway the environment names.
+//! Run the shipped `hello.md` through the Harness over real HTTP.
+//! CI starts CheapSeek and runs only the direct Chat Completions test.
+//! Set `CHEAPSEEK_BASE_URL` to its loopback API root, including `/v1`.
 //!
-//! The tests are ignored unless asked for, because they need a running
-//! Gateway that serves a chat model:
+//! The two manual tests require a Gateway that implements `POST /v1/infer`:
 //!
 //! ```text
 //! RUNVIL_E2E_GATEWAY=http://127.0.0.1:8189/v1 RUNVIL_E2E_KEY=<key> \
-//!     cargo nextest run -p harness-client --test live --run-ignored ignored-only
+//!     cargo nextest run -p harness-client --test live --run-ignored only -E 'not test(cheapseek)'
 //! ```
 //!
 //! `RUNVIL_E2E_GATEWAY` is the Gateway's API root and `RUNVIL_E2E_KEY` is
@@ -26,13 +25,60 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use harness_client::{GatewayClient, GatewayEndpoint, SecretString, TokioTimer};
-use runvil::harness::{FindTextPrompt, MemoryRecorder};
+use harness_client::{
+    BaseUrl, Dialect, DirectClient, Endpoint, GatewayClient, GatewayEndpoint, ProviderSpec,
+    SecretString, TokioTimer,
+};
+use runvil::harness::{FindTextPrompt, InferenceBroker, MemoryRecorder};
+use runvil::model::ModelId;
 use runvil::{Harness, Host, RunSetup};
 use serde_json::Value;
 
 /// The name the Host finds the shipped prompt by.
 const HELLO: &str = "hello.md";
+
+async fn run_hello(
+    broker: Arc<dyn InferenceBroker>,
+    selected: Option<ModelId>,
+) -> Result<String, Box<dyn Error>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../prompts")
+        .join(HELLO);
+    let hello =
+        // lint-allow(flattened-error): adds file path context to test failure
+        fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let host = Host::builder(FindTextPrompt::new(HELLO, hello)).build();
+    let prompt = host.parse(HELLO)?;
+    let mut setup = RunSetup::new(
+        Arc::new(MemoryRecorder::new()),
+        broker,
+        Arc::new(TokioTimer),
+    );
+    setup.selected_model = selected;
+    let report = Harness::new(host, prompt, setup).run().await?;
+    Ok(report.result?)
+}
+
+#[tokio::test]
+#[ignore = "start CheapSeek and set CHEAPSEEK_BASE_URL"]
+async fn a_host_runs_hello_directly_against_cheapseek() -> Result<(), Box<dyn Error>> {
+    let root =
+        env::var("CHEAPSEEK_BASE_URL").expect("set CHEAPSEEK_BASE_URL to CheapSeek's API root");
+    let base_url = BaseUrl::new(&root)?;
+    assert!(base_url.is_loopback(), "CheapSeek must run on loopback");
+    let provider = ProviderSpec {
+        name: "cheapseek".into(),
+        display_name: "CheapSeek".into(),
+        base_url,
+        key_env: String::new(),
+        dialect: Dialect::OpenAi,
+    };
+    let endpoint = Endpoint::from_provider(Arc::new(provider), None)?;
+    let client = DirectClient::from_endpoint(endpoint, "cheapseek")?;
+    let text = run_hello(Arc::new(client), None).await?;
+    assert!(!text.trim().is_empty(), "CheapSeek must return text");
+    Ok(())
+}
 
 /// The Gateway the environment names.
 struct Gateway {
@@ -68,22 +114,11 @@ impl Gateway {
             GatewayEndpoint::new(&self.root)?,
             SecretString::new(self.key.as_str())?,
         );
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../prompts")
-            .join(HELLO);
-        let hello =
-            // lint-allow(flattened-error): adds file path context to test failure
-            fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        let host = Host::builder(FindTextPrompt::new(HELLO, hello)).build();
-        let prompt = host.parse(HELLO)?;
-        let mut setup = RunSetup::new(
-            Arc::new(MemoryRecorder::new()),
+        run_hello(
             Arc::new(client),
-            Arc::new(TokioTimer),
-        );
-        setup.selected_model = selected.map(runvil::model::ModelId::gateway).transpose()?;
-        let report = Harness::new(host, prompt, setup).run().await?;
-        Ok(report.result?)
+            selected.map(ModelId::gateway).transpose()?,
+        )
+        .await
     }
 
     /// Finds a local chat model and a cloud chat model in the settings

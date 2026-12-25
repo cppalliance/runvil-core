@@ -51,6 +51,16 @@ Both clients take a `Duration` and a `NonZeroU64` in `with_request_limits`. Shar
 
 The direct client lists one model, `broker.model_id()` in the example. The Gateway lists its catalog. To pick a Gateway model, call `setup.selected_model(ModelId::gateway(name)?)` with `runvil::model::ModelId`. The Harness resolves each explicit `role_models` binding by exact ID. For `default` it uses the explicit binding first, then `selected_model`, then the first catalog entry. A missing ID fails the run only if the Harness looks it up. An explicit `default` makes the Harness skip the selected ID.
 
+## Test direct inference
+
+The required `live` job runs [hello.md](../../prompts/hello.md) through the Harness and a keyless `DirectClient`. [CheapSeek](https://github.com/cppalliance/cheapseek) serves OpenAI-compatible Chat Completions on loopback. To repeat the test, start CheapSeek, set `CHEAPSEEK_BASE_URL` to the API root it prints (including `/v1`), and run:
+
+```sh
+cargo nextest run --locked -p harness-client --test live --run-ignored only --no-tests fail -E 'test(=a_host_runs_hello_directly_against_cheapseek)'
+```
+
+The [Gateway tests](tests/live.rs) run separately on request against a server supporting `POST /v1/infer`. The local-and-cloud test can incur provider charges.
+
 ## Restore a run before opening connections
 
 Use `session.setup(broker.clone(), timer)?` when a broker is ready. A fresh run or a fork at record zero takes the broker's selection and discovers its catalog. `Launch.model` replaces the selected ID with a Gateway name and preserves explicit roles. For direct inference leave it unset and use the broker's selection or an exact ID on the setup.
