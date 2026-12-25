@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use runvil::Error;
-use runvil::harness::{RunModels, make_recorder_error};
+use runvil::harness::{ModelSelection, RunModels, make_recorder_error};
 use runvil::model::{
     ModelCatalog, ModelControls, ModelId, ModelInfo, ModelKind, ModelRole, Temperature,
     ThinkingMode,
@@ -29,6 +29,67 @@ impl Identity {
     fn rebuild(self) -> Result<ModelId, Error> {
         ModelId::new(self.server, self.name).map_err(make_recorder_error)
     }
+}
+
+// Unlike the snapshot, the configuration is not checked by re-encoding it.
+// Require the exact identity object, not a positional pair or extra fields.
+fn configured_id(value: &Value) -> Result<ModelId, Error> {
+    if value.as_object().is_none_or(|fields| fields.len() != 2) {
+        return Err(make_recorder_error(
+            "a recorded model id requires exactly server and name",
+        ));
+    }
+    Identity::deserialize(value)
+        .map_err(make_recorder_error)?
+        .rebuild()
+}
+
+pub(crate) fn decode_selection(config: &Value) -> Result<ModelSelection, Error> {
+    // Null leaves selection open. A missing field is an incomplete archive.
+    let selected_model = match config
+        .get("selected_model")
+        .ok_or_else(|| make_recorder_error("missing recorded selected_model"))?
+    {
+        Value::Null => None,
+        id => Some(configured_id(id)?),
+    };
+    let mut role_models = BTreeMap::new();
+    let roles = config["role_models"]
+        .as_object()
+        .ok_or_else(|| make_recorder_error("recorded role_models must be an object"))?;
+    for (name, id) in roles {
+        let role =
+            ModelRole::deserialize(Value::String(name.clone())).map_err(make_recorder_error)?;
+        role_models.insert(role, configured_id(id)?);
+    }
+    Ok(ModelSelection {
+        selected_model,
+        role_models,
+    })
+}
+
+// Keep the requested settings intact for restoration. A run interrupted
+// before discovery can have choices but still need a catalog.
+pub(crate) fn checked_roles(
+    selection: &ModelSelection,
+    models: Option<&RunModels>,
+) -> Option<BTreeMap<ModelRole, ModelId>> {
+    let mut effective = selection.role_models.clone();
+    let first = || models?.1.models().first().map(ModelInfo::id);
+    if let Some(default) = selection.selected_model.as_ref().or_else(first) {
+        effective
+            .entry(ModelRole::Default)
+            .or_insert_with(|| default.clone());
+    }
+    if let Some((recorded, _)) = models
+        && (effective.len() != recorded.len()
+            || recorded
+                .iter()
+                .any(|(role, info)| effective.get(role) != Some(info.id())))
+    {
+        return None;
+    }
+    Some(effective)
 }
 
 #[derive(Serialize, Deserialize)]

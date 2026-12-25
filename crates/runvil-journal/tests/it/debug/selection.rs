@@ -200,6 +200,41 @@ async fn a_gateway_launch_changes_the_selection_and_explicit_roles_take_preceden
 }
 
 #[tokio::test]
+async fn live_and_replayed_defaults_prefer_the_role_then_selection_then_catalog_order() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let broker = SharedBroker::new(PRO, FLASH);
+    let alternate = ModelId::gateway("alternate").unwrap();
+    for (explicit, selected, expected) in [
+        (Some(alternate.clone()), Some(id(PRO)), alternate),
+        (None, Some(id(PRO)), id(PRO)),
+        (None, None, id(FLASH)),
+    ] {
+        let mut setup = journal
+            .start(launch())
+            .setup(broker.clone(), Arc::new(FixedTimer))
+            .unwrap();
+        setup.selected_model = selected;
+        if let Some(default) = explicit {
+            setup.role_models.insert(ModelRole::Default, default);
+        }
+        let report = roles(setup).run().await.unwrap();
+        let text = format!("{}:{FLASH}", expected.name());
+        assert_eq!(report.result.unwrap(), text);
+        let fork = journal
+            .fork(report.run_id, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
+        let setup = fork
+            .setup(broker.clone(), Arc::new(FixedTimer))
+            .unwrap()
+            .selected_model(expected);
+        assert_eq!(roles(setup).run().await.unwrap().result.unwrap(), text);
+    }
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 3);
+    assert_eq!(broker.calls.lock().unwrap().len(), 6);
+}
+
+#[tokio::test]
 async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let parent = journal.start(launch());
@@ -266,6 +301,7 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
     assert!(error.message.contains("replay diverged"), "{error}");
+    assert!(!divergent.replayed().await);
     assert!(resolver.lookups.lock().unwrap().is_empty());
     assert!(live.calls.lock().unwrap().is_empty());
 
@@ -657,17 +693,25 @@ async fn parallel_live_rounds_can_share_initialization_for_one_archived_model() 
     assert_eq!(broker.selections.load(Ordering::SeqCst), 0);
 }
 
-// Interrupt after the Harness saves the prepared setup and any initial
-// stop, before the first event can make this a nonempty record prefix.
-struct Interrupt(Arc<dyn RunRecorder>);
+// Interrupt just after opening the row or just before the first event.
+struct Interrupt {
+    recorder: Arc<dyn RunRecorder>,
+    before_discovery: bool,
+}
 
 impl RunRecorder for Interrupt {
     fn begin_run(&self, meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
-        self.0.begin_run(meta)
+        Box::pin(async move {
+            let run = self.recorder.begin_run(meta).await?;
+            if self.before_discovery {
+                return Err(make_recorder_error("interrupted before discovery"));
+            }
+            Ok(run)
+        })
     }
 
     fn record_stop(&self, run: RunId, stop: StopAt) -> BoxFuture<'_, Result<(), Error>> {
-        self.0.record_stop(run, stop)
+        self.recorder.record_stop(run, stop)
     }
 
     fn append(&self, _: RunId, _: Record) -> BoxFuture<'_, Result<(), Error>> {
@@ -680,6 +724,40 @@ impl RunRecorder for Interrupt {
 }
 
 #[tokio::test]
+async fn interruption_before_discovery_needs_a_ready_broker_even_with_an_empty_prefix() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let first = journal.start(launch());
+    assert!(first.replayed().await);
+    assert!(first.run_id().is_none());
+    let original = SharedBroker::new(PRO, FLASH);
+    let mut setup = first.setup(original.clone(), Arc::new(FixedTimer)).unwrap();
+    setup.recorder = Arc::new(Interrupt {
+        recorder: setup.recorder,
+        before_discovery: true,
+    });
+    let error = roles(setup).run().await.unwrap_err();
+    assert!(error.message.contains("interrupted before discovery"));
+    assert_eq!(original.catalogs.load(Ordering::SeqCst), 0);
+
+    let resume = journal.resume(first.run_id().unwrap()).await.unwrap();
+    assert!(resume.replayed().await);
+    assert!(resume.recorded_models().unwrap().is_none());
+    let live = SharedBroker::new(FLASH, PRO);
+    assert!(
+        resume
+            .setup_deferred(Resolver::new(&live, false), Arc::new(FixedTimer))
+            .is_err()
+    );
+    let ready = resume.setup(live.clone(), Arc::new(FixedTimer)).unwrap();
+    assert_eq!(
+        roles(ready).run().await.unwrap().result.unwrap(),
+        format!("{PRO}:{FLASH}")
+    );
+    assert_eq!(live.selections.load(Ordering::SeqCst), 0);
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn a_resume_before_record_zero_keeps_the_saved_selection_even_with_only_a_stop() {
     for stop in [true, false] {
         let journal = Journal::open(Path::new(":memory:")).await.unwrap();
@@ -687,7 +765,10 @@ async fn a_resume_before_record_zero_keeps_the_saved_selection_even_with_only_a_
         let mut setup = first
             .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
             .unwrap();
-        setup.recorder = Arc::new(Interrupt(setup.recorder));
+        setup.recorder = Arc::new(Interrupt {
+            recorder: setup.recorder,
+            before_discovery: false,
+        });
         let harness = roles(setup);
         if stop {
             harness.control().stop_round();
@@ -703,6 +784,11 @@ async fn a_resume_before_record_zero_keeps_the_saved_selection_even_with_only_a_
 
         let resume = journal.resume(first.run_id().unwrap()).await.unwrap();
         assert_eq!(resume.replayed_prefix_len(), 0);
+        assert_eq!(resume.replaying(), stop);
+        assert!(resume.recorded_models().unwrap().is_some());
+        if !stop {
+            assert!(resume.replayed().await);
+        }
         let live = SharedBroker::new(FLASH, PRO);
         let resolver = Resolver::new(&live, false);
         let setup = resume
@@ -711,6 +797,7 @@ async fn a_resume_before_record_zero_keeps_the_saved_selection_even_with_only_a_
         assert_eq!(setup.stops.len(), usize::from(stop));
         assert!(resolver.lookups.lock().unwrap().is_empty());
         let report = roles(setup).run().await.unwrap();
+        assert!(resume.replayed().await);
         assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
         assert_eq!(live.selections.load(Ordering::SeqCst), 0);
         assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);

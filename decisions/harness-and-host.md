@@ -102,7 +102,7 @@ For a fresh run or a fork at record zero, `Launch.model` set to `None` keeps the
 
 On resume or a fork with a recorded prefix, `Session::setup` skips `model_selection()` and leaves both selection fields empty so the journal can distinguish the Host's explicit overrides from the current broker's defaults. At startup the journal rejects conflicting overrides and restores the saved choices. A resume uses the saved configuration even when the only recorded action was a stop before the first step.
 
-`session.setup_deferred(services, timer)?` restores the same choices and postpones broker lookup until a model round runs live. The services also prepare tools and renders unless the Host overrides those hooks. Deferred setup rejects a fresh run or a fork at record zero because discovery needs a ready broker.
+`session.setup_deferred(services, timer)?` requires `session.recorded_models()?` to return `Some`. It restores the saved catalog and roles and postpones broker lookup until a model round runs live. The services also prepare tools and renders unless the Host overrides those hooks. The journal saves the catalog before the first record, so a resume at record zero can have a snapshot. When interrupted before that save, the run keeps its requested choices but needs a ready broker for discovery, as do fresh runs and forks at record zero.
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
@@ -212,7 +212,7 @@ The Host chooses the endpoint, credentials and request limits when configuring t
 
 ### The Harness resolves the run's role map and catalog once before starting
 
-For a fresh run or zero-record fork, the Harness awaits `models()` until the broker answers or the Host cancels. It resolves `RunSetup.role_models` by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
+When the journal has yet to save a catalog or the run starts fresh, the Harness awaits `models()` until the broker answers or the Host cancels. It resolves `RunSetup.role_models` by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
 
 On restoration the Harness uses the saved catalog and role map instead of calling `models()`. It delivers recorded answers in order. Recorded rounds, stopped rounds and replay mismatches skip broker lookup and inference, so a fully recorded run can replay without model credentials.
 
@@ -374,7 +374,7 @@ A message leaves tool calls running. To cut a long tool call short, the Host sto
 
 `RunRecorder::record_stop` receives the record count, the position and kind of the stop check, and how many effects the stop reached. The loop waits for the note before dropping work. A stop during a file operation takes effect after that operation and its answer. The note matters even when the stop reached nothing, because an answer delivered too soon can change which work a later stop reaches.
 
-`Session::setup` restores these notes through `RunSetup::stops`. History replays inbox messages in order and holds later answers until the appropriate stop. The Host can wait for `session.replayed().await` to return `true` before sending new input. A different check or count can fail replay with `RecorderFailed` and reason `stops_differ`.
+`Session::setup` restores these notes through `RunSetup::stops`. History replays inbox messages in order and holds later answers until the appropriate stop. `session.replayed().await` returns `true` once all recorded entries and stops match and `false` on divergence. An empty prefix with no stops settles even before startup. A fully recorded run can settle without reaching live work. A different check or count can fail replay with `RecorderFailed` and reason `stops_differ`.
 
 ### A journal breakpoint ends the run at a safe prefix
 

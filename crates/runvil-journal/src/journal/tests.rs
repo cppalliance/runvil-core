@@ -298,6 +298,31 @@ async fn malformed_pairings_fail_before_creating_a_session() {
 }
 
 #[test]
+fn replay_rejects_malformed_choices_and_disagreement_with_the_snapshot() {
+    let mut saved = setup();
+    let id = json!({"server": "test", "name": "one"});
+    for (selected, roles) in [
+        (json!(["test", "one"]), json!({})),
+        (Value::Null, Value::Null),
+        (id.clone(), json!({})),
+        (Value::Null, json!({"strong": id})),
+    ] {
+        saved["config"]["selected_model"] = selected;
+        saved["config"]["role_models"] = roles;
+        assert!(matches!(
+            replay::validate_setup(1, Some(&saved), true),
+            Err(JournalError::Corrupt(_))
+        ));
+    }
+    saved["config"]["role_models"] = json!({});
+    saved["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("selected_model");
+    assert!(replay::validate_setup(1, Some(&saved), true).is_err());
+}
+
+#[test]
 fn a_nonempty_prefix_requires_a_complete_setup_and_the_original_model() {
     let mut saved = setup();
     replay::validate_setup(1, Some(&saved), true).unwrap();

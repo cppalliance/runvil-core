@@ -47,13 +47,15 @@ For a Gateway, use `GatewayClient::new(endpoint, key)` or `GatewayClient::keyles
 
 Both clients take a `Duration` and a `NonZeroU64` in `with_request_limits`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. `RunSetup::streaming` receives live text and reasoning deltas with the local round. The Harness waits for `infer` to succeed before the Engine acts on any calls.
 
-The direct client lists one model, `broker.model_id()` in the example. The Gateway lists its catalog. To pick a Gateway model, call `setup.selected_model(ModelId::gateway(name)?)` with `runvil::model::ModelId`. An explicit `default` in `role_models` takes priority over `selected_model`. The Harness picks the first catalog entry only when both are omitted. An unknown ID fails the run.
+The direct client lists one model, `broker.model_id()` in the example. The Gateway lists its catalog. To pick a Gateway model, call `setup.selected_model(ModelId::gateway(name)?)` with `runvil::model::ModelId`. The Harness resolves each explicit `role_models` binding by exact ID. For `default` it uses the explicit binding first, then `selected_model`, then the first catalog entry. A missing ID fails the run only if the Harness looks it up. An explicit `default` makes the Harness skip the selected ID.
 
 ## Restore a run before opening connections
 
-Use `session.setup(broker.clone(), timer)?` when a broker is ready. A fresh run or a fork at record zero needs that broker for discovery. `Launch.model` selects a Gateway name. For direct inference leave it unset and use the broker's default or an exact ID on the setup.
+Use `session.setup(broker.clone(), timer)?` when a broker is ready. A fresh run or a fork at record zero takes the broker's selection and discovers its catalog. `Launch.model` replaces the selected ID with a Gateway name and preserves explicit roles. For direct inference leave it unset and use the broker's selection or an exact ID on the setup.
 
-For a resume (even before the first record) or a fork with a recorded prefix, the journal restores the saved roles and catalog. Both setup forms skip `model_selection()` and `models()`. To create the broker only when needed, give the session an `Arc` implementing `runvil::harness::LiveServices`:
+On resume the journal restores the requested choices and skips `model_selection()`. If the run stopped before the journal saved the catalog, supply a ready broker so the Harness can call `models()` again. This can happen before the first record.
+
+When `session.recorded_models()?` returns `Some`, both setup forms restore the catalog and roles and skip discovery. This includes forks with a recorded prefix and resumes after the snapshot was saved, even at record zero. To create the broker only when needed, give the session an `Arc` implementing `runvil::harness::LiveServices`:
 
 ```rust
 let setup = session.setup_deferred(services, timer)?;

@@ -80,7 +80,8 @@ pub(super) fn validate_setup(
             "run {run} did not finish setup"
         )));
     }
-    if !valid_config(saved)
+    let config = &saved["config"];
+    if !valid_config(config)
         || saved.get("agent").is_none()
         || ["plugins", "roster", "preludes", "tools"]
             .into_iter()
@@ -94,34 +95,27 @@ pub(super) fn validate_setup(
             "run {run} has incomplete configuration or Pack metadata"
         )));
     }
-    history_codec::decode_models(&saved["models"])
+    let models = history_codec::decode_models(&saved["models"])
         // lint-allow(flattened-error): an unreadable snapshot is a corrupt journal row
         .map_err(|error| JournalError::Corrupt(format!("invalid models for run {run}: {error}")))?;
+    let selection = history_codec::decode_selection(config)
+        // lint-allow(flattened-error): keep the selection failure with the corrupt run's id
+        .map_err(|error| {
+            JournalError::Corrupt(format!("invalid model selection for run {run}: {error}"))
+        })?;
+    if history_codec::checked_roles(&selection, Some(&models)).is_none() {
+        return Err(JournalError::Corrupt(format!(
+            "recorded roles disagree with the configuration for run {run}"
+        )));
+    }
     source_graph(run, saved)?;
     Ok(())
 }
 
 // Check the persisted shape before returning a session. Applying these
 // values and checking a Host's actual overrides belongs to Harness startup.
-fn valid_config(saved: &Value) -> bool {
-    let config = &saved["config"];
+fn valid_config(config: &Value) -> bool {
     let limits = &config["limits"];
-    let Some(selected) = config.get("selected_model") else {
-        return false;
-    };
-    let Some(mut roles) = config["role_models"].as_object().cloned() else {
-        return false;
-    };
-    let default = if selected.is_null() {
-        &saved["models"]["catalog"][0]["id"]
-    } else if selected["server"].is_string() && selected["name"].is_string() {
-        selected
-    } else {
-        return false;
-    };
-    if !default.is_null() {
-        roles.entry("default").or_insert_with(|| default.clone());
-    }
     let positive = |value: &Value| {
         value
             .as_u64()
@@ -133,7 +127,6 @@ fn valid_config(saved: &Value) -> bool {
         _ => false,
     };
     valid_files
-        && saved["models"]["roles"] == Value::Object(roles)
         && config["journal_version"].is_string()
         && ["has_user", "streaming", "resource_override"]
             .into_iter()

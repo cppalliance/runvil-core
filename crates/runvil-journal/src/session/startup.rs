@@ -6,14 +6,14 @@
 //! (`external`). `vfs_from`, when present, is the first record of the private
 //! volume after a change of backend.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::iter;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{MutexGuard, PoisonError};
 
 use runvil::effect::{EffectAnswer, VfsReceipt};
 use runvil::harness::{RecordKind, RunId, RunModels, make_recorder_error};
-use runvil::model::{ModelId, ModelInfo, ModelRole};
+use runvil::model::{ModelId, ModelRole};
 use runvil::vfs::{Origin, VfsRef};
 use runvil::{Error, Prompt, RunControl, RunSetup, Timestamp};
 use serde::Deserialize;
@@ -48,7 +48,9 @@ impl Session {
     }
 
     /// Returns the saved role assignments and ordered catalog for preflight.
-    /// A fresh run or a fork at record zero resolves its own models.
+    /// `Some` permits deferred setup, even before the first record.
+    /// A fresh run, a fork at record zero or a resume interrupted before
+    /// the snapshot was saved needs discovery with a ready broker.
     ///
     /// # Errors
     ///
@@ -348,20 +350,6 @@ struct Settings {
     limits: Limits,
     max_tool_calls_in_flight: NonZeroUsize,
     has_user: bool,
-    role_models: BTreeMap<ModelRole, Requested>,
-    selected_model: Option<Requested>,
-}
-
-#[derive(Deserialize)]
-struct Requested {
-    server: String,
-    name: String,
-}
-
-impl Requested {
-    fn id(self) -> Result<ModelId, Error> {
-        ModelId::new(self.server, self.name).map_err(|_| incomplete())
-    }
 }
 
 fn restore_config(
@@ -369,37 +357,14 @@ fn restore_config(
     config: &Value,
     models: Option<&RunModels>,
 ) -> Result<(), Error> {
-    // A null selection means the Harness may pick the catalog's first
-    // model. Reject a missing field instead of guessing that intent.
-    if config.get("selected_model").is_none() {
-        return Err(incomplete());
-    }
     let saved = Settings::deserialize(config).map_err(|_| incomplete())?;
-    let selected = saved.selected_model.map(Requested::id).transpose()?;
-    let roles = saved
-        .role_models
-        .into_iter()
-        .map(|(role, model)| Ok((role, model.id()?)))
-        .collect::<Result<BTreeMap<_, _>, Error>>()?;
-    let mut effective = roles.clone();
-    let first = models.and_then(|(_, catalog)| catalog.models().first());
-    if let Some(default) = selected.as_ref().or_else(|| first.map(ModelInfo::id)) {
-        effective
-            .entry(ModelRole::Default)
-            .or_insert_with(|| default.clone());
-    }
-    if let Some((recorded, _)) = models
-        && (effective.len() != recorded.len()
-            || recorded
-                .iter()
-                .any(|(role, info)| effective.get(role) != Some(info.id())))
-    {
-        return Err(make_recorder_error(
-            "recorded role assignments disagree with the startup configuration",
-        ));
-    }
+    let selection = history_codec::decode_selection(config)?;
+    let effective = history_codec::checked_roles(&selection, models).ok_or_else(|| {
+        make_recorder_error("recorded role assignments disagree with the startup configuration")
+    })?;
     if setup.selected_model.as_ref().is_some_and(|id| {
-        Some(id) != selected.as_ref() && Some(id) != effective.get(&ModelRole::Default)
+        Some(id) != selection.selected_model.as_ref()
+            && Some(id) != effective.get(&ModelRole::Default)
     }) || setup
         .role_models
         .iter()
@@ -409,8 +374,8 @@ fn restore_config(
             "model or role override conflicts with the recorded run",
         ));
     }
-    setup.selected_model = selected;
-    setup.role_models = roles;
+    setup.selected_model = selection.selected_model;
+    setup.role_models = selection.role_models;
     setup.limits.max_tool_iterations = saved.limits.max_tool_iterations;
     setup.limits.tool_iterations_ceiling = saved.limits.tool_iterations_ceiling;
     setup.limits.max_concurrency = saved.limits.max_concurrency;
@@ -423,6 +388,7 @@ fn restore_config(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -431,7 +397,7 @@ mod tests {
     use runvil::harness::{
         FindTextPrompt, HostResources, MemoryRecorder, OfflineBroker, PromptSet, Record, Timer,
     };
-    use runvil::model::ModelCatalog;
+    use runvil::model::{ModelCatalog, ModelInfo};
     use runvil::packs::PackId;
     use runvil::plugin::{Pack, PackInfo, ToolContext};
     use runvil::vfs::{VfsError, VfsOp, VfsOutcome};
@@ -724,6 +690,21 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         assert!(restore_config(&mut setup(), &saved, Some(&reordered)).is_err());
         saved["limits"]["lua_memory_bytes"] = json!(0);
         assert!(restore_config(&mut setup(), &saved, Some(&models)).is_err());
+    }
+
+    #[test]
+    fn invalid_selection_preserves_the_model_identity_error() {
+        let invalid = json!({"server": "local", "name": ""});
+        for (selected, roles) in [
+            (invalid.clone(), json!({})),
+            (Value::Null, json!({"strong": invalid})),
+        ] {
+            let mut saved = config(&setup());
+            saved["selected_model"] = selected;
+            saved["role_models"] = roles;
+            let error = restore_config(&mut setup(), &saved, None).unwrap_err();
+            assert!(error.message.contains("invalid model id: name"), "{error}");
+        }
     }
 
     const ENTRY: &str = "\u{feff}---\r\nname: main\r\ndescription: Main\r\nrunvil: 0\r\nprompts: [leaf]\r\n---\r\n\r\n## Only\r\n\r\nDone.  \r\n";

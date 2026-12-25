@@ -24,7 +24,7 @@ mod models;
 mod tests;
 
 use models::{Identity, Model};
-pub(crate) use models::{decode_models, encode_models};
+pub(crate) use models::{checked_roles, decode_models, decode_selection, encode_models};
 
 #[derive(Serialize)]
 struct Binding<'a> {

@@ -59,7 +59,8 @@ impl Session {
     ///
     /// On resume or a fork with a prefix, setup skips the broker's selection
     /// and leaves both fields empty. At startup the journal checks overrides against
-    /// the saved choices and restores the original selection and roles.
+    /// the saved choices and restores the original selection and roles. If
+    /// interrupted before saving the catalog, the run lists models again.
     ///
     /// # Errors
     ///
@@ -84,13 +85,15 @@ impl Session {
         Ok(self.configure(setup))
     }
 
-    /// Restore saved models and resolve a broker only for live inference.
+    /// Use when [`Self::recorded_models`] returns `Some`. Restore saved
+    /// models and resolve a broker only for live inference.
     /// The same services prepare live tools and renders.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] if the saved catalog is missing or invalid. For
-    /// fresh discovery, including a fork at record zero, use [`Self::setup`].
+    /// discovery, including a resume interrupted before the snapshot was
+    /// saved, use [`Self::setup`].
     pub fn setup_deferred(
         &self,
         services: Arc<dyn LiveServices>,
@@ -170,13 +173,16 @@ impl Session {
         self.shared.state().run.map(RunId::from_raw)
     }
 
-    /// Reports whether replay of stored records is still in progress.
+    /// Reports whether replay of recorded entries and stops is still in progress.
     #[must_use]
     pub fn replaying(&self) -> bool {
         !self.shared.progress.borrow().settled()
     }
 
-    /// Waits until replay settles and returns whether the run reached live execution.
+    /// Returns `true` once all recorded entries and stops have been replayed,
+    /// or `false` on divergence. An empty prefix with no stops settles
+    /// immediately, even before the Harness starts. A fully recorded run
+    /// can also settle without performing any live work.
     pub async fn replayed(&self) -> bool {
         self.shared.replayed().await
     }
