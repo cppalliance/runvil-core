@@ -207,10 +207,10 @@ fn pending_prose<'a>(
 
 /// Splits a section into alternating exact `lua` fences and prose segments and
 /// compiles them directly into [`Block`]s.
-pub(crate) fn compile_section_blocks(
+pub(crate) fn compile_section_blocks<L: AsRef<str>>(
     body: &PromptBody<'_>,
     content: &str,
-    location: &str,
+    location: impl FnOnce() -> L,
     content_abs_line: u32,
 ) -> Result<Vec<Block>> {
     let sec_start = content
@@ -235,6 +235,9 @@ pub(crate) fn compile_section_blocks(
         }]);
     }
 
+    // Only Lua blocks need the diagnostic label. Resolving it can scan every heading.
+    let location = location();
+    let location = location.as_ref();
     let leading_start = content.len() - trim_leading_blank_lines(content).len();
     let mut blocks = Vec::with_capacity(openings.len() * 2 + 1);
     let mut pos = 0usize;

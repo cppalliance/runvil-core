@@ -19,6 +19,9 @@ trusted translation. Tests supply evidence for the examples they run.
 | [tasks-chain-end.rs](../crates-engine/runvil-runtime/src/execute/tests/tasks-chain-end.rs) | Verifies that a failed owner still abandons both running children with the original failure reason. |
 | [admission.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) | Plans resumptions and new tasks under ancestor limits. Six methods are extracted. The ancestor scan still uses a handwritten model. |
 | [parallel_tool_calls-withdrawn.rs](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs) | Extends a cancellation regression test. Answers two of three IDs out of order, checks for an empty pending step, then answers the last and checks the result. |
+| [sections.rs](../crates-engine/runvil-prompt/src/sections.rs) | Supplies the label only if Lua needs it. Repeated titles anywhere in the document require the heading line. |
+| [fence.rs](../crates-engine/runvil-prompt/src/fence.rs) | Splits prose and Lua blocks. Prose skips label construction. A Lua section requests a single shared diagnostic label. |
+| [section_fences.rs](../crates-engine/runvil-prompt/src/tests/section_fences.rs) | Fails if a prose section requests its label and keeps the malformed-fence regression. |
 | [selector.rs](../crates-engine/runvil-markdown/src/selector.rs) | Converts a signed match number to a zero-based position. Checks signed selection, ambiguity and diagnostic call counts. |
 | [traits.rs](../crates-engine/runvil-vfs/src/traits.rs) | Defines `copy_range`, used by the default range reader. The proof covers byte selection after data is available. |
 | [memory.rs](../crates-engine/runvil-vfs/src/memory.rs) | The memory backend calls `copy_range`. The extracted copy path checks the destination before cloning. Validation and map internals remain assumptions. |
@@ -196,6 +199,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Location.lean](Runvil/crates-engine/runvil-prompt/src/Location.lean) | **Mixed.** Prose skips the location scan and format. A Lua section formats once, including its line exactly when the title occurs at least twice. Counts title comparisons for distinct headings. |
+| [extract_location.py](Runvil/crates-engine/runvil-prompt/src/extract_location.py) | **Adapter.** Extracts the heading comparison and second-match lookup. Checks the lazy Rust call sites and observes formatting arguments, excluding literal text. |
 | [Frontmatter.lean](Runvil/crates-engine/runvil-prompt/src/Frontmatter.lean) | **Extracted.** Accepts exactly the lists of nonempty, distinct prompt names. The first empty or repeated name determines the refusal, regardless of later entries. |
 | [extract_frontmatter.py](Runvil/crates-engine/runvil-prompt/src/extract_frontmatter.py) | **Adapter.** Extracts the validation loop and models the set of names and diagnostic arguments. YAML decoding and linked-file resolution remain separate. |
 

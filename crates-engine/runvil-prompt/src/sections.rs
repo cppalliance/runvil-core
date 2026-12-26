@@ -267,7 +267,7 @@ impl<'a> SectionWalker<'a> {
         let blocks = fence::compile_section_blocks(
             &self.body,
             content,
-            PREAMBLE_LOCATION,
+            || PREAMBLE_LOCATION,
             content_abs_line,
         )?;
         if !blocks.iter().any(|block| matches!(block, Block::Lua(_))) {
@@ -299,10 +299,13 @@ impl<'a> SectionWalker<'a> {
             self.check_non_empty_heading(h)?;
             let name = h.title.as_str();
             let heading_abs_line = line_add(self.body.frontmatter_lines, h.body_line)?;
-            let location = self.section_location(name, heading_abs_line);
             let content_abs_line = line_add(self.body.frontmatter_lines, h.content_body_line)?;
-            let blocks =
-                fence::compile_section_blocks(&self.body, h.content, &location, content_abs_line)?;
+            let blocks = fence::compile_section_blocks(
+                &self.body,
+                h.content,
+                || self.section_location(name, heading_abs_line),
+                content_abs_line,
+            )?;
             self.pos += 1;
             let children = self.build_sections(level)?;
             self.check_unique_sibling(&sibling_lines, name, h, heading_abs_line)?;

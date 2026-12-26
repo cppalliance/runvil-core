@@ -1,5 +1,16 @@
 # Engine verification findings
 
+## Fixed — unused labels for prose sections
+
+[Section parsing](../crates-engine/runvil-prompt/src/sections.rs) scanned headings and allocated a Lua
+diagnostic label even for pure prose. [The location proof](Runvil/crates-engine/runvil-prompt/src/Location.lean)
+now counts no such work for prose. With n distinct headings and k sections
+containing Lua, the label search performs k × n comparisons and k formats.
+This remains quadratic when every heading needs a label. The count excludes
+sibling checks, line offsets and the Lua compiler. In matched debug builds,
+parsing 1,000 prose sections with distinct 13-byte titles went from 6,110
+allocation requests to 4,110. This counts reallocation as a new request.
+
 ## Fixed — unused live-task IDs during cleanup
 
 [Task settlement](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) built a second vector of child

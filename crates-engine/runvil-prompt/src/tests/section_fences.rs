@@ -176,6 +176,27 @@ fn closer_and_lookalike_errors_report_the_offending_line() {
 }
 
 #[test]
+fn prose_skips_the_lua_diagnostic_label() {
+    let shared: std::sync::Arc<str> = std::sync::Arc::from("Only prose.");
+    let body = crate::sections::PromptBody {
+        shared: &shared,
+        frontmatter_lines: 9,
+        file: "prompt",
+        lua_openings: Vec::new(),
+        rules: Vec::new(),
+        preamble_start: 0,
+    };
+    let blocks = crate::fence::compile_section_blocks(
+        &body,
+        &shared,
+        || -> &str { panic!("a prose section requested its Lua label") },
+        10,
+    )
+    .expect("a prose section compiles");
+    assert!(matches!(blocks.as_slice(), [crate::Block::Prose { .. }]));
+}
+
+#[test]
 fn a_fence_split_that_disagrees_with_the_markdown_parser_is_an_internal_error() {
     // The parse refuses the four-backtick closing line before any split, so
     // only a direct split can reach the disagreement.
@@ -189,7 +210,7 @@ fn a_fence_split_that_disagrees_with_the_markdown_parser_is_an_internal_error() 
         rules: Vec::new(),
         preamble_start: 0,
     };
-    let Err(error) = crate::fence::compile_section_blocks(&body, &shared, "S", 10) else {
+    let Err(error) = crate::fence::compile_section_blocks(&body, &shared, || "S", 10) else {
         panic!("required a split failure, actual a split of {shared:?}");
     };
     assert_eq!(error.code, ErrorCode::Internal, "{error:?}");
