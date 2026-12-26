@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use runvil_providers::Endpoint;
 use runvil_types::{Error, SecretString};
@@ -205,12 +205,19 @@ impl KeyBackend for Memory {
     }
 }
 
-/// A credential store. Clones share the same backends.
+/// A credential store. Clones share the same backends and write lock.
+///
+/// Mutations through clones of one `KeyStore` run one at a time, from the
+/// first lookup through validation, writing, and cleanup. Independently opened
+/// stores and separate processes need their own coordination.
 #[derive(Clone)]
 pub struct KeyStore {
     kind: StorageKind,
     primary: Arc<dyn KeyBackend>,
     fallback: Option<Arc<Vault>>,
+    // Serializes read-modify-write sequences across clones, including key
+    // writes because `Vault` rewrites one file for all accounts.
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl fmt::Debug for KeyStore {
@@ -237,6 +244,7 @@ impl KeyStore {
             kind,
             primary: Arc::new(native),
             fallback: Some(Arc::new(Vault::new(dir))),
+            write_lock: Arc::default(),
         }
     }
 
@@ -247,6 +255,7 @@ impl KeyStore {
             kind: StorageKind::EncryptedVault,
             primary: Arc::new(Vault::new(dir)),
             fallback: None,
+            write_lock: Arc::default(),
         }
     }
 
@@ -257,6 +266,7 @@ impl KeyStore {
             kind: StorageKind::Memory,
             primary: Arc::new(Memory::default()),
             fallback: None,
+            write_lock: Arc::default(),
         }
     }
 
@@ -267,7 +277,14 @@ impl KeyStore {
             kind: StorageKind::Custom,
             primary: backend,
             fallback: None,
+            write_lock: Arc::default(),
         }
+    }
+
+    fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns the primary storage kind.
@@ -306,6 +323,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error for an unknown provider, invalid key or storage failure.
     pub fn set(&self, provider_or_env: &str, raw_secret: &str) -> Result<StorageKind, Error> {
+        let _guard = self.lock_writes();
         let (entry, _) = self.lookup_provider(provider_or_env)?;
         let secret = validate_secret(raw_secret)?;
         if entry.kind == ProviderKind::Asset {
@@ -325,6 +343,7 @@ impl KeyStore {
     /// When a fallback is configured, both stores are tried before reporting
     /// a removal failure. The custom endpoint definition stays available for retry.
     pub fn remove(&self, provider_or_env: &str) -> Result<bool, Error> {
+        let _guard = self.lock_writes();
         let (entry, custom) = self.lookup_provider(provider_or_env)?;
         let removed = self.delete(&entry.key_env)?;
         if custom {
@@ -342,6 +361,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error on lookup, URL validation or storage failure.
     pub fn set_base_url(&self, provider_or_env: &str, raw_url: Option<&str>) -> Result<(), Error> {
+        let _guard = self.lock_writes();
         let (entry, custom) = self.lookup_provider(provider_or_env)?;
         let url = raw_url
             .map(str::trim)
@@ -377,6 +397,7 @@ impl KeyStore {
         dialect: CustomDialect,
         api_key: Option<&str>,
     ) -> Result<ProviderEntry, Error> {
+        let _guard = self.lock_writes();
         let endpoint = build_custom_endpoint(id, display_name, base_url, dialect)?;
         let key = api_key
             .filter(|value| !value.trim().is_empty())
@@ -422,6 +443,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error if either backend fails to remove its settings.
     pub fn reset_settings(&self) -> Result<bool, Error> {
+        let _guard = self.lock_writes();
         self.delete(CONFIG_ACCOUNT)
     }
 
@@ -438,6 +460,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error for an invalid role, slug or storage failure.
     pub fn set_role(&self, role: &str, model_slug: Option<&str>) -> Result<(), Error> {
+        let _guard = self.lock_writes();
         let role = validate_role_name(role)?;
         let mut cfg = self.load_config()?;
         if let Some(slug) = model_slug.map(model_name).transpose()?.flatten() {
@@ -453,6 +476,7 @@ impl KeyStore {
     /// # Errors
     /// Returns an error for an invalid role, slug or storage failure.
     pub fn replace_roles(&self, updates: &BTreeMap<String, String>) -> Result<(), Error> {
+        let _guard = self.lock_writes();
         let mut cfg = self.load_config()?;
         cfg.roles.clear();
         for (role, name) in updates {
@@ -772,8 +796,9 @@ impl KeyStore {
     }
 
     fn save_config(&self, cfg: &StoredConfig) -> Result<(), Error> {
+        // Callers already hold `write_lock`; delete directly to avoid re-locking.
         if cfg.is_empty() {
-            self.reset_settings()?;
+            self.delete(CONFIG_ACCOUNT)?;
         } else {
             self.write(CONFIG_ACCOUNT, &encode_config(cfg)?)?;
         }
@@ -1192,6 +1217,7 @@ mod tests {
             primary: Arc::new(Vault::new(blocked)),
             kind: StorageKind::EncryptedVault,
             fallback: Some(Arc::clone(&vault)),
+            write_lock: Arc::default(),
         };
         assert!(store.read("account").is_err());
         vault.set_bytes("account", b"test")?;
@@ -1215,6 +1241,7 @@ mod tests {
             primary: primary.clone(),
             kind: StorageKind::WindowsCredentialManager,
             fallback: Some(Arc::clone(&fallback)),
+            write_lock: Arc::default(),
         };
         let account = "GEMINI_API_KEY";
         let primary_file = dir.path().join("primary/credentials.vault.toml");
@@ -1261,6 +1288,7 @@ mod tests {
             primary: Arc::new(Memory::default()),
             kind: StorageKind::WindowsCredentialManager,
             fallback: Some(Arc::clone(&vault)),
+            write_lock: Arc::default(),
         };
         let mut blob = vec![1; WINCRED_BLOB_CAP];
         assert_eq!(store.write(CONFIG_ACCOUNT, &blob)?, store.kind);

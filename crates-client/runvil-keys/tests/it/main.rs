@@ -582,3 +582,135 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
     assert!(!dir.path().join("endpoints.toml").exists());
     Ok(())
 }
+
+struct PausedReadBackend {
+    inner: TestBackend,
+    pause_first_config_read: AtomicBool,
+    first_read_entered: std::sync::mpsc::SyncSender<()>,
+    release_first_read: Mutex<std::sync::mpsc::Receiver<()>>,
+    config_reads: AtomicUsize,
+}
+
+impl KeyBackend for PausedReadBackend {
+    fn get_bytes(&self, account: &str) -> Result<Option<Vec<u8>>, Error> {
+        if account == "config" {
+            self.config_reads.fetch_add(1, Ordering::SeqCst);
+            if self.pause_first_config_read.swap(false, Ordering::SeqCst) {
+                let _ = self.first_read_entered.send(());
+                let _ = self
+                    .release_first_read
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv_timeout(std::time::Duration::from_secs(5));
+            }
+        }
+        self.inner.get_bytes(account)
+    }
+
+    fn set_bytes(&self, account: &str, value: &[u8]) -> Result<(), Error> {
+        self.inner.set_bytes(account, value)
+    }
+
+    fn remove(&self, account: &str) -> Result<bool, Error> {
+        self.inner.remove(account)
+    }
+}
+
+#[test]
+fn concurrent_clone_edits_preserve_both_changes_and_recover_from_failure() -> Result<(), Error> {
+    let run_pair = |first: fn(&KeyStore) -> Result<(), Error>,
+                    second: fn(&KeyStore) -> Result<(), Error>|
+     -> Result<KeyStore, Error> {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let backend = Arc::new(PausedReadBackend {
+            inner: TestBackend::default(),
+            pause_first_config_read: AtomicBool::new(true),
+            first_read_entered: entered_tx,
+            release_first_read: Mutex::new(release_rx),
+            config_reads: AtomicUsize::new(0),
+        });
+        let store = KeyStore::with_backend(Arc::clone(&backend) as Arc<dyn KeyBackend>);
+        let s1 = store.clone();
+        let s2 = store.clone();
+        let t1 = std::thread::spawn(move || first(&s1));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("first edit reads config");
+        let t2 = std::thread::spawn(move || second(&s2));
+        // With the shared lock held by t1, t2 must wait before reading config.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let reads_before_release = backend.config_reads.load(Ordering::SeqCst);
+        let _ = release_tx.send(());
+        t1.join().expect("first thread")?;
+        t2.join().expect("second thread")?;
+        assert_eq!(reads_before_release, 1);
+        Ok(store)
+    };
+
+    // Two concurrent role edits both survive.
+    let roles_store = run_pair(
+        |s| s.set_role("fast", Some("gemini/flash")),
+        |s| s.set_role("strong", Some("gemini/pro")),
+    )?;
+    assert_eq!(
+        roles_store.roles()?,
+        BTreeMap::from([
+            ("fast".into(), "gemini/flash".into()),
+            ("strong".into(), "gemini/pro".into()),
+        ])
+    );
+
+    // Concurrent URL override and role edit both survive.
+    let mixed_store = run_pair(
+        |s| s.set_base_url("gemini", Some("https://proxy.test/v1beta")),
+        |s| s.set_role("fast", Some("gemini/flash")),
+    )?;
+    assert_eq!(mixed_store.roles()?["fast"], "gemini/flash");
+    let (gemini, _) = mixed_store.lookup_provider("gemini")?;
+    assert_eq!(
+        mixed_store.effective_base_url(&gemini)?,
+        "https://proxy.test/v1beta"
+    );
+
+    // Clearing the last setting takes the lock only once (no deadlock).
+    mixed_store.set_role("fast", None)?;
+    mixed_store.set_base_url("gemini", None)?;
+    assert!(mixed_store.roles()?.is_empty());
+
+    // A failed write releases the lock so a subsequent edit proceeds.
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    backend.fail_next_write.store(true, Ordering::Relaxed);
+    assert!(store.set_role("fast", Some("gemini/flash")).is_err());
+    store.set_role("strong", Some("gemini/pro"))?;
+    assert_eq!(store.roles()?["strong"], "gemini/pro");
+    Ok(())
+}
+
+#[test]
+fn concurrent_vault_key_and_settings_writes_preserve_all_entries() -> Result<(), Error> {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("concurrent_vault-{}-0", std::process::id()))
+        .rand_bytes(0)
+        .tempdir()
+        .expect("isolated vault directory");
+    let store = KeyStore::open_vault_only(dir.path().to_owned());
+    let s1 = store.clone();
+    let s2 = store.clone();
+    let s3 = store.clone();
+    let t1 = std::thread::spawn(move || s1.set("gemini", "gem-key"));
+    let t2 = std::thread::spawn(move || s2.set("openai", "oai-key"));
+    let t3 = std::thread::spawn(move || s3.set_role("fast", Some("gemini/flash")));
+    t1.join().expect("t1")?;
+    t2.join().expect("t2")?;
+    t3.join().expect("t3")?;
+    drop(store);
+
+    let reopened = KeyStore::open_vault_only(dir.path().to_owned());
+    let resolved = reopened.resolve_for_run_with_env(true, |_| None)?;
+    assert_eq!(key(endpoint(&resolved, "gemini")), Some("gem-key"));
+    assert_eq!(key(endpoint(&resolved, "openai")), Some("oai-key"));
+    assert_eq!(resolved.role_models["fast"], "gemini/flash");
+    Ok(())
+}
