@@ -632,9 +632,11 @@ async fn fetch_models_reports_http_rejections_immediately_without_reading_body()
                     let head = format!(
                         "HTTP/1.1 {status} Rejected\r\nContent-Length: 64\r\nConnection: close\r\n\r\n"
                     );
-                    let _ = stream.write_all(head.as_bytes()).await;
-                    let _ = stream.flush().await;
-                    time::sleep(Duration::from_secs(30)).await;
+                    if stream.write_all(head.as_bytes()).await.is_ok()
+                        && stream.flush().await.is_ok()
+                    {
+                        time::sleep(Duration::from_secs(30)).await;
+                    }
                 });
             }
         });
