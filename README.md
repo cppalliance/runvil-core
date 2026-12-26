@@ -11,15 +11,18 @@ For a model call on its own, use `runvil-client`. `DirectClient` accepts `Infere
 
 For Lua, start with [models](docs/engine/models.md). The bundled prompts demonstrate [one review at the highest supported effort](prompts/review-effort.md), [selective fallback](prompts/review-portable.md) and [a native thinking budget followed by a reset](prompts/budgeted-draft.md).
 
+For local dictation and transcription, use [runvil-speech](crates-speech/README.md). An application can link it independently and pass text to a prompt or editor. The [batch](crates-speech/runvil-speech/examples/batch.rs) and [live](crates-speech/runvil-speech/examples/live.rs) examples take a speech cache directory and a recording.
+
 ## Crates
 
-The workspace is grouped into four flat top-level directories with directory-scoped guardrails:
+The workspace is grouped into five flat top-level directories with directory-scoped guardrails:
 
 | Directory / Crate | What it is |
 |---|---|
 | `crates-engine/` (`runvil-engine`, `runvil-plugin`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-vfs`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine` and `runvil-plugin`. |
 | `crates-harness/` (`runvil`, `harness-runner`, `harness-plugin-loader`, `harness-test-plugin`) | Runtime-agnostic Harness crates (zero normal `tokio`). Outside crates import only `runvil`, the single facade crate a Host depends on. |
 | `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | `DirectClient` for Anthropic, Google Gemini and OpenAI-compatible endpoints, `Broker` for configured models and roles, and `TokioTimer`. |
+| `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
 | `crates/` (`runvil-types`, `runvil-journal`, `plugin-mcp`, `plugin-lexical`, `build-xtask`) | Shared universal `Error` / model / broker vocabulary (`runvil-types`), the SQLite run journal (`runvil-journal`), the built-in MCP client Plugin (`plugin-mcp`), the `lexical` native-prelude Plugin (`plugin-lexical`), and workspace structural checks (`build-xtask`). |
 
 ## Using it from a Host

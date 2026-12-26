@@ -1,0 +1,33 @@
+[package]
+name = "runvil-speech"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+hound.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+speech-assets.workspace = true
+speech-engine.workspace = true
+speech-whisper.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[features]
+test-fixtures = ["dep:serde", "dep:serde_json", "speech-engine/test-fixtures"]
+
+[dev-dependencies]
+base64.workspace = true
+futures-util.workspace = true
+runvil-speech = { path = ".", features = ["test-fixtures"] }
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = "0.3"
+
+[lints]
+workspace = true

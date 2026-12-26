@@ -1,7 +1,5 @@
 //! Product-boundary check: the dependency matrix between product
-//! families, their public crates, and the four flat top-level family
-//! directories (`crates-engine/`, `crates-harness/`, `crates-client/`, and
-//! `crates/`).
+//! families, their public crates, and the flat top-level family directories.
 //!
 //! Every workspace crate is classified by its top-level directory (and package
 //! prefix under `crates/`) into a product family, and its dependencies are
@@ -16,6 +14,8 @@
 //!   `crates-harness/*` only through `runvil`.
 //! - Client crates (`crates-client/*`) may depend on `crates-client/*`,
 //!   `runvil-types`, `runvil`, and `runvil-engine` (in `[dev-dependencies]`).
+//! - Speech crates use their own family and outside libraries. They have
+//!   one entry point, `runvil-speech`, for independent applications.
 //! - `crates/runvil-types` is the shared leaf vocabulary and may depend on no
 //!   workspace crate.
 //! - `plugin-*` crates may depend only on `runvil-plugin`, `runvil-types`,
@@ -26,9 +26,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The four top-level directories holding workspace crates.
-pub(crate) const WORKSPACE_CRATE_DIRS: [&str; 4] =
-    ["crates", "crates-engine", "crates-harness", "crates-client"];
+/// The top-level directories holding workspace crates.
+pub(crate) const WORKSPACE_CRATE_DIRS: [&str; 5] = [
+    "crates",
+    "crates-engine",
+    "crates-harness",
+    "crates-client",
+    "crates-speech",
+];
 
 /// Normal and build dependency tables.
 const NON_DEV_DEP_KINDS: [&str; 2] = ["dependencies", "build-dependencies"];
@@ -41,6 +46,7 @@ enum Family {
     Engine,
     Harness,
     Client,
+    Speech,
     Shared,
     Plugin,
     Build,
@@ -58,6 +64,7 @@ fn family(dir: &Path, package: &str) -> Family {
         Some("crates-engine") => Family::Engine,
         Some("crates-harness") => Family::Harness,
         Some("crates-client") => Family::Client,
+        Some("crates-speech") => Family::Speech,
         _ if package == "runvil-types" => Family::Shared,
         _ if package.starts_with("plugin-") => Family::Plugin,
         _ if package.starts_with("build-") => Family::Build,
@@ -92,6 +99,13 @@ pub(crate) fn product_boundary_violations(root: &Path) -> Vec<String> {
     let CrateWalk { crates, .. } = workspace_crates(root);
     let mut violations = Vec::new();
     for package in &crates {
+        if family(&package.dir, &package.package) == Family::Speech {
+            for dep in package.deps.iter().chain(&package.dev_deps) {
+                if dep.starts_with("gateway-") || dep == "runvil-gateway" {
+                    violations.push(format!("{} depends on Gateway via {dep}", package.package));
+                }
+            }
+        }
         for dep_name in &package.deps {
             let Some(dep) = crates.iter().find(|krate| &krate.package == dep_name) else {
                 continue;
@@ -133,6 +147,18 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
     }
     let from = family(&package.dir, &package.package);
     let to = family(&dep.dir, &dep.package);
+
+    if from == Family::Speech && to != Family::Speech {
+        return Some("speech crates must be independently consumable".to_owned());
+    }
+    if to == Family::Speech && from != Family::Speech {
+        if matches!(from, Family::Engine | Family::Harness | Family::Client) {
+            return Some("speech belongs in the application".to_owned());
+        }
+        if dep.package != "runvil-speech" {
+            return Some("outside crates may use only the runvil-speech facade".to_owned());
+        }
+    }
 
     if from == Family::Shared {
         return Some(
@@ -211,7 +237,7 @@ fn plugin_breach(from: Family, to: Family, dep: &CrateInfo, is_dev: bool) -> Opt
     }
 }
 
-/// Walks all four top-level workspace crate directories and collects every
+/// Walks the top-level workspace crate directories and collects every
 /// crate manifest.
 pub(crate) fn workspace_crates(root: &Path) -> CrateWalk {
     let mut walk = CrateWalk {

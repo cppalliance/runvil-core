@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates-engine/*", "crates-harness/*", "crates-client/*"]
+members = ["crates/*", "crates-engine/*", "crates-harness/*", "crates-client/*", "crates-speech/*"]
 
 [workspace.package]
 version = "0.3.0"
@@ -34,6 +34,14 @@ harness-plugin-loader = { path = "crates-harness/harness-plugin-loader" }
 runvil-providers = { path = "crates-client/runvil-providers" }
 runvil-client = { path = "crates-client/runvil-client" }
 harness-client = { path = "crates-client/harness-client" }
+speech-engine = { path = "crates-speech/speech-engine" }
+speech-whisper = { path = "crates-speech/speech-whisper" }
+speech-whisper-ffi = { path = "crates-speech/speech-whisper-ffi" }
+speech-assets = { path = "crates-speech/speech-assets" }
+hound = "3.5"
+zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2"] }
+tokio-util = { version = "0.7", default-features = false }
+base64 = "0.22"
 runvil-journal = { path = "crates/runvil-journal" }
 # Credential storage and dictionary-compressed settings.
 apple-native-keyring-store = { version = "1", features = ["keychain"] }

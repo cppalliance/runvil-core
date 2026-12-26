@@ -17,6 +17,40 @@ fn workspace_respects_the_product_boundary() {
 }
 
 #[test]
+fn speech_is_independent_in_both_directions() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+    write_crate_at(root, "crates-speech/speech-engine", "speech-engine", "");
+    write_crate_at(
+        root,
+        "crates-speech/runvil-speech",
+        "runvil-speech",
+        "[dependencies]\nspeech-engine.workspace = true\nrunvil-client.workspace = true\n\
+         [dev-dependencies]\nlegacy = { package = 'gateway-config', version = '1' }",
+    );
+    write_crate_at(
+        root,
+        "crates-client/runvil-client",
+        "runvil-client",
+        "[dependencies]\nrunvil-speech.workspace = true",
+    );
+    write_crate(
+        root,
+        "outside-tool",
+        "outside-tool",
+        "[dependencies]\nrunvil-speech.workspace = true\nspeech-engine.workspace = true",
+    );
+    let violations = product_boundary_violations(root);
+    assert_eq!(violations.len(), 4, "{violations:?}");
+    for message in ["gateway-config", "independently", "application", "facade"] {
+        assert!(
+            violations.iter().any(|v| v.contains(message)),
+            "{violations:?}"
+        );
+    }
+}
+
+#[test]
 fn outside_crate_may_depend_on_engine_only_through_public_crates() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate(

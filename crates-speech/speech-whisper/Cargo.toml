@@ -1,0 +1,27 @@
+[package]
+name = "speech-whisper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+speech-engine.workspace = true
+speech-whisper-ffi.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+speech-engine = { workspace = true, features = ["test-fixtures"] }
+hound.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[features]
+test-fixtures = ["speech-engine/test-fixtures"]
+
+[lints]
+workspace = true

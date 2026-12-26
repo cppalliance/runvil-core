@@ -1,0 +1,27 @@
+[package]
+name = "speech-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Select the workspace's decompressor for zip's deflate-flate2 feature.
+flate2.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-util = { workspace = true, features = ["rt"] }
+zip.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+futures-util.workspace = true
+
+[lints]
+workspace = true
