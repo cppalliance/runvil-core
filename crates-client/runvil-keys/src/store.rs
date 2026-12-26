@@ -1213,7 +1213,22 @@ impl KeyStore {
                     let explicit_loopback = (custom || url.is_some()) && base_url.is_loopback();
                     let is_configured = key.is_some() || explicit_loopback;
                     if scope == Resolution::Run || is_configured {
-                        let key = key.map(SecretString::new).transpose()?;
+                        let key = match key {
+                            Some(raw) => match validate_secret(&raw).and_then(SecretString::new) {
+                                Ok(secret) => Some(secret),
+                                Err(error) if scope == Resolution::ModelSources => {
+                                    out.provider_errors.insert(entry.id.clone(), error.clone());
+                                    out.model_sources.push(ModelSource {
+                                        entry: entry.clone(),
+                                        is_custom: custom,
+                                        state: ModelSourceState::Invalid(error),
+                                    });
+                                    return Ok(());
+                                }
+                                Err(error) => return Err(error),
+                            },
+                            None => None,
+                        };
                         let route = Endpoint::new(entry.id.clone(), provider, base_url, key)?;
                         if is_configured {
                             out.model_sources.push(ModelSource {

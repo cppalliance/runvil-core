@@ -1061,5 +1061,27 @@ fn model_sources_preserve_explicit_loopback_and_isolate_errors() -> Result<(), E
     // Non-model providers are rejected by model_endpoint.
     let brave = reopened.provider("brave")?;
     assert!(reopened.resolver().model_endpoint(&brave).is_err());
+
+    // An invalid model key stays attached to that provider in model_sources.
+    let bad_key = |name: &str| match name {
+        "ANTHROPIC_API_KEY" => Some("invalid\nprivate-marker".into()),
+        "OPENAI_API_KEY" => Some("oai-env".into()),
+        _ => None,
+    };
+    let sources = reopened
+        .resolver()
+        .with_environment(bad_key)
+        .model_sources()?;
+    match state_of(&sources, "anthropic") {
+        ModelSourceState::Invalid(err) => {
+            assert!(err.message.contains("control characters"));
+            assert!(!format!("{err:?} {err}").contains("private-marker"));
+        }
+        other => panic!("expected Invalid for bad key, got {other:?}"),
+    }
+    assert!(matches!(
+        state_of(&sources, "openai"),
+        ModelSourceState::Ready(_)
+    ));
     Ok(())
 }
