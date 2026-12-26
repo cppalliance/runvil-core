@@ -40,6 +40,7 @@ import Runvil.«crates-engine».«runvil-plugin».src.Registry
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Teardown
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Shutdown
 import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Transactions
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Staged
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -48,6 +49,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Inbox.Staged.transfer_cost, ``Inbox.Staged.keep_fifo,
+      ``Inbox.Staged.unread_after_teardown,
       ``Transactions.copy_transaction, ``Transactions.rename_transaction,
       ``Transactions.accepted_iff,
       ``Router.step_decides, ``Router.shutdown_limit,

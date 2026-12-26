@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — second message buffer during shutdown
+
+When a run ended without a main queue, [inbox handling](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs)
+moved each late message into a new deque. At the last push it held at least
+twice the batch length in string slots. The text bytes were never cloned.
+[The transfer proof](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Staged.lean) checks reuse of the staged
+buffer under Rust's vector-to-deque conversion contract. The pointer
+regression failed before the fix and passed afterward. An existing queue
+may still grow. The proof excludes tree nodes and allocator overhead.
+
 ## Fixed — repeated replay keys at the per-task limit
 
 The original emitter saturated its 32-bit counter. In a release build,

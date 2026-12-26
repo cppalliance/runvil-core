@@ -87,8 +87,15 @@ impl Inboxes {
     /// A decided run cannot wake a reader. Return any staged messages
     /// after the messages the reader already left behind.
     pub(super) fn keep_undelivered(&mut self) {
-        for text in std::mem::take(&mut self.delivered) {
-            self.push(main_task(), text);
+        let texts = std::mem::take(&mut self.delivered);
+        if texts.is_empty() {
+            return;
+        }
+        let main = main_task();
+        if let Some(queue) = self.queues.get_mut(main) {
+            queue.extend(texts);
+        } else {
+            self.queues.insert(main.clone(), VecDeque::from(texts));
         }
     }
 
@@ -286,5 +293,29 @@ impl Scheduler {
             return self.dispatch_chat(id, list, binding, frozen);
         }
         self.answer_inline(id, Ok(Answer::Arrivals(arrived)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Inboxes, main_task};
+
+    #[test]
+    fn late_messages_reuse_the_staged_buffer_for_a_new_inbox() {
+        let mut inboxes = Inboxes::default();
+        inboxes.keep_undelivered();
+        assert!(inboxes.queues.is_empty());
+
+        inboxes.delivered.reserve(17);
+        inboxes.delivered.extend(["first".into(), "second".into()]);
+        let slots = inboxes.delivered.as_ptr();
+        inboxes.keep_undelivered();
+        assert!(inboxes.delivered.is_empty());
+        assert_eq!(inboxes.queues[main_task()].as_slices().0.as_ptr(), slots);
+
+        inboxes.delivered.push("third".into());
+        inboxes.keep_undelivered();
+        assert_eq!(inboxes.take_unread(), ["first", "second", "third"]);
+        assert!(inboxes.take_unread().is_empty());
     }
 }
