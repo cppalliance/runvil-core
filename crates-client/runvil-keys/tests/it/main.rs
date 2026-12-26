@@ -383,13 +383,15 @@ fn reset_damaged_settings_keeps_independent_accounts() -> Result<(), Error> {
     let backend = Arc::new(TestBackend::default());
     let store = KeyStore::with_backend(backend.clone());
     store.set("gemini", "synthetic-model")?;
-    let lab = store.upsert_custom_endpoint(
-        "lab",
-        "Lab",
-        "https://lab.test",
-        Dialect::OpenAi,
-        Some("synthetic-custom"),
-    )?;
+    let lab = store
+        .upsert_custom_endpoint(
+            "lab",
+            "Lab",
+            "https://lab.test",
+            Dialect::OpenAi,
+            Some("synthetic-custom"),
+        )?
+        .entry;
     backend.set_bytes("config", &[1, 0, 7])?;
     let err = store.set_role("strong", Some("lab/m")).unwrap_err();
     assert_eq!(err.facts[&ErrorFact::Reason], "config_decode");
@@ -420,13 +422,15 @@ fn removing_custom_definition_can_retry_after_key_deletion() -> Result<(), Error
     let backend = Arc::new(TestBackend::default());
     let store = KeyStore::with_backend(backend.clone());
     store.set_role("strong", Some("gemini/m"))?;
-    let lab = store.upsert_custom_endpoint(
-        "lab",
-        "Lab",
-        "https://lab.test",
-        Dialect::OpenAi,
-        Some("synthetic-custom"),
-    )?;
+    let lab = store
+        .upsert_custom_endpoint(
+            "lab",
+            "Lab",
+            "https://lab.test",
+            Dialect::OpenAi,
+            Some("synthetic-custom"),
+        )?
+        .entry;
     for clear in [None, Some(" ")] {
         store.set_base_url("lab", clear)?;
         assert_eq!(store.lookup_provider("lab")?.0, lab);
@@ -526,6 +530,53 @@ fn a_failed_save_can_be_cleared_and_reapplied() -> Result<(), Error> {
     Ok(())
 }
 
+struct FailAccountWrite {
+    inner: TestBackend,
+    fail_account: String,
+}
+
+impl KeyBackend for FailAccountWrite {
+    fn get_bytes(&self, account: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.inner.get_bytes(account)
+    }
+
+    fn set_bytes(&self, account: &str, value: &[u8]) -> Result<(), Error> {
+        if account == self.fail_account {
+            return Err(Error::setup("test_write", "key write refused"));
+        }
+        self.inner.set_bytes(account, value)
+    }
+
+    fn remove(&self, account: &str) -> Result<bool, Error> {
+        self.inner.remove(account)
+    }
+}
+
+#[test]
+fn upsert_reports_definition_saved_when_key_write_fails() -> Result<(), Error> {
+    let backend = Arc::new(FailAccountWrite {
+        inner: TestBackend::default(),
+        fail_account: "RUNVIL_CUSTOM_LAB_API_KEY".into(),
+    });
+    let store = KeyStore::with_backend(backend);
+    let err = store
+        .upsert_custom_endpoint(
+            "lab",
+            "Lab",
+            "https://lab.test/v1",
+            CustomDialect::OpenAi,
+            Some("synthetic-key"),
+        )
+        .unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "endpoint_saved_key_failed");
+    assert!(err.message.contains("retry saving the API key"));
+    // Reopening confirms the definition was saved while the key was absent.
+    let (entry, custom) = store.lookup_provider("lab")?;
+    assert!(custom);
+    assert!(store.resolve_entry(&entry)?.is_none());
+    Ok(())
+}
+
 #[test]
 fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
     let dir = tempfile::Builder::new()
@@ -618,8 +669,8 @@ impl KeyBackend for PausedReadBackend {
 
 #[test]
 fn concurrent_clone_edits_preserve_both_changes_and_recover_from_failure() -> Result<(), Error> {
-    let run_pair = |first: fn(&KeyStore) -> Result<(), Error>,
-                    second: fn(&KeyStore) -> Result<(), Error>|
+    let run_pair = |first: fn(&KeyStore) -> Result<Option<StorageKind>, Error>,
+                    second: fn(&KeyStore) -> Result<Option<StorageKind>, Error>|
      -> Result<KeyStore, Error> {
         let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
         let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);

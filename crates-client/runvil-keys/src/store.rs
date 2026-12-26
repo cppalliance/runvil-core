@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use runvil_providers::Endpoint;
-use runvil_types::{Error, SecretString};
+use runvil_types::{Error, ErrorFact, SecretString, with_fact};
 use serde::Serialize;
 
 use crate::assets::{AssetEndpoint, encode_token, parse_asset_root};
@@ -24,6 +24,10 @@ pub const CREDENTIALS_DIR_ENV: &str = "RUNVIL_CREDENTIALS_DIR";
 pub(crate) const CONFIG_ACCOUNT: &str = "config";
 
 /// Storage selected when opening a store or writing a credential.
+///
+/// For `EncryptedVault`, the label omits the directory because callers may
+/// select a custom vault path via [`KeyStore::open_vault_only`] or
+/// [`CREDENTIALS_DIR_ENV`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageKind {
@@ -49,7 +53,7 @@ impl StorageKind {
             Self::WindowsCredentialManager => "Windows Credential Manager",
             Self::MacosKeychain => "macOS Keychain",
             Self::LinuxSecretService => "Linux Secret Service",
-            Self::EncryptedVault => "Encrypted Vault (~/.runvil)",
+            Self::EncryptedVault => "Encrypted Vault",
             Self::Memory => "In-Memory Store",
             Self::Custom => "Custom Store",
         }
@@ -153,8 +157,40 @@ impl fmt::Debug for ResolvedSecrets {
     }
 }
 
+/// Receipt returned after saving a custom endpoint definition and optional key.
+///
+/// Settings and credentials can land in different backends (for example when a
+/// settings blob exceeds the native keyring limit and falls back to the vault).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedEndpoint {
+    /// The saved custom endpoint entry.
+    pub entry: ProviderEntry,
+    /// Storage backend that accepted the settings record.
+    pub settings_storage: StorageKind,
+    /// Storage backend that accepted the optional API key, if one was supplied.
+    pub key_storage: Option<StorageKind>,
+}
+
+const ENDPOINT_SAVED_KEY_FAILED: &str = "endpoint_saved_key_failed";
+const WRITE_OUTCOME_UNCERTAIN: &str = "write_outcome_uncertain";
+
+fn reason_is(error: &Error, expected: &str) -> bool {
+    error
+        .facts
+        .get(&ErrorFact::Reason)
+        .and_then(serde_json::Value::as_str)
+        == Some(expected)
+}
+
 /// Storage for named UTF-8 credentials and the opaque binary `config` account.
 /// Implementations must keep values out of diagnostics.
+///
+/// If [`Self::set_bytes`] or [`Self::remove`] returns `Err`, callers must not
+/// assume a rollback unless the backend documents it. Return an error before
+/// committing whenever possible. When `KeyStore` detects that one step of a
+/// composite write or fallback cleanup already committed, it attaches
+/// [`ErrorFact::Reason`] with `endpoint_saved_key_failed` (definition saved,
+/// key write failed) or `write_outcome_uncertain` (reload before retrying).
 pub trait KeyBackend: Send + Sync {
     /// Returns the value, or `None` for an absent account.
     ///
@@ -165,13 +201,17 @@ pub trait KeyBackend: Send + Sync {
     /// Creates or replaces an account.
     ///
     /// # Errors
-    /// Returns an error if the value cannot be saved.
+    /// Returns an error if the value cannot be saved. When failure happens
+    /// after commit (or the backend cannot tell), tag the error with
+    /// `ErrorFact::Reason = "write_outcome_uncertain"`.
     fn set_bytes(&self, account: &str, value: &[u8]) -> Result<(), Error>;
 
     /// Removes an account, returning whether it existed.
     ///
     /// # Errors
-    /// Returns an error if removal fails.
+    /// Returns an error if removal fails. When failure happens after commit
+    /// (or the backend cannot tell), tag the error with
+    /// `ErrorFact::Reason = "write_outcome_uncertain"`.
     fn remove(&self, account: &str) -> Result<bool, Error>;
 }
 
@@ -341,7 +381,10 @@ impl KeyStore {
     /// # Errors
     /// Returns an error if lookup, removal or saving the settings fails.
     /// When a fallback is configured, both stores are tried before reporting
-    /// a removal failure. The custom endpoint definition stays available for retry.
+    /// a removal failure. If saving the updated settings fails before commit,
+    /// the custom definition stays available for retry. If cleanup of the
+    /// other store fails after commit, `ErrorFact::Reason` is
+    /// `write_outcome_uncertain` and callers must reload before retrying.
     pub fn remove(&self, provider_or_env: &str) -> Result<bool, Error> {
         let _guard = self.lock_writes();
         let (entry, custom) = self.lookup_provider(provider_or_env)?;
@@ -349,7 +392,14 @@ impl KeyStore {
         if custom {
             let mut cfg = self.load_config()?;
             cfg.custom.retain(|item| item.id != entry.id);
-            self.save_config(&cfg)?;
+            if let Err(err) = self.save_config(&cfg) {
+                let detail = if reason_is(&err, WRITE_OUTCOME_UNCERTAIN) {
+                    "key removal completed; custom endpoint cleanup was uncertain, reload before retrying"
+                } else {
+                    "key removal completed; custom endpoint definition remains for retry"
+                };
+                return Err(err.with_detail(detail));
+            }
         }
         Ok(removed || custom)
     }
@@ -357,10 +407,16 @@ impl KeyStore {
     /// Updates a custom endpoint or explicitly sets a built-in API root,
     /// even if it matches the catalog default. `None` or a blank URL clears
     /// a built-in override and leaves a custom endpoint unchanged.
+    /// Returns the storage that accepted the updated settings, or `None` when
+    /// clearing removed the last saved setting.
     ///
     /// # Errors
     /// Returns an error on lookup, URL validation or storage failure.
-    pub fn set_base_url(&self, provider_or_env: &str, raw_url: Option<&str>) -> Result<(), Error> {
+    pub fn set_base_url(
+        &self,
+        provider_or_env: &str,
+        raw_url: Option<&str>,
+    ) -> Result<Option<StorageKind>, Error> {
         let _guard = self.lock_writes();
         let (entry, custom) = self.lookup_provider(provider_or_env)?;
         let url = raw_url
@@ -388,7 +444,12 @@ impl KeyStore {
     ///
     /// # Errors
     /// Returns an error for invalid settings or a failed write. Settings
-    /// and keys are separate writes; a key can be reapplied with [`Self::set`].
+    /// and keys are separate writes. When the definition succeeds and the key
+    /// write fails before commit, `ErrorFact::Reason` is
+    /// `endpoint_saved_key_failed` so callers can retry just the key via
+    /// [`Self::set`]. When fallback cleanup fails after a commit,
+    /// `ErrorFact::Reason` is `write_outcome_uncertain` and callers must
+    /// reload before retrying.
     pub fn upsert_custom_endpoint(
         &self,
         id: &str,
@@ -396,7 +457,7 @@ impl KeyStore {
         base_url: &str,
         dialect: CustomDialect,
         api_key: Option<&str>,
-    ) -> Result<ProviderEntry, Error> {
+    ) -> Result<SavedEndpoint, Error> {
         let _guard = self.lock_writes();
         let endpoint = build_custom_endpoint(id, display_name, base_url, dialect)?;
         let key = api_key
@@ -427,11 +488,30 @@ impl KeyStore {
         } else {
             cfg.custom.push(endpoint);
         }
-        self.save_config(&cfg)?;
-        if let Some(key) = key {
-            self.write(&entry.key_env, key.as_bytes())?;
-        }
-        Ok(entry)
+        let settings_storage = self.save_config(&cfg)?.unwrap_or(self.kind);
+        let key_storage = match key {
+            Some(key) => Some(self.write(&entry.key_env, key.as_bytes()).map_err(|err| {
+                if reason_is(&err, WRITE_OUTCOME_UNCERTAIN) {
+                    err.with_detail(
+                        "custom endpoint definition was saved; key cleanup failed, reload before retrying",
+                    )
+                } else {
+                    with_fact(
+                        err.with_detail(
+                            "custom endpoint definition was saved; retry saving the API key",
+                        ),
+                        ErrorFact::Reason,
+                        ENDPOINT_SAVED_KEY_FAILED,
+                    )
+                }
+            })?),
+            None => None,
+        };
+        Ok(SavedEndpoint {
+            entry,
+            settings_storage,
+            key_storage,
+        })
     }
 
     /// Removes saved URL overrides, custom definitions and roles without
@@ -456,10 +536,16 @@ impl KeyStore {
     }
 
     /// Sets a single role. `None` or a blank slug clears the assignment.
+    /// Returns the storage that accepted the updated settings, or `None` when
+    /// clearing removed the last saved setting.
     ///
     /// # Errors
     /// Returns an error for an invalid role, slug or storage failure.
-    pub fn set_role(&self, role: &str, model_slug: Option<&str>) -> Result<(), Error> {
+    pub fn set_role(
+        &self,
+        role: &str,
+        model_slug: Option<&str>,
+    ) -> Result<Option<StorageKind>, Error> {
         let _guard = self.lock_writes();
         let role = validate_role_name(role)?;
         let mut cfg = self.load_config()?;
@@ -472,10 +558,15 @@ impl KeyStore {
     }
 
     /// Replaces all role assignments, omitting entries with blank slugs.
+    /// Returns the storage that accepted the updated settings, or `None` when
+    /// the resulting settings record is empty and was deleted.
     ///
     /// # Errors
     /// Returns an error for an invalid role, slug or storage failure.
-    pub fn replace_roles(&self, updates: &BTreeMap<String, String>) -> Result<(), Error> {
+    pub fn replace_roles(
+        &self,
+        updates: &BTreeMap<String, String>,
+    ) -> Result<Option<StorageKind>, Error> {
         let _guard = self.lock_writes();
         let mut cfg = self.load_config()?;
         cfg.roles.clear();
@@ -795,14 +886,14 @@ impl KeyStore {
         }
     }
 
-    fn save_config(&self, cfg: &StoredConfig) -> Result<(), Error> {
+    fn save_config(&self, cfg: &StoredConfig) -> Result<Option<StorageKind>, Error> {
         // Callers already hold `write_lock`; delete directly to avoid re-locking.
         if cfg.is_empty() {
             self.delete(CONFIG_ACCOUNT)?;
+            Ok(None)
         } else {
-            self.write(CONFIG_ACCOUNT, &encode_config(cfg)?)?;
+            self.write(CONFIG_ACCOUNT, &encode_config(cfg)?).map(Some)
         }
-        Ok(())
     }
 
     fn read_stored(&self, account: &str) -> Result<Option<(String, CredentialSource)>, Error> {
@@ -837,12 +928,28 @@ impl KeyStore {
         if (account != CONFIG_ACCOUNT || value.len() <= WINCRED_BLOB_CAP)
             && self.primary.set_bytes(account, value).is_ok()
         {
-            vault.remove(account)?;
+            if let Err(err) = vault.remove(account) {
+                return Err(with_fact(
+                    err.with_detail(
+                        "saved to the primary keyring; failed to remove the older vault copy, reload before retrying",
+                    ),
+                    ErrorFact::Reason,
+                    WRITE_OUTCOME_UNCERTAIN,
+                ));
+            }
             Ok(self.kind)
         } else {
             vault.set_bytes(account, value)?;
             // Native entries take priority on the next read.
-            self.primary.remove(account)?;
+            if let Err(err) = self.primary.remove(account) {
+                return Err(with_fact(
+                    err.with_detail(
+                        "saved to the encrypted vault; failed to remove the older keyring copy, reload before retrying",
+                    ),
+                    ErrorFact::Reason,
+                    WRITE_OUTCOME_UNCERTAIN,
+                ));
+            }
             Ok(StorageKind::EncryptedVault)
         }
     }
@@ -855,15 +962,23 @@ impl KeyStore {
         // A failed keyring operation must not skip removal of a fallback copy.
         match (primary, vault.remove(account)) {
             (Ok(keyring), Ok(vault)) => Ok(keyring || vault),
-            (Err(err), Ok(true)) => {
-                Err(err.with_detail("removed the vault entry; retry keyring removal"))
-            }
-            (Ok(true), Err(err)) => {
-                Err(err.with_detail("removed the keyring entry; retry vault removal"))
-            }
-            (Err(primary), Err(fallback)) => Err(primary
-                .with_cause(&fallback)
-                .with_detail("removal failed in both the keyring and vault")),
+            (Err(err), Ok(true)) => Err(with_fact(
+                err.with_detail("removed the vault entry; retry keyring removal"),
+                ErrorFact::Reason,
+                WRITE_OUTCOME_UNCERTAIN,
+            )),
+            (Ok(true), Err(err)) => Err(with_fact(
+                err.with_detail("removed the keyring entry; retry vault removal"),
+                ErrorFact::Reason,
+                WRITE_OUTCOME_UNCERTAIN,
+            )),
+            (Err(primary), Err(fallback)) => Err(with_fact(
+                primary
+                    .with_cause(&fallback)
+                    .with_detail("removal failed in both the keyring and vault"),
+                ErrorFact::Reason,
+                WRITE_OUTCOME_UNCERTAIN,
+            )),
             (Err(err), Ok(false)) | (Ok(false), Err(err)) => Err(err),
         }
     }
@@ -956,6 +1071,7 @@ fn default_runvil_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::fmt::Write as _;
     use std::sync::Arc;
 
     use super::{CONFIG_ACCOUNT, KeyStore, Memory, WINCRED_BLOB_CAP, secret_hint, validate_secret};
@@ -1047,24 +1163,29 @@ mod tests {
         let store = KeyStore::in_memory();
         store.set_role(" Default ", Some("nested/model/name"))?;
         let before = store.roles()?;
-        assert!(
-            store
-                .set_role("default", Some(&"x".repeat(256 * 1024)))
-                .is_err()
+        let err = store
+            .set_role("default", Some(&"x".repeat(256 * 1024)))
+            .unwrap_err();
+        assert_eq!(
+            err.facts[&runvil_types::ErrorFact::Reason],
+            "edit_too_large"
         );
+        assert!(err.message.contains("reduce the edit"));
         assert!(
             store
                 .replace_roles(&BTreeMap::from([("bad".into(), "other".into())]))
                 .is_err()
         );
         assert_eq!(store.roles()?, before);
-        let old = store.upsert_custom_endpoint(
-            "lab",
-            "Lab",
-            "https://old.test",
-            CustomDialect::OpenAi,
-            Some("key"),
-        )?;
+        let old = store
+            .upsert_custom_endpoint(
+                "lab",
+                "Lab",
+                "https://old.test",
+                CustomDialect::OpenAi,
+                Some("key"),
+            )?
+            .entry;
         assert!(
             store
                 .upsert_custom_endpoint(
@@ -1093,7 +1214,7 @@ mod tests {
         let add = |id, key| {
             store.upsert_custom_endpoint(id, "", "https://lab.test", CustomDialect::OpenAi, key)
         };
-        let entry = add("lab-box", Some("original"))?;
+        let entry = add("lab-box", Some("original"))?.entry;
         assert!(add("lab_box", Some("replacement")).is_err());
         assert!(add("runvil_custom_lab_box_api_key", None).is_err());
         assert_eq!(store.lookup_provider(&entry.key_env)?.0, entry);
@@ -1297,13 +1418,94 @@ mod tests {
             store.write(CONFIG_ACCOUNT, &blob)?,
             StorageKind::EncryptedVault
         );
+        assert_eq!(StorageKind::EncryptedVault.label(), "Encrypted Vault");
         assert!(store.primary.get_bytes(CONFIG_ACCOUNT)?.is_none());
         assert_eq!(
             store.read(CONFIG_ACCOUNT)?,
             Some((blob, CredentialSource::Vault))
         );
+        // An oversized settings record stays in the vault while the key lands in primary.
+        let mut big = StoredConfig::default();
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        for i in 0..120 {
+            let mut label = String::with_capacity(64);
+            for _ in 0..4 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                let _ = write!(label, "{state:016x}");
+            }
+            big.urls
+                .insert(format!("ep-{i}"), format!("https://{label}.test/v1"));
+        }
+        assert!(super::encode_config(&big)?.len() > WINCRED_BLOB_CAP);
+        store.save_config(&big)?;
+        let saved = store.upsert_custom_endpoint(
+            "lab",
+            "Lab",
+            "https://lab.test/v1",
+            CustomDialect::OpenAi,
+            Some("synthetic-key"),
+        )?;
+        assert_eq!(saved.settings_storage, StorageKind::EncryptedVault);
+        assert_eq!(
+            saved.key_storage,
+            Some(StorageKind::WindowsCredentialManager)
+        );
         store.write(CONFIG_ACCOUNT, b"small")?;
         assert_eq!(vault.get_bytes(CONFIG_ACCOUNT)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn write_cleanup_failure_marks_outcome_uncertain() -> Result<(), Error> {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("write_cleanup-{}-0", std::process::id()))
+            .rand_bytes(0)
+            .tempdir()
+            .expect("isolated cleanup test directory");
+        let primary = Arc::new(Vault::new(dir.path().join("primary")));
+        let fallback = Arc::new(Vault::new(dir.path().join("fallback")));
+        let store = KeyStore {
+            primary: primary.clone(),
+            kind: StorageKind::WindowsCredentialManager,
+            fallback: Some(Arc::clone(&fallback)),
+            write_lock: Arc::default(),
+        };
+        let account = "GEMINI_API_KEY";
+        // Primary commit succeeds, fallback removal fails.
+        std::fs::create_dir_all(dir.path().join("fallback")).expect("create fallback dir");
+        std::fs::write(
+            dir.path().join("fallback/credentials.vault.toml"),
+            "[broken-fallback",
+        )
+        .expect("damage fallback");
+        let err = store.write(account, b"new-key").unwrap_err();
+        assert_eq!(
+            err.facts[&runvil_types::ErrorFact::Reason],
+            super::WRITE_OUTCOME_UNCERTAIN
+        );
+        assert!(err.message.contains("reload before retrying"));
+        assert_eq!(
+            primary.get_bytes(account)?.as_deref(),
+            Some(b"new-key".as_slice())
+        );
+
+        // Vault commit succeeds (primary blocked), primary removal fails.
+        let blocked = dir.path().join("blocked-primary");
+        std::fs::create_dir_all(blocked.join("credentials.vault.toml")).expect("block primary");
+        let store_fallback = KeyStore {
+            primary: Arc::new(Vault::new(blocked)),
+            kind: StorageKind::WindowsCredentialManager,
+            fallback: Some(Arc::new(Vault::new(dir.path().join("ok-fallback")))),
+            write_lock: Arc::default(),
+        };
+        let err = store_fallback.write(account, b"vault-key").unwrap_err();
+        assert_eq!(
+            err.facts[&runvil_types::ErrorFact::Reason],
+            super::WRITE_OUTCOME_UNCERTAIN
+        );
+        assert!(err.message.contains("reload before retrying"));
         Ok(())
     }
 }

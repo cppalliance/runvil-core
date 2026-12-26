@@ -27,15 +27,22 @@ pub(crate) fn encode_config(config: &StoredConfig) -> Result<Vec<u8>, Error> {
         )
     })?;
     if json.len() > MAX_JSON_BYTES {
-        return Err(config_too_large());
+        return Err(edit_too_large());
     }
     compress_json(&json)
+}
+
+fn edit_too_large() -> Error {
+    Error::setup(
+        "edit_too_large",
+        "settings edit exceeds 256 KiB of JSON; reduce the edit (existing settings were kept)",
+    )
 }
 
 fn config_too_large() -> Error {
     Error::setup(
         "config_too_large",
-        "endpoint and role settings exceed 256 KiB of JSON; clear and reapply fewer settings",
+        "stored endpoint and role settings exceed 256 KiB of JSON; clear and reapply fewer settings",
     )
 }
 
@@ -194,10 +201,18 @@ mod tests {
         assert_eq!(decode_config(&blob).unwrap(), config);
 
         config.roles.get_mut("default").unwrap().push('x');
-        assert!(encode_config(&config).is_err());
+        let encode_err = encode_config(&config).unwrap_err();
+        assert_eq!(
+            encode_err.facts[&runvil_types::ErrorFact::Reason],
+            "edit_too_large"
+        );
         let oversized = compress_json(&serde_json::to_vec(&config).unwrap()).unwrap();
         assert!(oversized.len() < WINCRED_BLOB_CAP);
-        assert!(decode_config(&oversized).is_err());
+        let decode_err = decode_config(&oversized).unwrap_err();
+        assert_eq!(
+            decode_err.facts[&runvil_types::ErrorFact::Reason],
+            "config_too_large"
+        );
     }
 
     #[test]
