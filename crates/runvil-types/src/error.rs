@@ -171,6 +171,31 @@ impl Error {
             && self.facts.get(&ErrorFact::Name).and_then(Value::as_str) == Some("effort")
     }
 
+    /// Whether the provider rejected the credential with HTTP 401 or 403.
+    /// Returns the status only when `self.code` is [`ErrorCode::Unavailable`],
+    /// [`ErrorFact::Reason`] is `provider_rejected_key`, and
+    /// [`ErrorFact::HttpStatus`] is the integer `401` or `403`. Malformed
+    /// facts, missing credentials, synthetic in-stream statuses, and unrelated
+    /// failures return `None`.
+    #[must_use]
+    pub fn provider_rejection_status(&self) -> Option<u16> {
+        if self.code != ErrorCode::Unavailable
+            || self.facts.get(&ErrorFact::Reason).and_then(Value::as_str)
+                != Some("provider_rejected_key")
+        {
+            return None;
+        }
+        let status = self
+            .facts
+            .get(&ErrorFact::HttpStatus)
+            .and_then(Value::as_u64)?;
+        match status {
+            401 => Some(401),
+            403 => Some(403),
+            _ => None,
+        }
+    }
+
     /// Builds a model or client failure with the code's fixed [`phrase`] as
     /// both its message and its prose.
     #[must_use]
@@ -878,6 +903,8 @@ pub enum ErrorFact {
     Reason,
     /// The model backend's finish reason, as a string.
     FinishReason,
+    /// The HTTP status code returned by a backend, as an integer.
+    HttpStatus,
     /// The section or prompt region the failure is in, as a string.
     Section,
     /// The chain the failure happened in, as a dotted string.

@@ -601,11 +601,71 @@ async fn direct_chat_tags_credential_rejections_by_status_without_echoing_the_re
             .expect_err("rejected");
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert_eq!(error.facts[&ErrorFact::Reason], "provider_rejected_key");
+        assert_eq!(error.facts[&ErrorFact::HttpStatus], status.as_u16());
+        assert_eq!(error.provider_rejection_status(), Some(status.as_u16()));
         assert_eq!(error.facts[&ErrorFact::Name], "OPENAI_API_KEY");
         assert!(!error.facts.contains_key(&ErrorFact::Path));
         let diagnostic = format!("{client:?} {error:?} {error}");
         assert!(!diagnostic.contains("private-test-key"));
         assert!(!diagnostic.contains(&root));
+    }
+}
+
+#[tokio::test]
+async fn fetch_models_reports_http_rejections_immediately_without_reading_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for status in [401_u16, 403_u16] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let root = format!("http://{addr}");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let head = format!(
+                        "HTTP/1.1 {status} Rejected\r\nContent-Length: 64\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+        let endpoint = Endpoint::new(
+            "openai",
+            provider_by_name("openai").expect("provider"),
+            BaseUrl::new(&root).expect("root"),
+            Some(SecretString::new("private-list-key").expect("key")),
+        )
+        .expect("endpoint");
+        let client = Client::new(endpoint)
+            .expect("client")
+            .with_request_limits(Duration::from_millis(500), NonZeroU64::MAX);
+        for error in [
+            client.fetch_models().await.expect_err("fetch_models"),
+            client
+                .fetch_route_models()
+                .await
+                .expect_err("fetch_route_models"),
+        ] {
+            assert_eq!(error.code, ErrorCode::Unavailable);
+            assert_eq!(error.facts[&ErrorFact::Reason], "provider_rejected_key");
+            assert_eq!(error.facts[&ErrorFact::HttpStatus], status);
+            assert_eq!(error.provider_rejection_status(), Some(status));
+            assert_eq!(error.facts[&ErrorFact::Name], "OPENAI_API_KEY");
+            assert!(!error.facts.contains_key(&ErrorFact::Path));
+            let diagnostic = format!("{client:?} {error:?} {error}");
+            assert!(!diagnostic.contains("private-list-key"));
+            assert!(!diagnostic.contains(&root));
+        }
+        server.abort();
     }
 }
 

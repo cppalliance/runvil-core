@@ -131,6 +131,7 @@ pub runvil_types::ErrorFact::Anchor
 pub runvil_types::ErrorFact::Chain
 pub runvil_types::ErrorFact::Count
 pub runvil_types::ErrorFact::FinishReason
+pub runvil_types::ErrorFact::HttpStatus
 pub runvil_types::ErrorFact::Limit
 pub runvil_types::ErrorFact::Name
 pub runvil_types::ErrorFact::Path
@@ -558,6 +559,7 @@ pub fn runvil_types::Error::located_message(&self) -> alloc::string::String
 pub fn runvil_types::Error::malformed(impl core::fmt::Display) -> runvil_types::Error
 pub fn runvil_types::Error::new(runvil_types::ErrorCode, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> runvil_types::Error
 pub fn runvil_types::Error::phrased(runvil_types::ErrorCode) -> runvil_types::Error
+pub fn runvil_types::Error::provider_rejection_status(&self) -> core::option::Option<u16>
 pub fn runvil_types::Error::setup(&'static str, impl core::convert::Into<alloc::string::String>) -> runvil_types::Error
 pub fn runvil_types::Error::specific(runvil_types::ErrorCode, impl core::fmt::Display) -> runvil_types::Error
 pub fn runvil_types::Error::unavailable() -> runvil_types::Error

@@ -320,3 +320,18 @@ fn encode_parts_validates_history_and_tools_before_model_checks_and_matches_enco
         .unwrap();
     assert_eq!(from_parts, from_owned);
 }
+
+#[test]
+fn synthetic_in_stream_auth_errors_do_not_report_http_rejection_status() {
+    let gemini = json!({"error": {"status": "PERMISSION_DENIED", "message": "denied"}});
+    let gemini_err = decode_reply(Gemini, "m", &gemini).unwrap_err();
+    assert_eq!(gemini_err.code, ErrorCode::Unavailable);
+    assert_eq!(gemini_err.provider_rejection_status(), None);
+    assert!(!gemini_err.facts.contains_key(&ErrorFact::HttpStatus));
+
+    let anthropic = json!({"error": {"type": "authentication_error", "message": "bad key"}});
+    let anthropic_err = decode_reply(Anthropic, "m", &anthropic).unwrap_err();
+    assert_eq!(anthropic_err.code, ErrorCode::Unavailable);
+    assert_eq!(anthropic_err.provider_rejection_status(), None);
+    assert!(!anthropic_err.facts.contains_key(&ErrorFact::HttpStatus));
+}

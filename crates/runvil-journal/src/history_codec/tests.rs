@@ -459,6 +459,25 @@ fn recorded_failure_is_distinct_from_a_codec_error() {
     assert!(matches!(restore(&row), Ok(EffectAnswer::Chat(Err(e))) if e == failure));
     let row = stored(&EffectAnswer::ToolCall(Err(failure.clone())), None);
     assert!(matches!(restore(&row), Ok(EffectAnswer::ToolCall(Err(e))) if e == failure));
+
+    let mut rejection = Error::new(ErrorCode::Unavailable, "rejected", "rejected");
+    rejection
+        .facts
+        .insert(ErrorFact::Reason, json!("provider_rejected_key"));
+    rejection.facts.insert(ErrorFact::HttpStatus, json!(403));
+    for answer in [
+        EffectAnswer::Chat(Err(rejection.clone())),
+        EffectAnswer::ToolCall(Err(rejection.clone())),
+    ] {
+        let saved = stored(&answer, None);
+        let restored = restore(&saved).unwrap();
+        let restored_err = match restored {
+            EffectAnswer::Chat(Err(err)) | EffectAnswer::ToolCall(Err(err)) => err,
+            other => panic!("unexpected answer {other:?}"),
+        };
+        assert_eq!(restored_err, rejection);
+        assert_eq!(restored_err.provider_rejection_status(), Some(403));
+    }
     for (path, invalid) in [
         ("/Err/code", json!("unknown")),
         ("/Err/facts", json!({"Unknown": 1})),

@@ -170,7 +170,7 @@ impl StoredError {
     }
 }
 
-const FACTS: [ErrorFact; 14] = [
+const FACTS: [ErrorFact; 15] = [
     ErrorFact::Path,
     ErrorFact::Name,
     ErrorFact::Task,
@@ -182,6 +182,7 @@ const FACTS: [ErrorFact; 14] = [
     ErrorFact::ValidUpTo,
     ErrorFact::Reason,
     ErrorFact::FinishReason,
+    ErrorFact::HttpStatus,
     ErrorFact::Section,
     ErrorFact::Chain,
     ErrorFact::Run,
@@ -200,6 +201,7 @@ fn fact_name(fact: ErrorFact) -> &'static str {
         ErrorFact::ValidUpTo => "ValidUpTo",
         ErrorFact::Reason => "Reason",
         ErrorFact::FinishReason => "FinishReason",
+        ErrorFact::HttpStatus => "HttpStatus",
         ErrorFact::Section => "Section",
         ErrorFact::Chain => "Chain",
         ErrorFact::Run => "Run",

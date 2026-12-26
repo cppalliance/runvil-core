@@ -896,7 +896,54 @@ fn a_401_or_403_is_unavailable_with_the_credentials_phrase() {
             format!("the model backend did not accept the credentials (status {status})"),
             "status {status}"
         );
+        assert_eq!(error.provider_rejection_status(), None);
     }
+}
+
+#[test]
+fn provider_rejection_status_requires_exact_code_reason_and_numeric_status() {
+    use serde_json::json;
+
+    for status in [401_u16, 403_u16] {
+        let mut error = Error::new(Unavailable, "custom wording", "rewritten prose");
+        error
+            .facts
+            .insert(ErrorFact::Reason, json!("provider_rejected_key"));
+        error.facts.insert(ErrorFact::HttpStatus, json!(status));
+        assert_eq!(error.provider_rejection_status(), Some(status));
+    }
+
+    let mut wrong_code = Error::new(ErrorCode::Rejected, "m", "p");
+    wrong_code
+        .facts
+        .insert(ErrorFact::Reason, json!("provider_rejected_key"));
+    wrong_code.facts.insert(ErrorFact::HttpStatus, json!(403));
+    assert_eq!(wrong_code.provider_rejection_status(), None);
+
+    let mut wrong_reason = Error::new(Unavailable, "m", "p");
+    wrong_reason
+        .facts
+        .insert(ErrorFact::Reason, json!("provider_auth"));
+    wrong_reason.facts.insert(ErrorFact::HttpStatus, json!(401));
+    assert_eq!(wrong_reason.provider_rejection_status(), None);
+
+    for bad in [
+        json!("403"),
+        json!(403.0),
+        json!(404),
+        json!(500),
+        json!(null),
+    ] {
+        let mut error = Error::new(Unavailable, "m", "p");
+        error
+            .facts
+            .insert(ErrorFact::Reason, json!("provider_rejected_key"));
+        error.facts.insert(ErrorFact::HttpStatus, bad.clone());
+        assert_eq!(error.provider_rejection_status(), None, "bad={bad}");
+    }
+
+    let missing_creds = Error::setup("provider_auth", "missing key");
+    assert_eq!(missing_creds.provider_rejection_status(), None);
 }
 
 #[test]

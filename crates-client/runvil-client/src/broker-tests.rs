@@ -350,6 +350,8 @@ async fn delayed_rejection_preserves_the_configured_timeout_and_original_selecto
         .unwrap();
     let error = request(&broker, "office", "team/model").await.unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "provider_rejected_key");
+    assert_eq!(error.facts[&ErrorFact::HttpStatus], 403);
+    assert_eq!(error.provider_rejection_status(), Some(403));
     assert_eq!(error.facts[&ErrorFact::Name], "OPENAI_API_KEY");
     assert_eq!(error.facts[&ErrorFact::Path], "OFFICE/team/model");
     assert!(!format!("{error:?} {broker:?}").contains("secret-echo"));
@@ -480,6 +482,8 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
         .unwrap();
     let deny_err = deny_model.infer("hi").await.unwrap_err();
     assert_eq!(deny_err.facts[&ErrorFact::Reason], "provider_rejected_key");
+    assert_eq!(deny_err.facts[&ErrorFact::HttpStatus], 403);
+    assert_eq!(deny_err.provider_rejection_status(), Some(403));
     assert_eq!(deny_err.facts[&ErrorFact::Path], "DENY/model");
 
     // Same selector for model and Default role with a custom profile shares one route.

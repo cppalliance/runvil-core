@@ -473,6 +473,13 @@ impl Client {
                 if status.is_success() {
                     break response;
                 }
+                if matches!(status.as_u16(), 401 | 403) {
+                    return Err(provider_rejection_error(
+                        status.as_u16(),
+                        &self.endpoint,
+                        None,
+                    ));
+                }
                 let headers = response.headers().clone();
                 let mut buffer = Vec::with_capacity(MAX_ERROR_BODY_CHARS);
                 while buffer.len() < MAX_RETRY_BODY_BYTES {
@@ -1054,20 +1061,11 @@ pub(crate) async fn send_prepared(
                 break (response, started, permit);
             }
             if matches!(status.as_u16(), 401 | 403) {
-                // A rejection body can echo the credential or private API root.
-                // The status alone identifies the failure and releases the probe.
-                let error = classify_http_failure(status.as_u16(), "", "(body omitted)", false);
-                let error = with_fact(error, ErrorFact::Reason, "provider_rejected_key");
-                let error = with_fact(
-                    error,
-                    ErrorFact::Name,
-                    client.endpoint.provider().key_env.clone(),
-                );
-                let error = match selector {
-                    Some(path) => with_fact(error, ErrorFact::Path, path.as_ref()),
-                    None => error,
-                };
-                return Err(error);
+                return Err(provider_rejection_error(
+                    status.as_u16(),
+                    &client.endpoint,
+                    selector.as_deref(),
+                ));
             }
 
             let headers = response.headers().clone();
@@ -1176,6 +1174,19 @@ pub(crate) async fn send_prepared(
     };
     permit.reconcile_completion(&reply);
     Ok(reply)
+}
+
+fn provider_rejection_error(status: u16, endpoint: &Endpoint, selector: Option<&str>) -> Error {
+    // A rejection body can echo the credential or private API root.
+    // The status alone identifies the failure and releases the probe.
+    let error = classify_http_failure(status, "", "(body omitted)", false);
+    let error = with_fact(error, ErrorFact::Reason, "provider_rejected_key");
+    let error = with_fact(error, ErrorFact::HttpStatus, u64::from(status));
+    let error = with_fact(error, ErrorFact::Name, endpoint.provider().key_env.clone());
+    match selector {
+        Some(path) => with_fact(error, ErrorFact::Path, path),
+        None => error,
+    }
 }
 
 fn direct_http_error(error: reqwest::Error) -> Error {
