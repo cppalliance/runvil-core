@@ -4,11 +4,16 @@ use std::sync::Arc;
 
 use keyring_core::{CredentialStore, Entry, Error as KeyringError};
 
+use crate::mcp::MCP_SECRET_PREFIX;
 use crate::store::CONFIG_ACCOUNT;
 use crate::{KeyBackend, StorageKind};
 use runvil_types::Error;
 
 const SERVICE: &str = "runvil";
+
+fn is_binary_account(account: &str) -> bool {
+    account == CONFIG_ACCOUNT || account.starts_with(MCP_SECRET_PREFIX)
+}
 
 pub(crate) struct Native(Arc<CredentialStore>);
 
@@ -54,12 +59,12 @@ impl Native {
     }
 }
 
-// Windows password entries store UTF-16. Only the compressed config is
-// already a binary blob, so it must bypass the password encoding.
+// Windows password entries store UTF-16. Compressed config and per-server MCP
+// secret blobs are already UTF-8/binary payloads, so bypass password encoding.
 impl KeyBackend for Native {
     fn get_bytes(&self, account: &str) -> Result<Option<Vec<u8>>, Error> {
         let entry = self.entry(account)?;
-        let result = if account == CONFIG_ACCOUNT {
+        let result = if is_binary_account(account) {
             entry.get_secret()
         } else {
             entry.get_password().map(String::into_bytes)
@@ -74,7 +79,7 @@ impl KeyBackend for Native {
 
     fn set_bytes(&self, account: &str, value: &[u8]) -> Result<(), Error> {
         let entry = self.entry(account)?;
-        if account == CONFIG_ACCOUNT {
+        if is_binary_account(account) {
             entry.set_secret(value)
         } else {
             let text = str::from_utf8(value)

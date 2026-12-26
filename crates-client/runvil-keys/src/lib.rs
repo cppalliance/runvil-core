@@ -26,6 +26,7 @@ mod catalog;
 mod codec;
 mod endpoints;
 mod keyring;
+mod mcp;
 mod store;
 mod vault;
 
@@ -34,8 +35,13 @@ pub use crate::catalog::{
     OAuthPkceSpec, ProbeKind, ProviderEntry, ProviderKind, catalog, find_provider,
 };
 pub use crate::endpoints::{VALID_ROLES, parse_role, validate_http_base};
+pub use crate::mcp::{
+    ConfigUsage, McpEnv, McpKeyValue, McpServerInput, McpServerSpec, McpServerStatus, McpTarget,
+    McpTargetCheck, McpTargetInput, ResolvedMcpHttp, ResolvedMcpServer, ResolvedMcpTarget,
+    SavedMcpServer, check_mcp_target,
+};
 pub use crate::store::{
-    CREDENTIALS_DIR_ENV, CredentialSource, CredentialStatus, KeyBackend, KeyStore, ModelSource,
-    ModelSourceState, Provider, ResolvedSecrets, Resolver, SavedEndpoint, ServiceEndpoint,
-    StorageKind, secret_hint, validate_secret,
+    CREDENTIALS_DIR_ENV, CredentialSource, CredentialStatus, KeyBackend, KeyStore, McpServer,
+    ModelSource, ModelSourceState, Provider, ResolvedSecrets, Resolver, SavedEndpoint,
+    ServiceEndpoint, StorageKind, secret_hint, validate_secret,
 };

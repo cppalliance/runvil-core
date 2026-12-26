@@ -42,6 +42,8 @@ Settings resolution applies one policy across models, search, and downloads, ret
 
 Hugging Face Hub supplies downloadable assets. The Host receives the Hub root and an optional token separately from inference and search. A saved token applies only to the root approved when it was saved. An environment token applies to the default Hub unless the environment names a different root. This keeps a URL edit or settings reset from sending an existing token to another server.
 
+Outbound MCP server definitions follow the same separation between recoverable settings and protected credentials. Each server keeps its enabled state, transport template, and header or environment variable names in the shared settings record, while its values live in an independent account bound to the resolved destination. Changing an environment variable or executable resolution withholds retained values until the user re-enters them for the new destination. Disabled servers are skipped before reading their secret accounts, and the settings store reports its compressed byte count against the native keyring threshold before encrypted vault fallback.
+
 ### A Host can pass a configured client directly to the Harness
 
 `harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool`, `Client`, `InferCall`, `InferInput`, `Model` and `ModelChoice` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `Broker::builder()`. Pass `Arc::new(broker)` to each setup by cloning the `Arc`. A Host can also use `Model` for one model.

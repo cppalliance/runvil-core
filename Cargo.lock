@@ -2287,6 +2287,7 @@ dependencies = [
  "tempfile",
  "toml",
  "tracing",
+ "url",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]
@@ -2313,6 +2314,18 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+]
+
+[[package]]
+name = "runvil-mcp-registry"
+version = "0.3.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]

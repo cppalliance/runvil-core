@@ -56,6 +56,14 @@ If the settings blob is damaged, `KeyStore::reset_settings()` deletes just the `
 - Replace `CustomDialect` with `runvil_providers::Dialect` and expect `BaseUrl` from `validate_http_base`.
 - Handle `SavedEndpoint` from `upsert_custom_endpoint`.
 
+## Outbound MCP servers
+
+Use `store.mcp_servers()` for masked status rows and `store.add_mcp_server(name, input)` to create a server. Select an existing entry with `store.mcp_server(name)` to call `set_enabled`, `update`, `resolve`, or `remove`. Call `store.config_usage()` to read the compressed `config` account's stored byte count against the 2,560-byte native keyring threshold before vault fallback.
+
+Server definitions live in `config` without secret values. Header and environment values live under separate `mcp:<sha256>` accounts bound to the resolved destination (expanded URL preserving trailing slashes, or canonical executable, expanded arguments, and canonical working directory). Changing an environment variable or `PATH` resolution invalidates the binding and withholds retained secrets until fresh values are entered.
+
+Disabled servers are skipped by `resolve_mcp_servers()` before reading their secret accounts. Call `resolve_mcp_http_draft` to validate an unsaved HTTP probe target while enforcing the same destination check.
+
 ## Hugging Face Hub
 
 `huggingface` (aliases `hf` and `hugging-face`) is an asset provider. The Host gets a validated Hub root, optional bearer token and source from `ResolvedSecrets::huggingface`. Public downloads work anonymously. Hub credentials never create inference routes or change Brave Search. An invalid URL leaves the Hub absent and puts `huggingface` in `invalid_endpoint_urls`.

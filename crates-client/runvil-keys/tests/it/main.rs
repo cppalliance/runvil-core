@@ -1327,3 +1327,416 @@ fn model_sources_preserve_explicit_loopback_and_isolate_errors() -> Result<(), E
     ));
     Ok(())
 }
+
+#[test]
+fn mcp_config_usage_tracks_compressed_blob_and_ignores_secret_edits() -> Result<(), Error> {
+    use runvil_keys::{McpEnv, McpKeyValue, McpServerInput, McpTargetInput};
+
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    assert_eq!(store.config_usage()?.used_bytes, 0);
+    assert_eq!(store.config_usage()?.limit_bytes, 2560);
+
+    let env = McpEnv::empty();
+    store.add_mcp_server_with(
+        "github",
+        &McpServerInput {
+            enabled: None,
+            target: McpTargetInput::Remote {
+                url: "https://example.test/mcp/".into(),
+                headers: vec![McpKeyValue {
+                    key: "Authorization".into(),
+                    value: Some("Bearer first-token".into()),
+                }],
+            },
+        },
+        &env,
+    )?;
+    let usage_after_add = store.config_usage()?;
+    let raw_len = backend.get_bytes("config")?.unwrap().len();
+    assert_eq!(usage_after_add.used_bytes, raw_len);
+    assert!(usage_after_add.used_bytes > 0);
+
+    // Updating only the secret value leaves the compressed config blob unchanged.
+    store.mcp_server("github")?.update_with(
+        &McpServerInput {
+            enabled: None,
+            target: McpTargetInput::Remote {
+                url: "https://example.test/mcp/".into(),
+                headers: vec![McpKeyValue {
+                    key: "Authorization".into(),
+                    value: Some("Bearer much-longer-replacement-secret-value-123456".into()),
+                }],
+            },
+        },
+        &env,
+    )?;
+    assert_eq!(store.config_usage()?.used_bytes, raw_len);
+
+    store.mcp_server("github")?.remove()?;
+    assert_eq!(store.config_usage()?.used_bytes, 0);
+    Ok(())
+}
+
+#[test]
+fn mcp_validation_rejects_bad_names_reserved_headers_duplicates_and_redacts_values() {
+    use runvil_keys::{McpEnv, McpKeyValue, McpServerInput, McpTargetInput};
+
+    let store = KeyStore::in_memory();
+    let env = McpEnv::empty();
+    let remote = |url: &str, headers: Vec<McpKeyValue>| McpServerInput {
+        enabled: None,
+        target: McpTargetInput::Remote {
+            url: url.into(),
+            headers,
+        },
+    };
+    for bad_name in ["", " ", "bad\nname", &"a".repeat(257)] {
+        assert!(
+            store
+                .add_mcp_server_with(bad_name, &remote("https://ok.test/mcp", vec![]), &env)
+                .is_err()
+        );
+    }
+    for reserved in ["accept", "Mcp-Method", "MCP-NAME", "Mcp-Session-Id", "host"] {
+        let err = store
+            .add_mcp_server_with(
+                "srv",
+                &remote(
+                    "https://ok.test/mcp",
+                    vec![McpKeyValue {
+                        key: reserved.into(),
+                        value: Some("secret-marker".into()),
+                    }],
+                ),
+                &env,
+            )
+            .unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("secret-marker"));
+    }
+    // Duplicate header names are rejected before converting to a map.
+    let dup = store
+        .add_mcp_server_with(
+            "srv",
+            &remote(
+                "https://ok.test/mcp",
+                vec![
+                    McpKeyValue {
+                        key: "Authorization".into(),
+                        value: Some("Bearer one".into()),
+                    },
+                    McpKeyValue {
+                        key: "authorization".into(),
+                        value: Some("Bearer two".into()),
+                    },
+                ],
+            ),
+            &env,
+        )
+        .unwrap_err();
+    assert!(dup.message.contains("duplicate"));
+
+    for bad_url in [
+        "ftp://ok.test/mcp",
+        "https://user:secret-marker@ok.test/mcp",
+        "https://ok.test/mcp#secret-marker",
+        "https://${env:BAD-NAME}/mcp",
+    ] {
+        let err = store
+            .add_mcp_server_with("srv", &remote(bad_url, vec![]), &env)
+            .unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("secret-marker"));
+    }
+    let bad_env = store
+        .add_mcp_server_with(
+            "local",
+            &McpServerInput {
+                enabled: None,
+                target: McpTargetInput::Local {
+                    command: "tool".into(),
+                    args: vec![],
+                    cwd: None,
+                    env: vec![McpKeyValue {
+                        key: "BAD=KEY".into(),
+                        value: Some("secret-marker".into()),
+                    }],
+                },
+            },
+            &env,
+        )
+        .unwrap_err();
+    assert!(!format!("{bad_env} {bad_env:?}").contains("secret-marker"));
+}
+
+#[test]
+fn mcp_destination_binding_trailing_slash_and_env_changes_protect_secrets() -> Result<(), Error> {
+    use runvil_keys::{McpEnv, McpKeyValue, McpServerInput, McpTargetInput, ResolvedMcpTarget};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = KeyStore::open_vault_only(dir.path().to_owned());
+    let env_a = McpEnv::empty().with_env(|k| (k == "MCP_HOST").then(|| "a.example.test".into()));
+    let env_b = McpEnv::empty().with_env(|k| (k == "MCP_HOST").then(|| "b.example.test".into()));
+
+    let input = |url: &str, val: Option<&str>| McpServerInput {
+        enabled: None,
+        target: McpTargetInput::Remote {
+            url: url.into(),
+            headers: vec![McpKeyValue {
+                key: "Authorization".into(),
+                value: val.map(str::to_owned),
+            }],
+        },
+    };
+    store.add_mcp_server_with(
+        "api",
+        &input("https://${env:MCP_HOST}/mcp", Some("Bearer alpha-token")),
+        &env_a,
+    )?;
+    // Same host via env_a resolves and exposes secret.
+    let resolved_a = store.resolve_mcp_servers_with(&env_a)?;
+    assert_eq!(resolved_a.len(), 1);
+    match &resolved_a[0].target {
+        ResolvedMcpTarget::Remote { url, headers } => {
+            assert_eq!(url, "https://a.example.test/mcp");
+            assert_eq!(
+                headers["Authorization"].expose_secret(),
+                "Bearer alpha-token"
+            );
+        }
+        ResolvedMcpTarget::Local { .. } => panic!("expected remote"),
+    }
+    // Changing MCP_HOST invalidates destination binding and withholds secret.
+    let status_b = store.mcp_server("api")?.status_with(&env_b)?;
+    assert!(status_b.saved_for_other_target);
+    assert!(status_b.secret_hints.is_empty());
+    let resolved_b = store.resolve_mcp_servers_with(&env_b)?;
+    match &resolved_b[0].target {
+        ResolvedMcpTarget::Remote { url, headers } => {
+            assert_eq!(url, "https://b.example.test/mcp");
+            assert!(headers.is_empty());
+        }
+        ResolvedMcpTarget::Local { .. } => panic!("expected remote"),
+    }
+    // Trailing slash difference is a distinct destination for retained headers on Test.
+    assert!(
+        store
+            .resolve_mcp_http_draft_with(
+                Some("api"),
+                "https://a.example.test/mcp/",
+                &[McpKeyValue {
+                    key: "Authorization".into(),
+                    value: None,
+                }],
+                &env_a,
+            )
+            .is_err()
+    );
+    let ok_draft = store.resolve_mcp_http_draft_with(
+        Some("api"),
+        "https://a.example.test/mcp",
+        &[McpKeyValue {
+            key: "Authorization".into(),
+            value: None,
+        }],
+        &env_a,
+    )?;
+    assert_eq!(ok_draft.url, "https://a.example.test/mcp");
+    assert_eq!(
+        ok_draft.headers["Authorization"].expose_secret(),
+        "Bearer alpha-token"
+    );
+    // Resetting settings and recreating the same name with no secrets never resurrects old secrets.
+    store.reset_settings()?;
+    assert!(
+        store
+            .add_mcp_server_with("api", &input("https://a.example.test/mcp", None), &env_a)
+            .is_err()
+    );
+    store.add_mcp_server_with(
+        "api",
+        &McpServerInput {
+            enabled: Some(true),
+            target: McpTargetInput::Remote {
+                url: "https://a.example.test/mcp".into(),
+                headers: vec![],
+            },
+        },
+        &env_a,
+    )?;
+    assert!(
+        store
+            .mcp_server("api")?
+            .status_with(&env_a)?
+            .secret_hints
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn mcp_disabled_servers_skip_secret_reads_and_names_stay_distinct() -> Result<(), Error> {
+    use runvil_keys::{McpEnv, McpKeyValue, McpServerInput, McpTargetInput};
+
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    let env = McpEnv::empty();
+    for name in ["my-server", "my_server"] {
+        store.add_mcp_server_with(
+            name,
+            &McpServerInput {
+                enabled: Some(true),
+                target: McpTargetInput::Remote {
+                    url: format!("https://{name}.example.test/mcp"),
+                    headers: vec![McpKeyValue {
+                        key: "X-Key".into(),
+                        value: Some(format!("val-{name}")),
+                    }],
+                },
+            },
+            &env,
+        )?;
+    }
+    assert!(
+        store
+            .add_mcp_server_with(
+                "my-server",
+                &McpServerInput {
+                    enabled: None,
+                    target: McpTargetInput::Remote {
+                        url: "https://dup.test/mcp".into(),
+                        headers: vec![],
+                    },
+                },
+                &env,
+            )
+            .is_err()
+    );
+    store.mcp_server("my-server")?.set_enabled(false)?;
+    backend.reads.store(0, Ordering::Relaxed);
+    let resolved = store.resolve_mcp_servers_with(&env)?;
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].name, "my_server");
+    // Exactly 2 reads: config and my_server's secret account (disabled my-server skipped).
+    assert_eq!(backend.reads.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[test]
+fn mcp_local_path_resolution_partial_failure_and_http_warning() -> Result<(), Error> {
+    use runvil_keys::{McpEnv, McpKeyValue, McpServerInput, McpTargetInput, check_mcp_target};
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe_name = if cfg!(windows) { "tool.exe" } else { "tool" };
+    let exe_path = dir.path().join(exe_name);
+    std::fs::write(&exe_path, b"binary").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&exe_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let env = McpEnv::empty()
+        .with_path(Some(dir.path().as_os_str().to_owned()))
+        .with_current_dir(Some(dir.path().to_owned()));
+
+    let ok_check = check_mcp_target(
+        &McpTargetInput::Local {
+            command: exe_name.into(),
+            args: vec!["--flag".into()],
+            cwd: None,
+            env: vec![],
+        },
+        &env,
+    );
+    assert!(ok_check.error.is_none());
+
+    let missing_check = check_mcp_target(
+        &McpTargetInput::Local {
+            command: "does-not-exist".into(),
+            args: vec![],
+            cwd: None,
+            env: vec![],
+        },
+        &env,
+    );
+    assert!(missing_check.error.is_some());
+
+    let http_warn = check_mcp_target(
+        &McpTargetInput::Remote {
+            url: "http://remote.example.test/mcp".into(),
+            headers: vec![],
+        },
+        &env,
+    );
+    assert!(http_warn.error.is_none());
+    assert_eq!(http_warn.warnings.len(), 1);
+
+    let loopback_ok = check_mcp_target(
+        &McpTargetInput::Remote {
+            url: "http://127.0.0.1:8080/mcp".into(),
+            headers: vec![],
+        },
+        &env,
+    );
+    assert!(loopback_ok.warnings.is_empty());
+
+    // Partial save failure reports mcp_saved_secrets_failed when config commits but secret fails.
+    let backend = Arc::new(TestBackend::default());
+    let server_name = "failing-local";
+    let account = {
+        let s = KeyStore::with_backend(backend.clone());
+        // Write once with healthy backend, then force failure on secret account update.
+        let healthy = s.add_mcp_server_with(
+            server_name,
+            &McpServerInput {
+                enabled: Some(true),
+                target: McpTargetInput::Local {
+                    command: exe_name.into(),
+                    args: vec!["--a".into()],
+                    cwd: None,
+                    env: vec![McpKeyValue {
+                        key: "TOK".into(),
+                        value: Some("old-tok".into()),
+                    }],
+                },
+            },
+            &env,
+        )?;
+        assert_eq!(healthy.status.secret_hints.len(), 1);
+        let keys: Vec<String> = backend
+            .entries()
+            .keys()
+            .filter(|k| k.starts_with("mcp:"))
+            .cloned()
+            .collect();
+        keys[0].clone()
+    };
+    let failing = backend.failing(&account, Fault::RejectWrite);
+    let err = failing
+        .mcp_server(server_name)?
+        .update_with(
+            &McpServerInput {
+                enabled: None,
+                target: McpTargetInput::Local {
+                    command: exe_name.into(),
+                    args: vec!["--b".into()],
+                    cwd: None,
+                    env: vec![McpKeyValue {
+                        key: "TOK".into(),
+                        value: Some("new-tok".into()),
+                    }],
+                },
+            },
+            &env,
+        )
+        .unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "mcp_saved_secrets_failed");
+    // Reopening with healthy backend withholds old-tok because destination changed (--a -> --b).
+    let reopened = KeyStore::with_backend(backend);
+    assert!(
+        reopened
+            .mcp_server(server_name)?
+            .status_with(&env)?
+            .saved_for_other_target
+    );
+    Ok(())
+}

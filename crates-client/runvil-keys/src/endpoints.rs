@@ -124,11 +124,16 @@ pub(crate) struct StoredConfig {
     pub(crate) custom: Vec<CustomEndpoint>,
     #[serde(default)]
     pub(crate) roles: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) mcp_servers: BTreeMap<String, crate::mcp::McpServerSpec>,
 }
 
 impl StoredConfig {
     pub(crate) fn is_empty(&self) -> bool {
-        self.urls.is_empty() && self.custom.is_empty() && self.roles.is_empty()
+        self.urls.is_empty()
+            && self.custom.is_empty()
+            && self.roles.is_empty()
+            && self.mcp_servers.is_empty()
     }
 }
 

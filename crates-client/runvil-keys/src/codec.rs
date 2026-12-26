@@ -171,6 +171,7 @@ mod tests {
             urls: BTreeMap::from([("unsloth".into(), "http://127.0.0.1:8888/v1".into())]),
             custom,
             roles,
+            mcp_servers: BTreeMap::new(),
         };
         let blob = encode_config(&config).unwrap();
         assert_eq!(&blob[..2], &[1, 0]);

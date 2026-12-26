@@ -14,6 +14,13 @@ use crate::assets::{AssetEndpoint, encode_token, parse_asset_root};
 use crate::catalog::{ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider};
 use crate::codec::{WINCRED_BLOB_CAP, decode_config, encode_config};
 use crate::endpoints::{StoredConfig, build_custom_endpoint, parse_base_url, parse_role};
+use crate::mcp::{
+    ConfigUsage, MCP_SECRET_PREFIX, McpEnv, McpKeyValue, McpServerInput, McpServerSpec,
+    McpServerStatus, McpTarget, McpTargetInput, ResolvedDest, ResolvedMcpHttp, ResolvedMcpServer,
+    ResolvedMcpTarget, SavedMcpSecrets, SavedMcpServer, decode_mcp_secrets, encode_mcp_secrets,
+    ensure_server_capacity, expand_secret_map, mcp_secret_account, parse_mcp_url, resolve_target,
+    validate_header_rows, validate_mcp_name, validate_target_input,
+};
 use crate::vault::Vault;
 use crate::{keyring, validate_http_base};
 
@@ -376,6 +383,7 @@ pub struct SavedEndpoint {
 }
 
 const ENDPOINT_SAVED_KEY_FAILED: &str = "endpoint_saved_key_failed";
+const MCP_SAVED_SECRETS_FAILED: &str = "mcp_saved_secrets_failed";
 const WRITE_OUTCOME_UNCERTAIN: &str = "write_outcome_uncertain";
 
 fn reason_is(error: &Error, expected: &str) -> bool {
@@ -727,17 +735,429 @@ impl KeyStore {
         })
     }
 
-    /// Removes saved URL overrides, custom definitions and roles without
-    /// decoding them. Returns whether a settings account existed.
+    /// Removes saved URL overrides, custom definitions, MCP definitions and roles
+    /// without decoding them. Returns whether a settings account existed.
     ///
-    /// All keys remain stored. Before using them again, the Host must
-    /// confirm any change of destination, including a restored default.
+    /// All keys and MCP secret accounts remain stored. Before using them again,
+    /// the Host must confirm any change of destination, including a restored default.
     ///
     /// # Errors
     /// Returns an error if either backend fails to remove its settings.
     pub fn reset_settings(&self) -> Result<bool, Error> {
         let _guard = self.lock_writes();
         self.delete(CONFIG_ACCOUNT)
+    }
+
+    /// Returns the stored byte size of the compressed `config` account and the
+    /// native keyring threshold before spilling to the encrypted vault.
+    ///
+    /// # Errors
+    /// Returns an error if storage cannot read the `config` account.
+    pub fn config_usage(&self) -> Result<ConfigUsage, Error> {
+        let used_bytes = self.read(CONFIG_ACCOUNT)?.map_or(0, |(blob, _)| blob.len());
+        Ok(ConfigUsage {
+            used_bytes,
+            limit_bytes: WINCRED_BLOB_CAP,
+        })
+    }
+
+    /// Lists display-safe MCP server status rows using the current process environment.
+    ///
+    /// # Errors
+    /// Returns an error if the settings record or a server's secret account cannot be read.
+    pub fn mcp_servers(&self) -> Result<Vec<McpServerStatus>, Error> {
+        self.mcp_servers_with(&McpEnv::from_process())
+    }
+
+    /// Lists display-safe MCP server status rows using `env` for target resolution.
+    ///
+    /// # Errors
+    /// Returns an error if the settings record cannot be read.
+    pub fn mcp_servers_with(&self, env: &McpEnv<'_>) -> Result<Vec<McpServerStatus>, Error> {
+        let cfg = self.load_config()?;
+        let mut out = Vec::with_capacity(cfg.mcp_servers.len());
+        for (name, spec) in &cfg.mcp_servers {
+            out.push(self.mcp_status_inner(name, spec, env));
+        }
+        Ok(out)
+    }
+
+    /// Returns a handle targeting the exact saved MCP server `name`.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid name, unknown server, or unreadable settings.
+    pub fn mcp_server(&self, name: &str) -> Result<McpServer, Error> {
+        let name = validate_mcp_name(name)?;
+        let cfg = self.load_config()?;
+        if !cfg.mcp_servers.contains_key(&name) {
+            return Err(Error::setup(
+                "unknown_mcp_server",
+                "MCP server does not exist",
+            ));
+        }
+        Ok(McpServer {
+            store: self.clone(),
+            name,
+        })
+    }
+
+    /// Creates a new outbound MCP server using the current process environment.
+    ///
+    /// # Errors
+    /// Returns an error if the name already exists, validation fails, a new secret
+    /// lacks a resolved destination, or storage fails.
+    pub fn add_mcp_server(
+        &self,
+        name: &str,
+        input: &McpServerInput,
+    ) -> Result<SavedMcpServer, Error> {
+        self.add_mcp_server_with(name, input, &McpEnv::from_process())
+    }
+
+    /// Creates a new outbound MCP server using `env` to resolve and bind its destination.
+    ///
+    /// # Errors
+    /// Returns an error if the name already exists, validation fails, a new secret
+    /// lacks a resolved destination, or storage fails.
+    pub fn add_mcp_server_with(
+        &self,
+        name: &str,
+        input: &McpServerInput,
+        env: &McpEnv<'_>,
+    ) -> Result<SavedMcpServer, Error> {
+        let _guard = self.lock_writes();
+        let name = validate_mcp_name(name)?;
+        self.save_mcp_locked(&name, input, true, env)
+    }
+
+    /// Resolves enabled MCP servers for Host startup using the process environment.
+    /// Disabled servers are skipped before reading their secret accounts.
+    ///
+    /// # Errors
+    /// Returns an error if settings or an enabled server's secret account cannot
+    /// be read, or if an enabled server's target or credentials fail resolution.
+    pub fn resolve_mcp_servers(&self) -> Result<Vec<ResolvedMcpServer>, Error> {
+        self.resolve_mcp_servers_with(&McpEnv::from_process())
+    }
+
+    /// Resolves enabled MCP servers using `env`, skipping disabled entries before
+    /// reading their secret accounts.
+    ///
+    /// # Errors
+    /// Returns an error if settings or an enabled server's secret account cannot
+    /// be read, or if an enabled server's target or credentials fail resolution.
+    pub fn resolve_mcp_servers_with(
+        &self,
+        env: &McpEnv<'_>,
+    ) -> Result<Vec<ResolvedMcpServer>, Error> {
+        let cfg = self.load_config()?;
+        let mut out = Vec::new();
+        for (name, spec) in &cfg.mcp_servers {
+            if !spec.enabled {
+                continue;
+            }
+            out.push(self.resolve_mcp_entry(name, spec, env)?);
+        }
+        Ok(out)
+    }
+
+    /// Validates and resolves an unsaved HTTP draft for a reachability probe,
+    /// pulling retained headers only when `name` matches the exact approved URL.
+    ///
+    /// # Errors
+    /// Returns an error for invalid input, unresolved URL/env, or if a retained
+    /// header is requested for an unsaved or changed destination.
+    pub fn resolve_mcp_http_draft(
+        &self,
+        name: Option<&str>,
+        url: &str,
+        headers: &[McpKeyValue],
+    ) -> Result<ResolvedMcpHttp, Error> {
+        self.resolve_mcp_http_draft_with(name, url, headers, &McpEnv::from_process())
+    }
+
+    /// Validates and resolves an unsaved HTTP draft using `env`.
+    ///
+    /// # Errors
+    /// Returns an error for invalid input, unresolved URL/env, or if a retained
+    /// header is requested for an unsaved or changed destination.
+    pub fn resolve_mcp_http_draft_with(
+        &self,
+        name: Option<&str>,
+        url: &str,
+        headers: &[McpKeyValue],
+        env: &McpEnv<'_>,
+    ) -> Result<ResolvedMcpHttp, Error> {
+        let trimmed_url = url.trim();
+        let header_map = validate_header_rows(headers)?;
+        let (target, _) = validate_target_input(&McpTargetInput::Remote {
+            url: trimmed_url.to_owned(),
+            headers: headers.to_vec(),
+        })?;
+        let ResolvedDest::Remote {
+            url: resolved_url,
+            destination,
+            warnings,
+        } = resolve_target(&target, env)?
+        else {
+            return Err(Error::setup(
+                "mcp_target",
+                "expected a remote HTTP MCP target",
+            ));
+        };
+        let needs_saved = header_map.values().any(Option::is_none);
+        let saved_values = if needs_saved {
+            let Some(raw_name) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(Error::setup(
+                    "mcp_destination_changed",
+                    "enter header values to test an unsaved MCP server",
+                ));
+            };
+            let clean_name = validate_mcp_name(raw_name)?;
+            let cfg = self.load_config()?;
+            let Some(spec) = cfg.mcp_servers.get(&clean_name) else {
+                return Err(Error::setup(
+                    "unknown_mcp_server",
+                    "MCP server does not exist",
+                ));
+            };
+            if !matches!(spec.target, McpTarget::Remote { .. }) {
+                return Err(Error::setup(
+                    "mcp_destination_changed",
+                    "enter header values to test a different MCP transport",
+                ));
+            }
+            let (Some(saved), _) = self.load_mcp_secrets(&clean_name)? else {
+                return Err(Error::setup(
+                    "mcp_destination_changed",
+                    "enter header values to test this MCP URL",
+                ));
+            };
+            if saved.destination != destination {
+                return Err(Error::setup(
+                    "mcp_destination_changed",
+                    "destination changed; enter header values to test this MCP URL",
+                ));
+            }
+            saved.values
+        } else {
+            BTreeMap::new()
+        };
+        let mut raw_headers = BTreeMap::new();
+        for (key, maybe_val) in header_map {
+            let value = match maybe_val {
+                Some(val) => val,
+                None => saved_values.get(&key).cloned().ok_or_else(|| {
+                    Error::setup(
+                        "invalid_secret",
+                        format!("no stored value found for header `{key}`; enter a value"),
+                    )
+                })?,
+            };
+            raw_headers.insert(key, value);
+        }
+        let expanded = expand_secret_map(&raw_headers, env, true)?;
+        let (_, _) = parse_mcp_url(&resolved_url)?;
+        Ok(ResolvedMcpHttp {
+            url: resolved_url,
+            headers: expanded,
+            warnings,
+        })
+    }
+
+    fn load_mcp_secrets(
+        &self,
+        name: &str,
+    ) -> Result<(Option<SavedMcpSecrets>, CredentialSource), Error> {
+        let account = mcp_secret_account(name);
+        match self.read(&account)? {
+            Some((bytes, source)) => Ok((Some(decode_mcp_secrets(&bytes)?), source)),
+            None => Ok((None, CredentialSource::Unset)),
+        }
+    }
+
+    fn mcp_status_inner(
+        &self,
+        name: &str,
+        spec: &McpServerSpec,
+        env: &McpEnv<'_>,
+    ) -> McpServerStatus {
+        let resolved = resolve_target(&spec.target, env);
+        let (target_error, warnings) = match &resolved {
+            Ok(dest) => (None, dest.warnings().to_vec()),
+            Err(err) => (Some(err.message.clone()), Vec::new()),
+        };
+        let (secret_hints, source, saved_for_other_target, secret_error) =
+            match self.load_mcp_secrets(name) {
+                Ok((Some(saved), source)) => {
+                    let matches = resolved
+                        .as_ref()
+                        .is_ok_and(|dest| dest.destination() == saved.destination);
+                    let mut hints = BTreeMap::new();
+                    for (key, val) in &saved.values {
+                        if let Some(hint) = secret_hint(Some(val)) {
+                            hints.insert(key.clone(), hint);
+                        }
+                    }
+                    if matches {
+                        (hints, source, false, None)
+                    } else {
+                        (BTreeMap::new(), CredentialSource::Unset, true, None)
+                    }
+                }
+                Ok((None, _)) => (BTreeMap::new(), CredentialSource::Unset, false, None),
+                Err(err) => (
+                    BTreeMap::new(),
+                    CredentialSource::Unset,
+                    false,
+                    Some(err.message),
+                ),
+            };
+        McpServerStatus {
+            name: name.to_owned(),
+            spec: spec.clone(),
+            secret_hints,
+            source,
+            saved_for_other_target,
+            target_error: target_error.or(secret_error),
+            warnings,
+        }
+    }
+
+    fn resolve_mcp_entry(
+        &self,
+        name: &str,
+        spec: &McpServerSpec,
+        env: &McpEnv<'_>,
+    ) -> Result<ResolvedMcpServer, Error> {
+        let dest = resolve_target(&spec.target, env)?;
+        let (saved_opt, source) = self.load_mcp_secrets(name)?;
+        let (raw_secrets, eff_source) = match saved_opt {
+            Some(saved) if saved.destination == dest.destination() => (saved.values, source),
+            Some(_) | None => (BTreeMap::new(), CredentialSource::Unset),
+        };
+        let required_keys: &[String] = match &spec.target {
+            McpTarget::Remote { header_keys, .. } => header_keys,
+            McpTarget::Local { env_keys, .. } => env_keys,
+        };
+        let mut filtered = BTreeMap::new();
+        for key in required_keys {
+            if let Some(val) = raw_secrets.get(key) {
+                filtered.insert(key.clone(), val.clone());
+            }
+        }
+        let warnings = dest.warnings().to_vec();
+        let target = match dest {
+            ResolvedDest::Remote { url, .. } => ResolvedMcpTarget::Remote {
+                url,
+                headers: expand_secret_map(&filtered, env, true)?,
+            },
+            ResolvedDest::Local {
+                command, args, cwd, ..
+            } => ResolvedMcpTarget::Local {
+                command,
+                args,
+                cwd,
+                env: expand_secret_map(&filtered, env, false)?,
+            },
+        };
+        Ok(ResolvedMcpServer {
+            name: name.to_owned(),
+            target,
+            source: eff_source,
+            warnings,
+        })
+    }
+
+    fn save_mcp_locked(
+        &self,
+        name: &str,
+        input: &McpServerInput,
+        is_create: bool,
+        env: &McpEnv<'_>,
+    ) -> Result<SavedMcpServer, Error> {
+        let mut cfg = self.load_config()?;
+        let existing_enabled = match cfg.mcp_servers.get(name) {
+            Some(_) if is_create => {
+                return Err(Error::setup(
+                    "duplicate_mcp_server",
+                    "MCP server already exists; choose another name or edit the existing server",
+                ));
+            }
+            Some(spec) => spec.enabled,
+            None if !is_create => {
+                return Err(Error::setup(
+                    "unknown_mcp_server",
+                    "selected MCP server no longer exists",
+                ));
+            }
+            None => {
+                ensure_server_capacity(cfg.mcp_servers.len())?;
+                true
+            }
+        };
+        let (target, edited_map) = validate_target_input(&input.target)?;
+        let has_new_secrets = edited_map.values().any(Option::is_some);
+        let next_dest = resolve_target(&target, env);
+        if has_new_secrets && let Err(err) = next_dest {
+            return Err(err);
+        }
+        let account = mcp_secret_account(name);
+        let existing_saved = if is_create {
+            None
+        } else {
+            self.load_mcp_secrets(name).ok().and_then(|(s, _)| s)
+        };
+        let same_target = match (&next_dest, &existing_saved) {
+            (Ok(dest), Some(saved)) => dest.destination() == saved.destination,
+            _ => false,
+        };
+        let secret_action = plan_mcp_secret_action(
+            is_create,
+            same_target,
+            has_new_secrets,
+            &edited_map,
+            existing_saved.as_ref(),
+            next_dest.as_ref().ok().map(ResolvedDest::destination),
+        )?;
+        let next_spec = McpServerSpec {
+            enabled: input.enabled.unwrap_or(existing_enabled),
+            target,
+        };
+        cfg.mcp_servers.insert(name.to_owned(), next_spec.clone());
+        let settings_storage = self.save_config(&cfg)?.unwrap_or(self.kind);
+        let secrets_storage = match secret_action {
+            McpSecretAction::Leave => None,
+            McpSecretAction::Delete => {
+                let _ = self.delete(&account).map_err(|err| {
+                    err.with_detail("MCP server settings saved; failed to remove older credentials")
+                })?;
+                None
+            }
+            McpSecretAction::Write(saved) => {
+                let bytes = encode_mcp_secrets(&saved)?;
+                let kind = self.write(&account, &bytes).map_err(|err| {
+                    if reason_is(&err, WRITE_OUTCOME_UNCERTAIN) {
+                        err.with_detail(
+                            "MCP server settings saved; reload before retrying credentials",
+                        )
+                    } else {
+                        with_fact(
+                            err.with_detail("MCP server settings saved; retry saving credentials"),
+                            ErrorFact::Reason,
+                            MCP_SAVED_SECRETS_FAILED,
+                        )
+                    }
+                })?;
+                Some(kind)
+            }
+        };
+        let status = self.mcp_status_inner(name, &next_spec, env);
+        Ok(SavedMcpServer {
+            status,
+            settings_storage,
+            secrets_storage,
+        })
     }
 
     /// Returns the saved role names and model slugs.
@@ -1395,7 +1815,7 @@ impl KeyStore {
             self.primary.set_bytes(account, value)?;
             return Ok(self.kind);
         };
-        if (account != CONFIG_ACCOUNT || value.len() <= WINCRED_BLOB_CAP)
+        if (!is_binary_account(account) || value.len() <= WINCRED_BLOB_CAP)
             && self.primary.set_bytes(account, value).is_ok()
         {
             if let Err(err) = vault.remove(account) {
@@ -1451,6 +1871,250 @@ impl KeyStore {
             )),
             (Err(err), Ok(false)) | (Ok(false), Err(err)) => Err(err),
         }
+    }
+}
+
+fn is_binary_account(account: &str) -> bool {
+    account == CONFIG_ACCOUNT || account.starts_with(MCP_SECRET_PREFIX)
+}
+
+enum McpSecretAction {
+    Leave,
+    Delete,
+    Write(SavedMcpSecrets),
+}
+
+fn plan_mcp_secret_action(
+    is_create: bool,
+    same_target: bool,
+    has_new_secrets: bool,
+    edited: &BTreeMap<String, Option<String>>,
+    existing: Option<&SavedMcpSecrets>,
+    next_dest: Option<&str>,
+) -> Result<McpSecretAction, Error> {
+    if is_create {
+        if edited.is_empty() {
+            // Clear any orphaned secret account left behind by a prior settings reset.
+            return Ok(McpSecretAction::Delete);
+        }
+        let mut values = BTreeMap::new();
+        for (key, maybe_val) in edited {
+            let Some(val) = maybe_val else {
+                return Err(Error::setup(
+                    "invalid_secret",
+                    format!("enter a value for `{key}`"),
+                ));
+            };
+            values.insert(key.clone(), val.clone());
+        }
+        let dest = next_dest.ok_or_else(|| {
+            Error::setup(
+                "mcp_target_unresolved",
+                "resolve the MCP target before saving credentials",
+            )
+        })?;
+        return Ok(McpSecretAction::Write(SavedMcpSecrets {
+            destination: dest.to_owned(),
+            values,
+        }));
+    }
+    if edited.is_empty() {
+        return Ok(if existing.is_some() {
+            McpSecretAction::Delete
+        } else {
+            McpSecretAction::Leave
+        });
+    }
+    if !same_target {
+        if !has_new_secrets {
+            // Keep existing secrets bound to their earlier destination so reads withhold them.
+            return Ok(McpSecretAction::Leave);
+        }
+        let mut values = BTreeMap::new();
+        for (key, maybe_val) in edited {
+            let Some(val) = maybe_val else {
+                return Err(Error::setup(
+                    "mcp_destination_changed",
+                    format!("destination changed; enter a new value for `{key}` or remove it"),
+                ));
+            };
+            values.insert(key.clone(), val.clone());
+        }
+        let dest = next_dest.ok_or_else(|| {
+            Error::setup(
+                "mcp_target_unresolved",
+                "resolve the MCP target before saving credentials",
+            )
+        })?;
+        return Ok(McpSecretAction::Write(SavedMcpSecrets {
+            destination: dest.to_owned(),
+            values,
+        }));
+    }
+    let Some(saved) = existing else {
+        return Err(Error::setup(
+            "invalid_secret",
+            "stored MCP credentials are missing; re-enter values",
+        ));
+    };
+    let mut values = BTreeMap::new();
+    for (key, maybe_val) in edited {
+        let val = match maybe_val {
+            Some(v) => v.clone(),
+            None => saved.values.get(key).cloned().ok_or_else(|| {
+                Error::setup(
+                    "invalid_secret",
+                    format!("no stored value found for `{key}`; enter a value"),
+                )
+            })?,
+        };
+        values.insert(key.clone(), val);
+    }
+    if values == saved.values {
+        Ok(McpSecretAction::Leave)
+    } else {
+        Ok(McpSecretAction::Write(SavedMcpSecrets {
+            destination: saved.destination.clone(),
+            values,
+        }))
+    }
+}
+
+/// Handle targeting one exact saved outbound MCP server by namespace name.
+#[derive(Clone, Debug)]
+pub struct McpServer {
+    store: KeyStore,
+    name: String,
+}
+
+impl McpServer {
+    /// Returns the exact case-sensitive namespace name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns masked status using the current process environment.
+    ///
+    /// # Errors
+    /// Returns an error if settings cannot be read or the server no longer exists.
+    pub fn status(&self) -> Result<McpServerStatus, Error> {
+        self.status_with(&McpEnv::from_process())
+    }
+
+    /// Returns masked status using `env` for target resolution.
+    ///
+    /// # Errors
+    /// Returns an error if settings cannot be read or the server no longer exists.
+    pub fn status_with(&self, env: &McpEnv<'_>) -> Result<McpServerStatus, Error> {
+        let cfg = self.store.load_config()?;
+        let Some(spec) = cfg.mcp_servers.get(&self.name) else {
+            return Err(Error::setup(
+                "unknown_mcp_server",
+                "selected MCP server no longer exists",
+            ));
+        };
+        Ok(self.store.mcp_status_inner(&self.name, spec, env))
+    }
+
+    /// Toggles only the enabled flag without reading or modifying stored credentials.
+    ///
+    /// # Errors
+    /// Returns an error if settings cannot be read, the server no longer exists,
+    /// or saving fails.
+    pub fn set_enabled(&self, enabled: bool) -> Result<StorageKind, Error> {
+        let _guard = self.store.lock_writes();
+        let mut cfg = self.store.load_config()?;
+        let Some(spec) = cfg.mcp_servers.get_mut(&self.name) else {
+            return Err(Error::setup(
+                "unknown_mcp_server",
+                "selected MCP server no longer exists",
+            ));
+        };
+        spec.enabled = enabled;
+        Ok(self.store.save_config(&cfg)?.unwrap_or(self.store.kind))
+    }
+
+    /// Updates this server's definition and optional credential edits using the
+    /// current process environment.
+    ///
+    /// # Errors
+    /// Returns an error if the server no longer exists, validation fails, a new
+    /// secret lacks a resolved destination, or storage fails.
+    pub fn update(&self, input: &McpServerInput) -> Result<SavedMcpServer, Error> {
+        self.update_with(input, &McpEnv::from_process())
+    }
+
+    /// Updates this server's definition and optional credential edits using `env`.
+    ///
+    /// # Errors
+    /// Returns an error if the server no longer exists, validation fails, a new
+    /// secret lacks a resolved destination, or storage fails.
+    pub fn update_with(
+        &self,
+        input: &McpServerInput,
+        env: &McpEnv<'_>,
+    ) -> Result<SavedMcpServer, Error> {
+        let _guard = self.store.lock_writes();
+        self.store.save_mcp_locked(&self.name, input, false, env)
+    }
+
+    /// Resolves this server for execution using the current process environment.
+    /// Returns `Ok(None)` when disabled without reading its secret account.
+    ///
+    /// # Errors
+    /// Returns an error if the server no longer exists, settings or credentials
+    /// cannot be read, or resolution fails.
+    pub fn resolve(&self) -> Result<Option<ResolvedMcpServer>, Error> {
+        self.resolve_with(&McpEnv::from_process())
+    }
+
+    /// Resolves this server using `env`, returning `Ok(None)` when disabled
+    /// without reading its secret account.
+    ///
+    /// # Errors
+    /// Returns an error if the server no longer exists, settings or credentials
+    /// cannot be read, or resolution fails.
+    pub fn resolve_with(&self, env: &McpEnv<'_>) -> Result<Option<ResolvedMcpServer>, Error> {
+        let cfg = self.store.load_config()?;
+        let Some(spec) = cfg.mcp_servers.get(&self.name) else {
+            return Err(Error::setup(
+                "unknown_mcp_server",
+                "selected MCP server no longer exists",
+            ));
+        };
+        if !spec.enabled {
+            return Ok(None);
+        }
+        self.store
+            .resolve_mcp_entry(&self.name, spec, env)
+            .map(Some)
+    }
+
+    /// Deletes this server's stored credentials before removing its definition.
+    ///
+    /// # Errors
+    /// Returns an error if the server no longer exists or storage removal fails.
+    pub fn remove(&self) -> Result<bool, Error> {
+        let _guard = self.store.lock_writes();
+        let mut cfg = self.store.load_config()?;
+        if !cfg.mcp_servers.contains_key(&self.name) {
+            return Err(Error::setup(
+                "unknown_mcp_server",
+                "selected MCP server no longer exists",
+            ));
+        }
+        let _ = self.store.delete(&mcp_secret_account(&self.name))?;
+        cfg.mcp_servers.remove(&self.name);
+        if let Err(err) = self.store.save_config(&cfg) {
+            let detail = if reason_is(&err, WRITE_OUTCOME_UNCERTAIN) {
+                "MCP credential removal completed; definition cleanup was uncertain, reload before retrying"
+            } else {
+                "MCP credential removal completed; definition remains for retry"
+            };
+            return Err(err.with_detail(detail));
+        }
+        Ok(true)
     }
 }
 
