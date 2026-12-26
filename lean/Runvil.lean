@@ -69,6 +69,12 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.Remove
 import Runvil.«crates-engine».«runvil-prompt».src.args.Schema
 import Runvil.«crates-engine».«runvil-engine-types».src.cancel.Waiters
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.LibraryLoad
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.SpawnQueue
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.DispatchReply
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.IdleCap
+import Runvil.«crates-engine».«runvil-engine-types».src.tools.Catalog
+import Runvil.«crates-engine».«runvil-engine-types».src.tools.Origin
+import Runvil.«crates-engine».«runvil-plugin».src.Context
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -77,6 +83,18 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Context.starts_empty, ``Context.attach_iff, ``Context.refused_iff,
+      ``Context.decoded_call_iff,
+      ``Origin.named_origin, ``Origin.decoded_iff,
+      ``Catalog.catalog_iff, ``Catalog.tools_in_order, ``Catalog.lookup_iff,
+      ``Tasks.IdleCap.parent_iff, ``Tasks.IdleCap.no_close_iff, ``Tasks.IdleCap.selection,
+      ``Tasks.IdleCap.close_selected,
+      ``DispatchReply.main_refused, ``DispatchReply.invalid_task, ``DispatchReply.no_wait,
+      ``DispatchReply.owner_waits, ``DispatchReply.notify_failed,
+      ``DispatchReply.notify_succeeded, ``DispatchReply.unclaimed_idle,
+      ``Admission.SpawnQueue.indices, ``Admission.SpawnQueue.survivors,
+      ``Admission.SpawnQueue.apply_starts,
+      ``Admission.queued_iff, ``Admission.enqueue_exact,
       ``Emitter.LibraryLoad.issued, ``Emitter.LibraryLoad.exhausted,
       ``Emitter.LibraryLoad.closed,
       ``Cancel.Waiters.created, ``Cancel.Waiters.counter_period,

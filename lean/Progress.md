@@ -4,10 +4,10 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine façade and runtime | Public run operations, ready loop, effects, shutdown, task settlement, inbox routing, startup gates | Admission planner and chain execution |
-| Engine types | Stamps, cancellation polls, waiter races and task paths | Event construction, live key uniqueness and wake completion |
+| Engine façade and runtime | Public run operations, ready loop, effects, shutdown, task replies, idle cap, spawn transfer, inbox routing, startup gates | Admission counters, chain execution and model turn copies |
+| Engine types | Stamps, cancellation polls, waiter races, task paths, catalog and origins | Event construction, live key uniqueness and wake completion |
 | Prompt and Markdown | Finite links, defaults, schema checks, selection, fences and label costs | Parsing, recursive arguments and section resolution |
-| Lua and Plugin | Compaction, walk budgets and Pack IDs | VM boundary, tool offers and copy costs |
+| Lua and Plugin | Compaction, walk budgets, Pack IDs and model attachment | VM boundary, tool offers and copy costs |
 | VFS | Byte ranges, permissions, conflicts, clone cost, parent containment and removal | Path validation, live access and remaining backend operations |
 
 Resume with the first open entry. Replace rows as work lands. Use the [synopsis](Synopsis.md) for
