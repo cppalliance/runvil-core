@@ -14,6 +14,14 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects
 import Runvil.«crates-engine».«runvil-markdown».src.Selector
 import Runvil.«crates-engine».«runvil-vfs».src.Traits
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Tasks
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.History
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Inbox
+import Runvil.«crates-engine».«runvil-engine-types».src.Emitter
+import Runvil.«crates-engine».«runvil-vfs».src.handle.Claims
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.RequestFile
+import Runvil.«crates-engine».«runvil-vfs».src.Handle
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Slots
+import Runvil.«crates-engine».«runvil-lua».src.Compactors
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -22,6 +30,24 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Compactors.threshold_exact, ``Compactors.near_limit_iff,
+      ``Compactors.precheck_exact, ``Compactors.admission_iff,
+      ``Handle.both_permissions,
+      ``Admission.matches_chain_exact, ``Admission.park_wake,
+      ``Admission.timer_keeps_slot, ``Admission.timeout_preserves_others,
+      ``Admission.wake_requires_room,
+      ``Handle.source_refusal, ``Handle.destination_verdict,
+      ``FileRequest.open_call, ``FileRequest.invalid_call, ``FileRequest.closed_call,
+      ``FileRequest.finished,
+      ``Claims.accepted_iff, ``Claims.reported_conflict, ``Claims.order_independent,
+      ``History.access_after_issue,
+      ``Emitter.allocation, ``Emitter.stamp_exact, ``Emitter.interleaving,
+      ``Emitter.keys_repeat_iff,
+      ``Inbox.conserved,
+      ``Inbox.push_fifo, ``Inbox.put_back_loop_spec, ``Inbox.put_back_fifo,
+      ``Inbox.pop_fifo, ``Inbox.take_all_fifo, ``Inbox.discard_isolated,
+      ``Inbox.unread_at_done,
+      ``History.issue_conservation, ``History.ordered_ids, ``History.reply_after_issue,
       ``next_monotone, ``fresh, ``outstanding_iff, ``issue_until_answer, ``duplicate_unknown,
       ``withdrawn_never_awaited, ``teardown_withdrawals, ``done_iff_all_answered,
       ``done_requires_answer, ``hashMap_removes, ``arrive_refines, ``issue_exact,

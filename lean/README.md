@@ -20,6 +20,13 @@ exercises the public loop with partial answers.
 See the [file-by-file synopsis](Synopsis.md) for the exact scope of each
 proof, Rust source, adapter and supporting file.
 
+[History.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/History.lean) follows arbitrary finite sequences
+of successful extracted calls. Joining the effects returned by successive
+polls with the remaining queue reconstructs every issued record in order,
+including its payload and provenance. After an effect is answered, another
+reply cannot resume its continuation. After withdrawal, its tool access
+cannot be used to queue a new file operation.
+
 ## Run the checks
 
 From this directory, use [Elan](https://lean-lang.org/getting-started/)
