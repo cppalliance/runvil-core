@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — unused live-task IDs during cleanup
+
+[Task settlement](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) built a second vector of child
+IDs even when callers discarded it. [The cost proof](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Settlement.lean)
+now checks zero diagnostic pushes on failure, abandonment and shutdown.
+A successful owner still reports every qualifying ID in order. The count
+excludes the arena snapshot and the IDs cloned into events.
+
 ## Fixed — file cloned before destination validation
 
 [The memory backend](../crates-engine/runvil-vfs/src/memory.rs) cloned a

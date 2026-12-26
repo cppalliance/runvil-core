@@ -47,6 +47,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Q
 import Runvil.«crates-engine».«runvil-runtime».src.execute.Run
 import Runvil.«crates-engine».«runvil-markdown».src.Pick
 import Runvil.«crates-engine».«runvil-plugin».src.PackId
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Settlement
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -55,6 +56,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Settlement.finish_exact, ``Settlement.abandon_no_push,
+      ``Settlement.shutdown_no_push, ``Settlement.failure_no_push,
+      ``Settlement.success_report,
       ``Registry.pack_id_iff, ``Registry.registration_iff,
       ``Selector.pick_found_iff, ``Selector.ambiguous_iff, ``Selector.diagnostic_cost,
       ``Public.replay, ``Public.cancellation, ``Public.tool_file, ``Public.late_input,

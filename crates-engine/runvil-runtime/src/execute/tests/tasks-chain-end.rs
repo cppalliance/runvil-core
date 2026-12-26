@@ -189,6 +189,41 @@ fn a_failing_owner_abandons_its_running_task_as_owner_failed() {
 }
 
 #[test]
+fn a_failed_owner_still_settles_all_its_running_children() {
+    let md = sections_prompt(&[
+        (
+            "Spawner",
+            "tasks.concurrency(2)\n\
+             tasks.spawn('../Child')\n\
+             tasks.spawn('../Child')\n\
+             store.write('own', 'x')\n\
+             error('owner failure')",
+        ),
+        ("Child", CHILD_PARKED_ON_HELD_ROUND),
+    ]);
+    let mut rig = Rig::run(scheduler_scenario(md).hold(asks("park")));
+    assert!(rig.trace().error().to_string().contains("owner failure"));
+    for id in ["0.0", "0.1"] {
+        let child = task(id);
+        assert_eq!(rig.task_state_for_test(&child), Some(TaskState::Abandoned));
+        let events = rig.trace().task_observations(&child);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Observation::TaskStarted { .. },
+                    Observation::TaskAbandoned {
+                        reason: AbandonReason::OwnerFailed,
+                        ..
+                    }
+                ]
+            ),
+            "{id}: {events:?}"
+        );
+    }
+}
+
+#[test]
 fn an_exhausted_tool_loop_abandons_its_running_task_as_tool_loop_exhausted() {
     let scripted = ScriptedChat::new(vec![calls(&[("call_0", "echo", "{\"value\":\"x\"}")])]);
     let owner = format!(

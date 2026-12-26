@@ -4,7 +4,7 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine façade and runtime | Public run operations, ready loop, effects, shutdown, inbox storage, navigation | Admission, task cleanup and wake-up logic |
+| Engine façade and runtime | Public run operations, ready loop, effects, shutdown, task settlement, inbox storage, navigation | Admission, task ownership and wake-up logic |
 | Engine types | Stamp ordering, exhaustion and closure | Cancellation propagation and task identity |
 | Prompt and Markdown | Linked names, signed selection and ambiguity | Parsing, linking, arguments and section resolution |
 | Lua and Plugin | Compaction budget and Pack ID parsing and ownership | VM boundary, tool offers and copy costs |

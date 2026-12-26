@@ -925,7 +925,7 @@ impl Scheduler {
             }
             Err(_) => AbandonReason::OwnerFailed,
         };
-        let leaked = self.abandon_owned_tasks(owner, reason);
+        let leaked = self.finish_owned_tasks(owner, reason, outcome.is_ok());
         match outcome {
             Ok(_) if !leaked.is_empty() => {
                 let line = leaked
@@ -977,10 +977,16 @@ impl Scheduler {
     }
 
     /// Ends every live task `owner` owns because `owner` is ending.
-    pub(super) fn abandon_owned_tasks(
+    pub(super) fn abandon_owned_tasks(&mut self, owner: ChainIndex, reason: AbandonReason) {
+        self.finish_owned_tasks(owner, reason, false);
+    }
+
+    /// Only a successful return can turn live children into a diagnostic.
+    fn finish_owned_tasks(
         &mut self,
         owner: ChainIndex,
         reason: AbandonReason,
+        collect_leaks: bool,
     ) -> Vec<TaskId> {
         let mut leaked = Vec::new();
         for (task, idle, backing) in self.tasks.abandon_live(owner) {
@@ -991,7 +997,7 @@ impl Scheduler {
                     task: task.clone(),
                     reason,
                 });
-            if chain_backed && !idle {
+            if collect_leaks && chain_backed && !idle {
                 leaked.push(task);
             }
         }
