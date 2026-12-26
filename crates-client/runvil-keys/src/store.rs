@@ -133,7 +133,30 @@ pub struct CredentialStatus {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resolution {
     ConfiguredModels,
+    ModelSources,
     Run,
+}
+
+/// Discovery state for a single model provider.
+#[derive(Clone, Debug)]
+pub enum ModelSourceState {
+    /// Configured with a key or an explicit loopback address; ready to list models.
+    Ready(Endpoint),
+    /// Known model provider with neither a key nor an explicit loopback address.
+    Unconfigured,
+    /// Invalid route configuration; reject selection without falling back.
+    Invalid(Error),
+}
+
+/// One model provider entry paired with its discovery state.
+#[derive(Clone, Debug)]
+pub struct ModelSource {
+    /// Catalog or custom endpoint entry for the listing owner.
+    pub entry: ProviderEntry,
+    /// Whether this entry is a user-added custom endpoint.
+    pub is_custom: bool,
+    /// Ready endpoint, unconfigured state, or validation error.
+    pub state: ModelSourceState,
 }
 
 /// A validated service endpoint with its optional credential and source.
@@ -170,6 +193,9 @@ pub struct ResolvedSecrets {
     pub invalid_endpoint_urls: Vec<String>,
     /// Per-provider validation errors keyed by canonical ID.
     provider_errors: BTreeMap<String, Error>,
+    /// Per-provider discovery states (one entry per listing owner, so OpenAI
+    /// appears once even though both Chat and Responses share its root).
+    model_sources: Vec<ModelSource>,
     /// Saved role names and model slugs.
     pub role_models: BTreeMap<String, String>,
     /// Resolved Brave Search endpoint, including its address when no key is set.
@@ -197,6 +223,14 @@ impl ResolvedSecrets {
     #[must_use]
     pub fn endpoint_error(&self, id: &str) -> Option<&Error> {
         self.provider_errors.get(id)
+    }
+
+    /// Returns discovery states for all model providers without re-reading
+    /// storage. OpenAI appears once so one `fetch_route_models` call serves
+    /// both Chat Completions and Responses.
+    #[must_use]
+    pub fn model_sources(&self) -> &[ModelSource] {
+        &self.model_sources
     }
 }
 
@@ -280,6 +314,37 @@ impl<'a> Resolver<'a> {
     /// invalid address, or an invalid stored credential.
     pub fn resolve_provider(self, provider: &Provider) -> Result<ServiceEndpoint, Error> {
         self.store.resolve_one(
+            &provider.entry,
+            provider.is_custom,
+            self.include_store,
+            &*self.read_env,
+        )
+    }
+
+    /// Returns discovery states for all model providers without reading search
+    /// or asset credentials. Invalid addresses stay attached to their provider.
+    ///
+    /// # Errors
+    /// Returns an error if persistent settings or stored model keys cannot be read.
+    pub fn model_sources(self) -> Result<Vec<ModelSource>, Error> {
+        Ok(self
+            .store
+            .resolve_inner(
+                Resolution::ModelSources,
+                self.include_store,
+                &*self.read_env,
+            )?
+            .model_sources)
+    }
+
+    /// Resolves a single model provider for discovery. Returns `Ok(None)` when
+    /// the provider has neither a key nor an explicit loopback address.
+    ///
+    /// # Errors
+    /// Returns an error for non-model providers, obsolete custom handles,
+    /// unreadable settings, invalid addresses, or invalid credentials.
+    pub fn model_endpoint(self, provider: &Provider) -> Result<Option<Endpoint>, Error> {
+        self.store.resolve_model_endpoint(
             &provider.entry,
             provider.is_custom,
             self.include_store,
@@ -980,6 +1045,15 @@ impl KeyStore {
         self.resolver().endpoints()
     }
 
+    /// Returns discovery states for all model providers using the environment
+    /// first, then persistent storage, without reading search or asset keys.
+    ///
+    /// # Errors
+    /// Returns an error if persistent settings or stored model keys cannot be read.
+    pub fn model_sources(&self) -> Result<Vec<ModelSource>, Error> {
+        self.resolver().model_sources()
+    }
+
     /// Resolves all direct model routes, Brave Search, Hub assets, and saved
     /// roles using the environment first, then persistent storage.
     ///
@@ -988,6 +1062,65 @@ impl KeyStore {
     /// errors are recorded on the returned snapshot.
     pub fn resolve(&self) -> Result<ResolvedSecrets, Error> {
         self.resolver().resolve()
+    }
+
+    fn resolve_model_endpoint(
+        &self,
+        entry: &ProviderEntry,
+        is_custom: bool,
+        include_store: bool,
+        read_env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Option<Endpoint>, Error> {
+        if entry.kind != ProviderKind::Model {
+            return Err(Error::setup(
+                "invalid_provider",
+                "expected a direct model provider",
+            ));
+        }
+        let cfg = if include_store {
+            self.load_config()?
+        } else {
+            StoredConfig::default()
+        };
+        if include_store && is_custom {
+            let exists = cfg
+                .custom
+                .iter()
+                .any(|item| item.id == entry.id && item.key_env() == entry.key_env);
+            if !exists {
+                return Err(Error::setup(
+                    "unknown_provider",
+                    "selected custom endpoint no longer exists",
+                ));
+            }
+        }
+        let read_env = |name: &str| read_env(name).filter(|value| !value.is_empty());
+        let mut url = read_env(&entry.url_env);
+        if !is_custom && url.is_none() {
+            url = cfg.urls.get(&entry.id).cloned();
+        }
+        let provider = entry.model_provider()?;
+        let base_url = match &url {
+            Some(url) => parse_base_url(url)?,
+            None => provider.base_url.clone(),
+        };
+        let key = self
+            .resolve_key(entry, include_store, &read_env)?
+            .map(|(value, _)| value);
+        let explicit_loopback = (is_custom || url.is_some()) && base_url.is_loopback();
+        if key.is_some() || explicit_loopback {
+            let key = key
+                .map(|raw| SecretString::new(validate_secret(&raw)?))
+                .transpose()?;
+            Ok(Some(Endpoint::new(
+                entry.id.clone(),
+                provider,
+                base_url,
+                key,
+            )?))
+        } else {
+            Ok(None)
+        }
     }
 
     fn resolve_inner(
@@ -1004,7 +1137,11 @@ impl KeyStore {
         let read_env = |name: &str| read_env(name).filter(|value| !value.is_empty());
         let mut out = ResolvedSecrets::default();
         let mut visit = |entry: &ProviderEntry, custom: bool| -> Result<(), Error> {
-            if scope == Resolution::ConfiguredModels && entry.kind != ProviderKind::Model {
+            if matches!(
+                scope,
+                Resolution::ConfiguredModels | Resolution::ModelSources
+            ) && entry.kind != ProviderKind::Model
+            {
                 return Ok(());
             }
             match entry.kind {
@@ -1026,20 +1163,46 @@ impl KeyStore {
                     });
                     let (provider, base_url) = match route {
                         Ok(route) => route,
-                        Err(error) if scope == Resolution::Run => {
-                            out.invalid_endpoint_urls.push(entry.id.clone());
-                            out.provider_errors.insert(entry.id.clone(), error);
+                        Err(error)
+                            if matches!(scope, Resolution::Run | Resolution::ModelSources) =>
+                        {
+                            record_model_error(&mut out, entry, custom, error.clone());
+                            out.model_sources.push(ModelSource {
+                                entry: entry.clone(),
+                                is_custom: custom,
+                                state: ModelSourceState::Invalid(error),
+                            });
                             return Ok(());
                         }
                         Err(error) => return Err(error),
                     };
                     let explicit_loopback = (custom || url.is_some()) && base_url.is_loopback();
-                    if scope == Resolution::Run || key.is_some() || explicit_loopback {
+                    let is_configured = key.is_some() || explicit_loopback;
+                    if scope == Resolution::Run || is_configured {
                         let key = key.map(SecretString::new).transpose()?;
                         let route = Endpoint::new(entry.id.clone(), provider, base_url, key)?;
+                        if is_configured {
+                            out.model_sources.push(ModelSource {
+                                entry: entry.clone(),
+                                is_custom: custom,
+                                state: ModelSourceState::Ready(route.clone()),
+                            });
+                        } else {
+                            out.model_sources.push(ModelSource {
+                                entry: entry.clone(),
+                                is_custom: custom,
+                                state: ModelSourceState::Unconfigured,
+                            });
+                        }
                         let sibling = route.responses_sibling();
                         out.endpoints.push(route);
                         out.endpoints.extend(sibling);
+                    } else {
+                        out.model_sources.push(ModelSource {
+                            entry: entry.clone(),
+                            is_custom: custom,
+                            state: ModelSourceState::Unconfigured,
+                        });
                     }
                 }
                 ProviderKind::Search => {
@@ -1265,6 +1428,16 @@ impl Provider {
         self.store.resolver().resolve_provider(self)
     }
 
+    /// Resolves this model provider for discovery, returning `Ok(None)` when
+    /// it has neither a key nor an explicit loopback address.
+    ///
+    /// # Errors
+    /// Returns an error for non-model providers, obsolete custom handles,
+    /// unreadable settings, invalid addresses, or invalid credentials.
+    pub fn model_endpoint(&self) -> Result<Option<Endpoint>, Error> {
+        self.store.resolver().model_endpoint(self)
+    }
+
     /// Returns a masked status row for this exact account.
     ///
     /// # Errors
@@ -1377,6 +1550,21 @@ impl Provider {
             return Err(err.with_detail(detail));
         }
         Ok(true)
+    }
+}
+
+fn record_model_error(
+    out: &mut ResolvedSecrets,
+    entry: &ProviderEntry,
+    is_custom: bool,
+    error: Error,
+) {
+    out.invalid_endpoint_urls.push(entry.id.clone());
+    out.provider_errors.insert(entry.id.clone(), error.clone());
+    if !is_custom && entry.id == "openai" && entry.key_env == "OPENAI_API_KEY" {
+        let sibling = CustomDialect::OpenAiResponses.as_str().to_owned();
+        out.invalid_endpoint_urls.push(sibling.clone());
+        out.provider_errors.insert(sibling, error);
     }
 }
 

@@ -564,8 +564,9 @@ fn rejected_environment_urls_preserve_the_reason_and_redact_input() {
         .with_environment(env)
         .resolve()
         .unwrap();
-    assert_eq!(run.invalid_endpoint_urls, ["openai"]);
+    assert_eq!(run.invalid_endpoint_urls, ["openai", "openai-responses"]);
     assert!(run.endpoint_error("openai").is_some());
+    assert!(run.endpoint_error("openai-responses").is_some());
     assert!(!run.endpoints.iter().any(|ep| ep.id() == "openai"));
     assert_eq!(key(endpoint(&run, "gemini")), Some("other-provider"));
     assert!(!format!("{run:?}").contains("synthetic-secret"));
@@ -904,5 +905,119 @@ fn resolve_provider_reads_only_one_provider_and_keeps_errors_local() -> Result<(
         env_only.base_url.url(),
         "https://api.search.brave.com/res/v1"
     );
+    Ok(())
+}
+
+#[test]
+fn model_sources_preserve_explicit_loopback_and_isolate_errors() -> Result<(), Error> {
+    use runvil_keys::ModelSourceState;
+    fn state_of<'a>(sources: &'a [runvil_keys::ModelSource], id: &str) -> &'a ModelSourceState {
+        &sources.iter().find(|s| s.entry.id == id).unwrap().state
+    }
+
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    let local = runvil_keys::find_provider("unsloth")?;
+    let unsloth = store.provider("unsloth")?;
+
+    // Before saving the suggested default, Unsloth is unconfigured.
+    assert!(
+        store
+            .resolver()
+            .with_environment(|_| None)
+            .model_endpoint(&unsloth)?
+            .is_none()
+    );
+    let initial_sources = store
+        .resolver()
+        .with_environment(|_| None)
+        .model_sources()?;
+    assert!(matches!(
+        state_of(&initial_sources, "unsloth"),
+        ModelSourceState::Unconfigured
+    ));
+
+    // Saving the exact catalog default enables discovery across reopen.
+    unsloth.set_base_url(Some(&local.base_url))?;
+    let reopened = KeyStore::with_backend(backend.clone());
+    let unsloth_reopened = reopened.provider("unsloth")?;
+    let ready = reopened
+        .resolver()
+        .with_environment(|_| None)
+        .model_endpoint(&unsloth_reopened)?;
+    assert_eq!(ready.unwrap().base_url().url(), local.base_url);
+
+    // Filtered single-provider lookup skips unrelated credentials.
+    backend.reads.store(0, Ordering::Relaxed);
+    let _ = reopened
+        .resolver()
+        .with_environment(|_| None)
+        .model_endpoint(&unsloth_reopened)?;
+    assert_eq!(backend.reads.load(Ordering::Relaxed), 2);
+
+    // Unrelated invalid OpenAI URL leaves Unsloth ready and marks both OpenAI routes invalid.
+    let bad_openai = |name: &str| match name {
+        "OPENAI_BASE_URL" => Some("ftp://bad.example".into()),
+        "BRAVE_API_KEY" => Some("ignored-by-model-sources".into()),
+        _ => None,
+    };
+    let sources = reopened
+        .resolver()
+        .with_environment(bad_openai)
+        .model_sources()?;
+    assert!(matches!(
+        state_of(&sources, "unsloth"),
+        ModelSourceState::Ready(_)
+    ));
+    assert!(matches!(
+        state_of(&sources, "openai"),
+        ModelSourceState::Invalid(_)
+    ));
+    let run = reopened.resolver().with_environment(bad_openai).resolve()?;
+    assert_eq!(run.invalid_endpoint_urls, ["openai", "openai-responses"]);
+    assert!(run.endpoint_error("openai").is_some());
+    assert!(run.endpoint_error("openai-responses").is_some());
+    assert!(matches!(
+        state_of(run.model_sources(), "unsloth"),
+        ModelSourceState::Ready(_)
+    ));
+
+    // Clearing restores unconfigured; an identical env override enables discovery again.
+    unsloth_reopened.set_base_url(None)?;
+    assert!(
+        reopened
+            .resolver()
+            .with_environment(|_| None)
+            .model_endpoint(&unsloth_reopened)?
+            .is_none()
+    );
+    let env_unsloth = reopened
+        .resolver()
+        .with_environment(|name| (name == "UNSLOTH_BASE_URL").then(|| local.base_url.clone()))
+        .model_endpoint(&unsloth_reopened)?;
+    assert_eq!(env_unsloth.unwrap().base_url().url(), local.base_url);
+
+    // OpenAI appears once in model_sources while resolve().endpoints holds both routes.
+    let openai_env = |name: &str| (name == "OPENAI_API_KEY").then(|| "oai-env".into());
+    let run_oai = reopened.resolver().with_environment(openai_env).resolve()?;
+    assert_eq!(
+        run_oai
+            .model_sources()
+            .iter()
+            .filter(|s| s.entry.id == "openai")
+            .count(),
+        1
+    );
+    assert!(run_oai.endpoints.iter().any(|e| e.id() == "openai"));
+    assert!(
+        run_oai
+            .endpoints
+            .iter()
+            .any(|e| e.id() == "openai-responses")
+    );
+
+    // Non-model providers are rejected by model_endpoint.
+    let brave = reopened.provider("brave")?;
+    assert!(reopened.resolver().model_endpoint(&brave).is_err());
     Ok(())
 }
