@@ -17,7 +17,7 @@ Writes through clones of one `KeyStore` share a lock from lookup through validat
 Use `KeyStore::resolve()` for the default environment-first policy, or `KeyStore::resolver()` with `.environment_only()` and `.with_environment(reader)` to control sources explicitly. Every service uses the same rules:
 
 - `ResolvedSecrets::endpoints` holds valid direct model routes (including unconfigured routes so missing-key diagnostics work).
-- `ResolvedSecrets::brave()` and `ResolvedSecrets::huggingface()` hold each service's validated `BaseUrl`, optional `SecretString`, and credential source.
+- `ResolvedSecrets::brave()` and `ResolvedSecrets::huggingface()` hold each service's validated `BaseUrl`, optional `SecretString`, and credential source. `ResolvedSecrets::brave_key_configured()` reports whether a Brave key was present even when an invalid URL kept `brave()` empty.
 - `ResolvedSecrets::invalid_endpoint_urls` and `endpoint_error(id)` keep per-provider URL errors local without falling back. An invalid OpenAI URL is recorded under both `openai` and `openai-responses`.
 - `KeyStore::model_sources()` and `ResolvedSecrets::model_sources()` return one `ModelSource` per listing owner (`Ready`, `Unconfigured`, or `Invalid`). OpenAI appears once so one `fetch_route_models()` call covers both Chat Completions and Responses.
 - `Provider::model_endpoint()` resolves a single model provider for discovery, returning `Ok(None)` when it has neither a key nor an explicit loopback URL.

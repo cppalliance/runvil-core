@@ -199,6 +199,8 @@ pub struct ResolvedSecrets {
     /// Resolved Brave Search endpoint, including its address when no key is set.
     /// Absent when the configured URL failed validation.
     brave: Option<ServiceEndpoint>,
+    /// Whether a Brave Search API key was present, even if its URL failed validation.
+    brave_key_configured: bool,
     /// Hub for model assets. An invalid URL leaves this absent and adds
     /// `huggingface` to [`Self::invalid_endpoint_urls`]. Public downloads need no token.
     pub huggingface: Option<AssetEndpoint>,
@@ -209,6 +211,14 @@ impl ResolvedSecrets {
     #[must_use]
     pub fn brave(&self) -> Option<&ServiceEndpoint> {
         self.brave.as_ref()
+    }
+
+    /// Reports whether a Brave Search API key was present in the environment or
+    /// included storage, even when `BRAVE_SEARCH_BASE_URL` failed validation
+    /// and [`Self::brave`] returned `None`.
+    #[must_use]
+    pub fn brave_key_configured(&self) -> bool {
+        self.brave_key_configured
     }
 
     /// Returns the resolved Hugging Face Hub settings, or `None` if its URL was invalid.
@@ -1260,15 +1270,16 @@ impl KeyStore {
                 ProviderKind::Search => {
                     let url =
                         read_env(&entry.url_env).unwrap_or_else(|| saved_url(&cfg, entry, custom));
+                    let resolved_key = self.resolve_key(entry, include_store, &read_env)?;
+                    out.brave_key_configured = resolved_key.is_some();
                     match parse_base_url(&url) {
                         Ok(base_url) => {
-                            let (key, source) =
-                                match self.resolve_key(entry, include_store, &read_env)? {
-                                    Some((raw, source)) => {
-                                        (Some(SecretString::new(validate_secret(&raw)?)?), source)
-                                    }
-                                    None => (None, CredentialSource::Unset),
-                                };
+                            let (key, source) = match resolved_key {
+                                Some((raw, source)) => {
+                                    (Some(SecretString::new(validate_secret(&raw)?)?), source)
+                                }
+                                None => (None, CredentialSource::Unset),
+                            };
                             out.brave = Some(ServiceEndpoint {
                                 base_url,
                                 key,

@@ -934,9 +934,48 @@ fn resolve_provider_reads_only_one_provider_and_keeps_errors_local() -> Result<(
     assert_eq!(err.facts[&ErrorFact::Reason], "invalid_url");
     let run = store.resolver().with_environment(bad_brave).resolve()?;
     assert!(run.brave().is_none());
+    assert!(run.brave_key_configured());
     assert!(run.invalid_endpoint_urls.contains(&"brave".to_owned()));
     assert!(run.endpoint_error("brave").is_some());
     assert_eq!(key(endpoint(&run, "gemini")), Some("gem-env"));
+
+    // Invalid Brave URL reports key presence for env keys, false when unset, and zero reads in env-only mode.
+    backend.reads.store(0, Ordering::Relaxed);
+    let env_bad_with_key = store
+        .resolver()
+        .environment_only()
+        .with_environment(|name| match name {
+            "BRAVE_SEARCH_BASE_URL" => Some("ftp://bad.test".into()),
+            "BRAVE_API_KEY" => Some("brave\nmalformed".into()),
+            "GEMINI_API_KEY" => Some("gem-env".into()),
+            _ => None,
+        })
+        .resolve()?;
+    assert_eq!(backend.reads.load(Ordering::Relaxed), 0);
+    assert!(env_bad_with_key.brave().is_none());
+    assert!(env_bad_with_key.brave_key_configured());
+    assert!(env_bad_with_key.endpoint_error("brave").is_some());
+    assert_eq!(key(endpoint(&env_bad_with_key, "gemini")), Some("gem-env"));
+
+    let no_key_store = KeyStore::with_backend(Arc::new(TestBackend::default()));
+    let no_key_bad = no_key_store
+        .resolver()
+        .with_environment(bad_brave)
+        .resolve()?;
+    assert!(no_key_bad.brave().is_none());
+    assert!(!no_key_bad.brave_key_configured());
+    assert!(no_key_bad.endpoint_error("brave").is_some());
+    assert_eq!(key(endpoint(&no_key_bad, "gemini")), Some("gem-env"));
+
+    backend.reads.store(0, Ordering::Relaxed);
+    let env_only_no_key = store
+        .resolver()
+        .environment_only()
+        .with_environment(bad_brave)
+        .resolve()?;
+    assert_eq!(backend.reads.load(Ordering::Relaxed), 0);
+    assert!(!env_only_no_key.brave_key_configured());
+    assert!(env_only_no_key.endpoint_error("brave").is_some());
 
     // Environment-only single provider lookup never reads storage.
     backend.reads.store(0, Ordering::Relaxed);
