@@ -1,0 +1,122 @@
+@[reducible]
+def execute.run.EffectId := Std.U64
+
+structure execute.run.IssuedEffect where
+  id : execute.run.EffectId
+  provenance : runvil_engine_types.ids.Provenance
+  effect : execute.run.Effect
+
+@[reducible]
+def execute.scheduler.chain.ChainIndex := Std.U32
+
+structure execute.scheduler.effects.ToolCallContinuation where
+  binding : runvil_lua.bindings.ToolBinding
+  report : runvil_lua.dispatch.ScriptReport
+  site : execute.scheduler.effects.CallSite
+  access : alloc.rcs.arc.Arc runvil_vfs.handle.Access
+
+@[discriminant isize]
+inductive execute.scheduler.effects.Continuation where
+| Infer :
+  runvil_types.inference.round.InferenceRoundId →
+  core.option.Option serde_json.value.Value →
+  execute.scheduler.effects.Continuation
+| Chat :
+  runvil_types.inference.round.InferenceRoundId →
+  core.option.Option serde_json.value.Value →
+  execute.scheduler.effects.Continuation
+| Render :
+  runvil_types.model.binding.ModelBinding →
+  execute.scheduler.effects.Continuation
+| ToolCall :
+  execute.scheduler.effects.ToolCallContinuation →
+  execute.scheduler.effects.Continuation
+| Vfs :
+  execute.scheduler.effects.StoreOp →
+  execute.scheduler.effects.Continuation
+| ToolVfs : execute.scheduler.effects.Continuation
+| Timer :
+  runvil_engine_types.ids.TaskId →
+  execute.scheduler.effects.Continuation
+
+structure execute.scheduler.effects.Pending where
+  chain : execute.scheduler.chain.ChainIndex
+  resume : execute.scheduler.effects.Continuation
+
+@[discriminant isize]
+inductive execute.scheduler.effects.Arrival where
+| Awaited :
+  execute.scheduler.effects.Pending →
+  execute.scheduler.effects.Arrival
+| Orphaned : execute.scheduler.effects.Arrival
+| Unknown : execute.scheduler.effects.Arrival
+
+@[discriminant isize]
+inductive execute.scheduler.effects.Asking where
+| Awaited :
+  execute.scheduler.chain.ChainIndex →
+  alloc.rcs.arc.Arc runvil_vfs.handle.Access →
+  execute.scheduler.effects.Asking
+| Orphaned : execute.scheduler.effects.Asking
+| NotACall : execute.scheduler.effects.Asking
+
+structure execute.scheduler.effects.EffectTable where
+  outstanding : std.collections.hash.map.HashMap execute.run.EffectId
+    (core.option.Option execute.scheduler.effects.Pending)
+    std.hash.random.RandomState alloc.alloc.Global
+  issued : alloc.vec.Vec execute.run.IssuedEffect
+  withdrawn : alloc.vec.Vec execute.run.EffectId
+  next_effect : Std.U64
+  next_round : Std.U64
+
+@[reducible]
+def execute.scheduler.effects.EffectTable.take_step.closure :=
+  std.collections.hash.map.HashMap execute.run.EffectId (core.option.Option
+  execute.scheduler.effects.Pending) std.hash.random.RandomState
+  alloc.alloc.Global
+
+def ToolCallContinuation.exec
+  (self : execute.scheduler.effects.ToolCallContinuation) :
+  RustM runvil_vfs.traits.ExecId
+
+def EffectTable.issue
+  (self : execute.scheduler.effects.EffectTable)
+  (chain : execute.scheduler.chain.ChainIndex)
+  (provenance : runvil_engine_types.ids.Provenance)
+  (effect : execute.run.Effect)
+  (resume : execute.scheduler.effects.Continuation) :
+  RustM (execute.run.EffectId × execute.scheduler.effects.EffectTable)
+
+def EffectTable.number_round
+  (self : execute.scheduler.effects.EffectTable)
+  (origin : runvil_types.inference.round.InferenceRoundOrigin) :
+  RustM (runvil_types.inference.round.InferenceRound ×
+    execute.scheduler.effects.EffectTable)
+
+def EffectTable.arrive
+  (self : execute.scheduler.effects.EffectTable) (id : execute.run.EffectId) :
+  RustM (execute.scheduler.effects.Arrival ×
+    execute.scheduler.effects.EffectTable)
+
+def EffectTable.asking
+  (self : execute.scheduler.effects.EffectTable) (call : execute.run.EffectId)
+  :
+  RustM execute.scheduler.effects.Asking
+
+def EffectTable.orphan
+  (self : execute.scheduler.effects.EffectTable) (id : execute.run.EffectId) :
+  RustM ((core.option.Option (execute.scheduler.chain.ChainIndex ×
+    runvil_vfs.traits.ExecId)) × execute.scheduler.effects.EffectTable)
+
+def EffectTable.all_answered
+  (self : execute.scheduler.effects.EffectTable) : RustM Bool
+
+def EffectTable.take_step.closure.Insts.CoreOpsFunctionFnMutTupleShared2EffectIdBool.call_mut
+  (c : execute.scheduler.effects.EffectTable.take_step.closure)
+  (tupled_args : execute.run.EffectId) :
+  RustM (Bool × execute.scheduler.effects.EffectTable.take_step.closure)
+
+def EffectTable.take_step
+  (self : execute.scheduler.effects.EffectTable) :
+  RustM (((alloc.vec.Vec execute.run.IssuedEffect) × (alloc.vec.Vec
+    execute.run.EffectId)) × execute.scheduler.effects.EffectTable)

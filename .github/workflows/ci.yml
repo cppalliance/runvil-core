@@ -11,6 +11,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare Rust extractions with checked-in Lean definitions
+        run: bash lean/check-extraction.sh
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          lake-package-directory: lean
+          build: "true"
+          test: "true"
+
   fmt:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,27 @@
+step - - true
+arrive 99 unknown
+issue 0
+issue 1
+step 0,1 - false
+arrive 1 awaited
+step - - false
+arrive 1 unknown
+orphan 0
+arrive 0 orphaned
+step - - true
+issue 2
+issue 3
+issue 4
+orphan 4
+orphan 2
+orphan 4
+step 2,3,4 2,4 false
+step - - false
+arrive 2 orphaned
+orphan_all
+step - 3,4 false
+arrive 4 orphaned
+step - - false
+arrive 4 unknown
+arrive 3 orphaned
+step - - true

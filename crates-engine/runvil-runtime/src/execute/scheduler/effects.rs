@@ -472,6 +472,56 @@ mod tests {
     }
 
     #[test]
+    fn effect_table_matches_the_shared_lean_trace() {
+        fn id(raw: &str) -> EffectId {
+            EffectId(raw.parse().expect("a numeric effect id in the trace"))
+        }
+
+        fn ids(raw: &str) -> Vec<EffectId> {
+            if raw == "-" {
+                Vec::new()
+            } else {
+                raw.split(',').map(id).collect()
+            }
+        }
+
+        let mut table = EffectTable::default();
+        let trace = include_str!(concat!(
+            "../../../../../lean/Runvil/crates-engine/",
+            "runvil-runtime/src/execute/scheduler/effects/traces.txt"
+        ));
+        assert!(!trace.is_empty());
+        for (index, line) in trace.lines().enumerate() {
+            let at = format!("traces.txt line {} ({line})", index + 1);
+            match line.split_ascii_whitespace().collect::<Vec<_>>().as_slice() {
+                ["issue", expected] => {
+                    assert_eq!(issue_timer(&mut table, chain(0)), id(expected), "{at}");
+                }
+                ["orphan", effect] => {
+                    table.orphan(id(effect));
+                }
+                ["orphan_all"] => table.orphan_all(),
+                ["arrive", effect, expected] => {
+                    let actual = match table.arrive(id(effect)) {
+                        Arrival::Awaited(_) => "awaited",
+                        Arrival::Orphaned => "orphaned",
+                        Arrival::Unknown => "unknown",
+                    };
+                    assert_eq!(actual, *expected, "{at}");
+                }
+                ["step", issued, withdrawn, answered] => {
+                    let (batch, removed) = table.take_step();
+                    let sent: Vec<_> = batch.into_iter().map(|effect| effect.id).collect();
+                    assert_eq!(sent, ids(issued), "{at}");
+                    assert_eq!(removed, ids(withdrawn), "{at}");
+                    assert_eq!(table.all_answered().to_string(), *answered, "{at}");
+                }
+                _ => panic!("invalid effect trace at {at}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_file_request_finds_an_awaited_tool_call_with_its_chain_and_its_access() {
         let mut table = EffectTable::default();
         let (call, exec) = issue_tool_call(&mut table, chain(4));

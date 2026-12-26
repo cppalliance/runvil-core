@@ -210,9 +210,14 @@ fn the_step_that_decides_the_run_withdraws_every_outstanding_effect() {
         [infer, calls[0], calls[1]],
         "the cancel withdraws Main's round and both of Child's calls, in effect-id order"
     );
-    for id in withdrawn {
-        run.resume(id, EffectAnswer::Dropped);
-    }
+    run.resume(calls[1], EffectAnswer::Dropped);
+    run.resume(infer, EffectAnswer::Dropped);
+    let (issued, withdrawn) = withdrawals(run.step());
+    assert!(
+        issued.is_empty() && withdrawn.is_empty(),
+        "one answer is still owed, without reissuing or withdrawing it again"
+    );
+    run.resume(calls[0], EffectAnswer::Dropped);
     let result = match run.step() {
         Step::Done { result, .. } => result,
         other @ Step::Pending { .. } => {

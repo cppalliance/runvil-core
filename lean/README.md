@@ -1,0 +1,111 @@
+# Checking Runvil with Lean
+
+Suppose a run withdraws three effects during cancellation. The Harness can
+answer them in any order with `EffectAnswer::Dropped`. After two answers,
+`run.step()` can still return `Step::Pending` with empty output queues.
+The third ID is still owed. A duplicate answer cannot pay that debt.
+
+The [Engine API](../crates-engine/runvil-engine/src/lib.rs) describes this
+contract. [Drain.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Drain.lean) checks how five extracted operations
+work together. After `orphan_all`, the first `take_step` returns the original
+issue queue and every outstanding ID exactly once in increasing order.
+For any finite sequence of `Scheduler::resume` calls, which use `arrive`,
+a second `take_step` returns two empty queues. The decided result stays
+unchanged and `all_answered` succeeds exactly when every original ID has
+received a reply. This assumes the scheduler is ending, another call to
+`end` leaves it unchanged, and no other operation intervenes.
+The [Rust regression test](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs)
+exercises the public loop with partial answers.
+
+See the [file-by-file synopsis](Synopsis.md) for the exact scope of each
+proof, Rust source, adapter and supporting file.
+
+## Run the checks
+
+From this directory, use [Elan](https://lean-lang.org/getting-started/)
+or put the compiler pinned in [lean-toolchain](lean-toolchain) on PATH.
+The Lean project has no external package dependencies.
+
+```sh
+lake build
+lake test
+```
+
+The build checks the theorems and [audits their dependencies](Runvil.lean).
+It rejects unexpected axioms, including `sorryAx`, and treats warnings as
+errors. Only `propext`, `Classical.choice` and `Quot.sound` are allowed.
+The test replays the shared effect trace. To replay the proof dependencies
+in a fresh Lean kernel or to run both Rust regression tests, use
+
+```sh
+lake env leanchecker --fresh Runvil
+cargo nextest run --locked -p runvil-runtime -E 'test(effect_table_matches_the_shared_lean_trace) | test(the_step_that_decides_the_run_withdraws_every_outstanding_effect)'
+```
+
+### Check the link to Rust
+
+On x86-64 Linux or Ubuntu under WSL, with rustup, a native toolchain,
+Python 3, curl, tar and zstd installed, run
+
+```sh
+bash check-extraction.sh
+```
+
+The script installs `nightly-2026-11-25` alongside the default Rust toolchain
+and checks the SHA-256 digest of [cargo-hax 0.5.1](https://github.com/pereq-dev/hax/releases/tag/cargo-hax-v0.5.1).
+hax manages Charon and Aeneas. Each adapter selects functions from the
+locked Rust workspace. The runner compares the adapted output with the
+checked-in definitions. CI runs this comparison before the Lean build.
+With the pinned tools on PATH, `python3 -B extract.py` skips the bootstrap.
+
+To inspect one change, run `bash check-extraction.sh --only resume`.
+After an intentional Rust change, add `--write` to update the generated
+definitions, review the diff and run the checks again. A failed check
+without `--write` leaves the proof files unchanged. With `--write`, earlier
+adapters may have written their files before a later failure.
+
+## Read the evidence
+
+* **Extracted definitions** come from Rust via hax, Charon, Aeneas and local
+  Python adapters. Lean checks theorems about those adapted definitions.
+  The compiler, translators, adapters and contracts for library operations
+  remain trusted. The adapters model successful allocation, map iteration
+  and updates, vector operations and opaque payloads. The Markdown and VFS
+  proofs use 64-bit `usize`.
+* **Handwritten models** describe effect histories, admission and scheduler
+  behavior. Some theorems explicitly connect them to extracted definitions,
+  including `issue_refines`, `arrive_refines` and `poll_refines`. Model-only
+  results depend on the Rust code following the modeled transitions.
+* **Tests** check examples against real Rust. [Trace.lean](Trace.lean)
+  and the Rust unit test read [the same input](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/traces.txt).
+  A line such as `step 0,1 1 false` expects issues 0 and 1, withdrawal 1
+  and at least one answer pending. Use `-` for an empty queue.
+
+Effect and round counters must have room for the next increment. At
+`u64::MAX`, checked addition fails and wrapping addition produces zero.
+The freshness theorem therefore has an explicit bound. A Harness that
+never answers can keep a run pending indefinitely.
+
+Full `Scheduler::step`, the `end` and `apply_answer` implementations, Lua,
+the delivery mutation and external I/O remain outside these proofs.
+Extraction of `step` encounters unsupported function pointer types and
+control flow. `EffectTable::has_awaited` still encounters a lifetime issue
+with `Option::is_some`. A complete proof of the Engine would also have to
+cover the remaining crates and validate the translation assumptions.
+
+## Add another crate
+
+Mirror the source path under `Runvil/`, including the crate group, crate
+name and `src`. For example, `crates-engine/runvil-markdown/src/selector.rs`
+maps to [Selector.lean](Runvil/crates-engine/runvil-markdown/src/Selector.lean).
+A source file with several proofs can have a directory named for its stem,
+as with [effects/](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/). Quote hyphenated names in imports.
+
+```lean
+import Runvil.«crates-engine».«runvil-markdown».src.Selector
+```
+
+Put an `extract_*.py` adapter beside its target when extracting Rust.
+[extract.py](extract.py) discovers it and derives the Rust crate from its
+path. Register the module and its public guarantees in [Runvil.lean](Runvil.lean)
+and add a row to the [synopsis](Synopsis.md).

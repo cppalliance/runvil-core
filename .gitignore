@@ -1,2 +1,5 @@
 /target
+/lean/.lake/
+/lean/.tools/
+/lean/**/__pycache__/
 *.env

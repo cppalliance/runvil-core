@@ -1,0 +1,13 @@
+name = "runvil"
+defaultTargets = ["Runvil"]
+testDriver = "trace"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Runvil"
+
+[[lean_exe]]
+name = "trace"
+root = "Trace"
