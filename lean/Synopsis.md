@@ -17,7 +17,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [effects.rs](../crates-engine/runvil-runtime/src/execute/scheduler/effects.rs) | Tracks issued effects and the continuations awaiting answers. All eleven production `EffectTable` methods have extracted definitions. `has_awaited` uses an explicit closure so the translator can follow the predicate. A Rust test reads the shared trace. |
 | [tasks.rs](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) | Defines task status and outcome storage. Proofs cover read-only status, ownership, wait selection, completion, result consumption and the cost of reporting live children. |
 | [tasks-chain-end.rs](../crates-engine/runvil-runtime/src/execute/tests/tasks-chain-end.rs) | Verifies that a failed owner still abandons both running children with the original failure reason. |
-| [admission.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) | Plans resumptions and new tasks under ancestor limits. Six methods are extracted. The ancestor scan still uses a handwritten model. |
+| [admission.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) | Plans resumptions and new tasks under ancestor limits. Six slot operations and tree lookups are extracted. The ancestor walk and planning scan use models. |
 | [parallel_tool_calls-withdrawn.rs](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs) | Extends a cancellation regression test. Answers two of three IDs out of order, checks for an empty pending step, then answers the last and checks the result. |
 | [sections.rs](../crates-engine/runvil-prompt/src/sections.rs) | Supplies the label only if Lua needs it. Repeated titles anywhere in the document require the heading line. |
 | [fence.rs](../crates-engine/runvil-prompt/src/fence.rs) | Splits prose and Lua blocks. Prose skips label construction. A Lua section requests a single shared diagnostic label. |
@@ -27,6 +27,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [memory.rs](../crates-engine/runvil-vfs/src/memory.rs) | The memory backend calls `copy_range`. The extracted copy path checks the destination before cloning. Validation and map internals remain assumptions. |
 | [memory-tests.rs](../crates-engine/runvil-vfs/src/memory-tests.rs) | Checks source-error precedence, directory and file-ancestor refusals, self-copy and unchanged contents. |
 | [inbox.rs](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) | Stores per-task messages. Queue proofs cover consumption, restoration, teardown and reuse of the staged buffer when creating a main queue. Event delivery, batch application and receive dispatch are checked through their callback handoffs. Wake-up logic and the `deliver_to` implementation remain open. |
+| [cancel.rs](../crates-engine/runvil-engine-types/src/cancel.rs) | Creates child handles and polls ancestor flags. Mutex handling, waiter keys, scheduling and external wakeups remain open. |
 | [emitter.rs](../crates-engine/runvil-engine-types/src/emitter.rs) | Assigns a per-task sequence to each event and effect. The extracted guard closes the shared sink at exhaustion. A Rust test drains the failure and checks old and new handles remain closed. |
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. The emitter extraction includes the path clones and provenance constructor. |
 | [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. The proof covers the inner two-path check. |
@@ -34,6 +35,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs and their membership check. |
 | [ids.rs](../crates/runvil-types/src/tool/definition/ids.rs) | Supplies Pack ID validation, including the byte alphabet and single-segment requirement. |
 | [registry.rs](../crates-engine/runvil-plugin/src/registry.rs) | Registers Packs and reserves their IDs even if setup fails. The proof covers insertion and conflict handling. |
+| [walk_budget.rs](../crates-engine/runvil-lua/src/walk_budget.rs) | Limits node count and bytes during conversion of Lua values. The proof covers the supplied charges. |
+| [data.rs](../crates-engine/runvil-lua/src/data.rs) | Charges records and text. The proof assumes the recorded size and excludes the rest of the Lua traversal. |
 | [compactors.rs](../crates-engine/runvil-lua/src/compactors.rs) | Decides whether a model call fits, merits compaction or must be refused. The estimate and compaction plan are supplied. |
 | [frontmatter.rs](../crates-engine/runvil-prompt/src/frontmatter.rs) | Validates the decoded list of linked prompt names and identifies the first invalid entry. |
 | [error.rs](../crates/runvil-types/src/error.rs) | Supplies `StampLimitExceeded` and the `Internal` code and standard prose checked by the final-result adapter. |
@@ -60,6 +63,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | File | What it does and what the evidence covers |
 | --- | --- |
 | [replay_limit.rs](Runvil/crates-engine/runvil-engine-types/src/replay_limit.rs) | **Optional Rust regression.** Checks every ordinary key from zero and verifies one failure at the reserved position followed by refusal. Keeps no growing event history. |
+| [Propagation.lean](Runvil/crates-engine/runvil-engine-types/src/cancel/Propagation.lean) | **Extracted with a visibility model.** A child inherits its parent’s cancellation. Canceling a child leaves the parent poll unchanged. A positive ordered poll stays positive with no more loads, assuming coherent reads. |
+| [extract_propagation.py](Runvil/crates-engine/runvil-engine-types/src/cancel/extract_propagation.py) | **Adapter.** Extracts child creation and the acquire-load loop. Models visible flag values by identity. No simultaneous snapshot or eventual visibility is assumed. |
 | [Emitter.lean](Runvil/crates-engine/runvil-engine-types/src/Emitter.lean) | **Extracted.** Other tasks cannot change a task’s next replay key. From empty counters its number is the count of earlier stamps for that task, capped at `u32::MAX`. Two keys repeat precisely when the task matches and the earlier key already saturated. This describes the raw counter. The extracted guard controls which keys can leave the sink. |
 | [Limit.lean](Runvil/crates-engine/runvil-engine-types/src/emitter/Limit.lean) | **Extracted with a model link.** Proves `Stamps::grant` implements the exact limit for all finite task orders. The complete trace has unique keys, one root failure at exhaustion and no subsequent output, including attempts from other tasks. |
 | [extract_emitter.py](Runvil/crates-engine/runvil-engine-types/src/extract_emitter.py) | **Adapter.** Extracts `Stamps::grant`, `next_provenance`, the provenance constructor and task path clones, with standard map operations and saturating addition. |
@@ -131,6 +136,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Parents.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Parents.lean) | **Mixed.** For earlier parents, ancestry terminates and counts each ancestor once. Nested calls share their task’s slot, and the modeled planner blocks their wake under any full ancestor. |
+| [extract_parents.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_parents.py) | **Adapter.** Extracts chain kind, limit, call parent and enclosing chain. Checks the Rust loop and iterator bodies against the traversal model. Assumes valid arena lookups and task ownership. |
 | [Slots.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Slots.lean) | **Extracted with a model link.** A yielding task releases its slot and queues for readmission on wake. A timer alone retains the slot. Timing out removes the matching request without disturbing others. The modeled planner blocks a woken task under a full ancestor. Aborting a chain removes its queued requests in both queues and releases its holding. The next modeled plan excludes that chain. Clearing leaves no work to admit. |
 | [extract_slots.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_slots.py) | **Adapter.** Extracts park, release, wake, timeout removal, abort and clear. Supplies a slot owner mapping and models the set of holders, both queues and stable filtering. |
 
@@ -174,6 +181,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [WalkBudget.lean](Runvil/crates-engine/runvil-lua/src/WalkBudget.lean) | **Extracted.** A mixed charge sequence succeeds exactly when both byte and node limits fit. Checks remaining budget and partial node debit on byte refusal. |
+| [extract_walk_budget.py](Runvil/crates-engine/runvil-lua/src/extract_walk_budget.py) | **Adapter.** Extracts budget construction, node and byte checks and two Lua charge wrappers. VM limit and record sizes are inputs. Heap usage is outside the model. |
 | [Compactors.lean](Runvil/crates-engine/runvil-lua/src/Compactors.lean) | **Extracted.** An estimate above the allowance always gives a hard refusal. Within budget, compaction requires strictly more than 85% usage and either a rewrite or at least 512 summarizable tokens. Covers exact fits and saturation across all 64-bit counts and 32-bit limits. |
 | [extract_compactors.py](Runvil/crates-engine/runvil-lua/src/extract_compactors.py) | **Adapter.** Extracts admission, token checks, budget construction and threshold constants. Treats the token estimator and planner as inputs. Does not run the Lua VM. |
 

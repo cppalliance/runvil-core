@@ -49,6 +49,9 @@ import Runvil.«crates-engine».«runvil-markdown».src.Pick
 import Runvil.«crates-engine».«runvil-plugin».src.PackId
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Settlement
 import Runvil.«crates-engine».«runvil-prompt».src.Location
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Parents
+import Runvil.«crates-engine».«runvil-engine-types».src.cancel.Propagation
+import Runvil.«crates-engine».«runvil-lua».src.WalkBudget
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -57,6 +60,13 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Walk.initial, ``Walk.nodes_exact, ``Walk.bytes_exact, ``Walk.record_exact,
+      ``Walk.text_exact, ``Walk.walk_exact, ``Walk.vm_acceptance,
+      ``Cancel.poll_exact, ``Cancel.poll_cost, ``Cancel.observed_iff,
+      ``Cancel.propagation, ``Cancel.unrelated, ``Cancel.child_inherits,
+      ``Cancel.permanent,
+      ``Admission.path_strict, ``Admission.counted_once, ``Admission.call_slot,
+      ``Admission.task_wake, ``Admission.call_waits,
       ``Location.prose_no_work, ``Location.lua_location, ``Location.distinct_titles_cost,
       ``Settlement.finish_exact, ``Settlement.abandon_no_push,
       ``Settlement.shutdown_no_push, ``Settlement.failure_no_push,

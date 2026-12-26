@@ -76,6 +76,13 @@ cannot succeed. Wrapping arithmetic would take the next counter to zero.
 checks both interpretations. This is a separate limit from replay keys.
 We have no evidence of a run exhausting either counter.
 
+## Cancellation waiter identity requires a fresh key
+
+[Waiter registration](../crates-engine/runvil-engine-types/src/cancel.rs)
+uses a 64-bit incrementing key. An outstanding registration spanning an
+entire counter cycle could collide with a new waiter. No collision was
+observed. The polling proof covers flag observations only.
+
 ## Observations that do not establish defects
 
 * A failed [delivery batch](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Messages.lean)
