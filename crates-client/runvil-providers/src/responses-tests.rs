@@ -114,6 +114,36 @@ fn ordered_round_trip_and_endpoint_ownership() {
 }
 
 #[test]
+fn terminal_model_takes_precedence_over_the_creation_event() {
+    let ep = route("lab", "https://example.test");
+    let mut data = body();
+    let plain = ep.decode_reply("requested", &data).unwrap();
+    assert_eq!(plain.reported_model, None);
+    for (terminal, expected) in [(Some("served"), "served"), (None, "initial")] {
+        if let Some(name) = terminal {
+            data["model"] = json!(name);
+        } else {
+            data["model"] = json!(" ");
+        }
+        let buffered = ep.decode_reply("requested", &data).unwrap();
+        assert_eq!(buffered.model(), "requested");
+        assert_eq!(buffered.reported_model.as_deref(), terminal);
+        assert_eq!(buffered.output(), plain.output());
+
+        let wire = crate::test_support::frames(&[
+            json!({"type":"response.created","response":{"model":"initial"}}),
+            json!({"type":"response.completed","response":data}),
+        ]);
+        let mut stream = NativeStream::for_endpoint(&ep, "requested").unwrap();
+        stream.push(wire.as_bytes()).unwrap();
+        let reply = stream.finish().unwrap();
+        assert_eq!(reply.model(), "requested");
+        assert_eq!(reply.reported_model.as_deref(), Some(expected));
+        assert_eq!(reply.output(), plain.output());
+    }
+}
+
+#[test]
 fn split_utf8_and_interleaved_previews_use_terminal_output_once() {
     let ep = route("lab", "https://example.test");
     let wire = crate::test_support::frames(&[

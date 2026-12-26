@@ -409,6 +409,9 @@ pub struct InferenceResponse {
     model: String,
     output: Vec<Message>,
     stop_reason: InferenceStopReason,
+    /// The nonblank model name the provider sent, if any. This local
+    /// diagnostic is omitted from serialization and survives [`Self::with_model`].
+    pub reported_model: Option<String>,
     /// Usage, backend measurements and local timings.
     pub metrics: Option<InferenceMetrics>,
     /// Diagnostic warnings collected while normalizing metadata.
@@ -513,6 +516,7 @@ impl InferenceResponse {
             model,
             output,
             stop_reason,
+            reported_model: None,
             metrics: None,
             metadata_diagnostics: Vec::new(),
             raw: None,
@@ -644,8 +648,7 @@ impl InferenceResponse {
         self
     }
 
-    /// Returns the completion with `model` as the name of the model that
-    /// served it, replacing the name it held.
+    /// Replaces the completion's model label, preserving [`Self::reported_model`].
     ///
     /// A caller that routed the round to a model labels the completion with
     /// that model's name. The round's reply and thinking events and its
@@ -674,7 +677,8 @@ impl InferenceResponse {
         &self.metadata_diagnostics
     }
 
-    /// Returns the name of the model that served the call.
+    /// Returns the completion's model label. A client can use the requested
+    /// name here even when the provider sent a different [`Self::reported_model`].
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model

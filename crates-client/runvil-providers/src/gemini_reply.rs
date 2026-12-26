@@ -3,7 +3,7 @@
 
 use crate::Dialect::Gemini;
 use crate::replay;
-use crate::translate::{Turn, count, string};
+use crate::translate::{Turn, capture_model, count, string};
 use runvil_types::{
     BlockContent, DocumentSource, Error, ErrorCode, ImageSource, InferenceStopReason, MessageBlock,
     MessageRole, StreamEvent, TokenUsage, ToolCall, ToolExecutor,
@@ -108,6 +108,7 @@ impl Decoder {
         } else if !candidates.is_empty() {
             return Err(Error::malformed("expected one Gemini candidate"));
         }
+        capture_model(&mut turn.reported_model, &data["modelVersion"]);
         if let Some(metadata) = data.get("usageMetadata") {
             turn.usage(usage(metadata)?, events);
         }

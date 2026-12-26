@@ -362,8 +362,13 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
 }
 
 #[test]
-fn read_completion_stream_labels_the_completion_with_the_model_its_request_named() {
-    for body_model in [Some("served-elsewhere"), None] {
+fn read_completion_stream_keeps_the_requested_label_and_provider_name_separate() {
+    for (body_model, expected) in [
+        (Some("served-elsewhere"), Some("served-elsewhere")),
+        (Some("routed-to"), Some("routed-to")),
+        (Some(" \t"), None),
+        (None, None),
+    ] {
         let mut chunks = vec![
             text_chunk("ok"),
             json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] }),
@@ -390,6 +395,11 @@ fn read_completion_stream_labels_the_completion_with_the_model_its_request_named
             "routed-to",
             "the label is the requested model, whatever the body named ({body_model:?})"
         );
+        assert_eq!(completion.reported_model.as_deref(), expected);
+        assert_eq!(
+            completion.raw().unwrap().response()["model"],
+            json!(body_model)
+        );
         if body_model.is_none() {
             assert_eq!(
                 completion.metadata_diagnostics(),
@@ -398,6 +408,17 @@ fn read_completion_stream_labels_the_completion_with_the_model_its_request_named
             );
         }
     }
+}
+
+#[test]
+fn blank_summary_keeps_the_last_reported_name_and_the_raw_summary_value() {
+    let body = sse_body(&[
+        json!({"model":"served", "choices":[{"index":0, "delta":{"content":"ok"}, "finish_reason":"stop"}]}),
+        json!({"model":" ", "choices":[]}),
+    ]);
+    let completion = read_route("openai", &body, 1024, |_| {}).unwrap();
+    assert_eq!(completion.reported_model.as_deref(), Some("served"));
+    assert_eq!(completion.raw().unwrap().response()["model"], " ");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use crate::Dialect::Anthropic;
 use crate::replay;
-use crate::translate::{Turn, count, index, string};
+use crate::translate::{Turn, capture_model, count, index, string};
 use runvil_types::{
     BlockContent, Error, InferenceStopReason, MessageBlock, MessageRole, StreamDelta, StreamEvent,
     TextCitation, TokenUsage, ToolCall, ToolExecutor,
@@ -144,6 +144,7 @@ impl Decoder {
             turn.start_block(Anthropic, block(item, false)?, &mut ignored)?;
         }
         turn.stop = Some(reason(body)?);
+        capture_model(&mut turn.reported_model, &body["model"]);
         self.tokens.update(&body["usage"], turn, &mut ignored)
     }
 
@@ -185,6 +186,7 @@ impl Decoder {
                     index: 0,
                     role: MessageRole::Assistant,
                 });
+                capture_model(&mut turn.reported_model, &message["model"]);
                 self.tokens.update(&message["usage"], turn, events)?;
             }
             "content_block_start" if self.reason.is_none() => {

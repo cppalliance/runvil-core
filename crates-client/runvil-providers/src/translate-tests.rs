@@ -8,6 +8,59 @@ use runvil_types::{
 use serde_json::json;
 
 #[test]
+fn native_model_metadata_is_optional_and_separate_from_the_requested_name() {
+    for (dialect, field, mut body) in [
+        (
+            Anthropic,
+            "model",
+            json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}),
+        ),
+        (
+            Gemini,
+            "modelVersion",
+            json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}),
+        ),
+    ] {
+        let plain = decode_reply(dialect, "requested", &body).unwrap();
+        assert_eq!(plain.reported_model, None);
+        for (value, expected) in [
+            (json!("served"), Some("served")),
+            (json!(" \t"), None),
+            (json!(42), None),
+        ] {
+            body[field] = value;
+            let reply = decode_reply(dialect, "requested", &body).unwrap();
+            assert_eq!(reply.model(), "requested");
+            assert_eq!(reply.reported_model.as_deref(), expected);
+            assert_eq!(reply.output(), plain.output());
+        }
+    }
+}
+
+#[test]
+fn native_streams_keep_the_model_from_earlier_frames() {
+    let anthropic = frames(&[
+        json!({"type":"message_start","message":{"model":"served"}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ok"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+        json!({"type":"message_stop"}),
+    ]);
+    let gemini = frames(&[
+        json!({"modelVersion":"served","candidates":[{"content":{"parts":[{"text":"ok"}]}}]}),
+        json!({"modelVersion":" ","candidates":[{"finishReason":"STOP"}]}),
+        json!({"usageMetadata":{"totalTokenCount":2}}),
+    ]);
+    for (dialect, wire) in [(Anthropic, anthropic), (Gemini, gemini)] {
+        let mut decoder = NativeStream::new(dialect, "requested").unwrap();
+        decoder.push(wire.as_bytes()).unwrap();
+        let reply = decoder.finish().unwrap();
+        assert_eq!(reply.model(), "requested");
+        assert_eq!(reply.reported_model.as_deref(), Some("served"));
+    }
+}
+
+#[test]
 fn tool_reply_stream_kind_matches_the_completed_message_block() {
     let message = Message::tool("call_1", "done");
     let mut turn = super::Turn::default();

@@ -299,7 +299,9 @@ pub(crate) fn inline_data(url: &str) -> Result<Option<(&str, &str)>, Error> {
         .transpose()
 }
 
-/// Decodes a buffered response. Use [`Endpoint::decode_reply`] to retain Responses replay ownership.
+/// Decodes a buffered response. `model` labels the reply. A provider-supplied
+/// name is recorded separately in `reported_model`. Use [`Endpoint::decode_reply`]
+/// to retain Responses replay ownership.
 ///
 /// # Errors
 /// Rejects an unsupported dialect, provider errors, incomplete replies and
@@ -487,6 +489,7 @@ impl NativeStream {
         let output = vec![Message::new(MessageRole::Assistant, self.turn.blocks)];
         let mut response = InferenceResponse::new(self.model, output, stop)
             .map_err(|e| Error::malformed(e.message))?;
+        response.reported_model = self.turn.reported_model;
         if let Some(usage) = self.turn.usage {
             response = response.with_metrics(InferenceMetrics::new().with_usage(Some(usage)));
         }
@@ -498,6 +501,7 @@ impl NativeStream {
 pub(crate) struct Turn {
     pub(crate) blocks: Vec<MessageBlock>,
     pub(crate) stop: Option<InferenceStopReason>,
+    pub(crate) reported_model: Option<String>,
     usage: Option<TokenUsage>,
 }
 
@@ -546,6 +550,16 @@ impl Turn {
     pub(crate) fn usage(&mut self, usage: TokenUsage, events: &mut Vec<StreamEvent>) {
         events.push(StreamEvent::Usage(usage.clone()));
         self.usage = Some(usage);
+    }
+}
+
+/// Later events can omit the model or repeat it on every chunk.
+pub(crate) fn capture_model(reported: &mut Option<String>, value: &Value) {
+    if let Some(name) = value.as_str()
+        && reported.as_deref() != Some(name)
+        && !name.trim().is_empty()
+    {
+        *reported = Some(name.to_owned());
     }
 }
 

@@ -40,6 +40,7 @@ fn responses_refuse_empty_batches_and_duplicate_ids_and_accept_text() {
 #[test]
 fn text_has_a_normal_stop_and_default_local_metadata() {
     let completion = pong("m");
+    assert_eq!(completion.reported_model, None);
     assert_eq!(completion.metrics(), None);
     assert_eq!(completion.raw(), None);
     assert_eq!(completion.stop_reason(), &InferenceStopReason::Stop);
@@ -97,11 +98,18 @@ fn only_usage_crosses_the_wire_and_journal_fields_restore_exactly() {
 }
 
 #[test]
-fn with_model_replaces_the_served_model_name_and_keeps_the_rest() {
-    let completion = pong("reported").with_model("routed").expect("model name");
+fn relabeling_preserves_the_provider_name_locally() {
+    let mut completion = pong("requested");
+    completion.reported_model = Some("reported".into());
+    let completion = completion.with_model("routed").expect("model name");
     assert_eq!(completion.model(), "routed");
+    assert_eq!(completion.reported_model.as_deref(), Some("reported"));
     assert_eq!(completion.stop_reason(), &InferenceStopReason::Stop);
     assert_eq!(completion.visible_text(), "pong");
+    let wire = json!(completion);
+    assert_eq!(wire, json!(pong("routed")));
+    let decoded: InferenceResponse = serde_json::from_value(wire).expect("wire reply");
+    assert_eq!(decoded.reported_model, None);
     assert!(completion.with_model(" ").is_err());
 }
 
@@ -372,7 +380,7 @@ fn decoding_requires_complete_typed_data_and_disallows_local_metadata() {
             "{key}"
         );
     }
-    for field in ["raw", "metadata_diagnostics", "metrics"] {
+    for field in ["raw", "metadata_diagnostics", "metrics", "reported_model"] {
         let mut wire = json!(reply);
         wire[field] = json!({});
         assert!(serde_json::from_value::<InferenceResponse>(wire).is_err());

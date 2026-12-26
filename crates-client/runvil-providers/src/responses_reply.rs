@@ -1,6 +1,6 @@
 //! Responses events are previews. Only a validated terminal snapshot supplies calls.
 use crate::responses::{Item, Metadata, Origin};
-use crate::translate::{count, string};
+use crate::translate::{capture_model, count, string};
 use runvil_types::{
     BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceResponse,
     InferenceStopReason, Message, MessageBlock, MessageRole, StreamBlockKind, StreamBlockPosition,
@@ -204,6 +204,7 @@ pub(crate) fn decode(
         ));
     }
     let mut reply = InferenceResponse::new(model, output, stop).map_err(|_| malformed())?;
+    capture_model(&mut reply.reported_model, &body["model"]);
     let data = &body["usage"];
     if !data.is_null() {
         let input = count(data, "input_tokens")?.ok_or_else(malformed)?;
@@ -224,6 +225,7 @@ pub(crate) fn decode(
 pub(crate) struct Decoder {
     pub(crate) origin: Option<Origin>,
     pub(crate) reply: Option<InferenceResponse>,
+    reported_model: Option<String>,
 }
 
 impl Decoder {
@@ -245,12 +247,18 @@ impl Decoder {
             "response.failed" | "response.cancelled" => {
                 return Err(failure(&data["response"]["error"]));
             }
+            "response.created" | "response.queued" | "response.in_progress" => {
+                capture_model(&mut self.reported_model, &data["response"]["model"]);
+            }
             "response.completed" | "response.incomplete" => {
                 let body = &data["response"];
                 if name.strip_prefix("response.") != body["status"].as_str() {
                     return Err(malformed());
                 }
-                let reply = decode(model, self.origin.as_ref(), body)?;
+                let mut reply = decode(model, self.origin.as_ref(), body)?;
+                if reply.reported_model.is_none() {
+                    reply.reported_model = self.reported_model.take();
+                }
                 if let Some(usage) = reply.usage() {
                     events.push(StreamEvent::Usage(usage.clone()));
                 }

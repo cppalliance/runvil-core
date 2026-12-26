@@ -324,7 +324,8 @@ struct StreamAccumulator {
     /// Next native call index that can start in provider order.
     next_call: u64,
     finish_reason: Option<String>,
-    model: Option<String>,
+    /// A blank summary can replace the raw field but not the last reported name.
+    reported_model: Option<String>,
     /// Raw top-level metadata sections, latest occurrence wins.
     sections: Map<String, Value>,
 }
@@ -460,10 +461,13 @@ impl StreamAccumulator {
             }
             return Err(make_classify_stream_error(&escaped));
         }
-        if let Some(Value::String(model)) = chunk.remove("model")
+        if let Some((key, Value::String(model))) = chunk.remove_entry("model")
             && !model.is_empty()
         {
-            self.model = Some(model);
+            if self.reported_model.as_deref() != Some(model.as_str()) && !model.trim().is_empty() {
+                self.reported_model = Some(model.clone());
+            }
+            self.sections.insert(key, Value::String(model));
         }
         for key in ["usage", "timings", "metrics"] {
             if let Some((key, section)) = chunk.remove_entry(key)
@@ -740,9 +744,9 @@ impl StreamAccumulator {
 
     /// Builds the [`InferenceResponse`] with validated output and any
     /// available measurements. `request_body` is the body the
-    /// transport sent; the completion is labeled with the model it names, in
-    /// place of the name the response gave, and holds both bodies, the request
-    /// and the reassembled response, in its [`RawProviderExchange`].
+    /// transport sent. Its model labels the completion. The provider's name
+    /// stays separate in `reported_model`. Both bodies are captured in the
+    /// [`RawProviderExchange`].
     /// `client_timing` is what the transport measured on its own clock.
     ///
     /// # Errors
@@ -759,6 +763,7 @@ impl StreamAccumulator {
     ) -> Result<InferenceResponse, Error> {
         let order = std::mem::take(&mut self.previews.order);
         let chunked_content = self.chunked_content;
+        let reported_model = self.reported_model.take();
         let mut response_body = self.into_body();
         let metadata = response_metadata(&response_body);
         let model = match request_body.get("model") {
@@ -766,6 +771,7 @@ impl StreamAccumulator {
             _ => metadata.model,
         };
         let mut completion = normalize(&response_body, model, order)?;
+        completion.reported_model = reported_model;
         if chunked_content {
             // The normalizer works with flat strings. Restore native chunks
             // in the captured exchange, including any closing signature.
@@ -849,9 +855,6 @@ impl StreamAccumulator {
             choice.insert("finish_reason".to_owned(), Value::String(reason));
         }
         let mut body = self.sections;
-        if let Some(model) = self.model {
-            body.insert("model".to_owned(), Value::String(model));
-        }
         body.insert(
             "choices".to_owned(),
             Value::Array(vec![Value::Object(choice)]),
