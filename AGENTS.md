@@ -24,6 +24,8 @@ Seven terms have exactly one meaning each, everywhere in this repository: code c
 
 ## Principles
 
+- Start with the person using Runvil. Show what a prompt author wants to write and what should happen, or show the equivalent caller example for a standalone Rust library. Work backward from that example. Justify each addition to the Rust libraries by a concrete need in the example and make the smallest change that meets it.
+- Explain changes to someone who did not write the Rust. Start with what works today, what gets in the author's way, and what the proposal would change. Introduce a type or subsystem only when it helps explain that difference, and say what it does in plain English. Distinguish existing behavior from proposed behavior and optional features from requirements.
 - Design for human review. A reviewer reads one crate at a time: its code, its surface (every item another crate can name, methods, fields, and variants included), and the items it names from other crates. Keep all three small, and prefer more, smaller crates to fewer, larger ones.
 - Do more with less. Before building, check whether existing facilities subsume the work: reuse one; else make the smallest improvement that enables the feature, preferring one that serves a problem class beyond this case when it costs no more; else add a new facility, which needs a material benefit beyond tidiness. Prefer simple primitives that generalize over mechanisms specified as a list of requirements.
 - Error and status messages assume a model reads them: concise, factual, and self-contained, naming what is missing or unmet with required versus actual.
