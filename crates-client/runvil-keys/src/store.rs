@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use runvil_providers::Endpoint;
+use runvil_providers::{BaseUrl, Endpoint};
 use runvil_types::{Error, ErrorFact, SecretString, with_fact};
 use serde::Serialize;
 
@@ -136,6 +136,27 @@ enum Resolution {
     Run,
 }
 
+/// A validated service endpoint with its optional credential and source.
+#[derive(Clone)]
+pub struct ServiceEndpoint {
+    /// Effective validated API root.
+    pub base_url: BaseUrl,
+    /// Credential for this destination, if configured.
+    pub key: Option<SecretString>,
+    /// Source of the effective credential, or [`CredentialSource::Unset`].
+    pub source: CredentialSource,
+    /// Whether a saved credential exists but is bound to another destination.
+    pub saved_for_other_url: bool,
+}
+
+impl fmt::Debug for ServiceEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServiceEndpoint")
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Inputs for the Host's model, search and asset download policies.
 ///
 /// Contains secrets. Use [`CredentialStatus`] for display.
@@ -147,13 +168,36 @@ pub struct ResolvedSecrets {
     /// IDs whose URL failed validation. Reject these routes when selected,
     /// rather than sending their keys to a fallback address.
     pub invalid_endpoint_urls: Vec<String>,
+    /// Per-provider validation errors keyed by canonical ID.
+    provider_errors: BTreeMap<String, Error>,
     /// Saved role names and model slugs.
     pub role_models: BTreeMap<String, String>,
-    /// Stored Brave key when the environment does not override it.
-    pub brave_key: Option<String>,
+    /// Resolved Brave Search endpoint, including its address when no key is set.
+    /// Absent when the configured URL failed validation.
+    brave: Option<ServiceEndpoint>,
     /// Hub for model assets. An invalid URL leaves this absent and adds
     /// `huggingface` to [`Self::invalid_endpoint_urls`]. Public downloads need no token.
     pub huggingface: Option<AssetEndpoint>,
+}
+
+impl ResolvedSecrets {
+    /// Returns the resolved Brave Search settings, or `None` if its URL was invalid.
+    #[must_use]
+    pub fn brave(&self) -> Option<&ServiceEndpoint> {
+        self.brave.as_ref()
+    }
+
+    /// Returns the resolved Hugging Face Hub settings, or `None` if its URL was invalid.
+    #[must_use]
+    pub fn huggingface(&self) -> Option<&AssetEndpoint> {
+        self.huggingface.as_ref()
+    }
+
+    /// Returns the validation error recorded for `id`, if that provider failed validation.
+    #[must_use]
+    pub fn endpoint_error(&self, id: &str) -> Option<&Error> {
+        self.provider_errors.get(id)
+    }
 }
 
 impl fmt::Debug for ResolvedSecrets {
@@ -161,8 +205,86 @@ impl fmt::Debug for ResolvedSecrets {
         f.debug_struct("ResolvedSecrets")
             .field("endpoint_count", &self.endpoints.len())
             .field("role_count", &self.role_models.len())
-            .field("has_brave_key", &self.brave_key.is_some())
+            .field(
+                "has_brave_key",
+                &self.brave.as_ref().is_some_and(|b| b.key.is_some()),
+            )
             .finish_non_exhaustive()
+    }
+}
+
+type EnvReader<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
+
+/// Configures which sources a lookup consults before resolving settings.
+pub struct Resolver<'a> {
+    store: &'a KeyStore,
+    include_store: bool,
+    read_env: EnvReader<'a>,
+}
+
+impl fmt::Debug for Resolver<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolver")
+            .field("include_store", &self.include_store)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Resolver<'a> {
+    /// Skips persistent storage and resolves only from the environment and catalog.
+    #[must_use]
+    pub fn environment_only(mut self) -> Self {
+        self.include_store = false;
+        self
+    }
+
+    /// Supplies a custom environment reader. Return `None` for unset variables.
+    #[must_use]
+    pub fn with_environment(mut self, read_env: impl Fn(&str) -> Option<String> + 'a) -> Self {
+        self.read_env = Box::new(read_env);
+        self
+    }
+
+    /// Resolves all direct model routes, search, Hub assets, and saved roles.
+    ///
+    /// Shared settings read failures return `Err`. An invalid URL for one
+    /// provider keeps the error with that provider and leaves the others usable.
+    ///
+    /// # Errors
+    /// Returns an error if persistent settings or stored credentials cannot be read.
+    pub fn resolve(self) -> Result<ResolvedSecrets, Error> {
+        self.store
+            .resolve_inner(Resolution::Run, self.include_store, &*self.read_env)
+    }
+
+    /// Returns only configured direct model endpoints, failing on any invalid
+    /// model route.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable settings or keys, or an invalid model route.
+    pub fn endpoints(self) -> Result<Vec<Endpoint>, Error> {
+        Ok(self
+            .store
+            .resolve_inner(
+                Resolution::ConfiguredModels,
+                self.include_store,
+                &*self.read_env,
+            )?
+            .endpoints)
+    }
+
+    /// Resolves a single provider's validated address, optional credential, and source.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable settings, an obsolete custom handle, an
+    /// invalid address, or an invalid stored credential.
+    pub fn resolve_provider(self, provider: &Provider) -> Result<ServiceEndpoint, Error> {
+        self.store.resolve_one(
+            &provider.entry,
+            provider.is_custom,
+            self.include_store,
+            &*self.read_env,
+        )
     }
 }
 
@@ -636,11 +758,10 @@ impl KeyStore {
         entry: &ProviderEntry,
     ) -> Result<Option<(String, CredentialSource)>, Error> {
         if entry.kind == ProviderKind::Asset {
-            let asset = self.resolve_asset(entry, &self.load_config()?, true, &non_empty_env)?;
-            return Ok(asset.and_then(|hub| {
-                hub.token
-                    .map(|key| (key.expose_secret().to_owned(), hub.source))
-            }));
+            let asset = self.resolve_asset(entry, &self.load_config()?, true, &non_empty_env)??;
+            return Ok(asset
+                .token
+                .map(|key| (key.expose_secret().to_owned(), asset.source)));
         }
         self.resolve_key(entry, true, &non_empty_env)
     }
@@ -649,7 +770,7 @@ impl KeyStore {
         &self,
         entry: &ProviderEntry,
         include_store: bool,
-        read_env: &impl Fn(&str) -> Option<String>,
+        read_env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<(String, CredentialSource)>, Error> {
         if let Some(value) = read_env(&entry.key_env) {
             return Ok(Some((value, CredentialSource::Env)));
@@ -666,22 +787,71 @@ impl KeyStore {
         entry: &ProviderEntry,
         cfg: &StoredConfig,
         include_store: bool,
-        read_env: &impl Fn(&str) -> Option<String>,
-    ) -> Result<Option<AssetEndpoint>, Error> {
+        read_env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Result<AssetEndpoint, Error>, Error> {
         let override_url = read_env(&entry.url_env);
         let root = override_url
             .as_ref()
             .or_else(|| cfg.urls.get(&entry.id))
             .unwrap_or(&entry.base_url);
-        let Ok(base_url) = parse_asset_root(root) else {
-            return Ok(None);
+        let base_url = match parse_asset_root(root) {
+            Ok(base_url) => base_url,
+            Err(error) => return Ok(Err(error)),
         };
         // A saved mirror cannot opt into receiving a token from the environment.
         let allow_env = override_url.is_some() || base_url.url() == entry.base_url;
         let credential = self.resolve_key(entry, include_store, &|name| {
             if allow_env { read_env(name) } else { None }
         })?;
-        AssetEndpoint::resolve(base_url, credential).map(Some)
+        AssetEndpoint::resolve(base_url, credential).map(Ok)
+    }
+
+    fn resolve_one(
+        &self,
+        entry: &ProviderEntry,
+        is_custom: bool,
+        include_store: bool,
+        read_env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<ServiceEndpoint, Error> {
+        let cfg = if include_store {
+            self.load_config()?
+        } else {
+            StoredConfig::default()
+        };
+        if include_store && is_custom {
+            let exists = cfg
+                .custom
+                .iter()
+                .any(|item| item.id == entry.id && item.key_env() == entry.key_env);
+            if !exists {
+                return Err(Error::setup(
+                    "unknown_provider",
+                    "selected custom endpoint no longer exists",
+                ));
+            }
+        }
+        let read_env = |name: &str| read_env(name).filter(|value| !value.is_empty());
+        if entry.kind == ProviderKind::Asset {
+            let asset = self.resolve_asset(entry, &cfg, include_store, &read_env)??;
+            return Ok(ServiceEndpoint {
+                base_url: asset.base_url,
+                key: asset.token,
+                source: asset.source,
+                saved_for_other_url: asset.saved_for_other_url,
+            });
+        }
+        let url = read_env(&entry.url_env).unwrap_or_else(|| saved_url(&cfg, entry, is_custom));
+        let base_url = parse_base_url(&url)?;
+        let (key, source) = match self.resolve_key(entry, include_store, &read_env)? {
+            Some((raw, source)) => (Some(SecretString::new(validate_secret(&raw)?)?), source),
+            None => (None, CredentialSource::Unset),
+        };
+        Ok(ServiceEndpoint {
+            base_url,
+            key,
+            source,
+            saved_for_other_url: false,
+        })
     }
 
     /// Returns the environment override, saved URL or catalog default, in that order.
@@ -744,13 +914,13 @@ impl KeyStore {
             is_custom || read_env(&entry.url_env).is_some() || cfg.urls.contains_key(&entry.id);
         let (source, hint, effective_base_url) = if entry.kind == ProviderKind::Asset {
             match self.resolve_asset(entry, cfg, true, read_env)? {
-                Some(hub) => {
+                Ok(hub) => {
                     saved_for_other_url = hub.saved_for_other_url;
                     let hint = secret_hint(hub.token.as_ref().map(SecretString::expose_secret));
                     (hub.source, hint, hub.base_url.into())
                 }
                 // A malformed environment override can contain a secret.
-                None => (CredentialSource::Unset, None, String::new()),
+                Err(_) => (CredentialSource::Unset, None, String::new()),
             }
         } else {
             let (source, hint) = match self.resolve_key(entry, true, read_env)? {
@@ -788,6 +958,17 @@ impl KeyStore {
         })
     }
 
+    /// Starts building a resolution policy using the environment first, then
+    /// persistent storage.
+    #[must_use]
+    pub fn resolver(&self) -> Resolver<'_> {
+        Resolver {
+            store: self,
+            include_store: true,
+            read_env: Box::new(non_empty_env),
+        }
+    }
+
     /// Returns configured direct model endpoints in catalog order, then custom
     /// endpoints. A route qualifies with a key or an explicit loopback URL
     /// (a custom endpoint or a URL override). A catalog default alone does
@@ -796,60 +977,24 @@ impl KeyStore {
     /// # Errors
     /// Returns an error for unreadable model settings or keys, or invalid routes.
     pub fn endpoints(&self) -> Result<Vec<Endpoint>, Error> {
-        self.endpoints_with_env(true, non_empty_env)
+        self.resolver().endpoints()
     }
 
-    /// Like [`Self::endpoints`], using the Host's environment reader. Set
-    /// `include_store` to false to consult only the environment and catalog.
-    /// Return `None` for unset variables.
+    /// Resolves all direct model routes, Brave Search, Hub assets, and saved
+    /// roles using the environment first, then persistent storage.
     ///
     /// # Errors
-    /// Returns an error for unreadable model settings or keys, or invalid routes.
-    pub fn endpoints_with_env(
-        &self,
-        include_store: bool,
-        read_env: impl Fn(&str) -> Option<String>,
-    ) -> Result<Vec<Endpoint>, Error> {
-        Ok(self
-            .resolve(Resolution::ConfiguredModels, include_store, read_env)?
-            .endpoints)
+    /// Returns an error for unreadable settings or keys. Per-provider URL
+    /// errors are recorded on the returned snapshot.
+    pub fn resolve(&self) -> Result<ResolvedSecrets, Error> {
+        self.resolver().resolve()
     }
 
-    /// Resolves all direct model routes and the Host's other run inputs. Set
-    /// `include_store` to false to skip stored keys, URLs, custom endpoints
-    /// and roles. Environment model keys and URL overrides still apply.
-    /// For search URL overrides, use [`Self::effective_base_url`] separately.
-    ///
-    /// # Errors
-    /// Returns an error for unreadable settings or keys. The Host handles
-    /// [`ResolvedSecrets::invalid_endpoint_urls`] at model selection time.
-    pub fn resolve_for_run(&self, include_store: bool) -> Result<ResolvedSecrets, Error> {
-        self.resolve_for_run_with_env(include_store, non_empty_env)
-    }
-
-    /// Resolves run inputs with the Host's environment reader.
-    ///
-    /// Set `include_store` to false to skip persistence. Return `None` for
-    /// unset variables. Model keys and URLs prefer the environment over
-    /// storage. The stored Brave key is a fallback: the Host
-    /// handles the environment key and selects the search URL separately.
-    ///
-    /// # Errors
-    /// Returns an error for unreadable settings or keys. The Host handles
-    /// [`ResolvedSecrets::invalid_endpoint_urls`] at model selection time.
-    pub fn resolve_for_run_with_env(
-        &self,
-        include_store: bool,
-        read_env: impl Fn(&str) -> Option<String>,
-    ) -> Result<ResolvedSecrets, Error> {
-        self.resolve(Resolution::Run, include_store, read_env)
-    }
-
-    fn resolve(
+    fn resolve_inner(
         &self,
         scope: Resolution,
         include_store: bool,
-        read_env: impl Fn(&str) -> Option<String>,
+        read_env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<ResolvedSecrets, Error> {
         let cfg = if include_store {
             self.load_config()?
@@ -881,8 +1026,9 @@ impl KeyStore {
                     });
                     let (provider, base_url) = match route {
                         Ok(route) => route,
-                        Err(_) if scope == Resolution::Run => {
+                        Err(error) if scope == Resolution::Run => {
                             out.invalid_endpoint_urls.push(entry.id.clone());
+                            out.provider_errors.insert(entry.id.clone(), error);
                             return Ok(());
                         }
                         Err(error) => return Err(error),
@@ -897,16 +1043,38 @@ impl KeyStore {
                     }
                 }
                 ProviderKind::Search => {
-                    // The Host reads the environment key directly for search.
-                    out.brave_key = self
-                        .resolve_key(entry, include_store, &read_env)?
-                        .filter(|(_, source)| *source != CredentialSource::Env)
-                        .map(|(value, _)| value);
+                    let url =
+                        read_env(&entry.url_env).unwrap_or_else(|| saved_url(&cfg, entry, custom));
+                    match parse_base_url(&url) {
+                        Ok(base_url) => {
+                            let (key, source) =
+                                match self.resolve_key(entry, include_store, &read_env)? {
+                                    Some((raw, source)) => {
+                                        (Some(SecretString::new(validate_secret(&raw)?)?), source)
+                                    }
+                                    None => (None, CredentialSource::Unset),
+                                };
+                            out.brave = Some(ServiceEndpoint {
+                                base_url,
+                                key,
+                                source,
+                                saved_for_other_url: false,
+                            });
+                        }
+                        Err(error) => {
+                            out.invalid_endpoint_urls.push(entry.id.clone());
+                            out.provider_errors.insert(entry.id.clone(), error);
+                        }
+                    }
                 }
                 ProviderKind::Asset => {
-                    out.huggingface = self.resolve_asset(entry, &cfg, include_store, &read_env)?;
-                    if out.huggingface.is_none() {
-                        out.invalid_endpoint_urls.push(entry.id.clone());
+                    match self.resolve_asset(entry, &cfg, include_store, &read_env)? {
+                        Ok(hub) => out.huggingface = Some(hub),
+                        Err(error) => {
+                            out.huggingface = None;
+                            out.invalid_endpoint_urls.push(entry.id.clone());
+                            out.provider_errors.insert(entry.id.clone(), error);
+                        }
                     }
                 }
             }
@@ -1085,6 +1253,16 @@ impl Provider {
                 "selected custom endpoint no longer exists",
             ))
         }
+    }
+
+    /// Resolves a single provider's validated address, optional credential, and
+    /// source using the environment first, then saved settings.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable settings, an obsolete custom handle, an
+    /// invalid address, or an invalid credential.
+    pub fn resolve(&self) -> Result<ServiceEndpoint, Error> {
+        self.store.resolver().resolve_provider(self)
     }
 
     /// Returns a masked status row for this exact account.
@@ -1429,7 +1607,7 @@ mod tests {
         assert!(add("runvil_custom_lab_box_api_key", None).is_err());
         assert_eq!(store.lookup_provider(&entry.key_env)?.0, entry);
         assert_eq!(store.load_config()?.custom.len(), 1);
-        let resolved = store.resolve_for_run_with_env(true, |_| None)?;
+        let resolved = store.resolve()?;
         let lab = resolved
             .endpoints
             .iter()
@@ -1464,7 +1642,7 @@ mod tests {
     fn stored_custom_routes_keep_their_defaults_for_builtin_ids_and_aliases() -> Result<(), Error> {
         for id in ["openai", "google"] {
             let (store, entry) = store_with_reserved_id(id)?;
-            let routes = store.endpoints_with_env(true, |_| None)?;
+            let routes = store.resolver().endpoints()?;
             assert_eq!(routes.len(), 1);
             let route = &routes[0];
             assert_eq!(route.base_url().url(), entry.base_url);
@@ -1472,7 +1650,7 @@ mod tests {
             assert_eq!(route.provider().name, id);
             assert_eq!(route.provider().key_env, entry.key_env);
             assert_eq!(route.key().unwrap().expose_secret(), "custom-test-only");
-            let run = store.resolve_for_run_with_env(true, |_| None)?;
+            let run = store.resolve()?;
             assert!(run.endpoints.contains(route));
             let builtin = find_provider(id)?;
             let status = store.status_with_cfg(builtin, false, &store.load_config()?, &|_| None)?;
@@ -1486,7 +1664,7 @@ mod tests {
         let (store, entry) = store_with_reserved_id("openai")?;
         store.set_base_url("openai", Some("https://proxy.test"))?;
         store.set("openai", "builtin-test-only")?;
-        let routes = store.endpoints_with_env(true, |_| None)?;
+        let routes = store.resolver().with_environment(|_| None).endpoints()?;
         assert_eq!(routes.len(), 3);
         assert_eq!(routes[0].base_url().url(), "https://proxy.test");
         assert_eq!(routes[0].dialect(), CustomDialect::OpenAi);
@@ -1504,9 +1682,18 @@ mod tests {
         let status = store.status_with_cfg(&entry, true, &store.load_config()?, &|_| None)?;
         assert_eq!(status.effective_base_url, entry.base_url);
         store.remove(&entry.key_env)?;
-        assert_eq!(store.endpoints_with_env(true, |_| None)?, &routes[..2]);
+        assert_eq!(
+            store.resolver().with_environment(|_| None).endpoints()?,
+            &routes[..2]
+        );
         store.remove("openai")?;
-        assert!(store.endpoints_with_env(true, |_| None)?.is_empty());
+        assert!(
+            store
+                .resolver()
+                .with_environment(|_| None)
+                .endpoints()?
+                .is_empty()
+        );
         Ok(())
     }
 
@@ -1594,7 +1781,7 @@ mod tests {
             CustomDialect::OpenAiResponses,
             Some("custom-test-only"),
         )?;
-        let endpoints = store.endpoints_with_env(true, |_| None)?;
+        let endpoints = store.resolver().with_environment(|_| None).endpoints()?;
         assert_eq!(endpoints.len(), 1);
         assert_eq!(endpoints[0].dialect(), CustomDialect::OpenAiResponses);
         assert_eq!(endpoints[0].id(), "lab");
@@ -1603,7 +1790,13 @@ mod tests {
             "custom-test-only"
         );
         let (collision, _) = store_with_reserved_id("openai-responses")?;
-        assert!(collision.resolve_for_run_with_env(true, |_| None).is_err());
+        assert!(
+            collision
+                .resolver()
+                .with_environment(|_| None)
+                .resolve()
+                .is_err()
+        );
         Ok(())
     }
 
