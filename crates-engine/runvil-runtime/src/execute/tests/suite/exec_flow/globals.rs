@@ -2,7 +2,7 @@
 //! the walk, `call`, and fanout arms and the line its failed read-back is
 //! placed on, bare globals in prose, and the `sys` metadata.
 
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::ErrorCode;
 
 use super::*;
 use crate::test_support::at_line;
@@ -427,7 +427,7 @@ fn dotted_bare_global_walks_tables_without_converting_siblings_or_indexing_strin
     assert_eq!(
         ghost_err
             .facts
-            .get(&runvil_engine_types::error::ErrorFact::Reason)
+            .get(&runvil_types::ErrorFact::Reason)
             .and_then(|v| v.as_str()),
         Some("unknown_namespace"),
         "missing root global must keep unknown_namespace: {ghost_err:?}"
@@ -454,7 +454,7 @@ fn dotted_bare_global_walks_tables_without_converting_siblings_or_indexing_strin
     assert_eq!(
         str_err
             .facts
-            .get(&runvil_engine_types::error::ErrorFact::Reason)
+            .get(&runvil_types::ErrorFact::Reason)
             .and_then(|v| v.as_str()),
         Some("missing_key"),
         "indexing a string global must return missing_key, not index string metatable: {str_err:?}"

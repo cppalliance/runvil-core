@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use rustdoc_types::{Crate, Id, ItemEnum, ItemKind, Use};
 
 use super::Finding;
-use super::load::Loaded;
+use super::load::{Loaded, SHARED};
 
 /// Crates any surface item may mention.
 const STD_CRATES: [&str; 3] = ["std", "core", "alloc"];
@@ -27,7 +27,7 @@ pub(super) fn required_with(allowed: &[&str]) -> String {
     let mut crates = ALLOWLIST.to_vec();
     crates.extend(allowed);
     format!(
-        "a facade re-export, {}, or an allowlisted crate ({})",
+        "a facade re-export, a `{SHARED}` root item, {}, or an allowlisted crate ({})",
         STD_CRATES.join(", "),
         crates.join(", ")
     )
@@ -65,7 +65,7 @@ pub(super) fn target(krate: &Crate, id: Id) -> Option<Target<'_>> {
 /// One facade re-export, resolved to its defining item.
 #[derive(Debug)]
 pub(super) struct Entry {
-    /// The facade path dependents name it by (`runvil::model::Message`).
+    /// The facade path dependents name it by (`runvil::vfs::VfsError`).
     pub(super) label: String,
     /// The defining internal crate's name.
     pub(super) krate: String,
@@ -89,8 +89,8 @@ pub(super) struct Surface {
     pub(super) private: BTreeSet<String>,
     /// The crates the surface may mention beside the shared allowlist.
     allowed: &'static [&'static str],
-    /// Defining crate, then definition path, to facade path.
-    facade_paths: HashMap<String, HashMap<Vec<String>, String>>,
+    /// Defining crate, then definition path, to the path callers use.
+    public_paths: HashMap<String, HashMap<Vec<String>, String>>,
 }
 
 impl Surface {
@@ -115,6 +115,12 @@ impl Surface {
             uses: Vec::new(),
             findings: Vec::new(),
         };
+        if let Some(shared) = &loaded.shared {
+            resolver
+                .surface
+                .public_paths
+                .insert(SHARED.to_owned(), shared_paths(shared));
+        }
         resolver.module(loaded.facade.root, &loaded.name);
         let mut uses = std::mem::take(&mut resolver.uses);
         uses.sort_by(|a, b| a.0.cmp(&b.0));
@@ -124,9 +130,9 @@ impl Surface {
         (resolver.surface, resolver.findings)
     }
 
-    /// The facade path of the item defined at `path` in crate `krate`.
-    pub(super) fn facade_path(&self, krate: &str, path: &[String]) -> Option<&str> {
-        self.facade_paths.get(krate)?.get(path).map(String::as_str)
+    /// The facade or shared root path of the item defined at `path`.
+    pub(super) fn public_path(&self, krate: &str, path: &[String]) -> Option<&str> {
+        self.public_paths.get(krate)?.get(path).map(String::as_str)
     }
 
     /// What a closure mention must be, naming every crate it may come
@@ -142,9 +148,11 @@ impl Surface {
             || STD_CRATES.contains(&krate)
             || ALLOWLIST.contains(&krate)
             || self.allowed.contains(&krate)
-            || self.facade_path(krate, path).is_some()
+            || self.public_path(krate, path).is_some()
         {
             None
+        } else if krate == SHARED {
+            Some(format!("an item outside the `{SHARED}` crate root"))
         } else if self.private.contains(krate) {
             Some(format!(
                 "an item of internal crate `{krate}` the facade does not re-export"
@@ -159,6 +167,30 @@ impl Surface {
             ))
         }
     }
+}
+
+/// Rustdoc names a shared type by its definition in a private module.
+/// Match that path to an actual root export, not just its last segment.
+fn shared_paths(krate: &Crate) -> HashMap<Vec<String>, String> {
+    let mut paths = HashMap::new();
+    let Some(ItemEnum::Module(root)) = krate.index.get(&krate.root).map(|item| &item.inner) else {
+        return paths;
+    };
+    for id in &root.items {
+        let Some(item) = krate.index.get(id) else {
+            continue;
+        };
+        let (id, name) = match &item.inner {
+            ItemEnum::Use(export) => (export.id, Some(&export.name)),
+            _ => (Some(item.id), item.name.as_ref()),
+        };
+        if let (Some(summary), Some(name)) = (id.and_then(|id| krate.paths.get(&id)), name)
+            && summary.crate_id == 0
+        {
+            paths.insert(summary.path.clone(), format!("{SHARED}::{name}"));
+        }
+    }
+    paths
 }
 
 /// Every item `krate` defines and documents, by definition path. The path
@@ -219,6 +251,14 @@ impl<'a> Resolver<'a> {
             );
         };
         let path = target.path.join("::");
+        if target.krate == SHARED {
+            return self.refuse(
+                label,
+                &path,
+                "a direct reference to the `runvil_types` crate root",
+                "a facade re-export of a shared item",
+            );
+        }
         if reexport.is_glob {
             return self.refuse(label, &path, "a single-item re-export", "a glob");
         }
@@ -247,7 +287,7 @@ impl<'a> Resolver<'a> {
         };
         let paths = self
             .surface
-            .facade_paths
+            .public_paths
             .entry(target.krate.to_owned())
             .or_default();
         if let Some(first) = paths.get(target.path).cloned() {

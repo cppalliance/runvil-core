@@ -9,34 +9,33 @@ use std::num::NonZeroU32;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
-use runvil_plugin::{
-    Error, ErrorCode, ModelId, ModelInfo, Pack, RenderContext, ThinkingMode, ToolInfo,
-};
+use runvil_plugin::{Pack, RenderContext};
+use runvil_types::{Error, ErrorCode, ModelDescriptor, ModelId, ThinkingSupport, ToolDescriptor};
 use serde_json::json;
 
 use super::*;
 
-type Lent = (String, String, Vec<ToolInfo>, bool, bool);
+type Lent = (String, String, Vec<ToolDescriptor>, bool, bool);
 
-fn model() -> ModelInfo {
-    ModelInfo::new(
+fn model() -> ModelDescriptor {
+    ModelDescriptor::new(
         ModelId::new("test", "m").expect("a valid model id"),
         "The round's model",
         NonZeroU32::new(4096).expect("a non-zero context window"),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     )
     .with_provider("acme")
 }
 
-fn offered(pack: &Arc<dyn Pack>) -> Vec<ToolInfo> {
+fn offered(pack: &Arc<dyn Pack>) -> Vec<ToolDescriptor> {
     pack.tools()
 }
 
 fn render(
     pack: &Arc<dyn Pack>,
-    model: &ModelInfo,
-    offered: Vec<ToolInfo>,
-) -> Result<Vec<ToolInfo>, Error> {
+    model: &ModelDescriptor,
+    offered: Vec<ToolDescriptor>,
+) -> Result<Vec<ToolDescriptor>, Error> {
     block_on(pack.render(RenderContext::new("0.1", model), offered))
 }
 
@@ -44,7 +43,7 @@ fn add_two_tools(call: *mut RvCall) -> RvStatus {
     set_pack_run(call, instance(PACK_TAG));
     add_tool_data(
         call,
-        &ToolInfo::new(
+        &ToolDescriptor::new(
             "echo",
             "Echoes a text.",
             json!({ "type": "object", "properties": { "text": { "type": "string" } } }),
@@ -98,14 +97,14 @@ fn a_render_is_lent_the_entry_the_model_as_sorted_json_and_the_tools_as_the_cata
     assert_eq!(
         tools,
         [
-            ToolInfo::new(
+            ToolDescriptor::new(
                 "echo",
                 "Echoes a text.",
                 json!({ "type": "object", "properties": { "text": { "type": "string" } } }),
             )
             .with_wire_name("Echo")
             .with_changes_files(true),
-            ToolInfo::new(
+            ToolDescriptor::new(
                 "plain",
                 "A fake tool.",
                 json!({ "type": "object", "properties": {} }),
@@ -122,11 +121,11 @@ fn a_render_is_lent_the_entry_the_model_as_sorted_json_and_the_tools_as_the_cata
     // Thinking modes without provider, and empty offered list (NULL pointer, 0 len).
     let pack = made(keeping::entry);
     for (mode, word) in [
-        (ThinkingMode::Never, "never"),
-        (ThinkingMode::Always, "always"),
-        (ThinkingMode::Switchable, "switchable"),
+        (ThinkingSupport::Never, "never"),
+        (ThinkingSupport::Always, "always"),
+        (ThinkingSupport::Switchable, "switchable"),
     ] {
-        let model = ModelInfo::new(
+        let model = ModelDescriptor::new(
             ModelId::new("local", "q").expect("a valid model id"),
             "A \"quoted\" model",
             NonZeroU32::new(8).expect("a non-zero context window"),
@@ -149,7 +148,7 @@ fn a_render_is_lent_the_entry_the_model_as_sorted_json_and_the_tools_as_the_cata
         );
     }
 
-    let unannotated = ModelInfo::new(
+    let unannotated = ModelDescriptor::new(
         ModelId::new("local", "q").expect("a valid model id"),
         "Unannotated",
         None,
@@ -170,7 +169,7 @@ fn a_render_is_lent_the_entry_the_model_as_sorted_json_and_the_tools_as_the_cata
 
 #[test]
 fn validation_and_render_bound_the_same_json_without_the_pack() {
-    let mut tool = ToolInfo::new("big", "A tool.", json!({"x": "é"}))
+    let mut tool = ToolDescriptor::new("big", "A tool.", json!({"x": "é"}))
         .with_structured_output(true)
         .with_survives_stop(true)
         .with_describes_tools(true)
@@ -227,7 +226,7 @@ fn a_render_may_rename_leave_out_list_model_only_tools_and_fallback_on_unsupport
         }
         add_tool_data(
             call,
-            &ToolInfo::new(
+            &ToolDescriptor::new(
                 "lite",
                 "Edits with a patch.",
                 json!({ "type": "object", "properties": { "patch": { "type": "string" } } }),

@@ -9,9 +9,10 @@ publish = false
 [dependencies]
 # Model clients and web search resources re-exported for Hosts.
 runvil-client.workspace = true
-# The one crate a Host depends on: `Timer`, `BoxFuture`, `Error`, and the
-# `HostResources` in which a Host offers web search to its Plugins.
+# The Harness's `Timer` and `HostResources` for offering web search to Plugins.
 runvil.workspace = true
+# Shared `BoxFuture` and `Error` for the timer and resource provider.
+runvil-types.workspace = true
 # The entry that offers web search to a Host's Plugins is JSON.
 serde_json.workspace = true
 # The sleeps of `TokioTimer`. Non-test code spawns no task.

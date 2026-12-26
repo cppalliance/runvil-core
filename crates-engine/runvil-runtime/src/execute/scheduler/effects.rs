@@ -28,14 +28,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use runvil_engine_types::event::ReplyOrigin;
-use runvil_engine_types::ids::{Provenance, RoundId, TaskId};
+use runvil_engine_types::ids::{Provenance, TaskId};
 use runvil_lua::{ScriptReport, ToolBinding};
-use runvil_types::ModelBinding;
+use runvil_types::{InferenceRound, InferenceRoundId, InferenceRoundOrigin, ModelBinding};
 use runvil_vfs::{Access, ExecId, VfsOp};
 
 use super::ChainIndex;
-use crate::execute::run::{Effect, EffectId, IssuedEffect, Round};
+use crate::execute::run::{Effect, EffectId, IssuedEffect};
 
 /// Which store operation a chain yielded, stored in [`Continuation::Vfs`]
 /// without cloning the operation's paths or byte buffers.
@@ -86,7 +85,7 @@ pub(super) enum Continuation {
     /// an optional debug request summary captured only when debug reporting
     /// is enabled so failed rounds still emit `Event::Request`.
     Infer {
-        round: RoundId,
+        round: InferenceRoundId,
         debug_request: Option<Box<serde_json::Value>>,
     },
     /// A `chat` round: the completion is classified against the frozen
@@ -96,7 +95,7 @@ pub(super) enum Continuation {
     /// when debug reporting is enabled so failed and empty-reply rounds
     /// still emit `Event::Request`.
     Chat {
-        round: RoundId,
+        round: InferenceRoundId,
         debug_request: Option<Box<serde_json::Value>>,
     },
     /// The render a section entry's first `chat` round issued: the
@@ -277,10 +276,10 @@ impl EffectTable {
 
     /// Numbers the model round about to be issued with `origin`: the run's
     /// next round id, in dispatch order.
-    pub(super) fn number_round(&mut self, origin: ReplyOrigin) -> Round {
-        let id = RoundId::new(self.next_round);
+    pub(super) fn number_round(&mut self, origin: InferenceRoundOrigin) -> InferenceRound {
+        let id = InferenceRoundId::new(self.next_round);
         self.next_round += 1;
-        Round { id, origin }
+        InferenceRound { id, origin }
     }
 
     /// Takes `id`'s entry out of the table as its answer arrives.
@@ -399,9 +398,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use runvil_engine_types::ids::{ChainId, Provenance, RoundId, TaskId};
-    use runvil_engine_types::tools::ToolId;
+    use runvil_engine_types::ids::{ChainId, Provenance, TaskId};
     use runvil_lua::{ScriptReport, ToolBinding};
+    use runvil_types::{InferenceRoundId, ToolId};
     use runvil_vfs::{ExecId, Origin, VfsRef};
     use serde_json::json;
 
@@ -441,7 +440,7 @@ mod tests {
             provenance(),
             timer(),
             Continuation::Chat {
-                round: RoundId::new(0),
+                round: InferenceRoundId::new(0),
                 debug_request: None,
             },
         )

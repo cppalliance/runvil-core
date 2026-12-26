@@ -5,7 +5,7 @@
 //! installs no `ui` global.
 
 use runvil_engine_types::seed::RunSeed;
-use runvil_engine_types::timestamp::Timestamp;
+use runvil_types::Timestamp;
 
 use super::context::parse;
 use super::*;
@@ -25,7 +25,7 @@ const DRAWS: u64 = 0x5EED;
 
 /// Runs `md` with no effects under `seed` and [`STARTED_AT`], returning
 /// the run's result.
-fn run_seeded(md: &str, seed: RunSeed) -> Result<String, crate::Error> {
+fn run_seeded(md: &str, seed: RunSeed) -> Result<String, runvil_types::Error> {
     let ctx = RunParams::new(seed, STARTED_AT);
     let (result, _) = drive(Run::new(Arc::new(parse(md)), "{}", ctx), |_, effect| {
         panic!("no effect is issued: {effect:?}")

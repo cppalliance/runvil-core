@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 
-use harness_runner::performers::{Delta, OfflineBroker};
 use harness_runner::recorder::{MemoryRecorder, RunId};
 use harness_runner::{Harness, RunReport, RunSetup};
-use runvil_engine::model::{InferenceResponse, phrase};
-use runvil_engine::{Error, ErrorCode, ErrorFact};
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, InferenceResponse, OfflineInferenceBroker, StreamDelta, phrase,
+};
 
 use super::{
     PendingTimer, answers_to, bare_host, hooked_end_recorder, launch, lua_prompt, plain_harness,
@@ -71,7 +71,7 @@ async fn pre_start_failures_and_cancels_record_only_begin_and_end() {
 
     // 2. Selected model absent from catalog
     let recorder = Arc::new(FailingRecorder::never_failing());
-    let absent = runvil_engine::model::ModelId::new("test", "absent").expect("valid model id");
+    let absent = runvil_types::ModelId::new("test", "absent").expect("valid model id");
     let absent_setup = setup(recorder.clone(), ScriptedBroker::replying()).selected_model(absent);
     let report = harness_with(&plain, absent_setup)
         .run()
@@ -201,7 +201,7 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
          return tostring(ok) .. ':' .. err.kind",
     );
     let recorder = Arc::new(MemoryRecorder::new());
-    let broker = ScriptedBroker::replying().emitting([Delta::Text("one".to_owned())]);
+    let broker = ScriptedBroker::replying().emitting([StreamDelta::Text("one".to_owned())]);
     let stream_setup = setup(recorder.clone(), broker).streaming(|_round, _piece| {
         panic!("the Host's callback panics");
     });
@@ -214,11 +214,11 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
         [serde_json::json!("Dropped")]
     );
 
-    // OfflineBroker binds no model and fails round with `model_required`
+    // OfflineInferenceBroker reports `model_required` when a round starts.
     let recorder = Arc::new(MemoryRecorder::new());
     let offline_setup = RunSetup::new(
         recorder.clone(),
-        Arc::new(OfflineBroker),
+        Arc::new(OfflineInferenceBroker),
         Arc::new(PendingTimer::default()),
     );
     let report = harness_with(&catches_round, offline_setup)
@@ -287,7 +287,7 @@ impl harness_runner::recorder::RunRecorder for FactRecorder {
     fn begin_run(
         &self,
         _meta: harness_runner::recorder::RunMeta,
-    ) -> runvil_engine::BoxFuture<'_, Result<RunId, Error>> {
+    ) -> runvil_types::BoxFuture<'_, Result<RunId, Error>> {
         let fail_begin = self.fail_begin;
         Box::pin(async move {
             if fail_begin {
@@ -307,7 +307,7 @@ impl harness_runner::recorder::RunRecorder for FactRecorder {
         &self,
         _run: RunId,
         _record: harness_runner::recorder::Record,
-    ) -> runvil_engine::BoxFuture<'_, Result<(), Error>> {
+    ) -> runvil_types::BoxFuture<'_, Result<(), Error>> {
         Box::pin(async {
             let mut error = Error::new(ErrorCode::Io, "disk full", ErrorCode::Io.prose());
             error.facts.insert(ErrorFact::Path, "/var/runs.db".into());
@@ -319,7 +319,7 @@ impl harness_runner::recorder::RunRecorder for FactRecorder {
         &self,
         _run: RunId,
         _result: Result<String, Error>,
-    ) -> runvil_engine::BoxFuture<'_, Result<(), Error>> {
+    ) -> runvil_types::BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -389,7 +389,7 @@ impl harness_runner::recorder::RunRecorder for StopsDifferReasonRecorder {
     fn begin_run(
         &self,
         _meta: harness_runner::recorder::RunMeta,
-    ) -> runvil_engine::BoxFuture<'_, Result<RunId, Error>> {
+    ) -> runvil_types::BoxFuture<'_, Result<RunId, Error>> {
         Box::pin(async { Ok(RunId::from_raw(1)) })
     }
 
@@ -397,7 +397,7 @@ impl harness_runner::recorder::RunRecorder for StopsDifferReasonRecorder {
         &self,
         _run: RunId,
         _record: harness_runner::recorder::Record,
-    ) -> runvil_engine::BoxFuture<'_, Result<(), Error>> {
+    ) -> runvil_types::BoxFuture<'_, Result<(), Error>> {
         Box::pin(async {
             let mut error = Error::new(
                 ErrorCode::RecorderFailed,
@@ -415,7 +415,7 @@ impl harness_runner::recorder::RunRecorder for StopsDifferReasonRecorder {
         &self,
         _run: RunId,
         _result: Result<String, Error>,
-    ) -> runvil_engine::BoxFuture<'_, Result<(), Error>> {
+    ) -> runvil_types::BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
     }
 }

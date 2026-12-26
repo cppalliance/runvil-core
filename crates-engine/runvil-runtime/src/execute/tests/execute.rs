@@ -154,7 +154,7 @@ fn a_run_built_over_a_linked_prompt_holds_no_prompt_that_one_lists() {
              return execute('c.md')",
         )
         .build();
-    let finder = move |name: &str| -> std::result::Result<String, crate::Error> {
+    let finder = move |name: &str| -> std::result::Result<String, runvil_types::Error> {
         Ok(match name {
             "b.md" => b.clone(),
             "c.md" => child("c", "return 'c'"),

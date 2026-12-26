@@ -1,7 +1,7 @@
 //! Tests for the Rust-backed [`MessageList`]: its builders, `replace`, the
 //! leading-system rule, and the send record `commit` keeps.
 
-use runvil_types::{Message, Role};
+use runvil_types::{Message, MessageRole};
 use serde_json::json;
 
 use crate::messages::{MessageList, make_late_system_error};
@@ -14,7 +14,7 @@ use crate::tests::{assistant, system, tool_result, user};
 mod commit;
 
 /// The list's records by role and text, for compact assertions.
-fn texts(list: &MessageList) -> Vec<(Role, String)> {
+fn texts(list: &MessageList) -> Vec<(MessageRole, String)> {
     list.to_records()
         .into_iter()
         .map(|record| match record.content {
@@ -25,7 +25,7 @@ fn texts(list: &MessageList) -> Vec<(Role, String)> {
 }
 
 /// The roles and texts `entries` names.
-fn expect(entries: &[(Role, &str)]) -> Vec<(Role, String)> {
+fn expect(entries: &[(MessageRole, &str)]) -> Vec<(MessageRole, String)> {
     entries
         .iter()
         .map(|(role, content)| (*role, (*content).to_owned()))
@@ -128,7 +128,7 @@ fn replace_prune_and_clear_raise_while_a_loop_runs_before_reading_arguments() {
 
 #[test]
 fn replace_deletes_inserts_and_swaps_ranges() {
-    use Role::{Assistant, System, User};
+    use MessageRole::{Assistant, System, User};
 
     let vm = TestVm::new().build();
     four(&vm);
@@ -359,7 +359,7 @@ fn append_strips_extra_fields_and_reads_through_views() {
 
 #[test]
 fn prune_and_clear_chain_and_prune_drops_discard_records_and_batches() {
-    use Role::{Assistant, Tool, User};
+    use MessageRole::{Assistant, Tool, User};
 
     let vm = TestVm::new().build();
     let same: bool = vm.eval(

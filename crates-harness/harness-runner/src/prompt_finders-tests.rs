@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use runvil_engine::{Error, ErrorCode, ErrorFact, PromptFinder};
+use runvil_engine::PromptFinder;
+use runvil_types::{Error, ErrorCode, ErrorFact};
 use serde_json::json;
 
 use super::{FindFilePrompt, FindTextPrompt, PromptSet};
@@ -321,7 +322,7 @@ fn host_parses_prompts_and_linked_prompts_from_file_finder_and_rescanned_set() {
     write(dir.path(), "plan.md", PLAN);
     rescan_all(&prompts);
     let mut expected = missing("greet.md");
-    expected.at = Some(runvil_engine::SourceLoc::line(
+    expected.at = Some(runvil_types::SourceSpan::line(
         "plan.md",
         std::num::NonZeroU32::new(5).expect("5 is non-zero"),
     ));

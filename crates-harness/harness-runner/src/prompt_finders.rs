@@ -22,7 +22,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use runvil_engine::{Error, ErrorCode, ErrorFact, PromptFinder};
+use runvil_engine::PromptFinder;
+use runvil_types::{Error, ErrorCode, ErrorFact};
 
 /// The extension of a prompt file, which a listing compares exactly.
 const PROMPT_EXTENSION: &str = "md";

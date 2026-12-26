@@ -12,16 +12,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::{mem, panic, ptr};
 
-use runvil_plugin::{
-    BoxFuture, Error, ErrorCode, ToolCaller, ToolContext, ToolFiles, ToolOutput, VfsError,
-    VfsOutcome,
-};
+use runvil_plugin::{ToolContext, ToolFiles, VfsError, VfsOutcome};
 use runvil_plugin_sys::{
     RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_MAX_RESULT, RV_OK, RV_PENDING, RV_RESULT_BACKEND,
     RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
     RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvCaller, RvStatus, RvToolCallArgs,
     RvToolResult, RvWaker,
 };
+use runvil_types::{BoxFuture, Error, ErrorCode, ToolCaller, ToolOutput};
 use serde_json::Value;
 
 use crate::file::{

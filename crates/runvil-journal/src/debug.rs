@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use runvil::Error;
 use runvil::event::Event;
 use runvil::harness::{Record, RecordKind, RunId, RunMeta, StopAt};
+use runvil_types::Error;
 use serde_json::Value;
 
 use crate::vfs;

@@ -32,7 +32,8 @@ fn counters(library: &Library) -> Counters {
 
 #[test]
 fn a_dynamic_observer_restores_a_saved_receipt_without_calling_the_tool() {
-    use runvil_plugin::{ReplayCall, ToolCallOrigin, ToolCaller, ToolId, ToolOutput};
+    use runvil_plugin::{ReplayCall, ToolCallOrigin};
+    use runvil_types::{ToolCaller, ToolId, ToolOutput};
 
     let dir = scratch("a_dynamic_observer_restores_a_saved_receipt");
     let file = copy_fixture(&dir, "plugin");

@@ -1,3 +1,5 @@
 # Engine shared vocabulary
 
-This crate holds the vocabulary and run-support primitives the rest of the Engine builds on: tool, Pack, and model identity, run and task identity for replay, the event and metrics vocabulary a run reports, untrusted-content guards, and cooperative cancellation. It depends on `runvil-types` for shared model types, tool definitions, boxed futures and the universal error. It works independently of any async runtime.
+This crate defines the Engine's tool catalog, Pack declarations and reserved IDs, chain and task identities for replay, events, untrusted-content guards, and cooperative cancellation. It works independently of any async runtime.
+
+Import shared values directly from `runvil_types`, including tool and Pack IDs, tool descriptions and outputs, models, inference metrics, timestamps, and the universal error.

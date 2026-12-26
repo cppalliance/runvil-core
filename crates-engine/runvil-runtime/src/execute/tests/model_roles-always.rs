@@ -1,6 +1,6 @@
 //! The `default` role as the baseline a section starts on.
 
-use runvil_types::{InferenceOptions, Thinking};
+use runvil_types::{InferenceOptions, ThinkingRequest};
 
 use super::*;
 
@@ -22,7 +22,7 @@ fn a_section_starts_on_the_default_role_without_use() {
         .as_ref()
         .map(|m| InferenceOptions::from(m.invocation()));
     let expected = InferenceOptions {
-        thinking: Some(Thinking::Disabled),
+        thinking: Some(ThinkingRequest::Disabled),
         ..InferenceOptions::default()
     };
     assert_eq!(opts, Some(expected));

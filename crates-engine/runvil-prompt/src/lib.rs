@@ -32,7 +32,7 @@
 //! it executes the prompt.
 //!
 //! The frontmatter's `name`, `title`, `description`, `args`, and
-//! `annotations` keys build the prompt's [`ToolInfo`](runvil_engine_types::tools::ToolInfo)
+//! `annotations` keys build the prompt's [`ToolDescriptor`](runvil_types::ToolDescriptor)
 //! for publishing it as a tool ([`Frontmatter::tool_info`]). The Engine never
 //! reads `title` or `annotations`.
 //!
@@ -45,7 +45,7 @@
 //!
 //! ## Invariants
 //!
-//! - May depend on: `runvil-engine-types` and `runvil-lua`.
+//! - May depend on: `runvil-types`, `runvil-engine-types`, and `runvil-lua`.
 //!   `cargo test -p build-xtask` enforces the product and container
 //!   boundaries.
 

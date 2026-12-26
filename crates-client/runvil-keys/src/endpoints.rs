@@ -5,10 +5,9 @@ use std::sync::Arc;
 
 pub use runvil_providers::Dialect as CustomDialect;
 use runvil_providers::{BaseUrl, ProviderSpec, provider_by_name};
-use runvil_types::ModelRole;
+use runvil_types::{Error, ModelRole};
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
 use crate::catalog::{
     ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider,
 };

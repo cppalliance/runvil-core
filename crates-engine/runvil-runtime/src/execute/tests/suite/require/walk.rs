@@ -2,7 +2,7 @@
 //! library it runs under the section rules, and the two placements that
 //! keep a returning library away from the walk.
 
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::ErrorCode;
 
 use super::*;
 

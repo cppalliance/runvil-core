@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mlua::{HookTriggers, MultiValue, Value, VmState};
+use runvil_types::{InferenceResponse, ToolCall, ToolReply};
 use serde_json::json;
 
 use runvil_lua::{Answer, ChatOutcome, ChatResult, Request};
-use runvil_types::{InferenceResponse, ToolCall, ToolResult};
 
 use super::{parse_request, resume_with, scheduler_vm_with_tools, test_models, test_tools};
 
@@ -116,7 +116,7 @@ fn a_models_loop_round_costs_the_trampoline_a_few_lua_instructions_per_yield() {
         let yielded = resume_with(
             &vm,
             &thread,
-            Answer::ToolCallsResult(vec![ToolResult::text(&echo(), "echoed")]),
+            Answer::ToolCallsResult(vec![ToolReply::text(&echo(), "echoed")]),
         );
         assert!(
             matches!(parse_request(&vm, yielded), Request::Chat { .. }),

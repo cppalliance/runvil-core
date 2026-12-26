@@ -6,8 +6,8 @@
 //! enforcement with 4-turn exhaustion, plain-text continuation and exhaustion
 //! when stop tools are offered, handler-raise unwinding, and follow-up loops.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_prompt::test_support::{PromptSource, one_section, prompt};
+use runvil_types::ErrorCode;
 
 use super::*;
 use crate::execute::tests::fixtures::echo_tool;
@@ -36,7 +36,7 @@ fn models_stop_is_nil_outside_and_inside_models_loop() {
 
 #[test]
 fn single_shot_stop_tool_exits_in_one_round_and_returns_accepted_value_or_nil() {
-    // String return value: returned from models.loop() and stored in Role::Tool.
+    // String return value: returned from models.loop() and stored in MessageRole::Tool.
     let scripted = ScriptedChat::new(vec![calls(&[(
         "c1",
         "set_intake",
@@ -606,10 +606,10 @@ fn follow_up_models_loop_and_next_section_run_cleanly_after_stop_tool() {
 
     let second_messages = &scripted.requests()[1].messages;
     assert_eq!(second_messages.len(), 4);
-    assert_eq!(second_messages[0].role(), Role::User);
-    assert_eq!(second_messages[1].role(), Role::Assistant);
-    assert_eq!(second_messages[2].role(), Role::Tool);
+    assert_eq!(second_messages[0].role(), MessageRole::User);
+    assert_eq!(second_messages[1].role(), MessageRole::Assistant);
+    assert_eq!(second_messages[2].role(), MessageRole::Tool);
     assert_eq!(second_messages[2].content(), "topic=rust");
-    assert_eq!(second_messages[3].role(), Role::User);
+    assert_eq!(second_messages[3].role(), MessageRole::User);
     assert_eq!(second_messages[3].content(), "second turn");
 }

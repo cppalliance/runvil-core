@@ -2,8 +2,8 @@
 
 use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
 use runvil_types::{
-    Block, BlockKind, Error, Executor, InferenceRequest, ModelInfo, ResultPart, Role, Thinking,
-    ToolResult,
+    BlockContent, Error, InferenceRequest, MessageBlock, MessageRole, ModelDescriptor,
+    ThinkingRequest, ToolExecutor, ToolReply, ToolReplyPart,
 };
 use serde_json::{Value, json};
 use std::num::NonZeroU32;
@@ -12,7 +12,7 @@ pub(crate) use crate::anthropic_reply::Decoder;
 
 pub(crate) const DEFAULT_MAX_TOKENS: NonZeroU32 = NonZeroU32::new(4096).expect("positive default");
 
-pub(crate) fn default_max_tokens(info: &ModelInfo) -> NonZeroU32 {
+pub(crate) fn default_max_tokens(info: &ModelDescriptor) -> NonZeroU32 {
     let default = info
         .controls
         .default_max_tokens
@@ -26,15 +26,15 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
     let mut turns: Vec<(&str, Vec<Value>)> = Vec::new();
     for message in req.messages() {
         let role = match message.role {
-            Role::System => {
+            MessageRole::System => {
                 system.push(message.visible_text());
                 continue;
             }
-            Role::Assistant => "assistant",
-            Role::Tool | Role::User => "user",
+            MessageRole::Assistant => "assistant",
+            MessageRole::Tool | MessageRole::User => "user",
         };
         for block in &message.blocks {
-            if matches!(&block.kind, BlockKind::Text {text,..} if text.is_empty()) {
+            if matches!(&block.kind, BlockContent::Text {text,..} if text.is_empty()) {
                 continue;
             }
             let content = encode_block(block)?;
@@ -79,7 +79,7 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
                 "Anthropic temperature must be at most 1",
             ));
         }
-        if options.thinking == Some(Thinking::Enabled)
+        if options.thinking == Some(ThinkingRequest::Enabled)
             && (temperature.get() - 1.0).abs() > f64::EPSILON
         {
             return Err(Error::invalid_request(
@@ -90,9 +90,9 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
     }
     if let Some(thinking) = options.thinking {
         body["thinking"] = match thinking {
-            Thinking::Adaptive => json!({"type":"adaptive"}),
-            Thinking::Disabled => json!({"type":"disabled"}),
-            Thinking::Enabled => {
+            ThinkingRequest::Adaptive => json!({"type":"adaptive"}),
+            ThinkingRequest::Disabled => json!({"type":"disabled"}),
+            ThinkingRequest::Enabled => {
                 let budget = options
                     .thinking_budget
                     .map_or(1024, std::num::NonZeroU32::get);
@@ -122,16 +122,16 @@ fn media(kind: &str, url: &str) -> Result<Value, Error> {
     Ok(json!({"type":kind,"source":source}))
 }
 
-fn tool_result(result: &ToolResult) -> Result<Value, Error> {
+fn tool_result(result: &ToolReply) -> Result<Value, Error> {
     let mut value = json!({"type":"tool_result","tool_use_id":result.call_id});
     value["content"] = match result.content.as_slice() {
-        [ResultPart::Text { text }] => json!(text),
+        [ToolReplyPart::Text { text }] => json!(text),
         parts => Value::Array(
             parts
                 .iter()
                 .map(|part| match part {
-                    ResultPart::Text { text } => Ok(json!({"type":"text","text":text})),
-                    ResultPart::Image(image) => media("image", &image.url),
+                    ToolReplyPart::Text { text } => Ok(json!({"type":"text","text":text})),
+                    ToolReplyPart::Image(image) => media("image", &image.url),
                 })
                 .collect::<Result<_, Error>>()?,
         ),
@@ -142,35 +142,35 @@ fn tool_result(result: &ToolResult) -> Result<Value, Error> {
     Ok(value)
 }
 
-fn encode_block(block: &Block) -> Result<Value, Error> {
+fn encode_block(block: &MessageBlock) -> Result<Value, Error> {
     Ok(match &block.kind {
-        BlockKind::Text { text, .. } | BlockKind::Refusal { text } => {
+        BlockContent::Text { text, .. } | BlockContent::Refusal { text } => {
             json!({"type":"text","text":text})
         }
-        BlockKind::Reasoning { text: Some(text) } => {
+        BlockContent::Reasoning { text: Some(text) } => {
             let data = block
                 .replay
                 .as_ref()
                 .ok_or_else(|| Error::invalid_request("Anthropic thinking requires a signature"))?;
             json!({"type":"thinking","thinking":text,"signature":data.payload["signature"]})
         }
-        BlockKind::Reasoning { text: None } => {
+        BlockContent::Reasoning { text: None } => {
             return Err(Error::invalid_request(
                 "Anthropic thinking requires a text field",
             ));
         }
-        BlockKind::ToolCall(call) => {
-            let kind = if call.executor == Executor::Client {
+        BlockContent::ToolCall(call) => {
+            let kind = if call.executor == ToolExecutor::Client {
                 "tool_use"
             } else {
                 "server_tool_use"
             };
             json!({"type":kind,"id":call.id,"name":call.name,"input":call.arguments})
         }
-        BlockKind::ToolResult(result) => tool_result(result)?,
-        BlockKind::Image(image) => media("image", &image.url)?,
-        BlockKind::Document(doc) => media("document", &doc.url)?,
-        BlockKind::Opaque(data) => data.payload.clone(),
+        BlockContent::ToolReply(result) => tool_result(result)?,
+        BlockContent::Image(image) => media("image", &image.url)?,
+        BlockContent::Document(doc) => media("document", &doc.url)?,
+        BlockContent::Opaque(data) => data.payload.clone(),
     })
 }
 

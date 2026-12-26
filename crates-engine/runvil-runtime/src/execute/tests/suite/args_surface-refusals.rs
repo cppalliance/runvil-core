@@ -10,9 +10,8 @@
 
 use std::collections::BTreeMap;
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_engine_types::models::ThinkingMode;
 use runvil_prompt::test_support::{one_section, prompt};
+use runvil_types::{Error, ErrorCode, ErrorFact, ThinkingSupport};
 use serde_json::json;
 
 use super::{NESTED, SEARCH, search_prompt};
@@ -279,7 +278,11 @@ fn the_first_step_checks_the_version_gate_then_the_arguments_then_the_requiremen
     let unsupported = supported.replace("runvil: 0", "runvil: 7");
     let refused_as = |source: &str, args: &str| {
         let trace = Scenario::new(source)
-            .current_model(test_model_with("small", 32_000, ThinkingMode::Switchable))
+            .current_model(test_model_with(
+                "small",
+                32_000,
+                ThinkingSupport::Switchable,
+            ))
             .args(args)
             .run();
         assert!(trace.events().is_empty(), "nothing ran, nothing reported");
@@ -306,7 +309,7 @@ fn the_first_step_checks_the_version_gate_then_the_arguments_then_the_requiremen
 fn refused_arguments_are_reported_before_an_unmet_requirement() {
     let front = format!("{SEARCH}\nmodels: {{ strong: {{ min_context: 200000 }} }}");
     let source = prompt(&front, &[("Only", NEVER_RUNS)]);
-    let small = || test_model_with("small", 32_000, ThinkingMode::Switchable);
+    let small = || test_model_with("small", 32_000, ThinkingSupport::Switchable);
     let error = refusal(
         Scenario::new(&source)
             .current_model(small())

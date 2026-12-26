@@ -12,13 +12,12 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use mlua::{MultiValue, Thread};
-use runvil_engine_types::tools::{ToolId, ToolInfo};
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::test_support::answer_envelope;
 use runvil_lua::{
     Answer, Library, LibraryKey, LuaProgram, Request, SectionRead, SectionVm, ToolSet, YieldParse,
 };
-use runvil_types::ModelSet;
+use runvil_types::{ModelBindings, ToolDescriptor, ToolId};
 use serde_json::json;
 
 use crate::execute::section_context::setup_section_vm;
@@ -26,14 +25,14 @@ use crate::test_support::recording::null_emitter;
 use crate::test_support::scenario::{TEST_SEED, test_binding};
 
 #[track_caller]
-fn test_models() -> ModelSet {
-    let mut set = ModelSet::default();
+fn test_models() -> ModelBindings {
+    let mut set = ModelBindings::default();
     set.push(test_binding("fast", "a fast model", "test-model"));
     set
 }
 
 #[track_caller]
-fn stub_tool() -> ToolInfo {
+fn stub_tool() -> ToolDescriptor {
     ToolId::parse("tools/echo")
         .expect("valid id")
         .into_tool_info("echo tool", json!({ "type": "object" }))
@@ -49,13 +48,13 @@ fn test_tools() -> ToolSet {
 }
 
 #[track_caller]
-fn scheduler_vm(models: &ModelSet, var: Option<&serde_json::Value>) -> SectionVm {
+fn scheduler_vm(models: &ModelBindings, var: Option<&serde_json::Value>) -> SectionVm {
     scheduler_vm_with_tools(models, &ToolSet::default(), var)
 }
 
 #[track_caller]
 fn scheduler_vm_with_tools(
-    models: &ModelSet,
+    models: &ModelBindings,
     tools: &ToolSet,
     var: Option<&serde_json::Value>,
 ) -> SectionVm {
@@ -73,7 +72,7 @@ const TEST_FILE: &str = "agents/test.md";
 struct VmBinds<'a> {
     section: &'a str,
     tools: &'a ToolSet,
-    models: &'a ModelSet,
+    models: &'a ModelBindings,
     var: Option<&'a serde_json::Value>,
     item: Option<&'a serde_json::Value>,
 }
@@ -93,17 +92,17 @@ fn set_up_vm(binds: &VmBinds<'_>) -> SectionVm {
     let sys = json!({});
     let set = binds.models;
     let selection = Arc::new(Mutex::new(set.binding("default").cloned()));
-    let read = |path: String, _| -> std::result::Result<SectionRead, crate::Error> {
+    let read = |path: String, _| -> std::result::Result<SectionRead, runvil_types::Error> {
         Ok(SectionRead::Missing(crate::error::make_lua_runtime_error(
             format!("section `{path}` not found"),
         )))
     };
-    let resolve = |path: String| -> std::result::Result<(LibraryKey, String), crate::Error> {
+    let resolve = |path: String| -> std::result::Result<(LibraryKey, String), runvil_types::Error> {
         Err(crate::error::make_lua_runtime_error(format!(
             "section `{path}` not found"
         )))
     };
-    let load = |key: &LibraryKey| -> std::result::Result<Library, crate::Error> {
+    let load = |key: &LibraryKey| -> std::result::Result<Library, runvil_types::Error> {
         Err(crate::error::make_lua_runtime_error(format!(
             "library `{}` not found",
             key.identity()

@@ -1,3 +1,3 @@
 # Engine internals
 
-This directory holds the Engine's private crates, which together parse a prompt program and step its run. Code outside the Engine reaches them only through the Engine's two public crates, `runvil-engine` and `runvil-plugin`, the only crates outside this directory allowed to depend on it.
+The Engine parses a prompt program and steps its run. Code outside this directory uses `runvil-engine` to run prompts and `runvil-plugin` to implement Rust Plugins. Both public crates define their contracts in terms of shared values such as `ToolDescriptor` and `Error`. Import those values directly from `runvil_types`.

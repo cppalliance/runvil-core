@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use runvil_types::Role;
+use runvil_types::MessageRole;
 use serde_json::Value;
 
 use super::prune::RecordUnit;
@@ -88,7 +88,7 @@ pub(crate) enum ShrinkLevel {
     /// Tool results replaced with `"[tool output omitted]"` and tool arguments
     /// capped at [`LEVEL2_ARGS_MAX_BYTES`].
     OutputsRemoved = 2,
-    /// Only `Role::User` and text `Role::Assistant` records included; tool
+    /// Only `MessageRole::User` and text `MessageRole::Assistant` records included; tool
     /// batches omitted.
     UserOnly = 3,
 }
@@ -108,11 +108,11 @@ pub(crate) struct PartitionedWindow {
 
 /// Selects the unit index where the kept verbatim tail begins.
 ///
-/// - When `units` contains at least 3 `Role::User` turns, keeps the final
+/// - When `units` contains at least 3 `MessageRole::User` turns, keeps the final
 ///   user turn and includes the second-to-last user turn when its span fits
 ///   within `keep_recent_tokens` (and the combined tail fits within `85%` of
 ///   `usable_input`).
-/// - When `units` contains fewer than 3 `Role::User` turns (or when the final
+/// - When `units` contains fewer than 3 `MessageRole::User` turns (or when the final
 ///   user turn's trailing tool batches alone exceed `keep_recent_tokens`) and
 ///   there are more than `recent_tool_batches` atomic tool batches, cuts mid-turn
 ///   before the newest `recent_tool_batches` tool batches so a single-prompt
@@ -276,7 +276,7 @@ pub(crate) fn extract_standing_instructions(
         let RecordUnit::Single(record) = unit else {
             continue;
         };
-        if record.role != Role::User || is_summary_record(record) {
+        if record.role != MessageRole::User || is_summary_record(record) {
             continue;
         }
         let MessageContent::Text(text) = &record.content else {

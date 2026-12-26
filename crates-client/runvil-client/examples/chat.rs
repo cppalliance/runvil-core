@@ -5,9 +5,8 @@
 use std::io::{IsTerminal as _, stderr};
 use std::sync::Arc;
 
-use runvil_client::{
-    Delta, DirectClient, EventSink, InferenceBroker, InferenceRequest, SecretString,
-};
+use runvil_client::DirectClient;
+use runvil_types::{InferenceBroker, InferenceRequest, SecretString, StreamDelta, StreamEventSink};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -19,9 +18,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = DirectClient::from_slug(&format!("openai/{model}"), key)?;
     let request = InferenceRequest::prompt(client.model_id().clone(), "Why is the sky blue?");
     let interactive = stderr().is_terminal();
-    let sink: Option<EventSink> = if interactive {
+    let sink: Option<StreamEventSink> = if interactive {
         Some(Arc::new(|event| {
-            if let Some(Delta::Text(_)) = event.into_delta() {
+            if let Some(StreamDelta::Text(_)) = event.into_delta() {
                 eprint!(".");
             }
         }))

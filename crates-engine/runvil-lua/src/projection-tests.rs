@@ -1,8 +1,7 @@
 //! Tests for projecting Lua message records onto the wire conversation shape.
 
 use mlua::{Lua, Value};
-use runvil_engine_types::error::ErrorCode;
-use runvil_types::Role;
+use runvil_types::{ErrorCode, MessageRole};
 use serde_json::json;
 
 use super::project_messages;
@@ -96,7 +95,7 @@ fn multiple_leading_system_messages_compose_into_one_without_mutating_the_source
 #[test]
 fn a_single_leading_system_message_passes_through_verbatim() {
     let parts = MessageRecord {
-        role: Role::System,
+        role: MessageRole::System,
         content: MessageContent::Parts(NonEmpty::new(
             ContentPart::Text("look".to_owned()),
             vec![ContentPart::ImageUrl("data:image/png;base64,AA".to_owned())],
@@ -195,8 +194,8 @@ fn a_complete_tool_exchange_projects_verbatim() {
                 { "id": "call_1", "type": "tool_call", "executor":"client", "name": "echo", "arguments": {} },
                 { "id": "call_2", "type": "tool_call", "executor":"client", "name": "search", "arguments": {} },
             ] },
-            { "role": "tool", "blocks": [{"type":"tool_result", "content":[{"type":"text", "text":"found"}], "call_id":"call_2", "is_error":false}] },
-            { "role": "tool", "blocks": [{"type":"tool_result", "content":[{"type":"text", "text":"echoed"}], "call_id":"call_1", "is_error":false}] },
+            { "role": "tool", "blocks": [{"type":"tool_reply", "content":[{"type":"text", "text":"found"}], "call_id":"call_2", "is_error":false}] },
+            { "role": "tool", "blocks": [{"type":"tool_reply", "content":[{"type":"text", "text":"echoed"}], "call_id":"call_1", "is_error":false}] },
             { "role": "assistant", "blocks": [{ "type": "text", "text": "done" }] },
         ]),
         "results may answer in any order within the atomic block; nothing coalesces across it"
@@ -291,7 +290,7 @@ fn a_text_fragment_merges_into_a_following_tool_call_turn() {
             { "role": "assistant", "blocks": [{"type":"text", "text":"let me check"},
                 { "id": "call_1", "type": "tool_call", "executor":"client", "name": "echo", "arguments": {} },
             ] },
-            { "role": "tool", "blocks": [{"type":"tool_result", "content":[{"type":"text", "text":"echoed"}], "call_id":"call_1", "is_error":false}] },
+            { "role": "tool", "blocks": [{"type":"tool_reply", "content":[{"type":"text", "text":"echoed"}], "call_id":"call_1", "is_error":false}] },
             { "role": "assistant", "blocks": [{ "type": "text", "text": "done" }] },
         ]),
         "visible text merges into the tool-call turn rather than breaking alternation"

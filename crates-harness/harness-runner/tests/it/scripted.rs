@@ -10,15 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use harness_runner::Host;
-use harness_runner::performers::{Delta, EventSink, InferenceBroker, InferenceEvent, Timer};
+use harness_runner::performers::Timer;
 use runvil_engine::effect::EffectAnswer;
-use runvil_engine::model::{
-    BlockIndex, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId, ModelInfo,
-    Role, ThinkingMode, ToolCall,
-};
-use runvil_engine::{Error, ErrorCode};
-use runvil_plugin::{
-    BoxFuture, Pack, PackFactory, PackId, PackInfo, ToolContext, ToolId, ToolInfo, ToolOutput,
+use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse, Message,
+    MessageRole, ModelCatalog, ModelDescriptor, ModelId, PackId, StreamBlockPosition, StreamDelta,
+    StreamEvent, StreamEventSink, ThinkingSupport, ToolCall, ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 
@@ -49,7 +47,7 @@ pub(crate) struct ScriptedBroker {
     rounds: Kept<InferenceRequest>,
     handed: Kept<bool>,
     listings: Arc<AtomicUsize>,
-    pieces: Vec<Delta>,
+    pieces: Vec<StreamDelta>,
 }
 
 impl ScriptedBroker {
@@ -83,7 +81,7 @@ impl ScriptedBroker {
         Self { listing, ..self }
     }
 
-    pub(crate) fn emitting(self, pieces: impl IntoIterator<Item = Delta>) -> Self {
+    pub(crate) fn emitting(self, pieces: impl IntoIterator<Item = StreamDelta>) -> Self {
         Self {
             pieces: pieces.into_iter().collect(),
             ..self
@@ -123,7 +121,7 @@ impl InferenceBroker for ScriptedBroker {
     fn infer(
         &self,
         request: InferenceRequest,
-        on_event: Option<EventSink>,
+        on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let index = {
             let mut rounds = self.rounds.lock().unwrap();
@@ -136,34 +134,34 @@ impl InferenceBroker for ScriptedBroker {
         let emission = on_event.map(|sink| (sink, self.pieces.clone()));
         Box::pin(async move {
             if let Some((sink, pieces)) = emission {
-                sink(InferenceEvent::MessageStart {
+                sink(StreamEvent::MessageStart {
                     index: 0,
-                    role: Role::Assistant,
+                    role: MessageRole::Assistant,
                 });
                 for (index, piece) in pieces.into_iter().enumerate() {
-                    let at = BlockIndex {
+                    let at = StreamBlockPosition {
                         message: 0,
                         block: u32::try_from(index).unwrap(),
                     };
-                    sink(InferenceEvent::BlockDelta { at, piece });
+                    sink(StreamEvent::BlockDelta { at, piece });
                 }
-                sink(InferenceEvent::MessageEnd { index: 0 });
+                sink(StreamEvent::MessageEnd { index: 0 });
             }
             answer.await
         })
     }
 }
 
-fn listed_model(id: &str, description: &str) -> ModelInfo {
-    ModelInfo::new(
+fn listed_model(id: &str, description: &str) -> ModelDescriptor {
+    ModelDescriptor::new(
         ModelId::new("test", id).expect("the model id is valid"),
         description,
         NonZeroU32::new(131_072).expect("131072 is non-zero"),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     )
 }
 
-pub(crate) fn scripted_model() -> ModelInfo {
+pub(crate) fn scripted_model() -> ModelDescriptor {
     listed_model(MODEL, "The scripted model")
 }
 
@@ -250,7 +248,7 @@ const KEEP: PackInfo = PackInfo::new("tests/keep");
 
 struct HoldPack {
     held: Arc<Held>,
-    tools: Vec<ToolInfo>,
+    tools: Vec<ToolDescriptor>,
 }
 
 fn holding(held: &Arc<Held>, survives_stop: bool) -> impl PackFactory + use<> {
@@ -271,7 +269,7 @@ fn holding(held: &Arc<Held>, survives_stop: bool) -> impl PackFactory + use<> {
 }
 
 impl Pack for HoldPack {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.tools.clone()
     }
 

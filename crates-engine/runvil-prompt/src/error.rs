@@ -10,10 +10,10 @@
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-pub(crate) use runvil_engine_types::error::make_failure_error;
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, SourceLoc, coordinates, place};
-use runvil_engine_types::packs::PackId;
 pub(crate) use runvil_lua::make_internal_error;
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, PackId, SourceSpan, coordinates, make_failure_error, place,
+};
 
 /// The parser's result type over the universal [`Error`].
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -103,8 +103,8 @@ pub(crate) fn make_frontmatter_decode_error(cause: &serde_yaml_ng::Error) -> Err
             .ok()
             .and_then(NonZeroU32::new)
         {
-            Some(column) => SourceLoc::new(String::new(), line, column, line, column),
-            None => Some(SourceLoc::line(String::new(), line)),
+            Some(column) => SourceSpan::new(String::new(), line, column, line, column),
+            None => Some(SourceSpan::line(String::new(), line)),
         }
     });
     error
@@ -164,10 +164,10 @@ pub(crate) fn with_prompt_context(error: Error, name: Option<&str>, file: &str) 
 
 /// Returns the location of `span` within `body`, offset past the
 /// frontmatter lines, or `None` when either end cannot be located.
-fn span_location(body: &str, span: Range<usize>, frontmatter_lines: u32) -> Option<SourceLoc> {
+fn span_location(body: &str, span: Range<usize>, frontmatter_lines: u32) -> Option<SourceSpan> {
     let (start_line, start_column) = body_line_column(body, span.start, frontmatter_lines)?;
     let (end_line, end_column) = body_line_column(body, span.end, frontmatter_lines)?;
-    SourceLoc::new(
+    SourceSpan::new(
         String::new(),
         start_line,
         start_column,

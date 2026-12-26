@@ -11,8 +11,8 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 
 use pulldown_cmark::CowStr;
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
 use runvil_lua::LuaProgram;
+use runvil_types::{Error, ErrorCode, ErrorFact};
 
 use crate::sections::{PromptBody, line_add, newlines_before, nz_source_line};
 use crate::{Block, Result, error};
@@ -61,7 +61,7 @@ fn extract_exact_fence<'a>(
         offset += line.len();
     }
     Err(error::on_line(
-        error::make_failure_error(
+        runvil_types::make_failure_error(
             ErrorCode::FenceInvalid,
             format!("{location} {role} `lua` fence is not closed"),
         ),

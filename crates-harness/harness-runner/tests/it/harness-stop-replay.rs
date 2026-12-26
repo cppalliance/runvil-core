@@ -7,10 +7,10 @@ use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, StopCheck,
 };
 use harness_runner::{Host, RunControl, RunSetup};
-use runvil_engine::model::{InferenceResponse, ToolCall};
-use runvil_engine::{Error, ErrorCode, ErrorFact};
-use runvil_plugin::{
-    BoxFuture, Pack, PackId, PackInfo, ToolContext, ToolId, ToolInfo, ToolOutput, VfsOp,
+use runvil_plugin::{Pack, PackInfo, ToolContext, VfsOp};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceResponse, PackId, ToolCall, ToolDescriptor,
+    ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -1208,13 +1208,13 @@ enum Asking {
 }
 
 struct Asks {
-    tools: Vec<ToolInfo>,
+    tools: Vec<ToolDescriptor>,
     asking: Arc<Asking>,
     asked: Arc<AtomicBool>,
 }
 
 impl Pack for Asks {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.tools.clone()
     }
 

@@ -15,11 +15,10 @@ use std::sync::{Arc, Mutex};
 
 use mlua::FromLuaMulti;
 use runvil_engine_types::emitter::Emitter;
-use runvil_engine_types::error::{ErrorCode, place};
 use runvil_engine_types::seed::RunSeed;
-use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
+use runvil_engine_types::tools::ToolCatalog;
 use runvil_engine_types::untrusted::GuardNonce;
-use runvil_types::{ModelBinding, ModelSet};
+use runvil_types::{ErrorCode, ModelBinding, ModelBindings, ToolDescriptor, ToolId, place};
 use runvil_vfs::{Access, Origin, Store, VfsRef};
 use serde_json::{Value as Json, json};
 
@@ -205,23 +204,23 @@ pub(crate) fn run_chunk(
 
 /// A tool as data under `id`, described as `<id> tool`.
 #[track_caller]
-pub(crate) fn tool_at(id: &str) -> ToolInfo {
+pub(crate) fn tool_at(id: &str) -> ToolDescriptor {
     ToolId::parse(id)
         .expect("a fixture tool id is a valid tool id")
         .into_tool_info(format!("{id} tool"), json!({ "type": "object" }))
 }
 
 /// The `tools/echo` fixture tool as data. No implementation is ever
-/// called: the VM binds `ToolInfo` values and dispatch sees canned outputs.
+/// called: the VM binds `ToolDescriptor` values and dispatch sees canned outputs.
 #[track_caller]
-pub(crate) fn echo_tool() -> ToolInfo {
+pub(crate) fn echo_tool() -> ToolDescriptor {
     tool_at("tools/echo")
 }
 
 /// The tool set whose run catalog is `tools`, with nothing declared and no
 /// roster.
 #[track_caller]
-pub(crate) fn catalog_set(tools: impl IntoIterator<Item = ToolInfo>) -> ToolSet {
+pub(crate) fn catalog_set(tools: impl IntoIterator<Item = ToolDescriptor>) -> ToolSet {
     ToolSet::new(
         Vec::new(),
         BTreeMap::new(),
@@ -237,8 +236,7 @@ pub(crate) fn catalog_set(tools: impl IntoIterator<Item = ToolInfo>) -> ToolSet 
 #[track_caller]
 pub(crate) fn offer_set() -> ToolSet {
     let pack = |name: &str| {
-        runvil_engine_types::packs::PackId::parse(name)
-            .expect("a fixture Pack id is a valid Pack id")
+        runvil_types::PackId::parse(name).expect("a fixture Pack id is a valid Pack id")
     };
     let usable = |name: &str| {
         (
@@ -350,8 +348,8 @@ pub(crate) type LibraryEntry = (&'static str, crate::Library);
 /// fresh store, and gets an empty `args`, `sys`, and `var`.
 pub(crate) struct TestVm<'a> {
     tools: ToolSet,
-    models: ModelSet,
-    catalog: runvil_engine_types::models::ModelCatalog,
+    models: ModelBindings,
+    catalog: runvil_types::ModelCatalog,
     access: Option<ScopedAccess>,
     emitter: Emitter,
     section: &'a str,
@@ -376,8 +374,8 @@ impl<'a> TestVm<'a> {
     pub(crate) fn new() -> Self {
         Self {
             tools: ToolSet::default(),
-            models: ModelSet::default(),
-            catalog: runvil_engine_types::models::ModelCatalog::empty(),
+            models: ModelBindings::default(),
+            catalog: runvil_types::ModelCatalog::empty(),
             access: None,
             emitter: null_emitter(),
             section: TEST_SECTION,
@@ -400,14 +398,14 @@ impl<'a> TestVm<'a> {
 
     /// The run's model set, shared with the VM.
     #[track_caller]
-    pub(crate) fn models(mut self, models: ModelSet) -> Self {
+    pub(crate) fn models(mut self, models: ModelBindings) -> Self {
         self.models = models;
         self
     }
 
     /// The caller's model catalog exposed through `models.available`.
     #[track_caller]
-    pub(crate) fn catalog(mut self, catalog: runvil_engine_types::models::ModelCatalog) -> Self {
+    pub(crate) fn catalog(mut self, catalog: runvil_types::ModelCatalog) -> Self {
         self.catalog = catalog;
         self
     }

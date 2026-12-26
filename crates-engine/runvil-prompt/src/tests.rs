@@ -1,8 +1,8 @@
 //! Crate-wide parser tests: frontmatter, headings, the preamble, fences, lists, breaks,
 //! line mapping, and the prompts a prompt lists.
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
 use runvil_lua::LuaProgram;
+use runvil_types::{Error, ErrorCode, ErrorFact};
 
 use super::*;
 use crate::test_support::{

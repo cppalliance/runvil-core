@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rmcp::ServiceError;
 use rmcp::model::{CallToolResult, ServerResult};
-use runvil_plugin::ErrorCode;
+use runvil_types::ErrorCode;
 use serde_json::{Value, json};
 
 use super::{make_service_error, output, render};

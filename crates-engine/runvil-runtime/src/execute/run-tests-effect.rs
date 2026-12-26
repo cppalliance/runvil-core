@@ -8,10 +8,7 @@
 //! trust; and every failure projects to its kind's tag and its display
 //! text, a model round's or a tool call's to its code's tag and its prose.
 
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::OutputTrust;
-use runvil_types::{RawExchange, ToolCall};
+use runvil_types::{ErrorCode, PackId, RawProviderExchange, ToolCall, ToolOutputTrust};
 use serde_json::json;
 
 use super::*;
@@ -35,14 +32,14 @@ fn answer_round_trip(record: &AnswerRecord) -> AnswerRecord {
 
 /// Round 3's effect over `messages`, extending `after`, an earlier round
 /// with how many of the messages it shares.
-fn chat_effect(messages: Vec<Message>, after: Option<(RoundId, u64)>) -> Effect {
+fn chat_effect(messages: Vec<Message>, after: Option<(InferenceRoundId, u64)>) -> Effect {
     let binding = test_binding("writer", "A general model for tests", "test-model");
     Effect::Chat {
         binding,
         messages,
         after,
         tools: Vec::new(),
-        round: Round::new(RoundId::new(3), ReplyOrigin::Chat),
+        round: InferenceRound::new(InferenceRoundId::new(3), InferenceRoundOrigin::Chat),
         frozen_tools: Some(json!({ "entry": "0.0", "static_set": [], "dynamic_set": [] })),
     }
 }
@@ -58,7 +55,7 @@ fn three_messages() -> Vec<Message> {
 
 #[test]
 fn a_chat_record_copies_after_and_keep_and_logs_only_the_messages_after_keep() {
-    let effect = chat_effect(three_messages(), Some((RoundId::new(2), 2)));
+    let effect = chat_effect(three_messages(), Some((InferenceRoundId::new(2), 2)));
     let record = effect.to_record();
     let EffectRecord::Chat {
         round,
@@ -70,8 +67,8 @@ fn a_chat_record_copies_after_and_keep_and_logs_only_the_messages_after_keep() {
     else {
         panic!("a chat effect records a chat record: {record:?}");
     };
-    assert_eq!(*round, RoundId::new(3));
-    assert_eq!(*after, Some(RoundId::new(2)));
+    assert_eq!(*round, InferenceRoundId::new(3));
+    assert_eq!(*after, Some(InferenceRoundId::new(2)));
     assert_eq!(*keep, 2);
     assert_eq!(
         *messages,
@@ -100,7 +97,7 @@ fn a_chat_record_copies_after_and_keep_and_logs_only_the_messages_after_keep() {
 
 #[test]
 fn a_keep_equal_to_the_message_count_logs_no_messages() {
-    let record = chat_effect(three_messages(), Some((RoundId::new(2), 3))).to_record();
+    let record = chat_effect(three_messages(), Some((InferenceRoundId::new(2), 3))).to_record();
     let EffectRecord::Chat {
         after,
         keep,
@@ -110,7 +107,7 @@ fn a_keep_equal_to_the_message_count_logs_no_messages() {
     else {
         panic!("a chat effect records a chat record: {record:?}");
     };
-    assert_eq!((*after, *keep), (Some(RoundId::new(2)), 3));
+    assert_eq!((*after, *keep), (Some(InferenceRoundId::new(2)), 3));
     assert!(
         messages.is_empty(),
         "the request repeats round 2's whole: {messages:?}"
@@ -120,7 +117,7 @@ fn a_keep_equal_to_the_message_count_logs_no_messages() {
 /// The `tools` Pack's one tool, `tools/echo`, as `description` describes
 /// it under the wire name `wire_name`.
 #[track_caller]
-fn tools_pack(description: &str, wire_name: &str) -> Vec<PackToolSets<ToolInfo>> {
+fn tools_pack(description: &str, wire_name: &str) -> Vec<PackToolSets<ToolDescriptor>> {
     let echo = ToolId::parse("tools/echo")
         .expect("a fixture tool id")
         .into_tool_info(description, json!({ "type": "object" }))
@@ -202,7 +199,7 @@ fn a_first_send_records_no_after_and_logs_every_message() {
 /// A completion with `finish_reason` and both bodies set: what a
 /// transport hands the loop, as opposed to the bare canned one.
 fn finished_completion(result: InferenceResponse, finish_reason: &str) -> InferenceResponse {
-    let raw = RawExchange::new(
+    let raw = RawProviderExchange::new(
         json!({ "messages": [{ "role": "user", "blocks": [{"type":"text", "text":"ask"}] }] }),
         json!({ "model": "test-model", "choices": [{ "index": 0, "finish_reason": finish_reason }] }),
     );
@@ -301,7 +298,7 @@ fn a_tool_call_answer_records_the_outputs_text_and_trust() {
     let trusted = trusted_ans.to_record();
     assert_eq!(
         trusted,
-        AnswerRecord::ToolCall(Ok(ToolAnswerRecord::new("done", OutputTrust::Trusted)))
+        AnswerRecord::ToolCall(Ok(ToolAnswerRecord::new("done", ToolOutputTrust::Trusted)))
     );
     assert_eq!(
         serde_json::to_string(&trusted_ans.record()).expect("a tool answer records"),
@@ -312,7 +309,10 @@ fn a_tool_call_answer_records_the_outputs_text_and_trust() {
     let untrusted = EffectAnswer::ToolCall(Ok(ToolOutput::untrusted("<html>"))).to_record();
     assert_eq!(
         untrusted,
-        AnswerRecord::ToolCall(Ok(ToolAnswerRecord::new("<html>", OutputTrust::Untrusted)))
+        AnswerRecord::ToolCall(Ok(ToolAnswerRecord::new(
+            "<html>",
+            ToolOutputTrust::Untrusted
+        )))
     );
     assert_eq!(answer_round_trip(&untrusted), untrusted);
 }
@@ -407,7 +407,7 @@ fn every_kinds_public_record_is_json_that_round_trips_exactly() {
         )
     };
     let effects = [
-        chat_effect(three_messages(), Some((RoundId::new(2), 1))),
+        chat_effect(three_messages(), Some((InferenceRoundId::new(2), 1))),
         Effect::Render {
             entry: "0.0".to_owned(),
             binding: test_binding("writer", "A general model for tests", "test-model"),

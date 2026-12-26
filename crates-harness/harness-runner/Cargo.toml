@@ -12,8 +12,7 @@ publish = false
 # stop flag's `AtomicWaker`, and the race between a model listing and
 # the run's cancel.
 futures-util.workspace = true
-# Shared broker vocabulary (`InferenceBroker`, `OfflineBroker`, `PieceSink`,
-# and `Delta`).
+# Shared model, tool, streaming, and error types.
 runvil-types.workspace = true
 # Shared loads, Host attachments, run handles and installation reports.
 harness-plugin-loader.workspace = true

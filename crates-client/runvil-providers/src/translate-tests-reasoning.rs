@@ -3,8 +3,8 @@ use crate::Dialect::{Anthropic, Gemini, OpenAi};
 use crate::test_support::signed_turn;
 use crate::{Dialect, Endpoint, apply_profile, provider_by_name};
 use runvil_types::{
-    Effort, ErrorFact, InferenceOptions, InferenceRequest, ModelId, ModelInfo, Thinking,
-    ThinkingMode, ToolResult,
+    ErrorFact, InferenceOptions, InferenceRequest, ModelDescriptor, ModelId, ThinkingEffort,
+    ThinkingRequest, ThinkingSupport, ToolReply,
 };
 use serde_json::json;
 use std::num::NonZeroU32;
@@ -17,18 +17,18 @@ fn prompt(model: &str, options: InferenceOptions) -> InferenceRequest {
     InferenceRequest::prompt(ModelId::new("local-name", model).unwrap(), "go").with_options(options)
 }
 
-fn profile(provider: &str, dialect: Dialect, req: &InferenceRequest) -> ModelInfo {
-    let mut info = ModelInfo::new(req.model().clone(), "", None, None);
+fn profile(provider: &str, dialect: Dialect, req: &InferenceRequest) -> ModelDescriptor {
+    let mut info = ModelDescriptor::new(req.model().clone(), "", None, None);
     apply_profile(provider, dialect, &mut info);
     info
 }
 
 fn on() -> InferenceOptions {
-    InferenceOptions::default().with_thinking(Thinking::Enabled)
+    InferenceOptions::default().with_thinking(ThinkingRequest::Enabled)
 }
 
 fn off() -> InferenceOptions {
-    InferenceOptions::default().with_thinking(Thinking::Disabled)
+    InferenceOptions::default().with_thinking(ThinkingRequest::Disabled)
 }
 
 fn endpoint(provider: &str) -> Endpoint {
@@ -40,11 +40,16 @@ fn endpoint(provider: &str) -> Endpoint {
 fn endpoint_off_uses_verified_mode_instead_of_the_pin() {
     let endpoint = endpoint("openai");
     for (model, mode, expected, pinned) in [
-        ("gpt-4.1-mini", ThinkingMode::Switchable, Some("none"), None),
-        ("gpt-5.4-mini", ThinkingMode::Never, None, Some("none")),
+        (
+            "gpt-4.1-mini",
+            ThinkingSupport::Switchable,
+            Some("none"),
+            None,
+        ),
+        ("gpt-5.4-mini", ThinkingSupport::Never, None, Some("none")),
     ] {
         let req = prompt(model, off());
-        let info = ModelInfo::new(req.model().clone(), "", None, mode);
+        let info = ModelDescriptor::new(req.model().clone(), "", None, mode);
         let resolved = req.resolve_for(&info).unwrap();
         let generic = encode_for_provider("openai", OpenAi, &resolved).unwrap();
         assert_eq!(generic["reasoning_effort"].as_str(), pinned);
@@ -56,7 +61,7 @@ fn endpoint_off_uses_verified_mode_instead_of_the_pin() {
 #[test]
 fn endpoint_on_uses_verified_default_instead_of_the_pin() {
     let req = prompt("unlisted", on());
-    let mut info = ModelInfo::new(req.model().clone(), "", None, ThinkingMode::Switchable);
+    let mut info = ModelDescriptor::new(req.model().clone(), "", None, ThinkingSupport::Switchable);
     info.controls.default_thinking = Some(true);
     assert!(encode_for_provider("openai", OpenAi, &req).is_err());
     let body = endpoint("openai").encode_request(&info, req).unwrap();
@@ -68,7 +73,7 @@ fn anthropic_endpoint_bounds_omitted_output_before_validation() {
     let endpoint = endpoint("anthropic");
     let req = prompt("unlisted", InferenceOptions::default());
     let mut info =
-        ModelInfo::new(req.model().clone(), "", None, None).with_max_output(tokens(1024));
+        ModelDescriptor::new(req.model().clone(), "", None, None).with_max_output(tokens(1024));
     for default in [None, Some(tokens(4096)), Some(tokens(512))] {
         info.controls.default_max_tokens = default;
         let body = endpoint.encode_request(&info, req.clone()).unwrap();
@@ -89,7 +94,10 @@ fn anthropic_endpoint_bounds_omitted_output_before_validation() {
 
 #[test]
 fn provider_encoding_rejects_reserved_exact_levels() {
-    let req = prompt("m", on().with_effort(Effort::Exact("highest".into())));
+    let req = prompt(
+        "m",
+        on().with_effort(ThinkingEffort::Exact("highest".into())),
+    );
     for (provider, dialect) in [
         ("openai", OpenAi),
         ("anthropic", Anthropic),
@@ -104,7 +112,7 @@ fn first_party_caps_and_effort_depend_on_endpoint_not_model_or_server_name() {
     let req = prompt(
         "gpt-5.4-mini",
         InferenceOptions::default()
-            .with_effort(Effort::Highest)
+            .with_effort(ThinkingEffort::Highest)
             .with_max_tokens(tokens(8192)),
     );
     let info = profile("openai", OpenAi, &req).with_max_output(tokens(8192));
@@ -152,7 +160,7 @@ fn fixed_off_and_switchable_models_use_distinct_openai_requests() {
 fn chat_controls_match_the_native_request_without_extra_switches() {
     let high = || on().with_effort("high");
     let budget = || on().with_thinking_budget(tokens(2048));
-    let adaptive = || InferenceOptions::default().with_thinking(Thinking::Adaptive);
+    let adaptive = || InferenceOptions::default().with_thinking(ThinkingRequest::Adaptive);
     for (provider, model, options, expected) in [
         (
             "openai",
@@ -349,7 +357,7 @@ fn gemini_budget_and_depth_are_distinct_from_summaries_and_signed_history() {
     let mut history = req.messages().to_vec();
     history.extend(
         reply
-            .exchange(vec![ToolResult::text(reply.pending_calls()[0], "done")])
+            .exchange(vec![ToolReply::text(reply.pending_calls()[0], "done")])
             .unwrap(),
     );
     let next = req
@@ -378,7 +386,7 @@ fn anthropic_adaptive_and_manual_settings_preserve_effort_and_signed_history() {
     let mut history = req.messages().to_vec();
     history.extend(
         reply
-            .exchange(vec![ToolResult::text(reply.pending_calls()[0], "done")])
+            .exchange(vec![ToolReply::text(reply.pending_calls()[0], "done")])
             .unwrap(),
     );
     let next = req
@@ -432,11 +440,15 @@ fn incompatible_or_unresolved_controls_never_disappear() {
     let budget = || on().with_thinking_budget(tokens(2048));
     for (provider, dialect, options) in [
         ("openai", OpenAi, budget()),
-        ("openai", OpenAi, on().with_effort(Effort::Lowest)),
+        ("openai", OpenAi, on().with_effort(ThinkingEffort::Lowest)),
         ("openai", OpenAi, off().with_effort("high")),
         ("moonshot", OpenAi, off()),
         ("mistral", OpenAi, off()),
-        ("groq", OpenAi, on().with_thinking(Thinking::Adaptive)),
+        (
+            "groq",
+            OpenAi,
+            on().with_thinking(ThinkingRequest::Adaptive),
+        ),
         ("openrouter", OpenAi, budget().with_effort("high")),
         ("qwen", OpenAi, budget().with_effort("high")),
         ("gemini", Gemini, budget().with_effort("high")),
@@ -444,12 +456,12 @@ fn incompatible_or_unresolved_controls_never_disappear() {
         (
             "anthropic",
             Anthropic,
-            budget().with_thinking(Thinking::Adaptive),
+            budget().with_thinking(ThinkingRequest::Adaptive),
         ),
         (
             "anthropic",
             Anthropic,
-            budget().with_thinking(Thinking::Disabled),
+            budget().with_thinking(ThinkingRequest::Disabled),
         ),
         (
             "anthropic",

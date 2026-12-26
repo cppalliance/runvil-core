@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use mlua::{Lua, MultiValue, Value};
 use runvil_engine_types::ids::TaskId;
-use runvil_types::ModelBinding;
+use runvil_types::{Error, ModelBinding};
 use runvil_vfs::VfsOp;
 
 use super::NonEmpty;
 use super::record::ToolCallRecord;
 use super::request::{AdhocToolOutcome, ModelCall, Request};
 use crate::data::data_of;
-use crate::error::{self, Error, make_lua_runtime_error};
+use crate::error::{self, make_lua_runtime_error};
 use crate::json::{json_of, to_json};
 use crate::messages::MessageList;
 use crate::models::LuaModelHandle;

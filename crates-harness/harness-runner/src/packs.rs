@@ -50,18 +50,19 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, join_all, select};
 use harness_plugin_loader::{Attachment, HostResources, Plugin, PluginSource, RunHandle};
 use runvil_engine::Prompt;
+use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{PackToolSets, ToolCallOrigin};
-use runvil_engine::model::ModelInfo;
 use runvil_engine::packs::{PackRef, Prelude, RosterEntry};
-use runvil_engine::{BoxFuture, Error, ErrorCode};
-use runvil_engine::{ToolCatalog, ToolId, ToolInfo, ToolOutput};
 use runvil_plugin::detail::{BuiltinPack, pack_id};
 use runvil_plugin::{
-    Pack, PackDescriptor, PackFactory, PackId, PackInfo, PackRegistry, RenderContext, ToolContext,
+    Pack, PackDescriptor, PackFactory, PackInfo, PackRegistry, RenderContext, ToolContext,
     ToolFiles,
 };
 use runvil_plugin_sys::{RV_API_MAJOR, RV_API_MINOR};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ModelDescriptor, PackId, ToolDescriptor, ToolId, ToolOutput,
+};
 use serde_json::{Value, json};
 
 use crate::PluginSet;
@@ -94,7 +95,7 @@ fn builtin_info(pack: BuiltinPack) -> PackInfo {
 struct Builtin;
 
 impl Pack for Builtin {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         Vec::new()
     }
 
@@ -692,7 +693,7 @@ async fn wait_ready(made: &mut [Made<'_>], cancel: &CancelHandle) -> bool {
 /// `tools` panics. A Pack's `tools` must not panic, and one that does
 /// leaves only its own Pack unavailable rather than unwinding through the
 /// run's setup future.
-fn tools_of(pack: &dyn Pack) -> Result<Vec<ToolInfo>, String> {
+fn tools_of(pack: &dyn Pack) -> Result<Vec<ToolDescriptor>, String> {
     match catch_unwind(AssertUnwindSafe(|| pack.tools())) {
         Ok(tools) => Ok(tools),
         Err(panic) => {
@@ -743,7 +744,7 @@ impl RunPacks {
         plugins: PluginRuns,
     ) -> RunPacks {
         let mut seen = BTreeSet::new();
-        let mut usable_tools: BTreeMap<&PackId, Vec<ToolInfo>> = BTreeMap::new();
+        let mut usable_tools: BTreeMap<&PackId, Vec<ToolDescriptor>> = BTreeMap::new();
         let mut usable_infos: BTreeMap<&PackId, &PackDescriptor> = BTreeMap::new();
         let mut usable: BTreeMap<PackId, Arc<dyn Pack>> = BTreeMap::new();
         let mut roster: BTreeMap<PackId, RosterEntry> = BTreeMap::new();
@@ -937,7 +938,7 @@ impl RunPacks {
         tool: ToolId,
         alias: String,
         origin: ToolCallOrigin,
-        model: Option<ModelInfo>,
+        model: Option<ModelDescriptor>,
         args: Value,
         files: Arc<dyn ToolFiles>,
     ) -> impl Future<Output = Result<ToolOutput, Error>> + Send + 'static {
@@ -972,9 +973,10 @@ impl RunPacks {
     pub(crate) fn render(
         &self,
         entry: String,
-        model: ModelInfo,
-        offered: Vec<PackToolSets<ToolInfo>>,
-    ) -> impl Future<Output = Result<Vec<PackToolSets<ToolInfo>>, Error>> + Send + 'static {
+        model: ModelDescriptor,
+        offered: Vec<PackToolSets<ToolDescriptor>>,
+    ) -> impl Future<Output = Result<Vec<PackToolSets<ToolDescriptor>>, Error>> + Send + 'static
+    {
         let packs: Vec<Option<Arc<dyn Pack>>> = offered
             .iter()
             .map(|sets| self.usable.get(&sets.pack).cloned())
@@ -1033,7 +1035,11 @@ impl fmt::Debug for RunPacks {
 /// tool must sit under the Pack's id and must not repeat an id in
 /// `seen`. A tool that fails is logged and dropped, so it costs only
 /// itself.
-fn validated(pack: &PackId, tools: Vec<ToolInfo>, seen: &mut BTreeSet<ToolId>) -> Vec<ToolInfo> {
+fn validated(
+    pack: &PackId,
+    tools: Vec<ToolDescriptor>,
+    seen: &mut BTreeSet<ToolId>,
+) -> Vec<ToolDescriptor> {
     tools
         .into_iter()
         .filter(|tool| {
@@ -1094,8 +1100,8 @@ mod manifest_tests {
     struct Extra;
 
     impl Pack for Extra {
-        fn tools(&self) -> Vec<ToolInfo> {
-            let tool = ToolInfo::new("z", "unused", json!({"type": "object"}))
+        fn tools(&self) -> Vec<ToolDescriptor> {
+            let tool = ToolDescriptor::new("z", "unused", json!({"type": "object"}))
                 .with_pack("extra")
                 .with_wire_name("Z")
                 .with_output_schema(json!({"type": "string"}))
@@ -1105,7 +1111,7 @@ mod manifest_tests {
                 tool.clone(),
                 tool.clone().with_pack("outside"),
                 tool,
-                ToolInfo::new("a", "second", json!({})).with_pack("extra"),
+                ToolDescriptor::new("a", "second", json!({})).with_pack("extra"),
             ]
         }
 

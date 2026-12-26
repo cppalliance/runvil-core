@@ -2,8 +2,9 @@
 //! `model_turn_completed`, then `thinking` when the backend supplied
 //! reasoning, then one `assistant_reply` with `origin = Infer`.
 
-use runvil_engine_types::event::{Event, ReplyOrigin};
+use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::PromptSource;
+use runvil_types::InferenceRoundOrigin;
 
 use super::*;
 
@@ -46,7 +47,7 @@ fn infer_round_reports_model_turn_completed_then_an_infer_origin_assistant_reply
                 section,
                 turn: 1,
                 text,
-                origin: ReplyOrigin::Infer,
+                origin: InferenceRoundOrigin::Infer,
                 ..
             } if section == "Only" && text == "pong"
         ),
@@ -88,7 +89,7 @@ fn infer_round_reports_thinking_between_the_completed_turn_and_the_reply() {
                 section,
                 turn: 1,
                 text,
-                origin: ReplyOrigin::Infer,
+                origin: InferenceRoundOrigin::Infer,
                 ..
             } if section == "Only" && text == "pong"
         ),

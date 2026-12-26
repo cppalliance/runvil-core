@@ -27,9 +27,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mlua::{Function, Lua, LuaSerdeExt, StdLib, Table, Value};
-use runvil_types::ModelBinding;
+use runvil_types::{Error, ModelBinding};
 
-use crate::error::{self, Error, Result, TRACEBACK_HEADING, make_lua_error as map_lua};
+use crate::error::{self, Result, TRACEBACK_HEADING, make_lua_error as map_lua};
 use crate::error_value::{lua_error_table, normalized, retained_error};
 use crate::hardening::{CancelHook, set_global_function};
 use crate::models::{LuaModelHandle, selection_poisoned};

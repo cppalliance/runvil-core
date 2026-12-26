@@ -10,14 +10,15 @@ use std::ptr;
 use std::sync::Arc;
 
 use runvil_plugin::detail::{native_prelude, pack_id};
-use runvil_plugin::{
-    BoxFuture, Error, ErrorCode, ModelInfo, NativePrelude, Pack, PackFactory, PackId,
-    RenderContext, ThinkingMode, ToolContext, ToolId, ToolInfo, ToolOutput,
-};
+use runvil_plugin::{NativePrelude, Pack, PackFactory, RenderContext, ToolContext};
 use runvil_plugin_sys::{
     RV_ERR_UNSUPPORTED, RV_MAX_HELP, RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK,
     RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_RENDER, RvCall, RvPackHelpArgs,
     RvPackNewArgs, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo, RvVerb,
+};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ModelDescriptor, PackId, ThinkingSupport, ToolDescriptor, ToolId,
+    ToolOutput,
 };
 use serde_json::{Value, json};
 
@@ -66,7 +67,7 @@ impl PackFactory for EntryPackFactory {
             .new_pack(&self.fqn)
     }
 
-    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
         self.plugin.catalog(&self.fqn)
     }
 
@@ -168,13 +169,13 @@ impl Drop for PreparationSlot<'_> {
     }
 }
 
-type Catalog = Result<(Vec<ToolInfo>, Value), Error>;
+type Catalog = Result<(Vec<ToolDescriptor>, Value), Error>;
 
 impl EntryPack {
     fn poll_catalog(
         &self,
         waker: runvil_plugin_sys::RvWaker,
-    ) -> Result<Option<(Vec<ToolInfo>, Value)>, Error> {
+    ) -> Result<Option<(Vec<ToolDescriptor>, Value)>, Error> {
         let mut call = self.handle.new_call(RV_PACK_PREPARE);
         let (status, mut state) = session::open(RV_PACK_PREPARE, |ctx| {
             let args = RvPackNewArgs {
@@ -260,7 +261,7 @@ impl EntryPack {
 
 /// Stamps the offered Pack id `id` onto `tool` and verifies the resulting
 /// [`ToolId`].
-fn tool_info(id: &PackId, tool: ToolInfo) -> Result<ToolInfo, Error> {
+fn tool_info(id: &PackId, tool: ToolDescriptor) -> Result<ToolDescriptor, Error> {
     let stamped = tool.with_pack(id.to_string());
     ToolId::from_tool_info(&stamped).map_err(|error| {
         Error::from_text(
@@ -335,7 +336,7 @@ struct EntryPack {
 }
 
 impl Pack for EntryPack {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.catalog
             .get()
             .and_then(|r| r.as_ref().ok())
@@ -355,12 +356,12 @@ impl Pack for EntryPack {
     }
 
     fn observe_replay(&self, call: runvil_plugin::ReplayCall<'_>) -> Result<(), Error> {
-        use runvil_plugin::{OutputTrust, ToolCaller};
         use runvil_plugin_sys::{
             RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_MAX_RESULT, RV_PACK_OBSERVE_REPLAY,
             RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT,
             RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RvPackObserveReplayArgs, RvToolResult,
         };
+        use runvil_types::{ToolCaller, ToolOutputTrust};
 
         let (caller, model) = match call.origin.caller() {
             ToolCaller::Script => (RV_CALLER_SCRIPT, String::new()),
@@ -374,7 +375,7 @@ impl Pack for EntryPack {
         let result = call.result.map(|result| {
             let (kind, text) = match result {
                 Ok(output) => (
-                    if output.trust() == OutputTrust::Trusted {
+                    if output.trust() == ToolOutputTrust::Trusted {
                         RV_RESULT_TRUSTED
                     } else {
                         RV_RESULT_UNTRUSTED
@@ -453,8 +454,8 @@ impl Pack for EntryPack {
     fn render<'a>(
         &'a self,
         cx: RenderContext<'a>,
-        offered: Vec<ToolInfo>,
-    ) -> BoxFuture<'a, Result<Vec<ToolInfo>, Error>> {
+        offered: Vec<ToolDescriptor>,
+    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
         Box::pin(std::future::ready(self.send_render(&cx, offered)))
     }
 
@@ -472,10 +473,10 @@ impl Pack for EntryPack {
 /// one, `server`, and `thinking`, with the keys sorted. A model of a
 /// mode this loader does not know reads `never`, the claim that asks
 /// least of the model.
-pub(crate) fn model_text(model: &ModelInfo) -> String {
+pub(crate) fn model_text(model: &ModelDescriptor) -> String {
     let thinking = match model.thinking() {
-        Some(ThinkingMode::Always) => "always",
-        Some(ThinkingMode::Switchable) => "switchable",
+        Some(ThinkingSupport::Always) => "always",
+        Some(ThinkingSupport::Switchable) => "switchable",
         _ => "never",
     };
     let mut object = serde_json::Map::new();
@@ -500,8 +501,8 @@ impl EntryPack {
     fn send_render(
         &self,
         cx: &RenderContext<'_>,
-        offered: Vec<ToolInfo>,
-    ) -> Result<Vec<ToolInfo>, Error> {
+        offered: Vec<ToolDescriptor>,
+    ) -> Result<Vec<ToolDescriptor>, Error> {
         let failed = |message: String| Error::from_text(ErrorCode::ToolOther, message);
         let model = model_text(cx.model);
         let mut jsons = Vec::with_capacity(offered.len());
@@ -612,7 +613,7 @@ pub(crate) unsafe extern "C" fn add_tool<const VERB: RvVerb>(
                 return Err("execution catalog exceeds 4096 tools or 8 MiB");
             }
         }
-        let tool = serde_json::from_str::<ToolInfo>(&raw_json)
+        let tool = serde_json::from_str::<ToolDescriptor>(&raw_json)
             .map_err(|_| "the tool's info is not valid ToolInfo JSON")?;
         validate_tool(&tool, &session.tools, twice)?;
         session.tools.push(tool);
@@ -620,11 +621,11 @@ pub(crate) unsafe extern "C" fn add_tool<const VERB: RvVerb>(
     })
 }
 
-/// Validates a parsed [`ToolInfo`] against the contract's field rules and
+/// Validates a parsed [`ToolDescriptor`] against the contract's field rules and
 /// checks that `existing` holds no tool with the same `name`.
 fn validate_tool(
-    tool: &ToolInfo,
-    existing: &[ToolInfo],
+    tool: &ToolDescriptor,
+    existing: &[ToolDescriptor],
     twice: &'static str,
 ) -> Result<(), &'static str> {
     if tool.name.len() > RV_MAX_NAME {
@@ -667,7 +668,7 @@ fn validate_tool(
 /// The loader stamps the Pack id locally. Bound the same compact JSON
 /// at registration and render, since a parsed number can expand on output.
 /// `None` means the encoding exceeds the contract's byte limit.
-fn tool_json(tool: &ToolInfo) -> Result<Option<String>, serde_json::Error> {
+fn tool_json(tool: &ToolDescriptor) -> Result<Option<String>, serde_json::Error> {
     let mut lent = tool.clone();
     lent.pack = None;
     let json = serde_json::to_string(&lent)?;
@@ -695,7 +696,7 @@ fn send_pack_new(
     run: &RunHandle,
     pack: &str,
     mode: &str,
-) -> Result<(*mut c_void, Vec<ToolInfo>, bool), Error> {
+) -> Result<(*mut c_void, Vec<ToolDescriptor>, bool), Error> {
     extern "C" fn unused(_: *mut c_void) {}
     let plugin = run.plugin();
     let mut call = run.new_call(RV_PACK_NEW);
@@ -775,7 +776,7 @@ impl Plugin {
     /// # Errors
     /// Returns an error for an unknown Pack, refusal, callback misuse,
     /// failing status or invalid tool name.
-    pub fn catalog(&self, fqn: &str) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+    pub fn catalog(&self, fqn: &str) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
         let id = self.offered_id(fqn)?;
         let (notes, tools) = send_pack_help(self, fqn, "")?;
         let tools = tools
@@ -814,7 +815,7 @@ fn send_pack_help(
     plugin: &Plugin,
     pack: &str,
     tool: &str,
-) -> Result<(Option<String>, Vec<ToolInfo>), Error> {
+) -> Result<(Option<String>, Vec<ToolDescriptor>), Error> {
     let mut call = new_call(RV_PACK_HELP, plugin.instance.plugin);
     let (status, mut session) = session::open(RV_PACK_HELP, |ctx| {
         let args = RvPackHelpArgs {

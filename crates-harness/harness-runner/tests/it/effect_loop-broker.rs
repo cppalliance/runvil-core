@@ -6,13 +6,12 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use harness_runner::performers::Delta;
 use harness_runner::recorder::{MemoryRecorder, RecordKind};
 use harness_runner::{HostSink, RunSetup};
-use runvil_engine::effect::Round;
-use runvil_engine::event::ReplyOrigin;
-use runvil_engine::ids::RoundId;
-use runvil_engine::model::{ModelId, Temperature, Thinking};
+use runvil_types::{
+    InferenceRound, InferenceRoundId, InferenceRoundOrigin, ModelId, SamplingTemperature,
+    StreamDelta, ThinkingRequest,
+};
 use serde_json::Value;
 
 use super::FIRST_RUN;
@@ -88,10 +87,10 @@ async fn broker_receives_messages_options_and_tool_schemas_and_resumes_with_resp
     assert_eq!(
         (
             options.thinking,
-            options.temperature.map(Temperature::get),
+            options.temperature.map(SamplingTemperature::get),
             options.max_tokens.map(NonZeroU32::get),
         ),
-        (Some(Thinking::Disabled), Some(0.25), Some(64))
+        (Some(ThinkingRequest::Disabled), Some(0.25), Some(64))
     );
     let [grab] = request.tools() else {
         panic!("expected one advertised tool")
@@ -101,21 +100,21 @@ async fn broker_receives_messages_options_and_tool_schemas_and_resumes_with_resp
     assert_eq!(grab.input_schema["type"], "object");
 }
 
-fn chat_round() -> Round {
-    Round::new(RoundId::new(1), ReplyOrigin::Chat)
+fn chat_round() -> InferenceRound {
+    InferenceRound::new(InferenceRoundId::new(1), InferenceRoundOrigin::Chat)
 }
 
-fn pieces() -> Vec<Delta> {
+fn pieces() -> Vec<StreamDelta> {
     vec![
-        Delta::Reasoning("hmm".to_owned()),
-        Delta::Text("one ".to_owned()),
-        Delta::Text("two".to_owned()),
+        StreamDelta::Reasoning("hmm".to_owned()),
+        StreamDelta::Text("one ".to_owned()),
+        StreamDelta::Text("two".to_owned()),
     ]
 }
 
 fn collecting() -> (
-    impl Fn(Round, Delta) + Send + Sync + 'static,
-    Kept<(Round, Delta)>,
+    impl Fn(InferenceRound, StreamDelta) + Send + Sync + 'static,
+    Kept<(InferenceRound, StreamDelta)>,
 ) {
     let kept = Kept::default();
     let sink = Arc::clone(&kept);

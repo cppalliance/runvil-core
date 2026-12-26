@@ -9,33 +9,31 @@ use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
-use runvil::ToolInfo;
-use runvil::harness::InferenceBroker;
 use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect};
-use runvil_engine::model::{
-    Block, InferenceOptions, InferenceRequest, InferenceResponse, Message, ModelId, ModelInfo,
-    ModelRole, Role, Temperature, ThinkingMode, ToolCall,
+use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, ToolCatalog};
+use runvil_types::{
+    InferenceBroker, InferenceOptions, InferenceRequest, InferenceResponse, Message, MessageBlock,
+    MessageRole, ModelDescriptor, ModelId, ModelRole, ModelWorkload, SamplingTemperature,
+    SecretString, ThinkingSupport, Timestamp, ToolCall, ToolDescriptor, ToolId, ToolOutput,
 };
-use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
-use runvil_engine::{ToolCatalog, ToolId, ToolOutput};
 use serde_json::{Value, json};
 
 use crate::test_support::{openai_body, serve};
-use crate::{Dialect, DirectClient, SecretString};
+use crate::{Dialect, DirectClient};
 
 fn model_id() -> ModelId {
     ModelId::new("local", "analyst").expect("a valid direct model id")
 }
 
-fn deployment() -> ModelInfo {
-    ModelInfo::new(
+fn deployment() -> ModelDescriptor {
+    ModelDescriptor::new(
         model_id(),
         "Plays the model from a script",
         NonZeroU32::new(8_192),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     )
     .with_provider("local")
-    .with_kind(runvil_engine::model::ModelKind::Chat)
+    .with_kind(ModelWorkload::Chat)
 }
 
 /// One tool a round offers: its name, description, and parameters schema.
@@ -65,7 +63,7 @@ fn tool_round(offered: &[Offered]) -> InferenceRequest {
     let first_wire_name = format!("example_test_{}", offered[0].0);
     let parsed = Prompt::parse(&|_: &str| Ok(source.clone()), "prompt");
     let prompt = parsed.expect("the round prompt parses");
-    let tools: Vec<ToolInfo> = offered
+    let tools: Vec<ToolDescriptor> = offered
         .iter()
         .map(|(name, description, parameters)| {
             ToolId::parse(&format!("example/test/{name}"))
@@ -276,8 +274,8 @@ async fn messages_go_out_verbatim_in_order() {
     let messages = vec![
         Message::user("draft text"),
         Message::new(
-            Role::Assistant,
-            vec![Block::text("done"), Block::tool_call(call)],
+            MessageRole::Assistant,
+            vec![MessageBlock::text("done"), MessageBlock::tool_call(call)],
         ),
         Message::tool("call_1", "echoed: one"),
     ];
@@ -355,7 +353,7 @@ async fn the_body_always_streams_and_asks_for_usage() {
 #[tokio::test]
 async fn options_and_tools_reach_the_body() {
     let options = InferenceOptions {
-        temperature: Some(Temperature::new(0.0).expect("0.0 is valid")),
+        temperature: Some(SamplingTemperature::new(0.0).expect("0.0 is valid")),
         max_tokens: NonZeroU32::new(128),
         ..InferenceOptions::default()
     };

@@ -7,8 +7,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use mlua::{MultiValue, Value};
+use runvil_types::Error;
 
-use crate::error::{Error, Result, make_lua_runtime_error, utf8_text};
+use crate::error::{Result, make_lua_runtime_error, utf8_text};
 use crate::program::is_ran_off;
 
 /// How a Lua block ended, when it did not fail.

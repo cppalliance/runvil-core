@@ -7,8 +7,8 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# Every crate that defines a re-exported item: each `pub use` names the
-# defining crate's path.
+# The facade links to shared values in runvil-types. Each `pub use`
+# names the Engine crate that defines the item.
 [dependencies]
 runvil-types.workspace = true
 runvil-lua.workspace = true
@@ -19,7 +19,7 @@ runvil-engine-types.workspace = true
 runvil-vfs.workspace = true
 
 [dev-dependencies]
-# The suite's and the `greeter` example's `ToolInfo` values carry JSON
+# The suite's and the `greeter` example's `ToolDescriptor` values include JSON
 # parameter schemas, and the suite reads its effect and event logs back
 # as JSON.
 serde_json.workspace = true

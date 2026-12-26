@@ -14,8 +14,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use mlua::{Function, Lua};
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, SourceLoc, place};
 use runvil_engine_types::ids::TaskId;
+use runvil_types::{Error, ErrorCode, ErrorFact, SourceSpan, place};
 use runvil_vfs::VfsError;
 use serde_json::Value;
 
@@ -132,7 +132,7 @@ fn author_prose_names_what_failed_and_the_line_becomes_the_location() {
         located.prose,
         format!("boom. {}", ErrorCode::LuaRuntime.prose())
     );
-    assert_eq!(located.at, Some(SourceLoc::line("agents/a.md", line(12))));
+    assert_eq!(located.at, Some(SourceSpan::line("agents/a.md", line(12))));
     assert_eq!(located.message, "the message");
     let unlocated = authored_at(
         make_lua_runtime_error("the message"),
@@ -365,7 +365,7 @@ fn a_failure_crossing_into_lua_is_placed_and_gets_author_prose_when_the_prompts_
     let lua = Lua::new();
     set_prompt_file(&lua, "agents/a.md");
     set_call_line(&lua, Some(line(9)));
-    let call = Some(SourceLoc::line("agents/a.md", line(9)));
+    let call = Some(SourceSpan::line("agents/a.md", line(9)));
     let refusal = authored(&lua, make_lua_runtime_error("messages must not be empty"));
     assert_eq!(
         refusal.prose,
@@ -413,7 +413,7 @@ fn an_authored_failure_placed_before_it_crosses_keeps_its_place_and_gets_author_
     let crossed = authored(&lua, placed);
     assert_eq!(
         crossed.at,
-        Some(SourceLoc::line("agents/a.md", line(4))),
+        Some(SourceSpan::line("agents/a.md", line(4))),
         "the first placement wins"
     );
     assert_eq!(
@@ -548,7 +548,7 @@ fn an_internal_fault_keeps_its_message_whole_and_its_site() {
     assert_eq!(error.prose, ErrorCode::Internal.prose());
     assert_eq!(
         error.at,
-        Some(SourceLoc::line(
+        Some(SourceSpan::line(
             site.file(),
             NonZeroU32::new(site.line()).expect("a line is non-zero")
         ))

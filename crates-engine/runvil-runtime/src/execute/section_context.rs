@@ -27,17 +27,16 @@ use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
 use runvil_engine_types::ids::TaskId;
 use runvil_engine_types::packs::Prelude;
-use runvil_engine_types::tools::ToolId;
 use runvil_lua::{
     Library, LibraryKey, ProseState, ScriptReport, SectionRead, SectionVm, ToolCallCounts,
     Uninjected, install_preludes,
 };
 use runvil_prompt::BodyText;
-use runvil_types::ModelBinding;
+use runvil_types::{Error, ModelBinding, ToolId};
 
 use super::context::{ChainState, ReportingHandles};
 use crate::section_path::{self, SectionPos};
-use crate::{Error, Result, error, subst};
+use crate::{Result, error, subst};
 
 /// The seeds a spawned task chain carries across every section entry of
 /// that chain: `tasks.spawn`'s `opts.item` (installed as the read-only
@@ -512,7 +511,7 @@ impl SectionContext {
     /// `turn` of `models.loop` `generation`.
     ///
     /// # Errors
-    /// Returns [`ErrorCode::ToolInvalidArguments`](runvil_engine_types::error::ErrorCode::ToolInvalidArguments)
+    /// Returns [`ErrorCode::ToolInvalidArguments`](runvil_types::ErrorCode::ToolInvalidArguments)
     /// when `tool` exceeds the per-tool consecutive invalid-argument retry cap.
     pub(super) fn record_invalid_arguments(
         &mut self,

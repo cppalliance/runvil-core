@@ -10,18 +10,20 @@ use axum::http::{HeaderMap, header};
 use axum::routing::post;
 use axum::{Json, Router};
 use runvil::harness::{
-    BrokerSource, Delta, FindTextPrompt, HostResources, InferenceBroker, MemoryRecorder,
-    OfflineBroker, Record, RecordKind, Timer,
+    BrokerSource, FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, Timer,
 };
-use runvil::model::ModelId;
-use runvil::{ErrorCode, ErrorFact, Harness, Host, RunSetup};
+use runvil::{Harness, Host, RunSetup};
+use runvil_types::{
+    ErrorCode, ErrorFact, InferenceBroker, ModelId, OfflineInferenceBroker, SecretString,
+    StreamDelta,
+};
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 use tokio::time::Instant;
 
 use super::{
-    BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectClient, Endpoint, RateLimit, SecretString, TokioTimer,
-    WEB_SEARCH, WebSearchResource, provide_web_search, provider_by_name, web_search_entry,
+    BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectClient, Endpoint, RateLimit, TokioTimer, WEB_SEARCH,
+    WebSearchResource, provide_web_search, provider_by_name, web_search_entry,
 };
 use crate::test_support::{openai_body, serve};
 
@@ -29,7 +31,7 @@ const MODEL: &str = "vendor/family/model";
 const BYTE_LIMIT: NonZeroU64 = NonZeroU64::new(512).unwrap();
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn chat(setup: RunSetup, text: &str, pieces: &Arc<Mutex<Vec<Delta>>>) -> Harness {
+fn chat(setup: RunSetup, text: &str, pieces: &Arc<Mutex<Vec<StreamDelta>>>) -> Harness {
     let source = format!(
         "---\nname: chat\ndescription: Chat.\nrunvil: 0\n---\n\n## Ask\n\n```lua\n\
          assert(models.current().context == 8192)\n\
@@ -146,7 +148,10 @@ async fn configured_direct_client_serves_two_hosts() {
     for (pieces, text) in [(left_pieces, "left"), (right_pieces, "right")] {
         assert_eq!(
             *pieces.lock().unwrap(),
-            [Delta::Text(text.into()), Delta::Text("!".into())]
+            [
+                StreamDelta::Text(text.into()),
+                StreamDelta::Text("!".into())
+            ]
         );
     }
 }
@@ -379,7 +384,7 @@ async fn a_prompts_timed_wait_ends_on_the_stock_timer_of_its_run() {
     let recorder = Arc::new(MemoryRecorder::new());
     let setup = RunSetup::new(
         recorder.clone(),
-        Arc::new(OfflineBroker),
+        Arc::new(OfflineInferenceBroker),
         Arc::new(TokioTimer),
     );
     let start = Instant::now();

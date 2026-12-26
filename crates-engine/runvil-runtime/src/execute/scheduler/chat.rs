@@ -5,18 +5,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use runvil_engine_types::emitter::Emitter;
-use runvil_engine_types::error::{ErrorCode, ErrorFact};
-use runvil_engine_types::event::{Event, ReplyOrigin};
+use runvil_engine_types::event::Event;
 use runvil_engine_types::event_lifecycle;
-use runvil_engine_types::ids::RoundId;
 use runvil_engine_types::metrics::ToolCallEvent;
-use runvil_engine_types::tools::ToolInfo;
 use runvil_lua::{
     Answer, ChatOutcome, ChatResult, ContextAdmission, MessageList, OverflowReason, RenderedTools,
     context_admission,
 };
 use runvil_types::{
-    InferenceResponse, Message, ModelBinding, RawExchange, StopReason, ToolDefinition,
+    Error, ErrorCode, ErrorFact, InferenceResponse, InferenceRoundId, InferenceRoundOrigin,
+    InferenceStopReason, Message, ModelBinding, RawProviderExchange, ToolDescriptor, ToolOffer,
     chat_has_tools,
 };
 use serde_json::{Value, json};
@@ -28,7 +26,7 @@ use crate::execute::run::{Effect, PackToolSets};
 use crate::execute::scope::{
     SectionOffers, freeze_tool_sets, frozen_tools, offered_packs, validate_binding_schema,
 };
-use crate::{Error, Result, error};
+use crate::{Result, error};
 
 /// Builds a JSON summary of an outbound model request when `emitter` has
 /// debug capture enabled, returning `None` otherwise so normal runs pay no
@@ -37,7 +35,7 @@ pub(super) fn debug_request_body(
     emitter: &Emitter,
     binding: &ModelBinding,
     messages: &[Message],
-    tools: &[Arc<ToolInfo>],
+    tools: &[Arc<ToolDescriptor>],
 ) -> Option<Box<Value>> {
     if !emitter.captures_debug() {
         return None;
@@ -50,7 +48,7 @@ pub(super) fn debug_request_body(
     } else {
         let wrapped: Vec<_> = tools
             .iter()
-            .map(|tool| ToolDefinition::from(tool.as_ref()))
+            .map(|tool| ToolOffer::from(tool.as_ref()))
             .collect();
         json!({
             "model": binding.id().name(),
@@ -103,9 +101,9 @@ pub(super) fn report_model_turn(
     emitter: &Emitter,
     section: &str,
     turn: u32,
-    round: RoundId,
+    round: InferenceRoundId,
     completion: &mut InferenceResponse,
-    origin: ReplyOrigin,
+    origin: InferenceRoundOrigin,
 ) -> String {
     let reasoning_content = completion.reasoning_content();
     let finish_reason = completion.stop_reason().as_str().to_owned();
@@ -114,7 +112,7 @@ pub(super) fn report_model_turn(
             .raw
             .take()
             .map_or((Value::Null, Value::Null), |raw| {
-                let RawExchange { request, response } = raw;
+                let RawProviderExchange { request, response } = raw;
                 (request, response)
             });
         emitter.request(section, turn, request);
@@ -142,7 +140,7 @@ pub(super) fn report_model_turn(
     }
     let text = completion.visible_text();
     if !text.is_empty() || completion.metrics().is_some() || completion.pending_calls().is_empty() {
-        if completion.stop_reason() == &StopReason::Length {
+        if completion.stop_reason() == &InferenceStopReason::Length {
             emitter.report(section, event_lifecycle::MODEL_TURN_TRUNCATED);
         }
         emitter.assistant_reply(
@@ -162,7 +160,7 @@ pub(super) fn report_model_turn(
 /// Applies one infer round's answer.
 pub(super) fn accept_infer(
     result: std::result::Result<Box<InferenceResponse>, Error>,
-    round: RoundId,
+    round: InferenceRoundId,
     debug_request: Option<Box<Value>>,
     reporting: &ReportingHandles,
     section: &str,
@@ -185,7 +183,7 @@ pub(super) fn accept_infer(
         turn,
         round,
         &mut completion,
-        ReplyOrigin::Infer,
+        InferenceRoundOrigin::Infer,
     );
     if completion.pending_calls().is_empty() {
         Ok(text)
@@ -210,7 +208,7 @@ impl Chain {
     /// the entry's frozen sets and attaches them to the VM's one list.
     pub(super) fn merge_render(
         &self,
-        rendered: Vec<PackToolSets<ToolInfo>>,
+        rendered: Vec<PackToolSets<ToolDescriptor>>,
     ) -> Result<(MessageList, Arc<RenderedTools>)> {
         let frame = self.frame()?;
         let vm = frame.vm();
@@ -250,7 +248,7 @@ impl Scheduler {
             binding.effective_options(false)?;
             let messages = vec![Message::user(prompt)];
             let debug_request = debug_request_body(chain.ctx.emitter(), &binding, &messages, &[]);
-            let round = self.effects.number_round(ReplyOrigin::Infer);
+            let round = self.effects.number_round(InferenceRoundOrigin::Infer);
             let effect = Effect::Chat {
                 binding,
                 messages,
@@ -340,7 +338,7 @@ impl Scheduler {
         for binding in &rendered.static_set {
             validate_binding_schema(binding)?;
         }
-        let tools: Vec<Arc<ToolInfo>> = rendered
+        let tools: Vec<Arc<ToolDescriptor>> = rendered
             .static_set
             .iter()
             .map(|binding| Arc::clone(binding.info()))
@@ -372,7 +370,7 @@ impl Scheduler {
         self.chains[id]
             .anchor
             .sending(binding.id().clone(), conversation.clone());
-        let round = self.effects.number_round(ReplyOrigin::Chat);
+        let round = self.effects.number_round(InferenceRoundOrigin::Chat);
         let after = list.commit(round.id, info, &conversation);
         let effect = Effect::Chat {
             binding,
@@ -398,7 +396,7 @@ impl Scheduler {
     pub(super) fn accept_chat(
         &mut self,
         id: ChainIndex,
-        round: RoundId,
+        round: InferenceRoundId,
         debug_request: Option<Box<Value>>,
         result: Result<Box<InferenceResponse>>,
     ) -> Result<Result<Answer>> {
@@ -478,7 +476,7 @@ impl Scheduler {
                 turn,
                 round,
                 &mut completion,
-                ReplyOrigin::Chat,
+                InferenceRoundOrigin::Chat,
             );
             let calls = completion.pending_calls();
             if !calls.is_empty() {

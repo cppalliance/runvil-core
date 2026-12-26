@@ -188,7 +188,7 @@ fn a_key_names_its_sections_position_and_a_foreign_key_is_an_internal_error() {
             .expect_err("a foreign key must not parse");
         assert_eq!(
             error.code,
-            runvil_engine_types::error::ErrorCode::Internal,
+            runvil_types::ErrorCode::Internal,
             "{identity:?} gave {error}"
         );
         assert!(

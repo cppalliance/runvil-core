@@ -10,22 +10,24 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
+use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, VfsReceipt};
 use runvil_engine::ids::Provenance;
-use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ModelRole};
 use runvil_engine::vfs::{MemoryBackend, VfsError, VfsOp, VfsOutcome, VfsRef};
-use runvil_engine::{
-    BoxFuture, Error, ErrorCode, Prompt, Run, RunParams, RunSeed, Step, Timestamp,
+use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
+use runvil_plugin::{Pack, PackInfo, PackRegistry, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse,
+    ModelCatalog, ModelDescriptor, ModelId, ModelRole, PackId, StreamEventSink, Timestamp,
+    ToolDescriptor, ToolId, ToolOutput,
 };
-use runvil_engine::{ToolCatalog, ToolId, ToolInfo, ToolOutput};
-use runvil_plugin::{Pack, PackId, PackInfo, PackRegistry, ToolContext};
 use serde_json::{Value, json};
 
 use super::{Dispatch, DriveError, RunControl, STALLED, drive};
 use crate::harness::{RunReport, RunSetup};
 use crate::packs::{HostAttachments, PackSet, RunPacks};
-use crate::performers::{EventSink, InferenceBroker, InferenceRequest, InferenceResponse, Timer};
+use crate::performers::Timer;
 use crate::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
 use crate::{
     BrokerSource, FindTextPrompt, Harness, Host, HostResources, LiveServices, Replay, RunHistory,
@@ -108,7 +110,7 @@ impl InferenceBroker for Unused {
     fn infer(
         &self,
         _: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         unreachable!("the lost run issues no Chat effect")
     }
@@ -337,7 +339,7 @@ fn file_ops() -> [VfsOp; 2] {
 struct Probe(Arc<AtomicUsize>);
 
 impl Pack for Probe {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![ToolId::parse("probe/read").unwrap().into_tool_info(
             "Append and read two bytes.",
             json!({ "type": "object", "properties": {} }),
@@ -615,7 +617,7 @@ impl InferenceBroker for RoundBroker {
     fn infer(
         &self,
         request: InferenceRequest,
-        on_event: Option<EventSink>,
+        on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         self.calls.lock().unwrap().push(request.model().clone());
         assert!(on_event.is_none(), "nested inference uses the final reply");
@@ -663,8 +665,8 @@ impl LiveServices for Resolver {
 
 impl Resolver {
     fn new(replay: Replay, lookup: Lookup) -> Arc<Self> {
-        let saved = ModelInfo::new(archived_model(), "saved", None, None);
-        let first = ModelInfo::new(
+        let saved = ModelDescriptor::new(archived_model(), "saved", None, None);
+        let first = ModelDescriptor::new(
             ModelId::new("test", "same-name").unwrap(),
             "first",
             None,

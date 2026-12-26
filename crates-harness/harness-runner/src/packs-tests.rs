@@ -11,13 +11,13 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::FutureExt as _;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::{ToolCallOrigin, ToolCaller};
+use runvil_engine::effect::ToolCallOrigin;
 use runvil_engine::packs::RosterEntry;
 use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
-use runvil_engine::{Error, ErrorCode, ErrorFact};
-use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
-use runvil_plugin::{
-    BoxFuture, Pack, PackId, PackInfo, PackRegistry, ToolContext, ToolFiles, ToolId, ToolInfo,
+use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
+use runvil_plugin::{Pack, PackInfo, PackRegistry, ToolContext, ToolFiles};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, PackId, Timestamp, ToolCaller, ToolDescriptor, ToolId,
     ToolOutput,
 };
 use serde_json::{Value, json};
@@ -39,12 +39,12 @@ mod render;
 /// and file-probing calls (`"probe"`).
 struct Listed {
     name: PackId,
-    tools: Vec<ToolInfo>,
+    tools: Vec<ToolDescriptor>,
     mode: Option<String>,
 }
 
 impl Pack for Listed {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         assert_ne!(
             self.mode.as_deref(),
             Some("panic-tools"),
@@ -112,7 +112,7 @@ fn recorded(config: Value, built: Arc<Mutex<Vec<String>>>) -> Factory {
     })
 }
 
-fn listed_tool(id: &str) -> ToolInfo {
+fn listed_tool(id: &str) -> ToolDescriptor {
     ToolId::parse(id).unwrap().into_tool_info(
         "A listed tool.",
         json!({ "type": "object", "properties": {} }),
@@ -290,8 +290,6 @@ fn builtins_have_valid_descriptions_no_tools_or_prelude_and_reserve_their_pack_i
     );
     for info in empty_host.list() {
         let (_, id_str) = info.fqn.split_once('/').unwrap();
-        let id = PackId::parse(id_str).unwrap();
-        assert!(!id.is_reserved(), "{} takes a reserved Pack id", info.fqn);
         assert!(info.prelude.is_none(), "{} has a prelude", info.fqn);
         assert!(!info.description.is_empty(), "{}", info.fqn);
         assert!(Builtin.tools().is_empty());

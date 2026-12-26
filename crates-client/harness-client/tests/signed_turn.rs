@@ -9,13 +9,11 @@ use axum::routing::post;
 use axum::{Json, Router};
 use harness_client::TokioTimer;
 use runvil::event::Event;
-use runvil::harness::{
-    Delta, FindTextPrompt, InferenceBroker, LiveServices, MemoryRecorder, Record, RunId,
-};
-use runvil::model::ModelId;
-use runvil::{BoxFuture, Error, Harness, Host, RunSetup};
-use runvil_client::{Dialect, DirectClient, SecretString};
+use runvil::harness::{FindTextPrompt, LiveServices, MemoryRecorder, Record, RunId};
+use runvil::{Harness, Host, RunSetup};
+use runvil_client::{Dialect, DirectClient};
 use runvil_journal::{ForkPoint, Journal, Launch, RecordObserver, RunStatus, StopCondition};
+use runvil_types::{BoxFuture, Error, InferenceBroker, ModelId, SecretString, StreamDelta};
 use serde_json::{Value, json};
 
 const MODEL: &str = "claude-sonnet-4-5";
@@ -205,7 +203,7 @@ async fn finish(mut setup: RunSetup, streaming: bool, expected: &[&str]) -> RunI
             *pieces.lock().unwrap(),
             expected
                 .iter()
-                .map(|s| Delta::Text((*s).into()))
+                .map(|s| StreamDelta::Text((*s).into()))
                 .collect::<Vec<_>>()
         );
     }

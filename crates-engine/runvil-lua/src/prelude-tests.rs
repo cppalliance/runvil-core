@@ -4,7 +4,8 @@
 use std::num::NonZeroU32;
 
 use mlua::{Table, Value};
-use runvil_engine_types::packs::{PackId, Prelude};
+use runvil_engine_types::packs::Prelude;
+use runvil_types::PackId;
 use serde_json::json;
 
 use super::{defined_globals, install_preludes};
@@ -47,7 +48,7 @@ fn an_invalid_internal_opener_fails_before_lua_runs() {
         std::sync::Arc::new(()),
     );
     let error = install_preludes(section_vm().lua(), &[broken]).unwrap_err();
-    assert_eq!(error.code, runvil_engine_types::error::ErrorCode::Internal);
+    assert_eq!(error.code, runvil_types::ErrorCode::Internal);
     assert!(error.message.contains("kit"));
 }
 
@@ -448,7 +449,7 @@ fn a_rust_panic_during_install_preludes_returns_an_internal_error() {
         .expect("installing test field succeeds");
     let err = install_preludes(vm.lua(), &[prelude("boom", "json.boom()")])
         .expect_err("panic during install_preludes returns Err instead of unwinding");
-    assert_eq!(err.code, runvil_engine_types::error::ErrorCode::Internal);
+    assert_eq!(err.code, runvil_types::ErrorCode::Internal);
     assert!(
         err.message.contains("simulated prelude panic"),
         "panic payload is preserved: {}",

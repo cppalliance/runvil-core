@@ -14,10 +14,5 @@ serde_json.workspace = true
 # The one-way derivations from the run seed: the guard nonce and the run id.
 sha2.workspace = true
 
-[dev-dependencies]
-# The reference the std-only `Timestamp::to_rfc3339` formatter is checked
-# against; the Engine itself never depends on `time`.
-time.workspace = true
-
 [lints]
 workspace = true

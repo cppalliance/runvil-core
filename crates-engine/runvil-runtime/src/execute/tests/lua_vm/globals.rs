@@ -10,10 +10,8 @@
 //! either.
 
 use mlua::Value;
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::ToolId;
 use runvil_lua::{RESERVED_NAMES, Reserved, SectionVm, ToolSet, reserved_name};
-use runvil_types::ModelSet;
+use runvil_types::{ModelBindings, PackId, ToolId};
 use serde_json::json;
 
 use super::{VmBinds, set_up_vm};
@@ -23,8 +21,8 @@ use crate::test_support::scenario::test_binding;
 const ROLE_LABELS: [&str; 2] = ["default", "strong"];
 
 /// One role bound under each of [`ROLE_LABELS`].
-fn roles() -> ModelSet {
-    let mut set = ModelSet::default();
+fn roles() -> ModelBindings {
+    let mut set = ModelBindings::default();
     for label in ROLE_LABELS {
         set.push(test_binding(label, "a role", "test-model"));
     }

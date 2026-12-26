@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use runvil_types::{
-    BlockIndex, BlockKind, BlockType, CallMetrics, ClientTiming, Delta, Error, InferenceEvent,
-    InferenceResponse, ProviderData, RawExchange, Role, escape_controls,
-    make_classify_stream_error,
+    BlockContent, ClientTimings, Error, InferenceMetrics, InferenceResponse, MessageRole,
+    ProviderReplayData, RawProviderExchange, StreamBlockKind, StreamBlockPosition, StreamDelta,
+    StreamEvent, escape_controls, make_classify_stream_error,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -106,13 +106,13 @@ impl From<Value> for CompletionRequest {
 /// Only the validated response establishes which calls the caller can run.
 ///
 /// `request_body` is the body the transport sent.
-/// The completion holds it in its [`RawExchange`], so a caller that records a
+/// The completion holds it in its [`RawProviderExchange`], so a caller that records a
 /// round has exactly what was sent. The completion is labeled with the model
 /// that `request_body` names.
 ///
 /// `started` is the transport's clock reading from just before it sent
 /// the request, and `now` reads that same clock. The completion's
-/// [`ClientTiming`] holds three figures measured against them: time to
+/// [`ClientTimings`] holds three figures measured against them: time to
 /// first token, mean inter-token latency, and end-to-end time. It takes
 /// every clock reading from `started` and `now`.
 ///
@@ -126,7 +126,7 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     mut next_chunk: impl AsyncFnMut() -> Result<Option<C>, Error>,
     request_body: impl Into<CompletionRequest>,
     max_bytes: u64,
-    on_event: impl Fn(InferenceEvent),
+    on_event: impl Fn(StreamEvent),
     started: Instant,
     now: impl Fn() -> Instant,
 ) -> Result<InferenceResponse, Error> {
@@ -172,7 +172,7 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
             "completion stream ended without the [DONE] sentinel",
         ));
     }
-    let client_timing = ClientTiming::new(duration_ms(now().duration_since(started)))
+    let client_timing = ClientTimings::new(duration_ms(now().duration_since(started)))
         .with_ttft_ms(first_delta.map(|at| duration_ms(at.duration_since(started))))
         .with_mean_itl_ms(match (first_delta, last_delta) {
             (Some(first), Some(last)) if delta_chunks >= 2 => Some(round_to_microsecond(
@@ -185,9 +185,9 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     // transport.
     let response = accumulator.finish(request.body, Some(client_timing))?;
     if let Some(usage) = response.usage() {
-        on_event(InferenceEvent::Usage(usage.clone()));
+        on_event(StreamEvent::Usage(usage.clone()));
     }
-    on_event(InferenceEvent::MessageEnd { index: 0 });
+    on_event(StreamEvent::MessageEnd { index: 0 });
     Ok(response)
 }
 
@@ -277,7 +277,7 @@ enum Applied {
 /// as fragments arrive, per the `OpenAI` streaming contract.
 #[derive(Debug, Default)]
 struct ToolCallParts {
-    at: Option<BlockIndex>,
+    at: Option<StreamBlockPosition>,
     id: String,
     name: String,
     arguments: String,
@@ -286,8 +286,8 @@ struct ToolCallParts {
 
 /// Argument fragments belong to the indexed tool block. Only the
 /// completed, validated call contributes to the pending-call view.
-fn argument_preview(at: BlockIndex, fragment: &str) -> InferenceEvent {
-    InferenceEvent::ArgumentDelta {
+fn argument_preview(at: StreamBlockPosition, fragment: &str) -> StreamEvent {
+    StreamEvent::ArgumentDelta {
         at,
         fragment: fragment.to_owned(),
     }
@@ -329,61 +329,61 @@ struct StreamAccumulator {
 struct Previews {
     started: bool,
     order: Vec<Span>,
-    open_text: Option<BlockIndex>,
+    open_text: Option<StreamBlockPosition>,
 }
 
 impl Previews {
-    fn start_message(&mut self, emit: &impl Fn(InferenceEvent)) {
+    fn start_message(&mut self, emit: &impl Fn(StreamEvent)) {
         if !self.started {
             self.started = true;
-            emit(InferenceEvent::MessageStart {
+            emit(StreamEvent::MessageStart {
                 index: 0,
-                role: Role::Assistant,
+                role: MessageRole::Assistant,
             });
         }
     }
 
-    fn close_text(&mut self, emit: &impl Fn(InferenceEvent)) {
+    fn close_text(&mut self, emit: &impl Fn(StreamEvent)) {
         if let Some(at) = self.open_text.take() {
-            emit(InferenceEvent::BlockEnd { at });
+            emit(StreamEvent::BlockEnd { at });
         }
     }
 
     fn start(
         &mut self,
         span: Span,
-        kind: BlockType,
-        emit: &impl Fn(InferenceEvent),
-    ) -> Result<BlockIndex, Error> {
+        kind: StreamBlockKind,
+        emit: &impl Fn(StreamEvent),
+    ) -> Result<StreamBlockPosition, Error> {
         let block = u32::try_from(self.order.len())
             .map_err(|_| Error::malformed("too many output blocks"))?;
-        let at = BlockIndex { message: 0, block };
+        let at = StreamBlockPosition { message: 0, block };
         self.start_message(emit);
         self.close_text(emit);
         self.order.push(span);
-        emit(InferenceEvent::BlockStart { at, kind });
+        emit(StreamEvent::BlockStart { at, kind });
         Ok(at)
     }
 
     fn text(
         &mut self,
-        kind: BlockType,
+        kind: StreamBlockKind,
         text: String,
         end: usize,
-        emit: &impl Fn(InferenceEvent),
+        emit: &impl Fn(StreamEvent),
     ) -> Result<(), Error> {
         let at = match (self.open_text, self.order.last_mut(), kind) {
-            (Some(at), Some(Span::Text(range)), BlockType::Text)
-            | (Some(at), Some(Span::Reasoning(range, _)), BlockType::Reasoning)
-            | (Some(at), Some(Span::Refusal(range)), BlockType::Refusal) => {
+            (Some(at), Some(Span::Text(range)), StreamBlockKind::Text)
+            | (Some(at), Some(Span::Reasoning(range, _)), StreamBlockKind::Reasoning)
+            | (Some(at), Some(Span::Refusal(range)), StreamBlockKind::Refusal) => {
                 range.end = end;
                 at
             }
             _ => {
                 let range = end - text.len()..end;
                 let span = match kind {
-                    BlockType::Reasoning => Span::Reasoning(range, None),
-                    BlockType::Refusal => Span::Refusal(range),
+                    StreamBlockKind::Reasoning => Span::Reasoning(range, None),
+                    StreamBlockKind::Refusal => Span::Refusal(range),
                     _ => Span::Text(range),
                 };
                 let at = self.start(span, kind, emit)?;
@@ -394,12 +394,12 @@ impl Previews {
         if text.is_empty() {
             return Ok(());
         }
-        let piece = if kind == BlockType::Reasoning {
-            Delta::Reasoning(text)
+        let piece = if kind == StreamBlockKind::Reasoning {
+            StreamDelta::Reasoning(text)
         } else {
-            Delta::Text(text)
+            StreamDelta::Text(text)
         };
-        emit(InferenceEvent::BlockDelta { at, piece });
+        emit(StreamEvent::BlockDelta { at, piece });
         Ok(())
     }
 }
@@ -419,14 +419,14 @@ impl StreamAccumulator {
     /// shape, and the [`make_classify_stream_error`] result when the payload is
     /// a mid-stream error envelope (`Transport` unless its text names a
     /// known cause).
-    fn apply(&mut self, data: &str, emit: &impl Fn(InferenceEvent)) -> Result<Applied, Error> {
+    fn apply(&mut self, data: &str, emit: &impl Fn(StreamEvent)) -> Result<Applied, Error> {
         if data == "[DONE]" {
             self.previews.close_text(emit);
             for parts in self.tool_calls.values() {
                 let at = parts
                     .at
                     .ok_or_else(|| Error::malformed("missing tool call index in stream"))?;
-                emit(InferenceEvent::BlockEnd { at });
+                emit(StreamEvent::BlockEnd { at });
             }
             return Ok(Applied::Done);
         }
@@ -487,11 +487,7 @@ impl StreamAccumulator {
     }
 
     /// Applies one streamed choice, returning whether it held content.
-    fn apply_choice(
-        &mut self,
-        choice: Value,
-        emit: &impl Fn(InferenceEvent),
-    ) -> Result<bool, Error> {
+    fn apply_choice(&mut self, choice: Value, emit: &impl Fn(StreamEvent)) -> Result<bool, Error> {
         let Value::Object(mut choice) = choice else {
             return Err(Error::malformed("stream choice had no integer index"));
         };
@@ -556,9 +552,9 @@ impl StreamAccumulator {
                 continue;
             }
             let (kind, slot) = match key {
-                "content" => (BlockType::Text, &mut self.content),
-                "refusal" => (BlockType::Refusal, &mut self.refusal),
-                _ => (BlockType::Reasoning, &mut self.reasoning),
+                "content" => (StreamBlockKind::Text, &mut self.content),
+                "refusal" => (StreamBlockKind::Refusal, &mut self.refusal),
+                _ => (StreamBlockKind::Reasoning, &mut self.reasoning),
             };
             if let Some(text) = append_string_fragment(&mut delta, key, slot)?
                 && !text.is_empty()
@@ -593,7 +589,7 @@ impl StreamAccumulator {
     fn mistral_chunk(
         &mut self,
         chunk: MistralChunk,
-        emit: &impl Fn(InferenceEvent),
+        emit: &impl Fn(StreamEvent),
     ) -> Result<bool, Error> {
         match chunk {
             MistralChunk::Text { text } => {
@@ -603,7 +599,7 @@ impl StreamAccumulator {
                 let content = self.content.get_or_insert_default();
                 content.push_str(&text);
                 self.previews
-                    .text(BlockType::Text, text, content.len(), emit)?;
+                    .text(StreamBlockKind::Text, text, content.len(), emit)?;
                 Ok(true)
             }
             MistralChunk::Thinking {
@@ -622,13 +618,13 @@ impl StreamAccumulator {
                 let reasoning = self.reasoning.get_or_insert_default();
                 reasoning.push_str(&text);
                 self.previews
-                    .text(BlockType::Reasoning, text, reasoning.len(), emit)?;
+                    .text(StreamBlockKind::Reasoning, text, reasoning.len(), emit)?;
                 if signature.is_some() || closed.is_some() {
                     let Some(Span::Reasoning(_, replay)) = self.previews.order.last_mut() else {
                         return Err(Error::malformed("missing Mistral thinking block"));
                     };
                     let data = replay.get_or_insert_with(|| {
-                        Box::new(ProviderData {
+                        Box::new(ProviderReplayData {
                             provider: runvil_providers::Dialect::OpenAi.as_str().into(),
                             format: "mistral_thinking.v1".into(),
                             payload: json!({}),
@@ -656,7 +652,7 @@ impl StreamAccumulator {
     fn apply_tool_fragment(
         &mut self,
         fragment: &Value,
-        emit: &impl Fn(InferenceEvent),
+        emit: &impl Fn(StreamEvent),
     ) -> Result<(), Error> {
         let Some(index) = fragment.get("index").and_then(Value::as_u64) else {
             return Err(Error::malformed(
@@ -724,7 +720,9 @@ impl StreamAccumulator {
         // A parallel stream can introduce a later call first. Wait for
         // the missing index so previews and the final batch agree.
         while let Some(parts) = self.tool_calls.get_mut(&self.next_call) {
-            let at = self.previews.start(Span::Call, BlockType::ToolCall, emit)?;
+            let at = self
+                .previews
+                .start(Span::Call, StreamBlockKind::ToolCall, emit)?;
             parts.at = Some(at);
             self.next_call += 1;
             if !parts.arguments.is_empty() {
@@ -738,7 +736,7 @@ impl StreamAccumulator {
     /// available measurements. `request_body` is the body the
     /// transport sent; the completion is labeled with the model it names, in
     /// place of the name the response gave, and holds both bodies, the request
-    /// and the reassembled response, in its [`RawExchange`].
+    /// and the reassembled response, in its [`RawProviderExchange`].
     /// `client_timing` is what the transport measured on its own clock.
     ///
     /// # Errors
@@ -751,7 +749,7 @@ impl StreamAccumulator {
     fn finish(
         mut self,
         request_body: Value,
-        client_timing: Option<ClientTiming>,
+        client_timing: Option<ClientTimings>,
     ) -> Result<InferenceResponse, Error> {
         let order = std::mem::take(&mut self.previews.order);
         let chunked_content = self.chunked_content;
@@ -773,8 +771,8 @@ impl StreamAccumulator {
                 .blocks
                 .iter()
                 .filter_map(|block| match &block.kind {
-                    BlockKind::Text { text, .. } => Some(json!({"type":"text","text":text})),
-                    BlockKind::Reasoning { text: Some(text) } => {
+                    BlockContent::Text { text, .. } => Some(json!({"type":"text","text":text})),
+                    BlockContent::Reasoning { text: Some(text) } => {
                         let mut chunk = block
                             .replay
                             .as_ref()
@@ -791,7 +789,7 @@ impl StreamAccumulator {
             || metadata.llama.is_some()
             || metadata.vllm.is_some()
             || client_timing.is_some();
-        let metrics = CallMetrics::new()
+        let metrics = InferenceMetrics::new()
             .with_usage(metadata.usage)
             .with_llama(metadata.llama)
             .with_vllm(metadata.vllm)
@@ -800,7 +798,7 @@ impl StreamAccumulator {
         if measured {
             completion = completion.with_metrics(metrics);
         }
-        Ok(completion.with_raw(RawExchange::new(request_body, response_body)))
+        Ok(completion.with_raw(RawProviderExchange::new(request_body, response_body)))
     }
 
     /// Reassembles the accumulation into the buffered chat-completion body

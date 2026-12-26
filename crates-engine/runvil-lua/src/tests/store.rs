@@ -231,9 +231,7 @@ fn an_uncaught_store_failure_ends_the_block_as_that_store_failure() {
     let call_line = NonZeroU32::new(2).expect("2 is non-zero");
     assert_eq!(
         err.at,
-        Some(runvil_engine_types::error::SourceLoc::line(
-            "prompt", call_line
-        )),
+        Some(runvil_types::SourceSpan::line("prompt", call_line)),
         "the failure is placed on the line of the store call"
     );
 }

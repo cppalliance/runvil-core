@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use rand::TryRngCore as _;
 use rand::rngs::OsRng;
-use runvil_types::{ErrorCode, ErrorFact, with_fact};
+use runvil_types::{Error, ErrorCode, ErrorFact, with_fact};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, KeyBackend};
+use crate::KeyBackend;
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
@@ -344,8 +344,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{KEY_FILE_NAME, VAULT_FILE_NAME, Vault};
-    use crate::{Error, KeyBackend};
-    use runvil_types::{ErrorCode, ErrorFact};
+    use crate::KeyBackend;
+    use runvil_types::{Error, ErrorCode, ErrorFact};
 
     fn temp_dir() -> TempDir {
         static NEXT: AtomicUsize = AtomicUsize::new(0);

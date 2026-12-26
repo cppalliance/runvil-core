@@ -17,7 +17,7 @@ fn linking(front: &str, linked: &[(&str, &str)]) -> Prompt {
         .iter()
         .map(|(name, front)| ((*name).to_owned(), source(front)))
         .collect();
-    let finder = move |name: &str| -> Result<String, crate::Error> {
+    let finder = move |name: &str| -> Result<String, runvil_types::Error> {
         Ok(sources.get(name).unwrap_or(&main).clone())
     };
     Prompt::parse(&finder, "prompt").expect("the requirements test prompts parse")
@@ -25,7 +25,7 @@ fn linking(front: &str, linked: &[(&str, &str)]) -> Prompt {
 
 /// A role map whose one model, the `default`, has a 32000-token context
 /// and `thinking`.
-fn small(thinking: ThinkingMode) -> BTreeMap<ModelRole, runvil_engine_types::models::ModelInfo> {
+fn small(thinking: ThinkingSupport) -> BTreeMap<ModelRole, runvil_types::ModelDescriptor> {
     BTreeMap::from([(
         ModelRole::Default,
         test_model_with("small", 32_000, thinking),
@@ -58,7 +58,7 @@ fn a_linked_prompts_unmet_model_role_refuses_the_run_naming_the_prompt() {
     let review = "models: { strong: { min_context: 200000, thinking: true } }\n";
     let prompt = linking("", &[("review.md", review)]);
     assert_eq!(
-        refusal(prompt, params().with_models(small(ThinkingMode::Never))),
+        refusal(prompt, params().with_models(small(ThinkingSupport::Never))),
         Some(
             "the environment cannot satisfy this prompt:\n\
              - review.md: role 'strong': requires a context of at least 200000 tokens; \
@@ -74,7 +74,7 @@ fn a_linked_prompts_unmet_model_role_refuses_the_run_naming_the_prompt() {
 fn a_run_whose_params_meet_every_prompt_it_links_starts() {
     let ctx = params()
         .with_packs([usable("web"), usable("kit")])
-        .with_models(small(ThinkingMode::Switchable));
+        .with_models(small(ThinkingSupport::Switchable));
     let prompt = linking(
         "uses: [web]\n",
         &[(
@@ -93,7 +93,7 @@ fn each_kind_of_gap_lists_the_runs_own_prompt_then_each_linked_prompt_by_name() 
             unavailable("kit", "the kit server is down"),
             unavailable("shared", "shared is off"),
         ])
-        .with_models(small(ThinkingMode::Always));
+        .with_models(small(ThinkingSupport::Always));
     // `a.md` is listed last and its gaps come before those of `b.md`.
     // `shared` and `kit` are each declared twice and listed once, for the
     // first prompt that declares them.
@@ -126,7 +126,7 @@ fn each_kind_of_gap_lists_the_runs_own_prompt_then_each_linked_prompt_by_name() 
 
 #[test]
 fn the_refusal_is_placed_in_the_first_prompt_that_caused_a_gap() {
-    let models = || params().with_models(small(ThinkingMode::Switchable));
+    let models = || params().with_models(small(ThinkingSupport::Switchable));
     let cases = [
         (
             linking(NEEDS_CONTEXT, &[("review.md", "uses: [web]\n")]),
@@ -186,7 +186,7 @@ fn the_refusal_is_placed_in_the_first_prompt_that_caused_a_gap() {
 fn a_role_map_with_no_default_lists_once_whatever_roles_the_prompts_declare() {
     let no_default = BTreeMap::from([(
         ModelRole::Strong,
-        test_model_with("big", 100_000, ThinkingMode::Switchable),
+        test_model_with("big", 100_000, ThinkingSupport::Switchable),
     )]);
     let prompt = linking(NEEDS_CONTEXT, &[("review.md", NEEDS_CONTEXT)]);
     assert_eq!(

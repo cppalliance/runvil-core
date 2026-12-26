@@ -7,7 +7,7 @@
 use runvil_lua::{
     AdhocToolOutcome, Answer, ChatOutcome, ChatResult, Request, ToolCallOutcome, YieldParse,
 };
-use runvil_types::{InferenceResponse, ModelSet, ToolCall, ToolResult};
+use runvil_types::{InferenceResponse, ModelBindings, ToolCall, ToolReply};
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::json;
 
@@ -18,7 +18,7 @@ use super::{
 
 #[test]
 fn models_infer_yields_a_well_formed_request() {
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     match yielded_request(&vm, r#"return models.infer("summarize this")"#) {
         Request::Infer { prompt, binding } => {
             assert_eq!(prompt, "summarize this");
@@ -31,7 +31,7 @@ fn models_infer_yields_a_well_formed_request() {
 #[test]
 fn call_yields_target_args_and_the_var_snapshot() {
     let var = json!({ "k": 1 });
-    let vm = scheduler_vm(&ModelSet::default(), Some(&var));
+    let vm = scheduler_vm(&ModelBindings::default(), Some(&var));
     match yielded_request(&vm, r#"return call("../Child", { query = "papers" })"#) {
         Request::Call {
             target,
@@ -52,7 +52,7 @@ fn call_yields_target_args_and_the_var_snapshot() {
 fn call_yields_a_string_as_given_the_args_table_as_its_data_and_no_args_as_none() {
     // The VM's `args` is the empty object, so `call(target, args)` yields
     // that object, read through the read-only table.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     for (source, expected) in [
         (
             r#"return call("../Child", "plain text")"#,
@@ -75,7 +75,7 @@ fn fanout_yields_a_spawn_per_member_starting_with_the_first() {
     // `spawn` of the first member, including the worker as the target, the
     // member as the `item` seed, its 1-based position as `index`, and the
     // caller's `var` snapshot.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     match yielded_request(&vm, r#"return tasks.fanout("Worker", {"a", "b"})"#) {
         Request::Spawn {
             target,
@@ -99,7 +99,7 @@ fn fanout_yields_a_spawn_per_member_starting_with_the_first() {
 #[test]
 fn fanout_spawns_share_one_var_snapshot_allocation() {
     let initial = json!({ "k": 1, "nested": [10, 20] });
-    let vm = scheduler_vm(&ModelSet::default(), Some(&initial));
+    let vm = scheduler_vm(&ModelBindings::default(), Some(&initial));
     let (thread, first_yield) = start(&vm, r#"return tasks.fanout("Worker", {"a", "b"})"#);
     let Request::Spawn { var: first_var, .. } = parse_request(&vm, first_yield) else {
         panic!("expected first spawn request");
@@ -124,7 +124,7 @@ fn fanout_rejects_an_empty_collection_before_any_spawn() {
     // The empty-collection guard runs in the shim before the first spawn
     // yield, so the call fails at the call site with the fixed message and
     // the driver never sees a request.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let (kind, message): (String, String) = vm
         .lua()
         .load(
@@ -144,7 +144,7 @@ fn fanout_rejects_an_empty_collection_before_any_spawn() {
 #[test]
 fn tasks_spawn_yields_the_target_seeds_and_var() {
     let var = json!({ "k": 1 });
-    let vm = scheduler_vm(&ModelSet::default(), Some(&var));
+    let vm = scheduler_vm(&ModelBindings::default(), Some(&var));
     let source = r#"return tasks.spawn("../Child", { args = { query = "in" }, item = { name = "a" }, index = 2 })"#;
     match yielded_request(&vm, source) {
         Request::Spawn {
@@ -171,7 +171,7 @@ fn tasks_spawn_resumes_with_a_methodless_task_table() {
     // The shim wraps the resumed id in `{ task = id }`: a plain table with
     // no metatable and no methods, so a handle stored in `var` survives
     // the serde boundary unchanged.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let (thread, _yielded) = start(
         &vm,
         "local t = tasks.spawn('../Child')\n\
@@ -187,7 +187,7 @@ fn tasks_spawn_resumes_with_a_methodless_task_table() {
 
 #[test]
 fn tasks_spawn_rejects_non_table_options_at_the_call_site() {
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let (kind, message): (String, String) = vm
         .lua()
         .load(
@@ -206,7 +206,7 @@ fn tools_call_yields_a_well_formed_request() {
     // The tools.call shim installs in section VMs through the same setup
     // path as the other suspending calls; its yield parses into the
     // protocol's ToolCall variant with the author's args as JSON.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     match yielded_request(&vm, r#"return tools.call("tools/echo", { value = "hi" })"#) {
         Request::ToolCall { alias, args, model } => {
             assert_eq!(alias, "tools/echo");
@@ -227,7 +227,7 @@ fn an_adhoc_tool_handler_runs_inside_the_block_coroutine() {
     // yield from inside the same coroutine, the `adhoc_tool_done` yield
     // carrying its return, and the block's return with the answered text.
     // `jump` is refused while the handler runs and back afterward.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let (thread, yielded) = start(
         &vm,
         "local withheld\n\
@@ -325,8 +325,8 @@ fn the_loops_tool_call_yields_carry_the_turn_of_the_requesting_round() {
         &vm,
         &thread,
         Answer::ToolCallsResult(vec![
-            ToolResult::text(&call("c1"), "echoed"),
-            ToolResult::text(&call("c2"), "echoed"),
+            ToolReply::text(&call("c1"), "echoed"),
+            ToolReply::text(&call("c2"), "echoed"),
         ]),
     );
     assert!(matches!(parse_request(&vm, yielded), Request::Chat { .. }));
@@ -336,7 +336,7 @@ fn the_loops_tool_call_yields_carry_the_turn_of_the_requesting_round() {
 fn tools_call_accepts_a_tool_object_in_place_of_the_id() {
     // A tool object stands for its canonical id; passing it as the leading
     // argument dispatches the tool it names.
-    let vm = scheduler_vm_with_tools(&ModelSet::default(), &test_tools(), None);
+    let vm = scheduler_vm_with_tools(&ModelBindings::default(), &test_tools(), None);
     match yielded_request(
         &vm,
         r#"return tools.call(tools.get("tools/echo"), { value = "hi" })"#,
@@ -354,7 +354,7 @@ fn tools_call_rejects_a_first_argument_that_is_neither_a_string_nor_a_tool() {
     // The polymorphism is a tool id or a tool object; anything else is the
     // call's own error at the protocol boundary, so an author pcall
     // catches it at the call site.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let (_thread, yielded) = start(&vm, "return tools.call(42, {})");
     let value = yielded.into_iter().next().expect("one yielded value");
     match Request::from_yield(vm.lua(), &value) {

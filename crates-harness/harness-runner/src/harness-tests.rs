@@ -4,18 +4,20 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ThinkingMode, phrase};
-use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRequest, InferenceResponse, ModelCatalog,
+    ModelDescriptor, ModelId, OfflineInferenceBroker, StreamEventSink, ThinkingSupport, Timestamp,
+    phrase,
+};
 use serde_json::json;
 
 use super::*;
-use crate::performers::{EventSink, InferenceRequest, InferenceResponse, OfflineBroker};
 use crate::recorder::MemoryRecorder;
 
 async fn current_model(
     selected: Option<&ModelId>,
     broker: &dyn InferenceBroker,
-) -> Result<Option<ModelInfo>, Error> {
+) -> Result<Option<ModelDescriptor>, Error> {
     let empty = BTreeMap::new();
     let (mut map, _) = resolve_run_models(selected, &empty, broker).await?;
     Ok(map.remove(&ModelRole::Default))
@@ -35,7 +37,7 @@ impl Timer for Pinned {
     }
 }
 
-/// Test broker that runs an async closure for `models()` and delegates `infer` to [`OfflineBroker`].
+/// Test broker that runs an async closure for `models()` and delegates `infer` to [`OfflineInferenceBroker`].
 struct ModelsBroker<F>(F);
 
 impl<F, Fut> InferenceBroker for ModelsBroker<F>
@@ -54,16 +56,16 @@ where
     fn infer(
         &self,
         request: InferenceRequest,
-        on_event: Option<EventSink>,
+        on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
-        OfflineBroker.infer(request, on_event)
+        OfflineInferenceBroker.infer(request, on_event)
     }
 }
 
 #[test]
 fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
     let recorder = Arc::new(MemoryRecorder::new());
-    let broker = Arc::new(OfflineBroker);
+    let broker = Arc::new(OfflineInferenceBroker);
     let timer = Arc::new(Pinned(INSTANT));
     let concrete = RunSetup::new(recorder.clone(), broker.clone(), timer.clone());
     assert_eq!(Arc::strong_count(&recorder), 2);
@@ -89,12 +91,11 @@ fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
 
 #[tokio::test]
 async fn a_broker_without_a_selection_still_defaults_to_its_first_listed_model() {
-    let broker =
-        ModelsBroker(|| async {
-            ModelCatalog::new(["z", "a"].map(|name| {
-                ModelInfo::new(ModelId::new("test", name).unwrap(), "test", None, None)
-            }))
-        });
+    let broker = ModelsBroker(|| async {
+        ModelCatalog::new(["z", "a"].map(|name| {
+            ModelDescriptor::new(ModelId::new("test", name).unwrap(), "test", None, None)
+        }))
+    });
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(broker),
@@ -116,7 +117,7 @@ async fn a_broker_without_a_selection_still_defaults_to_its_first_listed_model()
 async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_lookups() {
     // 1. Empty catalog with no selection -> Ok(None)
     assert!(
-        current_model(None, &OfflineBroker)
+        current_model(None, &OfflineInferenceBroker)
             .await
             .expect("empty list is not a failure")
             .is_none()
@@ -140,11 +141,11 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
 
     // 3. Local model selection resolves when present
     let local_id = ModelId::new("local", "llama").expect("valid local id");
-    let local_info = ModelInfo::new(
+    let local_info = ModelDescriptor::new(
         local_id.clone(),
         "local model",
         NonZeroU32::new(8192).expect("non-zero"),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     );
     let local_catalog = ModelCatalog::new([local_info]).expect("valid catalog");
     let resolved = current_model(
@@ -160,11 +161,11 @@ async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_
     assert_eq!(resolved.id(), &local_id);
 
     // 4. Missing selections on either endpoint report `model_absent` with full `server/name`
-    let gw_info = ModelInfo::new(
+    let gw_info = ModelDescriptor::new(
         ModelId::new("test", "present").expect("valid id"),
         "gw model",
         NonZeroU32::new(4096).expect("non-zero"),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     );
     let gw_catalog = ModelCatalog::new([gw_info]).expect("valid catalog");
     let gw_broker = ModelsBroker(move || {

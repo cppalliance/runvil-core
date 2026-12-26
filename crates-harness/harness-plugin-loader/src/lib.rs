@@ -34,7 +34,7 @@
 //! - A render of a Pack instance sends one `RV_PACK_RENDER`, which is
 //!   ready when the call returns, and it leaves the instance as it was.
 //!   It lends the section entry, the model as the JSON text of an object
-//!   with sorted keys, and each offered tool as compact `ToolInfo` JSON
+//!   with sorted keys, and each offered tool as compact `ToolDescriptor` JSON
 //!   without `pack`. This includes schemas, hints and execution flags:
 //!   `structured_output`, `survives_stop`, `describes_tools`,
 //!   `model_only_call` and `changes_files`. An empty offer uses NULL. An

@@ -25,7 +25,7 @@ mod request;
 mod tests;
 
 use mlua::{Lua, LuaSerdeExt, MultiValue, Table, Value};
-use runvil_engine_types::error::Error;
+use runvil_types::Error;
 use runvil_vfs::VfsOutcome;
 
 use crate::error::authored;
@@ -254,7 +254,7 @@ pub(crate) fn render_envelope(
         Answer::ToolCallResult(ToolCallOutcome::Model(result)) => {
             // The script shim reads the text. The loop also takes the
             // typed result in the slot following the absent adhoc handler.
-            let [runvil_types::ResultPart::Text { text }] = result.content.as_slice() else {
+            let [runvil_types::ToolReplyPart::Text { text }] = result.content.as_slice() else {
                 return Err(mlua::Error::external(crate::error::make_internal_error(
                     "a local tool returns one text part",
                 )));
@@ -301,5 +301,5 @@ pub(crate) fn render_envelope(
 }
 
 /// Preserves the original id and error status through the Lua trampoline.
-pub(crate) struct ModelResult(pub(crate) runvil_types::ToolResult);
+pub(crate) struct ModelResult(pub(crate) runvil_types::ToolReply);
 impl mlua::UserData for ModelResult {}

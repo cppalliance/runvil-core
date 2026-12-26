@@ -207,7 +207,7 @@ async fn listed_ready_preserves_names_descriptions_and_input_schemas() {
 async fn call_deadline_is_not_delayed_by_queued_control_posts() {
     use futures_util::StreamExt as _;
     use rmcp::model::JsonObject;
-    use runvil_plugin::ErrorCode;
+    use runvil_types::ErrorCode;
 
     let app = Router::new().route(
         "/mcp",

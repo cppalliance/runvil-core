@@ -2,8 +2,8 @@ use super::address;
 use crate::test_support::request;
 use crate::{Dialect::Gemini, encode_request};
 use runvil_types::{
-    ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, Message, Temperature, Thinking,
-    ToolDefinition,
+    ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, Message, SamplingTemperature,
+    ThinkingRequest, ToolOffer,
 };
 use serde_json::json;
 use std::num::NonZeroU32;
@@ -11,11 +11,11 @@ use std::num::NonZeroU32;
 #[test]
 fn generation_settings_and_streaming_url_are_independent() {
     for (mode, config) in [
-        (Thinking::Disabled, json!({"thinkingBudget":0})),
-        (Thinking::Adaptive, json!({"thinkingBudget":-1})),
+        (ThinkingRequest::Disabled, json!({"thinkingBudget":0})),
+        (ThinkingRequest::Adaptive, json!({"thinkingBudget":-1})),
     ] {
         let req = request(vec![Message::user("hi")]).with_options(InferenceOptions {
-            temperature: Some(Temperature::new(0.5).unwrap()),
+            temperature: Some(SamplingTemperature::new(0.5).unwrap()),
             max_tokens: NonZeroU32::new(20),
             thinking: Some(mode),
             ..InferenceOptions::default()
@@ -42,7 +42,7 @@ fn function_schemas_reject_references_into_stripped_definitions() {
         let req = InferenceRequest::new(
             request(vec![]).model().clone(),
             vec![],
-            vec![ToolDefinition {
+            vec![ToolOffer {
                 name: "find".into(),
                 description: String::new(),
                 input_schema: schema,
@@ -78,12 +78,12 @@ fn function_schemas_strip_keywords_but_keep_literal_data_and_property_names() {
         request(vec![]).model().clone(),
         vec![],
         vec![
-            ToolDefinition {
+            ToolOffer {
                 name: "find".into(),
                 description: "Finds.".into(),
                 input_schema: schema,
             },
-            ToolDefinition {
+            ToolOffer {
                 name: "finish".into(),
                 description: String::new(),
                 input_schema: json!({"type":"object"}),

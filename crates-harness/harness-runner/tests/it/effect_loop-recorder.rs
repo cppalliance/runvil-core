@@ -9,8 +9,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
+use runvil_engine::Prompt;
 use runvil_engine::event::Event;
-use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact, Prompt};
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact};
 use serde_json::json;
 
 use super::{FIRST_RUN, answers, await_raised};

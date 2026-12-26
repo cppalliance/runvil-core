@@ -1,6 +1,6 @@
 use crate::test_support::body;
 use crate::{Dialect::Anthropic, decode_reply};
-use runvil_types::{BlockKind, Executor, StopReason, Usage};
+use runvil_types::{BlockContent, InferenceStopReason, TokenUsage, ToolExecutor};
 use serde_json::json;
 
 #[test]
@@ -18,14 +18,14 @@ fn server_work_and_redacted_thinking_replay_in_place_without_dispatch() {
     assert_eq!(result.reasoning_content().as_deref(), Some("plan"));
     assert!(matches!(
         result.output()[0].blocks[1].kind,
-        BlockKind::Opaque(_)
+        BlockContent::Opaque(_)
     ));
     assert_eq!(
         result.output()[0].tool_calls().next().unwrap().executor,
-        Executor::Provider
+        ToolExecutor::Provider
     );
     assert!(result.pending_calls().is_empty());
-    let mut usage = Usage::new(2538, 32, 2570);
+    let mut usage = TokenUsage::new(2538, 32, 2570);
     usage.cached_tokens = Some(2400);
     assert_eq!(result.usage(), Some(&usage));
     assert_eq!(
@@ -38,11 +38,11 @@ fn server_work_and_redacted_thinking_replay_in_place_without_dispatch() {
 fn buffered_stops_are_explicit_and_malformed_batches_never_escape() {
     let text = json!([{"type":"text","text":"ok"}]);
     for (reason, expected) in [
-        ("end_turn", StopReason::Stop),
-        ("stop_sequence", StopReason::Stop),
-        ("max_tokens", StopReason::Length),
-        ("refusal", StopReason::ContentFilter),
-        ("other", StopReason::Unknown("other".into())),
+        ("end_turn", InferenceStopReason::Stop),
+        ("stop_sequence", InferenceStopReason::Stop),
+        ("max_tokens", InferenceStopReason::Length),
+        ("refusal", InferenceStopReason::ContentFilter),
+        ("other", InferenceStopReason::Unknown("other".into())),
     ] {
         let result = decode_reply(
             Anthropic,
@@ -51,7 +51,7 @@ fn buffered_stops_are_explicit_and_malformed_batches_never_escape() {
         )
         .unwrap();
         assert_eq!(result.stop_reason(), &expected);
-        assert_eq!(result.usage(), Some(&Usage::new(0, 3, 3)));
+        assert_eq!(result.usage(), Some(&TokenUsage::new(0, 3, 3)));
     }
     let call = json!({"type":"tool_use","id":"id","name":"f","input":{}});
     for invalid in [

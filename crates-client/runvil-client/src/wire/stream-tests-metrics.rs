@@ -1,7 +1,7 @@
 //! Tests for the usage, backend timings, client timing, and raw exchange that
 //! `finish` attaches to an [`InferenceResponse`].
 
-use runvil_types::{CallMetrics, ClientTiming, LlamaTimings, Usage, VllmMetrics};
+use runvil_types::{ClientTimings, InferenceMetrics, LlamaCppMetrics, TokenUsage, VllmMetrics};
 use serde_json::{Value, json};
 
 use super::accumulate;
@@ -37,8 +37,8 @@ fn finish_attaches_the_request_and_the_reassembled_response_as_the_raw_exchange(
     );
 }
 
-fn client_timing() -> ClientTiming {
-    ClientTiming::new(41.5).with_ttft_ms(Some(9.5))
+fn client_timing() -> ClientTimings {
+    ClientTimings::new(41.5).with_ttft_ms(Some(9.5))
 }
 
 #[test]
@@ -66,13 +66,13 @@ fn finish_merges_usage_llama_vllm_and_client_clock_into_call_metrics() {
     assert_eq!(
         completion.metrics(),
         Some(
-            &CallMetrics::new()
+            &InferenceMetrics::new()
                 .with_usage(Some(
-                    Usage::new(20, 5, 25)
+                    TokenUsage::new(20, 5, 25)
                         .with_cached_tokens(Some(16))
                         .with_reasoning_tokens(Some(2))
                 ))
-                .with_llama(Some(LlamaTimings::new(20, 12.5, 1600.0, 5, 30.5, 98.5)))
+                .with_llama(Some(LlamaCppMetrics::new(20, 12.5, 1600.0, 5, 30.5, 98.5)))
                 .with_vllm(Some(
                     VllmMetrics::new().with_time_to_first_token_ms(Some(8.5))
                 ))

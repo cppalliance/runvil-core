@@ -36,7 +36,7 @@ The feature exists because `#[cfg(test)]` code is invisible to a bench, and this
 
 ### The Engine facade's suite uses public paths, and a test that needs more moves into the Engine
 
-The suite of `runvil-engine` names `runvil_engine` paths for every Engine item. A test that needs a private item moves into the Engine's unit tests.
+The suite of `runvil-engine` imports Engine items from `runvil_engine` and shared items from `runvil_types`. A test that needs a private item moves into the Engine's unit tests.
 
 A re-export made for a test grows a public surface that is hard to shrink later, because removing a public item breaks the crates that depend on it. The owner's rule: "I want ZERO public API surface growth just for tests."
 
@@ -52,11 +52,11 @@ The facade re-exports items of the internal crates, so those crates test behavio
 
 Each test is a separate function with a sentence for its name, so that one failure names one test.
 
-### Harness tests write their own scripted brokers, and the Harness exports `OfflineBroker` and `MemoryRecorder`
+### Harness tests write their own scripted brokers and use the stock offline broker and recorder
 
-A Harness test that needs a model's replies supplies them through an `InferenceBroker` that the test code defines. A test whose prompt asks no model uses `OfflineBroker`, the stock broker of a Host that runs prompts without a model ([The Harness and the Host API](harness-and-host.md)). `MemoryRecorder` is public and stores each run's records in a vector. `harness-runner` keeps the function that drives the effect loop public, so that tests have one entry point to the effect loop.
+A Harness test that needs a model's replies implements `runvil_types::InferenceBroker`. A test whose prompt asks no model uses `runvil_types::OfflineInferenceBroker`, the stock broker of a Host that runs prompts without a model ([The Harness and the Host API](harness-and-host.md)). `runvil::harness::MemoryRecorder` stores each run's records in a vector. `harness-runner` keeps the function that drives the effect loop public, so that tests have one entry point to the effect loop.
 
-A public scripted broker would be test API that only the Harness's own tests use, so the Harness leaves it out. `OfflineBroker` is public because Hosts use it, and the tests use it because it is there.
+A public scripted broker would be test API that only the Harness's own tests use, so the Harness leaves it out. `OfflineInferenceBroker` is public because Hosts use it, and the tests use it because it is there.
 
 ## 3. Rules for test code
 

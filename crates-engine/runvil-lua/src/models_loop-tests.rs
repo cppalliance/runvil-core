@@ -6,8 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, MultiValue, Value};
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_types::{ModelBinding, ModelId, ModelInvocation};
+use runvil_types::{Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelId};
 use serde_json::json;
 
 use super::{
@@ -48,7 +47,7 @@ fn handle(lua: &Lua) -> Value {
         "fast",
         "a test model",
         ModelId::new("test", "m1").expect("a static model id is valid"),
-        ModelInvocation::new(),
+        ModelBindingOptions::new(),
         std::num::NonZeroU32::MIN,
     );
     Value::UserData(

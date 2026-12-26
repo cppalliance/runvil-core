@@ -2,8 +2,8 @@
 //!
 //! One Lua table holds every tool operation, mirroring the `models.*`
 //! namespacing of model operations. The shared [`ToolSet`] holds the run
-//! catalog, every catalog tool's `ToolInfo` by id. The model sees only
-//! wire names, as `ToolInfo::effective_wire_name` gives them, such as `web_fetch`. Lua
+//! catalog, every catalog tool's `ToolDescriptor` by id. The model sees only
+//! wire names, as `ToolDescriptor::effective_wire_name` gives them, such as `web_fetch`. Lua
 //! names a tool by its id (`web/fetch`) or by its tool object, and a Pack
 //! by its id (`web`) or its Pack object, never by a global. `adhoc`
 //! defines a prompt-author Lua function as a tool of the adhoc Pack,
@@ -26,10 +26,7 @@ use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, LuaString, MultiValue, Table, UserData,
     UserDataFields, UserDataMethods, Value, Variadic,
 };
-use runvil_engine_types::names::is_alias;
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::{ToolId, ToolInfo};
-use runvil_types::validate_tool_schema;
+use runvil_types::{PackId, ToolDescriptor, ToolId, is_alias, validate_tool_schema};
 use serde_json::{Value as Json, json};
 
 use crate::bindings::{
@@ -184,7 +181,7 @@ fn adhoc_info(
     lua: &Lua,
     attrs: &Table,
     adhoc: &AdhocTools,
-) -> mlua::Result<(String, ToolId, ToolInfo, bool)> {
+) -> mlua::Result<(String, ToolId, ToolDescriptor, bool)> {
     let attrs = &view_data(lua, attrs)?;
     let mut unknown = FirstRefusal::default();
     for pair in attrs.pairs::<Value, Value>() {
@@ -300,7 +297,7 @@ fn adhoc_info(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LuaToolHandle {
     id: ToolId,
-    info: Arc<ToolInfo>,
+    info: Arc<ToolDescriptor>,
     stop: bool,
 }
 
@@ -308,7 +305,7 @@ impl LuaToolHandle {
     /// Builds the object for a tool from its canonical id, shared info, and
     /// `stop` flag.
     #[must_use]
-    pub(crate) fn new(id: ToolId, info: Arc<ToolInfo>, stop: bool) -> Self {
+    pub(crate) fn new(id: ToolId, info: Arc<ToolDescriptor>, stop: bool) -> Self {
         Self { id, info, stop }
     }
 

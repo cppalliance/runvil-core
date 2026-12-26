@@ -163,7 +163,7 @@ fn section_vm_value_injection_bypasses_chunk_global_metatables() {
     let vm = SectionVm::new_for_section(
         &test_nonce(),
         &Arc::new(bindings),
-        &Arc::new(ModelSet::default()),
+        &Arc::new(ModelBindings::default()),
         &null_emitter(),
         "Test",
     )

@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
+use runvil_types::Error;
 
 const RAW_PROVIDERS_TOML: &str = include_str!("../providers.toml");
 

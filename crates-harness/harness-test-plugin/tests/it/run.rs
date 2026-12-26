@@ -19,11 +19,11 @@ use std::time::{Duration, Instant};
 use harness_client::TokioTimer;
 use libloading::Library;
 use runvil::harness::{
-    FindTextPrompt, HostResources, MemoryRecorder, OfflineBroker, Record, RecordKind, RunId,
-    RunMeta, RunRecorder,
+    FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder,
 };
 use runvil::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsPath, VfsRef};
-use runvil::{BoxFuture, Error, Harness, Host, PluginSet, RunControl, RunReport, RunSetup};
+use runvil::{Harness, Host, PluginSet, RunControl, RunReport, RunSetup};
+use runvil_types::{BoxFuture, Error, OfflineInferenceBroker};
 use serde_json::{Value, json};
 
 use crate::support::{already_loaded, copy_fixture, counter, remove, scratch};
@@ -79,7 +79,12 @@ fn harness_over(host: &Arc<Host>, vfs: VfsRef) -> Harness {
 /// which records at `recorder`.
 fn harness_recorded(host: &Arc<Host>, vfs: VfsRef, recorder: Arc<dyn RunRecorder>) -> Harness {
     let prompt = host.parse(PROMPT).expect("the prompt parses");
-    let setup = RunSetup::new(recorder, Arc::new(OfflineBroker), Arc::new(TokioTimer)).vfs(vfs);
+    let setup = RunSetup::new(
+        recorder,
+        Arc::new(OfflineInferenceBroker),
+        Arc::new(TokioTimer),
+    )
+    .vfs(vfs);
     Harness::new(Arc::clone(host), prompt, setup)
 }
 
@@ -191,7 +196,7 @@ async fn two_hosts_share_a_library_and_both_packs_share_each_execution() {
         for id in expected {
             let setup = RunSetup::new(
                 Arc::new(MemoryRecorder::new()),
-                Arc::new(OfflineBroker),
+                Arc::new(OfflineInferenceBroker),
                 Arc::new(TokioTimer),
             );
             let run = Harness::new(Arc::clone(&host), Arc::clone(&parsed), setup);

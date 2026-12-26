@@ -6,14 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use runvil::event::Event;
-use runvil::harness::{
-    EventSink, FindTextPrompt, InferenceBroker, LiveServices, Record, RunId, Timer,
-};
-use runvil::model::{
-    InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId, ModelInfo, ThinkingMode,
-};
-use runvil::{BoxFuture, Error, Harness, Host, RunReport};
+use runvil::harness::{FindTextPrompt, LiveServices, Record, RunId, Timer};
+use runvil::{Harness, Host, RunReport};
 use runvil_journal::{ForkPoint, Journal, Launch, RecordObserver, Session};
+use runvil_types::{
+    BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, Message, ModelCatalog,
+    ModelDescriptor, ModelId, StreamEventSink, ThinkingSupport,
+};
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
@@ -57,11 +56,11 @@ impl RecordObserver for Gate {
 impl InferenceBroker for Gate {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         Box::pin(async {
-            ModelCatalog::new([ModelInfo::new(
+            ModelCatalog::new([ModelDescriptor::new(
                 ModelId::new("test", "stub")?,
                 "stub",
                 None,
-                ThinkingMode::Never,
+                ThinkingSupport::Never,
             )])
         })
     }
@@ -73,7 +72,7 @@ impl InferenceBroker for Gate {
     fn infer(
         &self,
         request: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
         let release = Arc::clone(&self.release);

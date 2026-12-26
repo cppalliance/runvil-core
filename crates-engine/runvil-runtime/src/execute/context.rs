@@ -20,20 +20,20 @@ use std::sync::{Arc, LazyLock};
 
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::emitter::{Emitter, EventSink};
-use runvil_engine_types::error::{ErrorCode, ErrorFact, place};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, TaskId};
-use runvil_engine_types::models::{ModelCatalog, ModelInfo, ModelRole, ThinkingMode};
-use runvil_engine_types::packs::{PackId, Prelude};
+use runvil_engine_types::packs::{Prelude, is_reserved};
 use runvil_engine_types::seed::LuaRandom;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{RosterEntry, ToolSet};
 use runvil_prompt::{Prompt, RoleRequirements};
-use runvil_types::{ModelBinding, ModelInvocation, ModelSet};
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
+    ModelDescriptor, ModelRole, PackId, ThinkingSupport, place,
+};
 use runvil_vfs::{Store, VfsRef};
 
 use super::params::{RunLimits, RunParams};
-use crate::Error;
 
 /// A task's reporting handles: its task-scoped event emitter and its
 /// model-turn counter.
@@ -108,7 +108,7 @@ struct PromptState {
     tool_set: Arc<ToolSet>,
     /// The prompt's model set: filled from the params' role map, with the
     /// thinking switch each role of this prompt declares.
-    model_set: Arc<ModelSet>,
+    model_set: Arc<ModelBindings>,
     /// The preludes of the Packs the prompt declares, in declaration
     /// order: every section VM of the prompt installs each one before
     /// `require`.
@@ -309,7 +309,7 @@ impl ChainState {
     /// prompt shares the set it finds here.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn with_models_for_test(mut self, set: ModelSet) -> Self {
+    pub(crate) fn with_models_for_test(mut self, set: ModelBindings) -> Self {
         let own = Arc::new(PromptState {
             model_set: Arc::new(set),
             ..PromptState::clone(&self.prompt)
@@ -458,7 +458,7 @@ impl ChainState {
 
     /// The model set of the prompt this chain runs, shared with every
     /// section VM of that prompt.
-    pub(super) fn model_set(&self) -> &Arc<ModelSet> {
+    pub(super) fn model_set(&self) -> &Arc<ModelBindings> {
         &self.prompt.model_set
     }
 
@@ -642,9 +642,9 @@ impl Requirements {
         &mut self,
         prompt: &Arc<Prompt>,
         prefix: &str,
-        models: &BTreeMap<ModelRole, ModelInfo>,
-    ) -> ModelSet {
-        let mut set = ModelSet::default();
+        models: &BTreeMap<ModelRole, ModelDescriptor>,
+    ) -> ModelBindings {
+        let mut set = ModelBindings::default();
         let Some(default) = models.get(&ModelRole::Default) else {
             return set;
         };
@@ -678,7 +678,7 @@ impl Requirements {
                 role.as_str(),
                 info.description(),
                 info.id().clone(),
-                ModelInvocation::new().with_thinking(thinking),
+                ModelBindingOptions::new().with_thinking(thinking),
                 info.context(),
             )
             .with_catalog_info(info);
@@ -688,8 +688,8 @@ impl Requirements {
                 && let Err(error) = binding.effective_options(false)
             {
                 let mismatch = match (on, mode) {
-                    (true, Some(ThinkingMode::Never)) => Some("Never"),
-                    (false, Some(ThinkingMode::Always)) => Some("Always"),
+                    (true, Some(ThinkingSupport::Never)) => Some("Never"),
+                    (false, Some(ThinkingSupport::Always)) => Some("Always"),
                     (_, None) => Some("none"),
                     _ => None,
                 };
@@ -716,7 +716,7 @@ impl Requirements {
             .iter()
             .map(|(id, _)| id.pack())
             .chain(params.packs.iter().flat_map(BTreeMap::keys).cloned())
-            .filter(PackId::is_reserved)
+            .filter(is_reserved)
             .collect();
         let unbound = !params.models.is_empty() && !params.models.contains_key(&ModelRole::Default);
         if self.first.is_none() && reserved.is_empty() && !unbound {

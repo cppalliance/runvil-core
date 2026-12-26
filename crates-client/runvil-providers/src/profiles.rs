@@ -14,11 +14,8 @@
 use std::num::NonZeroU32;
 use std::sync::LazyLock;
 
-use runvil_types::ControlSupport::{Supported, Unsupported, WithoutThinking};
-use runvil_types::ThinkingMode::{Always, Never, Switchable};
-use runvil_types::{
-    ContextKind, ModelControls, ModelInfo, ModelKind, Temperature, ThinkingMode, ThinkingOn,
-};
+use runvil_types::ModelControlSupport::{Supported, WithoutThinking};
+use runvil_types::{ModelControls, ModelDescriptor, ModelWorkload, ThinkingSupport};
 
 use crate::Dialect;
 
@@ -35,8 +32,8 @@ mod tests;
 ///
 /// Call only for the built-in API version, before overlaying endpoint data
 /// and local limits. This function does no discovery or network I/O.
-pub fn apply_profile(provider: &str, dialect: Dialect, info: &mut ModelInfo) {
-    if info.kind.is_some_and(|kind| kind != ModelKind::Chat) {
+pub fn apply_profile(provider: &str, dialect: Dialect, info: &mut ModelDescriptor) {
+    if info.kind.is_some_and(|kind| kind != ModelWorkload::Chat) {
         return;
     }
     // The same deployments have different tool restrictions on Chat Completions.
@@ -54,7 +51,7 @@ pub fn apply_profile(provider: &str, dialect: Dialect, info: &mut ModelInfo) {
     else {
         return;
     };
-    info.kind = Some(ModelKind::Chat);
+    info.kind = Some(ModelWorkload::Chat);
     info.provider = Some(provider.to_owned());
     info.context = profile.context;
     info.max_output = profile.output;
@@ -117,14 +114,14 @@ struct Profile {
     ids: Names,
     context: Option<NonZeroU32>,
     output: Option<NonZeroU32>,
-    mode: ThinkingMode,
+    mode: ThinkingSupport,
     adaptive: bool,
     levels: Names,
     default: Option<&'static str>,
     controls: ModelControls,
 }
 
-fn model(ids: Names, mode: ThinkingMode) -> Profile {
+fn model(ids: Names, mode: ThinkingSupport) -> Profile {
     Profile {
         ids,
         context: None,

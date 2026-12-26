@@ -7,13 +7,10 @@ use std::ops::{Index, IndexMut};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mlua::Thread;
-use runvil_engine_types::error::{ErrorCode, place};
 use runvil_engine_types::ids::{AbandonReason, ChainId, TaskId};
-use runvil_engine_types::metrics::Usage;
-use runvil_engine_types::models::ModelId;
 use runvil_lua::{Answer, Blocked, LibraryKey, Request, UsageAnchor};
 use runvil_prompt::{Block, BodyText, Section};
-use runvil_types::{Message, ModelBinding};
+use runvil_types::{ErrorCode, Message, ModelBinding, ModelId, TokenUsage, place};
 use runvil_vfs::Access;
 
 use super::{GENERIC_COMPLETION, Scheduler, prompt_origin};
@@ -55,15 +52,15 @@ impl ChainKind {
 
 /// A block's position in the section a chain runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct BlockIndex(usize);
+pub(super) struct StreamBlockPosition(usize);
 
-impl BlockIndex {
+impl StreamBlockPosition {
     /// The section's first block.
-    pub(super) const FIRST: BlockIndex = BlockIndex(0);
+    pub(super) const FIRST: StreamBlockPosition = StreamBlockPosition(0);
 
     /// The block after this one.
-    pub(super) fn next(self) -> BlockIndex {
-        BlockIndex(self.0 + 1)
+    pub(super) fn next(self) -> StreamBlockPosition {
+        StreamBlockPosition(self.0 + 1)
     }
 
     /// The line the last Lua block in `blocks` at or before this one
@@ -101,7 +98,7 @@ pub(in crate::execute::scheduler) struct Entered {
     /// The section's in-flight or next Lua/prose block: the running
     /// block's index while `running` is `Some`, otherwise the next block
     /// to start.
-    pub(in crate::execute::scheduler) block: BlockIndex,
+    pub(in crate::execute::scheduler) block: StreamBlockPosition,
     /// The pending Markdown buffer: the prose block the next Lua fence
     /// consumes, beside the prompt line it starts on, installed as that
     /// block's lazy `prose` template when the coroutine starts.
@@ -115,7 +112,7 @@ impl Entered {
         Entered {
             running: None,
             frame,
-            block: BlockIndex::FIRST,
+            block: StreamBlockPosition::FIRST,
             pending_prose: None,
         }
     }
@@ -173,7 +170,7 @@ pub(super) enum Parked {
     Deferred(Box<Request>),
     /// The answers of a `tool_calls` batch, in call order: `None` while a
     /// call is in flight, its text or failure once it lands.
-    Batch(Vec<Option<Result<runvil_types::ToolResult>>>),
+    Batch(Vec<Option<Result<runvil_types::ToolReply>>>),
     /// The tasks of a `join_any` wait.
     Tasks(Vec<TaskId>),
     /// The inbox of the chain's task, read by `tasks.receive()`, or by
@@ -295,7 +292,7 @@ impl ChatAnchor {
     pub(in crate::execute::scheduler) fn settle(
         &mut self,
         reply: Option<&[Message]>,
-        usage: Option<&Usage>,
+        usage: Option<&TokenUsage>,
     ) {
         let sent = self.in_flight.take();
         if let (Some((model, messages)), Some(reply), Some(usage)) = (sent, reply, usage) {
@@ -1032,16 +1029,14 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use runvil_engine_types::ids::ChainId;
-    use runvil_engine_types::metrics::Usage;
-    use runvil_engine_types::models::ModelId;
     use runvil_lua::UsageAnchor;
-    use runvil_types::Message;
+    use runvil_types::{Message, ModelId, TokenUsage};
 
     use super::{Chain, ChainArena, ChainIndex, ChainKind, ChatAnchor, Walk};
     use crate::section_path::{JumpTarget, SectionIndex, SectionPos};
 
-    fn usage(prompt: u32, completion: u32) -> Usage {
-        Usage::new(prompt, completion, prompt + completion)
+    fn usage(prompt: u32, completion: u32) -> TokenUsage {
+        TokenUsage::new(prompt, completion, prompt + completion)
     }
 
     fn request(text: &str) -> Vec<Message> {

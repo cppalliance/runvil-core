@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
+use runvil_engine_types::tools::ToolCatalog;
+use runvil_types::{PackId, ToolDescriptor, ToolId};
 use serde_json::Value as Json;
 
 use crate::error::{self, Result};
@@ -44,7 +44,7 @@ pub struct ToolBinding {
     /// The tool's canonical identity.
     id: ToolId,
     /// The tool's shared metadata.
-    info: Arc<ToolInfo>,
+    info: Arc<ToolDescriptor>,
     /// Whether `tools.adhoc` set `stop = true` on this tool.
     stop: bool,
 }
@@ -52,7 +52,7 @@ pub struct ToolBinding {
 impl ToolBinding {
     /// Binds `alias` to `id` and `info`.
     #[must_use]
-    pub fn new(alias: impl Into<String>, id: ToolId, info: Arc<ToolInfo>) -> Self {
+    pub fn new(alias: impl Into<String>, id: ToolId, info: Arc<ToolDescriptor>) -> Self {
         Self {
             alias: alias.into(),
             id,
@@ -80,9 +80,9 @@ impl ToolBinding {
         &self.alias
     }
 
-    /// Returns the shared [`ToolInfo`].
+    /// Returns the shared [`ToolDescriptor`].
     #[must_use]
-    pub fn info(&self) -> &Arc<ToolInfo> {
+    pub fn info(&self) -> &Arc<ToolDescriptor> {
         &self.info
     }
 
@@ -184,7 +184,7 @@ pub struct ToolSet {
     /// one entry per Pack, holding its vendor when it can serve the run and
     /// the reason, written for the model, when it can't.
     roster: BTreeMap<PackId, RosterEntry>,
-    /// The run catalog: every catalog tool's `ToolInfo` by id, the handle
+    /// The run catalog: every catalog tool's `ToolDescriptor` by id, the handle
     /// the caller's context holds, which is what Lua sees.
     catalog: ToolCatalog,
 }
@@ -461,7 +461,7 @@ impl std::fmt::Display for OfferMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OfferedTool {
     /// A catalog tool, with its id and shared catalog info.
-    Catalog(ToolId, Arc<ToolInfo>),
+    Catalog(ToolId, Arc<ToolDescriptor>),
     /// An adhoc tool, bound under its name.
     Adhoc(ToolBinding),
 }
@@ -537,8 +537,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use runvil_engine_types::packs::PackId;
-    use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
+    use runvil_engine_types::tools::ToolCatalog;
+    use runvil_types::{PackId, ToolDescriptor, ToolId};
     use serde_json::json;
 
     use super::{DiscoveryTool, RosterEntry, ToolBinding, ToolCallCounts, ToolOutputKind, ToolSet};
@@ -560,7 +560,7 @@ mod tests {
     }
 
     /// A tool info for `tools/fetch`.
-    fn tool_info(structured: bool) -> ToolInfo {
+    fn tool_info(structured: bool) -> ToolDescriptor {
         fetch_id()
             .into_tool_info(
                 "Fetch a page",
@@ -686,7 +686,7 @@ mod tests {
         for tool in DiscoveryTool::ALL {
             let id = ToolId::parse(tool.id()).expect("a discovery tool id is a valid tool id");
             assert!(
-                id.pack().is_reserved(),
+                runvil_engine_types::packs::is_reserved(&id.pack()),
                 "{} is not under a reserved Pack id",
                 tool.id()
             );

@@ -12,12 +12,11 @@ use std::sync::Arc;
 
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
+use runvil_engine_types::tools::ToolCatalog;
 use runvil_lua::{
     DiscoveryTool, OfferMode, OfferedTool, RenderedTools, SectionVm, ToolBinding, ToolSet,
 };
-use runvil_types::validate_tool_schema;
+use runvil_types::{PackId, ToolDescriptor, ToolId, validate_tool_schema};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -31,7 +30,7 @@ const LISTED_NAMES: usize = 100;
 pub(super) const PATTERN_LIMIT: usize = 256;
 
 /// One Pack's tools for `set`, to change.
-fn set_mut(sets: &mut PackToolSets<ToolInfo>, set: OfferMode) -> &mut Vec<ToolInfo> {
+fn set_mut(sets: &mut PackToolSets<ToolDescriptor>, set: OfferMode) -> &mut Vec<ToolDescriptor> {
     match set {
         OfferMode::Static => &mut sets.static_set,
         OfferMode::Dynamic => &mut sets.dynamic_set,
@@ -94,8 +93,8 @@ impl SectionOffers {
 /// Each catalog Pack `offers` names in `SectionOffers::packs` order, with
 /// the catalog tools offered from it into each set, in offer order: what a
 /// render is asked.
-pub(super) fn offered_packs(offers: &SectionOffers) -> Vec<PackToolSets<ToolInfo>> {
-    let mut packs: Vec<PackToolSets<ToolInfo>> = offers
+pub(super) fn offered_packs(offers: &SectionOffers) -> Vec<PackToolSets<ToolDescriptor>> {
+    let mut packs: Vec<PackToolSets<ToolDescriptor>> = offers
         .packs
         .iter()
         .map(|pack| PackToolSets::new(pack.clone(), Vec::new(), Vec::new()))
@@ -124,7 +123,7 @@ pub(super) fn offered_packs(offers: &SectionOffers) -> Vec<PackToolSets<ToolInfo
 /// Returns the merge's error.
 pub(super) fn freeze_tool_sets(
     offers: &SectionOffers,
-    rendered: Vec<PackToolSets<ToolInfo>>,
+    rendered: Vec<PackToolSets<ToolDescriptor>>,
     catalog: &ToolCatalog,
     emitter: &Emitter,
     section: &str,
@@ -150,7 +149,7 @@ struct FrozenBinding<'a> {
     script_callable: bool,
     stop: bool,
     #[serde(flatten)]
-    info: &'a ToolInfo,
+    info: &'a ToolDescriptor,
 }
 
 #[derive(Serialize)]
@@ -232,7 +231,7 @@ struct Laid {
 /// round could advertise.
 pub(super) fn merge_tool_sets(
     offers: &SectionOffers,
-    rendered: Vec<PackToolSets<ToolInfo>>,
+    rendered: Vec<PackToolSets<ToolDescriptor>>,
     catalog: &ToolCatalog,
 ) -> Result<RenderedTools> {
     let asked = offered_packs(offers);
@@ -263,10 +262,10 @@ pub(super) fn merge_tool_sets(
 
 /// One Pack's validated rendered tools per set, paired with their parsed
 /// [`ToolId`]s.
-type CheckedPack = PackToolSets<(ToolId, ToolInfo)>;
+type CheckedPack = PackToolSets<(ToolId, ToolDescriptor)>;
 
 /// One Pack's validated rendered tools for `set`, to drain.
-fn checked_set_mut(sets: &mut CheckedPack, set: OfferMode) -> &mut Vec<(ToolId, ToolInfo)> {
+fn checked_set_mut(sets: &mut CheckedPack, set: OfferMode) -> &mut Vec<(ToolId, ToolDescriptor)> {
     match set {
         OfferMode::Static => &mut sets.static_set,
         OfferMode::Dynamic => &mut sets.dynamic_set,
@@ -281,8 +280,8 @@ fn checked_set_mut(sets: &mut CheckedPack, set: OfferMode) -> &mut Vec<(ToolId, 
 /// from the ones asked, in order, or naming the first rendered tool a
 /// Pack's answer may not hold.
 fn check_render(
-    asked: &[PackToolSets<ToolInfo>],
-    answered: Vec<PackToolSets<ToolInfo>>,
+    asked: &[PackToolSets<ToolDescriptor>],
+    answered: Vec<PackToolSets<ToolDescriptor>>,
     catalog: &ToolCatalog,
 ) -> Result<Vec<CheckedPack>> {
     if asked
@@ -290,7 +289,7 @@ fn check_render(
         .map(|sets| &sets.pack)
         .ne(answered.iter().map(|sets| &sets.pack))
     {
-        let names = |all: &[PackToolSets<ToolInfo>]| -> Vec<String> {
+        let names = |all: &[PackToolSets<ToolDescriptor>]| -> Vec<String> {
             all.iter().map(|sets| sets.pack.to_string()).collect()
         };
         return Err(error::make_tool_sets_error(format!(
@@ -341,11 +340,11 @@ fn check_render(
 fn check_set(
     pack: &PackId,
     set: OfferMode,
-    offered: &[ToolInfo],
-    tools: Vec<ToolInfo>,
+    offered: &[ToolDescriptor],
+    tools: Vec<ToolDescriptor>,
     catalog: &ToolCatalog,
-) -> Result<Vec<(ToolId, ToolInfo)>> {
-    let mut kept: Vec<(ToolId, ToolInfo)> = Vec::with_capacity(tools.len());
+) -> Result<Vec<(ToolId, ToolDescriptor)>> {
+    let mut kept: Vec<(ToolId, ToolDescriptor)> = Vec::with_capacity(tools.len());
     for tool in tools {
         let id = ToolId::from_tool_info(&tool).map_err(|cause| {
             error::make_tool_sets_error(format!(
@@ -428,7 +427,7 @@ fn lay_out(
 
 /// Binds a rendered tool under its wire name, with the catalog's output
 /// kind and flags when its id is a catalog tool's.
-fn bind(id: ToolId, mut tool: ToolInfo, catalog: &ToolCatalog) -> ToolBinding {
+fn bind(id: ToolId, mut tool: ToolDescriptor, catalog: &ToolCatalog) -> ToolBinding {
     if let Some(known) = catalog.get(&id) {
         tool.structured_output = known.structured_output;
         tool.describes_tools = known.describes_tools;

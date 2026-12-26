@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use runvil::Prompt;
 use runvil::harness::{Record, RecordKind, StopAt};
-use runvil::{Error, ErrorCode, Prompt};
+use runvil_types::{Error, ErrorCode};
 use serde_json::Value;
 
 use super::Launch;

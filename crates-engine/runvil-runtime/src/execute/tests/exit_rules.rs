@@ -5,14 +5,14 @@
 //! `models.loop` shim's (the terminal reply, the model's clean empty exit
 //! after tool work, and the empty rounds that raise `empty_model_reply`).
 
-use runvil_engine_types::error::{ErrorCode, ErrorFact, SourceLoc};
 use runvil_prompt::test_support::{PromptSource, one_section, prompt};
+use runvil_types::{ErrorCode, ErrorFact, SourceSpan};
 
 use super::fixtures::echo_tool;
 use super::models_loop::{LOOP_TO_TEXT, loop_scenario};
 use super::*;
 
-fn finish_reason(error: &runvil_engine_types::error::Error) -> Option<&str> {
+fn finish_reason(error: &runvil_types::Error) -> Option<&str> {
     error
         .facts
         .get(&ErrorFact::FinishReason)
@@ -173,7 +173,7 @@ fn version_gate_accepts_major_zero_and_refuses_unsupported_or_missing_versions()
     for major in [1u32, 2, 3] {
         let trace = Scenario::new(ran_under(&format!("runvil: {major}\n"))).run();
         let message = format!("unsupported runvil version: {major} (this build supports major 0)");
-        let mut expected = runvil_engine_types::error::Error::new(
+        let mut expected = runvil_types::Error::new(
             ErrorCode::UnsupportedVersion,
             message.clone(),
             format!(
@@ -223,7 +223,7 @@ fn linking_under(version: &str, a: &str, b: &str) -> Scenario {
 fn linked_prompt_version_gate_and_ordering() {
     let trace = linking_under("runvil: 0\n", "runvil: 0\n", "runvil: 2\n").run();
     let message = "unsupported runvil version: 2 (this build supports major 0)";
-    let mut expected = runvil_engine_types::error::Error::new(
+    let mut expected = runvil_types::Error::new(
         ErrorCode::UnsupportedVersion,
         message,
         format!(
@@ -231,7 +231,7 @@ fn linked_prompt_version_gate_and_ordering() {
             ErrorCode::UnsupportedVersion.prose()
         ),
     );
-    expected.at = Some(SourceLoc::line(
+    expected.at = Some(SourceSpan::line(
         "b.md",
         std::num::NonZeroU32::new(4).expect("4 is non-zero"),
     ));
@@ -292,7 +292,7 @@ fn caller_codes_cannot_be_forged_and_end_the_run_as_internal() {
     );
     assert!(error.located_message().ends_with(" (at prompt:14)"));
 
-    let refused = runvil_engine_types::error::make_failure_error(
+    let refused = runvil_types::make_failure_error(
         ErrorCode::RecorderFailed,
         "the recorder refused the round",
     );

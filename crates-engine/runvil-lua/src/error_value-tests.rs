@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU32;
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, place};
+use runvil_types::{Error, ErrorCode, ErrorFact, place};
 use runvil_vfs::{PathReason, VfsError};
 use serde_json::Value;
 

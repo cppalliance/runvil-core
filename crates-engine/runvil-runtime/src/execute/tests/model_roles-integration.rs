@@ -1,8 +1,9 @@
 //! Lua-driven selections over role bindings and deployment controls.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_prompt::test_support::PromptSource;
-use runvil_types::{ControlSupport, Effort, ModelControls, ThinkingOn};
+use runvil_types::{
+    ErrorCode, ModelControlSupport, ModelControls, ThinkingActivation, ThinkingEffort,
+};
 
 use super::*;
 use crate::test_support::scenario::{Scenario, sections_prompt, test_model};
@@ -100,7 +101,7 @@ fn a_role_that_requires_thinking_must_have_a_usable_on_mode_at_startup() {
         .section("Review", "return 'unexpected'")
         .build();
     let model = test_model("review").with_controls(ModelControls {
-        thinking_on: ThinkingOn::DefaultEffort,
+        thinking_on: ThinkingActivation::DefaultEffort,
         ..ModelControls::default()
     });
     let trace = Scenario::new(source).current_model(model).run();
@@ -153,8 +154,11 @@ fn tasks_inherit_the_configured_handle_and_cannot_override_its_role_requirement(
     let trace = Scenario::new(source).current_model(model).chat(&chat).run();
     assert_eq!(trace.text(), "high:ok,high:ok");
     for call in chat.requests() {
-        assert_eq!(call.requested.effort, Some(Effort::Highest));
-        assert_eq!(call.options.effort, Some(Effort::Exact("high".into())));
+        assert_eq!(call.requested.effort, Some(ThinkingEffort::Highest));
+        assert_eq!(
+            call.options.effort,
+            Some(ThinkingEffort::Exact("high".into()))
+        );
         assert_eq!(call.options.max_tokens, NonZeroU32::new(1024));
     }
 }
@@ -173,7 +177,7 @@ fn a_tool_conflict_surfaces_through_pcall_before_the_first_model_round() {
     "#,
     )]);
     let model = test_model("review").with_controls(ModelControls {
-        tools: ControlSupport::WithoutThinking,
+        tools: ModelControlSupport::WithoutThinking,
         ..ModelControls::default()
     });
     let chat = ScriptedChat::new(vec![]);

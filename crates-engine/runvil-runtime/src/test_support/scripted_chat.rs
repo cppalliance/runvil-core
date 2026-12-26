@@ -18,11 +18,10 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_engine_types::metrics::CallMetrics;
 use runvil_types::{
-    Block, BlockKind, InferenceOptions, InferenceResponse, Message, ModelBinding, ModelId,
-    ModelInvocation, Role, StopReason, ToolCall, ToolInfo, chat_has_tools, phrase,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceOptions,
+    InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole, ModelBinding,
+    ModelBindingOptions, ModelId, ToolCall, ToolDescriptor, chat_has_tools, phrase,
 };
 use serde_json::Value;
 
@@ -109,7 +108,7 @@ pub enum ScriptedReply {
         /// The reasoning side channel, when the backend supplied one.
         reasoning: Option<String>,
         /// What the backend measured, when it reported anything.
-        metrics: Option<Box<CallMetrics>>,
+        metrics: Option<Box<InferenceMetrics>>,
     },
     /// A tool-call batch: each call's id, wire name, and parsed arguments.
     ToolCalls {
@@ -156,22 +155,22 @@ impl ScriptedReply {
                     return Err(error);
                 }
                 let stop = match finish_reason.as_deref() {
-                    Some("stop") | None => StopReason::Stop,
-                    Some("length") => StopReason::Length,
-                    Some("content_filter") => StopReason::ContentFilter,
-                    Some("tool_calls") => StopReason::ToolCalls,
-                    Some(other) => StopReason::Unknown(other.to_owned()),
+                    Some("stop") | None => InferenceStopReason::Stop,
+                    Some("length") => InferenceStopReason::Length,
+                    Some("content_filter") => InferenceStopReason::ContentFilter,
+                    Some("tool_calls") => InferenceStopReason::ToolCalls,
+                    Some(other) => InferenceStopReason::Unknown(other.to_owned()),
                 };
                 let mut blocks = Vec::new();
                 if let Some(text) = reasoning {
-                    blocks.push(Block::new(BlockKind::Reasoning {
+                    blocks.push(MessageBlock::new(BlockContent::Reasoning {
                         text: Some(text.to_owned()),
                     }));
                 }
-                blocks.push(Block::text(content));
+                blocks.push(MessageBlock::text(content));
                 let mut completion = InferenceResponse::new(
                     model,
-                    vec![Message::new(Role::Assistant, blocks)],
+                    vec![Message::new(MessageRole::Assistant, blocks)],
                     stop,
                 )?;
                 if let Some(metrics) = metrics {
@@ -208,9 +207,9 @@ pub(crate) struct ScriptedCall {
     /// The conversation the round sent.
     pub(crate) messages: Vec<Message>,
     /// The tools the round advertised, in order.
-    pub(crate) tools: Vec<Arc<ToolInfo>>,
+    pub(crate) tools: Vec<Arc<ToolDescriptor>>,
     /// The settings selected before resolving relative effort or defaults.
-    pub(crate) requested: ModelInvocation,
+    pub(crate) requested: ModelBindingOptions,
     /// The options the round ran under.
     pub(crate) options: InferenceOptions,
     /// The exact model selected by the binding.
@@ -241,9 +240,9 @@ impl ScriptedCall {
     /// The round's tools serialized as compact JSON.
     #[must_use]
     pub(crate) fn tools_json(&self) -> String {
-        let refs: Vec<&ToolInfo> = self.tools.iter().map(Arc::as_ref).collect();
+        let refs: Vec<&ToolDescriptor> = self.tools.iter().map(Arc::as_ref).collect();
         serde_json::to_string(&refs)
-            .unwrap_or_else(|error| panic!("a ToolInfo serializes to JSON: {error}"))
+            .unwrap_or_else(|error| panic!("a ToolDescriptor serializes to JSON: {error}"))
     }
 
     /// The content of every `tool`-role message in this round, in order.
@@ -251,7 +250,7 @@ impl ScriptedCall {
     pub(crate) fn tool_contents(&self) -> Vec<String> {
         self.messages
             .iter()
-            .filter(|message| message.role() == Role::Tool)
+            .filter(|message| message.role() == MessageRole::Tool)
             .map(|message| message.content().to_owned())
             .collect()
     }
@@ -382,7 +381,7 @@ impl ScriptedChat {
     pub fn infer_now(
         &self,
         messages: &[Message],
-        tools: &[Arc<ToolInfo>],
+        tools: &[Arc<ToolDescriptor>],
         binding: &ModelBinding,
     ) -> Result<InferenceResponse, Error> {
         let options = binding.effective_options(chat_has_tools(messages, tools))?;
@@ -413,7 +412,8 @@ impl ScriptedChat {
 #[cfg(test)]
 mod tests {
     use runvil_types::{
-        Block, ControlSupport, ErrorFact, Message, ModelBinding, ModelId, Role, ToolCall,
+        ErrorFact, Message, MessageBlock, MessageRole, ModelBinding, ModelControlSupport, ModelId,
+        ToolCall,
     };
 
     use super::{MOCK_MODEL, ScriptedChat, text};
@@ -425,15 +425,15 @@ mod tests {
             "default",
             "",
             ModelId::new("test", MOCK_MODEL).expect("valid model"),
-            runvil_types::ModelInvocation::default(),
+            runvil_types::ModelBindingOptions::default(),
             None,
         );
         let mut info = binding.render_info();
-        info.controls.tools = ControlSupport::Unsupported;
+        info.controls.tools = ModelControlSupport::Unsupported;
         let binding = binding.with_catalog_info(info);
         let call = ToolCall::from_parts("a", "check", serde_json::json!({})).expect("valid call");
         let history = [
-            Message::new(Role::Assistant, vec![Block::tool_call(call)]),
+            Message::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
             Message::tool("a", "done"),
         ];
         let error = chat
@@ -457,7 +457,7 @@ mod tests {
             "default",
             "",
             ModelId::new("test", MOCK_MODEL).expect("valid model"),
-            runvil_types::ModelInvocation::default(),
+            runvil_types::ModelBindingOptions::default(),
             None,
         );
         let first = chat.infer_now(&[], &[], &binding);

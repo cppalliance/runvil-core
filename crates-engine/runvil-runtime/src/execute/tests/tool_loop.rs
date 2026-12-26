@@ -8,9 +8,9 @@
 //! calls in `models_loop`; its compactor paths in `models_loop_compactors`
 //! and `compaction`.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::{one_section, prompt};
+use runvil_types::ErrorCode;
 
 use super::fixtures::{echo_tool, failing_tool, untrusted_echo_tool};
 use super::models_loop::{LOOP_TO_TEXT, loop_scenario};
@@ -210,7 +210,7 @@ fn a_failing_tool_becomes_an_untrusted_error_result_and_the_loop_continues() {
     assert!(!record.contains("untrusted_input_"));
     assert!(matches!(
         &scripted.requests()[1].messages[2].blocks[0].kind,
-        runvil_types::BlockKind::ToolResult(result)
+        runvil_types::BlockContent::ToolReply(result)
             if result.is_error && result.call_id == "call_x"
     ));
     assert_eq!(
@@ -312,7 +312,7 @@ fn a_caught_missing_model_reads_as_the_model_required_kind() {
          assert(not ok, 'a section with no model is refused')
          return err.kind .. ':' .. tostring(err)",
     );
-    let trace = loop_scenario(source).models(ModelSet::default()).run();
+    let trace = loop_scenario(source).models(ModelBindings::default()).run();
     assert_eq!(
         trace.text(),
         format!(

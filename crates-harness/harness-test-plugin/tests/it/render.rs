@@ -10,11 +10,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harness_client::TokioTimer;
-use runvil::harness::{EventSink, FindTextPrompt, InferenceBroker, MemoryRecorder};
-use runvil::model::{
-    InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo, ThinkingMode, ToolCall,
+use runvil::harness::{FindTextPrompt, MemoryRecorder};
+use runvil::{Harness, Host, RunReport, RunSetup};
+use runvil_types::{
+    BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, ModelCatalog,
+    ModelDescriptor, ModelId, StreamEventSink, ThinkingSupport, ToolCall,
 };
-use runvil::{BoxFuture, Error, Harness, Host, RunReport, RunSetup};
 use serde_json::json;
 
 use crate::support::{copy_fixture, remove, scratch};
@@ -45,11 +46,11 @@ impl InferenceBroker for ModelBroker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let model = self.model;
         Box::pin(async move {
-            let info = ModelInfo::new(
+            let info = ModelDescriptor::new(
                 ModelId::new("test", model).expect("a valid model id"),
                 "A model named for what its render does",
                 NonZeroU32::new(8192).expect("a non-zero window"),
-                ThinkingMode::Never,
+                ThinkingSupport::Never,
             );
             Ok(ModelCatalog::new([info]).expect("one model is a catalog"))
         })
@@ -62,7 +63,7 @@ impl InferenceBroker for ModelBroker {
     fn infer(
         &self,
         request: InferenceRequest,
-        _on_event: Option<EventSink>,
+        _on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let first = self.rounds.fetch_add(1, Ordering::SeqCst) == 0;
         {

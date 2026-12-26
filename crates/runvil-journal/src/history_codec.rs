@@ -5,13 +5,12 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use runvil::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsAsker, VfsReceipt};
-use runvil::event::ReplyOrigin;
 use runvil::harness::{RecordKind, make_recorder_error};
-use runvil::ids::RoundId;
-use runvil::model::{InferenceOptions, ModelBinding};
 use runvil::vfs::{VfsError, VfsOutcome};
-use runvil::{Error, ToolId, ToolInfo};
-use runvil_types::chat_has_tools;
+use runvil_types::{
+    Error, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, ModelBinding, ToolDescriptor,
+    ToolId, chat_has_tools,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -64,15 +63,15 @@ impl<'a> Binding<'a> {
 enum Request<'a> {
     Chat {
         binding: Binding<'a>,
-        round: RoundId,
-        origin: ReplyOrigin,
-        tools: Vec<&'a ToolInfo>,
+        round: InferenceRoundId,
+        origin: InferenceRoundOrigin,
+        tools: Vec<&'a ToolDescriptor>,
         frozen_tools: Option<&'a Value>,
     },
     Render {
         entry: &'a str,
         binding: Binding<'a>,
-        offered: &'a [PackToolSets<ToolInfo>],
+        offered: &'a [PackToolSets<ToolDescriptor>],
     },
     ToolCall {
         tool: &'a ToolId,
@@ -186,8 +185,9 @@ pub(crate) fn answer(
 }
 
 fn render(raw: &Value) -> Result<EffectAnswer, Error> {
-    let mut sets = Vec::<PackToolSets<ToolInfo>>::deserialize(raw).map_err(make_recorder_error)?;
-    // ToolInfo skips an absent output schema, but Option<Value> decodes
+    let mut sets =
+        Vec::<PackToolSets<ToolDescriptor>>::deserialize(raw).map_err(make_recorder_error)?;
+    // ToolDescriptor skips an absent output schema, but Option<Value> decodes
     // an explicit JSON null as absent too. Preserve that distinction.
     for (i, pack) in sets.iter_mut().enumerate() {
         for (key, tools) in [

@@ -8,12 +8,9 @@ use std::sync::Arc;
 
 use harness_runner::Harness;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
-use runvil_engine::Error;
 use runvil_engine::vfs::{Origin, VfsRef};
-use runvil_plugin::{
-    BoxFuture, Pack, PackFactory, PackId, PackInfo, ToolContext, ToolId, ToolInfo, ToolOutput,
-    VfsOp, VfsOutcome,
-};
+use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext, VfsOp, VfsOutcome};
+use runvil_types::{BoxFuture, Error, PackId, ToolDescriptor, ToolId, ToolOutput};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -32,7 +29,7 @@ const READS_PACK: PackInfo = PackInfo::new("tests/reads");
 const SEEDED: &str = "x";
 
 struct ReadsPack {
-    tools: Vec<ToolInfo>,
+    tools: Vec<ToolDescriptor>,
     started: Arc<Notify>,
 }
 
@@ -63,7 +60,7 @@ fn read_in() -> VfsOp {
 }
 
 impl Pack for ReadsPack {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.tools.clone()
     }
 

@@ -5,8 +5,8 @@
 //! and a raise in library code reports the library's location and
 //! prompt-file line.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::packs::Prelude;
+use runvil_types::ErrorCode;
 
 use crate::execute::tests::preludes::prelude;
 use crate::test_support::scenario::Trace;

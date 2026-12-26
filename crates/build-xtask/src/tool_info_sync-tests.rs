@@ -30,27 +30,66 @@ fn skips_cleanly_when_sibling_repositories_are_absent() {
 }
 
 #[test]
-fn passes_when_both_sibling_files_match_and_reports_drift_when_they_differ() {
+fn allows_the_type_rename_rustdoc_and_formatting_but_checks_the_contract() {
     let temp = tempfile::TempDir::new().expect("tempdir");
     let core = temp.path().join("runvil-core");
-    let core_tool = core.join("crates/runvil-types/src/tool.rs");
+    let core_tool = core.join("crates/runvil-types/src/tool/definition/descriptor.rs");
     let plugin = temp
         .path()
         .join("runvil-plugin-api/crates/runvil-plugin-sdk/src/tool_info.rs");
-    fs::create_dir_all(&core).expect("creates core dir");
     fs::create_dir_all(core_tool.parent().expect("parent")).expect("creates types dir");
     fs::create_dir_all(plugin.parent().expect("parent")).expect("creates plugin dir");
 
-    fs::write(&core_tool, "pub struct ToolInfo;\n").expect("writes types tool.rs");
-    fs::write(&plugin, "pub struct ToolInfo;\n").expect("writes plugin tool_info.rs");
-    assert!(tool_info_sync_violations(&core).is_empty());
-
-    fs::write(&plugin, "pub struct ToolInfo { pub name: String }\n")
-        .expect("rewrites plugin tool_info.rs");
-    let violations = tool_info_sync_violations(&core);
-    assert_eq!(violations.len(), 1, "{violations:?}");
+    let sdk = r#"
+        /// SDK metadata.
+        #[derive(Serialize)]
+        pub struct ToolInfo { #[serde(rename = "name")] pub name: String }
+        impl ToolInfo {
+            /// Reads [`ToolInfo::name`].
+            pub fn name(&self) -> &str { &self.name }
+        }
+    "#;
+    let descriptor = r#"
+        /// Core metadata.
+        /// A second line.
+        #[derive(Serialize)]
+        pub struct ToolDescriptor {
+            #[serde(rename="name")]
+            pub name: String,
+        }
+        impl ToolDescriptor {
+            /// Reads [`ToolDescriptor::name`].
+            pub fn name(&self) -> &str {
+                &self.name
+            }
+        }
+    "#;
+    fs::write(&plugin, sdk).expect("writes SDK ToolInfo");
+    let missing = tool_info_sync_violations(&core);
     assert!(
-        violations[0].contains("ToolInfo sources drifted"),
-        "{violations:?}"
+        missing.iter().any(|error| error.contains("descriptor.rs")),
+        "{missing:?}"
     );
+    fs::write(&core_tool, descriptor).expect("writes Core ToolDescriptor");
+    let violations = tool_info_sync_violations(&core);
+    assert!(violations.is_empty(), "{violations:?}");
+
+    for (original, changed) in [
+        ("pub name: String", "pub name: Option<String>"),
+        ("rename=\"name\"", "rename=\"wire_name\""),
+        ("&self.name", "self.name.trim()"),
+        ("/// Reads", "/// Changes"),
+        (
+            "#[derive(Serialize)]",
+            "#[doc(hidden)] #[derive(Serialize)]",
+        ),
+    ] {
+        fs::write(&core_tool, descriptor.replace(original, changed)).expect("changes Core only");
+        let violations = tool_info_sync_violations(&core);
+        assert_eq!(violations.len(), 1, "{changed}: {violations:?}");
+        assert!(
+            violations[0].contains("ToolInfo sources drifted"),
+            "{violations:?}"
+        );
+    }
 }

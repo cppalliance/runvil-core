@@ -27,7 +27,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use runvil_types::{
-    Block, BlockKind, Executor, Image, Message, ResultPart, Role, ToolCall, ToolResult,
+    BlockContent, ImageSource, Message, MessageBlock, MessageRole, ToolCall, ToolExecutor,
+    ToolReply, ToolReplyPart,
 };
 
 use crate::error::{Result, make_lua_runtime_error};
@@ -57,7 +58,7 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
                 }
             }
             projected.push(Cow::Owned(MessageRecord {
-                role: Role::System,
+                role: MessageRole::System,
                 content: MessageContent::Text(composed),
                 tool_calls: Vec::new(),
                 tool_call_id: None,
@@ -119,15 +120,19 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
                 if last.role == record.role
                     && last.tool_calls.is_empty()
                     && record.tool_calls.is_empty()
-                    && matches!(last.role, Role::User | Role::Assistant) =>
+                    && matches!(last.role, MessageRole::User | MessageRole::Assistant) =>
             {
-                let separator = if last.role == Role::User { "\n\n" } else { "" };
+                let separator = if last.role == MessageRole::User {
+                    "\n\n"
+                } else {
+                    ""
+                };
                 coalesce(&mut last.to_mut().content, &record.content, separator);
             }
             Some(last)
-                if last.role == Role::Assistant
+                if last.role == MessageRole::Assistant
                     && last.tool_calls.is_empty()
-                    && record.role == Role::Assistant =>
+                    && record.role == MessageRole::Assistant =>
             {
                 let last = last.to_mut();
                 coalesce(&mut last.content, &record.content, "");
@@ -144,7 +149,7 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
                 .output
                 .iter()
                 .flat_map(Message::tool_calls)
-                .filter(|call| call.executor == Executor::Client);
+                .filter(|call| call.executor == ToolExecutor::Client);
             for (local, original) in record.tool_calls.iter().zip(calls) {
                 if local.id != original.id {
                     original_ids.insert(local.id.clone(), original.id.clone());
@@ -153,16 +158,18 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
             history.extend_from_slice(&record.output);
         } else if let Some(id) = &record.tool_call_id {
             let content = match &record.content {
-                MessageContent::Text(text) => vec![ResultPart::Text { text: text.clone() }],
+                MessageContent::Text(text) => vec![ToolReplyPart::Text { text: text.clone() }],
                 MessageContent::Parts(parts) => parts
                     .iter()
                     .map(|part| match part {
-                        ContentPart::Text(text) => ResultPart::Text { text: text.clone() },
-                        ContentPart::ImageUrl(url) => ResultPart::Image(Image { url: url.clone() }),
+                        ContentPart::Text(text) => ToolReplyPart::Text { text: text.clone() },
+                        ContentPart::ImageUrl(url) => {
+                            ToolReplyPart::Image(ImageSource { url: url.clone() })
+                        }
                     })
                     .collect(),
             };
-            history.push(Message::tool_result(ToolResult {
+            history.push(Message::tool_reply(ToolReply {
                 call_id: original_ids.remove(id).unwrap_or_else(|| id.clone()),
                 content,
                 is_error: record.is_error,
@@ -172,13 +179,13 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
                 MessageContent::Text(text) if text.is_empty() && !record.tool_calls.is_empty() => {
                     Vec::new()
                 }
-                MessageContent::Text(text) => vec![Block::text(text)],
+                MessageContent::Text(text) => vec![MessageBlock::text(text)],
                 MessageContent::Parts(parts) => parts
                     .iter()
                     .map(|part| match part {
-                        ContentPart::Text(text) => Block::text(text),
+                        ContentPart::Text(text) => MessageBlock::text(text),
                         ContentPart::ImageUrl(url) => {
-                            Block::new(BlockKind::Image(Image { url: url.clone() }))
+                            MessageBlock::new(BlockContent::Image(ImageSource { url: url.clone() }))
                         }
                     })
                     .collect(),
@@ -186,7 +193,7 @@ pub fn project_messages<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<Vec<M
             for call in &record.tool_calls {
                 let call = ToolCall::from_parts(&call.id, &call.name, call.arguments.clone())
                     .map_err(|error| make_lua_runtime_error(error.message))?;
-                blocks.push(Block::tool_call(call));
+                blocks.push(MessageBlock::tool_call(call));
             }
             history.push(Message::new(record.role, blocks));
         }
@@ -215,12 +222,12 @@ pub(crate) fn validate<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<()> {
         let record = item.as_ref();
         let index = position + 1;
         match record.role {
-            Role::System if position >= system_len => {
+            MessageRole::System if position >= system_len => {
                 return Err(make_lua_runtime_error(format!(
                     "messages[{index}] is a system message outside the leading system block"
                 )));
             }
-            Role::Assistant if !record.tool_calls.is_empty() => {
+            MessageRole::Assistant if !record.tool_calls.is_empty() => {
                 reject_unanswered(pending.as_ref())?;
                 for call in &record.tool_calls {
                     if !seen.insert(call.id.as_str()) {
@@ -240,7 +247,7 @@ pub(crate) fn validate<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<()> {
                         .collect(),
                 ));
             }
-            Role::Tool => {
+            MessageRole::Tool => {
                 let id = record.tool_call_id.as_deref().unwrap_or_default();
                 match &mut pending {
                     Some((_, unanswered)) if unanswered.contains(&id) => {
@@ -281,7 +288,7 @@ fn reject_unanswered(pending: Option<&(usize, Vec<&str>)>) -> Result<()> {
 fn leading_system_len<R: AsRef<MessageRecord>>(messages: &[R]) -> usize {
     messages
         .iter()
-        .take_while(|item| item.as_ref().role == Role::System)
+        .take_while(|item| item.as_ref().role == MessageRole::System)
         .count()
 }
 

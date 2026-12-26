@@ -4,7 +4,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use runvil_types::{
-    Error, ErrorCode, ModelInfo, ModelKind, Temperature, ThinkingMode, ThinkingOn, escape_controls,
+    Error, ErrorCode, ModelDescriptor, ModelWorkload, SamplingTemperature, ThinkingActivation,
+    ThinkingSupport, escape_controls,
 };
 use serde::Deserialize;
 use tokio::time::error::Elapsed;
@@ -21,13 +22,13 @@ pub(crate) const MAX_ERROR_BODY_CHARS: usize = 2000;
 pub(crate) struct ModelsListEntry {
     pub(crate) id: String,
     #[serde(default)]
-    pub(crate) kind: Option<ModelKind>,
+    pub(crate) kind: Option<ModelWorkload>,
     #[serde(default)]
     pub(crate) description: String,
     #[serde(default)]
     pub(crate) context: Option<u32>,
     #[serde(default)]
-    pub(crate) thinking: Option<ThinkingMode>,
+    pub(crate) thinking: Option<ThinkingSupport>,
     #[serde(default)]
     pub(crate) provider: Option<String>,
     #[serde(default)]
@@ -85,9 +86,9 @@ pub(crate) fn malformed_detail(specific: &str, detail: &str) -> Error {
 /// Applies the optional catalog metadata fields from `entry` onto `info`,
 /// rejecting a zero `max_output` or an out-of-range `default_temperature`.
 pub(crate) fn apply_entry_metadata(
-    mut info: ModelInfo,
+    mut info: ModelDescriptor,
     entry: ModelsListEntry,
-) -> Result<ModelInfo, Error> {
+) -> Result<ModelDescriptor, Error> {
     let max_output = match entry.max_output {
         None => None,
         Some(raw) => Some(NonZeroU32::new(raw).ok_or_else(|| {
@@ -96,7 +97,7 @@ pub(crate) fn apply_entry_metadata(
     };
     let default_temperature = match entry.default_temperature {
         None => None,
-        Some(raw) => Some(Temperature::new(raw).map_err(|_| {
+        Some(raw) => Some(SamplingTemperature::new(raw).map_err(|_| {
             malformed_detail(
                 "a model declares an invalid default_temperature",
                 info.id().name(),
@@ -141,13 +142,13 @@ pub(crate) fn apply_entry_metadata(
 
 /// Off is a mode, not the lowest active effort. Retain the declared order
 /// for provider-specific level names with no portable ordering.
-pub(crate) fn normalize_levels(info: &mut ModelInfo) {
-    if info.thinking == Some(ThinkingMode::Never) {
+pub(crate) fn normalize_levels(info: &mut ModelDescriptor) {
+    if info.thinking == Some(ThinkingSupport::Never) {
         info.adaptive_thinking = false;
         info.controls.budget_range = None;
         info.controls.budget_below_max_tokens = false;
         info.controls.effort_with_budget = false;
-        info.controls.thinking_on = ThinkingOn::Enabled;
+        info.controls.thinking_on = ThinkingActivation::Enabled;
         info.controls.default_thinking = None;
         if !info.controls.effort_when_off {
             info.effort_levels.clear();

@@ -65,7 +65,7 @@ pub(super) fn untrusted_echo_tool() -> FnTool {
 fn require_string_arg<'a>(
     args: &'a Value,
     key: &str,
-) -> std::result::Result<&'a str, runvil_engine_types::error::Error> {
+) -> std::result::Result<&'a str, runvil_types::Error> {
     args.get(key).and_then(Value::as_str).ok_or_else(|| {
         Error::from_text(
             ErrorCode::ToolInvalidArguments,

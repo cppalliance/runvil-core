@@ -1,6 +1,6 @@
 use crate::test_support::body;
 use crate::{Dialect::Gemini, decode_reply};
-use runvil_types::{Executor, Message, StopReason, ToolResult, Usage};
+use runvil_types::{InferenceStopReason, Message, TokenUsage, ToolExecutor, ToolReply};
 use serde_json::json;
 
 #[test]
@@ -18,8 +18,8 @@ fn signed_parts_replay_and_only_provider_ids_go_on_the_wire() {
     })).unwrap();
     assert_eq!(reply.visible_text(), "look");
     assert_eq!(reply.reasoning_content().as_deref(), Some("plan"));
-    assert_eq!(reply.stop_reason(), &StopReason::Stop);
-    let mut usage = Usage::new(100, 40, 140);
+    assert_eq!(reply.stop_reason(), &InferenceStopReason::Stop);
+    let mut usage = TokenUsage::new(100, 40, 140);
     usage.cached_tokens = Some(64);
     usage.reasoning_tokens = Some(25);
     assert_eq!(reply.usage(), Some(&usage));
@@ -34,7 +34,7 @@ fn signed_parts_replay_and_only_provider_ids_go_on_the_wire() {
             .exchange(
                 calls
                     .into_iter()
-                    .map(|call| ToolResult::text(call, "done"))
+                    .map(|call| ToolReply::text(call, "done"))
                     .collect(),
             )
             .unwrap(),
@@ -68,7 +68,7 @@ fn executable_code_is_provider_work_and_the_result_stays_in_position() {
     assert!(reply.pending_calls().is_empty());
     assert_eq!(
         reply.output()[0].tool_calls().next().unwrap().executor,
-        Executor::Provider
+        ToolExecutor::Provider
     );
     assert_eq!(
         body(Gemini, reply.exchange(vec![]).unwrap())["contents"][0]["parts"],
@@ -91,12 +91,12 @@ fn interrupted_calls_fail_even_when_the_arguments_parse() {
             "usageMetadata":{"promptTokenCount":5}});
         let response = decode_reply(Gemini, "m", &data).unwrap();
         let expected = match reason {
-            "MAX_TOKENS" => StopReason::Length,
-            "OTHER" => StopReason::Unknown(reason.into()),
-            _ => StopReason::ContentFilter,
+            "MAX_TOKENS" => InferenceStopReason::Length,
+            "OTHER" => InferenceStopReason::Unknown(reason.into()),
+            _ => InferenceStopReason::ContentFilter,
         };
         assert_eq!(response.stop_reason(), &expected);
-        assert_eq!(response.usage(), Some(&Usage::new(5, 0, 5)));
+        assert_eq!(response.usage(), Some(&TokenUsage::new(5, 0, 5)));
         data["candidates"][0]["content"]["parts"] =
             json!([{"functionCall":{"name":"find","args":{}}}]);
         assert!(decode_reply(Gemini, "m", &data).is_err(), "{reason}");

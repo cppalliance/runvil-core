@@ -164,12 +164,8 @@ fn an_uncaught_refusal_ends_the_run_as_args_invalid_placed_on_the_callers_execut
     );
     assert_eq!(
         (
-            error
-                .facts
-                .get(&runvil_engine_types::error::ErrorFact::Reason),
-            error
-                .facts
-                .get(&runvil_engine_types::error::ErrorFact::Name),
+            error.facts.get(&runvil_types::ErrorFact::Reason),
+            error.facts.get(&runvil_types::ErrorFact::Name),
         ),
         (Some(&json!("type")), Some(&json!("query"))),
         "the failure keeps the check's facts"

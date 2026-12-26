@@ -8,9 +8,10 @@ use harness_runner::recorder::MemoryRecorder;
 use harness_runner::{
     FindTextPrompt, Harness, HelpScope, Host, HostResources, LiveServices, PluginSet, RunSetup,
 };
-use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt};
-use runvil_plugin::{Pack, PackId, PackInfo};
+use runvil_engine::Prompt;
+use runvil_plugin::{Pack, PackInfo};
 use runvil_plugin_sdk as sdk;
+use runvil_types::{Error, ErrorCode, ErrorFact, PackId};
 use serde_json::json;
 use tokio::sync::Notify;
 

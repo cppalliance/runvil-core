@@ -1,16 +1,98 @@
 //! Ordered conversation items shared by requests, replies, and replay.
 
+use std::fmt;
+use std::str::FromStr;
+
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
-use crate::{Error, Role, ToolCall, make_invalid_parts_error};
+use crate::{
+    DocumentSource, Error, ErrorCode, ErrorFact, ImageSource, ToolCall, ToolReply, ToolReplyPart,
+    make_invalid_parts_error,
+};
 
-/// A provider-defined payload attached to its original message or block.
-/// A translator must recognize the format and enforce its size limit before
-/// accepting or resending it. Treat payloads as private replay data.
+#[cfg(test)]
+#[path = "message-tests.rs"]
+mod tests;
+
+/// Who supplied a message and which kinds of content it can contain.
+///
+/// Use `system` for instructions and `user` for input. The model speaks as
+/// `assistant`, including when it requests a tool. Send the answer to that call
+/// as `tool`. These lowercase names are also the exact names in JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageRole {
+    /// Instructions that frame the conversation.
+    System,
+    /// A turn from the user.
+    User,
+    /// A turn from the model.
+    Assistant,
+    /// The result of a tool call the model requested.
+    Tool,
+}
+
+impl MessageRole {
+    /// Lists every role, in declaration order.
+    pub const ALL: &'static [MessageRole] = &[
+        MessageRole::System,
+        MessageRole::User,
+        MessageRole::Assistant,
+        MessageRole::Tool,
+    ];
+
+    /// Returns the role's wire name: `system`, `user`, `assistant`, or
+    /// `tool`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MessageRole::System => "system",
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+            MessageRole::Tool => "tool",
+        }
+    }
+}
+
+impl fmt::Display for MessageRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for MessageRole {
+    type Err = Error;
+
+    /// Parses a role from its exact wire name, never case-folded. Other text
+    /// is an [`InvalidValue`](ErrorCode::InvalidValue) error that names it
+    /// and lists every role.
+    fn from_str(name: &str) -> Result<MessageRole, Error> {
+        if let Some(role) = MessageRole::ALL
+            .iter()
+            .copied()
+            .find(|role| role.as_str() == name)
+        {
+            return Ok(role);
+        }
+        let text =
+            format!("invalid role `{name}`: required one of `system`, `user`, `assistant`, `tool`");
+        let mut error = Error::from_text(ErrorCode::InvalidValue, text);
+        error.facts.insert(ErrorFact::Name, Value::from(name));
+        Err(error)
+    }
+}
+
+/// Private data a model provider needs when it sees a message or block again.
+///
+/// For example, a provider may sign a tool call. Keep the payload unchanged on
+/// its original message or block, even when the visible text is empty.
+/// The provider adapter checks the provider name, format, and size before
+/// it accepts or resends the data. Runvil's built-in adapters limit each
+/// JSON payload to 1 MiB.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProviderData {
+pub struct ProviderReplayData {
     /// The dialect that owns this payload.
     #[serde(deserialize_with = "nonblank")]
     pub provider: String,
@@ -29,7 +111,7 @@ pub(crate) fn nonblank<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Er
     Ok(value)
 }
 
-impl ProviderData {
+impl ProviderReplayData {
     fn validate(&self) -> Result<(), Error> {
         if self.provider.trim().is_empty() || self.format.trim().is_empty() {
             return Err(make_invalid_parts_error(
@@ -40,10 +122,13 @@ impl ProviderData {
     }
 }
 
-/// A source cited by the text of a block.
+/// A source the model cites in one block of text.
+///
+/// Use the URL and optional title to show readers where the information came
+/// from. Keep the citation with the text block it supports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Citation {
+pub struct TextCitation {
     /// Source address.
     pub url: String,
     /// Source title, when supplied.
@@ -51,117 +136,27 @@ pub struct Citation {
     pub title: Option<String>,
 }
 
-/// An image supplied as a URL, including a data URL for inline bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Image {
-    /// Image address or inline data URL.
-    pub url: String,
-}
-
-/// A document supplied as a URL, including a data URL for inline bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Document {
-    /// Document address or inline data URL.
-    pub url: String,
-}
-
-/// Which side runs a tool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Executor {
-    /// The caller authorizes the work and returns a result.
-    Client,
-    /// The provider handles the work. The caller must not dispatch it.
-    Provider,
-}
-
-/// One ordered part of a tool result.
+/// What a single [`MessageBlock`] contains.
+///
+/// Match on this value to distinguish visible text, reasoning, media, tool
+/// calls, tool replies, refusals, and content only the provider understands.
+/// Blocks can be mixed: a tool call can come before or after text in the same
+/// assistant message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ResultPart {
-    /// Text, including an empty string for a tool returning nothing.
-    Text {
-        /// Literal result text.
-        text: String,
-    },
-    /// An image returned by the tool.
-    Image(Image),
-}
-
-/// A client tool's answer, identified by the provider's original call id.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolResult {
-    /// The id of the call being answered.
-    #[serde(deserialize_with = "nonblank")]
-    pub call_id: String,
-    /// Result parts, in display order.
-    #[serde(deserialize_with = "result_parts")]
-    pub content: Vec<ResultPart>,
-    /// Whether the tool reported a failure.
-    pub is_error: bool,
-}
-
-fn result_parts<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<ResultPart>, D::Error> {
-    let parts = Vec::deserialize(de)?;
-    if parts.is_empty() {
-        return Err(de::Error::custom("tool result requires at least one part"));
-    }
-    Ok(parts)
-}
-
-impl ToolResult {
-    /// Answers a call with a successful text result.
-    #[must_use]
-    pub fn text(call: &ToolCall, text: impl Into<String>) -> Self {
-        Self::for_id(call.id.clone(), text.into())
-    }
-
-    /// Answers a call with an error from its handler.
-    #[must_use]
-    pub fn error(call: &ToolCall, text: impl Into<String>) -> Self {
-        Self {
-            is_error: true,
-            ..Self::text(call, text)
-        }
-    }
-
-    fn for_id(call_id: String, text: String) -> Self {
-        Self {
-            call_id,
-            content: vec![ResultPart::Text { text }],
-            is_error: false,
-        }
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), Error> {
-        if self.call_id.trim().is_empty() || self.content.is_empty() {
-            return Err(make_invalid_parts_error(
-                "tool result requires a call id and at least one part",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// The content of a block. Text and calls may occur in any order in a reply.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum BlockKind {
+pub enum BlockContent {
     /// Visible text and its sources.
     Text {
         /// Literal text.
         text: String,
         /// Sources cited in this block.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        citations: Vec<Citation>,
+        citations: Vec<TextCitation>,
     },
     /// An image in the conversation.
-    Image(Image),
+    Image(ImageSource),
     /// A document in the conversation.
-    Document(Document),
+    Document(DocumentSource),
     /// Reasoning, which may be signed even when its text is empty.
     Reasoning {
         /// Exposed reasoning, distinguishing a missing value from `""`.
@@ -171,38 +166,44 @@ pub enum BlockKind {
     /// A request for a client or provider tool.
     ToolCall(ToolCall),
     /// The caller's answer to a client call.
-    ToolResult(ToolResult),
+    ToolReply(ToolReply),
     /// A visible refusal from the model.
     Refusal {
         /// Explanation given to the caller.
         text: String,
     },
     /// An entire provider block, preserved at this position.
-    Opaque(ProviderData),
+    Opaque(ProviderReplayData),
 }
 
-/// One ordered unit of content and its own replay data.
+/// One piece of a [`Message`], with its content and any provider data for that
+/// piece.
+///
+/// Build a message from blocks in order. For example, an assistant can explain
+/// what it will do in one block and request a tool in the next. Keep a
+/// signature with the exact block it came from when sending the conversation
+/// back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Block {
+pub struct MessageBlock {
     /// Typed content.
     #[serde(flatten)]
-    pub kind: BlockKind,
+    pub kind: BlockContent,
     /// Information required to replay just this block.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub replay: Option<ProviderData>,
+    pub replay: Option<ProviderReplayData>,
 }
 
-impl Block {
+impl MessageBlock {
     /// Wraps content without additional replay data.
     #[must_use]
-    pub fn new(kind: BlockKind) -> Self {
+    pub fn new(kind: BlockContent) -> Self {
         Self { kind, replay: None }
     }
 
     /// Builds plain visible text.
     #[must_use]
     pub fn text(text: impl Into<String>) -> Self {
-        Self::new(BlockKind::Text {
+        Self::new(BlockContent::Text {
             text: text.into(),
             citations: Vec::new(),
         })
@@ -211,29 +212,33 @@ impl Block {
     /// Builds a tool call block.
     #[must_use]
     pub fn tool_call(call: ToolCall) -> Self {
-        Self::new(BlockKind::ToolCall(call))
+        Self::new(BlockContent::ToolCall(call))
     }
 
     /// Attaches replay data to this block alone.
     #[must_use]
-    pub fn with_replay(mut self, replay: ProviderData) -> Self {
+    pub fn with_replay(mut self, replay: ProviderReplayData) -> Self {
         self.replay = Some(replay);
         self
     }
 }
 
-/// One ordered conversation item. Build freely, then pass the sequence to
-/// [`crate::InferenceRequest::new`] or [`crate::InferenceResponse::new`] to
-/// validate the relationships between items.
+/// One item in a conversation: a role and one or more blocks in order.
+///
+/// Start with [`Message::user`] for a text prompt. A model can return several
+/// assistant messages in one turn. Keep them in order with all their blocks and
+/// provider data when building the next request.
+/// [`InferenceResponse::exchange`](crate::InferenceResponse::exchange) adds the
+/// corresponding tool replies after them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Message {
     /// Who speaks.
-    pub role: Role,
+    pub role: MessageRole,
     /// Content in original order.
-    pub blocks: Vec<Block>,
+    pub blocks: Vec<MessageBlock>,
     /// Replay data for the whole item, such as an item identity.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub replay: Option<ProviderData>,
+    pub replay: Option<ProviderReplayData>,
 }
 
 impl<'de> Deserialize<'de> for Message {
@@ -241,9 +246,9 @@ impl<'de> Deserialize<'de> for Message {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Item {
-            role: Role,
-            blocks: Vec<Block>,
-            replay: Option<ProviderData>,
+            role: MessageRole,
+            blocks: Vec<MessageBlock>,
+            replay: Option<ProviderReplayData>,
         }
         let Item {
             role,
@@ -263,7 +268,7 @@ impl<'de> Deserialize<'de> for Message {
 impl Message {
     /// Groups ordered blocks under a role.
     #[must_use]
-    pub fn new(role: Role, blocks: Vec<Block>) -> Self {
+    pub fn new(role: MessageRole, blocks: Vec<MessageBlock>) -> Self {
         Self {
             role,
             blocks,
@@ -273,43 +278,46 @@ impl Message {
 
     /// Constructs a single text block. Use [`Self::tool`] for tool results.
     #[must_use]
-    pub fn text(role: Role, content: impl Into<String>) -> Self {
-        Self::new(role, vec![Block::text(content)])
+    pub fn text(role: MessageRole, content: impl Into<String>) -> Self {
+        Self::new(role, vec![MessageBlock::text(content)])
     }
 
     /// Constructs system instructions.
     #[must_use]
     pub fn system(content: impl Into<String>) -> Self {
-        Self::text(Role::System, content)
+        Self::text(MessageRole::System, content)
     }
 
     /// Constructs a user prompt.
     #[must_use]
     pub fn user(content: impl Into<String>) -> Self {
-        Self::text(Role::User, content)
+        Self::text(MessageRole::User, content)
     }
 
     /// Constructs a plain model reply.
     #[must_use]
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self::text(Role::Assistant, content)
+        Self::text(MessageRole::Assistant, content)
     }
 
     /// Constructs a successful text result for the given call id.
     #[must_use]
     pub fn tool(call_id: impl Into<String>, content: impl Into<String>) -> Self {
-        Self::tool_result(ToolResult::for_id(call_id.into(), content.into()))
+        Self::tool_reply(ToolReply::for_id(call_id.into(), content.into()))
     }
 
     /// Constructs a tool message from an entire result.
     #[must_use]
-    pub fn tool_result(result: ToolResult) -> Self {
-        Self::new(Role::Tool, vec![Block::new(BlockKind::ToolResult(result))])
+    pub fn tool_reply(result: ToolReply) -> Self {
+        Self::new(
+            MessageRole::Tool,
+            vec![MessageBlock::new(BlockContent::ToolReply(result))],
+        )
     }
 
     /// Returns the speaker.
     #[must_use]
-    pub fn role(&self) -> Role {
+    pub fn role(&self) -> MessageRole {
         self.role
     }
 
@@ -321,9 +329,9 @@ impl Message {
             return "";
         };
         match &block.kind {
-            BlockKind::Text { text, .. } | BlockKind::Refusal { text } => text,
-            BlockKind::ToolResult(result) => match result.content.as_slice() {
-                [ResultPart::Text { text }] => text,
+            BlockContent::Text { text, .. } | BlockContent::Refusal { text } => text,
+            BlockContent::ToolReply(result) => match result.content.as_slice() {
+                [ToolReplyPart::Text { text }] => text,
                 _ => "",
             },
             _ => "",
@@ -336,7 +344,9 @@ impl Message {
         self.blocks
             .iter()
             .filter_map(|block| match &block.kind {
-                BlockKind::Text { text, .. } | BlockKind::Refusal { text } => Some(text.as_str()),
+                BlockContent::Text { text, .. } | BlockContent::Refusal { text } => {
+                    Some(text.as_str())
+                }
                 _ => None,
             })
             .collect()
@@ -345,7 +355,7 @@ impl Message {
     /// Iterates over all calls in order, including provider work.
     pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
         self.blocks.iter().filter_map(|block| match &block.kind {
-            BlockKind::ToolCall(call) => Some(call),
+            BlockContent::ToolCall(call) => Some(call),
             _ => None,
         })
     }
@@ -364,12 +374,21 @@ impl Message {
                 data.validate()?;
             }
             match (self.role, &block.kind) {
-                (Role::Tool, BlockKind::ToolResult(result)) => result.validate()?,
-                (Role::Assistant, BlockKind::ToolCall(call)) => call.validate()?,
-                (Role::Assistant, BlockKind::Opaque(data)) => data.validate()?,
-                (Role::Assistant, BlockKind::Reasoning { .. } | BlockKind::Refusal { .. })
-                | (Role::User | Role::Assistant, BlockKind::Image(_) | BlockKind::Document(_))
-                | (Role::System | Role::User | Role::Assistant, BlockKind::Text { .. }) => {}
+                (MessageRole::Tool, BlockContent::ToolReply(result)) => result.validate()?,
+                (MessageRole::Assistant, BlockContent::ToolCall(call)) => call.validate()?,
+                (MessageRole::Assistant, BlockContent::Opaque(data)) => data.validate()?,
+                (
+                    MessageRole::Assistant,
+                    BlockContent::Reasoning { .. } | BlockContent::Refusal { .. },
+                )
+                | (
+                    MessageRole::User | MessageRole::Assistant,
+                    BlockContent::Image(_) | BlockContent::Document(_),
+                )
+                | (
+                    MessageRole::System | MessageRole::User | MessageRole::Assistant,
+                    BlockContent::Text { .. },
+                ) => {}
                 _ => {
                     return Err(make_invalid_parts_error(format!(
                         "invalid block for {} role",

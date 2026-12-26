@@ -5,9 +5,7 @@
 //! events carry the round's id and the model the completion names.
 
 use runvil_engine_types::emitter::EventSink;
-use runvil_engine_types::ids::RoundId;
-use runvil_engine_types::metrics::{CallMetrics, Usage};
-use runvil_types::RawExchange;
+use runvil_types::{InferenceMetrics, InferenceRoundId, RawProviderExchange, TokenUsage};
 use serde_json::{Value, json};
 
 use super::*;
@@ -19,7 +17,7 @@ use crate::test_support::scenario::ChatAnswerRecord;
 /// the request it sent and the response it rebuilt as the raw exchange.
 fn completion(
     model: &str,
-    metrics: Option<CallMetrics>,
+    metrics: Option<InferenceMetrics>,
     diagnostics: &[&str],
 ) -> InferenceResponse {
     let response = json!({
@@ -33,7 +31,10 @@ fn completion(
     let completion = InferenceResponse::text(model, "hi")
         .expect("a text result is accepted")
         .with_metadata_diagnostics(diagnostics.iter().map(|&line| line.to_owned()).collect())
-        .with_raw(RawExchange::new(json!({ "messages": [] }), response));
+        .with_raw(RawProviderExchange::new(
+            json!({ "messages": [] }),
+            response,
+        ));
     match metrics {
         Some(metrics) => completion.with_metrics(metrics),
         None => completion,
@@ -42,8 +43,8 @@ fn completion(
 
 /// Metrics holding only the token accounting of a round that sent
 /// `prompt_tokens` and got `completion_tokens` back.
-fn usage_metrics(prompt_tokens: u32, completion_tokens: u32) -> CallMetrics {
-    CallMetrics::new().with_usage(Some(Usage::new(
+fn usage_metrics(prompt_tokens: u32, completion_tokens: u32) -> InferenceMetrics {
+    InferenceMetrics::new().with_usage(Some(TokenUsage::new(
         prompt_tokens,
         completion_tokens,
         prompt_tokens + completion_tokens,
@@ -65,9 +66,9 @@ fn report_with(mut completion: InferenceResponse, debug: bool) -> Vec<Event> {
         &emitter,
         "Chat",
         3,
-        RoundId::new(5),
+        InferenceRoundId::new(5),
         &mut completion,
-        ReplyOrigin::Chat,
+        InferenceRoundOrigin::Chat,
     );
     sink.take()
 }
@@ -79,25 +80,25 @@ fn canned() -> InferenceResponse {
 }
 
 fn thinking() -> InferenceResponse {
-    use runvil_types::{Block, BlockKind, Role};
+    use runvil_types::{BlockContent, MessageBlock, MessageRole};
     InferenceResponse::new(
         "canned-model",
         vec![Message::new(
-            Role::Assistant,
+            MessageRole::Assistant,
             vec![
-                Block::new(BlockKind::Reasoning {
+                MessageBlock::new(BlockContent::Reasoning {
                     text: Some("hmm".into()),
                 }),
-                Block::text("hi"),
+                MessageBlock::text("hi"),
             ],
         )],
-        StopReason::Stop,
+        InferenceStopReason::Stop,
     )
     .expect("valid reasoning turn")
 }
 
 /// The metrics every `AssistantReply` in `events` carries, in order.
-fn reply_metrics(events: &[Event]) -> Vec<Option<CallMetrics>> {
+fn reply_metrics(events: &[Event]) -> Vec<Option<InferenceMetrics>> {
     events
         .iter()
         .filter_map(|event| match event {
@@ -243,7 +244,7 @@ fn a_completion_with_no_metrics_reports_none_on_the_reply_event() {
 fn debug_capture_emits_the_request_and_response_from_the_raw_exchange() {
     let request = json!({ "model": "m", "messages": [{ "role": "user", "content": "ask" }] });
     let response = json!({ "choices": [{ "message": { "content": "hi" } }] });
-    let completion = canned().with_raw(RawExchange::new(request.clone(), response.clone()));
+    let completion = canned().with_raw(RawProviderExchange::new(request.clone(), response.clone()));
     let events = report_with(completion, true);
     assert_eq!(requests(&events), vec![request]);
     assert_eq!(
@@ -286,14 +287,18 @@ fn a_completion_with_no_raw_exchange_still_reports_its_pair_with_null_bodies() {
 #[test]
 fn the_thinking_and_reply_events_carry_the_round_they_were_reported_under() {
     let events = report(thinking());
-    let rounds: Vec<RoundId> = events
+    let rounds: Vec<InferenceRoundId> = events
         .iter()
         .filter_map(|event| match event {
             Event::Thinking { round, .. } | Event::AssistantReply { round, .. } => Some(*round),
             _ => None,
         })
         .collect();
-    assert_eq!(rounds, vec![RoundId::new(5), RoundId::new(5)], "{events:?}");
+    assert_eq!(
+        rounds,
+        vec![InferenceRoundId::new(5), InferenceRoundId::new(5)],
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -322,7 +327,7 @@ fn the_content_events_and_the_answer_record_name_the_model_the_completion_names(
 
 #[test]
 fn a_raw_exchange_is_not_captured_while_debug_is_off() {
-    let completion = canned().with_raw(RawExchange::new(json!({}), json!({})));
+    let completion = canned().with_raw(RawProviderExchange::new(json!({}), json!({})));
     let events = report_with(completion, false);
     assert!(requests(&events).is_empty(), "{events:?}");
     assert!(responses(&events).is_empty(), "{events:?}");
@@ -341,7 +346,7 @@ fn an_infer_round_answered_with_tool_calls_fails_as_a_retryable_malformed_reply(
     let completion = InferenceResponse::tool_calls("test-model", calls).expect("a whole result");
     let error = accept_infer(
         Ok(Box::new(completion)),
-        RoundId::new(0),
+        InferenceRoundId::new(0),
         None,
         &ReportingHandles {
             emitter: Arc::new(null_emitter()),

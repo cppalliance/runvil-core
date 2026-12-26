@@ -1,8 +1,7 @@
 //! [`TestCall`]: lends a [`ToolContext`] to a Plugin crate's own tests.
 
-use runvil_engine_types::future::BoxFuture;
-use runvil_engine_types::models::ModelInfo;
-use runvil_engine_types::tools::{ToolCallOrigin, ToolCaller, ToolId};
+use runvil_engine_types::tools::ToolCallOrigin;
+use runvil_types::{BoxFuture, ModelDescriptor, ToolCaller, ToolId};
 use runvil_vfs::{Access, Origin, VfsError, VfsOp, VfsOutcome, VfsRef};
 
 use crate::{ToolContext, ToolFiles};
@@ -25,7 +24,7 @@ pub struct TestCall {
     tool: ToolId,
     files: AnsweredAtOnce,
     origin: ToolCallOrigin,
-    model: Option<ModelInfo>,
+    model: Option<ModelDescriptor>,
 }
 
 /// The files of a [`TestCall`]: each request is performed at the first
@@ -86,7 +85,7 @@ impl TestCall {
         clippy::expect_used,
         reason = "the fixture creates a model origin here"
     )]
-    pub fn with_model(mut self, model: ModelInfo) -> TestCall {
+    pub fn with_model(mut self, model: ModelDescriptor) -> TestCall {
         self.origin = ToolCallOrigin::new("Test", ToolCaller::Model)
             .with_model(model.id().name())
             .expect("a model origin accepts a model name");

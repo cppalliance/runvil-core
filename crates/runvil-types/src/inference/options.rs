@@ -1,77 +1,181 @@
-//! Pure selection against one deployment. A catalog describes semantics,
-//! never the transport's spelling of a setting.
+//! Resolve the caller's settings against one model's capabilities.
 
 use std::fmt;
+use std::num::NonZeroU32;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::Value;
 
 use crate::{
-    ContextKind, ControlSupport, Error, ErrorFact, InferenceOptions, ModelId, ModelInfo, Thinking,
-    ThinkingMode, ThinkingOn, with_fact,
+    ContextWindowLayout, Error, ErrorCode, ErrorFact, ModelBindingOptions, ModelControlSupport,
+    ModelDescriptor, ModelId, ThinkingActivation, ThinkingEffort, ThinkingRequest, ThinkingSupport,
+    is_active_effort_name, with_fact,
 };
 
 #[cfg(test)]
-#[path = "resolution-tests.rs"]
+#[path = "options-tests.rs"]
 mod tests;
 
-/// A choice among active reasoning levels. `"highest"` and `"lowest"` select
-/// the last and first advertised levels. Every other name, including `"max"`
-/// and `"minimal"`, is literal and case-sensitive. Off is [`Thinking::Disabled`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Effort {
-    /// First active level.
-    Lowest,
-    /// Last active level.
-    Highest,
-    /// An active level. Serialization rejects relative selectors, off values,
-    /// empty names, whitespace and control characters.
-    Exact(String),
-}
+/// The largest sampling temperature the backend accepts.
+const TEMPERATURE_MAX: f64 = 2.0;
 
-impl Effort {
-    /// Returns the portable spelling, suitable for inspection or recording.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Lowest => "lowest",
-            Self::Highest => "highest",
-            Self::Exact(level) => level,
-        }
+/// How much randomness the model uses when choosing the next token.
+///
+/// Lower values favor the most likely choices. Higher values allow more
+/// variety. Set this in [`InferenceOptions`] to override the server default.
+/// The value must be finite and between 0 and 2 inclusive. A server can set a
+/// lower maximum or restrict when you can change it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SamplingTemperature(f64);
+
+impl Eq for SamplingTemperature {}
+
+impl<'de> Deserialize<'de> for SamplingTemperature {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Self::new(f64::deserialize(de)?).map_err(de::Error::custom)
     }
 }
 
-impl From<String> for Effort {
-    fn from(value: String) -> Self {
-        match value.as_str() {
-            "lowest" => Self::Lowest,
-            "highest" => Self::Highest,
-            _ => Self::Exact(value),
-        }
-    }
-}
-
-impl From<&str> for Effort {
-    fn from(value: &str) -> Self {
-        value.to_owned().into()
-    }
-}
-
-impl Serialize for Effort {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if let Self::Exact(level) = self
-            && !is_active_effort_name(level)
-        {
-            return Err(serde::ser::Error::custom(
-                "exact effort must name an active level",
+impl SamplingTemperature {
+    /// Builds a temperature from a finite `value` within `[0.0, 2.0]`.
+    ///
+    /// # Errors
+    /// Returns an [`InvalidValue`](ErrorCode::InvalidValue) error with the
+    /// reason `not_finite` when `value` is `NaN` or an infinity, or
+    /// `out_of_range` when it falls outside `[0.0, 2.0]`.
+    pub fn new(value: f64) -> std::result::Result<SamplingTemperature, Error> {
+        if !value.is_finite() {
+            return Err(make_invalid_temperature_error(
+                "not_finite",
+                "temperature must be finite".to_owned(),
             ));
         }
-        serializer.serialize_str(self.as_str())
+        if !(0.0..=TEMPERATURE_MAX).contains(&value) {
+            return Err(make_invalid_temperature_error(
+                "out_of_range",
+                format!("temperature {value} is outside the supported range [0.0, 2.0]"),
+            ));
+        }
+        Ok(SamplingTemperature(value))
+    }
+
+    /// Returns the validated value.
+    #[must_use]
+    pub fn get(self) -> f64 {
+        self.0
     }
 }
 
-impl<'de> Deserialize<'de> for Effort {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(Self::from)
+/// The error for a rejected temperature: an `InvalidValue` that names the
+/// `temperature` setting, with the broken rule as its reason.
+fn make_invalid_temperature_error(reason: &'static str, message: String) -> Error {
+    let mut error = Error::new(
+        ErrorCode::InvalidValue,
+        message,
+        "The temperature must be a finite number from 0.0 to 2.0. Use a value in that range.",
+    );
+    error
+        .facts
+        .insert(ErrorFact::Name, Value::from("temperature"));
+    error.facts.insert(ErrorFact::Reason, Value::from(reason));
+    error
+}
+
+/// Settings for one model request: temperature, output limit, and reasoning
+/// choices.
+///
+/// Start with [`Self::default`] to use server defaults. Set only what you need.
+/// [`Self::resolve_for`] checks the combination against a catalog entry,
+/// selects an exact effort level, and supplies any settings the server
+/// requires. Pass `true` for a request that offers tools or continues a tool
+/// exchange.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceOptions {
+    /// Sampling temperature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<SamplingTemperature>,
+    /// Maximum generated tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<NonZeroU32>,
+    /// Reasoning preference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingRequest>,
+    /// Ordered effort selection. After resolution this is a literal level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ThinkingEffort>,
+    /// Native budget, not a guaranteed token count or spending limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_budget: Option<NonZeroU32>,
+}
+
+impl InferenceOptions {
+    /// Sets an advertised level, `"lowest"` or `"highest"`.
+    #[must_use]
+    pub fn with_effort(mut self, effort: impl Into<ThinkingEffort>) -> Self {
+        self.effort = Some(effort.into());
+        self
+    }
+
+    /// Sets a positive native reasoning budget.
+    #[must_use]
+    pub fn with_thinking_budget(mut self, budget: NonZeroU32) -> Self {
+        self.thinking_budget = Some(budget);
+        self
+    }
+
+    /// Requests thinking on, off or explicitly adaptive.
+    #[must_use]
+    pub fn with_thinking(mut self, thinking: ThinkingRequest) -> Self {
+        self.thinking = Some(thinking);
+        self
+    }
+
+    /// Sets the total generation cap, including reasoning where counted.
+    #[must_use]
+    pub fn with_max_tokens(mut self, cap: NonZeroU32) -> Self {
+        self.max_tokens = Some(cap);
+        self
+    }
+
+    /// Sets a validated sampling temperature.
+    #[must_use]
+    pub fn with_temperature(mut self, temperature: SamplingTemperature) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    /// Returns a validated selection without changing the request. First checks
+    /// thinking and role compatibility, then selects any required on default,
+    /// resolves ordered effort, checks combinations and limits, and finally
+    /// checks sampling and tools. Only required transport defaults are injected.
+    /// Pass `true` when offering tools or continuing an exchange.
+    ///
+    /// # Errors
+    /// [`ErrorFact::Reason`] is `invalid_value` for malformed values or limits,
+    /// `unknown_capability` for unverified reasoning, `unsupported_setting` for
+    /// a setting the deployment lacks, `conflicting_settings` for incompatible
+    /// choices, or `requirement_conflict` for a broken binding or frozen route.
+    pub fn resolve_for(&self, info: &ModelDescriptor, has_tools: bool) -> Result<Self, Error> {
+        resolve(info, self.clone(), None, has_tools)
+    }
+}
+
+impl From<&ModelBindingOptions> for InferenceOptions {
+    fn from(invocation: &ModelBindingOptions) -> Self {
+        Self {
+            temperature: invocation.temperature,
+            max_tokens: invocation.max_tokens,
+            effort: invocation.effort.clone(),
+            thinking_budget: invocation.thinking_budget,
+            thinking: invocation.thinking.map(|enabled| {
+                if enabled {
+                    ThinkingRequest::Enabled
+                } else {
+                    ThinkingRequest::Disabled
+                }
+            }),
+        }
     }
 }
 
@@ -79,7 +183,7 @@ pub(crate) fn setting_error(id: &ModelId, reason: &'static str, text: impl fmt::
     Error::setup(reason, format!("{}/{}: {text}", id.server(), id.name()))
 }
 
-impl ModelInfo {
+impl ModelDescriptor {
     /// Description and voice-list edits do not change a chat deployment.
     pub(crate) fn same_route(&self, other: &Self) -> bool {
         self.id == other.id
@@ -101,12 +205,16 @@ impl ModelInfo {
         setting_error(self.id(), reason, text)
     }
 
-    fn select_effort(&self, choice: &Effort, requested_level: bool) -> Result<Effort, Error> {
+    fn select_effort(
+        &self,
+        choice: &ThinkingEffort,
+        requested_level: bool,
+    ) -> Result<ThinkingEffort, Error> {
         let levels = self.effort_levels();
         let level = match choice {
-            Effort::Lowest => levels.first(),
-            Effort::Highest => levels.last(),
-            Effort::Exact(name) => levels.iter().find(|level| *level == name),
+            ThinkingEffort::Lowest => levels.first(),
+            ThinkingEffort::Highest => levels.last(),
+            ThinkingEffort::Exact(name) => levels.iter().find(|level| *level == name),
         };
         if let Some(level) = level {
             if !is_active_effort_name(level) {
@@ -114,7 +222,7 @@ impl ModelInfo {
                     self.reject("invalid_value", "catalog effort must name an active level")
                 );
             }
-            return Ok(Effort::Exact(level.clone()));
+            return Ok(ThinkingEffort::Exact(level.clone()));
         }
         let alternatives = if levels.is_empty() {
             "omit effort".to_owned()
@@ -134,7 +242,7 @@ impl ModelInfo {
     fn check_mode(&self, enabled: bool, required: Option<bool>) -> Result<(), Error> {
         match self.thinking {
             None => Err(self.reject("unknown_capability", "thinking support is unknown")),
-            Some(ThinkingMode::Never) if enabled => Err(self.reject(
+            Some(ThinkingSupport::Never) if enabled => Err(self.reject(
                 if required == Some(true) {
                     "requirement_conflict"
                 } else {
@@ -142,7 +250,7 @@ impl ModelInfo {
                 },
                 "thinking cannot be enabled",
             )),
-            Some(ThinkingMode::Always) if !enabled => Err(self.reject(
+            Some(ThinkingSupport::Always) if !enabled => Err(self.reject(
                 if required == Some(false) {
                     "requirement_conflict"
                 } else {
@@ -161,7 +269,9 @@ impl ModelInfo {
     ) -> Result<(), Error> {
         let effort = options.effort.is_some();
         let budget = options.thinking_budget.is_some();
-        let explicit = options.thinking.map(|mode| mode != Thinking::Disabled);
+        let explicit = options
+            .thinking
+            .map(|mode| mode != ThinkingRequest::Disabled);
         let selection = explicit
             .or(required)
             .or_else(|| (effort || budget).then_some(true));
@@ -183,10 +293,10 @@ impl ModelInfo {
         }
         self.check_mode(enabled, required)?;
         if !enabled {
-            options.thinking = Some(Thinking::Disabled);
+            options.thinking = Some(ThinkingRequest::Disabled);
             return Ok(());
         }
-        if options.thinking == Some(Thinking::Adaptive) {
+        if options.thinking == Some(ThinkingRequest::Adaptive) {
             if !self.adaptive_thinking {
                 return Err(self.reject("unsupported_setting", "adaptive thinking unavailable"));
             }
@@ -200,24 +310,24 @@ impl ModelInfo {
         }
         if !budget {
             match self.controls.thinking_on {
-                ThinkingOn::DefaultEffort if !effort => {
+                ThinkingActivation::DefaultEffort if !effort => {
                     let name = self.default_effort().ok_or_else(|| {
                         self.reject(
                             "unknown_capability",
                             "thinking requires a known active default effort",
                         )
                     })?;
-                    options.effort = Some(Effort::Exact(name.to_owned()));
+                    options.effort = Some(ThinkingEffort::Exact(name.to_owned()));
                 }
-                ThinkingOn::Budget(tokens) => options.thinking_budget = Some(tokens),
-                ThinkingOn::Enabled | ThinkingOn::DefaultEffort => {}
+                ThinkingActivation::Budget(tokens) => options.thinking_budget = Some(tokens),
+                ThinkingActivation::Enabled | ThinkingActivation::DefaultEffort => {}
             }
         }
         options.thinking = Some(
             if self.adaptive_thinking && options.thinking_budget.is_none() {
-                Thinking::Adaptive
+                ThinkingRequest::Adaptive
             } else {
-                Thinking::Enabled
+                ThinkingRequest::Enabled
             },
         );
         Ok(())
@@ -233,7 +343,7 @@ impl ModelInfo {
                     format_args!("max_tokens {cap} exceeds max_output {limit}"),
                 ));
             }
-            if self.controls.context_kind == ContextKind::Shared
+            if self.controls.context_kind == ContextWindowLayout::Shared
                 && let Some(window) = self.context
                 && cap >= window
             {
@@ -282,21 +392,21 @@ impl ModelInfo {
         &self,
         options: &InferenceOptions,
         name: &str,
-        support: ControlSupport,
+        support: ModelControlSupport,
     ) -> Result<(), Error> {
         match support {
-            ControlSupport::Unsupported => {
+            ModelControlSupport::Unsupported => {
                 Err(self.reject("unsupported_setting", format_args!("{name} unavailable")))
             }
-            ControlSupport::WithoutThinking => {
+            ModelControlSupport::WithoutThinking => {
                 let off = match options.thinking {
-                    Some(mode) => mode == Thinking::Disabled,
+                    Some(mode) => mode == ThinkingRequest::Disabled,
                     None => match self.thinking {
-                        Some(ThinkingMode::Never) => true,
-                        Some(ThinkingMode::Switchable) => {
+                        Some(ThinkingSupport::Never) => true,
+                        Some(ThinkingSupport::Switchable) => {
                             self.controls.default_thinking == Some(false)
                         }
-                        Some(ThinkingMode::Always) | None => false,
+                        Some(ThinkingSupport::Always) | None => false,
                     },
                 };
                 if off {
@@ -308,21 +418,13 @@ impl ModelInfo {
                     ))
                 }
             }
-            ControlSupport::Unknown | ControlSupport::Supported => Ok(()),
+            ModelControlSupport::Unknown | ModelControlSupport::Supported => Ok(()),
         }
     }
 }
 
-/// Whether a name can denote a literal active level, independent of deployment support.
-#[must_use]
-pub fn is_active_effort_name(name: &str) -> bool {
-    !name.is_empty()
-        && !matches!(name, "highest" | "lowest" | "off" | "none")
-        && !name.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-}
-
 pub(crate) fn validate_tools(
-    info: &ModelInfo,
+    info: &ModelDescriptor,
     options: &InferenceOptions,
     has_tools: bool,
 ) -> Result<(), Error> {
@@ -333,12 +435,12 @@ pub(crate) fn validate_tools(
 }
 
 pub(crate) fn resolve(
-    info: &ModelInfo,
+    info: &ModelDescriptor,
     mut options: InferenceOptions,
     required: Option<bool>,
     has_tools: bool,
 ) -> Result<InferenceOptions, Error> {
-    if let Some(Effort::Exact(level)) = &options.effort
+    if let Some(ThinkingEffort::Exact(level)) = &options.effort
         && !is_active_effort_name(level)
     {
         return Err(info.reject(
@@ -347,7 +449,7 @@ pub(crate) fn resolve(
         ));
     }
     // Turning thinking on can supply a catalog default, not a caller preference.
-    let requested_level = matches!(options.effort, Some(Effort::Exact(_)));
+    let requested_level = matches!(options.effort, Some(ThinkingEffort::Exact(_)));
     info.select_thinking(&mut options, required)?;
     if let Some(choice) = &options.effort {
         options.effort = Some(info.select_effort(choice, requested_level)?);

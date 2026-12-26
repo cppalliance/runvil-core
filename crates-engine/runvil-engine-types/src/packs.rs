@@ -1,14 +1,12 @@
-//! The Pack identity vocabulary: [`PackId`], the
-//! reserved ids ([`PackId::is_reserved`]), [`PackRef`], one entry of a
-//! prompt's `uses:` list, and [`Prelude`], the Lua source a declared Pack
-//! hands the Engine.
+//! Reserved Pack IDs, prompt declarations ([`PackRef`]), and the code
+//! a declared Pack gives the Engine ([`Prelude`]).
 //!
 //! A Pack has a fully qualified name such as `runvil/web`, and its
 //! [`PackId`] is that name's second segment, `web`. Every tool it offers
 //! sits under that id, such as `web/fetch`. The Engine knows Packs by
 //! identity alone: a prompt declares them under `uses:`, each entry a
 //! [`PackRef`], which makes each one required and runs its prelude, and a
-//! tool names its Pack through its [`ToolId`](crate::tools::ToolId) prefix. Which Packs a run
+//! tool names its Pack through its [`ToolId`](runvil_types::ToolId) prefix. Which Packs a run
 //! holds, and so which tools its catalog offers, is the caller's choice.
 //! The Plugin contract - the `PackInfo`, the `Pack` trait, and the
 //! registry a Plugin inserts its Packs into - is in `runvil-plugin`, and
@@ -17,11 +15,11 @@
 use std::any::Any;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
-use std::str::FromStr;
 use std::sync::Arc;
 
-use crate::error::Error;
-use crate::names::{GlobalName, make_invalid_id_error};
+use runvil_types::PackId;
+
+use crate::names::GlobalName;
 
 /// The Pack ids the Engine holds tools under itself, which no Pack of any
 /// vendor may take: `adhoc`, which holds a section's own tools, `dynamic`,
@@ -31,107 +29,12 @@ use crate::names::{GlobalName, make_invalid_id_error};
 /// They are strings because a [`PackId`] cannot be built in a const.
 const RESERVED_PACK_IDS: &[&str] = &["adhoc", "dynamic", "engine"];
 
-/// A Pack's id: one segment, the second segment of the Pack's fully
-/// qualified name, such as `web` for `runvil/web`.
-///
-/// A Pack's id is the first segment of every tool id it contributes:
-/// `web` contributes `web/fetch`. A run holds at most one Pack with a
-/// given id, so within a run the id names that Pack. A `@` version
-/// marker in the id is a parse error.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub struct PackId(pub(crate) Box<str>);
-
-impl PackId {
-    /// Parses a Pack identity, requiring exactly one segment.
-    ///
-    /// # Errors
-    /// Returns an [`InvalidValue`](crate::error::ErrorCode::InvalidValue)
-    /// error when the id has more than one segment, is empty or has an empty
-    /// segment, a segment contains a control byte, or a segment contains any
-    /// other character than a lowercase ASCII letter, a digit, `-`, `_`, or
-    /// `.`.
-    pub fn parse(name: &str) -> Result<PackId, Error> {
-        PackId::validate(name)
-            // lint-allow(flattened-error): validate returns &'static str with no source chain
-            .map_err(|reason| make_invalid_id_error(format!("invalid Pack id: {reason}"), name))
-    }
-
-    /// Parses `name` as [`PackId::parse`] does, but returns only the reason
-    /// it is invalid.
-    fn validate(name: &str) -> Result<PackId, &'static str> {
-        let name = GlobalName::validate(name)?;
-        let [segment] = name.segments() else {
-            return Err("a Pack id is one segment, such as `web`, with no '/'");
-        };
-        Ok(PackId(segment.as_str().into()))
-    }
-
-    /// Builds an identity from one segment of an already validated name.
-    ///
-    /// The segment came from a name that passed validation, so it is already
-    /// a valid Pack id.
-    pub(crate) fn from_segment(segment: &str) -> PackId {
-        PackId(segment.into())
-    }
-
-    /// Returns whether this id is reserved, such as `adhoc`: the Engine
-    /// holds the tools under it itself, so no Pack may take it.
-    #[must_use]
-    pub fn is_reserved(&self) -> bool {
-        RESERVED_PACK_IDS.contains(&&*self.0)
-    }
-}
-
-impl FromStr for PackId {
-    type Err = Error;
-
-    fn from_str(name: &str) -> Result<PackId, Error> {
-        PackId::parse(name)
-    }
-}
-
-impl std::fmt::Display for PackId {
-    /// The one-segment string form, such as `web`.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl serde::Serialize for PackId {
-    /// Serializes the id as its one-segment string.
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for PackId {
-    /// Deserializes the id from its one-segment string and validates it
-    /// the same way `PackId::parse` does. An invalid string, or any value
-    /// that is not a string, such as a map or a number, fails
-    /// deserialization with a message naming the one-segment form.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(PackIdVisitor)
-    }
-}
-
-/// Deserializes a [`PackId`] from a string alone. It asks for any value,
-/// not a string, because YAML would otherwise read a scalar such as `42` or
-/// `true` as its text.
-struct PackIdVisitor;
-
-impl serde::de::Visitor<'_> for PackIdVisitor {
-    type Value = PackId;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a Pack id, such as `web`")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<PackId, E> {
-        PackId::validate(text)
-            // lint-allow(flattened-error): serde de::Error::custom takes a Display message
-            .map_err(|reason| E::custom(format!("invalid Pack id `{text}`: {reason}")))
-    }
+/// Returns whether the Engine reserves this ID for section tools,
+/// discovery tools, or built-in help. A Pack from any vendor must use
+/// a different ID.
+#[must_use]
+pub fn is_reserved(id: &PackId) -> bool {
+    RESERVED_PACK_IDS.contains(&id.as_str())
 }
 
 /// The vendor a bare `uses:` entry means.
@@ -167,24 +70,6 @@ impl PackRef {
     pub fn id(&self) -> &PackId {
         &self.id
     }
-
-    /// Parses one entry: one or two valid segments.
-    fn parse(text: &str) -> Result<PackRef, &'static str> {
-        let name = GlobalName::validate(text)?;
-        let (vendor, id) = match name.segments() {
-            [id] => (RUNVIL_VENDOR, id),
-            [vendor, id] => (vendor.as_str(), id),
-            _ => {
-                return Err(
-                    "a uses entry is a Pack id, such as `web`, or vendor/name, such as `acme/web`",
-                );
-            }
-        };
-        Ok(PackRef {
-            vendor: vendor.to_owned(),
-            id: PackId::from_segment(id),
-        })
-    }
 }
 
 impl<'de> serde::Deserialize<'de> for PackRef {
@@ -196,8 +81,7 @@ impl<'de> serde::Deserialize<'de> for PackRef {
     }
 }
 
-/// Deserializes a [`PackRef`] from a string alone, asking for any value
-/// for the reason [`PackIdVisitor`] does.
+/// Ask for any value so YAML cannot turn a number or boolean into text.
 struct PackRefVisitor;
 
 impl serde::de::Visitor<'_> for PackRefVisitor {
@@ -208,9 +92,21 @@ impl serde::de::Visitor<'_> for PackRefVisitor {
     }
 
     fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<PackRef, E> {
-        PackRef::parse(text)
-            // lint-allow(flattened-error): serde de::Error::custom takes a Display message
-            .map_err(|reason| E::custom(format!("invalid uses entry `{text}`: {reason}")))
+        let invalid = |reason: &str| E::custom(format!("invalid uses entry `{text}`: {reason}"));
+        let name = GlobalName::validate(text).map_err(invalid)?;
+        let (vendor, id) = match name.segments() {
+            [id] => (RUNVIL_VENDOR, id),
+            [vendor, id] => (vendor.as_str(), id),
+            _ => {
+                return Err(invalid(
+                    "a uses entry is a Pack id, such as `web`, or vendor/name, such as `acme/web`",
+                ));
+            }
+        };
+        Ok(PackRef {
+            vendor: vendor.to_owned(),
+            id: PackId::parse(id).map_err(E::custom)?,
+        })
     }
 }
 
@@ -322,66 +218,27 @@ pub mod detail {
 
 #[cfg(test)]
 mod tests {
-    //! Tests for the Pack identity vocabulary.
+    use runvil_types::{PackId, ToolId};
 
-    use super::{PackId, RESERVED_PACK_IDS};
-    use crate::test_support::assert_wire;
-    use crate::tools::ToolId;
-
-    const SEGMENT_COUNT: &str =
-        "invalid Pack id: a Pack id is one segment, such as `web`, with no '/'";
-    const EMPTY: &str = "invalid Pack id: segments must not be empty";
-    const CONTROL: &str = "invalid Pack id: segments must not contain a control character";
-    const CHARSET: &str =
-        "invalid Pack id: segments may contain only lowercase ASCII letters, digits, '-', '_', '.'";
-
-    const INVALID_PACK_IDS: &[(&str, &str)] = &[
-        ("runvil/web", SEGMENT_COUNT),
-        ("web/fetch", SEGMENT_COUNT),
-        ("", EMPTY),
-        ("Web", CHARSET),
-        ("web@2", CHARSET),
-        ("w\u{e9}b", CHARSET),
-        ("we\tb", CONTROL),
-    ];
+    use super::{PackRef, RESERVED_PACK_IDS, is_reserved};
 
     #[test]
-    fn pack_id_parses_one_segment_and_rejects_invalid_inputs() {
-        let id = PackId::parse("web").expect("one segment parses");
-        assert_eq!(id.to_string(), "web");
-        assert_eq!("web".parse::<PackId>().expect("one segment parses"), id);
-
-        for &(raw, expected_message) in INVALID_PACK_IDS {
-            let error = PackId::parse(raw).expect_err("invalid Pack id");
-            assert_eq!(error.to_string(), expected_message, "{raw:?}");
-            assert_eq!(
-                raw.parse::<PackId>()
-                    .expect_err("FromStr agrees with parse"),
-                error,
-                "{raw:?}"
+    fn pack_references_accept_only_a_bare_id_or_vendor_and_id() {
+        for (text, vendor) in [
+            ("web", "runvil"),
+            ("runvil/web", "runvil"),
+            ("acme/web", "acme"),
+        ] {
+            let entry: PackRef = serde_json::from_value(serde_json::json!(text)).unwrap();
+            assert_eq!(entry.vendor(), vendor);
+            assert_eq!(entry.id(), &PackId::parse("web").unwrap());
+        }
+        for text in ["", "web/", "/web", "acme/Web", "Acme/web", "acme/web/fetch"] {
+            assert!(
+                serde_json::from_value::<PackRef>(serde_json::json!(text)).is_err(),
+                "{text}"
             );
         }
-    }
-
-    #[test]
-    fn pack_id_contains_exactly_the_tools_whose_first_segment_it_is() {
-        let web = PackId::parse("web").expect("a static valid id");
-        let fetch = ToolId::parse("web/fetch").expect("a static valid id");
-        assert!(web.contains(&fetch));
-        let deep = ToolId::parse("web/fetch/raw").expect("a static valid id");
-        assert!(
-            web.contains(&deep),
-            "every segment past the first is the Pack's own"
-        );
-        let stray = ToolId::parse("other/web").expect("a static valid id");
-        assert!(
-            !web.contains(&stray),
-            "only the first segment names the Pack"
-        );
-        // Containment is by identity, not by prefix text: a Pack whose name
-        // merely extends this one is not contained.
-        let extended = ToolId::parse("web2/fetch").expect("a static valid id");
-        assert!(!web.contains(&extended));
     }
 
     #[test]
@@ -389,26 +246,16 @@ mod tests {
         assert_eq!(RESERVED_PACK_IDS, ["adhoc", "dynamic", "engine"]);
         for reserved in RESERVED_PACK_IDS {
             let id = PackId::parse(reserved).expect("a reserved id is a valid Pack id");
-            assert!(id.is_reserved(), "{reserved}");
+            assert!(is_reserved(&id), "{reserved}");
         }
         let search = ToolId::parse("dynamic/search").expect("a static valid id");
         assert!(
-            search.pack().is_reserved(),
+            is_reserved(&search.pack()),
             "a tool's Pack id is reserved as a parsed one is"
         );
         for free in ["web", "subagents", "adhoc2", "dynamics", "dyn", "x-adhoc"] {
             let id = PackId::parse(free).expect("a static valid id");
-            assert!(!id.is_reserved(), "{free} is not reserved");
+            assert!(!is_reserved(&id), "{free} is not reserved");
         }
-    }
-
-    #[test]
-    fn pack_id_serializes_as_its_string_form() {
-        let id = PackId::parse("user-input").expect("a static valid id");
-        assert_wire(&id, "\"user-input\"");
-        assert!(
-            serde_json::from_str::<PackId>("\"runvil/user-input\"").is_err(),
-            "a 2-segment string is never a Pack id"
-        );
     }
 }

@@ -31,13 +31,13 @@ mod subst;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 // The crate root is the one path to this crate's items; the
 // `execute` module stays private and every item that remains public inside it
 // is re-exported here, so the `runvil-engine` facade names
 // `runvil_runtime::X`, not a module path.
 pub use crate::execute::{
-    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Round, Run, RunLimits, RunParams,
-    Step, ToolCallOrigin, ToolCaller, VfsAsker, VfsReceipt,
+    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, RunLimits, RunParams, Step,
+    ToolCallOrigin, VfsAsker, VfsReceipt,
 };

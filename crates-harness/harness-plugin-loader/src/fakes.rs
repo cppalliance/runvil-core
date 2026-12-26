@@ -17,12 +17,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::Duration;
 
-pub(crate) use runvil_plugin::ToolInfo;
 use runvil_plugin::testing::TestCall;
-use runvil_plugin::{
-    BoxFuture, Error, Pack, PackRegistry, ToolContext, ToolFiles, ToolId, ToolOutput, VfsError,
-    VfsOp, VfsOutcome,
-};
+use runvil_plugin::{Pack, PackRegistry, ToolContext, ToolFiles, VfsError, VfsOp, VfsOutcome};
 pub(crate) use runvil_plugin_sys::{
     PluginEntry, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FILE, RV_ERR_MISUSE, RV_ERR_REFUSED,
     RV_ERR_UNSUPPORTED, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
@@ -36,6 +32,7 @@ pub(crate) use runvil_plugin_sys::{
     RvPackRenderArgs, RvPluginInfo, RvResultKind, RvRunBeginArgs, RvStatus, RvStr, RvToolCallArgs,
     RvToolInfo, RvToolResult, RvVerb, RvWaker,
 };
+use runvil_types::{BoxFuture, Error, ToolDescriptor, ToolId, ToolOutput};
 use serde_json::Value;
 pub(crate) use serde_json::json;
 
@@ -400,7 +397,7 @@ pub(crate) fn failure(entry: PluginEntry) -> Error {
 pub(crate) fn reason(failure: &Error) -> Option<&str> {
     failure
         .facts
-        .get(&runvil_plugin::ErrorFact::Reason)?
+        .get(&runvil_types::ErrorFact::Reason)?
         .as_str()
 }
 
@@ -911,8 +908,8 @@ pub(crate) fn add_tool_str(call: *mut RvCall, json: &str) -> RvStatus {
     add_tool_info(call, &tool_info_json(json))
 }
 
-pub(crate) fn add_tool_data(call: *mut RvCall, tool: &ToolInfo) -> RvStatus {
-    let encoded = serde_json::to_string(tool).expect("fake ToolInfo serializes");
+pub(crate) fn add_tool_data(call: *mut RvCall, tool: &ToolDescriptor) -> RvStatus {
+    let encoded = serde_json::to_string(tool).expect("fake tool descriptor serializes");
     add_tool_str(call, &encoded)
 }
 
@@ -1138,7 +1135,7 @@ pub(crate) fn bad_tool_info_cases() -> Vec<(&'static str, FakeToolInfo, &'static
     ]
 }
 
-pub(crate) fn offered_tools(call: *mut RvCall) -> Vec<ToolInfo> {
+pub(crate) fn offered_tools(call: *mut RvCall) -> Vec<ToolDescriptor> {
     let args = render_args(call);
     if args.offered_len == 0 {
         return Vec::new();
@@ -1150,13 +1147,13 @@ pub(crate) fn offered_tools(call: *mut RvCall) -> Vec<ToolInfo> {
         .map(|info| {
             assert_eq!(info.size, size_u32::<RvToolInfo>());
             assert_eq!(info.reserved, 0);
-            serde_json::from_str::<ToolInfo>(&text(info.json))
+            serde_json::from_str::<ToolDescriptor>(&text(info.json))
                 .expect("the loader lends valid ToolInfo JSON")
         })
         .collect()
 }
 
-pub(crate) fn list_as_offered(call: *mut RvCall, tool: &ToolInfo) -> RvStatus {
+pub(crate) fn list_as_offered(call: *mut RvCall, tool: &ToolDescriptor) -> RvStatus {
     add_tool_data(call, tool)
 }
 

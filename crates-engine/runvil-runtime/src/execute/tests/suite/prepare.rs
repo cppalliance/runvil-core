@@ -8,12 +8,13 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::event::Event;
-use runvil_engine_types::models::{ModelId, ModelInfo, ModelRole, ThinkingMode};
 use runvil_prompt::Prompt;
 use runvil_prompt::test_support::parse_ok;
-use runvil_types::{InferenceResponse, ModelBinding, Temperature};
+use runvil_types::{
+    ErrorCode, InferenceResponse, ModelBinding, ModelDescriptor, ModelId, ModelRole,
+    SamplingTemperature, ThinkingSupport,
+};
 use runvil_vfs::VfsRef;
 
 use crate::execute::context::ChainState;
@@ -68,8 +69,8 @@ fn two_runs_over_one_handle_have_separate_stores() {
 }
 
 /// The model `name` with the given context window and thinking capability.
-fn model_named(name: &str, context: u32, thinking: ThinkingMode) -> ModelInfo {
-    ModelInfo::new(
+fn model_named(name: &str, context: u32, thinking: ThinkingSupport) -> ModelDescriptor {
+    ModelDescriptor::new(
         ModelId::new("test", name).expect("the id is valid"),
         "A model for the prepare tests",
         NonZeroU32::new(context).expect("the context window is non-zero"),
@@ -79,19 +80,19 @@ fn model_named(name: &str, context: u32, thinking: ThinkingMode) -> ModelInfo {
 
 /// The one current model the caller chose, with the given context window
 /// and thinking capability.
-fn current_model(context: u32, thinking: ThinkingMode) -> ModelInfo {
+fn current_model(context: u32, thinking: ThinkingSupport) -> ModelDescriptor {
     model_named("current", context, thinking)
 }
 
 /// The caller's role map holding `entries`.
 fn role_map(
-    entries: impl IntoIterator<Item = (ModelRole, ModelInfo)>,
-) -> BTreeMap<ModelRole, ModelInfo> {
+    entries: impl IntoIterator<Item = (ModelRole, ModelDescriptor)>,
+) -> BTreeMap<ModelRole, ModelDescriptor> {
     entries.into_iter().collect()
 }
 
 /// A scenario over `source` run under the one current model `model`.
-fn under_model(source: &str, model: ModelInfo) -> Scenario {
+fn under_model(source: &str, model: ModelDescriptor) -> Scenario {
     Scenario::new(source).current_model(model)
 }
 
@@ -130,7 +131,7 @@ fn refusal(scenario: Scenario) -> String {
 
 #[test]
 fn a_one_model_map_gives_all_five_roles_that_model() {
-    let model = model_named("only", 32_000, ThinkingMode::Switchable);
+    let model = model_named("only", 32_000, ThinkingSupport::Switchable);
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
         test_params().with_models(role_map([(ModelRole::Default, model.clone())])),
@@ -150,8 +151,8 @@ fn a_one_model_map_gives_all_five_roles_that_model() {
 
 #[test]
 fn a_map_with_a_strong_entry_gives_strong_that_model_and_the_other_roles_the_default() {
-    let default = model_named("default-model", 32_000, ThinkingMode::Switchable);
-    let strong = model_named("strong-model", 200_000, ThinkingMode::Always);
+    let default = model_named("default-model", 32_000, ThinkingSupport::Switchable);
+    let strong = model_named("strong-model", 200_000, ThinkingSupport::Always);
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
         test_params().with_models(role_map([
@@ -180,7 +181,7 @@ fn a_map_with_a_strong_entry_gives_strong_that_model_and_the_other_roles_the_def
 fn a_context_minimum_above_the_filling_models_refuses_the_run_naming_that_role() {
     let notice = refusal(
         declaring("models: { strong: { min_context: 200000 } }", "return 'x'")
-            .current_model(current_model(32_000, ThinkingMode::Switchable)),
+            .current_model(current_model(32_000, ThinkingSupport::Switchable)),
     );
     assert_eq!(
         notice,
@@ -189,7 +190,7 @@ fn a_context_minimum_above_the_filling_models_refuses_the_run_naming_that_role()
          the model filling it provides 32000"
     );
 
-    let unannotated = ModelInfo::new(
+    let unannotated = ModelDescriptor::new(
         ModelId::new("test", "stock").expect("a valid model id"),
         "An unannotated model",
         None,
@@ -209,8 +210,8 @@ fn a_context_minimum_above_the_filling_models_refuses_the_run_naming_that_role()
 
 #[test]
 fn a_thinking_requirement_the_filling_model_fails_refuses_the_run_in_role_order() {
-    let never = model_named("never", 32_000, ThinkingMode::Never);
-    let always = model_named("always", 32_000, ThinkingMode::Always);
+    let never = model_named("never", 32_000, ThinkingSupport::Never);
+    let always = model_named("always", 32_000, ThinkingSupport::Always);
     let notice = refusal(
         declaring(
             "models: { strong: { thinking: true }, small: { thinking: false } }",
@@ -228,7 +229,7 @@ fn a_thinking_requirement_the_filling_model_fails_refuses_the_run_in_role_order(
          the thinking capability of the model filling it is Always"
     );
 
-    let unannotated = ModelInfo::new(
+    let unannotated = ModelDescriptor::new(
         ModelId::new("test", "stock").expect("a valid model id"),
         "An unannotated model",
         None,
@@ -261,7 +262,7 @@ fn a_role_binding_carries_the_description_of_the_model_that_fills_it() {
         &prompt,
         test_params().with_models(role_map([(
             ModelRole::Default,
-            current_model(32_000, ThinkingMode::Never),
+            current_model(32_000, ThinkingSupport::Never),
         )])),
     );
     assert_eq!(state.refusal(), None);
@@ -282,7 +283,7 @@ fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
         models.use('fast')
         return first .. '|' .. models.infer('two')",
     )
-    .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
+    .current_model(model_named("model-a", 32_000, ThinkingSupport::Switchable))
     .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "a|b");
@@ -294,14 +295,14 @@ fn thinking_true_on_strong_turns_thinking_on_for_strong_rounds_only() {
         .collect();
     assert_eq!(
         thinking,
-        [Some(runvil_types::Thinking::Enabled), None],
+        [Some(runvil_types::ThinkingRequest::Enabled), None],
         "the strong round asks for thinking and the fast round does not"
     );
 }
 
 #[test]
 fn a_non_empty_map_without_a_default_entry_leaves_the_roles_empty_and_refuses_the_run() {
-    let strong = model_named("strong-model", 200_000, ThinkingMode::Switchable);
+    let strong = model_named("strong-model", 200_000, ThinkingSupport::Switchable);
     let state = state_of(
         &parse_ok(DECLARES_NOTHING),
         test_params().with_models(role_map([(ModelRole::Strong, strong.clone())])),
@@ -351,7 +352,7 @@ fn a_prompt_with_no_models_block_runs_on_the_default_role_and_can_pick_another()
         models.use('strong')
         return first .. '|' .. models.infer('two')",
     )
-    .current_model(model_named("only", 32_000, ThinkingMode::Switchable))
+    .current_model(model_named("only", 32_000, ThinkingSupport::Switchable))
     .chat(&scripted)
     .run();
     assert_eq!(trace.text(), "a|b");
@@ -369,10 +370,10 @@ fn a_use_of_each_role_runs_its_round_on_the_model_that_fills_the_role() {
         models.use('fast')
         return strong .. '|' .. models.infer('two')",
     )
-    .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
+    .current_model(model_named("model-a", 32_000, ThinkingSupport::Switchable))
     .role_model(
         ModelRole::Strong,
-        model_named("model-b", 32_000, ThinkingMode::Switchable),
+        model_named("model-b", 32_000, ThinkingSupport::Switchable),
     )
     .chat(&scripted)
     .run();
@@ -390,10 +391,10 @@ fn a_strong_round_attributes_its_request_and_its_events_to_the_strong_model() {
         models.use('strong')
         return models.infer('ping')",
     )
-    .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
+    .current_model(model_named("model-a", 32_000, ThinkingSupport::Switchable))
     .role_model(
         ModelRole::Strong,
-        model_named("model-b", 32_000, ThinkingMode::Switchable),
+        model_named("model-b", 32_000, ThinkingSupport::Switchable),
     )
     .chat_with(move |effect| {
         let Effect::Chat { binding, .. } = effect else {
@@ -428,10 +429,10 @@ fn a_strong_round_attributes_its_request_and_its_events_to_the_strong_model() {
 /// A scenario over `lua`, with `default` on model A and `strong` on model B.
 fn two_role_scenario(lua: &str) -> Scenario {
     declaring("", lua)
-        .current_model(model_named("model-a", 32_000, ThinkingMode::Switchable))
+        .current_model(model_named("model-a", 32_000, ThinkingSupport::Switchable))
         .role_model(
             ModelRole::Strong,
-            model_named("model-b", 32_000, ThinkingMode::Switchable),
+            model_named("model-b", 32_000, ThinkingSupport::Switchable),
         )
 }
 
@@ -473,7 +474,7 @@ fn models_use_of_a_handle_applies_its_options_on_top_of_the_handles_model() {
         scripted.requests()[0]
             .options
             .temperature
-            .map(Temperature::get),
+            .map(SamplingTemperature::get),
         Some(0.2),
         "the temperature applies on top of the handle's own binding"
     );

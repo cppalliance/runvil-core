@@ -10,22 +10,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use runvil::harness::{
-    EventSink, InferenceBroker, Record, RunId, RunMeta, RunRecorder, StopAt, Timer,
-};
-use runvil::metrics::{CallMetrics, ClientTiming};
-use runvil::model::{
-    Block, BlockKind, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId,
-    ModelInfo, ProviderData, Role, StopReason, ThinkingMode, ToolCall,
-};
-use runvil::packs::PackId;
+use runvil::harness::{Record, RunId, RunMeta, RunRecorder, StopAt, Timer};
 use runvil::plugin::{Pack, PackInfo, PackRegistry, RenderContext, ToolContext};
 use runvil::vfs::{Op, Origin, Policy, Verdict, VfsOp, VfsPath, VfsRef};
-use runvil::{
-    BoxFuture, Error, ErrorCode, Harness, Host, PromptFinder, RunControl, RunReport, RunSetup,
-    Timestamp, ToolId, ToolInfo, ToolOutput,
-};
+use runvil::{Harness, Host, PromptFinder, RunControl, RunReport, RunSetup};
 use runvil_journal::{Journal, Launch, Session};
+use runvil_types::{
+    BlockContent, BoxFuture, ClientTimings, Error, ErrorCode, InferenceBroker, InferenceMetrics,
+    InferenceRequest, InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole,
+    ModelCatalog, ModelDescriptor, ModelId, PackId, ProviderReplayData, StreamEventSink,
+    ThinkingSupport, Timestamp, ToolCall, ToolDescriptor, ToolId, ToolOutput,
+};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -148,6 +143,7 @@ pub(crate) enum Reply {
     Held(&'static str),
     Read,
     ReadTwice,
+    MixedReads,
     QuietTwice,
     Write,
     Fail,
@@ -552,11 +548,11 @@ impl Script {
         let window = NonZeroU32::new(131_072).unwrap();
         let catalog = (!models.is_empty()).then(|| {
             let models = models.iter().map(|model| {
-                ModelInfo::new(
+                ModelDescriptor::new(
                     ModelId::new("test", *model).unwrap(),
                     "stub",
                     window,
-                    ThinkingMode::Never,
+                    ThinkingSupport::Never,
                 )
             });
             ModelCatalog::new(models).unwrap()
@@ -604,7 +600,7 @@ impl InferenceBroker for Script {
     fn infer(
         &self,
         request: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         self.bound
             .lock()
@@ -641,21 +637,29 @@ impl InferenceBroker for Script {
             }
             match reply {
                 Some(Reply::Text(text) | Reply::Held(text)) => {
-                    let metrics = CallMetrics::new().with_client(Some(ClientTiming::new(AWKWARD)));
+                    let metrics =
+                        InferenceMetrics::new().with_client(Some(ClientTimings::new(AWKWARD)));
                     let output = Message::new(
-                        Role::Assistant,
+                        MessageRole::Assistant,
                         vec![
-                            Block::new(BlockKind::Reasoning {
+                            MessageBlock::new(BlockContent::Reasoning {
                                 text: Some("Thinking it over.".into()),
                             }),
-                            Block::text(text),
+                            MessageBlock::text(text),
                         ],
                     );
-                    InferenceResponse::new(MODEL, vec![output], StopReason::Stop)
+                    InferenceResponse::new(MODEL, vec![output], InferenceStopReason::Stop)
                         .map(|response| response.with_metrics(metrics))
                 }
                 Some(Reply::Read) => calls(&tool, &["call-1"]),
                 Some(Reply::ReadTwice) => calls(&tool, &["call-1", "call-2"]),
+                Some(Reply::MixedReads) => InferenceResponse::tool_calls(
+                    MODEL,
+                    vec![
+                        ToolCall::from_parts("read-ok", &tool, json!({}))?,
+                        ToolCall::from_parts("read-failed", &tool, json!({"fail": true}))?,
+                    ],
+                ),
                 Some(Reply::QuietTwice) => quiet(&tool, &["call-1", "call-2"]),
                 Some(Reply::Write) => writes(&tool, &["call-1"]),
                 Some(Reply::Stuck) => pending().await,
@@ -670,21 +674,21 @@ impl InferenceBroker for Script {
 }
 
 struct Desk {
-    read: ToolInfo,
+    read: ToolDescriptor,
     reads: Arc<AtomicUsize>,
     script: Arc<Script>,
 }
 
 impl Pack for Desk {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         Vec::from([self.read.clone()])
     }
 
     fn render<'a>(
         &'a self,
         _cx: RenderContext<'a>,
-        offered: Vec<ToolInfo>,
-    ) -> BoxFuture<'a, Result<Vec<ToolInfo>, Error>> {
+        offered: Vec<ToolDescriptor>,
+    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
         self.script.renders.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(offered) })
     }
@@ -695,6 +699,9 @@ impl Pack for Desk {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
         let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if args["fail"] == true {
+            return Box::pin(async { Err(Error::unavailable()) });
+        }
         let requests = if args["scan"] == true {
             SCAN
         } else {
@@ -728,14 +735,14 @@ impl Pack for Desk {
 }
 
 struct Keep {
-    hold: ToolInfo,
-    wait: ToolInfo,
-    burst: ToolInfo,
+    hold: ToolDescriptor,
+    wait: ToolDescriptor,
+    burst: ToolDescriptor,
     script: Arc<Script>,
 }
 
 impl Pack for Keep {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         Vec::from([self.hold.clone(), self.wait.clone(), self.burst.clone()])
     }
 
@@ -949,7 +956,7 @@ fn with_args(tool: &str, ids: &[&str], args: &Value) -> Result<InferenceResponse
         .iter()
         .map(|id| {
             ToolCall::from_parts(*id, tool, args.clone()).map(|call| {
-                Block::tool_call(call).with_replay(ProviderData {
+                MessageBlock::tool_call(call).with_replay(ProviderReplayData {
                     provider: "gemini".into(),
                     format: "thought_signature.v1".into(),
                     payload: json!(format!("signature-{id}")),
@@ -959,8 +966,8 @@ fn with_args(tool: &str, ids: &[&str], args: &Value) -> Result<InferenceResponse
         .collect::<Result<Vec<_>, _>>()?;
     InferenceResponse::new(
         MODEL,
-        vec![Message::new(Role::Assistant, blocks)],
-        StopReason::ToolCalls,
+        vec![Message::new(MessageRole::Assistant, blocks)],
+        InferenceStopReason::ToolCalls,
     )
 }
 

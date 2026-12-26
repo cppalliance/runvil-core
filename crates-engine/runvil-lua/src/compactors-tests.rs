@@ -4,9 +4,10 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use runvil_engine_types::error::{ErrorCode, ErrorFact};
-use runvil_engine_types::metrics::Usage;
-use runvil_types::{Block, Message, ModelId, ModelInfo, ProviderData, Role, ToolCall};
+use runvil_types::{
+    ErrorCode, ErrorFact, Message, MessageBlock, MessageRole, ModelDescriptor, ModelId,
+    ProviderReplayData, TokenUsage, ToolCall,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -86,7 +87,7 @@ fn plan_compaction_keeps_system_and_last_two_user_turns_and_summarizes_earlier_t
     );
     let compacted = plan.into_records("condensed");
     let summary_expected = MessageRecord {
-        role: Role::User,
+        role: MessageRole::User,
         content: MessageContent::Text("Summary of the earlier conversation: condensed".to_owned()),
         tool_calls: Vec::new(),
         tool_call_id: None,
@@ -241,7 +242,7 @@ fn window(tokens: u32) -> NonZeroU32 {
 
 /// The reserve for a `context`-token window whose binding sets `max_tokens`.
 fn reserve(context: u32, max_tokens: Option<u32>) -> u32 {
-    let info = ModelInfo::new(
+    let info = ModelDescriptor::new(
         ModelId::new("test", "test").expect("valid id"),
         "test",
         window(context),
@@ -342,8 +343,8 @@ fn next_request(reply_chars: usize, tail_chars: usize) -> Vec<Message> {
     ]
 }
 
-fn usage(prompt: u32, completion: u32, reasoning: Option<u32>) -> Usage {
-    Usage::new(prompt, completion, prompt + completion).with_reasoning_tokens(reasoning)
+fn usage(prompt: u32, completion: u32, reasoning: Option<u32>) -> TokenUsage {
+    TokenUsage::new(prompt, completion, prompt + completion).with_reasoning_tokens(reasoning)
 }
 
 /// Whether `messages` fit `context` with no reserve beside `anchor`.
@@ -534,14 +535,20 @@ fn precheck_counts_tool_call_arguments_and_part_text() {
     // its arguments onto the wire; the estimate must count them.
     let call = ToolCall::from_parts("call_1", "echo", json!({"text":"x".repeat(4096)}))
         .expect("valid call");
-    let calls = vec![Message::new(Role::Assistant, vec![Block::tool_call(call)])];
+    let calls = vec![Message::new(
+        MessageRole::Assistant,
+        vec![MessageBlock::tool_call(call)],
+    )];
     let reason =
         precheck(&calls, context, None).expect_err("tool-call arguments count toward the estimate");
     assert_eq!(reason, OverflowReason::Precheck);
     // A multimodal parts array contributes its text parts.
     let parts = vec![Message::new(
-        Role::User,
-        vec![Block::text("x".repeat(4096)), Block::text("more")],
+        MessageRole::User,
+        vec![
+            MessageBlock::text("x".repeat(4096)),
+            MessageBlock::text("more"),
+        ],
     )];
     let reason = precheck(&parts, context, None).expect_err("part text counts toward the estimate");
     assert_eq!(reason, OverflowReason::Precheck);
@@ -551,12 +558,14 @@ fn precheck_counts_tool_call_arguments_and_part_text() {
 fn usage_requires_the_complete_ordered_reply_including_its_replay_data() {
     let first = Message::assistant("checking");
     let second = Message::new(
-        Role::Assistant,
-        vec![Block::text("x".repeat(4096)).with_replay(ProviderData {
-            provider: "test".into(),
-            format: "item.v1".into(),
-            payload: json!("private"),
-        })],
+        MessageRole::Assistant,
+        vec![
+            MessageBlock::text("x".repeat(4096)).with_replay(ProviderReplayData {
+                provider: "test".into(),
+                format: "item.v1".into(),
+                payload: json!("private"),
+            }),
+        ],
     );
     let reply = vec![first, second];
     let anchor = UsageAnchor::new(sent_request(), &reply, &usage(10, 5, None));

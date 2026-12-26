@@ -5,11 +5,11 @@ use std::ffi::c_void;
 use std::fmt;
 use std::sync::Arc;
 
-use runvil_plugin::{Error, ErrorCode};
 use runvil_plugin_sys::{
     RV_HOST_ATTACH, RV_HOST_DETACH, RV_OK, RV_RUN_BEGIN, RV_RUN_END, RvAttachArgs, RvCall,
     RvRunBeginArgs, RvStatus, RvVerb,
 };
+use runvil_types::{Error, ErrorCode};
 
 use crate::plugin::{HostResources, Plugin, new_call};
 use crate::session::{self, Session, size_field};

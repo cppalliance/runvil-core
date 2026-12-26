@@ -6,8 +6,8 @@
 //! no `reply` global or automatic result handoff crosses a section
 //! boundary.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_prompt::test_support::{PromptSource, one_section, prompt};
+use runvil_types::ErrorCode;
 
 use crate::test_support::at_line;
 use crate::test_support::scenario::Scenario;

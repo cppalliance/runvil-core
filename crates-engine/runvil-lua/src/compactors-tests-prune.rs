@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use runvil_types::{ModelBinding, ModelId, ModelInvocation};
+use runvil_types::{ModelBinding, ModelBindingOptions, ModelId};
 use serde_json::json;
 
 use super::super::{
@@ -33,7 +33,7 @@ fn only_estimated_reserves_are_clamped() {
             "default",
             "test",
             ModelId::new("test", "test").expect("valid id"),
-            ModelInvocation::new().with_max_tokens(cap.map(window)),
+            ModelBindingOptions::new().with_max_tokens(cap.map(window)),
             window(context),
         )
         .with_max_output(max_output.map(window));
@@ -51,7 +51,7 @@ fn compaction_budget_classifies_small_and_large_window_tiers() {
         "small",
         "16k local model",
         ModelId::new("test", "qwen3-16k").expect("valid id"),
-        ModelInvocation::new(),
+        ModelBindingOptions::new(),
         window(16_384),
     )
     .with_max_output(window(4_096));
@@ -124,7 +124,7 @@ fn elide_completed_tool_args_replaces_large_leaves_and_preserves_path_keys_and_r
 
 #[test]
 fn signed_output_and_its_results_compact_as_one_unit() {
-    use runvil_types::{Block, InferenceResponse, Message, Role, ToolCall};
+    use runvil_types::{InferenceResponse, Message, MessageBlock, MessageRole, ToolCall};
     let turn: InferenceResponse = serde_json::from_str(include_str!(
         "../../../crates/runvil-types/tests/fixtures/signed-turn.json"
     ))
@@ -132,7 +132,7 @@ fn signed_output_and_its_results_compact_as_one_unit() {
     let args = json!({"body":"x".repeat(ELIDE_ARG_MIN_BYTES + 1)});
     let call = ToolCall::from_parts("toolu_7", "read_file", args.clone()).expect("valid call");
     let mut signed = turn.output()[0].clone();
-    signed.blocks[2] = Block::tool_call(call);
+    signed.blocks[2] = MessageBlock::tool_call(call);
     let result = "y".repeat(CLIP_OUTPUT_MIN_BYTES + 500);
     let mut records = tool_batch("toolu_7", "read_file", args, &result);
     let assistant = Arc::make_mut(&mut records[0]);
@@ -152,7 +152,7 @@ fn signed_output_and_its_results_compact_as_one_unit() {
             Message::tool("toolu_7", result)
         ]
     );
-    assert_eq!(kept[0].role, Role::Assistant);
+    assert_eq!(kept[0].role, MessageRole::Assistant);
     Arc::make_mut(&mut records[1]).meta = Some(json!({"compact":"discard"}));
     assert!(super::super::prune_discard(&records).is_empty());
 }

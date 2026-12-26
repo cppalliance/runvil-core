@@ -7,13 +7,14 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 
-use runvil::harness::{Delta, EventSink, FindTextPrompt, InferenceBroker, InferenceEvent};
-use runvil::model::{
-    BlockIndex, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId, ModelInfo,
-    ThinkingMode,
-};
+use runvil::harness::FindTextPrompt;
 use runvil::plugin::PackRegistry;
-use runvil::{BoxFuture, Error, Harness, Host, RunSetup};
+use runvil::{Harness, Host, RunSetup};
+use runvil_types::{
+    BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, Message, ModelCatalog,
+    ModelDescriptor, ModelId, StreamBlockPosition, StreamDelta, StreamEvent, StreamEventSink,
+    ThinkingSupport,
+};
 
 /// The name every suite Host finds its prompt by.
 const PROMPT: &str = "prompt.md";
@@ -49,11 +50,11 @@ fn harness_on(host: Arc<Host>, setup: RunSetup) -> Harness {
 /// Builds a one-model [`ModelCatalog`] for `id`.
 pub(crate) fn catalog_of(id: ModelId) -> ModelCatalog {
     let window = NonZeroU32::MIN.saturating_add(131_071);
-    let Ok(catalog) = ModelCatalog::new([ModelInfo::new(
+    let Ok(catalog) = ModelCatalog::new([ModelDescriptor::new(
         id,
         "suite model",
         window,
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     )]) else {
         panic!("one model is a valid catalog");
     };
@@ -132,7 +133,7 @@ impl InferenceBroker for SuiteBroker {
     fn infer(
         &self,
         request: InferenceRequest,
-        on_event: Option<EventSink>,
+        on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         self.requested
             .lock()
@@ -155,12 +156,12 @@ impl InferenceBroker for SuiteBroker {
                     for piece in ["You said: ".to_owned(), asked] {
                         reply.push_str(&piece);
                         if let Some(on_event) = &on_event {
-                            on_event(InferenceEvent::BlockDelta {
-                                at: BlockIndex {
+                            on_event(StreamEvent::BlockDelta {
+                                at: StreamBlockPosition {
                                     message: 0,
                                     block: 0,
                                 },
-                                piece: Delta::Text(piece),
+                                piece: StreamDelta::Text(piece),
                             });
                         }
                     }

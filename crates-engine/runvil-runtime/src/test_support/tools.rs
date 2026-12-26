@@ -11,8 +11,7 @@
 
 use std::sync::Arc;
 
-use runvil_engine_types::error::Error;
-use runvil_engine_types::tools::{ToolId, ToolInfo, ToolOutput};
+use runvil_types::{Error, ToolDescriptor, ToolId, ToolOutput};
 
 /// The closure an [`FnTool`] answers its calls with.
 type FnToolHandler = dyn Fn(serde_json::Value) -> Result<ToolOutput, Error> + Send + Sync + 'static;
@@ -108,7 +107,7 @@ impl FnTool {
 
     /// The tool as data: the tool info the Engine binds and advertises,
     /// what a scenario installs in the run's catalog.
-    pub(crate) fn info(&self) -> ToolInfo {
+    pub(crate) fn info(&self) -> ToolDescriptor {
         let info = self
             .id()
             .into_tool_info(&self.description, self.schema.clone())

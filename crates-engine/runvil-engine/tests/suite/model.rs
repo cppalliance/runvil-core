@@ -1,7 +1,6 @@
 //! Describing models and answering their rounds.
 
-use runvil_engine::ErrorCode;
-use runvil_engine::model::{ModelCatalog, ModelId, ThinkingMode};
+use runvil_types::{ErrorCode, ModelCatalog, ModelId, ThinkingSupport};
 
 use super::support::{Reply, Scenario, TestResult, Trace, fail, model, prompt};
 
@@ -14,13 +13,13 @@ fn asking() -> String {
 }
 
 fn run_asking(reply: Reply) -> TestResult<Trace> {
-    let scenario = Scenario::replies([reply]).model(model("fast", 32_000, ThinkingMode::Never)?);
+    let scenario = Scenario::replies([reply]).model(model("fast", 32_000, ThinkingSupport::Never)?);
     scenario.run(&asking())
 }
 
 #[test]
 fn a_failed_model_round_fails_the_run_with_the_rounds_code() -> TestResult {
-    let fast = model("fast", 32_000, ThinkingMode::Never)?;
+    let fast = model("fast", 32_000, ThinkingSupport::Never)?;
     let catalog = ModelCatalog::new([fast])?;
     assert!(catalog.get(&ModelId::new("test", "fast")?).is_some());
 

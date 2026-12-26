@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use runvil_plugin::{Error, ErrorCode, ErrorFact};
+use runvil_types::{Error, ErrorCode, ErrorFact};
 use serde_json::{Value, json};
 
 use super::HostResources;

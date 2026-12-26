@@ -3,8 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use runvil_engine_types::error::{ErrorCode, ErrorFact};
-use runvil_engine_types::models::ModelRole;
+use runvil_types::{ErrorCode, ErrorFact, ModelRole};
 use serde_json::json;
 
 use crate::Frontmatter;

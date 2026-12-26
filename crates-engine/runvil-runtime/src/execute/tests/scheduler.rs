@@ -21,8 +21,8 @@ use crate::test_support::scenario::{infer_prompt, test_binding};
 /// The model set a run with a one-model role map holds: one `default`
 /// binding, which every section starts on. The scheduler's tests give no
 /// role map, so they pre-fill the run's shared set directly.
-fn default_models() -> ModelSet {
-    let mut set = ModelSet::default();
+fn default_models() -> ModelBindings {
+    let mut set = ModelBindings::default();
     set.push(test_binding(
         "default",
         "A general model for tests",
@@ -39,7 +39,7 @@ pub(super) fn scheduler_scenario(source: impl Into<String>) -> Scenario {
 
 /// The model set the chain and fanout tests run over: the `default` binding
 /// on `test-model`, `strong` on `model-b`, and `fast` on `model-c`.
-pub(super) fn three_models() -> ModelSet {
+pub(super) fn three_models() -> ModelBindings {
     let mut set = default_models();
     set.push(test_binding("strong", "A second model", "model-b"));
     set.push(test_binding("fast", "A third model", "model-c"));

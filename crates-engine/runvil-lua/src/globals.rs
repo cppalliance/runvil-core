@@ -45,9 +45,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, MultiValue, Table, Value};
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::untrusted::GuardNonce;
+use runvil_types::Error;
 use serde_json::Value as Json;
 
-use crate::error::{self, Error, Result};
+use crate::error::{self, Result};
 use crate::hardening::set_global_function;
 use crate::program::LuaProgram;
 use crate::proxy::{key_text, read_only_proxy};

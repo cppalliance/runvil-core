@@ -2,9 +2,8 @@
 //! against a canned model: the `prompts/research-person.md` section and
 //! the shipped chat agent's turn loop.
 
-use runvil_engine_types::models::ModelId;
 use runvil_prompt::test_support::{PromptSource, one_section};
-use runvil_types::{ModelBinding, ModelInvocation};
+use runvil_types::{ModelBinding, ModelBindingOptions, ModelId};
 
 use super::*;
 
@@ -169,7 +168,7 @@ fn the_chat_agent_shape_leaves_the_oldest_records_out_of_a_summary_past_its_budg
     let mut replies = vec![text("ok"); long_turns];
     replies.extend([
         fail(
-            runvil_engine_types::error::ErrorCode::ContextOverflow,
+            runvil_types::ErrorCode::ContextOverflow,
             400,
             "This model's maximum context length is 131072 tokens.",
         ),
@@ -186,12 +185,12 @@ fn the_chat_agent_shape_leaves_the_oldest_records_out_of_a_summary_past_its_budg
          return messages[#messages].content .. '|' .. tostring(messages[1].meta and messages[1].meta.summary)",
         chat_turns(&format!("{{ {} }}", inputs.join(", ")))
     ));
-    let mut wide = ModelSet::default();
+    let mut wide = ModelBindings::default();
     wide.push(ModelBinding::new(
         "default",
         "A general model for tests",
         ModelId::new("test", "test-model").expect("the test model id is valid"),
-        ModelInvocation::new(),
+        ModelBindingOptions::new(),
         NonZeroU32::new(131_072).expect("the window is non-zero"),
     ));
     let trace = loop_scenario(source).models(wide).chat(&scripted).run();

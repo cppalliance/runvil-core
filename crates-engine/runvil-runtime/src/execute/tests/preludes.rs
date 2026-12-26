@@ -11,11 +11,13 @@
 //! a store function the prelude captured too.
 
 use runvil_engine_types::ids::ChainId;
-use runvil_engine_types::packs::{PackId, Prelude};
+use runvil_engine_types::packs::Prelude;
+use runvil_types::PackId;
 use runvil_vfs::VfsOp;
 
 use super::fixtures::echo_tool;
 use super::*;
+
 /// A prelude contributed by the Pack `id`.
 pub(super) fn prelude(id: &str, source: &str) -> Prelude {
     Prelude::new(PackId::parse(id).expect("a valid Pack id"), source)
@@ -152,12 +154,9 @@ fn a_cancel_that_lands_while_a_step_fails_ends_the_run_as_canceled() {
                 .expect("the prelude cancel prompt parses"),
         ),
         "{}",
-        RunParams::new(
-            TEST_SEED,
-            runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-        )
-        .with_cancel(handle)
-        .with_preludes(vec![prelude("eager", "while true do end")]),
+        RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
+            .with_cancel(handle)
+            .with_preludes(vec![prelude("eager", "while true do end")]),
         |fresh| {
             state = Some(fresh.clone());
             fresh

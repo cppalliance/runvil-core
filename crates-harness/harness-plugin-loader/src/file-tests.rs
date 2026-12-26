@@ -11,11 +11,12 @@ use std::slice;
 use std::sync::{Arc, Mutex};
 
 use runvil_plugin::testing::TestCall;
-use runvil_plugin::{Entry, ErrorCode, FileType, PathReason, Stat, VfsError, VfsOp, VfsOutcome};
+use runvil_plugin::{Entry, FileType, PathReason, Stat, VfsError, VfsOp, VfsOutcome};
 use runvil_plugin_sys::{
     RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_DENIED, RV_FILE_ERROR_IO, RV_FILE_ERROR_NOT_EMPTY,
     RV_FILE_TYPE_OTHER, RV_FILE_TYPE_SYMLINK, RV_PACK_NEW, RV_PLUGIN_LOAD, RV_TOOL_CALL,
 };
+use runvil_types::ErrorCode;
 use serde_json::json;
 
 use super::{

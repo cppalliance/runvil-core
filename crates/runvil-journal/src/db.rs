@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use runvil::RunSeed;
 use runvil::harness::{Record, RecordKind, StopAt, StopCheck};
-use runvil::{RunSeed, Timestamp};
+use runvil_types::Timestamp;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Row, params};
 use serde_json::Value;
 

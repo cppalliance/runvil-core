@@ -8,25 +8,19 @@
 //! payload-free boundaries' constructors in [`event_lifecycle`];
 //! [`emitter`] is the provenance-stamping [`Emitter`](emitter::Emitter)
 //! every Engine crate reports through and the [`EventSink`](emitter::EventSink)
-//! a run drains; and [`metrics`] is the model-call metrics vocabulary those
-//! events embed. [`models`] is the public model vocabulary (identity,
-//! catalog, model info). [`tools`] is the runtime-agnostic tool vocabulary:
-//! the implementation-free [`ToolInfo`](tools::ToolInfo), the
-//! caller-provided [`ToolCatalog`](tools::ToolCatalog), trusted output, and
-//! the model-safe tool error, and [`packs`] is the Pack
-//! identity vocabulary, the [`PackId`](packs::PackId) a
-//! prompt declares and a tool id sits under. The implementation trait
-//! behind them (`Pack`) is the Plugin contract's, in
-//! `runvil-plugin`; the Engine issues effects naming ids and never
-//! holds an implementation. [`ids`] is the hierarchical, deterministic
+//! a run drains. [`metrics`] records the tool calls a model requested.
+//! Events report token counts and timings with [`runvil_types::InferenceMetrics`].
+//! [`tools`] holds the caller-provided
+//! [`ToolCatalog`](tools::ToolCatalog) and the origin of each call.
+//! [`packs`] covers Pack declarations, preludes, and reserved IDs. The
+//! Harness supplies the implementations and the Engine requests tools
+//! by their [`ToolId`](runvil_types::ToolId).
+//! [`ids`] is the hierarchical, deterministic
 //! identity of a run's chains and tasks and the [`Provenance`](ids::Provenance)
-//! replay key stamped on every effect and event; [`timestamp`] is the UTC
-//! instant a run starts from, rendered over std alone; and [`seed`] is the
-//! caller's [`RunSeed`](seed::RunSeed) and the one-way derivations from
-//! it. [`error`] is the universal [`Error`](error::Error) record that can
-//! describe any Engine failure. [`future`] holds
-//! [`BoxFuture`](future::BoxFuture), the one alias for a boxed future,
-//! written over std alone. This crate declares no async runtime.
+//! replay key stamped on every effect and event. [`seed`] holds the
+//! caller's [`RunSeed`](seed::RunSeed) and its one-way derivations.
+//! Import shared values such as [`Timestamp`](runvil_types::Timestamp)
+//! and [`Error`](runvil_types::Error) directly from `runvil_types`.
 //!
 //! ## Invariants
 //!
@@ -35,43 +29,28 @@
 //! - [`untrusted`] neutralizes chat-template control delimiters in
 //!   untrusted tool and Lua text, and is never applied to assistant
 //!   replay or tool-call wire payloads.
-//! - [`place`](error::place) is the only code that gives a location its
+//! - [`place`](runvil_types::place) is the only code that gives a location its
 //!   prompt file or turns a known line into a prompt location, and
-//!   [`coordinates`](error::coordinates) is the only code that formats a
+//!   [`coordinates`](runvil_types::coordinates) is the only code that formats a
 //!   location as `file:line`. The parser's span constructors build
 //!   file-less spans that `place` completes, and the Lua crate's
 //!   `make_internal_at_error` writes Rust locations.
 //! - A located failure's
-//!   [`located_message`](error::Error::located_message) ends with
+//!   [`located_message`](runvil_types::Error::located_message) ends with
 //!   ` (at file:line)`, except that a structure or fence failure, the
 //!   parser's own, ends with ` (prompt ..., file, line ..., column ...)`,
 //!   and a frontmatter failure with ` (file, line ..., column ...)`.
 
 pub mod cancel;
 pub mod emitter;
-/// The universal error vocabulary, re-exported from `runvil-types`.
-pub mod error {
-    pub use runvil_types::{
-        Error, ErrorCode, ErrorFact, SourceLoc, coordinates, make_failure_error, place, with_fact,
-    };
-}
 pub mod event;
 pub use crate::event as event_lifecycle;
-/// The boxed future alias, re-exported from `runvil-types`.
-pub mod future {
-    pub use runvil_types::BoxFuture;
-}
 pub mod ids;
 pub mod metrics;
-/// The public model vocabulary, re-exported from `runvil-types`.
-pub mod models {
-    pub use runvil_types::{ModelCatalog, ModelId, ModelInfo, ModelKind, ModelRole, ThinkingMode};
-}
 pub mod names;
 pub mod packs;
 pub mod seed;
 #[cfg(test)]
 mod test_support;
-pub mod timestamp;
 pub mod tools;
 pub mod untrusted;

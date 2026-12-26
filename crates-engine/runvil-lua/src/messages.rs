@@ -41,13 +41,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, MetaMethod, UserData, UserDataMethods, Value, Variadic,
 };
-use runvil_engine_types::ids::RoundId;
-use runvil_types::{Message, ModelInfo, Role};
+use runvil_types::{Error, InferenceRoundId, Message, MessageRole, ModelDescriptor};
 use serde_json::{Map, Value as Json};
 
 use crate::bindings::{OfferMode, RenderedTools, ToolBinding};
 use crate::data::data_of;
-use crate::error::{self, Error, Result, author_refusal, make_lua_runtime_error};
+use crate::error::{self, Result, author_refusal, make_lua_runtime_error};
 use crate::order::whole_i64;
 use crate::projection::project_messages;
 use crate::protocol::{JsonSize, MessageRecord, parse_record};
@@ -103,7 +102,7 @@ struct ListState {
     /// The records, in order, shared with the views read from them.
     records: Vec<Arc<MessageRecord>>,
     /// The last issued send: its round, model, and wire request.
-    last_send: Option<(RoundId, ModelInfo, Vec<Message>)>,
+    last_send: Option<(InferenceRoundId, ModelDescriptor, Vec<Message>)>,
     /// Attached at the first successful build and never detached.
     rendered: Option<Arc<RenderedTools>>,
     /// The section VM's flag set while `models.loop` or `models.compact` runs.
@@ -242,13 +241,16 @@ impl MessageList {
     /// record. A refused append never leaves a partial assistant turn.
     pub(crate) fn extend_shared(&self, records: Vec<Arc<MessageRecord>>) -> Result<()> {
         let mut state = self.state();
-        if records.iter().any(|record| record.role == Role::System) {
+        if records
+            .iter()
+            .any(|record| record.role == MessageRole::System)
+        {
             let mut leading = state
                 .records
                 .iter()
-                .all(|record| record.role == Role::System);
+                .all(|record| record.role == MessageRole::System);
             for (offset, record) in records.iter().enumerate() {
-                if record.role != Role::System {
+                if record.role != MessageRole::System {
                     leading = false;
                 } else if !leading {
                     return Err(make_late_system_error(state.records.len() + offset + 1));
@@ -276,7 +278,7 @@ impl MessageList {
             .chain(state.records[last..].iter().map(|record| record.role));
         let mut seen_non_system = false;
         for (index, role) in roles.enumerate() {
-            if role == Role::System {
+            if role == MessageRole::System {
                 if seen_non_system {
                     return Err(make_late_system_error(index + 1));
                 }
@@ -328,7 +330,7 @@ impl MessageList {
     fn build<const N: usize>(
         lua: &Lua,
         this: AnyUserData,
-        role: Role,
+        role: MessageRole,
         fields: [(&str, Value); N],
     ) -> mlua::Result<AnyUserData> {
         let list = this.borrow::<MessageList>()?.clone();
@@ -354,10 +356,10 @@ impl MessageList {
     #[must_use]
     pub fn commit(
         &self,
-        round: RoundId,
-        model: ModelInfo,
+        round: InferenceRoundId,
+        model: ModelDescriptor,
         sent: &[Message],
-    ) -> Option<(RoundId, u64)> {
+    ) -> Option<(InferenceRoundId, u64)> {
         let latest = (round, model, sent.to_vec());
         let previous = self.state().last_send.replace(latest);
         previous.map(|(after, _, earlier)| {
@@ -372,7 +374,7 @@ impl MessageList {
 
     /// Returns the model the last send went to; `None` before the first.
     #[must_use]
-    pub fn last_model(&self) -> Option<ModelInfo> {
+    pub fn last_model(&self) -> Option<ModelDescriptor> {
         self.state()
             .last_send
             .as_ref()
@@ -589,7 +591,7 @@ fn next_record(
 
 impl UserData for MessageList {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        for (name, role) in [("system", Role::System), ("user", Role::User)] {
+        for (name, role) in [("system", MessageRole::System), ("user", MessageRole::User)] {
             methods.add_function(
                 name,
                 move |lua, (this, content, meta): (AnyUserData, Value, Value)| {
@@ -598,8 +600,8 @@ impl UserData for MessageList {
             );
         }
         for (name, role, field) in [
-            ("assistant", Role::Assistant, "tool_calls"),
-            ("tool", Role::Tool, "tool_call_id"),
+            ("assistant", MessageRole::Assistant, "tool_calls"),
+            ("tool", MessageRole::Tool, "tool_call_id"),
         ] {
             methods.add_function(
                 name,

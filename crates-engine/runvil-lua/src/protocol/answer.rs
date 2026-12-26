@@ -1,13 +1,12 @@
 //! The answer vocabulary: one dispatched request's successful outcome and
 //! the payload types its variants hold.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::ids::TaskId;
-use runvil_types::{InferenceResponse, ToolResult};
+use runvil_types::{Error, ErrorCode, InferenceResponse, ToolReply};
 use runvil_vfs::VfsOutcome;
 
 use crate::compactors::OverflowReason;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::json::json_of_text;
 
 /// One dispatched `tools.call`'s successful answer: a bound tool's output,
@@ -21,7 +20,7 @@ pub enum ToolCallOutcome {
     /// byte-identical to the tool loop's echo.
     Plain(String),
     /// A model call's result, including its provider id and failure status.
-    Model(ToolResult),
+    Model(ToolReply),
     /// A structured binding's parsed JSON output, including scalar values.
     Structured(serde_json::Value),
     /// An adhoc tool's call, resumed as `(true, nil, handler, args, stop)`:
@@ -118,7 +117,7 @@ pub struct TaskDelivery {
     /// The member delivered.
     pub task: TaskId,
     /// The member's latest reply, final text, or failure.
-    pub outcome: std::result::Result<String, runvil_engine_types::error::Error>,
+    pub outcome: std::result::Result<String, runvil_types::Error>,
 }
 
 /// A task's lifecycle phase, as `tasks.status` reports it in `state`.
@@ -287,7 +286,7 @@ pub enum Answer {
     /// the first failure in call order fails the request instead. Fewer
     /// texts than calls means the scheduler stopped at the call after the
     /// last one answered.
-    ToolCallsResult(Vec<ToolResult>),
+    ToolCallsResult(Vec<ToolReply>),
     /// The outcome of a `store` request, which the call returns: nil for
     /// an operation that changes the store, the text of a read, the paths
     /// of a glob, or the answer of an existence check.

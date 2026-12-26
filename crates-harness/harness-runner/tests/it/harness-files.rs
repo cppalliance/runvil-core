@@ -16,12 +16,9 @@ use std::sync::Arc;
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, StopAt};
 use harness_runner::{Host, RunControl};
-use runvil_engine::Error;
 use runvil_engine::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsPath, VfsRef};
-use runvil_plugin::{
-    BoxFuture, Pack, PackFactory, PackId, PackInfo, ToolContext, ToolFiles, ToolId, ToolInfo,
-    ToolOutput, VfsOp, VfsOutcome,
-};
+use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext, ToolFiles, VfsOp, VfsOutcome};
+use runvil_types::{BoxFuture, Error, PackId, ToolDescriptor, ToolId, ToolOutput};
 use serde_json::{Value, json};
 
 use super::{PATIENCE, hooked_recorder, launch, setup};
@@ -42,7 +39,7 @@ const FILES_PACK: PackInfo = PackInfo::new("tests/files");
 type OnPair = Arc<dyn Fn() + Send + Sync>;
 
 struct FilesPack {
-    tools: Vec<ToolInfo>,
+    tools: Vec<ToolDescriptor>,
     on_pair: OnPair,
 }
 
@@ -110,7 +107,7 @@ async fn write_text(files: &dyn ToolFiles, path: &str, text: String) -> ToolOutp
 }
 
 impl Pack for FilesPack {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.tools.clone()
     }
 

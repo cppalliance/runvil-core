@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use runvil_engine::markdown::write_shifted;
-use runvil_engine::{Error, ErrorCode, ErrorFact, ToolInfo, engine_global_docs, engine_help};
+use runvil_engine::{engine_global_docs, engine_help};
+use runvil_types::{Error, ErrorCode, ErrorFact, ToolDescriptor};
 use serde_json::Value;
 
 use crate::packs::{Installed, PackBinding};
@@ -433,7 +434,7 @@ fn write_tool(page: &Page<'_>, entry: &Tool, heading_level: u8, out: &mut String
 }
 
 /// Collects compact human-readable flag and hint labels for `tool`.
-fn tool_flags(tool: &ToolInfo) -> Vec<&'static str> {
+fn tool_flags(tool: &ToolDescriptor) -> Vec<&'static str> {
     let mut flags = Vec::new();
     if tool.read_only_hint == Some(true) {
         flags.push("read-only");
@@ -543,7 +544,7 @@ struct Catalog {
 }
 
 struct Tool {
-    info: ToolInfo,
+    info: ToolDescriptor,
     notes: OnceCell<Option<Cow<'static, str>>>,
 }
 
@@ -707,9 +708,10 @@ mod tests {
     use std::borrow::Cow;
     use std::sync::Arc;
 
-    use runvil_engine::{Error, ErrorCode, ToolInfo, engine_global_docs, engine_help};
-    use runvil_plugin::{Pack, PackFactory, PackId, PackInfo};
+    use runvil_engine::{engine_global_docs, engine_help};
+    use runvil_plugin::{Pack, PackFactory, PackInfo};
     use runvil_plugin_sys::RV_MAX_HELP;
+    use runvil_types::{Error, ErrorCode, PackId, ToolDescriptor};
     use serde_json::json;
 
     use super::HelpScope;
@@ -735,10 +737,10 @@ mod tests {
                 Ok(None)
             }
         }
-        fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+        fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
             Ok((
                 vec![
-                    ToolInfo::new(
+                    ToolDescriptor::new(
                         "echo",
                         "Echo text back.",
                         json!({
@@ -749,7 +751,8 @@ mod tests {
                     )
                     .with_wire_name("Echo")
                     .with_read_only_hint(Some(true)),
-                    ToolInfo::new("ask", "Ask a question.", json!({})).with_model_only_call(true),
+                    ToolDescriptor::new("ask", "Ask a question.", json!({}))
+                        .with_model_only_call(true),
                 ],
                 None,
             ))

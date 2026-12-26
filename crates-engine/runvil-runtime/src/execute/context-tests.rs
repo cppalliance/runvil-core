@@ -8,11 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
 use runvil_engine_types::ids::{ChainId, TaskId};
-use runvil_engine_types::models::{ModelRole, ThinkingMode};
-use runvil_engine_types::packs::{PackId, Prelude};
-use runvil_engine_types::tools::ToolId;
+use runvil_engine_types::packs::Prelude;
 use runvil_lua::RosterEntry;
 use runvil_prompt::Prompt;
+use runvil_types::{ModelRole, PackId, ThinkingSupport, ToolId};
 use serde_json::json;
 
 use super::*;
@@ -81,10 +80,7 @@ fn section_count(ctx: &ChainState) -> usize {
 fn test_state(prompt: &Prompt) -> ChainState {
     state_over(
         prompt,
-        RunParams::new(
-            TEST_SEED,
-            runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-        ),
+        RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH),
     )
 }
 
@@ -135,11 +131,7 @@ fn the_ceiling_caps_the_limits_default_too() {
     };
     let ctx = state_over(
         &test_prompt(),
-        RunParams::new(
-            TEST_SEED,
-            runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-        )
-        .with_limits(limits),
+        RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH).with_limits(limits),
     );
     assert_eq!(loop_cap(&ctx), 10);
 }
@@ -147,10 +139,7 @@ fn the_ceiling_caps_the_limits_default_too() {
 #[test]
 fn root_holds_the_object_the_declaration_accepts() {
     let prompt = test_prompt();
-    let params = RunParams::new(
-        TEST_SEED,
-        runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-    );
+    let params = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH);
     let ctx = ChainState::root(Arc::new(prompt), r#"{"text":"papers"}"#, params);
     assert_eq!(**ctx.args(), json!({ "text": "papers" }));
     assert_eq!(ctx.refusal(), None, "the declaration accepts them");
@@ -159,16 +148,10 @@ fn root_holds_the_object_the_declaration_accepts() {
 #[test]
 fn root_keeps_the_refusal_of_arguments_the_declaration_refuses() {
     let prompt = test_prompt();
-    let params = RunParams::new(
-        TEST_SEED,
-        runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-    );
+    let params = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH);
     let ctx = ChainState::root(Arc::new(prompt), r#"{"query":"papers"}"#, params);
     let refusal = ctx.refusal().expect("the declaration refuses them");
-    assert_eq!(
-        refusal.code,
-        runvil_engine_types::error::ErrorCode::ArgsInvalid
-    );
+    assert_eq!(refusal.code, runvil_types::ErrorCode::ArgsInvalid);
     assert_eq!(refusal.at, None, "the caller's gap points at no line");
     assert_eq!(**ctx.args(), json!({}), "the state holds an empty object");
 }
@@ -220,12 +203,9 @@ fn each_prompt_of_a_run_gets_its_own_tool_set_model_set_and_preludes() {
         .to_vec();
     let ctx = state_over(
         &prompt,
-        RunParams::new(
-            TEST_SEED,
-            runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-        )
-        .with_models(BTreeMap::from([(ModelRole::Default, test_model("m"))]))
-        .with_preludes(preludes),
+        RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
+            .with_models(BTreeMap::from([(ModelRole::Default, test_model("m"))]))
+            .with_preludes(preludes),
     );
     let review = ctx
         .with_prompt("review.md", json!({}), ChainId::root().child(0))
@@ -369,7 +349,7 @@ fn a_run_holds_its_own_prompt_and_each_prompt_it_links_under_their_names() {
 
 #[test]
 fn a_test_model_set_replaces_the_set_of_the_runs_own_prompt_alone() {
-    let ctx = test_state(&linking_prompt("", "")).with_models_for_test(ModelSet::default());
+    let ctx = test_state(&linking_prompt("", "")).with_models_for_test(ModelBindings::default());
     assert!(ctx.model_set().bindings().is_empty());
     let back = ctx
         .with_prompt("prompt", json!({}), ChainId::root().child(0))
@@ -405,12 +385,9 @@ fn a_task_fork_reports_into_the_shared_buffer_under_its_own_task() {
 fn a_filled_role_binds_with_the_catalog_info_its_render_receives() {
     let prompt = test_prompt();
     let info =
-        test_model_with("catalog-model", 65_536, ThinkingMode::Switchable).with_provider("acme");
-    let ctx = RunParams::new(
-        TEST_SEED,
-        runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-    )
-    .with_models(BTreeMap::from([(ModelRole::Default, info.clone())]));
+        test_model_with("catalog-model", 65_536, ThinkingSupport::Switchable).with_provider("acme");
+    let ctx = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
+        .with_models(BTreeMap::from([(ModelRole::Default, info.clone())]));
     let state = state_over(&prompt, ctx);
     let set = state.model_set();
     let binding = set.binding("default").expect("the filled role binds");
@@ -429,11 +406,8 @@ fn an_unavailable_roster_pack_records_no_vendor_and_a_pack_listed_twice_keeps_it
     };
     let state = state_over(
         &test_prompt(),
-        RunParams::new(
-            TEST_SEED,
-            runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-        )
-        .with_packs([(web.clone(), usable), (web.clone(), down.clone())]),
+        RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
+            .with_packs([(web.clone(), usable), (web.clone(), down.clone())]),
     );
     let tool = ToolId::parse("web/fetch").expect("a static valid tool id");
     assert_eq!(

@@ -8,16 +8,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
 
-use harness_runner::performers::{EventSink, InferenceBroker, OfflineBroker, Timer};
+use harness_runner::performers::Timer;
 use harness_runner::recorder::{
     MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt, make_recorder_error,
 };
 use harness_runner::{Harness, Host, PromptSet, RunControl, RunSetup};
-use runvil_engine::model::{InferenceRequest, InferenceResponse, ModelCatalog};
-use runvil_engine::{BoxFuture, Error, ErrorCode};
 use runvil_engine::{Prompt, PromptFinder, RunSeed};
-use runvil_engine::{ToolId, ToolInfo, ToolOutput};
-use runvil_plugin::{Pack, PackId, PackInfo, PackRegistry, ToolContext};
+use runvil_plugin::{Pack, PackInfo, PackRegistry, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse,
+    ModelCatalog, OfflineInferenceBroker, PackId, StreamEventSink, ToolDescriptor, ToolId,
+    ToolOutput,
+};
 use serde_json::{Value, json};
 
 /// The fixed seed every fixture recorded meta takes.
@@ -189,7 +191,7 @@ pub(crate) fn lua_prompt(lua: &str) -> String {
 
 pub(crate) const WAITS: &str = "return tools.call('runner/wait')";
 
-pub(crate) fn wait_tool() -> ToolInfo {
+pub(crate) fn wait_tool() -> ToolDescriptor {
     ToolId::parse("runner/wait")
         .expect("the wait tool id is valid")
         .into_tool_info(
@@ -295,7 +297,7 @@ pub(crate) struct Unused;
 
 impl InferenceBroker for Unused {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        OfflineBroker.models()
+        OfflineInferenceBroker.models()
     }
 
     fn supports_streaming(&self) -> bool {
@@ -305,14 +307,14 @@ impl InferenceBroker for Unused {
     fn infer(
         &self,
         _request: InferenceRequest,
-        _on_event: Option<EventSink>,
+        _on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         unreachable!("no test issues a Chat effect")
     }
 }
 
 impl Pack for Unused {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![wait_tool()]
     }
 
@@ -345,7 +347,7 @@ pub(crate) fn timed_loop_setup(recorder: Arc<dyn RunRecorder>, timer: Arc<dyn Ti
 pub(crate) struct TextTool(pub(crate) &'static str);
 
 impl Pack for TextTool {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![wait_tool()]
     }
 
@@ -362,7 +364,7 @@ impl Pack for TextTool {
 pub(crate) struct PendingTool;
 
 impl Pack for PendingTool {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![wait_tool()]
     }
 
@@ -378,7 +380,7 @@ impl Pack for PendingTool {
 pub(crate) struct PanickingTool;
 
 impl Pack for PanickingTool {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![wait_tool()]
     }
 
@@ -401,7 +403,7 @@ pub(crate) struct ClosingTool {
 }
 
 impl Pack for ClosingTool {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![wait_tool()]
     }
 
@@ -616,7 +618,7 @@ pub(crate) struct GatedTool {
 }
 
 impl Pack for GatedTool {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![wait_tool()]
     }
 

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use runvil_engine_types::error::SourceLoc;
+use runvil_types::SourceSpan;
 use serde_json::json;
 
 use super::*;
@@ -246,7 +246,7 @@ fn a_failure_is_a_substitution_error_with_its_reason_fact_and_lua_kind() {
         e.facts,
         BTreeMap::from([(ErrorFact::Reason, Value::from("missing_key"))])
     );
-    assert_eq!(e.at, Some(SourceLoc::line("prompt", PROSE_LINE)));
+    assert_eq!(e.at, Some(SourceSpan::line("prompt", PROSE_LINE)));
     assert_eq!(runvil_lua::error_kind(&e), runvil_lua::ErrorKind::Lua);
     assert_eq!(runvil_lua::error_fields(&e), Vec::new());
 }

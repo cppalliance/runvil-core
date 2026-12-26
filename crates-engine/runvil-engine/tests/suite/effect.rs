@@ -1,7 +1,8 @@
 //! Answering every kind of effect, and logging each with its answer.
 
 use runvil_engine::Step;
-use runvil_engine::effect::{Effect, ToolCallOrigin, ToolCaller};
+use runvil_engine::effect::{Effect, ToolCallOrigin};
+use runvil_types::ToolCaller;
 use serde_json::{Value, json};
 
 use super::support::{Scenario, TestResult, prompt, shout, text};

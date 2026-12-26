@@ -2,7 +2,7 @@
 //! record and leaves the list's last send in place, so the resend after an
 //! edit extends the last round that was issued.
 
-use runvil_engine_types::ids::RoundId;
+use runvil_types::InferenceRoundId;
 
 use super::*;
 use crate::execute::tests::models_loop::loop_scenario;
@@ -30,7 +30,7 @@ fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round(
         "done",
         "the section catches its own overflow"
     );
-    let chats: Vec<(RoundId, Option<RoundId>, u64, &[Value])> = rig
+    let chats: Vec<(InferenceRoundId, Option<InferenceRoundId>, u64, &[Value])> = rig
         .issued()
         .iter()
         .filter_map(|record| match record {
@@ -52,7 +52,7 @@ fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round(
     assert_eq!(
         chats[0],
         (
-            RoundId::new(0),
+            InferenceRoundId::new(0),
             None,
             0,
             &[json!({ "role": "user", "blocks": [{"type":"text", "text":"xxxxx"}] })][..]
@@ -61,8 +61,8 @@ fn a_refused_send_writes_no_record_and_the_resend_extends_the_last_issued_round(
     assert_eq!(
         chats[1],
         (
-            RoundId::new(1),
-            Some(RoundId::new(0)),
+            InferenceRoundId::new(1),
+            Some(InferenceRoundId::new(0)),
             1,
             &[
                 json!({ "role": "assistant", "blocks": [{"type":"text", "text":"ok"}] }),

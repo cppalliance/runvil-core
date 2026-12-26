@@ -119,7 +119,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use runvil_plugin::{Error, ErrorCode, Pack, PackFactory, PackId, PackInfo, PackRegistry};
+use runvil_plugin::{Pack, PackFactory, PackInfo, PackRegistry};
+use runvil_types::{Error, ErrorCode, PackId};
 use serde_json::{Map, Value};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -146,7 +147,7 @@ const MCP: PackInfo =
 ///
 /// # Errors
 /// Returns the registry's refusal, such as an
-/// [`InvalidValue`](runvil_plugin::ErrorCode::InvalidValue) error with the
+/// [`InvalidValue`](runvil_types::ErrorCode::InvalidValue) error with the
 /// reason `duplicate_pack` when `packs` holds `runvil/mcp` already.
 pub fn install(packs: &mut PackRegistry, servers: Value, runtime: Handle) -> Result<(), Error> {
     packs.insert_with(MCP, || setup(servers, runtime))

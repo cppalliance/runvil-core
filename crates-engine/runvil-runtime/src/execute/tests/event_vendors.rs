@@ -4,8 +4,8 @@
 //! given no roster.
 
 use runvil_engine_types::event::Event;
-use runvil_engine_types::packs::PackId;
 use runvil_prompt::test_support::one_section;
+use runvil_types::PackId;
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;

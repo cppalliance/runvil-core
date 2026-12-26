@@ -2,27 +2,27 @@
 //! answer's own error only when the block raised that answer's error table,
 //! placed on the line of the call the answer resumed.
 
-use runvil_engine_types::error::SourceLoc;
+use runvil_types::SourceSpan;
 
 use super::*;
 use crate::test_vm::TestVm;
 use crate::{CoroStep, LuaProgram};
 
 /// The typed error every case answers the block's `models.infer` with.
-fn quota() -> runvil_engine_types::error::Error {
+fn quota() -> runvil_types::Error {
     crate::make_lua_quota_error(crate::QuotaResource::LogEvent)
 }
 
 /// [`quota`] as it crossed into the block's VM, which names no file, at
 /// the call on `line`: placed there, with the author prose of its message.
-fn answered_quota(line: u32) -> runvil_engine_types::error::Error {
+fn answered_quota(line: u32) -> runvil_types::Error {
     let mut quota = quota();
     quota.prose = format!(
         "{}. {}",
         quota.message,
-        runvil_engine_types::error::ErrorCode::LuaQuota.prose()
+        runvil_types::ErrorCode::LuaQuota.prose()
     );
-    quota.at = NonZeroU32::new(line).map(|line| SourceLoc::line("prompt", line));
+    quota.at = NonZeroU32::new(line).map(|line| SourceSpan::line("prompt", line));
     quota
 }
 
@@ -33,7 +33,7 @@ fn answered(
     source: &str,
 ) -> (
     Option<NonZeroU32>,
-    std::result::Result<CoroStep, runvil_engine_types::error::Error>,
+    std::result::Result<CoroStep, runvil_types::Error>,
 ) {
     let vm = TestVm::new().shims().build();
     let program = LuaProgram::compile(source, "prompt", "test program", NonZeroU32::MIN)
@@ -68,7 +68,7 @@ fn a_block_raising_the_answered_errors_text_as_its_own_keeps_its_own_error() {
     // The raise carries the same text as the answered error, but it is the
     // block's own string, not the answer's table.
     match answered("local ok, err = pcall(models.infer, 'hi')\nerror(tostring(err), 0)") {
-        (_, Err(error)) if error.code == runvil_engine_types::error::ErrorCode::LuaRuntime => {
+        (_, Err(error)) if error.code == runvil_types::ErrorCode::LuaRuntime => {
             assert!(
                 error.message.contains("lua log event quota exceeded"),
                 "the block's own raise keeps its message: {}",
@@ -95,7 +95,7 @@ fn a_main_chunk_tail_call_keeps_its_line_for_the_call_and_its_answer() {
 
 #[test]
 fn re_raising_a_retained_lua_kind_error_after_another_yield_preserves_its_code() {
-    use runvil_engine_types::error::{Error, ErrorCode};
+    use runvil_types::{Error, ErrorCode};
     use runvil_vfs::VfsOutcome;
 
     let errors = [

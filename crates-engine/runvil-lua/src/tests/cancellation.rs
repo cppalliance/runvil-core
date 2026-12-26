@@ -105,8 +105,7 @@ fn a_canceled_run_unwinds_through_an_author_pcall_loop() {
         panic!("the infer shim must suspend the block");
     };
     handle.cancel();
-    let timeout =
-        runvil_engine_types::error::make_failure_error(ErrorCode::Timeout, "the model timed out");
+    let timeout = runvil_types::make_failure_error(ErrorCode::Timeout, "the model timed out");
     let outcome = vm.resume_block_coro_answer(&waiting, &thread, Err(timeout));
     assert!(
         outcome.as_ref().err() == Some(&Error::canceled()),

@@ -3,18 +3,18 @@
 //! every content event a round's answer reports - its thinking, its reply,
 //! its tool-call batch - holds the id its `Chat` effect held.
 
-use runvil_engine_types::event::{Event, ReplyOrigin};
-use runvil_engine_types::ids::RoundId;
+use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::one_section;
 use runvil_types::{
-    Block, BlockKind, CallMetrics, Executor, InferenceRequest, InferenceResponse, ProviderData,
-    StopReason, ToolCall, ToolResult, Usage,
+    BlockContent, InferenceMetrics, InferenceRequest, InferenceResponse, InferenceRound,
+    InferenceRoundId, InferenceRoundOrigin, InferenceStopReason, MessageBlock, ProviderReplayData,
+    TokenUsage, ToolCall, ToolExecutor, ToolReply,
 };
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
 use super::*;
-use crate::execute::run::{Effect, EffectAnswer, Round};
+use crate::execute::run::{Effect, EffectAnswer};
 use crate::test_support::drive;
 use crate::test_support::rig::Rig;
 use crate::test_support::scenario::{pass_through, text_of};
@@ -28,28 +28,28 @@ const INFER_THEN_LOOP: &str = "tools.offer('tools/echo')\n\
     return first .. '|' .. messages[#messages].content";
 
 /// The round numbered `id`, dispatched with `origin`.
-fn round(id: u64, origin: ReplyOrigin) -> Round {
-    Round {
-        id: RoundId::new(id),
+fn round(id: u64, origin: InferenceRoundOrigin) -> InferenceRound {
+    InferenceRound {
+        id: InferenceRoundId::new(id),
         origin,
     }
 }
 
 /// A round's answer from the test model: `result`, with `thought` as its
 /// reasoning side channel.
-fn thinking(result: Block, thought: &str) -> EffectAnswer {
+fn thinking(result: MessageBlock, thought: &str) -> EffectAnswer {
     let completion = InferenceResponse::new(
         "test-model",
         vec![Message::new(
-            Role::Assistant,
+            MessageRole::Assistant,
             vec![
-                Block::new(BlockKind::Reasoning {
+                MessageBlock::new(BlockContent::Reasoning {
                     text: Some(thought.to_owned()),
                 }),
                 result,
             ],
         )],
-        StopReason::Stop,
+        InferenceStopReason::Stop,
     )
     .expect("a scripted result is accepted");
     EffectAnswer::Chat(Ok(Box::new(completion)))
@@ -75,10 +75,10 @@ fn round_ids_increase_in_dispatch_order_across_chat_and_nested_infer_rounds() {
     assert_eq!(
         rig.rounds(),
         vec![
-            round(0, ReplyOrigin::Infer),
-            round(1, ReplyOrigin::Chat),
-            round(2, ReplyOrigin::Chat),
-            round(3, ReplyOrigin::Infer),
+            round(0, InferenceRoundOrigin::Infer),
+            round(1, InferenceRoundOrigin::Chat),
+            round(2, InferenceRoundOrigin::Chat),
+            round(3, InferenceRoundOrigin::Infer),
         ],
         "one counter numbers both kinds in dispatch order"
     );
@@ -92,9 +92,9 @@ fn a_rounds_thinking_reply_and_tool_call_events_hold_the_id_its_chat_effect_held
     let call = ToolCall::from_parts("call_1", "echo", json!({ "value": "hi" }))
         .expect("a scripted call is whole");
     let mut answers = vec![
-        thinking(Block::text("a"), "infer thought"),
-        thinking(Block::tool_call(call), "call thought"),
-        thinking(Block::text("b"), "reply thought"),
+        thinking(MessageBlock::text("a"), "infer thought"),
+        thinking(MessageBlock::tool_call(call), "call thought"),
+        thinking(MessageBlock::text("b"), "reply thought"),
     ]
     .into_iter();
     let mut issued = Vec::new();
@@ -111,17 +111,19 @@ fn a_rounds_thinking_reply_and_tool_call_events_hold_the_id_its_chat_effect_held
     assert_eq!(
         issued,
         vec![
-            round(0, ReplyOrigin::Infer),
-            round(1, ReplyOrigin::Chat),
-            round(2, ReplyOrigin::Chat),
+            round(0, InferenceRoundOrigin::Infer),
+            round(1, InferenceRoundOrigin::Chat),
+            round(2, InferenceRoundOrigin::Chat),
         ],
         "the nested round has the infer origin and the loop's rounds the chat origin"
     );
-    let content: Vec<(&str, RoundId)> = events
+    let content: Vec<(&str, InferenceRoundId)> = events
         .iter()
         .filter_map(|event| match event {
             Event::Thinking { round, .. } => Some(("thinking", *round)),
-            Event::AssistantReply { round, origin, .. } if *origin == ReplyOrigin::Infer => {
+            Event::AssistantReply { round, origin, .. }
+                if *origin == InferenceRoundOrigin::Infer =>
+            {
                 Some(("infer reply", *round))
             }
             Event::AssistantReply { round, .. } => Some(("chat reply", *round)),
@@ -132,12 +134,12 @@ fn a_rounds_thinking_reply_and_tool_call_events_hold_the_id_its_chat_effect_held
     assert_eq!(
         content,
         vec![
-            ("thinking", RoundId::new(0)),
-            ("infer reply", RoundId::new(0)),
-            ("thinking", RoundId::new(1)),
-            ("tool calls", RoundId::new(1)),
-            ("thinking", RoundId::new(2)),
-            ("chat reply", RoundId::new(2)),
+            ("thinking", InferenceRoundId::new(0)),
+            ("infer reply", InferenceRoundId::new(0)),
+            ("thinking", InferenceRoundId::new(1)),
+            ("tool calls", InferenceRoundId::new(1)),
+            ("thinking", InferenceRoundId::new(2)),
+            ("chat reply", InferenceRoundId::new(2)),
         ],
         "each content event holds the id of the round that produced it"
     );
@@ -154,7 +156,7 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
     );
     let run = loop_scenario(prompt).offer("echo", echo_tool()).into_run();
     let call_1 = ToolCall::from_parts("call_0", "echo", json!({ "value": "one" })).expect("call 1");
-    let signature = ProviderData {
+    let signature = ProviderReplayData {
         provider: "gemini".into(),
         format: "thought_signature.v1".into(),
         payload: json!("c2lnXzA="),
@@ -165,13 +167,13 @@ fn models_loop_preserves_tool_call_thought_signature_into_round_two_messages() {
             InferenceResponse::new(
                 "gemini",
                 vec![Message::new(
-                    Role::Assistant,
+                    MessageRole::Assistant,
                     vec![
-                        Block::tool_call(call_1).with_replay(signature.clone()),
-                        Block::tool_call(call_2),
+                        MessageBlock::tool_call(call_1).with_replay(signature.clone()),
+                        MessageBlock::tool_call(call_2),
                     ],
                 )],
-                StopReason::ToolCalls,
+                InferenceStopReason::ToolCalls,
             )
             .expect("round 1"),
         ))),
@@ -213,31 +215,31 @@ fn signed_turn() -> InferenceResponse {
 fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits() {
     let mut output = signed_turn().output().to_vec();
     let mut more = Message::new(
-        Role::Assistant,
+        MessageRole::Assistant,
         vec![
-            Block::new(BlockKind::Reasoning {
+            MessageBlock::new(BlockContent::Reasoning {
                 text: Some("checking".into()),
             }),
-            Block::tool_call(
+            MessageBlock::tool_call(
                 ToolCall::from_parts("remote", "provider_search", json!({}))
                     .expect("valid call")
-                    .with_executor(Executor::Provider),
+                    .with_executor(ToolExecutor::Provider),
             ),
-            Block::text(" Next."),
-            Block::tool_call(
+            MessageBlock::text(" Next."),
+            MessageBlock::tool_call(
                 ToolCall::from_parts("another", "read_file", json!({"path":"README"}))
                     .expect("valid call"),
             ),
         ],
     );
-    more.replay = Some(ProviderData {
+    more.replay = Some(ProviderReplayData {
         provider: "anthropic".into(),
         format: "item.v1".into(),
         payload: json!("private-item"),
     });
     output.push(more);
-    let metrics = CallMetrics::new().with_usage(Some(Usage::new(33, 11, 44)));
-    let turn = InferenceResponse::new("claude", output.clone(), StopReason::Stop)
+    let metrics = InferenceMetrics::new().with_usage(Some(TokenUsage::new(33, 11, 44)));
+    let turn = InferenceResponse::new("claude", output.clone(), InferenceStopReason::Stop)
         .expect("mixed turn")
         .with_metrics(metrics.clone());
     assert_eq!(
@@ -339,7 +341,7 @@ fn signed_turns_keep_both_item_order_and_provider_ids_through_local_view_edits()
 fn provider_only_turns_are_replayed_without_local_dispatch() {
     let remote = ToolCall::from_parts("r", "provider_only", json!({}))
         .expect("valid call")
-        .with_executor(Executor::Provider);
+        .with_executor(ToolExecutor::Provider);
     let response = InferenceResponse::tool_calls("m", vec![remote]).expect("provider turn");
     let original = response.output()[0].clone();
     let scripted = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response)), text("done")]);
@@ -361,7 +363,10 @@ fn provider_only_turns_are_replayed_without_local_dispatch() {
 
 #[test]
 fn interrupted_batches_never_reach_the_handler_or_the_list() {
-    for reason in [StopReason::Length, StopReason::ContentFilter] {
+    for reason in [
+        InferenceStopReason::Length,
+        InferenceStopReason::ContentFilter,
+    ] {
         let source = one_section(
             "local ran = false
              tools.offer(tools.adhoc({name='read_file',description='read'}, function() ran = true end))
@@ -395,9 +400,12 @@ fn interrupted_batches_never_reach_the_handler_or_the_list() {
 fn a_rogue_call_in_the_last_item_refuses_the_entire_mixed_turn() {
     let mut output = signed_turn().output().to_vec();
     let rogue = ToolCall::from_parts("late", "unoffered", json!({})).expect("valid call");
-    output.push(Message::new(Role::Assistant, vec![Block::tool_call(rogue)]));
-    let response =
-        InferenceResponse::new("model", output, StopReason::ToolCalls).expect("valid batch");
+    output.push(Message::new(
+        MessageRole::Assistant,
+        vec![MessageBlock::tool_call(rogue)],
+    ));
+    let response = InferenceResponse::new("model", output, InferenceStopReason::ToolCalls)
+        .expect("valid batch");
     let scripted = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(response))]);
     let source = one_section(
         "local ran = false
@@ -433,7 +441,7 @@ fn failed_tool_results_keep_the_error_flag_after_view_copy() {
     let detail = trace.text();
     assert!(detail.contains("Invalid arguments"), "{detail}");
     let turn = signed_turn();
-    let expected = Message::tool_result(ToolResult::error(turn.pending_calls()[0], detail));
+    let expected = Message::tool_reply(ToolReply::error(turn.pending_calls()[0], detail));
     for request in &scripted.requests()[1..] {
         assert_eq!(request.messages[2], expected);
     }

@@ -4,9 +4,10 @@ use crate::sse::{SseEvent, SseReader};
 use crate::{Dialect, Endpoint, anthropic, gemini, openai, replay};
 use crate::{responses, responses_reply};
 use runvil_types::{
-    Block, BlockIndex, BlockKind, BlockType, CallMetrics, Delta, Error, ErrorCode, ErrorFact,
-    InferenceEvent, InferenceRequest, InferenceResponse, Message, ModelInfo, Role, StopReason,
-    Thinking, Usage, classify_http_failure, escape_controls, is_active_effort_name, with_fact,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceRequest,
+    InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole, ModelDescriptor,
+    StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, ThinkingRequest, TokenUsage,
+    classify_http_failure, escape_controls, is_active_effort_name, with_fact,
 };
 use serde_json::Value;
 
@@ -15,7 +16,7 @@ pub(crate) const CACHE_CHECKPOINT_MIN_BYTES: usize = 4096;
 impl Endpoint {
     /// Records required wire defaults for selection and input planning.
     /// Apply after overlaying deployment facts on the built-in profile.
-    pub fn apply_transport_defaults(&self, info: &mut ModelInfo) {
+    pub fn apply_transport_defaults(&self, info: &mut ModelDescriptor) {
         match self.dialect() {
             Dialect::Anthropic => {
                 info.controls.default_max_tokens = Some(anthropic::default_max_tokens(info));
@@ -37,7 +38,7 @@ impl Endpoint {
     /// and unrepresentable history as in [`encode_for_provider`].
     pub fn encode_request(
         &self,
-        info: &ModelInfo,
+        info: &ModelDescriptor,
         request: InferenceRequest,
     ) -> Result<Value, Error> {
         self.validate_model_info(info)?;
@@ -90,7 +91,7 @@ impl Endpoint {
 pub fn encode_request(dialect: Dialect, request: &InferenceRequest) -> Result<Value, Error> {
     let options = request.options();
     if dialect == Dialect::Gemini
-        && options.thinking == Some(Thinking::Enabled)
+        && options.thinking == Some(ThinkingRequest::Enabled)
         && options.effort.is_none()
         && options.thinking_budget.is_none()
     {
@@ -123,7 +124,7 @@ fn encode(
     provider: &str,
     dialect: Dialect,
     request: &InferenceRequest,
-    deployment: Option<&ModelInfo>,
+    deployment: Option<&ModelDescriptor>,
     endpoint: Option<&Endpoint>,
 ) -> Result<Value, Error> {
     let options = request.options();
@@ -139,7 +140,7 @@ fn encode(
             "resolve the reasoning selection against the deployment before encoding",
         ));
     }
-    if options.thinking_budget.is_some() && options.thinking != Some(Thinking::Enabled) {
+    if options.thinking_budget.is_some() && options.thinking != Some(ThinkingRequest::Enabled) {
         return Err(Error::setup(
             "conflicting_settings",
             "a manual thinking budget requires thinking enabled",
@@ -274,7 +275,7 @@ impl NativeStream {
     ///
     /// # Errors
     /// Reports oversized frames, provider failures and invalid events.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<InferenceEvent>, Error> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<StreamEvent>, Error> {
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
@@ -286,7 +287,7 @@ impl NativeStream {
             })
     }
 
-    fn read(&mut self, events: Vec<SseEvent>) -> Result<Vec<InferenceEvent>, Error> {
+    fn read(&mut self, events: Vec<SseEvent>) -> Result<Vec<StreamEvent>, Error> {
         let mut previews = Vec::new();
         for event in events {
             let Some(raw) = event.data else {
@@ -351,7 +352,7 @@ impl NativeStream {
             Error::malformed("native stream ended before the provider terminal event")
         })?;
         if self.turn.blocks.is_empty() {
-            return Err(if stop == StopReason::ContentFilter {
+            return Err(if stop == InferenceStopReason::ContentFilter {
                 Error::phrased(ErrorCode::Refused)
             } else {
                 // A normal empty stop can finish a round after a tool result.
@@ -363,11 +364,11 @@ impl NativeStream {
                 )
             });
         }
-        let output = vec![Message::new(Role::Assistant, self.turn.blocks)];
+        let output = vec![Message::new(MessageRole::Assistant, self.turn.blocks)];
         let mut response = InferenceResponse::new(self.model, output, stop)
             .map_err(|e| Error::malformed(e.message))?;
         if let Some(usage) = self.turn.usage {
-            response = response.with_metrics(CallMetrics::new().with_usage(Some(usage)));
+            response = response.with_metrics(InferenceMetrics::new().with_usage(Some(usage)));
         }
         Ok(response)
     }
@@ -375,43 +376,45 @@ impl NativeStream {
 
 #[derive(Debug, Default)]
 pub(crate) struct Turn {
-    pub(crate) blocks: Vec<Block>,
-    pub(crate) stop: Option<StopReason>,
-    usage: Option<Usage>,
+    pub(crate) blocks: Vec<MessageBlock>,
+    pub(crate) stop: Option<InferenceStopReason>,
+    usage: Option<TokenUsage>,
 }
 
 impl Turn {
     pub(crate) fn start_block(
         &mut self,
         dialect: Dialect,
-        block: Block,
-        events: &mut Vec<InferenceEvent>,
-    ) -> Result<BlockIndex, Error> {
-        replay::validate(dialect, Role::Assistant, &block)
+        block: MessageBlock,
+        events: &mut Vec<StreamEvent>,
+    ) -> Result<StreamBlockPosition, Error> {
+        replay::validate(dialect, MessageRole::Assistant, &block)
             .map_err(|e| Error::malformed(e.message))?;
         let at = index(self.blocks.len())?;
         let kind = match &block.kind {
-            BlockKind::Text { .. } => BlockType::Text,
-            BlockKind::Image(_) => BlockType::Image,
-            BlockKind::Document(_) => BlockType::Document,
-            BlockKind::Reasoning { .. } => BlockType::Reasoning,
-            BlockKind::ToolCall(_) => BlockType::ToolCall,
-            BlockKind::ToolResult(_) => BlockType::ToolResult,
-            BlockKind::Refusal { .. } => BlockType::Refusal,
-            BlockKind::Opaque(_) => BlockType::Opaque,
+            BlockContent::Text { .. } => StreamBlockKind::Text,
+            BlockContent::Image(_) => StreamBlockKind::Image,
+            BlockContent::Document(_) => StreamBlockKind::Document,
+            BlockContent::Reasoning { .. } => StreamBlockKind::Reasoning,
+            BlockContent::ToolCall(_) => StreamBlockKind::ToolCall,
+            BlockContent::ToolReply(_) => StreamBlockKind::ToolReply,
+            BlockContent::Refusal { .. } => StreamBlockKind::Refusal,
+            BlockContent::Opaque(_) => StreamBlockKind::Opaque,
         };
-        events.push(InferenceEvent::BlockStart { at, kind });
+        events.push(StreamEvent::BlockStart { at, kind });
         match &block.kind {
-            BlockKind::Text { text, .. } | BlockKind::Refusal { text } if !text.is_empty() => {
-                events.push(InferenceEvent::BlockDelta {
+            BlockContent::Text { text, .. } | BlockContent::Refusal { text }
+                if !text.is_empty() =>
+            {
+                events.push(StreamEvent::BlockDelta {
                     at,
-                    piece: Delta::Text(text.clone()),
+                    piece: StreamDelta::Text(text.clone()),
                 });
             }
-            BlockKind::Reasoning { text: Some(text) } if !text.is_empty() => {
-                events.push(InferenceEvent::BlockDelta {
+            BlockContent::Reasoning { text: Some(text) } if !text.is_empty() => {
+                events.push(StreamEvent::BlockDelta {
                     at,
-                    piece: Delta::Reasoning(text.clone()),
+                    piece: StreamDelta::Reasoning(text.clone()),
                 });
             }
             _ => {}
@@ -420,14 +423,14 @@ impl Turn {
         Ok(at)
     }
 
-    pub(crate) fn usage(&mut self, usage: Usage, events: &mut Vec<InferenceEvent>) {
-        events.push(InferenceEvent::Usage(usage.clone()));
+    pub(crate) fn usage(&mut self, usage: TokenUsage, events: &mut Vec<StreamEvent>) {
+        events.push(StreamEvent::Usage(usage.clone()));
         self.usage = Some(usage);
     }
 }
 
-pub(crate) fn index(block: usize) -> Result<BlockIndex, Error> {
-    Ok(BlockIndex {
+pub(crate) fn index(block: usize) -> Result<StreamBlockPosition, Error> {
+    Ok(StreamBlockPosition {
         message: 0,
         block: u32::try_from(block).map_err(|_| Error::malformed("too many output blocks"))?,
     })

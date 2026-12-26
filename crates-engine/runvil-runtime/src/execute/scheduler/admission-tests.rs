@@ -8,8 +8,8 @@
 
 use std::num::NonZeroUsize;
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::ids::ChainId;
+use runvil_types::ErrorCode;
 use runvil_vfs::{Origin, VfsRef};
 
 use super::super::chain::{Chain, ChainArena, ChainIndex, ChainKind};

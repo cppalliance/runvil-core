@@ -5,8 +5,9 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
+use runvil_types::ErrorCode;
+
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use runvil_engine_types::error::ErrorCode;
 
 use crate::{Block, BodyText, Result, Section, error, fence};
 

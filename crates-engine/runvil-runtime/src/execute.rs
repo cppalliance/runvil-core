@@ -36,8 +36,8 @@ pub(crate) mod section_context;
 // Public API surface.
 pub use params::{RunLimits, RunParams};
 pub use run::{
-    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Round, Run, Step, ToolCallOrigin,
-    ToolCaller, VfsAsker, VfsReceipt,
+    Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, Step, ToolCallOrigin,
+    VfsAsker, VfsReceipt,
 };
 
 #[cfg(test)]

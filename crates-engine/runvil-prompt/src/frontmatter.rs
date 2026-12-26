@@ -6,10 +6,8 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::models::ModelRole;
 use runvil_engine_types::packs::PackRef;
-use runvil_engine_types::tools::ToolInfo;
+use runvil_types::{ErrorCode, ModelRole, ToolDescriptor};
 use serde::Deserialize;
 
 use crate::args::{check_alias, deserialize_contract_map};
@@ -127,7 +125,7 @@ struct RawFrontmatter {
 pub struct Frontmatter {
     /// The unified tool metadata built from `name`, `title`, `description`,
     /// `args`, and `annotations`.
-    tool: Arc<ToolInfo>,
+    tool: Arc<ToolDescriptor>,
     /// The runvil Engine major this file targets, when declared.
     ///
     /// Its presence marks the file as a runvil prompt; `None` means the
@@ -174,7 +172,7 @@ impl Frontmatter {
         check_listed_prompts(&raw.prompts)
             .map_err(|refusal| error::on_line(refusal, line(PROMPTS_KEY)))?;
 
-        let mut tool = ToolInfo::new(raw.name, raw.description, raw.args.to_json())
+        let mut tool = ToolDescriptor::new(raw.name, raw.description, raw.args.to_json())
             .with_read_only_hint(raw.annotations.read_only)
             .with_destructive_hint(raw.annotations.destructive)
             .with_idempotent_hint(raw.annotations.idempotent)
@@ -393,12 +391,12 @@ impl Frontmatter {
         &self.prompts
     }
 
-    /// Returns the unified [`ToolInfo`] built from the prompt's `name`,
+    /// Returns the unified [`ToolDescriptor`] built from the prompt's `name`,
     /// `title`, `description`, `args`, and `annotations` declarations.
-    /// [`ToolInfo::input_schema`] gives the argument declaration as JSON
+    /// [`ToolDescriptor::input_schema`] gives the argument declaration as JSON
     /// Schema. A prompt without `args` accepts one optional string named `text`.
     #[must_use]
-    pub fn tool_info(&self) -> &Arc<ToolInfo> {
+    pub fn tool_info(&self) -> &Arc<ToolDescriptor> {
         &self.tool
     }
 }
@@ -453,7 +451,7 @@ pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
         Some(line) if line.trim() == "---" => line,
         _ => {
             return Err(error::on_line(
-                error::make_failure_error(
+                runvil_types::make_failure_error(
                     ErrorCode::FrontmatterInvalid,
                     "file must begin with a --- frontmatter delimiter",
                 ),
@@ -486,7 +484,7 @@ pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
     }
     if !closed {
         return Err(error::on_line(
-            error::make_failure_error(
+            runvil_types::make_failure_error(
                 ErrorCode::FrontmatterInvalid,
                 "frontmatter was not closed with ---",
             ),
@@ -554,7 +552,10 @@ fn check_distinct_packs(packs: &[PackRef]) -> Result<()> {
 /// Refuses a `uses:` list that names a reserved Pack id, such as `adhoc`,
 /// whatever the vendor, because the Engine holds the tools under it.
 fn check_no_reserved_pack(packs: &[PackRef]) -> Result<()> {
-    match packs.iter().find(|pack| pack.id().is_reserved()) {
+    match packs
+        .iter()
+        .find(|pack| runvil_engine_types::packs::is_reserved(pack.id()))
+    {
         Some(pack) => Err(error::make_pack_refusal_error(
             "pack_reserved",
             pack.id(),

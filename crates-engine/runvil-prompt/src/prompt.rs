@@ -11,9 +11,8 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
-use runvil_engine_types::error::{Error, place};
-use runvil_engine_types::tools::ToolInfo;
 use runvil_lua::LuaProgram;
+use runvil_types::{Error, ToolDescriptor, place};
 
 use crate::frontmatter::{PROMPTS_KEY, SplitSource};
 use crate::sections::{PromptBody, SectionWalker};
@@ -310,10 +309,10 @@ impl Prompt {
         &self.frontmatter
     }
 
-    /// Returns the unified [`ToolInfo`] describing this prompt as a
+    /// Returns the unified [`ToolDescriptor`] describing this prompt as a
     /// callable tool.
     #[must_use]
-    pub fn tool_info(&self) -> &Arc<ToolInfo> {
+    pub fn tool_info(&self) -> &Arc<ToolDescriptor> {
         self.frontmatter.tool_info()
     }
 

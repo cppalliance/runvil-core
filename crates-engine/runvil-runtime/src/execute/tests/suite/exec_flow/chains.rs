@@ -2,7 +2,7 @@
 //! `sys.taskid` values chains and fanout arms take, and the recursion and
 //! self-address limits.
 
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::ErrorCode;
 
 use super::*;
 

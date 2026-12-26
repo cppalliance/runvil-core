@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
-use runvil_engine::{BoxFuture, Error, ErrorCode};
+use runvil_types::{BoxFuture, Error, ErrorCode};
 use serde_json::json;
 
 use crate::support::{

@@ -93,7 +93,7 @@ fn starting(startup: Arc<Startup>) -> impl PackFactory {
 }
 
 impl Pack for Starting {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.startup
             .tools_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);

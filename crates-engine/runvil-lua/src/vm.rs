@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex};
 use mlua::thread::ThreadStatus;
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value};
 use runvil_engine_types::emitter::Emitter;
-use runvil_engine_types::error::{ErrorCode, place};
 use runvil_engine_types::event_lifecycle;
-use runvil_engine_types::models::ModelCatalog;
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::{ToolId, ToolInfo};
 use runvil_engine_types::untrusted::GuardNonce;
-use runvil_types::{ModelBinding, ModelSet};
+use runvil_types::{
+    Error, ErrorCode, ModelBinding, ModelBindings, ModelCatalog, PackId, ToolDescriptor, ToolId,
+    place,
+};
 use serde_json::Value as Json;
 
 use crate::bindings::{
@@ -22,7 +21,7 @@ use crate::bindings::{
     ToolCallCounts, ToolSet,
 };
 use crate::coro::{StashedFailure, block_guard, install_shims, take_failure};
-use crate::error::{self, Error, Result, authored_at, prompt_file, set_call_line};
+use crate::error::{self, Result, authored_at, prompt_file, set_call_line};
 use crate::globals::{
     SYS_LIVE_POISONED, check_sys_object, install_args, install_item, install_log,
     install_untrusted, seal_sys,
@@ -111,7 +110,7 @@ pub enum CoroStep {
 pub struct SectionVm<S = Injected> {
     lua: Lua,
     pub(crate) tool_set: Arc<ToolSet>,
-    pub(crate) bound_models: Arc<ModelSet>,
+    pub(crate) bound_models: Arc<ModelBindings>,
     pub(crate) model_catalog: Arc<ModelCatalog>,
     offers: Offers,
     jump_slot: Arc<Mutex<Option<Jump>>>,
@@ -146,7 +145,7 @@ impl SectionVm<Uninjected> {
         let mut vm = Self {
             lua,
             tool_set: Arc::new(ToolSet::default()),
-            bound_models: Arc::new(ModelSet::default()),
+            bound_models: Arc::new(ModelBindings::default()),
             model_catalog: Arc::new(ModelCatalog::empty()),
             offers: Offers::default(),
             jump_slot: Arc::new(Mutex::new(None)),
@@ -183,7 +182,7 @@ impl SectionVm<Uninjected> {
     pub fn new_for_section(
         nonce: &GuardNonce,
         tools: &Arc<ToolSet>,
-        models: &Arc<ModelSet>,
+        models: &Arc<ModelBindings>,
         emitter: &Emitter,
         section: &str,
     ) -> Result<Self> {
@@ -833,7 +832,7 @@ impl SectionVm {
 
     /// Reads the catalog Packs the section's offers name without mutating
     /// the offers: each Pack once, in the order the section first
-    /// offered one of its tools, into either set, without cloning `ToolInfo`
+    /// offered one of its tools, into either set, without cloning `ToolDescriptor`
     /// schemas or `AdhocTools` bindings.
     ///
     /// # Errors
@@ -918,7 +917,7 @@ impl SectionVm {
                     );
                 }
                 OfferTarget::Pack(pack) => {
-                    let mut entries: Vec<&(ToolId, Arc<ToolInfo>)> = self
+                    let mut entries: Vec<&(ToolId, Arc<ToolDescriptor>)> = self
                         .tool_set
                         .catalog()
                         .tools()

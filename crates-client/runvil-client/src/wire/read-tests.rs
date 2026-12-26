@@ -7,7 +7,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use runvil_types::{ClientTiming, Error, ErrorCode, StopReason, Usage};
+use runvil_types::{ClientTimings, Error, ErrorCode, InferenceStopReason, TokenUsage};
 use serde_json::json;
 
 use super::super::*;
@@ -65,7 +65,7 @@ fn read_route(
     provider: &str,
     body: &str,
     cap: u64,
-    emit: impl Fn(InferenceEvent),
+    emit: impl Fn(StreamEvent),
 ) -> Result<InferenceResponse, Error> {
     let mut chunks = body.as_bytes().chunks(11);
     block_on(read_completion_stream(
@@ -104,10 +104,10 @@ fn mistral_transition_and_plain_string_tail_keep_thoughts_private() {
     assert_eq!(
         seen.into_inner(),
         [
-            Delta::Reasoning("aβ".into()),
-            Delta::Reasoning("c".into()),
-            Delta::Text("an".into()),
-            Delta::Text("swer".into()),
+            StreamDelta::Reasoning("aβ".into()),
+            StreamDelta::Reasoning("c".into()),
+            StreamDelta::Text("an".into()),
+            StreamDelta::Text("swer".into()),
         ]
     );
     assert_eq!(
@@ -130,7 +130,7 @@ fn mistral_transition_and_plain_string_tail_keep_thoughts_private() {
 #[test]
 fn mistral_thinking_before_a_tool_round_replays_with_results() {
     use runvil_providers::{Dialect, encode_for_provider};
-    use runvil_types::{InferenceOptions, InferenceRequest, ModelId, ToolResult};
+    use runvil_types::{InferenceOptions, InferenceRequest, ModelId, ToolReply};
 
     let content = json!([{"type":"thinking","thinking":[{"type":"text","text":"look up"}]}]);
     let body = sse_body(&[
@@ -144,8 +144,8 @@ fn mistral_thinking_before_a_tool_round_replays_with_results() {
     ]);
     let reply = read_route("mistral", &body, 4096, |_| {}).unwrap();
     assert_eq!(reply.visible_text(), "");
-    assert_eq!(reply.stop_reason(), &StopReason::ToolCalls);
-    let result = ToolResult::text(reply.pending_calls()[0], "found");
+    assert_eq!(reply.stop_reason(), &InferenceStopReason::ToolCalls);
+    let result = ToolReply::text(reply.pending_calls()[0], "found");
     let request = InferenceRequest::new(
         ModelId::new("alias", "mistral-large-4-0").unwrap(),
         reply.exchange(vec![result]).unwrap(),
@@ -313,35 +313,35 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
     ))
     .expect("a whole stream reassembles");
     assert_eq!(completion.visible_text(), "hello");
-    assert_eq!(completion.stop_reason(), &StopReason::Stop);
-    let at = BlockIndex {
+    assert_eq!(completion.stop_reason(), &InferenceStopReason::Stop);
+    let at = StreamBlockPosition {
         message: 0,
         block: 0,
     };
-    let usage = Usage::new(7, 2, 9);
+    let usage = TokenUsage::new(7, 2, 9);
     assert_eq!(completion.usage(), Some(&usage));
     assert_eq!(
         seen.into_inner(),
         [
-            InferenceEvent::MessageStart {
+            StreamEvent::MessageStart {
                 index: 0,
-                role: Role::Assistant
+                role: MessageRole::Assistant
             },
-            InferenceEvent::BlockStart {
+            StreamEvent::BlockStart {
                 at,
-                kind: BlockType::Text
+                kind: StreamBlockKind::Text
             },
-            InferenceEvent::BlockDelta {
+            StreamEvent::BlockDelta {
                 at,
-                piece: Delta::Text("hel".into())
+                piece: StreamDelta::Text("hel".into())
             },
-            InferenceEvent::BlockDelta {
+            StreamEvent::BlockDelta {
                 at,
-                piece: Delta::Text("lo".into())
+                piece: StreamDelta::Text("lo".into())
             },
-            InferenceEvent::BlockEnd { at },
-            InferenceEvent::Usage(usage),
-            InferenceEvent::MessageEnd { index: 0 },
+            StreamEvent::BlockEnd { at },
+            StreamEvent::Usage(usage),
+            StreamEvent::MessageEnd { index: 0 },
         ]
     );
     let timing = completion
@@ -446,7 +446,7 @@ fn read_completion_stream_rounds_timings_to_microseconds_for_the_log() {
         text, r#"{"ttft_ms":1234.568,"mean_itl_ms":333.333,"e2e_ms":3703.704}"#,
         "each timing is a whole microsecond, so its decimal text is short"
     );
-    let back: ClientTiming = serde_json::from_str(&text).expect("its own text parses");
+    let back: ClientTimings = serde_json::from_str(&text).expect("its own text parses");
     assert_eq!(&back, timing, "every field reads back bit-for-bit");
 }
 
@@ -518,15 +518,15 @@ fn a_finished_tool_call_without_done_is_only_a_preview() {
     let events = events.into_inner();
     assert!(events.iter().any(|event| matches!(
         event,
-        InferenceEvent::BlockStart {
-            kind: BlockType::ToolCall,
+        StreamEvent::BlockStart {
+            kind: StreamBlockKind::ToolCall,
             ..
         }
     )));
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, InferenceEvent::MessageEnd { .. }))
+            .any(|event| matches!(event, StreamEvent::MessageEnd { .. }))
     );
 }
 

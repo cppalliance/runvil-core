@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::pacer::PacerRegistry;
-use crate::{DirectClient, Endpoint, Error, ModelInfo};
+use crate::{DirectClient, Endpoint};
+use runvil_types::{Error, ModelDescriptor};
 
 /// Shared connections and rate limits for independently configured brokers.
 ///
@@ -78,7 +79,7 @@ impl BrokerPool {
 
     #[cfg(test)]
     fn client(&self, endpoint: Endpoint, model: &str) -> Result<DirectClient, Error> {
-        let id = crate::ModelId::new(endpoint.id(), model)?;
+        let id = runvil_types::ModelId::new(endpoint.id(), model)?;
         let info = crate::direct::local_info(&endpoint, id);
         self.client_for(endpoint, info)
     }
@@ -86,7 +87,7 @@ impl BrokerPool {
     pub(crate) fn client_for(
         &self,
         endpoint: Endpoint,
-        info: ModelInfo,
+        info: ModelDescriptor,
     ) -> Result<DirectClient, Error> {
         let quota = Quota::for_endpoint(&endpoint)?;
         let http = self.inner.http.get_or_init(Client::new).clone();

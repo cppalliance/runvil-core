@@ -21,8 +21,9 @@
 use std::ops::Range;
 
 use runvil_types::{
-    Block, BlockKind, Error, ErrorCode, ErrorFact, InferenceResponse, LlamaTimings, Message,
-    ProviderData, Role, StopReason, ToolCall, Usage, VllmMetrics, phrase,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceResponse, InferenceStopReason,
+    LlamaCppMetrics, Message, MessageBlock, MessageRole, ProviderReplayData, TokenUsage, ToolCall,
+    VllmMetrics, phrase,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -36,7 +37,7 @@ const MAX_DIAGNOSTIC_CHARS: usize = 2000;
 #[derive(Debug)]
 pub(super) enum Span {
     Text(Range<usize>),
-    Reasoning(Range<usize>, Option<Box<ProviderData>>),
+    Reasoning(Range<usize>, Option<Box<ProviderReplayData>>),
     Refusal(Range<usize>),
     Call,
 }
@@ -147,16 +148,16 @@ pub(super) fn normalize(
         }
     };
     let stop = match finish_reason {
-        Some("stop") => StopReason::Stop,
-        Some("tool_calls") => StopReason::ToolCalls,
-        Some("length") => StopReason::Length,
-        Some("content_filter") => StopReason::ContentFilter,
+        Some("stop") => InferenceStopReason::Stop,
+        Some("tool_calls") => InferenceStopReason::ToolCalls,
+        Some("length") => InferenceStopReason::Length,
+        Some("content_filter") => InferenceStopReason::ContentFilter,
         Some(reason @ ("malformed_function_call" | "unexpected_tool_call")) => {
             return Err(Error::malformed(format!(
                 "model turn aborted with finish_reason {reason:?}"
             )));
         }
-        other => StopReason::Unknown(other.unwrap_or_default().to_owned()),
+        other => InferenceStopReason::Unknown(other.unwrap_or_default().to_owned()),
     };
     let message = choice
         .get("message")
@@ -177,14 +178,19 @@ pub(super) fn normalize(
         }
     };
     // Even syntactically complete arguments may be a prefix of a batch.
-    if !tool_calls.is_empty() && matches!(stop, StopReason::Length | StopReason::ContentFilter) {
+    if !tool_calls.is_empty()
+        && matches!(
+            stop,
+            InferenceStopReason::Length | InferenceStopReason::ContentFilter
+        )
+    {
         return Err(Error::malformed(format!(
             "tool-call batch truncated by finish_reason {:?}: partial arguments must not execute",
             stop.as_str()
         )));
     }
     if tool_calls.is_empty()
-        && (stop == StopReason::ToolCalls
+        && (stop == InferenceStopReason::ToolCalls
             || (content.trim().is_empty() && refusal.trim().is_empty()))
     {
         let mut error = Error::empty_reply(!reasoning.trim().is_empty());
@@ -213,9 +219,9 @@ pub(super) fn normalize(
     let mut blocks = Vec::with_capacity(order.len());
     for span in order {
         blocks.push(match span {
-            Span::Text(range) => Block::text(&content[range]),
+            Span::Text(range) => MessageBlock::text(&content[range]),
             Span::Reasoning(range, replay) => {
-                let mut block = Block::new(BlockKind::Reasoning {
+                let mut block = MessageBlock::new(BlockContent::Reasoning {
                     text: Some(reasoning[range].to_owned()),
                 });
                 if let Some(data) = replay {
@@ -226,7 +232,7 @@ pub(super) fn normalize(
                 }
                 block
             }
-            Span::Refusal(range) => Block::new(BlockKind::Refusal {
+            Span::Refusal(range) => MessageBlock::new(BlockContent::Refusal {
                 text: refusal[range].to_owned(),
             }),
             Span::Call => parse_openai_tool_call(
@@ -239,8 +245,12 @@ pub(super) fn normalize(
     if calls.next().is_some() {
         return Err(Error::malformed("unexpected tool call"));
     }
-    InferenceResponse::new(model, vec![Message::new(Role::Assistant, blocks)], stop)
-        .map_err(decoded_parts)
+    InferenceResponse::new(
+        model,
+        vec![Message::new(MessageRole::Assistant, blocks)],
+        stop,
+    )
+    .map_err(decoded_parts)
 }
 
 fn string_field<'a>(message: &'a Value, key: &str) -> Result<&'a str, Error> {
@@ -284,7 +294,7 @@ impl SignatureField {
 /// null arguments are rejected rather than coerced. [`ToolCall::from_parts`]
 /// then refuses a blank id, a blank name, and arguments that do not decode
 /// to an object.
-fn parse_openai_tool_call(raw: &Value) -> Result<Block, Error> {
+fn parse_openai_tool_call(raw: &Value) -> Result<MessageBlock, Error> {
     if !raw.is_object() {
         return Err(Error::malformed("tool call was not an object"));
     }
@@ -332,13 +342,13 @@ fn parse_openai_tool_call(raw: &Value) -> Result<Block, Error> {
         }
     };
     let call = ToolCall::from_parts(id, name, arguments).map_err(decoded_parts)?;
-    let mut block = Block::tool_call(call);
+    let mut block = MessageBlock::tool_call(call);
     if let Some((field, signature)) = SignatureField::read(raw)? {
         let payload = serde_json::json!({"signature": signature});
         if signature.trim().is_empty() || payload.to_string().len() > 1024 * 1024 {
             return Err(Error::malformed("invalid or oversized tool call signature"));
         }
-        block = block.with_replay(ProviderData {
+        block = block.with_replay(ProviderReplayData {
             provider: runvil_providers::Dialect::OpenAi.as_str().into(),
             format: match field {
                 SignatureField::Flat => "thought_signature.v1",
@@ -391,9 +401,9 @@ pub(super) struct ResponseMetadata {
     /// The model that served the call, or empty when the body named none.
     pub(super) model: String,
     /// What the backend reported under `usage`.
-    pub(super) usage: Option<Usage>,
+    pub(super) usage: Option<TokenUsage>,
     /// What the backend reported under `timings` (llama.cpp).
-    pub(super) llama: Option<LlamaTimings>,
+    pub(super) llama: Option<LlamaCppMetrics>,
     /// What the backend reported under `metrics` (vLLM).
     pub(super) vllm: Option<VllmMetrics>,
     /// One line per section that was present but malformed and so
@@ -423,7 +433,7 @@ pub(super) fn response_metadata(body: &Value) -> ResponseMetadata {
         String::new()
     };
     let usage = parse_section::<WireUsage>(body, "usage", &mut diagnostics).map(|wire| {
-        Usage::new(
+        TokenUsage::new(
             wire.prompt_tokens,
             wire.completion_tokens,
             wire.total_tokens,
@@ -437,7 +447,7 @@ pub(super) fn response_metadata(body: &Value) -> ResponseMetadata {
                 .and_then(|details| details.reasoning_tokens),
         )
     });
-    let llama = parse_section::<LlamaTimings>(body, "timings", &mut diagnostics);
+    let llama = parse_section::<LlamaCppMetrics>(body, "timings", &mut diagnostics);
     let vllm = parse_section::<VllmMetrics>(body, "metrics", &mut diagnostics);
     ResponseMetadata {
         model,
@@ -660,7 +670,7 @@ mod tests {
         });
 
         let turn = normalize(&body).unwrap();
-        assert_eq!(turn.stop_reason(), &StopReason::Stop);
+        assert_eq!(turn.stop_reason(), &InferenceStopReason::Stop);
         assert_eq!(turn.reasoning_content().as_deref(), Some("scratch work"));
         assert_eq!(turn.visible_text(), "answer");
         assert!(turn.pending_calls().is_empty());
@@ -688,7 +698,7 @@ mod tests {
         });
 
         let turn = normalize(&body).unwrap();
-        assert_eq!(turn.stop_reason(), &StopReason::ToolCalls);
+        assert_eq!(turn.stop_reason(), &InferenceStopReason::ToolCalls);
         let calls = turn.pending_calls();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "call_1");
@@ -860,7 +870,7 @@ mod tests {
         assert_eq!(
             metadata.usage,
             Some(
-                Usage::new(100, 40, 140)
+                TokenUsage::new(100, 40, 140)
                     .with_cached_tokens(Some(64))
                     .with_reasoning_tokens(Some(25))
             )
@@ -882,7 +892,7 @@ mod tests {
         assert_eq!(
             llama_full.llama,
             Some(
-                LlamaTimings::new(7, 12.5, 560.0, 3, 30.5, 98.5)
+                LlamaCppMetrics::new(7, 12.5, 560.0, 3, 30.5, 98.5)
                     .with_draft_n(4)
                     .with_draft_n_accepted(2)
             )

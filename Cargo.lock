@@ -993,6 +993,7 @@ dependencies = [
  "runvil-client",
  "runvil-engine",
  "runvil-journal",
+ "runvil-types",
  "serde_json",
  "tokio",
 ]
@@ -1004,6 +1005,7 @@ dependencies = [
  "libloading",
  "runvil-plugin",
  "runvil-plugin-sys",
+ "runvil-types",
  "serde_json",
 ]
 
@@ -1035,6 +1037,7 @@ dependencies = [
  "runvil",
  "runvil-plugin",
  "runvil-plugin-sys",
+ "runvil-types",
  "serde_json",
  "tokio",
 ]
@@ -1840,6 +1843,7 @@ version = "0.3.0"
 dependencies = [
  "runvil",
  "runvil-plugin-sdk",
+ "runvil-types",
  "tokio",
 ]
 
@@ -1852,6 +1856,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "runvil-plugin",
+ "runvil-types",
  "serde_json",
  "tokio",
  "tracing",
@@ -2205,6 +2210,7 @@ dependencies = [
  "harness-runner",
  "runvil-engine",
  "runvil-plugin",
+ "runvil-types",
  "serde_json",
  "tokio",
 ]
@@ -2248,7 +2254,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "time",
 ]
 
 [[package]]
@@ -2314,6 +2319,7 @@ version = "0.3.0"
 dependencies = [
  "runvil-engine-types",
  "runvil-lua",
+ "runvil-types",
  "runvil-vfs",
  "serde_json",
 ]
@@ -2341,6 +2347,7 @@ dependencies = [
  "pulldown-cmark",
  "runvil-engine-types",
  "runvil-lua",
+ "runvil-types",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -2402,6 +2409,7 @@ version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
+ "time",
 ]
 
 [[package]]

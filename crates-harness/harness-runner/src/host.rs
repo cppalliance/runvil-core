@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use harness_plugin_loader::{HostResources, PluginReport};
-use runvil_engine::{Error, Prompt, PromptFinder};
+use runvil_engine::{Prompt, PromptFinder};
 use runvil_plugin::{PackDescriptor, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
+use runvil_types::Error;
 
 use crate::help::HelpScope;
 use crate::packs::HostAttachments;
@@ -94,7 +95,7 @@ impl Host {
     /// [`HelpScope::Index`].
     ///
     /// # Errors
-    /// Returns [`InvalidValue`](runvil_engine::ErrorCode::InvalidValue) when
+    /// Returns [`InvalidValue`](runvil_types::ErrorCode::InvalidValue) when
     /// a [`HelpScope::Topic`] names no installed Pack or tool, listing valid
     /// scopes in `prose`.
     pub fn help(&self, scopes: &[HelpScope<'_>]) -> Result<String, Error> {

@@ -6,9 +6,9 @@
 //! shim's exit rules and compactor then act on. The round's tool scope is
 //! covered in `chat_scope`.
 
-use runvil_engine_types::event::{Event, ReplyOrigin};
-use runvil_engine_types::metrics::{CallMetrics, Usage};
+use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::one_section;
+use runvil_types::{InferenceMetrics, InferenceRoundOrigin, TokenUsage};
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
@@ -24,7 +24,7 @@ fn rich_text_reply(content: &str) -> ScriptedReply {
         finish_reason: Some("stop".to_owned()),
         reasoning: Some("let me think".to_owned()),
         metrics: Some(Box::new(
-            CallMetrics::new().with_usage(Some(Usage::new(3, 2, 5))),
+            InferenceMetrics::new().with_usage(Some(TokenUsage::new(3, 2, 5))),
         )),
     }
 }
@@ -71,7 +71,7 @@ fn a_text_round_reports_its_reply_and_the_loop_appends_it() {
         matches!(
             event,
             Event::AssistantReply {
-                origin: ReplyOrigin::Chat,
+                origin: InferenceRoundOrigin::Chat,
                 ..
             }
         )

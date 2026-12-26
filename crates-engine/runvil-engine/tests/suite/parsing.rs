@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::Path;
 
-use runvil_engine::ErrorCode;
 use runvil_engine::Prompt;
+use runvil_types::ErrorCode;
 
 use super::support::TestResult;
 

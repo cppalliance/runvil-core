@@ -18,9 +18,8 @@
 //! that persists them owns treating them as untrusted.
 #![cfg(test)]
 
-use runvil_engine_types::event::ReplyOrigin;
 use runvil_engine_types::metrics::ToolCallEvent;
-use runvil_engine_types::tools::OutputTrust;
+use runvil_types::{InferenceRoundOrigin, ToolOutputTrust};
 use serde_json::Value;
 
 mod forward;
@@ -70,7 +69,7 @@ pub(crate) struct ReplyReport<'a> {
     /// The model that produced the reply.
     pub(crate) model: &'a str,
     /// The kind of round that produced the reply.
-    pub(crate) origin: ReplyOrigin,
+    pub(crate) origin: InferenceRoundOrigin,
 }
 
 /// One batch of tool calls the model requested, as
@@ -102,7 +101,7 @@ pub(crate) struct ToolResultReport<'a> {
     /// The tool's output.
     pub(crate) content: &'a str,
     /// Whether the dispatch treated the tool's output as trusted.
-    pub(crate) trust: OutputTrust,
+    pub(crate) trust: ToolOutputTrust,
 }
 
 /// One completed block of model thinking, as [`Observer::on_thinking`]

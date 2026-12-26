@@ -11,6 +11,7 @@ publish = false
 # inserts the Pack into, the context a call is lent, and the tool and
 # error vocabulary.
 runvil-plugin.workspace = true
+runvil-types.workspace = true
 # The official MCP client. `client` is the handshake and the peer, the
 # reqwest transport is the Streamable HTTP client, and `reqwest` adds
 # rustls with the OS trust store.

@@ -23,18 +23,18 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_engine_types::error::{ErrorCode, make_failure_error, place};
 use runvil_engine_types::event_lifecycle::{self as lifecycle, Lifecycle};
 use runvil_engine_types::ids::AbandonReason;
 use runvil_lua::{Answer, Blocked, CoroStep, LibraryKey, LuaBlockResult, Request, YieldParse};
 use runvil_prompt::{Block, Prompt, Section};
+use runvil_types::{Error, ErrorCode, make_failure_error, place};
 use runvil_vfs::{ExecId, Origin, ScopeHandle, VfsError, VfsOp, VfsOutcome};
 
 use crate::execute::context::{ChainState, empty_args};
 use crate::execute::run::{Effect, EffectAnswer, EffectId, Step, VfsAsker};
 use crate::execute::section_context::TaskSeed;
 use crate::section_path::{SectionIndex, SectionPos};
-use crate::{Error, Result, error};
+use crate::{Result, error};
 use admission::{Admission, ChainTree};
 use chain::{Chain, ChainArena, ChainIndex, ChainKind, Parked, Running};
 use chat::accept_infer;

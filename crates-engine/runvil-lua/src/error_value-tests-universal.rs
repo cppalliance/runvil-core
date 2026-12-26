@@ -1,7 +1,7 @@
 //! Tests for the universal error's Lua error value: the kind each code
 //! renders as, the text its table holds, and the fields its facts give.
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
+use runvil_types::{Error, ErrorCode, ErrorFact};
 use serde_json::Value;
 
 use super::super::{

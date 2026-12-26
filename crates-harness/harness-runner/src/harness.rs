@@ -13,15 +13,17 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use harness_plugin_loader::HostResources;
 use runvil_engine::cancel::CancelHandle;
-use runvil_engine::effect::Round;
-use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ModelRole};
 use runvil_engine::vfs::VfsRef;
-use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, Run, RunLimits, RunParams, RunSeed};
+use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRound, ModelCatalog, ModelDescriptor,
+    ModelId, ModelRole, StreamDelta,
+};
 
 use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
 use crate::host::Host;
 use crate::packs::RunPacks;
-use crate::performers::{Delta, InferenceBroker, Timer, panic_message};
+use crate::performers::{Timer, panic_message};
 use crate::recorder::{RunId, RunMeta, RunRecorder, StopAt};
 use crate::{LiveServices, RunModels};
 
@@ -53,7 +55,7 @@ const DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturat
 /// which the recorder receives, is whole either way. A callback that
 /// panics ends its round as a panic in a broker does: the Harness answers
 /// the round `Dropped`.
-pub type HostSink = Arc<dyn Fn(Round, Delta) + Send + Sync>;
+pub type HostSink = Arc<dyn Fn(InferenceRound, StreamDelta) + Send + Sync>;
 
 /// How the Harness obtains a broker for a live model round.
 #[derive(Clone)]
@@ -284,7 +286,10 @@ impl RunSetup {
     /// Turns streaming on for the run: `sink` receives each live piece of
     /// a section's own model rounds, with its round.
     #[must_use]
-    pub fn streaming(mut self, sink: impl Fn(Round, Delta) + Send + Sync + 'static) -> RunSetup {
+    pub fn streaming(
+        mut self,
+        sink: impl Fn(InferenceRound, StreamDelta) + Send + Sync + 'static,
+    ) -> RunSetup {
         self.streaming = Some(Arc::new(sink));
         self
     }
@@ -579,7 +584,7 @@ fn lookup_catalog_model(
     catalog: &ModelCatalog,
     id: &ModelId,
     role: Option<ModelRole>,
-) -> Result<ModelInfo, Error> {
+) -> Result<ModelDescriptor, Error> {
     catalog.get(id).cloned().ok_or_else(|| {
         let label = format!("{}/{}", id.server(), id.name());
         let code = ErrorCode::RequirementsUnmet;
@@ -711,11 +716,10 @@ mod startup_tests {
     use runvil_engine::effect::{Effect, EffectAnswer};
     use runvil_engine::ids::Provenance;
     use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
-    use runvil_engine::{BoxFuture, Timestamp};
+    use runvil_types::{BoxFuture, OfflineInferenceBroker, Timestamp};
     use serde_json::Value;
 
     use super::*;
-    use crate::performers::OfflineBroker;
     use crate::recorder::MemoryRecorder;
     use crate::{FindTextPrompt, Replay, RunHistory};
 
@@ -763,7 +767,7 @@ mod startup_tests {
         }
 
         fn models(&self) -> Result<Option<RunModels>, Error> {
-            let model = ModelInfo::new(ModelId::new("saved", "model")?, "saved", None, None);
+            let model = ModelDescriptor::new(ModelId::new("saved", "model")?, "saved", None, None);
             Ok(Some((
                 BTreeMap::from([(ModelRole::Default, model.clone())]),
                 ModelCatalog::new([model])?,
@@ -828,7 +832,7 @@ mod startup_tests {
             });
             let setup = RunSetup::new(
                 startup.recorder.clone(),
-                Arc::new(OfflineBroker),
+                Arc::new(OfflineInferenceBroker),
                 Arc::new(NoClock),
             );
             assert!(setup.history.is_none() && setup.live_services.is_none());

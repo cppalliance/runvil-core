@@ -1,11 +1,13 @@
 use crate::Dialect::Gemini;
 use crate::test_support::{assistant, body, call};
-use runvil_types::{Block, BlockKind, Image, Message, ResultPart, Role, ToolResult};
+use runvil_types::{
+    BlockContent, ImageSource, Message, MessageBlock, MessageRole, ToolReply, ToolReplyPart,
+};
 use serde_json::json;
 
 #[test]
 fn contents_merge_adjacent_roles_and_preserve_media() {
-    let image = Block::new(BlockKind::Image(Image {
+    let image = MessageBlock::new(BlockContent::Image(ImageSource {
         url: "data:image/png;base64,AAAA".into(),
     }));
     let result = body(
@@ -15,7 +17,7 @@ fn contents_merge_adjacent_roles_and_preserve_media() {
             Message::system("two"),
             Message::user("a"),
             Message::assistant(""),
-            Message::new(Role::User, vec![image, Block::text("b")]),
+            Message::new(MessageRole::User, vec![image, MessageBlock::text("b")]),
             Message::assistant("c"),
             Message::assistant("d"),
         ],
@@ -79,14 +81,14 @@ fn implicit_cache_shaping_is_limited_to_large_plain_prefixes() {
 #[test]
 fn parallel_function_responses_stay_paired_despite_size_and_errors() {
     let large = "x".repeat(5000);
-    let result = ToolResult {
+    let result = ToolReply {
         call_id: "b".into(),
         is_error: true,
         content: vec![
-            ResultPart::Text {
+            ToolReplyPart::Text {
                 text: "fail".into(),
             },
-            ResultPart::Image(Image {
+            ToolReplyPart::Image(ImageSource {
                 url: "data:image/png;base64,AAAA".into(),
             }),
         ],
@@ -97,7 +99,7 @@ fn parallel_function_responses_stay_paired_despite_size_and_errors() {
             Message::user("go"),
             assistant(vec![call("a", "first"), call("b", "second")]),
             Message::tool("a", &large),
-            Message::tool_result(result),
+            Message::tool_reply(result),
             Message::user("continue"),
         ],
     );

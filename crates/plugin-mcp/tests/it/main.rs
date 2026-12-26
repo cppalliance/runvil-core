@@ -240,7 +240,8 @@ async fn all_redirect_statuses_are_refused_without_following() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_install_rejects_without_spawning_servers_or_logging_warnings() {
-    use runvil_plugin::{Error, ErrorCode, ErrorFact, PackInfo, PackRegistry};
+    use runvil_plugin::{PackInfo, PackRegistry};
+    use runvil_types::{Error, ErrorCode, ErrorFact};
     use tokio::net::TcpListener;
 
     struct CountWarnings(Arc<AtomicUsize>);

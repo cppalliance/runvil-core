@@ -454,12 +454,7 @@ fn a_scripts_call_of_a_discovery_tools_id_fails_as_an_unknown_id() {
     );
     let error = rig.trace().error();
     assert_eq!(
-        (
-            error.code,
-            error
-                .facts
-                .get(&runvil_engine_types::error::ErrorFact::Name)
-        ),
+        (error.code, error.facts.get(&runvil_types::ErrorFact::Name)),
         (ErrorCode::UnboundTool, Some(&Value::from("dynamic/call"))),
         "expected the unbound-tool error, got {error:?}"
     );

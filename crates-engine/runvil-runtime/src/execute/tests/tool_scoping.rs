@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use runvil_engine_types::tools::ToolCatalog;
 use runvil_lua::ToolSet;
 use runvil_prompt::test_support::one_section;
-use runvil_types::ToolInfo;
+use runvil_types::ToolDescriptor;
 
 use super::fixtures::scoped_tool;
 use super::models_loop::{LOOP_TO_TEXT, loop_scenario};
@@ -16,7 +16,12 @@ use crate::execute::scope::{
 use crate::test_support::scenario::TEST_SEED;
 
 /// The schemas a section advertises after running its offer statements.
-fn advertised(alias: &str, description: &str, tool: &FnTool, source: &str) -> Vec<Arc<ToolInfo>> {
+fn advertised(
+    alias: &str,
+    description: &str,
+    tool: &FnTool,
+    source: &str,
+) -> Vec<Arc<ToolDescriptor>> {
     let info = tool
         .clone()
         .description(description)
@@ -30,7 +35,7 @@ fn advertised(alias: &str, description: &str, tool: &FnTool, source: &str) -> Ve
     let vm = SectionVm::new_for_section(
         &GuardNonce::from_seed(&TEST_SEED),
         &tools,
-        &Arc::new(ModelSet::default()),
+        &Arc::new(ModelBindings::default()),
         &null_emitter(),
         "Only",
     )

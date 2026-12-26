@@ -6,20 +6,20 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    Block, InferenceRequest, Message, ModelBinding, ModelControls, ModelInvocation, Role,
-    Temperature, ToolCall, ToolDefinition,
+    InferenceRequest, Message, MessageBlock, MessageRole, ModelBinding, ModelControls, ToolCall,
+    ToolOffer,
 };
 
 fn n(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).expect("positive fixture")
 }
 
-fn profile() -> ModelInfo {
-    ModelInfo::new(
+fn profile() -> ModelDescriptor {
+    ModelDescriptor::new(
         ModelId::new("local", "review").expect("fixture identity"),
         "text",
         n(32_768),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     )
     .with_provider("private-route")
     .with_effort_levels(vec!["minimal".into(), "high".into(), "max".into()])
@@ -33,12 +33,12 @@ fn profile() -> ModelInfo {
     })
 }
 
-fn role(info: &ModelInfo, required: Option<bool>) -> ModelBinding {
+fn role(info: &ModelDescriptor, required: Option<bool>) -> ModelBinding {
     ModelBinding::new(
         "strong",
         info.description(),
         info.id().clone(),
-        ModelInvocation::new().with_thinking(required),
+        ModelBindingOptions::new().with_thinking(required),
         info.context(),
     )
     .with_catalog_info(info.clone())
@@ -58,14 +58,14 @@ fn refused<T: fmt::Debug>(result: Result<T, Error>, expected: &str) {
 
 #[test]
 fn unknown_routes_keep_ordinary_calls_and_require_verified_reasoning() -> Result<(), Error> {
-    let unknown = ModelInfo::new(profile().id, "", None, None);
+    let unknown = ModelDescriptor::new(profile().id, "", None, None);
     let plain = InferenceOptions::default()
-        .with_temperature(Temperature::new(0.2)?)
+        .with_temperature(SamplingTemperature::new(0.2)?)
         .with_max_tokens(n(100));
     assert_eq!(plain.resolve_for(&unknown, true)?, plain);
     for selected in [
-        plain.clone().with_thinking(Thinking::Enabled),
-        plain.clone().with_thinking(Thinking::Disabled),
+        plain.clone().with_thinking(ThinkingRequest::Enabled),
+        plain.clone().with_thinking(ThinkingRequest::Disabled),
         plain.clone().with_effort("highest"),
         plain.with_thinking_budget(n(1)),
     ] {
@@ -78,10 +78,18 @@ fn unknown_routes_keep_ordinary_calls_and_require_verified_reasoning() -> Result
 fn fixed_modes_honor_only_the_possible_switch_and_preserve_omission() -> Result<(), Error> {
     let plain = InferenceOptions::default();
     for (mode, valid, invalid) in [
-        (ThinkingMode::Always, Thinking::Enabled, Thinking::Disabled),
-        (ThinkingMode::Never, Thinking::Disabled, Thinking::Enabled),
+        (
+            ThinkingSupport::Always,
+            ThinkingRequest::Enabled,
+            ThinkingRequest::Disabled,
+        ),
+        (
+            ThinkingSupport::Never,
+            ThinkingRequest::Disabled,
+            ThinkingRequest::Enabled,
+        ),
     ] {
-        let info = ModelInfo::new(profile().id, "", None, mode);
+        let info = ModelDescriptor::new(profile().id, "", None, mode);
         assert_eq!(plain.resolve_for(&info, false)?, plain);
         let allowed = plain.clone().with_thinking(valid);
         assert_eq!(allowed.resolve_for(&info, false)?, allowed);
@@ -93,7 +101,7 @@ fn fixed_modes_honor_only_the_possible_switch_and_preserve_omission() -> Result<
             "unsupported_setting",
         );
         refused(
-            role(&info, Some(invalid == Thinking::Enabled)).effective_options(false),
+            role(&info, Some(invalid == ThinkingRequest::Enabled)).effective_options(false),
             "requirement_conflict",
         );
     }
@@ -103,21 +111,21 @@ fn fixed_modes_honor_only_the_possible_switch_and_preserve_omission() -> Result<
 #[test]
 fn level_order_defaults_adaptive_and_literal_max() -> Result<(), Error> {
     let mut info = profile().with_adaptive_thinking(true);
-    info.controls.thinking_on = ThinkingOn::DefaultEffort;
+    info.controls.thinking_on = ThinkingActivation::DefaultEffort;
     let plain = InferenceOptions::default();
     let omitted = plain.resolve_for(&info, false)?;
     assert_eq!(omitted, plain.clone().with_max_tokens(n(4096)));
-    let on = plain.clone().with_thinking(Thinking::Enabled);
+    let on = plain.clone().with_thinking(ThinkingRequest::Enabled);
     let selected = on.resolve_for(&info, false)?;
-    assert_eq!(selected.thinking, Some(Thinking::Adaptive));
-    assert_eq!(selected.effort, Some(Effort::from("high")));
+    assert_eq!(selected.thinking, Some(ThinkingRequest::Adaptive));
+    assert_eq!(selected.effort, Some(ThinkingEffort::from("high")));
     for (choice, expected) in [("lowest", "minimal"), ("highest", "max"), ("max", "max")] {
         let options = plain
             .clone()
             .with_effort(choice)
             .resolve_for(&info, false)?;
-        assert_eq!(options.effort, Some(Effort::from(expected)));
-        assert_eq!(options.thinking, Some(Thinking::Adaptive));
+        assert_eq!(options.effort, Some(ThinkingEffort::from(expected)));
+        assert_eq!(options.thinking, Some(ThinkingRequest::Adaptive));
     }
     info.effort_levels.pop();
     let missing = plain
@@ -143,13 +151,13 @@ fn level_order_defaults_adaptive_and_literal_max() -> Result<(), Error> {
     refused(on.resolve_for(&info, false), "unsupported_setting");
     info.default_effort = None;
     refused(on.resolve_for(&info, false), "unknown_capability");
-    info.controls.thinking_on = ThinkingOn::Budget(n(1024));
+    info.controls.thinking_on = ThinkingActivation::Budget(n(1024));
     let manual = on.resolve_for(&info, false)?;
-    assert_eq!(manual.thinking, Some(Thinking::Enabled));
+    assert_eq!(manual.thinking, Some(ThinkingRequest::Enabled));
     assert_eq!(manual.thinking_budget, Some(n(1024)));
     refused(
         manual
-            .with_thinking(Thinking::Adaptive)
+            .with_thinking(ThinkingRequest::Adaptive)
             .resolve_for(&info, false),
         "conflicting_settings",
     );
@@ -159,8 +167,8 @@ fn level_order_defaults_adaptive_and_literal_max() -> Result<(), Error> {
 #[test]
 fn a_missing_control_cannot_be_fixed_by_substituting_an_effort_level() -> Result<(), Error> {
     let plain = InferenceOptions::default();
-    for mode in [ThinkingMode::Never, ThinkingMode::Switchable] {
-        let info = ModelInfo::new(profile().id, "", None, mode);
+    for mode in [ThinkingSupport::Never, ThinkingSupport::Switchable] {
+        let info = ModelDescriptor::new(profile().id, "", None, mode);
         for choice in ["xhigh", "highest", "lowest"] {
             refused(
                 plain.clone().with_effort(choice).resolve_for(&info, false),
@@ -169,10 +177,10 @@ fn a_missing_control_cannot_be_fixed_by_substituting_an_effort_level() -> Result
         }
     }
     let mut info = profile();
-    info.controls.temperature = ControlSupport::Unsupported;
+    info.controls.temperature = ModelControlSupport::Unsupported;
     let sampled = plain
         .with_effort("high")
-        .with_temperature(Temperature::new(0.5)?);
+        .with_temperature(SamplingTemperature::new(0.5)?);
     refused(sampled.resolve_for(&info, false), "unsupported_setting");
     Ok(())
 }
@@ -215,7 +223,7 @@ fn budgets_have_inclusive_native_bounds_and_strict_output_when_required() -> Res
 #[test]
 fn off_plus_effort_and_budget_plus_effort_are_independent() {
     let effort = InferenceOptions::default().with_effort("high");
-    let off = effort.clone().with_thinking(Thinking::Disabled);
+    let off = effort.clone().with_thinking(ThinkingRequest::Disabled);
     let both = effort.with_thinking_budget(n(1024));
     for when_off in [false, true] {
         for with_budget in [false, true] {
@@ -226,7 +234,7 @@ fn off_plus_effort_and_budget_plus_effort_are_independent() {
             assert_eq!(both.resolve_for(&info, false).is_ok(), with_budget);
             refused(
                 both.clone()
-                    .with_thinking(Thinking::Disabled)
+                    .with_thinking(ThinkingRequest::Disabled)
                     .resolve_for(&info, false),
                 "conflicting_settings",
             );
@@ -239,23 +247,26 @@ fn immutable_handles_merge_replace_and_reset_without_weakening_roles() -> Result
     let info = profile();
     let initial = role(&info, Some(true));
     let review = initial.configure(
-        ModelInvocation::new()
+        ModelBindingOptions::new()
             .with_effort("highest")
-            .with_temperature(Some(Temperature::new(0.25)?))
+            .with_temperature(Some(SamplingTemperature::new(0.25)?))
             .with_max_tokens(Some(n(12_288))),
         false,
     )?;
     assert_eq!(initial.invocation().effort, None);
-    let edit = review.configure(ModelInvocation::new().with_thinking_budget(n(4096)), false)?;
+    let edit = review.configure(
+        ModelBindingOptions::new().with_thinking_budget(n(4096)),
+        false,
+    )?;
     assert_eq!(edit.invocation().effort, None);
-    let reset = edit.configure(ModelInvocation::new(), true)?;
+    let reset = edit.configure(ModelBindingOptions::new(), true)?;
     assert_eq!(reset.required_thinking(), Some(true));
     let options = reset.effective_options(false)?;
-    assert_eq!(options.thinking, Some(Thinking::Enabled));
+    assert_eq!(options.thinking, Some(ThinkingRequest::Enabled));
     assert_eq!(options.max_tokens, Some(n(12_288)));
     assert_eq!(options.temperature, review.invocation().temperature);
     assert_eq!(options.thinking_budget, None);
-    let disable = ModelInvocation::new().with_thinking(Some(false));
+    let disable = ModelBindingOptions::new().with_thinking(Some(false));
     refused(
         reset.configure(disable.clone(), false),
         "requirement_conflict",
@@ -264,17 +275,20 @@ fn immutable_handles_merge_replace_and_reset_without_weakening_roles() -> Result
         reset.with_invocation(disable).effective_options(false),
         "requirement_conflict",
     );
-    let forbidden = role(&info, Some(false)).configure(ModelInvocation::new(), true)?;
+    let forbidden = role(&info, Some(false)).configure(ModelBindingOptions::new(), true)?;
     refused(
-        forbidden.configure(ModelInvocation::new().with_effort("high"), false),
+        forbidden.configure(ModelBindingOptions::new().with_effort("high"), false),
         "requirement_conflict",
     );
     refused(
-        forbidden.configure(ModelInvocation::new().with_thinking_budget(n(1024)), false),
+        forbidden.configure(
+            ModelBindingOptions::new().with_thinking_budget(n(1024)),
+            false,
+        ),
         "requirement_conflict",
     );
     refused(
-        review.configure(ModelInvocation::new().with_effort("lowest"), true),
+        review.configure(ModelBindingOptions::new().with_effort("lowest"), true),
         "conflicting_settings",
     );
     Ok(())
@@ -298,7 +312,7 @@ fn input_caps_apply_after_reserve_and_generation_limits_are_independent() -> Res
     info.max_output = None;
     let large = plain.with_max_tokens(n(32_768));
     refused(large.resolve_for(&info, false), "invalid_value");
-    info.controls.context_kind = ContextKind::Independent;
+    info.controls.context_kind = ContextWindowLayout::Independent;
     large.resolve_for(&info, false)?;
     assert_eq!(info.input_limit(large.max_tokens), Some(16_384));
     assert_eq!(info.output_reserve(large.max_tokens), 0);
@@ -319,19 +333,19 @@ fn input_caps_apply_after_reserve_and_generation_limits_are_independent() -> Res
 fn sampling_and_tool_rules_consider_implicit_thinking_and_tool_history() -> Result<(), Error> {
     let mut info = profile();
     info.controls.default_thinking = Some(true);
-    info.controls.temperature = ControlSupport::WithoutThinking;
-    info.controls.tools = ControlSupport::WithoutThinking;
-    info.controls.max_temperature = Some(Temperature::new(1.0)?);
-    let sampled = InferenceOptions::default().with_temperature(Temperature::new(1.0)?);
+    info.controls.temperature = ModelControlSupport::WithoutThinking;
+    info.controls.tools = ModelControlSupport::WithoutThinking;
+    info.controls.max_temperature = Some(SamplingTemperature::new(1.0)?);
+    let sampled = InferenceOptions::default().with_temperature(SamplingTemperature::new(1.0)?);
     refused(sampled.resolve_for(&info, false), "conflicting_settings");
-    let off = sampled.with_thinking(Thinking::Disabled);
+    let off = sampled.with_thinking(ThinkingRequest::Disabled);
     off.resolve_for(&info, true)?;
     refused(
-        off.with_temperature(Temperature::new(1.01)?)
+        off.with_temperature(SamplingTemperature::new(1.01)?)
             .resolve_for(&info, true),
         "invalid_value",
     );
-    let tool = ToolDefinition {
+    let tool = ToolOffer {
         name: "check".into(),
         description: String::new(),
         input_schema: json!({}),
@@ -343,7 +357,7 @@ fn sampling_and_tool_rules_consider_implicit_thinking_and_tool_history() -> Resu
         InferenceOptions::default(),
     )?;
     refused(request.resolve_for(&info), "conflicting_settings");
-    info.controls.tools = ControlSupport::Unsupported;
+    info.controls.tools = ModelControlSupport::Unsupported;
     refused(
         role(&info, None).effective_options(true),
         "unsupported_setting",
@@ -351,7 +365,7 @@ fn sampling_and_tool_rules_consider_implicit_thinking_and_tool_history() -> Resu
     let request = InferenceRequest::prompt(info.id.clone(), "hi").resolve_for(&info)?;
     let call = ToolCall::from_parts("a", "check", json!({}))?;
     let history = vec![
-        Message::new(Role::Assistant, vec![Block::tool_call(call)]),
+        Message::new(MessageRole::Assistant, vec![MessageBlock::tool_call(call)]),
         Message::tool("a", "done"),
     ];
     refused(request.with_messages(history), "unsupported_setting");
@@ -362,10 +376,10 @@ fn sampling_and_tool_rules_consider_implicit_thinking_and_tool_history() -> Resu
 fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Result<(), Error> {
     let info = profile();
     let handle =
-        role(&info, None).configure(ModelInvocation::new().with_effort("highest"), false)?;
+        role(&info, None).configure(ModelBindingOptions::new().with_effort("highest"), false)?;
     let bound = InferenceRequest::from_binding(&handle, vec![Message::user("hi")], &[])?;
     let request = InferenceRequest::prompt(info.id.clone(), "hi")
-        .with_options(InferenceOptions::default().with_effort(Effort::Highest))
+        .with_options(InferenceOptions::default().with_effort(ThinkingEffort::Highest))
         .resolve_for(&info)?;
     assert_eq!(request, bound);
     assert_eq!(
@@ -391,4 +405,39 @@ fn standalone_and_binding_freeze_the_same_options_and_detect_live_drift() -> Res
     live.id = ModelId::new("different", "review")?;
     refused(bound.resolve_for(&live), "requirement_conflict");
     Ok(())
+}
+
+#[test]
+fn with_temperature_rejects_non_finite_and_out_of_range() {
+    for (bad, reason) in [
+        (f64::NAN, "not_finite"),
+        (f64::INFINITY, "not_finite"),
+        (f64::NEG_INFINITY, "not_finite"),
+        (-0.1, "out_of_range"),
+        (2.5, "out_of_range"),
+    ] {
+        let error = SamplingTemperature::new(bad).expect_err("the temperature must be rejected");
+        assert_eq!(error.code, ErrorCode::InvalidValue);
+        assert_eq!(
+            error.facts.get(&ErrorFact::Name),
+            Some(&Value::from("temperature"))
+        );
+        assert_eq!(
+            error.facts.get(&ErrorFact::Reason),
+            Some(&Value::from(reason))
+        );
+        assert!(!error.prose.contains(&error.message), "{error:?}");
+    }
+    assert_eq!(
+        SamplingTemperature::new(2.5)
+            .expect_err("2.5 is out of range")
+            .message,
+        "temperature 2.5 is outside the supported range [0.0, 2.0]"
+    );
+    for valid in [0.0, 0.7, TEMPERATURE_MAX] {
+        assert_eq!(
+            SamplingTemperature::new(valid).map(SamplingTemperature::get),
+            Ok(valid)
+        );
+    }
 }

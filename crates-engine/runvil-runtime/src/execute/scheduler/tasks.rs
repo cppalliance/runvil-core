@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use runvil_engine_types::error::{ErrorCode, place};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{AbandonReason, Provenance, TaskId};
 use runvil_lua::{Answer, Blocked, LibraryKey, NonEmpty, TaskDelivery, TaskPhase, TaskStatus};
+use runvil_types::{Error, ErrorCode, place};
 use runvil_vfs::detail::ClockSnapshot;
 use runvil_vfs::{Access, ExecId, ScopeHandle};
 
@@ -20,7 +20,7 @@ use super::chain::{ChainKind, Parked};
 use super::{ChainIndex, Continuation, Scheduler, prompt_origin};
 use crate::execute::run::{Effect, EffectId};
 use crate::execute::section_context::TaskSeed;
-use crate::{Error, Result, error};
+use crate::{Result, error};
 
 /// Where a task's work runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1003,14 +1003,15 @@ mod tests {
 
     use std::num::NonZeroUsize;
 
-    use runvil_engine_types::error::ErrorCode;
     use runvil_engine_types::ids::{ChainId, TaskId};
+    use runvil_types::ErrorCode;
     use runvil_vfs::{Origin, VfsRef};
 
     use super::super::ChainIndex;
     use super::{Stop, TaskArena, TaskBacking, TaskState};
+    use crate::error;
     use crate::execute::run::EffectId;
-    use crate::{Error, error};
+    use runvil_types::Error;
 
     fn chain(raw: u32) -> ChainIndex {
         ChainIndex::for_test(raw)

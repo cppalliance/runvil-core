@@ -8,7 +8,8 @@ use std::fs;
 use std::path::Path;
 
 use harness_plugin_loader::{HostResources, PluginReport, insert_plugin_dir, insert_plugin_file};
-use runvil_plugin::{ErrorCode, ErrorFact, PackRegistry};
+use runvil_plugin::PackRegistry;
+use runvil_types::{ErrorCode, ErrorFact};
 
 use crate::support::{copy_fixture, fact, library_path, library_source, remove, scratch};
 

@@ -10,10 +10,9 @@
 use std::num::NonZeroU32;
 
 use mlua::MultiValue;
-use runvil_engine_types::error::{ErrorCode, place};
 use runvil_lua::test_support::answer_envelope;
 use runvil_lua::{CoroStep, LuaBlockResult, LuaProgram};
-use runvil_types::ModelSet;
+use runvil_types::{ErrorCode, ModelBindings, place};
 
 use super::{TEST_FILE, compile_block, scheduler_vm, start, test_models};
 
@@ -104,7 +103,7 @@ fn a_failure_envelope_raises_a_table_holding_the_kind_and_fields() {
     // typed error's prose, a model failure's own remedy, after the line of
     // the call the answer resumed.
     for reason in ["provider", "manual"] {
-        let vm = scheduler_vm(&ModelSet::default(), None);
+        let vm = scheduler_vm(&ModelBindings::default(), None);
         let program = compile_block(
             r#"local ok, err = pcall(models.infer, "hi")
                assert(not ok, "the failure envelope must raise")
@@ -213,7 +212,7 @@ fn the_normalizing_pcall_leaves_lua_values_and_returns_unchanged() {
     // Only a Rust-raised failure is rewritten: an author's string error and
     // an author's own table come back exactly as raised, and a successful
     // call keeps every return value, nils included.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let program = compile_block(
         r##"local ok, err = pcall(error, "plain", 0)
             assert(not ok and err == "plain", "a string error passes through")
@@ -238,7 +237,7 @@ fn an_authors_plain_table_with_a_kind_is_not_read_back_as_a_raise() {
     // by shape: an author's own `error({ kind = ..., message = ... })` is
     // never mistaken for a shim raise and mapped onto the executor's typed
     // variant. It fails as an ordinary Lua runtime error.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let program = compile_block(r#"error({ kind = "tool_loop_exhausted", message = "x" }, 0)"#);
     match vm.start_block_coro(&program) {
         Err(error) if error.code == ErrorCode::LuaRuntime => {}
@@ -282,7 +281,7 @@ fn an_uncaught_lua_kind_shim_raise_keeps_the_mapped_runtime_error() {
             );
             assert_eq!(
                 error.at,
-                Some(runvil_engine_types::error::SourceLoc::line(
+                Some(runvil_types::SourceSpan::line(
                     TEST_FILE,
                     NonZeroU32::new(41).expect("41 is non-zero")
                 )),
@@ -304,7 +303,7 @@ fn a_typed_error_substituted_at_the_coroutine_boundary_keeps_its_kind() {
         "models.infer(\"hi\")",
         "local ok, err = pcall(models.infer, \"hi\")\nerror(err, 0)",
     ] {
-        let vm = scheduler_vm(&ModelSet::default(), None);
+        let vm = scheduler_vm(&ModelBindings::default(), None);
         let program = compile_block(source);
         let CoroStep::Yielded(thread, _values) =
             vm.start_block_coro(&program).expect("the block suspends")
@@ -334,7 +333,7 @@ fn a_structured_raise_surfacing_as_the_coroutine_failure_keeps_its_table() {
     // still arrives typed: the table the shim raised reads back as the
     // universal error it was rendered from, placed on the call line the
     // block was suspended on, never flattened to the message string.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let program = compile_block("models.infer(\"hi\")");
     let CoroStep::Yielded(thread, _values) =
         vm.start_block_coro(&program).expect("the block suspends")
@@ -362,7 +361,7 @@ fn a_structured_raise_surfacing_as_the_coroutine_failure_keeps_its_table() {
 
 #[test]
 fn an_error_envelope_raises_at_the_call_site_without_a_position_prefix() {
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let (thread, _yielded) = start(&vm, r#"return models.infer("hi")"#);
     let error = thread
         .resume::<MultiValue>((false, "model is down"))
@@ -380,7 +379,7 @@ fn an_error_envelope_raises_at_the_call_site_without_a_position_prefix() {
 
 #[test]
 fn a_traceback_through_a_shim_shows_unmapped_impl_frames() {
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     // The var_snapshot capture fails on a reassigned `var` global: an
     // unexpected shim error, whose frames must render verbatim.
     let program = LuaProgram::compile(

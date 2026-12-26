@@ -2,7 +2,7 @@
 //! `fanout`, and `jump` over the worker's visible set, the depth cap
 //! across the arm boundary, and an arm's text when it replies nothing.
 
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::ErrorCode;
 
 use super::*;
 use crate::execute::tests::context::arm_fanout;

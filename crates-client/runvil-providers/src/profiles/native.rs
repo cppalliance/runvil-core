@@ -1,9 +1,10 @@
 //! Built-in Google, Anthropic and OpenAI API versions.
 
-use super::{
-    Always, ContextKind, EXTENDED, FULL, Names, Never, Profile, STANDARD, Supported, Switchable,
-    Temperature, ThinkingOn, Unsupported, WithoutThinking, model, tokens,
-};
+use runvil_types::ModelControlSupport::{Supported, Unsupported, WithoutThinking};
+use runvil_types::ThinkingSupport::{Always, Never, Switchable};
+use runvil_types::{ContextWindowLayout, ModelControls, SamplingTemperature, ThinkingActivation};
+
+use super::{EXTENDED, FULL, Names, Profile, STANDARD, model, tokens};
 
 // v1beta streamGenerateContent. The sheet's 32,768 on Carbon and Argon is
 // the non-streaming hop limit. Use one streaming hop, not long decode.
@@ -14,12 +15,12 @@ use super::{
 // Argon and the 2.5 numeric controls. Zero is off, -1 is dynamic.
 pub(super) fn gemini() -> Vec<Profile> {
     let flash: Names = &["minimal", "low", "medium", "high"];
-    let independent = |c: &mut super::ModelControls| {
-        c.context_kind = ContextKind::Independent;
+    let independent = |c: &mut ModelControls| {
+        c.context_kind = ContextWindowLayout::Independent;
         c.temperature = Supported;
     };
     let modern = |ids| model(ids, Always).controls(|c| c.temperature = Unsupported);
-    let flash3 = |ids| modern(ids).controls(|c| c.context_kind = ContextKind::Independent);
+    let flash3 = |ids| modern(ids).controls(|c| c.context_kind = ContextWindowLayout::Independent);
     let mut rows = vec![
         modern(&["gemini-4-carbon", "gemini-4-argon"]).effort(STANDARD, Some("medium")),
         modern(&["gemini-4-neon", "gemini-4-hydrogen"]).effort(EXTENDED, Some("high")),
@@ -72,7 +73,7 @@ pub(super) fn anthropic() -> Vec<Profile> {
         model(ids, Switchable)
             .limits(200_000, 64_000)
             .budget(1024, 63_999)
-            .controls(|c| c.thinking_on = ThinkingOn::Budget(tokens(1024)))
+            .controls(|c| c.thinking_on = ThinkingActivation::Budget(tokens(1024)))
     };
     let adaptive = |ids, mode| {
         let mut row = model(ids, mode).limits(1_000_000, 128_000);
@@ -139,7 +140,7 @@ pub(super) fn anthropic() -> Vec<Profile> {
         }
         if c.budget_range.is_some() {
             c.temperature = WithoutThinking;
-            let Ok(limit) = Temperature::new(1.0) else {
+            let Ok(limit) = SamplingTemperature::new(1.0) else {
                 unreachable!("1.0 is within the portable sampling range");
             };
             c.max_temperature = Some(limit);
@@ -163,7 +164,7 @@ pub(super) fn openai() -> Vec<Profile> {
             .limits(window, 128_000)
             .effort(levels, Some("medium"))
             .controls(|c| {
-                c.thinking_on = ThinkingOn::DefaultEffort;
+                c.thinking_on = ThinkingActivation::DefaultEffort;
                 c.default_thinking = Some(on);
                 c.temperature = WithoutThinking;
                 c.tools = Supported;

@@ -8,7 +8,7 @@
 
 Each `Harness` drives one execution. The first eligible Pack begins a Plugin run shared by its siblings for that execution. `RunSetup` supplies the recorder, broker source, timer and file system. `RunSetup::resources` replaces the Host defaults even when empty.
 
-Clients use the public `runvil` API. The Harness itself works on any executor. Its services may require a particular runtime. Take `harness.control()` before `harness.run().await` to send messages, stop a round or cancel from outside the run.
+Hosts use `runvil` for the Harness and import shared types such as `InferenceBroker`, `ToolDescriptor`, and `Error` directly from `runvil_types`. The Harness itself works on any executor. Its services may require a particular runtime. Take `harness.control()` before `harness.run().await` to send messages, stop a round or cancel from outside the run.
 
 For a [journaled run](../../crates/runvil-journal/README.md), pass either setup to `Harness::new`. `Harness::run` binds control and checks the prepared Packs before the first Engine step.
 

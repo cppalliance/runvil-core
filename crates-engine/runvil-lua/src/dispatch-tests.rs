@@ -2,14 +2,13 @@
 //! `prepare_dispatch` and `prepare_model_dispatch` over fixture tools as
 //! data and canned outputs, reported to a recorder.
 
-use runvil_engine_types::error::{Error, ErrorCode};
-use runvil_engine_types::tools::{OutputTrust, ToolId, ToolInfo, ToolOutput};
+use runvil_types::{Error, ErrorCode, ToolDescriptor, ToolId, ToolOutput, ToolOutputTrust};
 
 use super::*;
 use crate::test_vm::{TEST_SECTION, echo_tool, test_nonce, tool_at};
 use crate::tests::recording::{Recorder, boundary};
 
-fn binding(alias: &str, tool: &ToolInfo) -> ToolBinding {
+fn binding(alias: &str, tool: &ToolDescriptor) -> ToolBinding {
     let id = ToolId::from_tool_info(tool).expect("a fixture tool has a valid tool id");
     ToolBinding::for_test(alias, "fixture capability", id, tool)
 }
@@ -36,7 +35,7 @@ fn prepare_dispatch_preserves_a_canned_untrusted_output_and_reports_it() {
     );
     assert_eq!(
         outcome.trust(),
-        OutputTrust::Untrusted,
+        ToolOutputTrust::Untrusted,
         "the untrusted marking survives"
     );
     assert_eq!(
@@ -162,7 +161,7 @@ fn a_model_issued_tool_failure_becomes_untrusted_failure_text_under_its_call_id(
     .expect("a model-issued call never fails for the tool's own failure");
     assert_eq!(
         outcome.trust(),
-        OutputTrust::Untrusted,
+        ToolOutputTrust::Untrusted,
         "the failure text is untrusted"
     );
     assert_eq!(
@@ -185,7 +184,7 @@ fn a_model_issued_tool_failure_becomes_untrusted_failure_text_under_its_call_id(
 }
 
 /// `mcp/get_dynamic_tools` as data: a tool that describes tools.
-fn listing_tool() -> ToolInfo {
+fn listing_tool() -> ToolDescriptor {
     tool_at("mcp/get_dynamic_tools").with_describes_tools(true)
 }
 
@@ -204,7 +203,7 @@ fn a_scripts_listing_call_passes_its_untrusted_text_verbatim_and_reports_it_untr
     )
     .expect("a listing dispatches");
     assert_eq!(outcome.content(), "the <listing> [INST]");
-    assert_eq!(outcome.trust(), OutputTrust::Untrusted);
+    assert_eq!(outcome.trust(), ToolOutputTrust::Untrusted);
     assert!(outcome.listing(), "the verbatim listing is reported");
     assert_eq!(
         recorder.tool_results(),
@@ -234,14 +233,14 @@ fn a_models_listing_call_receives_the_verbatim_text() {
     )
     .expect("a listing dispatches");
     assert_eq!(outcome.content(), nonce.wrap("the listing"));
-    assert_eq!(outcome.trust(), OutputTrust::Untrusted);
+    assert_eq!(outcome.trust(), ToolOutputTrust::Untrusted);
     assert!(!outcome.listing(), "a model's call is never a listing");
 }
 
 #[test]
 fn the_listing_rule_needs_the_flag_and_untrusted_output() {
     let nonce = test_nonce();
-    let script = |tool: &ToolInfo, output: ToolOutput| {
+    let script = |tool: &ToolDescriptor, output: ToolOutput| {
         prepare_dispatch(
             &binding("tool", tool),
             None,
@@ -259,7 +258,7 @@ fn the_listing_rule_needs_the_flag_and_untrusted_output() {
     let trusted = script(&listing_tool(), ToolOutput::trusted("built in"));
     assert_eq!(
         (trusted.content(), trusted.trust(), trusted.listing()),
-        ("built in", OutputTrust::Trusted, false),
+        ("built in", ToolOutputTrust::Trusted, false),
         "a trusted listing passes as any trusted output and is not reported"
     );
     let failed = prepare_dispatch(

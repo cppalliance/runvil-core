@@ -2,14 +2,14 @@
 
 use std::fmt;
 
-use runvil_types::{Error, ErrorCode};
+use runvil_types::{Error, ErrorCode, SecretString};
 use serde::de::Error as _;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use super::RateLimit;
-use crate::{BaseUrl, SecretString};
+use crate::BaseUrl;
 
 /// Resource key in `HostResources` naming the web search backend.
 pub const WEB_SEARCH_RESOURCE: &str = "runvil/web-search";

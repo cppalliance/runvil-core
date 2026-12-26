@@ -1,6 +1,8 @@
 use crate::Dialect::Gemini;
 use crate::test_support::{frames, stream};
-use runvil_types::{BlockIndex, BlockType, Delta, ErrorCode, InferenceEvent, Usage};
+use runvil_types::{
+    ErrorCode, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, TokenUsage,
+};
 use serde_json::json;
 
 #[test]
@@ -15,30 +17,30 @@ fn indexed_previews_preserve_part_boundaries_and_late_signatures() {
     let mut decoder = stream(Gemini);
     let events = decoder.push(wire.as_bytes()).unwrap();
     assert!(decoder.finished());
-    assert!(events.contains(&InferenceEvent::BlockStart {
-        at: BlockIndex {
+    assert!(events.contains(&StreamEvent::BlockStart {
+        at: StreamBlockPosition {
             message: 0,
             block: 3
         },
-        kind: BlockType::ToolCall
+        kind: StreamBlockKind::ToolCall
     }));
     assert_eq!(
         events.last(),
-        Some(&InferenceEvent::Usage(Usage::new(2, 4, 6)))
+        Some(&StreamEvent::Usage(TokenUsage::new(2, 4, 6)))
     );
     assert_eq!(
         events
             .into_iter()
-            .filter_map(InferenceEvent::into_delta)
+            .filter_map(StreamEvent::into_delta)
             .collect::<Vec<_>>(),
         [
-            Delta::Reasoning("plan".into()),
-            Delta::Text("a".into()),
-            Delta::Text("b".into())
+            StreamDelta::Reasoning("plan".into()),
+            StreamDelta::Text("a".into()),
+            StreamDelta::Text("b".into())
         ]
     );
     let response = decoder.finish().unwrap();
-    assert_eq!(response.usage(), Some(&Usage::new(2, 4, 6)));
+    assert_eq!(response.usage(), Some(&TokenUsage::new(2, 4, 6)));
     let blocks = &response.output()[0].blocks;
     assert_eq!(
         blocks[1].replay.as_ref().unwrap().payload["signature"],

@@ -33,6 +33,11 @@ pub(super) const FIXTURE: Facade = Facade {
     allowed: &[],
 };
 
+pub(super) const WITH_TYPES: Facade = Facade {
+    public: &["runvil-types"],
+    ..FIXTURE
+};
+
 const WORKSPACE: &str = "[workspace]\nresolver = \"3\"\nmembers = [\
     \"crates/runvil\", \"crates/runvil-internal/*\", \"crates/serde\"]\n";
 
@@ -74,6 +79,33 @@ const SERDE_LIB: &str = "//! Stand-in for the allowlisted `serde`.\n\n\
 /// facade's is `facade`, with its lockfile written so `--locked` holds.
 pub(super) fn workspace(inner: &str, facade: &str) -> tempfile::TempDir {
     generate(inner, None, facade)
+}
+
+/// Both the internal crate and the facade depend on the same shared types.
+pub(super) fn workspace_with_types(inner: &str, facade: &str) -> tempfile::TempDir {
+    let root = workspace(inner, facade);
+    let inner_manifest = INNER_MANIFEST.replace(
+        "[dependencies]",
+        "[dependencies]\nrunvil-types = { path = \"../../runvil-types\" }",
+    );
+    let facade_manifest =
+        format!("{FACADE_MANIFEST}runvil-types = {{ path = \"../runvil-types\" }}\n");
+    for (path, text) in [
+        ("crates/runvil/Cargo.toml", facade_manifest.as_str()),
+        ("crates/runvil-internal/inner/Cargo.toml", &inner_manifest),
+        (
+            "crates/runvil-types/Cargo.toml",
+            "[package]\nname = \"runvil-types\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        ),
+        (
+            "crates/runvil-types/src/lib.rs",
+            "mod tool { pub struct ToolDescriptor; }\npub use tool::ToolDescriptor;\n",
+        ),
+    ] {
+        write(root.path(), path, text);
+    }
+    lock(root.path());
+    root
 }
 
 /// [`workspace`] plus `runvil-outer`, whose `lib.rs` is `outer`,

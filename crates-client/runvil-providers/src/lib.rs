@@ -14,7 +14,7 @@
 //! - Built-in provider descriptors cover static endpoint URLs, wire dialects,
 //!   and credential environment variable names without network I/O.
 //! - [`BaseUrl`] validates API roots without echoing rejected URLs, and
-//!   [`SecretString`] redacts credentials in `Debug` and `Display` output.
+//!   [`runvil_types::SecretString`] redacts credentials in `Debug` and `Display` output.
 //! - Outbound Anthropic and Gemini request translators shape prefixes of at
 //!   least `4,096` UTF-8 bytes for provider KV prefix caching while leaving
 //!   smaller payloads unchanged.
@@ -38,7 +38,7 @@ mod translate;
 pub use self::catalog::{
     ALL_PROVIDERS, Dialect, ProviderSpec, provider_by_name, resolve_model_slug,
 };
-pub use self::endpoint::{BaseUrl, Endpoint, SecretString};
+pub use self::endpoint::{BaseUrl, Endpoint};
 pub use self::gemini::address as gemini_address;
 pub use self::profiles::apply_profile;
 pub use self::sse::{

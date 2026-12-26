@@ -4,8 +4,11 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use runvil_engine::{Error, ErrorCode, ErrorFact, Prompt, SourceLoc};
-use runvil_plugin::{BoxFuture, Pack, PackId, PackInfo, ToolContext, ToolInfo, ToolOutput};
+use runvil_engine::Prompt;
+use runvil_plugin::{Pack, PackInfo, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, PackId, SourceSpan, ToolDescriptor, ToolOutput,
+};
 use serde_json::Value;
 
 use super::{Host, HostBuilder};
@@ -14,7 +17,7 @@ use crate::prompt_finders::PromptSet;
 struct Idle;
 
 impl Pack for Idle {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         Vec::new()
     }
 
@@ -210,10 +213,10 @@ fn finder_and_syntax_failures_propagate_before_uses_checks() {
     let h = host(&[]);
     assert_eq!(h.parse("absent.md"), Err(missing_prompt("absent.md")));
 
-    // Missing linked prompt carries SourceLoc on `prompts:` line
+    // A missing linked prompt points to the `prompts:` line.
     let h = host(&[("research.md", declaring("prompts: [absent.md]\n"))]);
     let mut expected = missing_prompt("absent.md");
-    expected.at = Some(SourceLoc::line(
+    expected.at = Some(SourceSpan::line(
         "research.md",
         NonZeroU32::new(5).expect("5 is non-zero"),
     ));

@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use runvil::Error;
-use runvil::harness::{ModelSelection, RunModels, make_recorder_error};
-use runvil::model::{
-    ModelCatalog, ModelControls, ModelId, ModelInfo, ModelKind, ModelRole, Temperature,
-    ThinkingMode,
+use runvil::harness::{RunModels, make_recorder_error};
+use runvil_types::{
+    Error, ModelCatalog, ModelControls, ModelDescriptor, ModelId, ModelRole, ModelSelection,
+    ModelWorkload, SamplingTemperature, ThinkingSupport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,7 +74,7 @@ pub(crate) fn checked_roles(
     models: Option<&RunModels>,
 ) -> Option<BTreeMap<ModelRole, ModelId>> {
     let mut effective = selection.role_models.clone();
-    let first = || models?.1.models().first().map(ModelInfo::id);
+    let first = || models?.1.models().first().map(ModelDescriptor::id);
     if let Some(default) = selection.selected_model.as_ref().or_else(first) {
         effective
             .entry(ModelRole::Default)
@@ -95,14 +94,14 @@ pub(crate) fn checked_roles(
 #[derive(Serialize, Deserialize)]
 pub(super) struct Model {
     id: Identity,
-    kind: Option<ModelKind>,
+    kind: Option<ModelWorkload>,
     description: String,
     context: Option<NonZeroU32>,
     controls: ModelControls,
-    thinking: Option<ThinkingMode>,
+    thinking: Option<ThinkingSupport>,
     provider: Option<String>,
     max_output: Option<NonZeroU32>,
-    default_temperature: Option<Temperature>,
+    default_temperature: Option<SamplingTemperature>,
     images: bool,
     parallel_tool_calls: bool,
     effort_levels: Vec<String>,
@@ -111,8 +110,8 @@ pub(super) struct Model {
     voices: Vec<String>,
 }
 
-impl From<&ModelInfo> for Model {
-    fn from(info: &ModelInfo) -> Self {
+impl From<&ModelDescriptor> for Model {
+    fn from(info: &ModelDescriptor) -> Self {
         Self {
             id: Identity::from(&info.id),
             kind: info.kind,
@@ -134,8 +133,8 @@ impl From<&ModelInfo> for Model {
 }
 
 impl Model {
-    fn rebuild(self) -> Result<ModelInfo, Error> {
-        let mut info = ModelInfo::new(
+    fn rebuild(self) -> Result<ModelDescriptor, Error> {
+        let mut info = ModelDescriptor::new(
             self.id.rebuild()?,
             self.description,
             self.context,

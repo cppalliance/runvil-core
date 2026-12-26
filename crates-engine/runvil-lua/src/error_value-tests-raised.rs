@@ -3,8 +3,8 @@
 //! `retained_error`, and `lua_error_table` retaining `LuaRuntime`.
 
 use mlua::{Lua, Table, Value};
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
 use runvil_engine_types::ids::TaskId;
+use runvil_types::{Error, ErrorCode, ErrorFact};
 
 use super::super::{error_table, lua_error_table, normalized, retained_error};
 use super::every_store_failure;

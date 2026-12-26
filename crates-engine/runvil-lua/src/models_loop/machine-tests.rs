@@ -6,8 +6,7 @@
 
 use std::sync::Arc;
 
-use runvil_engine_types::error::ErrorFact;
-use runvil_engine_types::tools::ToolId;
+use runvil_types::{ErrorFact, InferenceResponse, ToolCall, ToolId, ToolReply, ToolReplyPart};
 use serde_json::json;
 
 use super::super::{HandlerReturn, Machine, Phase, ReportKind, Then, UNEXPECTED_INPUT};
@@ -19,7 +18,6 @@ use crate::error_value::error_kind;
 use crate::hardening::CancelHook;
 use crate::messages::MessageList;
 use crate::protocol::{ChatOutcome, ChatResult, MessageContent, MessageRecord};
-use runvil_types::{InferenceResponse, ResultPart, ToolCall, ToolResult};
 
 #[path = "machine-tests-compaction.rs"]
 mod compaction;
@@ -91,14 +89,14 @@ impl<V: Clone> Machine<V> {
                 let results = texts
                     .into_iter()
                     .enumerate()
-                    .map(|(offset, text)| ToolResult {
+                    .map(|(offset, text)| ToolReply {
                         call_id: self
                             .calls
                             .get(self.results.len() + offset)
                             .map(|call| call.id.clone())
                             .unwrap_or_default(),
                         is_error: false,
-                        content: vec![ResultPart::Text { text }],
+                        content: vec![ToolReplyPart::Text { text }],
                     })
                     .collect();
                 self.take_batch(results)
@@ -375,9 +373,9 @@ fn a_batch_dispatches_in_order_and_appends_its_records_only_once_complete() {
 
 #[test]
 fn typed_results_are_paired_before_the_list_changes() {
-    let answer = |id: &str| ToolResult {
+    let answer = |id: &str| ToolReply {
         call_id: id.into(),
-        content: vec![ResultPart::Text {
+        content: vec![ToolReplyPart::Text {
             text: format!("result {id}"),
         }],
         is_error: id == "c2",
@@ -397,11 +395,11 @@ fn typed_results_are_paired_before_the_list_changes() {
     let projected = list.project().expect("paired results");
     assert_eq!(
         projected[1],
-        runvil_types::Message::tool_result(answer("c1"))
+        runvil_types::Message::tool_reply(answer("c1"))
     );
     assert_eq!(
         projected[2],
-        runvil_types::Message::tool_result(answer("c2"))
+        runvil_types::Message::tool_reply(answer("c2"))
     );
 }
 

@@ -3,10 +3,10 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use runvil::Error;
 use runvil::effect::EffectAnswer;
 use runvil::harness::make_recorder_error;
 use runvil::vfs::{Entry, FileType, Stat, VfsError, VfsOutcome};
+use runvil_types::Error;
 use serde::Deserialize;
 use serde_json::Value;
 

@@ -7,9 +7,9 @@
 //! `TaskStarted` event reports the args a spawn gave its chain, as the
 //! chain reads them, and a fanout arm reads its caller's.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::{PromptSource, prompt};
+use runvil_types::ErrorCode;
 use serde_json::{Value, json};
 
 use super::{SEARCH, papers};

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use runvil_types::{BlockKind, Executor, Role};
+use runvil_types::{BlockContent, MessageRole, ToolExecutor};
 use serde_json::{Map, Value};
 
 use super::{CHARS_PER_TOKEN, MESSAGE_OVERHEAD_TOKENS, record_chars};
@@ -63,7 +63,7 @@ impl RecordUnit {
                 .any(|message| {
                     message.replay.is_some()
                         || message.blocks.iter().any(|block| {
-                            block.replay.is_some() || matches!(block.kind, BlockKind::Opaque(_))
+                            block.replay.is_some() || matches!(block.kind, BlockContent::Opaque(_))
                         })
                 })
     }
@@ -108,10 +108,10 @@ impl RecordUnit {
         }
     }
 
-    /// Whether this unit is a `Role::User` record.
+    /// Whether this unit is a `MessageRole::User` record.
     #[must_use]
     pub(crate) fn is_user_turn(&self) -> bool {
-        matches!(self, RecordUnit::Single(record) if record.role == Role::User)
+        matches!(self, RecordUnit::Single(record) if record.role == MessageRole::User)
     }
 
     /// Whether this unit is an atomic `assistant` + `tool` batch.
@@ -128,7 +128,7 @@ impl RecordUnit {
     }
 }
 
-/// Splits `records` into the leading `Role::System` prefix and the remaining
+/// Splits `records` into the leading `MessageRole::System` prefix and the remaining
 /// conversation body.
 #[must_use]
 pub(crate) fn split_leading_system(
@@ -136,7 +136,7 @@ pub(crate) fn split_leading_system(
 ) -> (Vec<Arc<MessageRecord>>, &[Arc<MessageRecord>]) {
     let system_end = records
         .iter()
-        .take_while(|record| record.role == Role::System)
+        .take_while(|record| record.role == MessageRole::System)
         .count();
     let leading_system = records[..system_end].iter().map(Arc::clone).collect();
     (leading_system, &records[system_end..])
@@ -151,9 +151,9 @@ pub(crate) fn group_units(records: &[Arc<MessageRecord>]) -> Vec<RecordUnit> {
     let mut index = 0;
     while index < records.len() {
         let record = &records[index];
-        if record.role == Role::Assistant && !record.tool_calls.is_empty() {
+        if record.role == MessageRole::Assistant && !record.tool_calls.is_empty() {
             let mut end = index + 1;
-            while end < records.len() && records[end].role == Role::Tool {
+            while end < records.len() && records[end].role == MessageRole::Tool {
                 end += 1;
             }
             let batch = records[index..end].iter().map(Arc::clone).collect();
@@ -245,8 +245,8 @@ pub(crate) fn elide_completed_tool_args(
                                 .iter_mut()
                                 .flat_map(|message| &mut message.blocks)
                                 .filter_map(|block| match &mut block.kind {
-                                    BlockKind::ToolCall(call)
-                                        if call.executor == Executor::Client =>
+                                    BlockContent::ToolCall(call)
+                                        if call.executor == ToolExecutor::Client =>
                                     {
                                         Some(call)
                                     }
@@ -313,7 +313,7 @@ fn elide_json_value(value: &Value, key: Option<&str>) -> (Value, bool) {
     }
 }
 
-/// Clips `Role::Tool` outputs exceeding [`CLIP_OUTPUT_MIN_BYTES`] bytes on
+/// Clips `MessageRole::Tool` outputs exceeding [`CLIP_OUTPUT_MIN_BYTES`] bytes on
 /// completed tool-call batches older than the newest `keep_recent_batches`
 /// batches, preserving head and tail excerpts on UTF-8 boundaries and
 /// leaving pinned units untouched.
@@ -344,7 +344,7 @@ pub(crate) fn clip_old_tool_outputs(
                 }
                 let mut new_batch = Vec::with_capacity(batch.len());
                 for record in batch {
-                    if record.role == Role::Tool
+                    if record.role == MessageRole::Tool
                         && let MessageContent::Text(text) = &record.content
                         && text.len() > CLIP_OUTPUT_MIN_BYTES
                     {

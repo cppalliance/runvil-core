@@ -11,67 +11,71 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Groups everything measured about one model call by the source that
-/// measured it.
+/// Measurements for one model call, grouped by who measured them.
 ///
-/// Each section is present when its source reported it. The serving backend
-/// supplies `usage`, `llama`, and `vllm`. The calling client's own clock
-/// supplies `client`.
+/// Read these on the completed response. The model server can report token
+/// counts and its own timings. The calling client measures elapsed time
+/// separately. Compare the two to investigate delays. A missing section means
+/// its source did not report it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CallMetrics {
+pub struct InferenceMetrics {
     /// Token accounting, when the backend reported usage.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<Usage>,
+    pub usage: Option<TokenUsage>,
     /// llama.cpp server timings, when that backend served the call.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub llama: Option<LlamaTimings>,
+    pub llama: Option<LlamaCppMetrics>,
     /// vLLM request metrics, when that backend served the call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vllm: Option<VllmMetrics>,
     /// Timing measured by the calling client itself.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub client: Option<ClientTiming>,
+    pub client: Option<ClientTimings>,
 }
 
-impl CallMetrics {
+impl InferenceMetrics {
     /// Builds metrics with every section absent.
     #[must_use]
-    pub fn new() -> CallMetrics {
-        CallMetrics::default()
+    pub fn new() -> InferenceMetrics {
+        InferenceMetrics::default()
     }
 
     /// Sets the backend's token accounting.
     #[must_use]
-    pub fn with_usage(mut self, usage: Option<Usage>) -> CallMetrics {
+    pub fn with_usage(mut self, usage: Option<TokenUsage>) -> InferenceMetrics {
         self.usage = usage;
         self
     }
 
     /// Sets the llama.cpp server timings.
     #[must_use]
-    pub fn with_llama(mut self, llama: Option<LlamaTimings>) -> CallMetrics {
+    pub fn with_llama(mut self, llama: Option<LlamaCppMetrics>) -> InferenceMetrics {
         self.llama = llama;
         self
     }
 
     /// Sets the vLLM request metrics.
     #[must_use]
-    pub fn with_vllm(mut self, vllm: Option<VllmMetrics>) -> CallMetrics {
+    pub fn with_vllm(mut self, vllm: Option<VllmMetrics>) -> InferenceMetrics {
         self.vllm = vllm;
         self
     }
 
     /// Sets the timing the calling client measured.
     #[must_use]
-    pub fn with_client(mut self, client: Option<ClientTiming>) -> CallMetrics {
+    pub fn with_client(mut self, client: Option<ClientTimings>) -> InferenceMetrics {
         self.client = client;
         self
     }
 }
 
-/// Counts one model call's tokens as the backend reported them.
+/// The model server's count of tokens it read and generated for one call.
+///
+/// Use the prompt, completion, and total counts for accounting. Cached prompt
+/// tokens and reasoning tokens are optional details of those counts. Adding the
+/// details to the total would count them twice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Usage {
+pub struct TokenUsage {
     /// Tokens in the prompt.
     pub prompt_tokens: u32,
     /// Tokens generated in the completion.
@@ -87,12 +91,12 @@ pub struct Usage {
     pub reasoning_tokens: Option<u32>,
 }
 
-impl Usage {
+impl TokenUsage {
     /// Builds the accounting from the prompt, completion, and total token
     /// counts, with neither detail reported.
     #[must_use]
-    pub fn new(prompt_tokens: u32, completion_tokens: u32, total_tokens: u32) -> Usage {
-        Usage {
+    pub fn new(prompt_tokens: u32, completion_tokens: u32, total_tokens: u32) -> TokenUsage {
+        TokenUsage {
             prompt_tokens,
             completion_tokens,
             total_tokens,
@@ -103,24 +107,26 @@ impl Usage {
 
     /// Sets the prompt tokens served from a prefix cache.
     #[must_use]
-    pub fn with_cached_tokens(mut self, cached_tokens: Option<u32>) -> Usage {
+    pub fn with_cached_tokens(mut self, cached_tokens: Option<u32>) -> TokenUsage {
         self.cached_tokens = cached_tokens;
         self
     }
 
     /// Sets the tokens spent on reasoning.
     #[must_use]
-    pub fn with_reasoning_tokens(mut self, reasoning_tokens: Option<u32>) -> Usage {
+    pub fn with_reasoning_tokens(mut self, reasoning_tokens: Option<u32>) -> TokenUsage {
         self.reasoning_tokens = reasoning_tokens;
         self
     }
 }
 
-/// Holds the timings a llama.cpp server reported for one call.
+/// The timings and token counts a llama.cpp server reports for one model call.
 ///
-/// The server reports them in the `timings` field of its response.
+/// Use them to compare time spent reading the prompt with time spent generating
+/// the answer. The server reports durations in milliseconds and rates in tokens
+/// per second. Draft counters show how many proposed tokens the model accepted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LlamaTimings {
+pub struct LlamaCppMetrics {
     /// Prompt tokens processed.
     pub prompt_n: u32,
     /// Wall-clock milliseconds spent processing the prompt.
@@ -141,7 +147,7 @@ pub struct LlamaTimings {
     pub draft_n_accepted: u32,
 }
 
-impl LlamaTimings {
+impl LlamaCppMetrics {
     /// Builds the timings from the prompt and prediction measurements, with
     /// both draft counters at zero, as when no draft model ran.
     #[must_use]
@@ -152,8 +158,8 @@ impl LlamaTimings {
         predicted_n: u32,
         predicted_ms: f64,
         predicted_per_second: f64,
-    ) -> LlamaTimings {
-        LlamaTimings {
+    ) -> LlamaCppMetrics {
+        LlamaCppMetrics {
             prompt_n,
             prompt_ms,
             prompt_per_second,
@@ -167,22 +173,25 @@ impl LlamaTimings {
 
     /// Sets the draft tokens speculative decoding proposed.
     #[must_use]
-    pub fn with_draft_n(mut self, draft_n: u32) -> LlamaTimings {
+    pub fn with_draft_n(mut self, draft_n: u32) -> LlamaCppMetrics {
         self.draft_n = draft_n;
         self
     }
 
     /// Sets the draft tokens the target model accepted.
     #[must_use]
-    pub fn with_draft_n_accepted(mut self, draft_n_accepted: u32) -> LlamaTimings {
+    pub fn with_draft_n_accepted(mut self, draft_n_accepted: u32) -> LlamaCppMetrics {
         self.draft_n_accepted = draft_n_accepted;
         self
     }
 }
 
-/// Holds vLLM's per-request metrics for one call.
+/// Measurements a vLLM server reports for one request.
 ///
-/// Every field is optional because vLLM reports only what it measured.
+/// Use the queue time, time to first token, and generation time to see where
+/// the server spent time. Durations are in milliseconds and the generation rate
+/// is in tokens per second. Each measurement is optional. The client measures
+/// its own wait separately.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VllmMetrics {
     /// Milliseconds from request start to the first generated token.
@@ -245,43 +254,46 @@ impl VllmMetrics {
     }
 }
 
-/// Times one call end to end on the calling client's own clock.
+/// How long one model call took on the calling client's clock, in milliseconds.
+///
+/// Use `e2e_ms` for the full wait from sending the request to receiving the
+/// completed response. For streams, the client can also time the first fragment
+/// and the average gap between fragments. A fragment may contain several
+/// tokens, so these times can differ from the server's token timings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ClientTiming {
-    /// Milliseconds from sending the request to the first streamed token,
-    /// when the stream produced one.
+pub struct ClientTimings {
+    /// Milliseconds from sending the request to the first streamed fragment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttft_ms: Option<f64>,
-    /// Mean inter-token latency in milliseconds, when at least two tokens
-    /// streamed.
+    /// Mean gap in milliseconds between at least two streamed fragments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mean_itl_ms: Option<f64>,
     /// Milliseconds from sending the request to the completed response.
     pub e2e_ms: f64,
 }
 
-impl ClientTiming {
+impl ClientTimings {
     /// Builds the timing of a call that took `e2e_ms` milliseconds, with no
     /// streamed-token timings.
     #[must_use]
-    pub fn new(e2e_ms: f64) -> ClientTiming {
-        ClientTiming {
+    pub fn new(e2e_ms: f64) -> ClientTimings {
+        ClientTimings {
             ttft_ms: None,
             mean_itl_ms: None,
             e2e_ms,
         }
     }
 
-    /// Sets the milliseconds to the first streamed token.
+    /// Sets the milliseconds to the first streamed fragment.
     #[must_use]
-    pub fn with_ttft_ms(mut self, ttft_ms: Option<f64>) -> ClientTiming {
+    pub fn with_ttft_ms(mut self, ttft_ms: Option<f64>) -> ClientTimings {
         self.ttft_ms = ttft_ms;
         self
     }
 
     /// Sets the mean inter-token latency in milliseconds.
     #[must_use]
-    pub fn with_mean_itl_ms(mut self, mean_itl_ms: Option<f64>) -> ClientTiming {
+    pub fn with_mean_itl_ms(mut self, mean_itl_ms: Option<f64>) -> ClientTimings {
         self.mean_itl_ms = mean_itl_ms;
         self
     }
@@ -310,15 +322,15 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    fn full_metrics() -> CallMetrics {
-        CallMetrics::new()
+    fn full_metrics() -> InferenceMetrics {
+        InferenceMetrics::new()
             .with_usage(Some(
-                Usage::new(7, 3, 10)
+                TokenUsage::new(7, 3, 10)
                     .with_cached_tokens(Some(2))
                     .with_reasoning_tokens(Some(1)),
             ))
             .with_llama(Some(
-                LlamaTimings::new(7, 12.5, 560.0, 3, 30.5, 98.5)
+                LlamaCppMetrics::new(7, 12.5, 560.0, 3, 30.5, 98.5)
                     .with_draft_n(4)
                     .with_draft_n_accepted(2),
             ))
@@ -331,7 +343,7 @@ mod tests {
                     .with_tokens_per_second(Some(133.5)),
             ))
             .with_client(Some(
-                ClientTiming::new(41.5)
+                ClientTimings::new(41.5)
                     .with_ttft_ms(Some(9.5))
                     .with_mean_itl_ms(Some(8.25)),
             ))
@@ -339,18 +351,18 @@ mod tests {
 
     #[test]
     fn a_constructor_leaves_every_optional_field_at_its_default() {
-        assert_eq!(CallMetrics::new(), CallMetrics::default());
-        assert_eq!(CallMetrics::new().usage, None);
-        let usage = Usage::new(7, 3, 10);
+        assert_eq!(InferenceMetrics::new(), InferenceMetrics::default());
+        assert_eq!(InferenceMetrics::new().usage, None);
+        let usage = TokenUsage::new(7, 3, 10);
         assert_eq!((usage.cached_tokens, usage.reasoning_tokens), (None, None));
-        let llama = LlamaTimings::new(7, 12.5, 560.0, 3, 30.5, 98.5);
+        let llama = LlamaCppMetrics::new(7, 12.5, 560.0, 3, 30.5, 98.5);
         assert_eq!(
             (llama.draft_n, llama.draft_n_accepted),
             (0, 0),
             "an absent draft counter means no drafted tokens"
         );
         assert_eq!(VllmMetrics::new(), VllmMetrics::default());
-        let client = ClientTiming::new(41.5);
+        let client = ClientTimings::new(41.5);
         assert_eq!((client.ttft_ms, client.mean_itl_ms), (None, None));
     }
 
@@ -385,7 +397,7 @@ mod tests {
         );
         assert_wire(&full_metrics(), line);
         // Absent sections are omitted from the line.
-        assert_wire(&CallMetrics::new(), "{}");
+        assert_wire(&InferenceMetrics::new(), "{}");
     }
 
     /// A non-finite `f64` has no JSON number form, so `serde_json` writes it
@@ -393,7 +405,7 @@ mod tests {
     /// that went in. Replay comparison needs bit-for-bit equality, so the
     /// producers reject non-finite values at the source instead of letting
     /// the serializer erase them: a request temperature through
-    /// `Temperature::new`, and a timer's seconds through the task timeout
+    /// `SamplingTemperature::new`, and a timer's seconds through the task timeout
     /// parse, which hands on a `Duration`.
     #[test]
     fn a_non_finite_f64_serializes_to_null() {

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use keyring_core::{CredentialStore, Entry, Error as KeyringError};
 
 use crate::store::CONFIG_ACCOUNT;
-use crate::{Error, KeyBackend, StorageKind};
+use crate::{KeyBackend, StorageKind};
+use runvil_types::Error;
 
 const SERVICE: &str = "runvil";
 

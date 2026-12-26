@@ -5,13 +5,12 @@ use std::fmt;
 use std::num::{NonZero, NonZeroU32, NonZeroUsize};
 
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_engine_types::models::{ModelCatalog, ModelInfo, ModelRole};
-use runvil_engine_types::packs::{PackId, Prelude};
+use runvil_engine_types::packs::Prelude;
 use runvil_engine_types::seed::RunSeed;
-use runvil_engine_types::timestamp::Timestamp;
 use runvil_engine_types::tools::ToolCatalog;
 use runvil_lua::RosterEntry;
 use runvil_prompt::MAX_TOOL_ITERATIONS;
+use runvil_types::{ModelCatalog, ModelDescriptor, ModelRole, PackId, Timestamp};
 use runvil_vfs::VfsRef;
 
 /// The inputs for one run of a prompt.
@@ -49,7 +48,7 @@ pub struct RunParams {
     pub(super) vfs: VfsRef,
     /// The caller's role map, which fills the run's five roles; set by
     /// `with_models`.
-    pub(super) models: BTreeMap<ModelRole, ModelInfo>,
+    pub(super) models: BTreeMap<ModelRole, ModelDescriptor>,
     /// The caller's model catalog exposed to `models.available`; set by
     /// `with_catalog`.
     pub(super) catalog: ModelCatalog,
@@ -155,7 +154,7 @@ impl RunParams {
         self
     }
 
-    /// Sets the run's tool catalog: the `ToolInfo` values of every tool of
+    /// Sets the run's tool catalog: the `ToolDescriptor` values of every tool of
     /// every Pack the caller can serve this run, declared by the prompt or
     /// not. Lua calls a catalog tool by id, and a section offers one to its
     /// model with `tools.offer`. A run uses more than the catalog holds: a
@@ -242,7 +241,7 @@ impl RunParams {
     /// fails. A non-empty `models` with no `default` entry leaves the roles
     /// empty and fails the run's first step.
     #[must_use]
-    pub fn with_models(mut self, models: BTreeMap<ModelRole, ModelInfo>) -> RunParams {
+    pub fn with_models(mut self, models: BTreeMap<ModelRole, ModelDescriptor>) -> RunParams {
         self.models = models;
         self
     }

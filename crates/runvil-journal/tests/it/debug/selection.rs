@@ -9,15 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use runvil::harness::{
-    EventSink, InferenceBroker, LiveServices, MemoryRecorder, ModelSelection, Record, RecordKind,
-    RunId, RunMeta, RunRecorder, StopAt, make_recorder_error,
+    LiveServices, MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt,
+    make_recorder_error,
 };
-use runvil::model::{
-    ControlSupport, InferenceRequest, InferenceResponse, ModelCatalog, ModelControls, ModelId,
-    ModelInfo, ModelRole, ThinkingMode,
-};
-use runvil::{BoxFuture, Error, ErrorCode, ErrorFact, Harness, RunSetup};
+use runvil::{Harness, RunSetup};
 use runvil_journal::{ForkPoint, Journal, Launch};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRequest, InferenceResponse,
+    ModelCatalog, ModelControlSupport, ModelControls, ModelDescriptor, ModelId, ModelRole,
+    ModelSelection, StreamEventSink, ThinkingSupport,
+};
 use serde_json::json;
 use tokio::sync::{Barrier, OnceCell};
 use tokio::time::timeout;
@@ -113,7 +114,7 @@ impl InferenceBroker for SharedBroker {
             ModelId::new("test", "alternate").unwrap(),
         ];
         Box::pin(std::future::ready(ModelCatalog::new(
-            models.map(|model| ModelInfo::new(model, "test", None, None)),
+            models.map(|model| ModelDescriptor::new(model, "test", None, None)),
         )))
     }
 
@@ -124,7 +125,7 @@ impl InferenceBroker for SharedBroker {
     fn infer(
         &self,
         request: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         self.calls.lock().unwrap().push(request.model().clone());
         let name = request.model().name();
@@ -351,7 +352,7 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
 }
 
 struct ProfileBroker {
-    info: ModelInfo,
+    info: ModelDescriptor,
     catalogs: AtomicUsize,
     dispatched: AtomicUsize,
 }
@@ -359,11 +360,11 @@ struct ProfileBroker {
 impl ProfileBroker {
     fn new(cap: u32) -> Arc<Self> {
         Arc::new(Self {
-            info: ModelInfo::new(
+            info: ModelDescriptor::new(
                 id(PRO),
                 "test",
                 NonZeroU32::new(8192),
-                ThinkingMode::Switchable,
+                ThinkingSupport::Switchable,
             )
             .with_effort_levels(vec!["low".into(), "high".into()])
             .with_controls(ModelControls {
@@ -390,7 +391,7 @@ impl InferenceBroker for ProfileBroker {
     fn infer(
         &self,
         request: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let result = request.resolve_for(&self.info).and_then(|request| {
             self.dispatched.fetch_add(1, Ordering::SeqCst);
@@ -468,7 +469,7 @@ async fn a_tool_exchange_without_offers_is_rejected_before_recording_chat() {
            return err.reason\n```\n";
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let mut broker = ProfileBroker::new(2048);
-    Arc::get_mut(&mut broker).unwrap().info.controls.tools = ControlSupport::WithoutThinking;
+    Arc::get_mut(&mut broker).unwrap().info.controls.tools = ModelControlSupport::WithoutThinking;
     let setup = journal
         .start(launch())
         .setup(broker.clone(), Arc::new(FixedTimer));
@@ -502,8 +503,12 @@ async fn rendered_tools_preserve_the_binding_and_only_valid_rounds_reach_chat() 
     let prompt = host.parse("roles.md").unwrap();
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     for (support, expected, chats) in [
-        (ControlSupport::WithoutThinking, "conflicting_settings", 0),
-        (ControlSupport::Supported, "high", 1),
+        (
+            ModelControlSupport::WithoutThinking,
+            "conflicting_settings",
+            0,
+        ),
+        (ModelControlSupport::Supported, "high", 1),
     ] {
         let mut broker = ProfileBroker::new(2048);
         Arc::get_mut(&mut broker).unwrap().info.controls.tools = support;

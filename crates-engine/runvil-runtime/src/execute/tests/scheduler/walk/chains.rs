@@ -156,10 +156,7 @@ fn concatenating_a_call_with_no_text_fails_on_the_callers_line() {
     ]);
     let rig = Rig::run(scheduler_scenario(md));
     let error = rig.trace().error();
-    assert_eq!(
-        error.code,
-        runvil_engine_types::error::ErrorCode::LuaRuntime
-    );
+    assert_eq!(error.code, runvil_types::ErrorCode::LuaRuntime);
     assert!(
         error
             .to_string()

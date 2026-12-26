@@ -8,13 +8,11 @@
 
 use std::collections::BTreeMap;
 
-use runvil_engine_types::packs::PackId;
-
 use super::*;
 use crate::execute::tests::preludes::prelude;
 use crate::test_support::scenario::test_model_with;
-use runvil_engine_types::models::{ModelRole, ThinkingMode};
 use runvil_lua::RosterEntry;
+use runvil_types::{ModelRole, PackId, ThinkingSupport};
 
 /// Lua that returns which of the globals `x_loaded`, `y_loaded`, and
 /// `both_loaded` the section has, each as its value or `nil`.
@@ -198,7 +196,7 @@ fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts
     for (role, name) in roles {
         scenario = scenario.role_model(
             role,
-            test_model_with(name, 131_072, ThinkingMode::Switchable),
+            test_model_with(name, 131_072, ThinkingSupport::Switchable),
         );
     }
     let trace = scenario.run();
@@ -212,10 +210,10 @@ fn a_roles_thinking_switch_is_the_running_prompts_and_the_executed_prompt_starts
     assert_eq!(
         rounds,
         [
-            round("big", Some(runvil_types::Thinking::Enabled)),
+            round("big", Some(runvil_types::ThinkingRequest::Enabled)),
             round("base", None),
-            round("big", Some(runvil_types::Thinking::Disabled)),
-            round("big", Some(runvil_types::Thinking::Enabled)),
+            round("big", Some(runvil_types::ThinkingRequest::Disabled)),
+            round("big", Some(runvil_types::ThinkingRequest::Enabled)),
         ],
         "the executed prompt starts on its own `default`, its `strong` has its own switch, \
          and its `models.use` leaves its caller's current model alone"

@@ -19,14 +19,14 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use runvil_engine_types::error::{Error, ErrorCode};
-use runvil_engine_types::models::{ModelCatalog, ModelId, ModelInfo, ModelRole, ThinkingMode};
 use runvil_engine_types::seed::RunSeed;
-use runvil_engine_types::timestamp::Timestamp;
 use runvil_prompt::Prompt;
 use runvil_runtime::test_support::scripted_chat::{ScriptedChat, ScriptedReply};
 use runvil_runtime::test_support::{drive, perform_locally};
 use runvil_runtime::{Effect, EffectAnswer, Run, RunParams};
+use runvil_types::{
+    Error, ErrorCode, ModelCatalog, ModelDescriptor, ModelId, ModelRole, ThinkingSupport, Timestamp,
+};
 
 /// The fixed seed every bench run starts from.
 const SEED: RunSeed = RunSeed::from_bytes([1; 32]);
@@ -50,11 +50,11 @@ fn bench_chat() -> ScriptedChat {
     reason = "bench setup panics on construction failure, which is the desired behavior"
 )]
 fn bench_catalog(context: u32) -> ModelCatalog {
-    ModelCatalog::new([ModelInfo::new(
+    ModelCatalog::new([ModelDescriptor::new(
         ModelId::new("test", "bench-model").expect("the bench model id is valid"),
         "A general model for benches",
         NonZeroU32::new(context).expect("the bench context is non-zero"),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     )])
     .expect("the bench catalog has a single unique model")
 }

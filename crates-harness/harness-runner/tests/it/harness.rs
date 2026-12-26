@@ -10,10 +10,9 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
-use harness_runner::performers::InferenceBroker;
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId, RunRecorder};
 use harness_runner::{Harness, Host, RunControl, RunReport, RunSetup};
-use runvil_engine::{Error, ErrorCode};
+use runvil_types::{Error, ErrorCode, InferenceBroker};
 use serde_json::{Value, json};
 
 use crate::scripted::{Listing, MODEL, ScriptedBroker};
@@ -57,7 +56,7 @@ pub(crate) fn setup(
         Arc::new(broker),
         Arc::new(PendingTimer::default()),
     )
-    .selected_model(runvil_engine::model::ModelId::new("test", MODEL).expect("valid model id"))
+    .selected_model(runvil_types::ModelId::new("test", MODEL).expect("valid model id"))
 }
 
 pub(crate) fn launch(host: Arc<Host>, source: &str, setup: RunSetup) -> Harness {

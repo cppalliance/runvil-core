@@ -1,6 +1,9 @@
 use crate::Dialect::Anthropic;
 use crate::test_support::{frames, signed_turn, stream};
-use runvil_types::{BlockIndex, BlockType, Delta, ErrorCode, InferenceEvent, Role, Usage};
+use runvil_types::{
+    ErrorCode, MessageRole, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent,
+    TokenUsage,
+};
 use serde_json::{Value, json};
 
 fn start(index: u32, content: Value) -> Value {
@@ -55,42 +58,42 @@ fn indexed_late_signature_and_fragmented_call_match_shared_turn() {
     ]);
     let mut decoder = stream(Anthropic);
     let events = decoder.push(wire.as_bytes()).unwrap();
-    let at = |block| BlockIndex { message: 0, block };
+    let at = |block| StreamBlockPosition { message: 0, block };
     assert_eq!(
         events,
         [
-            InferenceEvent::MessageStart {
+            StreamEvent::MessageStart {
                 index: 0,
-                role: Role::Assistant
+                role: MessageRole::Assistant
             },
-            InferenceEvent::BlockStart {
+            StreamEvent::BlockStart {
                 at: at(0),
-                kind: BlockType::Reasoning
+                kind: StreamBlockKind::Reasoning
             },
-            InferenceEvent::BlockEnd { at: at(0) },
-            InferenceEvent::BlockStart {
+            StreamEvent::BlockEnd { at: at(0) },
+            StreamEvent::BlockStart {
                 at: at(1),
-                kind: BlockType::Text
+                kind: StreamBlockKind::Text
             },
-            InferenceEvent::BlockDelta {
+            StreamEvent::BlockDelta {
                 at: at(1),
-                piece: Delta::Text("I'll check VERSION.".into())
+                piece: StreamDelta::Text("I'll check VERSION.".into())
             },
-            InferenceEvent::BlockEnd { at: at(1) },
-            InferenceEvent::BlockStart {
+            StreamEvent::BlockEnd { at: at(1) },
+            StreamEvent::BlockStart {
                 at: at(2),
-                kind: BlockType::ToolCall
+                kind: StreamBlockKind::ToolCall
             },
-            InferenceEvent::ArgumentDelta {
+            StreamEvent::ArgumentDelta {
                 at: at(2),
                 fragment: "{\"path\":".into()
             },
-            InferenceEvent::ArgumentDelta {
+            StreamEvent::ArgumentDelta {
                 at: at(2),
                 fragment: "\"VERSION\"}".into()
             },
-            InferenceEvent::BlockEnd { at: at(2) },
-            InferenceEvent::MessageEnd { index: 0 }
+            StreamEvent::BlockEnd { at: at(2) },
+            StreamEvent::MessageEnd { index: 0 }
         ]
     );
     assert!(decoder.finished());
@@ -120,15 +123,14 @@ fn interleaved_arguments_and_usage_snapshots_are_independent() {
     ]);
     let mut decoder = stream(Anthropic);
     let events = decoder.push(wire.as_bytes()).unwrap();
-    let mut expected = Usage::new(11, 8, 19);
+    let mut expected = TokenUsage::new(11, 8, 19);
     expected.cached_tokens = Some(5);
-    assert!(events.contains(&InferenceEvent::Usage(expected.clone())));
+    assert!(events.contains(&StreamEvent::Usage(expected.clone())));
     assert_eq!(
         events
             .iter()
             .filter_map(|event| match event {
-                InferenceEvent::ArgumentDelta { at, fragment } =>
-                    Some((at.block, fragment.as_str())),
+                StreamEvent::ArgumentDelta { at, fragment } => Some((at.block, fragment.as_str())),
                 _ => None,
             })
             .collect::<Vec<_>>(),
@@ -137,9 +139,9 @@ fn interleaved_arguments_and_usage_snapshots_are_independent() {
     assert_eq!(
         events
             .into_iter()
-            .filter_map(InferenceEvent::into_delta)
+            .filter_map(StreamEvent::into_delta)
             .collect::<Vec<_>>(),
-        [Delta::Reasoning("plan".into())]
+        [StreamDelta::Reasoning("plan".into())]
     );
     let reply = decoder.finish().unwrap();
     assert_eq!(reply.usage(), Some(&expected));

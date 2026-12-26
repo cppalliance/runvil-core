@@ -7,7 +7,8 @@
 use std::num::NonZeroU32;
 
 use runvil_engine::effect::PackToolSets;
-use runvil_plugin::{ModelId, ModelInfo, RenderContext, ThinkingMode};
+use runvil_plugin::RenderContext;
+use runvil_types::{ModelDescriptor, ModelId, ThinkingSupport};
 
 use super::*;
 
@@ -16,7 +17,7 @@ use super::*;
 struct Rendered {
     pack: String,
     entry: String,
-    model: ModelInfo,
+    model: ModelDescriptor,
     offered: Vec<String>,
 }
 
@@ -45,7 +46,7 @@ fn rendering(config: Value, renders: Arc<Mutex<Vec<Rendered>>>) -> Factory {
 }
 
 impl Pack for Rendering {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.listed.tools()
     }
 
@@ -60,8 +61,8 @@ impl Pack for Rendering {
     fn render<'a>(
         &'a self,
         cx: RenderContext<'a>,
-        mut offered: Vec<ToolInfo>,
-    ) -> BoxFuture<'a, Result<Vec<ToolInfo>, Error>> {
+        mut offered: Vec<ToolDescriptor>,
+    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
         self.renders.lock().unwrap().push(Rendered {
             pack: self.name.to_string(),
             entry: cx.entry.to_owned(),
@@ -85,17 +86,17 @@ impl Pack for Rendering {
 }
 
 /// The model a render here is asked for.
-fn model() -> ModelInfo {
-    ModelInfo::new(
+fn model() -> ModelDescriptor {
+    ModelDescriptor::new(
         ModelId::new("test", "m").unwrap(),
         "The round's model",
         NonZeroU32::new(4096).unwrap(),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     )
 }
 
 /// The Pack `pack`'s offered tools, `static_set` then `dynamic_set`.
-fn sets(pack: &str, static_set: &[&str], dynamic_set: &[&str]) -> PackToolSets<ToolInfo> {
+fn sets(pack: &str, static_set: &[&str], dynamic_set: &[&str]) -> PackToolSets<ToolDescriptor> {
     let tools = |ids: &[&str]| ids.iter().map(|id| listed_tool(id)).collect();
     PackToolSets::new(name(pack), tools(static_set), tools(dynamic_set))
 }
@@ -106,8 +107,8 @@ fn owned(ids: &[&str]) -> Vec<String> {
 }
 
 /// Each Pack of `answer` with its tool ids per set, in order.
-fn ids(answer: &[PackToolSets<ToolInfo>]) -> Vec<(String, Vec<String>, Vec<String>)> {
-    let ids = |tools: &[ToolInfo]| {
+fn ids(answer: &[PackToolSets<ToolDescriptor>]) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let ids = |tools: &[ToolDescriptor]| {
         tools
             .iter()
             .map(|tool| tool.qualified_name().into_owned())

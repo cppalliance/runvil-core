@@ -1,5 +1,7 @@
 use crate::{Dialect, NativeStream, encode_request};
-use runvil_types::{Block, InferenceRequest, InferenceResponse, Message, ModelId, Role, ToolCall};
+use runvil_types::{
+    InferenceRequest, InferenceResponse, Message, MessageBlock, MessageRole, ModelId, ToolCall,
+};
 use serde_json::{Value, json};
 
 pub(crate) fn request(messages: Vec<Message>) -> InferenceRequest {
@@ -16,12 +18,12 @@ pub(crate) fn body(dialect: Dialect, messages: Vec<Message>) -> Value {
     encode_request(dialect, &request(messages)).unwrap()
 }
 
-pub(crate) fn assistant(blocks: Vec<Block>) -> Message {
-    Message::new(Role::Assistant, blocks)
+pub(crate) fn assistant(blocks: Vec<MessageBlock>) -> Message {
+    Message::new(MessageRole::Assistant, blocks)
 }
 
-pub(crate) fn call(id: &str, name: &str) -> Block {
-    Block::tool_call(ToolCall::from_parts(id, name, json!({})).unwrap())
+pub(crate) fn call(id: &str, name: &str) -> MessageBlock {
+    MessageBlock::tool_call(ToolCall::from_parts(id, name, json!({})).unwrap())
 }
 
 pub(crate) fn signed_turn() -> InferenceResponse {

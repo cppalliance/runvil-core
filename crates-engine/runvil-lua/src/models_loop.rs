@@ -29,9 +29,9 @@ use std::sync::{Arc, Mutex};
 use mlua::{
     AnyUserData, Function, Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value,
 };
-use runvil_engine_types::error::{ErrorCode, ErrorFact};
 use runvil_types::{
-    BlockKind, InferenceResponse, ModelBinding, ResultPart, Role, StopReason, ToolResult,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceResponse, InferenceStopReason, MessageRole,
+    ModelBinding, ToolReply, ToolReplyPart,
 };
 
 use crate::compactors::{
@@ -39,7 +39,7 @@ use crate::compactors::{
     plan_compaction_with_budget,
 };
 use crate::error::{
-    self, Error, Result, authored, make_context_exhausted_error, make_lua_runtime_error,
+    self, Result, authored, make_context_exhausted_error, make_lua_runtime_error,
     make_tool_loop_exhausted_error,
 };
 use crate::error_value::{error_table, lua_error_table};
@@ -538,7 +538,7 @@ fn texts(value: Value) -> mlua::Result<Vec<String>> {
         .collect()
 }
 
-fn batch_results(value: Value) -> mlua::Result<Vec<ToolResult>> {
+fn batch_results(value: Value) -> mlua::Result<Vec<ToolReply>> {
     let Value::Table(sequence) = value else {
         return Err(malformed("a batch answer is not a sequence"));
     };
@@ -593,7 +593,7 @@ pub(super) struct Machine<V> {
     turn: u32,
     pending: Option<Box<InferenceResponse>>,
     calls: Vec<ToolCallRecord>,
-    results: Vec<ToolResult>,
+    results: Vec<ToolReply>,
     rejected: bool,
     stop_state: StopState<V>,
     arrival: &'static str,
@@ -873,9 +873,9 @@ impl<V: Clone> Machine<V> {
         let Some(call) = self.calls.get(self.results.len()) else {
             return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
         };
-        self.results.push(ToolResult {
+        self.results.push(ToolReply {
             call_id: call.id.clone(),
-            content: vec![ResultPart::Text { text }],
+            content: vec![ToolReplyPart::Text { text }],
             is_error: std::mem::take(&mut self.rejected),
         });
         self.next_call()
@@ -926,7 +926,7 @@ impl<V: Clone> Machine<V> {
         }
         let mut records = vec![reply];
         if self.rounds < self.max_rounds {
-            records.push(text_record(Role::User, stop_nudge(&stop_tools)));
+            records.push(text_record(MessageRole::User, stop_nudge(&stop_tools)));
         }
         self.push(records, Self::next_round)
     }
@@ -951,10 +951,10 @@ impl<V: Clone> Machine<V> {
                     .any(|item| item.tool_calls().next().is_some());
                 if !text.trim().is_empty()
                     || has_provider_call
-                    || (reply.stop_reason() == &StopReason::Stop && self.answered > 0)
+                    || (reply.stop_reason() == &InferenceStopReason::Stop && self.answered > 0)
                 {
                     let mut record = text_record(
-                        Role::Assistant,
+                        MessageRole::Assistant,
                         if text.trim().is_empty() {
                             String::new()
                         } else {
@@ -969,7 +969,7 @@ impl<V: Clone> Machine<V> {
             ChatOutcome::Empty(_)
                 if round.finish_reason.as_deref() == Some("stop") && self.answered > 0 =>
             {
-                return self.finish_reply(text_record(Role::Assistant, String::new()));
+                return self.finish_reply(text_record(MessageRole::Assistant, String::new()));
             }
             ChatOutcome::Empty(detail) => detail,
         };
@@ -996,7 +996,7 @@ impl<V: Clone> Machine<V> {
     fn arrivals(&self, texts: Vec<String>) -> Vec<MessageRecord> {
         texts
             .into_iter()
-            .map(|text| text_record(Role::User, format!("{}\n\n{text}", self.arrival)))
+            .map(|text| text_record(MessageRole::User, format!("{}\n\n{text}", self.arrival)))
             .collect()
     }
 
@@ -1038,7 +1038,7 @@ impl<V: Clone> Machine<V> {
     }
 
     /// Takes one result per call the scheduler issued.
-    fn take_batch(&mut self, results: Vec<ToolResult>) -> Then<V> {
+    fn take_batch(&mut self, results: Vec<ToolReply>) -> Then<V> {
         let unanswered = self.calls.len() - self.results.len();
         if results.len() > unanswered {
             return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
@@ -1082,24 +1082,24 @@ impl<V: Clone> Machine<V> {
             .unique_tool_call_ids(calls.iter().map(|call| call.id.as_str()));
         let mut records = Vec::with_capacity(1 + calls.len());
         for ((call, id), result) in calls.iter_mut().zip(stored_ids).zip(results) {
-            let Some(BlockKind::ToolResult(result)) =
+            let Some(BlockContent::ToolReply(result)) =
                 result.blocks.into_iter().next().map(|block| block.kind)
             else {
                 return Then::RaiseNew(error::make_internal_error(UNEXPECTED_INPUT));
             };
-            let [ResultPart::Text { text }] = result.content.as_slice() else {
+            let [ToolReplyPart::Text { text }] = result.content.as_slice() else {
                 return Then::RaiseNew(error::make_internal_error(
                     "a local tool returns one text part",
                 ));
             };
             call.id.clone_from(&id);
-            let mut record = text_record(Role::Tool, text.clone());
+            let mut record = text_record(MessageRole::Tool, text.clone());
             record.tool_call_id = Some(id);
             record.is_error = result.is_error;
             records.push(Arc::new(record));
         }
         self.answered += calls.len();
-        let mut assistant = text_record(Role::Assistant, reply.visible_text());
+        let mut assistant = text_record(MessageRole::Assistant, reply.visible_text());
         assistant.output = output;
         assistant.tool_calls = calls;
         records.insert(0, Arc::new(assistant));
@@ -1164,7 +1164,7 @@ fn stop_nudge(stop_tools: &[String]) -> String {
 }
 
 /// A record of `role` holding the plain text `content` and no `meta`.
-fn text_record(role: Role, content: String) -> MessageRecord {
+fn text_record(role: MessageRole, content: String) -> MessageRecord {
     MessageRecord {
         role,
         content: MessageContent::Text(content),

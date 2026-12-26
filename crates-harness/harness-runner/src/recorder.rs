@@ -36,9 +36,9 @@
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use runvil_engine::RunSeed;
 use runvil_engine::event::Event;
-use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact};
-use runvil_engine::{RunSeed, Timestamp};
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, Timestamp};
 use serde_json::Value;
 
 /// Builds the `RecorderFailed` error a recorder returns when it fails to

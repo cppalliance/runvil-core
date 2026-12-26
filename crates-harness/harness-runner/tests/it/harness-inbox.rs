@@ -4,8 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
-use runvil_engine::ErrorCode;
-use runvil_engine::model::{InferenceResponse, Message, ToolCall};
+use runvil_types::{ErrorCode, InferenceResponse, Message, ToolCall};
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -511,22 +510,22 @@ async fn a_run_that_ends_with_messages_it_never_read_reports_them_unread_oldest_
 }
 
 struct GatedRenderPack {
-    id: runvil_plugin::PackId,
+    id: runvil_types::PackId,
     gate: Arc<Notify>,
     entered: Arc<Notify>,
 }
 
 impl runvil_plugin::Pack for GatedRenderPack {
-    fn tools(&self) -> Vec<runvil_plugin::ToolInfo> {
-        let tool_id = runvil_plugin::ToolId::parse(&format!("{}/ping", self.id)).unwrap();
+    fn tools(&self) -> Vec<runvil_types::ToolDescriptor> {
+        let tool_id = runvil_types::ToolId::parse(&format!("{}/ping", self.id)).unwrap();
         vec![tool_id.into_tool_info("ping", json!({"type": "object"}))]
     }
 
     fn render<'a>(
         &'a self,
         _cx: runvil_plugin::RenderContext<'a>,
-        offered: Vec<runvil_plugin::ToolInfo>,
-    ) -> runvil_engine::BoxFuture<'a, Result<Vec<runvil_plugin::ToolInfo>, runvil_engine::Error>>
+        offered: Vec<runvil_types::ToolDescriptor>,
+    ) -> runvil_types::BoxFuture<'a, Result<Vec<runvil_types::ToolDescriptor>, runvil_types::Error>>
     {
         let gate = Arc::clone(&self.gate);
         let entered = Arc::clone(&self.entered);
@@ -541,8 +540,8 @@ impl runvil_plugin::Pack for GatedRenderPack {
         &'a self,
         _cx: runvil_plugin::ToolContext<'a>,
         _args: serde_json::Value,
-    ) -> runvil_engine::BoxFuture<'a, Result<runvil_plugin::ToolOutput, runvil_engine::Error>> {
-        Box::pin(async { Ok(runvil_plugin::ToolOutput::trusted("ok")) })
+    ) -> runvil_types::BoxFuture<'a, Result<runvil_types::ToolOutput, runvil_types::Error>> {
+        Box::pin(async { Ok(runvil_types::ToolOutput::trusted("ok")) })
     }
 }
 
@@ -553,7 +552,7 @@ fn gated_render_host(gate: &Arc<Notify>, entered: &Arc<Notify>) -> Arc<harness_r
         .with_rust_plugin(move |packs| {
             packs.insert(
                 runvil_plugin::PackInfo::new("tests/render"),
-                move |id: &runvil_plugin::PackId| {
+                move |id: &runvil_types::PackId| {
                     Ok(Arc::new(GatedRenderPack {
                         id: id.clone(),
                         gate: Arc::clone(&gate),
@@ -886,13 +885,13 @@ async fn a_stop_that_drops_a_held_round_after_a_render_landed_still_drops_the_ch
 /// A Pack whose `hold` tool yields once cooperatively and then parks on
 /// `gate`.
 struct YieldingHoldPack {
-    id: runvil_plugin::PackId,
+    id: runvil_types::PackId,
     gate: Arc<Notify>,
 }
 
 impl runvil_plugin::Pack for YieldingHoldPack {
-    fn tools(&self) -> Vec<runvil_plugin::ToolInfo> {
-        let tool_id = runvil_plugin::ToolId::parse(&format!("{}/hold", self.id)).unwrap();
+    fn tools(&self) -> Vec<runvil_types::ToolDescriptor> {
+        let tool_id = runvil_types::ToolId::parse(&format!("{}/hold", self.id)).unwrap();
         vec![tool_id.into_tool_info("hold", json!({"type": "object"}))]
     }
 
@@ -900,7 +899,7 @@ impl runvil_plugin::Pack for YieldingHoldPack {
         &'a self,
         _cx: runvil_plugin::ToolContext<'a>,
         _args: serde_json::Value,
-    ) -> runvil_engine::BoxFuture<'a, Result<runvil_plugin::ToolOutput, runvil_engine::Error>> {
+    ) -> runvil_types::BoxFuture<'a, Result<runvil_types::ToolOutput, runvil_types::Error>> {
         let gate = Arc::clone(&self.gate);
         Box::pin(async move {
             let mut yielded = false;
@@ -914,7 +913,7 @@ impl runvil_plugin::Pack for YieldingHoldPack {
             })
             .await;
             gate.notified().await;
-            Ok(runvil_plugin::ToolOutput::trusted("held"))
+            Ok(runvil_types::ToolOutput::trusted("held"))
         })
     }
 }
@@ -925,7 +924,7 @@ fn yielding_hold_host(tool_gate: &Arc<Notify>) -> Arc<harness_runner::Host> {
         .with_rust_plugin(move |packs| {
             packs.insert(
                 runvil_plugin::PackInfo::new("tests/yield"),
-                move |id: &runvil_plugin::PackId| {
+                move |id: &runvil_types::PackId| {
                     Ok(Arc::new(YieldingHoldPack {
                         id: id.clone(),
                         gate: Arc::clone(&tg),

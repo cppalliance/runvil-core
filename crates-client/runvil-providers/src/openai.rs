@@ -2,8 +2,8 @@
 
 use crate::{Dialect, apply_profile};
 use runvil_types::{
-    BlockKind, Error, Executor, InferenceRequest, Message, ModelInfo, ResultPart, Role, Thinking,
-    ThinkingMode, ThinkingOn, ToolResult,
+    BlockContent, Error, InferenceRequest, Message, MessageRole, ModelDescriptor,
+    ThinkingActivation, ThinkingRequest, ThinkingSupport, ToolExecutor, ToolReply, ToolReplyPart,
 };
 use serde_json::{Value, json};
 
@@ -25,12 +25,12 @@ fn switch(provider: &str, model: &str) -> Switch {
     }
 }
 
-pub(crate) fn apply_defaults(provider: &str, info: &mut ModelInfo) {
-    if info.thinking() == Some(ThinkingMode::Switchable)
+pub(crate) fn apply_defaults(provider: &str, info: &mut ModelDescriptor) {
+    if info.thinking() == Some(ThinkingSupport::Switchable)
         && info.controls.default_thinking != Some(true)
         && switch(provider, info.id().name()) == Switch::Effort
     {
-        info.controls.thinking_on = ThinkingOn::DefaultEffort;
+        info.controls.thinking_on = ThinkingActivation::DefaultEffort;
         if info.default_effort.is_none()
             && let [only] = info.effort_levels.as_slice()
         {
@@ -42,7 +42,7 @@ pub(crate) fn apply_defaults(provider: &str, info: &mut ModelInfo) {
 pub(crate) fn request(
     provider: &str,
     req: &InferenceRequest,
-    deployment: Option<&ModelInfo>,
+    deployment: Option<&ModelDescriptor>,
 ) -> Result<Value, Error> {
     let mut body = json!({
         "model":req.model().name(),
@@ -51,9 +51,9 @@ pub(crate) fn request(
     });
     let mut messages = Vec::new();
     for group in req.messages().chunk_by(|a, b| a.role == b.role) {
-        if group[0].role == Role::Tool {
+        if group[0].role == MessageRole::Tool {
             for block in group.iter().flat_map(|m| &m.blocks) {
-                if let BlockKind::ToolResult(result) = &block.kind {
+                if let BlockContent::ToolReply(result) = &block.kind {
                     messages.push(tool_message(result)?);
                 }
             }
@@ -83,7 +83,8 @@ pub(crate) fn request(
     }
     if let Some(mode) = options.thinking {
         if deployment.is_some_and(|info| info.controls.verified_template_switch) {
-            body["chat_template_kwargs"] = json!({"enable_thinking": mode == Thinking::Enabled});
+            body["chat_template_kwargs"] =
+                json!({"enable_thinking": mode == ThinkingRequest::Enabled});
         } else {
             reasoning(provider, req, deployment, mode, &mut body)?;
         }
@@ -94,11 +95,11 @@ pub(crate) fn request(
 fn reasoning(
     provider: &str,
     req: &InferenceRequest,
-    deployment: Option<&ModelInfo>,
-    mode: Thinking,
+    deployment: Option<&ModelDescriptor>,
+    mode: ThinkingRequest,
     body: &mut Value,
 ) -> Result<(), Error> {
-    use Thinking::{Adaptive, Disabled, Enabled};
+    use ThinkingRequest::{Adaptive, Disabled, Enabled};
 
     let options = req.options();
     let enabled = mode != Disabled;
@@ -111,7 +112,7 @@ fn reasoning(
         let info = if let Some(info) = deployment {
             info
         } else {
-            pinned = ModelInfo::new(req.model().clone(), "", None, None);
+            pinned = ModelDescriptor::new(req.model().clone(), "", None, None);
             apply_profile(provider, Dialect::OpenAi, &mut pinned);
             &pinned
         };
@@ -163,14 +164,16 @@ fn reasoning(
             // A non-reasoning model already satisfies off and can reject
             // reasoning_effort itself.
             match facts().0 {
-                Some(ThinkingMode::Never) => {}
-                Some(ThinkingMode::Always) => {
+                Some(ThinkingSupport::Never) => {}
+                Some(ThinkingSupport::Always) => {
                     return Err(Error::setup(
                         "unsupported_setting",
                         format!("{provider}/{model}: thinking cannot be disabled"),
                     ));
                 }
-                Some(ThinkingMode::Switchable) | None => body["reasoning_effort"] = json!("none"),
+                Some(ThinkingSupport::Switchable) | None => {
+                    body["reasoning_effort"] = json!("none");
+                }
             }
         }
         (_, Enabled, level, None) if matches!(wire, Switch::Effort | Switch::Kimi) => {
@@ -179,7 +182,7 @@ fn reasoning(
             } else {
                 // Omission only enables thinking on a known default-on route.
                 let (thinking, default_on) = facts();
-                if thinking != Some(ThinkingMode::Always) && default_on != Some(true) {
+                if thinking != Some(ThinkingSupport::Always) && default_on != Some(true) {
                     return Err(Error::setup(
                         "unknown_capability",
                         format!("{provider}/{model}: thinking on requires a known active effort"),
@@ -202,10 +205,10 @@ fn reasoning(
     Ok(())
 }
 
-fn tool_message(result: &ToolResult) -> Result<Value, Error> {
+fn tool_message(result: &ToolReply) -> Result<Value, Error> {
     let mut texts = Vec::new();
     for part in &result.content {
-        let ResultPart::Text { text } = part else {
+        let ToolReplyPart::Text { text } = part else {
             return Err(Error::invalid_request(
                 "Chat Completions requires text tool results",
             ));
@@ -225,7 +228,7 @@ fn tool_message(result: &ToolResult) -> Result<Value, Error> {
 
 fn message(provider: &str, group: &[Message]) -> Result<Value, Error> {
     let role = group[0].role;
-    let mistral = provider == "mistral" && role == Role::Assistant;
+    let mistral = provider == "mistral" && role == MessageRole::Assistant;
     let mut value = json!({"role":role});
     let mut calls = Vec::new();
     let mut parts = Vec::new();
@@ -233,42 +236,46 @@ fn message(provider: &str, group: &[Message]) -> Result<Value, Error> {
     let mut reasoning = String::new();
     let mut refusal = String::new();
     let multipart = group.iter().flat_map(|m| &m.blocks).any(|b| {
-        matches!(b.kind, BlockKind::Image(_) | BlockKind::Document(_))
-            || (mistral && matches!(b.kind, BlockKind::Reasoning { .. }))
+        matches!(b.kind, BlockContent::Image(_) | BlockContent::Document(_))
+            || (mistral && matches!(b.kind, BlockContent::Reasoning { .. }))
     });
     for item in group {
-        if role != Role::Assistant && !parts.is_empty() {
+        if role != MessageRole::Assistant && !parts.is_empty() {
             parts.push(json!({"type":"text","text":"\n\n"}));
         }
-        if role != Role::Assistant
+        if role != MessageRole::Assistant
             && !text.is_empty()
             && item
                 .blocks
                 .iter()
-                .any(|b| matches!(&b.kind, BlockKind::Text {text,..} if !text.is_empty()))
+                .any(|b| matches!(&b.kind, BlockContent::Text {text,..} if !text.is_empty()))
         {
             text.push_str("\n\n");
         }
         for block in &item.blocks {
             match &block.kind {
-                BlockKind::Text { text: piece, .. } if calls.is_empty() && refusal.is_empty() => {
+                BlockContent::Text { text: piece, .. }
+                    if calls.is_empty() && refusal.is_empty() =>
+                {
                     if multipart {
                         parts.push(json!({"type":"text","text":piece}));
                     } else {
                         text.push_str(piece);
                     }
                 }
-                BlockKind::Image(image) if role == Role::User => {
+                BlockContent::Image(image) if role == MessageRole::User => {
                     parts.push(json!({"type":"image_url","image_url":{"url":image.url}}));
                 }
-                BlockKind::Document(doc) if role == Role::User && doc.url.starts_with("data:") => {
+                BlockContent::Document(doc)
+                    if role == MessageRole::User && doc.url.starts_with("data:") =>
+                {
                     parts.push(
                         json!({"type":"file","file":{"filename":"document","file_data":doc.url}}),
                     );
                 }
                 // Mistral replays the complete ordered chunk list, including
                 // a thinking-only prefix to a tool call.
-                BlockKind::Reasoning { text: Some(piece) }
+                BlockContent::Reasoning { text: Some(piece) }
                     if mistral && calls.is_empty() && refusal.is_empty() =>
                 {
                     let mut chunk = json!({
@@ -283,7 +290,7 @@ fn message(provider: &str, group: &[Message]) -> Result<Value, Error> {
                     }
                     parts.push(chunk);
                 }
-                BlockKind::Reasoning { text: Some(piece) }
+                BlockContent::Reasoning { text: Some(piece) }
                     if block.replay.is_none()
                         && calls.is_empty()
                         && text.is_empty()
@@ -291,8 +298,10 @@ fn message(provider: &str, group: &[Message]) -> Result<Value, Error> {
                 {
                     reasoning.push_str(piece);
                 }
-                BlockKind::Refusal { text: piece } if calls.is_empty() => refusal.push_str(piece),
-                BlockKind::ToolCall(call) if call.executor == Executor::Client => {
+                BlockContent::Refusal { text: piece } if calls.is_empty() => {
+                    refusal.push_str(piece);
+                }
+                BlockContent::ToolCall(call) if call.executor == ToolExecutor::Client => {
                     let mut item = json!({"type":"function","id":call.id,"function":{
                         "name":call.name,"arguments":call.arguments().to_json_string()
                     }});

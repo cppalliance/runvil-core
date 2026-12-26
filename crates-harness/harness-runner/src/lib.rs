@@ -10,7 +10,7 @@
 //! Host that writes none of its own: [`FindTextPrompt`] one prompt from
 //! text, [`FindFilePrompt`] one from a file, and [`PromptSet`] the prompts
 //! a Host inserts as text, as files, and as directories.
-//! A stock broker, [`performers::OfflineBroker`], serves a Host that runs
+//! A stock broker, [`runvil_types::OfflineInferenceBroker`], serves a Host that runs
 //! prompts without a model.
 //! A launcher hands each run a [`RunSetup`] with everything that
 //! run gets on top of the Host: the recorder, a broker source, and the timer

@@ -1,6 +1,7 @@
 //! Passing a run its arguments, and reading them back as `args`.
 
-use runvil_engine::{Error, ErrorCode, ErrorFact, Step};
+use runvil_engine::Step;
+use runvil_types::{Error, ErrorCode, ErrorFact};
 use serde_json::json;
 
 use super::support::{Scenario, TestResult, greeter, prompt};

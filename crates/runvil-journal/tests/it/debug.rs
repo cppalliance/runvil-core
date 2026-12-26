@@ -8,22 +8,18 @@ use std::time::Duration;
 
 use runvil::event::Event;
 use runvil::harness::{
-    EventSink, FindTextPrompt, InferenceBroker, LiveServices, PromptSet, Record, RecordKind, RunId,
-    RunMeta, Timer,
+    FindTextPrompt, LiveServices, PromptSet, Record, RecordKind, RunId, RunMeta, Timer,
 };
-use runvil::metrics::{CallMetrics, ClientTiming, Usage};
-use runvil::model::{
-    InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo, ModelRole, ThinkingMode,
-};
-use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackFactory, PackInfo, ToolContext};
-use runvil::{
-    BoxFuture, Error, ErrorCode, Harness, Host, PluginSet, RunSetup, Timestamp, ToolId, ToolInfo,
-    ToolOutput,
-};
+use runvil::{Harness, Host, PluginSet, RunSetup};
 use runvil_journal::{
     ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, Session, StopCondition,
     section_timeline,
+};
+use runvil_types::{
+    BoxFuture, ClientTimings, Error, ErrorCode, InferenceBroker, InferenceMetrics,
+    InferenceRequest, InferenceResponse, ModelCatalog, ModelDescriptor, ModelId, ModelRole, PackId,
+    StreamEventSink, ThinkingSupport, Timestamp, TokenUsage, ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
@@ -56,11 +52,11 @@ impl CountingBroker {
 fn two_models() -> Result<ModelCatalog, Error> {
     let window = NonZeroU32::new(131_072).unwrap();
     ModelCatalog::new([MODEL, OTHER_MODEL].map(|name| {
-        ModelInfo::new(
+        ModelDescriptor::new(
             ModelId::new("test", name).unwrap(),
             "stub",
             window,
-            ThinkingMode::Never,
+            ThinkingSupport::Never,
         )
     }))
 }
@@ -78,7 +74,7 @@ impl runvil_types::InferenceBroker for CountingBroker {
     fn infer(
         &self,
         request: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         Box::pin(async move {
@@ -120,7 +116,7 @@ impl PackFactory for EchoFactory {
         }))
     }
 
-    fn catalog(&self, id: &PackId) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+    fn catalog(&self, id: &PackId) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
         Ok((vec![echo_tool(id)?], Some("# Echo Pack notes".to_owned())))
     }
 
@@ -129,7 +125,7 @@ impl PackFactory for EchoFactory {
     }
 }
 
-fn echo_tool(id: &PackId) -> Result<ToolInfo, Error> {
+fn echo_tool(id: &PackId) -> Result<ToolDescriptor, Error> {
     Ok(ToolId::parse(&format!("{id}/say"))?.into_tool_info(
         "Echo the input",
         json!({ "type": "object", "properties": { "v": { "type": "string" } } }),
@@ -140,11 +136,11 @@ struct EchoPack {
     calls: Arc<AtomicUsize>,
     sequence: AtomicUsize,
     barrier: Arc<Barrier>,
-    info: ToolInfo,
+    info: ToolDescriptor,
 }
 
 impl Pack for EchoPack {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![self.info.clone()]
     }
 
@@ -1237,11 +1233,11 @@ struct PendingLiveBroker {
 impl InferenceBroker for PendingLiveBroker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let window = NonZeroU32::new(131_072).unwrap();
-        let catalog = ModelCatalog::new([ModelInfo::new(
+        let catalog = ModelCatalog::new([ModelDescriptor::new(
             ModelId::new("test", MODEL).unwrap(),
             "stub",
             window,
-            ThinkingMode::Never,
+            ThinkingSupport::Never,
         )]);
         Box::pin(async move { catalog })
     }
@@ -1253,7 +1249,7 @@ impl InferenceBroker for PendingLiveBroker {
     fn infer(
         &self,
         _: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let entered = Arc::clone(&self.entered);
         Box::pin(async move {
@@ -1569,11 +1565,11 @@ impl MetricsBroker {
 impl InferenceBroker for MetricsBroker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let window = NonZeroU32::new(131_072).unwrap();
-        let catalog = ModelCatalog::new([ModelInfo::new(
+        let catalog = ModelCatalog::new([ModelDescriptor::new(
             ModelId::new("test", MODEL).unwrap(),
             "stub",
             window,
-            ThinkingMode::Switchable,
+            ThinkingSupport::Switchable,
         )]);
         Box::pin(async move { catalog })
     }
@@ -1585,7 +1581,7 @@ impl InferenceBroker for MetricsBroker {
     fn infer(
         &self,
         request: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         let n_u32 = u32::try_from(n).unwrap_or(1);
@@ -1595,15 +1591,15 @@ impl InferenceBroker for MetricsBroker {
             let cached_tokens = 600 * n_u32;
             let completion_tokens = 200 * n_u32;
             let reasoning_tokens = 100 * n_u32;
-            let usage = Usage::new(
+            let usage = TokenUsage::new(
                 prompt_tokens,
                 completion_tokens,
                 prompt_tokens + completion_tokens,
             )
             .with_cached_tokens(Some(cached_tokens))
             .with_reasoning_tokens(Some(reasoning_tokens));
-            let client = ClientTiming::new(500.0 * f64::from(n_u32)).with_ttft_ms(Some(100.0));
-            let metrics = CallMetrics::new()
+            let client = ClientTimings::new(500.0 * f64::from(n_u32)).with_ttft_ms(Some(100.0));
+            let metrics = InferenceMetrics::new()
                 .with_usage(Some(usage))
                 .with_client(Some(client));
             let reply = format!("m-{n}:{prompt_hint}");

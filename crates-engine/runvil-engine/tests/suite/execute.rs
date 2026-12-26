@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use runvil_engine::ErrorCode;
 use runvil_engine::ids::ChainId;
+use runvil_types::ErrorCode;
 use serde_json::{Value, json};
 
 use super::support::{Scenario, TestResult, prompt};

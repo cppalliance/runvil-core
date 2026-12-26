@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use harness_plugin_loader::PluginSource;
 use libloading::Library;
-use runvil_plugin::{Error, ErrorFact};
+use runvil_types::{Error, ErrorFact};
 
 /// Tells apart the directories one process makes; nextest runs each test
 /// in its own process, so the process id tells those apart.

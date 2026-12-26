@@ -61,8 +61,9 @@ use std::io::Write as _;
 use std::sync::LazyLock;
 
 use mlua::{Function, Lua, LuaString, Table, Value, Variadic};
+use runvil_types::Error;
 
-use crate::error::{self, Error, Result};
+use crate::error::{self, Result};
 use crate::error_value::failure_message;
 use crate::program::LuaProgram;
 

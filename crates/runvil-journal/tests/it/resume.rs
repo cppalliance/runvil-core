@@ -19,10 +19,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use runvil::ErrorCode;
 use runvil::harness::{RecordKind, RunId};
 use runvil::ids::{ChainId, TaskId};
 use runvil_journal::{ForkPoint, Journal, JournalError, Launch};
+use runvil_types::ErrorCode;
 use serde_json::json;
 #[cfg(unix)]
 use tokio::runtime;
@@ -74,6 +74,56 @@ async fn a_resumed_conversation_replays_its_answers_and_continues_where_it_stopp
     assert_eq!(after.reads, 0);
     assert_eq!(after.records, whole.records);
     assert_eq!(journal(&path).await, whole.records);
+    remove(&path);
+}
+
+#[tokio::test]
+async fn replay_matches_successful_and_failed_tool_replies_and_reuses_the_model_answer() {
+    let path = journal_path("tool-replies");
+    let answer = "Only the first read succeeded.";
+    let phase = Phase::journaled(&path, DESK, &[Reply::MixedReads, Reply::Text(answer)]).await;
+    phase
+        .play(&[Step::Wait(1), Step::Send("Read twice."), Step::Wait(2)])
+        .await;
+    let before = phase.cut().await;
+    assert_eq!((before.requests.len(), before.reads), (2, 2));
+
+    let stored = journal(&path).await;
+    let messages = stored
+        .iter()
+        .filter_map(|(_, _, _, payload)| payload.pointer("/Chat/messages"))
+        .nth(1)
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let replies = messages
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| &message["blocks"][0])
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 2);
+    for (reply, id, failed) in [
+        (replies[0], "read-ok", false),
+        (replies[1], "read-failed", true),
+    ] {
+        assert_eq!(reply["type"], "tool_reply");
+        assert_eq!(reply["call_id"], id);
+        assert_eq!(reply["is_error"], failed);
+    }
+
+    let phase = Phase::journaled(&path, DESK, &[Reply::Text("Continuing.")]).await;
+    phase.replayed().await;
+    assert_eq!((phase.requests(), phase.reads()), (0, 0));
+    phase.play(&[Step::Send("Continue."), Step::Wait(3)]).await;
+    let after = phase.cut().await;
+    assert!(after.records.starts_with(&stored));
+    assert_eq!((after.requests.len(), after.reads), (1, 0));
+    assert!(after.requests[0].starts_with(&before.requests[1]));
+    assert!(
+        after.requests[0]
+            .iter()
+            .any(|message| message.contains(answer))
+    );
     remove(&path);
 }
 

@@ -7,11 +7,11 @@
 //! compactor that receives it in `models_loop_compactors`. What a refused
 //! send leaves in the run log is in `resend`.
 
-use runvil_engine_types::metrics::{CallMetrics, Usage};
 use runvil_prompt::test_support::{one_section, prompt};
 use runvil_types::{
-    ContextKind, ControlSupport, Effort, ModelBinding, ModelControls, ModelId, ModelInfo,
-    ModelInvocation, Thinking, ThinkingMode,
+    ContextWindowLayout, InferenceMetrics, ModelBinding, ModelBindingOptions, ModelControlSupport,
+    ModelControls, ModelDescriptor, ModelId, ThinkingEffort, ThinkingRequest, ThinkingSupport,
+    TokenUsage,
 };
 
 use super::models_loop::{loop_models, loop_scenario};
@@ -32,9 +32,12 @@ fn reply_with_usage(
         content: content.to_owned(),
         finish_reason: None,
         reasoning: None,
-        metrics: Some(Box::new(CallMetrics::new().with_usage(Some(
-            Usage::new(prompt, completion, prompt + completion).with_reasoning_tokens(reasoning),
-        )))),
+        metrics: Some(Box::new(
+            InferenceMetrics::new().with_usage(Some(
+                TokenUsage::new(prompt, completion, prompt + completion)
+                    .with_reasoning_tokens(reasoning),
+            )),
+        )),
     }
 }
 
@@ -42,7 +45,11 @@ fn reply_with_usage(
 /// `replies`, and returns what it returned, beside the scripted model that served
 /// its rounds.
 #[track_caller]
-fn run_over(models: ModelSet, lua: &str, replies: Vec<ScriptedReply>) -> (String, ScriptedChat) {
+fn run_over(
+    models: ModelBindings,
+    lua: &str,
+    replies: Vec<ScriptedReply>,
+) -> (String, ScriptedChat) {
     let scripted = ScriptedChat::new(replies);
     let trace = loop_scenario(one_section(lua))
         .models(models)
@@ -190,7 +197,7 @@ fn run_rounds_with_small(lua: &str, replies: Vec<ScriptedReply>) -> (String, Scr
         "small",
         "The default model with other settings",
         default.id().clone(),
-        ModelInvocation::new().with_max_tokens(NonZeroU32::new(512)),
+        ModelBindingOptions::new().with_max_tokens(NonZeroU32::new(512)),
         default.context(),
     );
     set.push(small);
@@ -323,8 +330,8 @@ fn run_with_max_tokens(
     replies: Vec<ScriptedReply>,
 ) -> (String, ScriptedChat) {
     let loop_set = loop_models();
-    let capped = ModelInvocation::new().with_max_tokens(NonZeroU32::new(max_tokens));
-    let mut models = ModelSet::default();
+    let capped = ModelBindingOptions::new().with_max_tokens(NonZeroU32::new(max_tokens));
+    let mut models = ModelBindings::default();
     for binding in loop_set.bindings() {
         models.push(binding.clone().with_invocation(capped.clone()));
     }
@@ -390,12 +397,12 @@ fn invalid_caps_are_refused_before_loop_or_infer_dispatch() {
     }
 }
 
-fn deployment(context: Option<u32>, controls: ModelControls) -> ModelInfo {
-    ModelInfo::new(
+fn deployment(context: Option<u32>, controls: ModelControls) -> ModelDescriptor {
+    ModelDescriptor::new(
         ModelId::new("test", "test-model").expect("valid id"),
         "Test deployment",
         context.and_then(NonZeroU32::new),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     )
     .with_controls(controls)
     .with_effort_levels(vec!["low".into(), "high".into()])
@@ -404,11 +411,16 @@ fn deployment(context: Option<u32>, controls: ModelControls) -> ModelInfo {
 #[test]
 fn precheck_applies_the_input_cap_once_even_without_a_context_window() {
     for (kind, context, max_input, limit) in [
-        (ContextKind::Independent, Some(4096), None, 4096),
-        (ContextKind::Independent, Some(4096), Some(2000), 2000),
-        (ContextKind::Shared, Some(4096), Some(2000), 1024),
-        (ContextKind::Shared, Some(4096), Some(900), 900),
-        (ContextKind::Shared, None, Some(900), 900),
+        (ContextWindowLayout::Independent, Some(4096), None, 4096),
+        (
+            ContextWindowLayout::Independent,
+            Some(4096),
+            Some(2000),
+            2000,
+        ),
+        (ContextWindowLayout::Shared, Some(4096), Some(2000), 1024),
+        (ContextWindowLayout::Shared, Some(4096), Some(900), 900),
+        (ContextWindowLayout::Shared, None, Some(900), 900),
     ] {
         for explicit in [false, true] {
             let info = deployment(
@@ -454,7 +466,7 @@ fn manual_and_automatic_summaries_share_the_selected_handles_budget() {
     let info = deployment(
         Some(131_072),
         ModelControls {
-            context_kind: ContextKind::Independent,
+            context_kind: ContextWindowLayout::Independent,
             max_input: NonZeroU32::new(1024),
             ..ModelControls::default()
         },
@@ -487,8 +499,8 @@ fn manual_and_automatic_summaries_share_the_selected_handles_budget() {
         assert!(prompt.len() <= 2048);
         prompts.push(prompt);
         for request in requests {
-            assert_eq!(request.requested.effort, Some(Effort::Highest));
-            assert_eq!(request.options.effort, Some(Effort::from("high")));
+            assert_eq!(request.requested.effort, Some(ThinkingEffort::Highest));
+            assert_eq!(request.options.effort, Some(ThinkingEffort::from("high")));
             assert_eq!(request.options.max_tokens, NonZeroU32::new(8192));
         }
     }
@@ -514,9 +526,15 @@ fn a_loop_freezes_its_implicit_selection_across_tool_calls() {
     ).current_model(deployment(Some(4096), ModelControls::default())).chat(&scripted).run();
     assert_eq!(trace.text(), "next");
     let requests = scripted.requests();
-    assert_eq!(requests[0].options.effort, Some(Effort::from("high")));
+    assert_eq!(
+        requests[0].options.effort,
+        Some(ThinkingEffort::from("high"))
+    );
     assert_eq!(requests[0].options, requests[1].options);
-    assert_eq!(requests[2].options.thinking, Some(Thinking::Disabled));
+    assert_eq!(
+        requests[2].options.thinking,
+        Some(ThinkingRequest::Disabled)
+    );
     assert_eq!(requests[2].options.effort, None);
 }
 
@@ -525,7 +543,7 @@ fn unsupported_tools_fail_before_compaction_or_chat_but_infer_stays_tool_free() 
     let info = deployment(
         Some(4096),
         ModelControls {
-            tools: ControlSupport::WithoutThinking,
+            tools: ModelControlSupport::WithoutThinking,
             ..ModelControls::default()
         },
     );
@@ -552,12 +570,12 @@ fn unsupported_tools_fail_before_compaction_or_chat_but_infer_stays_tool_free() 
 
 #[test]
 fn a_binding_with_no_context_window_skips_the_client_side_precheck() {
-    let mut set = ModelSet::default();
+    let mut set = ModelBindings::default();
     set.push(ModelBinding::new(
         "default",
         "An unannotated model",
-        runvil_engine_types::models::ModelId::new("test", "test-model").expect("valid model id"),
-        ModelInvocation::new(),
+        runvil_types::ModelId::new("test", "test-model").expect("valid model id"),
+        ModelBindingOptions::new(),
         None,
     ));
     let (out, scripted) = run_over(set, &one_round(20_000), vec![text("ok")]);

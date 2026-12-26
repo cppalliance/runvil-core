@@ -8,11 +8,9 @@
 
 use std::sync::Arc;
 
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::ToolInfo;
 use runvil_lua::RosterEntry;
 use runvil_prompt::test_support::{one_section, prompt};
-use runvil_types::ReplyOrigin;
+use runvil_types::{InferenceRoundOrigin, PackId, ToolDescriptor};
 
 use super::fixtures::{echo_tool, scoped_tool};
 use super::models_loop::{loop_model_name, loop_scenario};
@@ -158,7 +156,7 @@ fn renderless_chats_keep_the_entry_and_both_sets_but_infer_has_no_frozen_tools()
     assert_eq!(
         chats[0],
         (
-            ReplyOrigin::Chat,
+            InferenceRoundOrigin::Chat,
             Some(json!({ "entry": "0.0", "static_set": [], "dynamic_set": [] }))
         )
     );
@@ -174,7 +172,7 @@ fn renderless_chats_keep_the_entry_and_both_sets_but_infer_has_no_frozen_tools()
     assert_eq!(grab["description"], "Local grab");
     assert_eq!(grab["stop"], true);
     assert_eq!(grab["script_callable"], true);
-    assert_eq!(chats[2], (ReplyOrigin::Infer, None));
+    assert_eq!(chats[2], (InferenceRoundOrigin::Infer, None));
 }
 
 #[test]
@@ -237,8 +235,9 @@ fn each_chat_keeps_the_merged_bindings_across_model_changes_outside_the_compact_
             ..
         } => {
             let detail = frozen_tools.as_ref().expect("each chat has its sets");
-            let advertised: Vec<ToolInfo> = serde_json::from_value(detail["static_set"].clone())
-                .expect("the Static Set stores complete tool definitions");
+            let advertised: Vec<ToolDescriptor> =
+                serde_json::from_value(detail["static_set"].clone())
+                    .expect("the Static Set stores complete tool definitions");
             assert!(advertised.iter().eq(tools.iter().map(Arc::as_ref)));
             let compact = effect.record();
             assert_eq!(compact, effect.to_record().record());
@@ -407,8 +406,8 @@ fn a_handle_round_renders_and_then_chats_on_the_handles_binding() {
 /// round with `done`, and returns each effect's record beside its
 /// answer's, and the tool schemas the round sent.
 fn rendered_run(
-    render: impl Fn(&[PackToolSets<ToolInfo>]) -> Vec<PackToolSets<ToolInfo>>,
-) -> (Vec<(EffectRecord, AnswerRecord)>, Vec<Arc<ToolInfo>>) {
+    render: impl Fn(&[PackToolSets<ToolDescriptor>]) -> Vec<PackToolSets<ToolDescriptor>>,
+) -> (Vec<(EffectRecord, AnswerRecord)>, Vec<Arc<ToolDescriptor>>) {
     let run = loop_scenario(one_section(ECHO_LOOP))
         .offer("echo", echo_tool())
         .into_run();
@@ -436,7 +435,7 @@ fn a_recorded_render_answer_fed_to_a_fresh_run_sends_the_same_chat_tools() {
         offered
             .iter()
             .map(|sets| {
-                let mut shown: Vec<ToolInfo> = sets
+                let mut shown: Vec<ToolDescriptor> = sets
                     .static_set
                     .iter()
                     .map(|offered| {
@@ -470,11 +469,11 @@ fn a_recorded_render_answer_fed_to_a_fresh_run_sends_the_same_chat_tools() {
     let line = EffectAnswer::Render(rendered.clone()).record().to_string();
     let mut parsed: serde_json::Value =
         serde_json::from_str(&line).expect("a logged answer record reads back");
-    let replayed: Vec<PackToolSets<ToolInfo>> =
+    let replayed: Vec<PackToolSets<ToolDescriptor>> =
         serde_json::from_value(parsed["Render"].take()).expect("a logged render deserializes");
     let (second, second_tools) = rendered_run(move |_| replayed.clone());
-    let bytes = |tools: &[Arc<ToolInfo>]| {
-        let refs: Vec<&ToolInfo> = tools.iter().map(Arc::as_ref).collect();
+    let bytes = |tools: &[Arc<ToolDescriptor>]| {
+        let refs: Vec<&ToolDescriptor> = tools.iter().map(Arc::as_ref).collect();
         serde_json::to_string(&refs).expect("tools serialize")
     };
     assert_eq!(

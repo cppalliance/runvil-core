@@ -20,7 +20,7 @@ The key is optional so that a typical prompt leaves it out, and a prompt with a 
 
 ### The Engine's caller passes one map from role to model, and `default` fills each role that the map omits
 
-The caller passes a map from `ModelRole` to `ModelInfo` to `RunParams::with_models`. Before any Lua runs, the Engine builds a `ModelBinding`, one model with its request settings, for each role, and uses the `default` entry for a role that the map omits. An empty map tells the Engine that the Host lacks a model. Every role is then empty, and `models.infer` and `models.loop` raise an error of kind `model_required`.
+The caller passes a map from `ModelRole` to `ModelDescriptor` to `RunParams::with_models`. Before any Lua runs, the Engine builds a `ModelBinding`, one model with its request settings, for each role, and uses the `default` entry for a role that the map omits. An empty map tells the Engine that the Host lacks a model. Every role is then empty, and `models.infer` and `models.loop` raise an error of kind `model_required`.
 
 ### The run's first step checks each declared requirement against the model that fills the role
 
@@ -248,7 +248,7 @@ After a compaction the loop sends the round again and leaves the round count as 
 
 For one model, the Host builds `DirectClient::from_endpoint(endpoint, model)?` with the upstream model name. For multiple models or roles it builds a `Broker` from `BrokerConfig`. The Host configures request limits before putting the client in an `Arc` and passes a clone to each `RunSetup::new` or `Session::setup`.
 
-`runvil-types` defines `InferenceBroker`, `OfflineBroker` and the shared request and reply types. `runvil::harness` re-exports the trait and offline broker. `DirectClient` and `Broker` implement the trait in `runvil-client`, and `harness-client` re-exports them for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
+Import `InferenceBroker`, `OfflineInferenceBroker` and the shared request and reply types directly from `runvil_types`. `DirectClient` and `Broker` implement the trait in `runvil-client`, and `harness-client` re-exports them for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
 
 ### A direct model's capabilities describe its deployment
 

@@ -365,8 +365,8 @@ fn finished_and_aborted_chains_release_their_payloads() {
         finish_reason: None,
         reasoning: None,
         metrics: Some(Box::new(
-            runvil_engine_types::metrics::CallMetrics::new()
-                .with_usage(Some(runvil_engine_types::metrics::Usage::new(10, 5, 15))),
+            runvil_types::InferenceMetrics::new()
+                .with_usage(Some(runvil_types::TokenUsage::new(10, 5, 15))),
         )),
     };
     let scripted = ScriptedChat::new(vec![reply_with_usage, text("released")]);

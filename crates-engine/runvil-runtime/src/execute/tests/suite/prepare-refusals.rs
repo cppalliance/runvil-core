@@ -4,9 +4,8 @@
 //! fired ending the run canceled.
 
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::event::Event;
-use runvil_engine_types::models::ThinkingMode;
+use runvil_types::{ErrorCode, ThinkingSupport};
 
 use super::{current_model, refusal, under_model};
 use crate::test_support::scenario::Scenario;
@@ -32,7 +31,7 @@ const DECLARES_STRONG: &str = concat!(
 
 #[test]
 fn the_first_step_refuses_an_unsatisfiable_prompt_with_a_model_readable_notice() {
-    let model = current_model(32_000, ThinkingMode::Never);
+    let model = current_model(32_000, ThinkingSupport::Never);
     let notice = refusal(under_model(DECLARES_STRONG, model));
     // The notice is written to be read by a model: it names the role,
     // each failed check, and required versus actual.
@@ -59,7 +58,7 @@ fn the_first_step_refuses_an_unsatisfiable_prompt_with_a_model_readable_notice()
 #[test]
 fn a_run_whose_role_map_meets_the_prompt_runs() {
     // The declared role's requirements are met by the model that fills it.
-    let model = current_model(200_000, ThinkingMode::Always);
+    let model = current_model(200_000, ThinkingSupport::Always);
     let trace = under_model(DECLARES_STRONG, model).run();
     assert_eq!(trace.text(), "done");
 }
@@ -85,7 +84,7 @@ const DECLARES_NO_THINKING: &str = concat!(
 #[test]
 fn a_no_thinking_role_on_a_switchable_model_runs_and_asks_for_thinking_off() {
     let scripted = ScriptedChat::new(vec![text("pong")]);
-    let model = current_model(32_000, ThinkingMode::Switchable);
+    let model = current_model(32_000, ThinkingSupport::Switchable);
     let trace = under_model(DECLARES_NO_THINKING, model)
         .chat(&scripted)
         .run();
@@ -98,13 +97,13 @@ fn a_no_thinking_role_on_a_switchable_model_runs_and_asks_for_thinking_off() {
     assert_eq!(body.model.name(), "current");
     assert_eq!(
         body.options.thinking,
-        Some(runvil_types::Thinking::Disabled)
+        Some(runvil_types::ThinkingRequest::Disabled)
     );
 }
 
 #[test]
 fn a_no_thinking_role_on_an_always_thinking_model_is_refused() {
-    let model = current_model(32_000, ThinkingMode::Always);
+    let model = current_model(32_000, ThinkingSupport::Always);
     let notice = refusal(under_model(DECLARES_NO_THINKING, model));
     assert!(
         notice.contains(
@@ -133,7 +132,7 @@ const DECLARES_LONG_CONTEXT: &str = concat!(
 /// text, line for line.
 #[test]
 fn an_unmet_requirement_produces_the_model_readable_notice() {
-    let model = current_model(32_000, ThinkingMode::Switchable);
+    let model = current_model(32_000, ThinkingSupport::Switchable);
     assert_eq!(
         refusal(under_model(DECLARES_LONG_CONTEXT, model)),
         "the environment cannot satisfy this prompt:\n\
@@ -145,7 +144,7 @@ fn an_unmet_requirement_produces_the_model_readable_notice() {
 #[test]
 fn an_unsupported_version_is_reported_before_an_unmet_requirement() {
     let source = DECLARES_LONG_CONTEXT.replace("runvil: 0", "runvil: 7");
-    let model = current_model(32_000, ThinkingMode::Switchable);
+    let model = current_model(32_000, ThinkingSupport::Switchable);
     let trace = under_model(&source, model).run();
     let error = trace.error();
     assert_eq!(
@@ -177,7 +176,7 @@ fn canceled_before_it_starts(scenario: Scenario) -> Scenario {
 
 #[test]
 fn a_refusal_after_the_runs_cancel_fired_ends_the_run_canceled_with_no_run_events() {
-    let model = current_model(32_000, ThinkingMode::Switchable);
+    let model = current_model(32_000, ThinkingSupport::Switchable);
     let unsupported = DECLARES_LONG_CONTEXT.replace("runvil: 0", "runvil: 7");
     for (source, refused_for) in [
         (DECLARES_LONG_CONTEXT, "an unmet requirement"),
@@ -199,7 +198,7 @@ fn a_refusal_after_the_runs_cancel_fired_ends_the_run_canceled_with_no_run_event
 
 #[test]
 fn a_run_that_passes_its_start_checks_after_a_cancel_starts_and_ends_canceled() {
-    let model = current_model(200_000, ThinkingMode::Always);
+    let model = current_model(200_000, ThinkingSupport::Always);
     let trace = canceled_before_it_starts(under_model(DECLARES_STRONG, model)).run();
     assert!(trace.error().is_canceled(), "got {:?}", trace.result());
     assert!(

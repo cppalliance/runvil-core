@@ -4,9 +4,9 @@
 //! contents never change with the interleaving.
 
 use runvil_prompt::test_support::one_section;
+use runvil_types::Error;
 use runvil_vfs::Store;
 
-use crate::Error;
 use crate::test_support::rig::{Rig, RigTrace};
 use crate::test_support::scenario::{Batching, drive_batched, fresh_store_view};
 use crate::test_support::seeded::Seeded;

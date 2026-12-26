@@ -4,12 +4,12 @@
 
 use std::num::NonZeroU32;
 
-use runvil_engine_types::error::{ErrorCode, ErrorFact, SourceLoc};
 use runvil_engine_types::ids::TaskId;
 use runvil_lua::{
     ErrorField, ErrorKind, QuotaResource, error_fields, error_kind, make_context_exhausted_error,
     make_lua_quota_error, make_tool_loop_exhausted_error,
 };
+use runvil_types::{ErrorCode, ErrorFact, SourceSpan};
 use serde_json::Value;
 
 use super::*;
@@ -44,7 +44,7 @@ fn an_internal_fault_is_located_at_its_rust_call_site_and_ends_its_message_there
     assert_eq!(error.prose, ErrorCode::Internal.prose());
     assert_eq!(
         error.at,
-        Some(SourceLoc::line(
+        Some(SourceSpan::line(
             file!(),
             NonZeroU32::new(expected_line).expect("a line is non-zero")
         ))

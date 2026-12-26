@@ -46,7 +46,7 @@ fn models_loop_raises_context_exhaustion_at_the_call_site() {
         trace.text(),
         format!(
             "prompt:11: {}",
-            runvil_engine_types::error::ErrorCode::ContextExhausted.prose()
+            runvil_types::ErrorCode::ContextExhausted.prose()
         ),
         "the raised error renders the typed exhaustion's prose after the call's line"
     );
@@ -55,7 +55,7 @@ fn models_loop_raises_context_exhaustion_at_the_call_site() {
 #[test]
 fn an_uncompactable_provider_overflow_reports_the_provider_reason() {
     let scripted = ScriptedChat::new(vec![fail(
-        runvil_engine_types::error::ErrorCode::ContextOverflow,
+        runvil_types::ErrorCode::ContextOverflow,
         400,
         "This model's maximum context length is 4096 tokens.",
     )]);

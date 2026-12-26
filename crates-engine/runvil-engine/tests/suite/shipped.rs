@@ -7,9 +7,11 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use runvil_engine::effect::{ToolCallOrigin, ToolCaller};
-use runvil_engine::model::{ModelControls, ModelInfo, ModelRole, ThinkingMode};
-use runvil_engine::{ErrorCode, ErrorFact, ToolCatalog};
+use runvil_engine::ToolCatalog;
+use runvil_engine::effect::ToolCallOrigin;
+use runvil_types::{
+    ErrorCode, ErrorFact, ModelControls, ModelDescriptor, ModelRole, ThinkingSupport, ToolCaller,
+};
 use serde_json::{Value, json};
 
 use super::prepare::refusal;
@@ -108,11 +110,11 @@ fn the_shipped_analyst_prompt_runs_its_round_on_the_strong_role() -> TestResult 
         .roles([
             (
                 ModelRole::Default,
-                model("everyday", 8_192, ThinkingMode::Never)?,
+                model("everyday", 8_192, ThinkingSupport::Never)?,
             ),
             (
                 ModelRole::Strong,
-                model("careful", 40_000, ThinkingMode::Never)?,
+                model("careful", 40_000, ThinkingSupport::Never)?,
             ),
         ])
         .args(r#"{"text":"the input"}"#)
@@ -128,7 +130,7 @@ fn the_shipped_analyst_prompt_runs_its_round_on_the_strong_role() -> TestResult 
 #[test]
 fn the_shipped_analyst_prompt_is_refused_when_its_strong_model_is_one_token_short() -> TestResult {
     let scenario = Scenario::replies([])
-        .model(model("nearly", 39_999, ThinkingMode::Never)?)
+        .model(model("nearly", 39_999, ThinkingSupport::Never)?)
         .args(r#"{"text":"the input"}"#);
     let message = refusal(scenario, &shipped("analyst-example.md")?)?;
     assert!(
@@ -140,8 +142,8 @@ fn the_shipped_analyst_prompt_is_refused_when_its_strong_model_is_one_token_shor
     Ok(())
 }
 
-fn review_model(name: &str, window: u32, levels: &[&str]) -> TestResult<ModelInfo> {
-    Ok(model(name, window, ThinkingMode::Switchable)?
+fn review_model(name: &str, window: u32, levels: &[&str]) -> TestResult<ModelDescriptor> {
+    Ok(model(name, window, ThinkingSupport::Switchable)?
         .with_effort_levels(levels.iter().map(|level| (*level).to_owned()).collect()))
 }
 
@@ -161,7 +163,7 @@ fn the_shipped_effort_review_selects_the_highest_active_level_on_each_model() ->
             .roles([
                 (
                     ModelRole::Default,
-                    model("everyday", 8192, ThinkingMode::Never)?,
+                    model("everyday", 8192, ThinkingSupport::Never)?,
                 ),
                 (
                     ModelRole::Strong,
@@ -215,7 +217,7 @@ fn the_shipped_portable_review_uses_the_literal_fallback_only_when_needed() -> T
             false,
         ),
         (
-            model("plain", 16384, ThinkingMode::Never)?,
+            model("plain", 16384, ThinkingSupport::Never)?,
             "unsupported_setting",
             "thinking cannot be enabled",
             false,
@@ -252,7 +254,7 @@ fn the_shipped_portable_review_uses_the_literal_fallback_only_when_needed() -> T
 #[test]
 fn the_shipped_budgeted_draft_resets_reasoning_but_keeps_the_edit_output_cap() -> TestResult {
     let source = shipped("budgeted-draft.md")?;
-    let base = model("draft", 32768, ThinkingMode::Switchable)?;
+    let base = model("draft", 32768, ThinkingSupport::Switchable)?;
     let unsupported = Scenario::replies([]).model(base.clone()).run(&source)?;
     assert!(!unsupported.error()?.is_unsupported_effort());
     assert_eq!(

@@ -7,7 +7,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Wake;
 
-use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
+use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
+use runvil_types::Timestamp;
 
 use super::*;
 

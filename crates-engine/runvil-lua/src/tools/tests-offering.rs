@@ -2,7 +2,8 @@
 //! every accepted form, the string-shape rule, each refusal, the
 //! rendered-list refusal first, and the `tools` table they sit on.
 
-use runvil_engine_types::packs::{PackId, Prelude};
+use runvil_engine_types::packs::Prelude;
+use runvil_types::PackId;
 
 use crate::test_vm::{catalog_set, for_each_vm_seed, lua_over, offer_set, offers, scoped, tool_at};
 use crate::{RenderedTools, install_preludes};

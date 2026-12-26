@@ -5,9 +5,8 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use runvil::Timestamp;
 use runvil::harness::{Record, RecordKind, RunId};
-use runvil::metrics::CallMetrics;
+use runvil_types::{InferenceMetrics, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -114,12 +113,12 @@ pub struct StoredRecord {
 }
 
 impl StoredRecord {
-    /// Extracts typed [`CallMetrics`] when this record is a completed `Chat` answer
+    /// Extracts typed [`InferenceMetrics`] when this record is a completed `Chat` answer
     /// carrying persisted metrics.
     #[must_use]
-    pub fn metrics(&self) -> Option<CallMetrics> {
+    pub fn metrics(&self) -> Option<InferenceMetrics> {
         let raw = self.raw_chat_metrics()?;
-        serde_json::from_value::<CallMetrics>(raw.clone()).ok()
+        serde_json::from_value::<InferenceMetrics>(raw.clone()).ok()
     }
 
     /// Returns the raw non-empty `metrics` JSON object when this record is a completed
@@ -826,8 +825,7 @@ impl From<io::Error> for JournalError {
 mod tests {
     use runvil::effect::EffectAnswer;
     use runvil::harness::{Record, RecordKind};
-    use runvil::metrics::{CallMetrics, ClientTiming, Usage};
-    use runvil::model::InferenceResponse;
+    use runvil_types::{ClientTimings, InferenceMetrics, InferenceResponse, TokenUsage};
     use serde_json::json;
 
     use super::{
@@ -990,11 +988,11 @@ mod tests {
 
     fn stored_chat_ok(spec: &ChatFixture<'_>) -> StoredRecord {
         let total = spec.prompt_tokens + spec.completion_tokens;
-        let usage = Usage::new(spec.prompt_tokens, spec.completion_tokens, total)
+        let usage = TokenUsage::new(spec.prompt_tokens, spec.completion_tokens, total)
             .with_cached_tokens(spec.cached_tokens)
             .with_reasoning_tokens(spec.reasoning_tokens);
-        let client = ClientTiming::new(spec.e2e_ms).with_ttft_ms(spec.ttft_ms);
-        let metrics = CallMetrics::new()
+        let client = ClientTimings::new(spec.e2e_ms).with_ttft_ms(spec.ttft_ms);
+        let metrics = InferenceMetrics::new()
             .with_usage(Some(usage))
             .with_client(Some(client));
         let response = InferenceResponse::text(spec.model, "ok")

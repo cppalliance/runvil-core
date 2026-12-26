@@ -8,15 +8,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
-use runvil_types::{InferenceBroker, InferenceRequest, InferenceResponse};
+use runvil_types::{
+    Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse, SecretString,
+};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{self, Instant};
 
 use crate::transport::tests::spawn_mock;
-use crate::{
-    BaseUrl, BrokerPool, DirectClient, Endpoint, Error, ErrorCode, SecretString, provider_by_name,
-};
+use crate::{BaseUrl, BrokerPool, DirectClient, Endpoint, provider_by_name};
 
 const OK: &str = concat!(
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",

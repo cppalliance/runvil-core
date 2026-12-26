@@ -4,10 +4,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use runvil_engine_types::emitter::Emitter;
-use runvil_engine_types::models::{ModelId, ModelInfo, ThinkingMode};
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{SectionVm, ToolSet};
-use runvil_types::{ModelBinding, ModelInvocation, ModelSet};
+use runvil_types::{
+    ModelBinding, ModelBindingOptions, ModelBindings, ModelDescriptor, ModelId, ThinkingSupport,
+};
 use serde_json::json;
 
 use crate::Result;
@@ -44,19 +45,19 @@ fn bound_role(
         label,
         description,
         test_id(model),
-        ModelInvocation::new().with_thinking(thinking),
+        ModelBindingOptions::new().with_thinking(thinking),
         ctx(window),
     )
-    .with_catalog_info(ModelInfo::new(
+    .with_catalog_info(ModelDescriptor::new(
         test_id(model),
         description,
         ctx(window),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     ))
 }
 
-fn shared_models(bindings: Vec<ModelBinding>) -> Arc<ModelSet> {
-    let mut set = ModelSet::default();
+fn shared_models(bindings: Vec<ModelBinding>) -> Arc<ModelBindings> {
+    let mut set = ModelBindings::default();
     for binding in bindings {
         set.push(binding);
     }
@@ -68,7 +69,7 @@ fn shared_tools() -> Arc<ToolSet> {
 }
 
 fn section_vm_with_models(
-    models: &Arc<ModelSet>,
+    models: &Arc<ModelBindings>,
     emitter: &Emitter,
     section: &str,
 ) -> Result<SectionVm> {

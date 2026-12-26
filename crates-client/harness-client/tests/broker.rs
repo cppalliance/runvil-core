@@ -12,11 +12,11 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, Uri};
 use harness_client::TokioTimer;
-use runvil::harness::{BrokerSource, FindTextPrompt, InferenceBroker, MemoryRecorder};
-use runvil::model::{ModelId, ModelInfo, ModelRole};
+use runvil::harness::{BrokerSource, FindTextPrompt, MemoryRecorder};
 use runvil::{Harness, Host, RunSetup};
-use runvil_client::{BaseUrl, Broker, BrokerConfig, Endpoint, SecretString, provider_by_name};
+use runvil_client::{BaseUrl, Broker, BrokerConfig, Endpoint, provider_by_name};
 use runvil_journal::{Journal, Launch};
+use runvil_types::{InferenceBroker, ModelDescriptor, ModelId, ModelRole, SecretString};
 use serde_json::json;
 
 const PRO: &str = "gemini-2.5-pro";
@@ -139,7 +139,7 @@ async fn ordinary_and_journaled_hosts_share_routes_and_a_connection_without_disc
         (BrokerSource::Ready(a), BrokerSource::Ready(b)) if Arc::ptr_eq(a, b)
     ));
     let catalog = broker.models().await.unwrap();
-    let ids: Vec<_> = catalog.models().iter().map(ModelInfo::id).collect();
+    let ids: Vec<_> = catalog.models().iter().map(ModelDescriptor::id).collect();
     assert_eq!(ids, [&id(FLASH), &id(PRO)]);
     assert!(calls.lock().unwrap().is_empty());
 

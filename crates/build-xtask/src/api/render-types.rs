@@ -116,8 +116,8 @@ impl Renderer<'_> {
     pub(super) fn path(&mut self, path: &Path) -> String {
         let resolved = target(self.krate, path.id);
         let shown = match &resolved {
-            Some(found) => match self.surface.facade_path(found.krate, found.path) {
-                Some(facade) => facade.to_owned(),
+            Some(found) => match self.surface.public_path(found.krate, found.path) {
+                Some(public) => public.to_owned(),
                 None => found.path.join("::"),
             },
             None => path.path.clone(),

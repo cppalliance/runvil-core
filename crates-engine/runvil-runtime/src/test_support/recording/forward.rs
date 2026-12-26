@@ -8,7 +8,7 @@
 //! order of the batch is the order the observer sees.
 
 use runvil_engine_types::event::Event;
-use runvil_engine_types::tools::OutputTrust;
+use runvil_types::ToolOutputTrust;
 
 use super::{
     DebugCapture, DebugEvent, Observation, Observer, ReplyReport, ThinkingReport, ToolCallsReport,
@@ -288,9 +288,9 @@ fn forward_content(event: Event, observer: &dyn Observer) {
             alias: &alias,
             content: &content,
             trust: if trusted {
-                OutputTrust::Trusted
+                ToolOutputTrust::Trusted
             } else {
-                OutputTrust::Untrusted
+                ToolOutputTrust::Untrusted
             },
         }),
         // Routed here by `forward_one` for this group alone; `Event` is

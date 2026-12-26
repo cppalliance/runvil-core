@@ -139,17 +139,20 @@ use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use futures_util::task::AtomicWaker;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
-use runvil_engine::event::{Event, ReplyOrigin};
+use runvil_engine::event::Event;
 use runvil_engine::ids::{ChainId, Provenance, TaskId};
 use runvil_engine::vfs::{Access, VfsError, VfsOp, VfsOutcome};
-use runvil_engine::{BoxFuture, Error, ErrorCode, ErrorFact};
-use runvil_engine::{Run, Step, ToolId};
+use runvil_engine::{Run, Step};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceRequest, InferenceRoundOrigin, StreamEvent,
+    StreamEventSink, ToolId,
+};
 use tracing::Instrument as _;
 
 use crate::harness::{RunReport, RunSetup};
 use crate::history::Replay;
 use crate::packs::RunPacks;
-use crate::performers::{EventSink, InferenceEvent, InferenceRequest, panic_message};
+use crate::performers::panic_message;
 use crate::recorder::{
     Record, RecordKind, RunId, RunRecorder, StopAt, StopCheck, make_recorder_error, refused,
 };
@@ -476,7 +479,7 @@ struct Observation {
     tool: ToolId,
     args: serde_json::Value,
     origin: runvil_engine::effect::ToolCallOrigin,
-    model: Option<runvil_engine::model::ModelInfo>,
+    model: Option<runvil_types::ModelDescriptor>,
 }
 
 /// One run being driven.
@@ -604,7 +607,7 @@ impl Driver<'_> {
                     let mut answered = if let Some((stop, expected)) = due {
                         stopped.extend(self.flights.round_tasks(&withdrawn));
                         for issued in &effects {
-                            if matches!(issued.effect, Effect::Chat { round, .. } if round.origin == ReplyOrigin::Chat)
+                            if matches!(issued.effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Chat)
                                 && withdrawn.binary_search(&issued.id).is_ok()
                             {
                                 stopped.push(issued.provenance.task.clone());
@@ -632,7 +635,7 @@ impl Driver<'_> {
                     }
                     for issued in effects {
                         let dispatch = self.commit_effect(&issued).await?;
-                        let reissued = matches!(issued.effect, Effect::Chat { round, .. } if round.origin == ReplyOrigin::Chat)
+                        let reissued = matches!(issued.effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Chat)
                             && stopped.contains(&issued.provenance.task);
                         if reissued || withdrawn.binary_search(&issued.id).is_ok() {
                             self.answer(issued.id, issued.provenance, EffectAnswer::Dropped, None)
@@ -1054,10 +1057,11 @@ impl Driver<'_> {
                 let source = self.setup.broker.clone();
                 let cancel = self.control.cancel.clone();
                 // An Infer round uses only the finished reply, so it gets None.
-                let on_event: Option<EventSink> = match (&self.setup.streaming, round.origin) {
-                    (Some(host), ReplyOrigin::Chat) => {
+                let on_event: Option<StreamEventSink> = match (&self.setup.streaming, round.origin)
+                {
+                    (Some(host), InferenceRoundOrigin::Chat) => {
                         let host = Arc::clone(host);
-                        Some(Arc::new(move |event: InferenceEvent| {
+                        Some(Arc::new(move |event: StreamEvent| {
                             if let Some(piece) = event.into_delta() {
                                 host(round, piece);
                             }

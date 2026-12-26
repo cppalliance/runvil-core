@@ -10,7 +10,7 @@
 
 use std::num::NonZeroU32;
 
-use runvil_engine_types::error::{Error, ErrorCode};
+use runvil_types::{Error, ErrorCode};
 
 use crate::{Block, BodyText, Prompt, Section};
 

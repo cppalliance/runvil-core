@@ -1,5 +1,5 @@
 //! Builds rustdoc JSON for a facade, every crate under its containers,
-//! and the public crates it passes on, with default features, and parses
+//! and the public crates it references, with default features, and parses
 //! it.
 //!
 //! One `cargo doc` invocation selects the facade and every internal
@@ -17,6 +17,9 @@ use rustdoc_types::{Crate, FORMAT_VERSION};
 
 use super::toolchain::PINNED;
 
+/// Both facades refer to these items by their own crate's root paths.
+pub(super) const SHARED: &str = "runvil_types";
+
 /// One facade the command checks.
 #[derive(Debug)]
 pub(super) struct Facade {
@@ -28,8 +31,8 @@ pub(super) struct Facade {
     /// The containers under `crates/` whose crates may define a
     /// re-exported item. Surface docs may name none of those crates.
     pub(super) containers: &'static [&'static str],
-    /// The packages outside every container that may define a
-    /// re-exported item too: the public crates the facade passes on.
+    /// Public packages to document outside the containers. The facade
+    /// may pass on their items except for those defined in `runvil_types`.
     pub(super) public: &'static [&'static str],
     /// The crates the surface may mention beside the shared allowlist, by
     /// crate name.
@@ -95,6 +98,8 @@ pub(super) struct Loaded {
     /// name (`runvil_runtime`): the container crates and the public
     /// crates.
     pub(super) internal: BTreeMap<String, Crate>,
+    /// Kept separate from re-export targets, even for an indirect `use`.
+    pub(super) shared: Option<Crate>,
     /// The container crates' names, which surface docs may not hold.
     pub(super) private: BTreeSet<String>,
     /// The crates the surface may mention beside the shared allowlist.
@@ -169,6 +174,7 @@ pub(super) fn load(root: &Path, facade: &Facade) -> Result<Loaded, String> {
     Ok(Loaded {
         name,
         facade: krate,
+        shared: internal.remove(SHARED),
         internal,
         private: private
             .iter()

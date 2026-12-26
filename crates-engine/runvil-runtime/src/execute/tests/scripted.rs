@@ -7,7 +7,7 @@ use super::*;
 
 /// The broker-reported context overflow every round of the overflowing
 /// model fails with.
-fn context_overflow() -> runvil_engine_types::error::Error {
+fn context_overflow() -> runvil_types::Error {
     make_context_overflow_error(
         Some(5000),
         Some(4096),

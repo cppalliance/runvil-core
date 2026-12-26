@@ -17,7 +17,6 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::{ptr, slice};
 
-use runvil_plugin::PackId;
 use runvil_plugin::detail::{
     LuaHost, LuaIter, LuaMark, LuaStatus, LuaValue, MAX_LINE_BYTES, MAX_NAME_BYTES,
     MAX_USER_VALUES, MAX_VALUES, NativeCallback, UserdataSpec,
@@ -27,6 +26,7 @@ use runvil_plugin_sys::{
     RvFunctionInfo, RvIter, RvLua, RvMark, RvMethod, RvPackOpenArgs, RvStatus, RvStr,
     RvUserdataType, RvValue,
 };
+use runvil_types::PackId;
 
 use crate::plugin::Plugin;
 use crate::session::{self, RESERVED, Shape, rv_str, shape, size_field};

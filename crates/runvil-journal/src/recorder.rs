@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use runvil::event::Event;
 use runvil::harness::{Record, RunId, RunMeta, RunRecorder, StopAt, make_recorder_error};
-use runvil::{BoxFuture, Error};
+use runvil_types::{BoxFuture, Error};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::task::consume_budget;

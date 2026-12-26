@@ -4,7 +4,7 @@
 //! the list adds a record, so their tests sit with the list.
 
 use mlua::IntoLua;
-use runvil_types::Role;
+use runvil_types::MessageRole;
 
 use super::*;
 use crate::{MessageList, NonEmpty};
@@ -75,7 +75,7 @@ fn chat_parses_every_message_shape() {
             assert!(binding.is_none(), "a round without a handle has no binding");
             let messages = list.to_records();
             assert_eq!(messages.len(), 4);
-            assert_eq!(messages[0].role, Role::System);
+            assert_eq!(messages[0].role, MessageRole::System);
             assert_eq!(
                 messages[0].content,
                 MessageContent::Text("be terse".to_owned())
@@ -88,7 +88,7 @@ fn chat_parses_every_message_shape() {
                 )),
                 "content parts must survive the parse as typed variants"
             );
-            assert_eq!(messages[2].role, Role::Assistant);
+            assert_eq!(messages[2].role, MessageRole::Assistant);
             assert_eq!(
                 messages[2].tool_calls,
                 vec![ToolCallRecord::new(

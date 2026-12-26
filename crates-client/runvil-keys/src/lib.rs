@@ -23,8 +23,6 @@ mod keyring;
 mod store;
 mod vault;
 
-pub use runvil_types::Error;
-
 pub use crate::assets::AssetEndpoint;
 pub use crate::catalog::{
     OAuthPkceSpec, ProbeKind, ProviderEntry, ProviderKind, catalog, find_provider,

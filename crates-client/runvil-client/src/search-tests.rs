@@ -10,18 +10,44 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect};
 use axum::routing::get;
 use axum::{Json, Router};
-use runvil_types::ErrorCode;
+use runvil_types::{ErrorCode, SecretString};
 use serde_json::json;
 use tokio::time::Instant;
 
 use super::*;
-use crate::SecretString;
 use crate::transport::tests::spawn_mock;
 
 const SECRET_KEY: &str = "bsa-secret-key-99+/=";
 
 fn secret(value: &str) -> SecretString {
     SecretString::new(value).expect("non-empty secret")
+}
+
+#[test]
+fn search_failures_preserve_the_redacted_message_and_group_timeouts_with_transport() {
+    let message = "web_search: redacted detail";
+    for (code, failure) in [
+        (
+            ErrorCode::ToolInvalidArguments,
+            SearchFailure::InvalidArguments(message.into()),
+        ),
+        (
+            ErrorCode::Transport,
+            SearchFailure::Transport(message.into()),
+        ),
+        (ErrorCode::Timeout, SearchFailure::Transport(message.into())),
+        (
+            ErrorCode::ToolBackend,
+            SearchFailure::Backend(message.into()),
+        ),
+        (
+            ErrorCode::InvalidValue,
+            SearchFailure::Other(message.into()),
+        ),
+    ] {
+        let error = Error::new(code, message, "short prose");
+        assert_eq!(SearchFailure::from(error), failure);
+    }
 }
 
 #[test]

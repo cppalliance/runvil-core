@@ -1,9 +1,10 @@
 //! Validated API roots and redacted credentials shared by clients.
 
-use std::fmt;
 use std::sync::Arc;
 
-use runvil_types::{Error, ModelInfo, ModelKind, ThinkingMode, ThinkingOn};
+use runvil_types::{
+    Error, ModelDescriptor, ModelWorkload, SecretString, ThinkingActivation, ThinkingSupport,
+};
 use url::{Host, Url};
 
 use crate::{Dialect, ProviderSpec, provider_by_name};
@@ -109,7 +110,7 @@ impl Endpoint {
     /// Rejects another endpoint or provider. The template switch requires a
     /// switchable chat model on a custom Chat Completions route or NVIDIA NIM,
     /// and supports on/off only, without adaptive mode, effort or budgets.
-    pub fn validate_model_info(&self, info: &ModelInfo) -> Result<(), Error> {
+    pub fn validate_model_info(&self, info: &ModelDescriptor) -> Result<(), Error> {
         let provider = self.provider.name.as_str();
         if info.id().server() != self.id() || info.provider().is_some_and(|name| name != provider) {
             return Err(Error::setup(
@@ -120,9 +121,9 @@ impl Endpoint {
         if info.controls.verified_template_switch
             && (self.dialect() != Dialect::OpenAi
                 || (provider != "nvidia" && provider_by_name(provider).is_some())
-                || info.kind().is_some_and(|kind| kind != ModelKind::Chat)
-                || info.thinking() != Some(ThinkingMode::Switchable)
-                || info.controls.thinking_on != ThinkingOn::Enabled
+                || info.kind().is_some_and(|kind| kind != ModelWorkload::Chat)
+                || info.thinking() != Some(ThinkingSupport::Switchable)
+                || info.controls.thinking_on != ThinkingActivation::Enabled
                 || info.adaptive_thinking()
                 || !info.effort_levels().is_empty()
                 || info.default_effort().is_some()
@@ -140,44 +141,6 @@ impl Endpoint {
     #[must_use]
     pub fn key(&self) -> Option<&SecretString> {
         self.key.as_ref()
-    }
-}
-
-/// A non-empty credential whose `Debug` and `Display` output is redacted.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SecretString(String);
-
-impl SecretString {
-    /// Wraps a credential so it is redacted whenever it is formatted.
-    ///
-    /// # Errors
-    /// Returns [`InvalidValue`](runvil_types::ErrorCode::InvalidValue) with
-    /// reason `empty_secret` when `secret` is empty.
-    pub fn new(secret: impl Into<String>) -> Result<SecretString, Error> {
-        let secret = secret.into();
-        if secret.is_empty() {
-            return Err(Error::setup("empty_secret", "secret must not be empty")
-                .with_prose("The secret is empty. Supply a non-empty secret."));
-        }
-        Ok(SecretString(secret))
-    }
-
-    /// Borrows the raw credential, for example to set an authentication header.
-    #[must_use]
-    pub fn expose_secret(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for SecretString {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretString(<redacted>)")
-    }
-}
-
-impl fmt::Display for SecretString {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
     }
 }
 
@@ -274,8 +237,8 @@ impl From<BaseUrl> for String {
 mod tests {
     use std::sync::Arc;
 
-    use crate::{BaseUrl, Dialect, Endpoint, ProviderSpec, SecretString};
-    use runvil_types::{ErrorCode, ErrorFact};
+    use crate::{BaseUrl, Dialect, Endpoint, ProviderSpec};
+    use runvil_types::{ErrorCode, ErrorFact, SecretString};
 
     #[test]
     fn endpoints_share_a_dynamic_provider_but_choose_their_own_address_and_key() {
@@ -366,28 +329,5 @@ mod tests {
             assert_eq!(error.facts[&ErrorFact::Reason], "invalid_config");
             assert!(!format!("{error:?} {error}").contains("private-key"));
         }
-    }
-
-    #[test]
-    fn secrets_compare_by_value_but_format_as_redacted() {
-        let key = SecretString::new("key").expect("non-empty key");
-        assert_eq!(
-            key,
-            SecretString::new(String::from("key")).expect("same key")
-        );
-        assert_ne!(key, SecretString::new("other").expect("different key"));
-        assert_eq!(key.expose_secret(), "key");
-        assert_eq!(
-            format!("{key} {key:?}"),
-            "<redacted> SecretString(<redacted>)"
-        );
-        let error = SecretString::new("").expect_err("empty key");
-        assert_eq!(error.code, ErrorCode::InvalidValue);
-        assert_eq!(error.facts[&ErrorFact::Reason], "empty_secret");
-        assert_eq!(error.message, "secret must not be empty");
-        assert_eq!(
-            error.prose,
-            "The secret is empty. Supply a non-empty secret."
-        );
     }
 }

@@ -4,8 +4,8 @@
 mod tests;
 use crate::{Dialect, Endpoint, apply_profile, replay::MAX_REPLAY_BYTES};
 use runvil_types::{
-    BlockKind, Error, Executor, InferenceRequest, Message, ModelInfo, ProviderData, ResultPart,
-    Role, Thinking, ThinkingMode, ToolResult,
+    BlockContent, Error, InferenceRequest, Message, MessageRole, ModelDescriptor,
+    ProviderReplayData, ThinkingRequest, ThinkingSupport, ToolExecutor, ToolReply, ToolReplyPart,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -62,7 +62,7 @@ impl Metadata {
         if payload.to_string().len() > MAX_REPLAY_BYTES {
             return Err(Error::malformed("Responses replay item exceeds size limit"));
         }
-        message.replay = Some(ProviderData {
+        message.replay = Some(ProviderReplayData {
             provider: Dialect::OpenAiResponses.as_str().into(),
             format: "item.v1".into(),
             payload,
@@ -78,7 +78,7 @@ fn metadata(message: &Message, origin: Option<&Origin>) -> Result<Option<Metadat
     let Some(data) = &message.replay else {
         return Ok(None);
     };
-    if message.role != Role::Assistant
+    if message.role != MessageRole::Assistant
         || data.provider != Dialect::OpenAiResponses.as_str()
         || data.format != "item.v1"
         || data.payload.to_string().len() > MAX_REPLAY_BYTES
@@ -95,7 +95,7 @@ fn metadata(message: &Message, origin: Option<&Origin>) -> Result<Option<Metadat
 pub(crate) fn request(
     req: &InferenceRequest,
     provider: &str,
-    info: Option<&ModelInfo>,
+    info: Option<&ModelDescriptor>,
     origin: Option<&Origin>,
 ) -> Result<Value, Error> {
     let mut input = Vec::new();
@@ -123,7 +123,7 @@ pub(crate) fn request(
     if let Some(t) = options.temperature {
         body["temperature"] = json!(t);
     }
-    if options.thinking_budget.is_some() || options.thinking == Some(Thinking::Adaptive) {
+    if options.thinking_budget.is_some() || options.thinking == Some(ThinkingRequest::Adaptive) {
         return Err(Error::invalid_request(
             "Responses does not support manual reasoning budgets or adaptive mode",
         ));
@@ -132,24 +132,24 @@ pub(crate) fn request(
     let facts = if let Some(f) = info {
         f
     } else {
-        pinned = ModelInfo::new(req.model().clone(), "", None, None);
+        pinned = ModelDescriptor::new(req.model().clone(), "", None, None);
         apply_profile(provider, Dialect::OpenAiResponses, &mut pinned);
         &pinned
     };
     let effort = match (options.thinking, options.effort.as_ref()) {
         (None, None) => None,
-        (Some(Thinking::Disabled), None) => match facts.thinking() {
-            Some(ThinkingMode::Never) => None,
-            Some(ThinkingMode::Switchable) => Some("none"),
+        (Some(ThinkingRequest::Disabled), None) => match facts.thinking() {
+            Some(ThinkingSupport::Never) => None,
+            Some(ThinkingSupport::Switchable) => Some("none"),
             _ => {
                 return Err(Error::invalid_request(
                     "cannot disable reasoning on this Responses deployment",
                 ));
             }
         },
-        (Some(Thinking::Enabled), Some(level)) => Some(level.as_str()),
-        (Some(Thinking::Enabled), None)
-            if facts.thinking() == Some(ThinkingMode::Always)
+        (Some(ThinkingRequest::Enabled), Some(level)) => Some(level.as_str()),
+        (Some(ThinkingRequest::Enabled), None)
+            if facts.thinking() == Some(ThinkingSupport::Always)
                 || facts.controls.default_thinking == Some(true) =>
         {
             None
@@ -178,11 +178,11 @@ fn image(url: &str) -> Result<Value, Error> {
     Ok(json!({"type":"input_image","image_url":url,"detail":"auto"}))
 }
 
-fn result_output(result: &ToolResult) -> Result<Value, Error> {
+fn result_output(result: &ToolReply) -> Result<Value, Error> {
     let mut parts = Vec::new();
     for part in &result.content {
         let item = match part {
-            ResultPart::Text { text } => {
+            ToolReplyPart::Text { text } => {
                 let value = if result.is_error {
                     json!({"error":text}).to_string()
                 } else {
@@ -193,7 +193,7 @@ fn result_output(result: &ToolResult) -> Result<Value, Error> {
                 }
                 json!({"type":"input_text","text":value})
             }
-            ResultPart::Image(img) => image(&img.url)?,
+            ToolReplyPart::Image(img) => image(&img.url)?,
         };
         parts.push(item);
     }
@@ -201,7 +201,7 @@ fn result_output(result: &ToolResult) -> Result<Value, Error> {
         && !result
             .content
             .iter()
-            .any(|p| matches!(p, ResultPart::Text { .. }))
+            .any(|p| matches!(p, ToolReplyPart::Text { .. }))
     {
         parts.insert(0, json!({"type":"input_text","text":"Tool failed"}));
     }
@@ -216,12 +216,12 @@ fn append(
     let mut parts = Vec::new();
     for (index, block) in message.blocks.iter().enumerate() {
         match &block.kind {
-            BlockKind::ToolResult(result) => input.push(json!({
+            BlockContent::ToolReply(result) => input.push(json!({
                 "type":"function_call_output",
                 "call_id":result.call_id,
                 "output":result_output(result)?
             })),
-            BlockKind::ToolCall(call) if call.executor == Executor::Client => {
+            BlockContent::ToolCall(call) if call.executor == ToolExecutor::Client => {
                 if meta.is_some() && message.blocks.len() != 1 {
                     return Err(invalid());
                 }
@@ -230,7 +230,7 @@ fn append(
                 }
                 input.push(function_call(call, meta.take())?);
             }
-            BlockKind::Reasoning { text } => {
+            BlockContent::Reasoning { text } => {
                 if message.blocks.len() != 1 {
                     return Err(invalid());
                 }
@@ -239,7 +239,7 @@ fn append(
                     text.as_deref(),
                 )?);
             }
-            BlockKind::Text { text, citations } if meta.is_some() => {
+            BlockContent::Text { text, citations } if meta.is_some() => {
                 let Some(Metadata {
                     item: Item::Message { annotations, .. },
                     ..
@@ -263,12 +263,14 @@ fn append(
                     .collect::<Vec<_>>();
                 parts.push(json!({"type":"output_text","text":text,"annotations":annotations}));
             }
-            BlockKind::Text { text, .. } => parts.push(json!({"type":"input_text","text":text})),
-            BlockKind::Refusal { text } if meta.is_some() => {
+            BlockContent::Text { text, .. } => parts.push(json!({"type":"input_text","text":text})),
+            BlockContent::Refusal { text } if meta.is_some() => {
                 parts.push(json!({"type":"refusal","refusal":text}));
             }
-            BlockKind::Image(img) if message.role == Role::User => parts.push(image(&img.url)?),
-            BlockKind::Document(doc) if message.role == Role::User => {
+            BlockContent::Image(img) if message.role == MessageRole::User => {
+                parts.push(image(&img.url)?);
+            }
+            BlockContent::Document(doc) if message.role == MessageRole::User => {
                 parts.push(document(&doc.url)?);
             }
             _ => {

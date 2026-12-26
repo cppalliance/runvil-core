@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, ErrorFact, EventSink, InferenceBroker, InferenceRequest,
-    InferenceResponse, ModelCatalog, ModelId, ModelInfo, ModelRole, ModelSelection, with_fact,
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRequest, InferenceResponse,
+    ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection, StreamEventSink, with_fact,
 };
 
 use crate::direct::{ModelLimits, local_info, verified_info};
@@ -23,7 +23,7 @@ pub struct BrokerConfig {
     model: Option<String>,
     roles: BTreeMap<ModelRole, String>,
     limits: Option<(Duration, NonZeroU64)>,
-    profiles: BTreeMap<ModelId, ModelInfo>,
+    profiles: BTreeMap<ModelId, ModelDescriptor>,
     model_limits: BTreeMap<ModelId, ModelLimits>,
 }
 
@@ -78,7 +78,7 @@ impl BrokerConfig {
     /// Select the route separately with [`Self::with_model`] or [`Self::with_role`].
     /// Unselected profiles are ignored. Local limits apply last.
     #[must_use]
-    pub fn with_model_info(mut self, info: ModelInfo) -> Self {
+    pub fn with_model_info(mut self, info: ModelDescriptor) -> Self {
         self.profiles.insert(info.id().clone(), info);
         self
     }
@@ -281,7 +281,7 @@ struct Resolved {
 struct Target {
     selector: String,
     endpoint: Endpoint,
-    info: ModelInfo,
+    info: ModelDescriptor,
 }
 
 impl Resolved {
@@ -423,7 +423,7 @@ impl InferenceBroker for Broker {
     fn infer(
         &self,
         request: InferenceRequest,
-        on_event: Option<EventSink>,
+        on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let Some(route) = self.routes.get(request.model()) else {
             return Box::pin(async move {

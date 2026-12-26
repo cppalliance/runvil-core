@@ -3,18 +3,17 @@
 //! its code names. The Lua crate's own tests pin the way back, a kept
 //! table mapping onto the failure it stands in for.
 
-use runvil_engine_types::error::{ErrorCode, ErrorFact};
 use runvil_engine_types::ids::TaskId;
 use runvil_lua::{CoroStep, LuaBlockResult};
-use runvil_types::ModelSet;
+use runvil_types::{ErrorCode, ErrorFact, ModelBindings};
 
 use super::super::{TEST_FILE, compile_block, scheduler_vm};
 
 /// What a block's `pcall` of `models.infer` on its first line sees when the
 /// Engine answers the round with `error`: the table's `kind`, the fields
 /// `fields` names, and its `tostring`, joined by `|`.
-fn caught_engine_failure(error: crate::Error, fields: &[&str]) -> String {
-    let vm = scheduler_vm(&ModelSet::default(), None);
+fn caught_engine_failure(error: runvil_types::Error, fields: &[&str]) -> String {
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let names = fields
         .iter()
         .map(|name| format!("tostring(err.{name})"))
@@ -100,7 +99,7 @@ fn an_engine_failure_answered_through_the_envelope_is_the_table_its_code_names()
         ),
         "a store answer keeps its remedy prose"
     );
-    let mut empty = crate::Error::from_text(
+    let mut empty = runvil_types::Error::from_text(
         ErrorCode::EmptyReply,
         "the model replied with no text and no tool calls",
     )

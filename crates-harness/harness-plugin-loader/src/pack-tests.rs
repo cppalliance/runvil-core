@@ -7,7 +7,8 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use runvil_plugin::{ErrorCode, ErrorFact, PackRegistry};
+use runvil_plugin::PackRegistry;
+use runvil_types::{ErrorCode, ErrorFact, ToolDescriptor};
 use serde_json::json;
 
 use crate::fakes::*;
@@ -30,7 +31,7 @@ pack_fake!(
         set_pack_run(call, instance(PACK_TAG));
         add_tool_data(
             call,
-            &ToolInfo::new(
+            &runvil_types::ToolDescriptor::new(
                 "fetch",
                 "Fetches a page.",
                 json!({ "type": "object", "properties": { "url": { "type": "string" } } }),
@@ -92,7 +93,7 @@ fn a_plugins_pack_goes_into_the_registry_and_makes_instances_with_tools_and_flag
         add_tool(call, "read");
         add_tool_data(
             call,
-            &ToolInfo::new(
+            &ToolDescriptor::new(
                 "write",
                 "A fake tool.",
                 json!({ "type": "object", "properties": {} }),
@@ -164,13 +165,14 @@ extern "C" fn replay_fixture(call: *mut RvCall) -> RvStatus {
 
 #[test]
 fn a_linked_pack_observes_recorded_success_error_and_drop_and_can_refuse() {
-    use runvil_plugin::{Error, ReplayCall, ToolCallOrigin, ToolCaller, ToolId, ToolOutput};
+    use runvil_plugin::{ReplayCall, ToolCallOrigin};
+    use runvil_types::{Error, ToolCaller, ToolId, ToolOutput};
 
     script_pack_new(|call| {
         set_pack_run(call, instance(PACK_TAG));
         add_tool_data(
             call,
-            &ToolInfo::new("add", "Add.", json!({"type":"object"})).with_observe_replay(true),
+            &ToolDescriptor::new("add", "Add.", json!({"type":"object"})).with_observe_replay(true),
         )
     });
     let pack = made(replay_fixture);
@@ -204,7 +206,7 @@ fn a_linked_pack_observes_recorded_success_error_and_drop_and_can_refuse() {
         set_pack_run(call, instance(PACK_TAG));
         add_tool_data(
             call,
-            &ToolInfo::new("add", "Add.", json!({"type":"object"})).with_observe_replay(true),
+            &ToolDescriptor::new("add", "Add.", json!({"type":"object"})).with_observe_replay(true),
         )
     }));
     let error = missing.observe_replay(call).unwrap_err();

@@ -1,6 +1,6 @@
 # The Engine: design decisions
 
-The Engine is a Rust library that parses a prompt and runs it as a state machine. `Prompt::parse` compiles each Lua block and returns a `Prompt` with its linked prompts. `Run::new` builds a `Run` from it. `Run::step` returns the events and effects the run produces. The caller passes a live or recorded answer for each effect to `Run::resume`. A run ends with its final text or one `Error`. `runvil-engine` re-exports the names a caller uses.
+The Engine is a Rust library that parses a prompt and runs it as a state machine. `Prompt::parse` compiles each Lua block and returns a `Prompt` with its linked prompts. `Run::new` builds a `Run` from it. `Run::step` returns the events and effects the run produces. The caller passes a live or recorded answer for each effect to `Run::resume`. A run ends with its final text or one `Error`. The caller imports the stepping API from `runvil_engine` and shared types such as `Error` from `runvil_types`.
 
 ## 1. The Engine and its caller
 
@@ -24,7 +24,7 @@ The seed is 32 bytes, and the Engine derives from it, with SHA-256, the nonce of
 
 ### Plugin code and wire code are outside the Engine
 
-The Engine receives each tool as a `ToolInfo`, each Pack prelude as Lua source, and each model reply as an `InferenceResponse`. `runvil-plugin`, the crate with the `Pack` trait, depends on Engine crates, and the Engine crates are independent of it. The Engine sees only a Pack's descriptors, preludes, and ids. A Pack whose tool calls the Harness performs is a catalog Pack in Engine code. The name leaves the Harness out, because Engine crates name the Harness only to assign it a responsibility.
+The Engine receives each tool as a `ToolDescriptor`, each Pack prelude as Lua source, and each model reply as an `InferenceResponse`. `runvil-plugin`, the crate with the `Pack` trait, depends on Engine crates, and the Engine crates are independent of it. The Engine sees only a Pack's descriptors, preludes, and ids. A Pack whose tool calls the Harness performs is a catalog Pack in Engine code. The name leaves the Harness out, because Engine crates name the Harness only to assign it a responsibility.
 
 The provider clients parse SSE streams and response bodies, because the Engine is neutral about the transport.
 
@@ -140,9 +140,9 @@ The caller answers with the complete validated turn or an error. Text, reasoning
 
 ### The Engine numbers the model rounds of a run from 0
 
-One counter numbers every model round of a run in issue order, and loop rounds and nested `models.infer` rounds share it. Each `Effect::Chat` has a `Round` with that `RoundId` and an origin, `Chat` or `Infer`. The Engine writes the same id in the round's thinking, reply, and tool-call events, so a caller that streams partial output matches it to the finished events.
+One counter numbers every model round of a run in issue order, and loop rounds and nested `models.infer` rounds share it. Each `Effect::Chat` has an `InferenceRound` with that `InferenceRoundId` and an `InferenceRoundOrigin`, `Chat` or `Infer`. The Engine writes the same id in the round's thinking, reply, and tool-call events, so a caller that streams partial output matches it to the finished events.
 
-A `Round` holds only the id and the origin, because a caller needs only a round's id and whether the round is user-facing.
+An `InferenceRound` holds only the id and the origin, because a caller needs only a round's id and whether the round is user-facing.
 
 ### `Effect::Vfs` is one file operation, and it says who asked
 
@@ -273,7 +273,7 @@ Today `call_depth_exceeded` is 204, in the Lua family. The grouping and the numb
 
 ### One location shape describes a place in a prompt or in Rust source
 
-`at` is an optional `SourceLoc`: a file, a start line and column, and an end line and column. The file is the prompt's name, or for an `internal` failure the Rust source file that built the error, and such a failure names the line that found the fault. The field's name, `file`, is generic, so one shape describes both kinds of place.
+`at` is an optional `SourceSpan`: a file, a start line and column, and an end line and column. The file is the prompt's name, or for an `internal` failure the Rust source file that built the error, and such a failure names the line that found the fault. The field's name, `file`, is generic, so one shape describes both kinds of place.
 
 `Error::located_message` returns the message followed by the location, as `(at file:line)` for most codes.
 
@@ -289,17 +289,19 @@ The code names the party at fault, and a failure with the wrong one of these cod
 
 The crate consists of `pub use` lines, at the root and in `pub mod` blocks, and private crates define every item. The code calls such a crate a facade. Each line re-exports one item by name from the crate that defines it. A structural check rejects a glob, a list, and an item definition, and `cargo xtask api` rejects a re-exported module. The `runvil` crate, which a Host depends on, is a facade too ([The Harness and the Host API](harness-and-host.md)).
 
-A caller finds every item in this one crate. The owner's reason: "I dont want types scattered around different crates. I have discovered it becomes hard to browse the cargo doc that way." Each line names a single item because a re-exported module or crate would expose everything that the module later gains, and a second path to an item would make the API ambiguous.
+A caller finds the Engine's stepping API in one crate. The owner's reason: "I dont want types scattered around different crates. I have discovered it becomes hard to browse the cargo doc that way." Each line names a single item because a re-exported module or crate would expose everything that the module later gains, and a second path to an item would make the API ambiguous.
 
-### The facade re-exports an item that non-test code outside the Engine uses
+### The facade re-exports an Engine item that non-test code outside the Engine uses
 
-The facade re-exports an item when production code of a crate outside the Engine uses it. A use in a test, a bench, or a doc example is outside the rule, and the author rewrites the test. Every change to the surface appears as a difference in the facade's checked-in API listing.
+The facade re-exports an item from a private Engine crate when production code outside the Engine uses it. A use in a test, a bench, or a doc example is outside the rule, and the author rewrites the test. Every change to the surface appears as a difference in the facade's checked-in API listing.
 
 The goal is a minimal surface in which every item is necessary. The owner's rule: "I want ZERO public API surface growth just for tests."
 
-### A signature on the surface names only facade items, the standard library, and the serde crates
+### Both facades use shared items directly in signatures
 
-`cargo xtask api` reads rustdoc's JSON for the facade and fails when a signature, field, or impl on the surface names anything else. The serde crates are `serde`, `serde_core`, and `serde_json`.
+Both facades name shared items such as `runvil_types::Error` and `runvil_types::Timestamp` by their public paths. Callers depend directly on `runvil-types` and import those same names. `cargo xtask api` rejects a facade that re-exports a shared item.
+
+The check reads rustdoc's JSON for the facade. A signature, field, or impl on the Engine surface may name facade items, `runvil_types` items, the standard library, and the serde crates (`serde`, `serde_core`, and `serde_json`). The Harness surface also accepts `runvil_plugin_sys` for the C contract.
 
 The limit applies to the surface only: the internal crates may use many external crates, and the surface is restricted to basic ones.
 
@@ -313,7 +315,7 @@ The operations are free functions because a free function in a module outside th
 
 Code outside the Engine's private crates imports them through `runvil-engine` and `runvil-plugin`. The crates are:
 
-- `runvil-engine-types` defines ids, events, metrics, the cancel flag, and the untrusted envelope, and re-exports `Error`, models, and futures from `runvil-types`.
+- `runvil-engine-types` defines Engine-specific ids, events, metrics, the cancel flag, and the untrusted envelope. It imports shared items such as `PackId`, `ToolId`, `Error` and `BoxFuture` from `runvil_types`.
 - `runvil-vfs` is the virtual file system.
 - `runvil-markdown` reads Markdown text into blocks, writes blocks back as text, and defines the grammars that name a section and a block.
 - `runvil-lua` runs the Lua sandbox and defines the Engine globals and the request protocol.

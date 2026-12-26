@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use harness_client::TokioTimer;
-use runvil::harness::{Delta, MemoryRecorder, OfflineBroker, RecordKind};
-use runvil::model::ModelId;
+use runvil::harness::{MemoryRecorder, RecordKind};
 use runvil::{Harness, RunSetup};
+use runvil_types::{ModelId, OfflineInferenceBroker, StreamDelta};
 
 use crate::support::{Started, SuiteBroker, launch};
 
@@ -76,17 +76,17 @@ fn stuck_harness(source: &str) -> (Harness, Arc<Started>) {
 fn streaming_setup(
     recorder: Arc<MemoryRecorder>,
     broker: Arc<SuiteBroker>,
-    window: Sender<(u64, Delta)>,
+    window: Sender<(u64, StreamDelta)>,
 ) -> RunSetup {
     RunSetup::new(recorder, broker, Arc::new(TokioTimer)).streaming(move |round, piece| {
         let _ = window.send((round.id.get(), piece));
     })
 }
 
-fn said(message: &str) -> [Delta; 2] {
+fn said(message: &str) -> [StreamDelta; 2] {
     [
-        Delta::Text("You said: ".to_owned()),
-        Delta::Text(message.to_owned()),
+        StreamDelta::Text("You said: ".to_owned()),
+        StreamDelta::Text(message.to_owned()),
     ]
 }
 
@@ -95,7 +95,7 @@ async fn tasks_receive_returns_the_message_the_host_sends_byte_for_byte() {
     let typed = "Hello, desk.\r\n\"quoted\" 🦀";
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineBroker),
+        Arc::new(OfflineInferenceBroker),
         Arc::new(TokioTimer),
     )
     .has_user(true);
@@ -131,7 +131,7 @@ async fn a_run_canceled_before_it_begins_is_recorded_as_canceled_before_it_start
         PATIENT,
         RunSetup::new(
             recorder.clone(),
-            Arc::new(OfflineBroker),
+            Arc::new(OfflineInferenceBroker),
             Arc::new(TokioTimer),
         ),
     );
@@ -141,7 +141,7 @@ async fn a_run_canceled_before_it_begins_is_recorded_as_canceled_before_it_start
         report
             .result
             .as_ref()
-            .is_err_and(runvil::Error::is_canceled),
+            .is_err_and(runvil_types::Error::is_canceled),
         "the run ends canceled: {:?}",
         report.result
     );
@@ -167,7 +167,7 @@ async fn a_host_that_sets_streaming_receives_a_section_round_under_the_round_id_
         .find(|record| record.payload["kind"] == "assistant_reply")
         .expect("the run recorded its reply");
     let round = reply.payload["round"].as_u64().expect("a round id");
-    let shown: Vec<(u64, Delta)> = shown.try_iter().collect();
+    let shown: Vec<(u64, StreamDelta)> = shown.try_iter().collect();
     assert_eq!(shown, said("Hello, desk.").map(|piece| (round, piece)));
 }
 
@@ -196,8 +196,8 @@ async fn two_runs_that_share_one_broker_each_receive_only_their_own_pieces() {
         Ok("You said: Goodbye, desk.".to_owned())
     );
 
-    let first_shown: Vec<(u64, Delta)> = first_shown.try_iter().collect();
-    let second_shown: Vec<(u64, Delta)> = second_shown.try_iter().collect();
+    let first_shown: Vec<(u64, StreamDelta)> = first_shown.try_iter().collect();
+    let second_shown: Vec<(u64, StreamDelta)> = second_shown.try_iter().collect();
     assert_eq!(first_shown, said("Hello, desk.").map(|piece| (0, piece)));
     assert_eq!(second_shown, said("Goodbye, desk.").map(|piece| (0, piece)));
 }

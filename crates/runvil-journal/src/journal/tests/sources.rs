@@ -2,8 +2,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use runvil::harness::{FindTextPrompt, OfflineBroker, PromptSet, RunId, StopAt, StopCheck};
-use runvil::{Harness, Host, PromptFinder, RunSeed, RunSetup, Timestamp};
+use runvil::harness::{FindTextPrompt, PromptSet, RunId, StopAt, StopCheck};
+use runvil::{Harness, Host, PromptFinder, RunSeed, RunSetup};
+use runvil_types::{OfflineInferenceBroker, Timestamp};
 use serde_json::{Value, json};
 
 use super::{NoTimer, append, launch, setup, temp_dir, timer};
@@ -21,7 +22,7 @@ const GRAPH: [(&str, &str); 4] = [
 ];
 
 fn options(session: &Session) -> RunSetup {
-    session.setup(Arc::new(OfflineBroker), Arc::new(NoTimer))
+    session.setup(Arc::new(OfflineInferenceBroker), Arc::new(NoTimer))
 }
 
 #[tokio::test]

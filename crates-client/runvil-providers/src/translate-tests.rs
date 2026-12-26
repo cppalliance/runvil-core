@@ -1,8 +1,29 @@
 use crate::Dialect::{Anthropic, Gemini, OpenAi};
 use crate::test_support::{assistant, frames, request, signed_turn, stream};
 use crate::{NativeStream, decode_reply, encode_request};
-use runvil_types::{Block, BlockKind, ErrorCode, ErrorFact, Message, ProviderData, ToolResult};
+use runvil_types::{
+    BlockContent, ErrorCode, ErrorFact, Message, MessageBlock, ProviderReplayData, StreamBlockKind,
+    StreamEvent, ToolReply,
+};
 use serde_json::json;
+
+#[test]
+fn tool_reply_stream_kind_matches_the_completed_message_block() {
+    let message = Message::tool("call_1", "done");
+    let mut turn = super::Turn::default();
+    let mut events = Vec::new();
+    let at = turn
+        .start_block(Anthropic, message.blocks[0].clone(), &mut events)
+        .unwrap();
+    assert_eq!(turn.blocks, message.blocks);
+    assert_eq!(
+        events,
+        [StreamEvent::BlockStart {
+            at,
+            kind: StreamBlockKind::ToolReply,
+        }]
+    );
+}
 
 #[test]
 fn nullable_provider_error_does_not_hide_success_or_failure() {
@@ -166,12 +187,12 @@ fn provider_errors_use_shared_classification_and_are_terminal() {
 fn foreign_misplaced_oversized_and_unrecognized_replay_fails_before_dispatch() {
     let reply = signed_turn();
     let history = reply
-        .exchange(vec![ToolResult::text(reply.pending_calls()[0], "ok")])
+        .exchange(vec![ToolReply::text(reply.pending_calls()[0], "ok")])
         .unwrap();
     for dialect in [Gemini, OpenAi] {
         assert!(encode_request(dialect, &request(history.clone())).is_err());
     }
-    let signed = |signature: &str| ProviderData {
+    let signed = |signature: &str| ProviderReplayData {
         provider: "anthropic".into(),
         format: "thinking.v1".into(),
         payload: json!({"signature":signature}),
@@ -181,18 +202,22 @@ fn foreign_misplaced_oversized_and_unrecognized_replay_fails_before_dispatch() {
     let huge = "a".repeat(crate::replay::MAX_REPLAY_BYTES);
     for bad in [
         item,
-        assistant(vec![Block::text("x").with_replay(signed("s"))]),
-        assistant(vec![Block::new(BlockKind::Opaque(ProviderData {
-            format: "future.v1".into(),
-            ..signed("s")
-        }))]),
-        assistant(vec![Block::new(BlockKind::Opaque(ProviderData {
-            format: "redacted_thinking.v1".into(),
-            payload: json!({"type":"tool_use","data":"s"}),
-            ..signed("s")
-        }))]),
+        assistant(vec![MessageBlock::text("x").with_replay(signed("s"))]),
+        assistant(vec![MessageBlock::new(BlockContent::Opaque(
+            ProviderReplayData {
+                format: "future.v1".into(),
+                ..signed("s")
+            },
+        ))]),
+        assistant(vec![MessageBlock::new(BlockContent::Opaque(
+            ProviderReplayData {
+                format: "redacted_thinking.v1".into(),
+                payload: json!({"type":"tool_use","data":"s"}),
+                ..signed("s")
+            },
+        ))]),
         assistant(vec![
-            Block::new(BlockKind::Reasoning {
+            MessageBlock::new(BlockContent::Reasoning {
                 text: Some(String::new()),
             })
             .with_replay(signed(&huge)),

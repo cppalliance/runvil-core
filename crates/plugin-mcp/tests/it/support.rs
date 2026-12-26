@@ -6,10 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_plugin::testing::TestCall;
-use runvil_plugin::{
-    Error, OutputTrust, Pack, PackDescriptor, PackFactory, PackId, PackRegistry, ToolCaller,
-    ToolId, ToolOutput,
-};
+use runvil_plugin::{Pack, PackDescriptor, PackFactory, PackRegistry};
+use runvil_types::{Error, PackId, ToolCaller, ToolId, ToolOutput, ToolOutputTrust};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -67,7 +65,7 @@ pub(crate) async fn invoke(pack: &Arc<dyn Pack>, tool: &str, args: Value) -> Res
     let output = pack.call(test.context(), args).await?;
     assert_eq!(
         output.trust(),
-        OutputTrust::Untrusted,
+        ToolOutputTrust::Untrusted,
         "output to a model round is untrusted"
     );
     Ok(output.text().to_owned())

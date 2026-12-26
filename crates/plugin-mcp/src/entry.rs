@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use reqwest::header::{HeaderName, HeaderValue};
-use runvil_plugin::{Error, ErrorCode};
+use runvil_types::{Error, ErrorCode};
 use serde_json::{Map, Value};
 
 /// The reason every local entry is refused with, until local servers

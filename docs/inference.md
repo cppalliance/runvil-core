@@ -1,6 +1,6 @@
 # One model turn through a provider endpoint
 
-Use `runvil-client` on its own for model calls. The caller chooses a model, offers tools and authorizes local work. `infer` translates the request, handles streaming and returns a validated turn. The [Harness](../crates-client/harness-client/README.md) uses this same API to run prompts.
+For model calls without the Harness, depend on `runvil-client` and `runvil-types`. Import the client and endpoint from `runvil_client` and shared items such as `Error`, `InferenceBroker` and `InferenceRequest` directly from `runvil_types`. The caller chooses a model, offers tools and authorizes local work. `infer` translates the request, handles streaming and returns a validated turn. The [Harness](../crates-client/harness-client/README.md) uses this same API to run prompts.
 
 ## Ask a question
 
@@ -18,7 +18,8 @@ Responses streams each request with `store: false`. Use `reply.exchange(results)
 Given a configured endpoint and its upstream model name, use the client's exact ID. `ModelId` rejects blank model names and control characters. It preserves spaces in a nonblank name. Options control sampling, output length and thinking. The request selects the model once.
 
 ```rust
-use runvil_client::{DirectClient, Endpoint, Error, InferenceBroker, InferenceRequest};
+use runvil_client::{DirectClient, Endpoint};
+use runvil_types::{Error, InferenceBroker, InferenceRequest};
 
 async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
     let client = DirectClient::from_endpoint(endpoint, name)?;
@@ -35,12 +36,13 @@ async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
 `DirectClient::infer` checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
 
 ```rust
-use runvil_client::{DirectClient, Effort, Error, InferenceOptions, InferenceRequest};
+use runvil_client::DirectClient;
+use runvil_types::{Error, InferenceOptions, InferenceRequest, ThinkingEffort};
 use std::num::NonZeroU32;
 
 fn review(client: &DirectClient, text: &str, cap: NonZeroU32) -> Result<InferenceRequest, Error> {
     let options = InferenceOptions::default()
-        .with_effort(Effort::Highest)
+        .with_effort(ThinkingEffort::Highest)
         .with_max_tokens(cap);
     InferenceRequest::prompt(client.model_id().clone(), text)
         .with_options(options)
@@ -48,16 +50,17 @@ fn review(client: &DirectClient, text: &str, cap: NonZeroU32) -> Result<Inferenc
 }
 ```
 
-`request.requested_options().effort` keeps `Highest`; `request.options().effort` holds the model's actual level, such as `high` for Gemini Carbon or `xhigh` for Neon. `Lowest` also selects an active level. Strings such as `"max"` are literal. `Thinking::Disabled` requests off, while `minimal` allows reasoning. Omit the choice to leave it to the provider. On a model that defaults to off, `default_effort` can describe the active level used when explicitly enabled.
+`request.requested_options().effort` keeps `Highest`; `request.options().effort` holds the model's actual level, such as `high` for Gemini Carbon or `xhigh` for Neon. `Lowest` also selects an active level. Strings such as `"max"` are literal. `ThinkingRequest::Disabled` requests off, while `minimal` allows reasoning. Omit the choice to leave it to the provider. On a model that defaults to off, `default_effort` can describe the active level used when explicitly enabled.
 
-Use `Effort::Highest` or `Effort::Lowest` for a relative selection. `Effort::Exact` needs a nonempty level without whitespace or control characters. Serialization rejects the reserved names `highest`, `lowest`, `off` and `none` as exact levels.
+Use `ThinkingEffort::Highest` or `ThinkingEffort::Lowest` for a relative selection. `ThinkingEffort::Exact` needs a nonempty level without whitespace or control characters. Serialization rejects the reserved names `highest`, `lowest`, `off` and `none` as exact levels.
 
 Use `with_thinking_budget(tokens)` for a positive native reasoning allowance. Only combine it with effort when the deployment honors both. A budget is neither an exact count nor a spending guarantee. `with_max_tokens(cap)` sets a separate per-call generation limit that includes reasoning where counted. For example, an Opus 4.6 manual budget of 4096 needs a cap above 4096. Opus 4.7 accepts adaptive thinking and rejects manual budgets. OpenAI Chat Completions sends `max_completion_tokens` to first-party OpenAI. Other Chat Completions deployments keep `max_tokens`.
 
 If a task permits `high` instead of `xhigh`, retry only selection. `Error::is_unsupported_effort()` distinguishes a missing literal level from a model without named levels, unknown capabilities, conflicting controls or a different rejected setting.
 
 ```rust
-use runvil_client::{DirectClient, Error, InferenceOptions, InferenceRequest};
+use runvil_client::DirectClient;
+use runvil_types::{Error, InferenceOptions, InferenceRequest};
 
 fn preferred(client: &DirectClient, text: &str) -> Result<InferenceRequest, Error> {
     let select = |level: &str| {
@@ -74,7 +77,7 @@ fn preferred(client: &DirectClient, text: &str) -> Result<InferenceRequest, Erro
 
 For an ongoing exchange use `request.clone().with_messages(history)?` to retain the frozen selection. Direct dispatch checks the identity, provider, workload, reasoning settings, limits, sampling, media and tool capabilities. A changed description or voice list is harmless. To target another deployment, start a new request or supply fresh options before changing the model. In a journaled run the catalog is frozen. Restore the original deployment or start a fresh run; selecting the role again reads the same saved catalog.
 
-Tool compatibility depends on the API. For example, GPT-5.4 mini accepts `xhigh` for a text review, but OpenAI Chat Completions requires reasoning off when using function tools. Use `Thinking::Disabled` for that exchange if the task permits it. Runvil reports `conflicting_settings` before dispatch instead of silently changing the requested effort.
+Tool compatibility depends on the API. For example, GPT-5.4 mini accepts `xhigh` for a text review, but OpenAI Chat Completions requires reasoning off when using function tools. Use `ThinkingRequest::Disabled` for that exchange if the task permits it. Runvil reports `conflicting_settings` before dispatch instead of silently changing the requested effort.
 
 For Gemini, inline tool parameter schemas that refer to local `$defs`. The encoder strips `$defs` and rejects references into them before dispatch with `tool_schema_invalid`, reason `unsupported_reference`, and the tool name. Property names and literal values such as examples and defaults keep their original spelling.
 
@@ -88,11 +91,11 @@ Anthropic Messages requires `max_tokens`. If you omit it, the client uses the de
 
 Use `DirectClient::with_context_window(limit)` and `DirectClient::with_max_output(limit)` for local limits. On `BrokerConfig` pass the model ID before the limit. An Unsloth deployment loaded at 32768 tokens has that window even if the model supports a million. For a shared window, a requested output cap of 8192 leaves at most 24576 input tokens. `info.input_limit(request.options().max_tokens)` also accounts for separate input limits. Independent input windows keep their input allowance. Omitted output caps can use a planning estimate. Cached input still takes space. The Engine prechecks and compacts `models.loop` conversations. Standalone Rust requests and Lua `models.infer` leave input sizing to the caller and provider.
 
-Only after verifying both values of `chat_template_kwargs.enable_thinking` for a particular local template, set `info.thinking = Some(ThinkingMode::Switchable)` and `info.controls.verified_template_switch = true` on that model's installed snapshot. Discovery alone cannot enable this. Recheck after changing the deployment.
+Only after verifying both values of `chat_template_kwargs.enable_thinking` for a particular local template, set `info.thinking = Some(ThinkingSupport::Switchable)` and `info.controls.verified_template_switch = true` on that model's installed snapshot. Discovery alone cannot enable this. Recheck after changing the deployment.
 
 ## Show progress and handle interruption
 
-Pass `Some(sink)` instead of `None` to receive indexed `InferenceEvent` previews. The [streaming example](../crates-client/runvil-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
+Pass `Some(sink)` instead of `None` to receive indexed `StreamEvent` previews. The [streaming example](../crates-client/runvil-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
 
 For Responses, Anthropic and Gemini streams, the event size limit applies to the current unfinished event. If a chunk ends partway through a UTF-8 character, its bytes count toward the event where the character starts, even when the same chunk finishes an earlier event.
 
@@ -104,18 +107,18 @@ Keep one `BrokerPool` across runs to share direct limits by service, port and cr
 
 ## Continue a tool turn
 
-This example allows one local operation with empty arguments. Start `history` with `vec![Message::user("Which build is running?")]` and offer a `ToolDefinition` named `build_id` with an empty-object input schema. Call `step` again with the same history and tools when it returns `None`, up to the application's round limit.
+This example allows one local operation with empty arguments. Start `history` with `vec![Message::user("Which build is running?")]` and pass a `ToolOffer` named `build_id` with an empty-object input schema. Call `step` again with the same history and tools when it returns `None`, up to the application's round limit.
 
 ```rust
-use runvil_client::{
-    Error, InferenceBroker, InferenceRequest, Message, ModelId, ToolDefinition, ToolResult,
+use runvil_types::{
+    Error, InferenceBroker, InferenceRequest, Message, ModelId, ToolOffer, ToolReply,
 };
 
 async fn step(
     broker: &dyn InferenceBroker,
     model: &ModelId,
     history: &mut Vec<Message>,
-    tools: &[ToolDefinition],
+    tools: &[ToolOffer],
 ) -> Result<Option<String>, Error> {
     let request = InferenceRequest::new(
         model.clone(), history.clone(), tools.to_vec(), Default::default(),
@@ -127,9 +130,9 @@ async fn step(
         if call.name() == "build_id" && call.arguments().is_empty()
             && tools.iter().any(|tool| tool.name == call.name())
         {
-            ToolResult::text(call, env!("CARGO_PKG_VERSION"))
+            ToolReply::text(call, env!("CARGO_PKG_VERSION"))
         } else {
-            ToolResult::error(call, "Expected the offered build_id tool with no arguments")
+            ToolReply::error(call, "Expected the offered build_id tool with no arguments")
         }
     }).collect();
     history.extend(reply.exchange(results)?);
@@ -137,7 +140,9 @@ async fn step(
 }
 ```
 
-Text can accompany calls. `pending_calls()` lists only client work. `exchange` checks one result per pending ID, orders parallel results by call order and places them after the complete assistant output. This preserves provider work, signatures (even on empty thinking blocks) and tool failures. Send the full history each turn. A route that cannot preserve required replay data fails before the upstream request.
+Text can accompany calls. `pending_calls()` lists only client work. `exchange` checks for one `ToolReply` per pending ID, orders parallel replies by call order and places them after the complete assistant output. This preserves provider work, signatures (even on empty thinking blocks) and tool failures. Send the full history each turn. A route that cannot preserve required replay data fails before the upstream request.
+
+Runvil uses `tool_reply` for both the message block (`BlockContent::ToolReply`) and the stream block kind (`StreamBlockKind::ToolReply`). The reply's `call_id` identifies the original call. Anthropic Messages uses its own spelling, `tool_result` with `tool_use_id`.
 
 ## Restore a journaled run
 

@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use rmcp::model::JsonObject;
 use rmcp::service::{Peer, RoleClient};
-use runvil_plugin::{
-    BoxFuture, Error, ErrorCode, Pack, PackId, ToolCaller, ToolContext, ToolId, ToolInfo,
-    ToolOutput,
+use runvil_plugin::{Pack, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, PackId, ToolCaller, ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
@@ -37,8 +37,8 @@ const CALL_DESCRIPTION: &str = "Call a tool of a configured MCP server by namesp
 pub(crate) struct Mcp {
     get_id: ToolId,
     call_id: ToolId,
-    get: ToolInfo,
-    call: ToolInfo,
+    get: ToolDescriptor,
+    call: ToolDescriptor,
     namespaces: Arc<BTreeMap<String, Server>>,
     runtime: Handle,
 }
@@ -261,7 +261,7 @@ impl Mcp {
 }
 
 impl Pack for Mcp {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![self.get.clone(), self.call.clone()]
     }
 

@@ -1,8 +1,8 @@
 //! The run: the Engine's boundary with its caller, which `Run`'s methods
 //! cross by exchanging effects and events as values, plus the effect
-//! vocabulary ([`Effect`], [`EffectAnswer`], [`EffectId`], [`Round`],
+//! vocabulary ([`Effect`], [`EffectAnswer`], [`EffectId`], [`InferenceRound`],
 //! [`PackToolSets`], [`VfsAsker`], [`VfsReceipt`], [`ToolCallOrigin`],
-//! [`ToolCaller`]).
+//! [`ToolCaller`](runvil_types::ToolCaller)).
 
 use std::borrow::Cow;
 use std::fmt;
@@ -10,16 +10,14 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use runvil_engine_types::error::Error;
 use runvil_engine_types::event::Event;
-use runvil_engine_types::ids::{ChainId, Provenance, RoundId};
-use runvil_engine_types::packs::PackId;
-pub use runvil_engine_types::tools::{ToolCallOrigin, ToolCaller};
-use runvil_engine_types::tools::{ToolId, ToolInfo, ToolOutput};
+use runvil_engine_types::ids::{ChainId, Provenance};
+pub use runvil_engine_types::tools::ToolCallOrigin;
 use runvil_prompt::Prompt;
-pub use runvil_types::Round;
 use runvil_types::{
-    InferenceResponse, Message, ModelBinding, ModelInfo, Temperature, ToolCall, chat_has_tools,
+    Error, InferenceResponse, InferenceRound, InferenceRoundId, Message, ModelBinding,
+    ModelDescriptor, PackId, SamplingTemperature, ToolCall, ToolDescriptor, ToolId, ToolOutput,
+    chat_has_tools,
 };
 use runvil_vfs::{Access, FileType, Stat, VfsError, VfsOp, VfsOutcome};
 use serde::{Deserialize, Serialize};
@@ -233,7 +231,7 @@ impl std::fmt::Display for EffectId {
 /// One catalog Pack's tools for each set of a section entry, in order: the
 /// tools the section offered from the Pack, or the tools the Pack's render
 /// returned for them. A set the section did not offer the Pack into is
-/// empty. A render effect and its answer hold each tool's [`ToolInfo`],
+/// empty. A render effect and its answer hold each tool's [`ToolDescriptor`],
 /// and the effect's record holds each tool's [`ToolId`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -359,18 +357,18 @@ pub enum Effect {
         /// leading messages this request shares with that round's request.
         /// `None` on a section's first send and on a nested `models.infer`
         /// round.
-        after: Option<(RoundId, u64)>,
+        after: Option<(InferenceRoundId, u64)>,
         /// The tools advertised to the model for this round.
-        tools: Vec<Arc<ToolInfo>>,
+        tools: Vec<Arc<ToolDescriptor>>,
         /// The round's id and origin. The caller needs to forward live
         /// deltas only for a round whose origin is
-        /// [`ReplyOrigin::Chat`](runvil_types::ReplyOrigin::Chat).
+        /// [`InferenceRoundOrigin::Chat`](runvil_types::InferenceRoundOrigin::Chat).
         /// The effect's record keeps the id and drops the origin, because
         /// the request sent to the model is the same for either origin.
-        round: Round,
+        round: InferenceRound,
         /// The section `entry` and its validated `static_set` and
         /// `dynamic_set`, in binding order, on every loop round. Each
-        /// member is the effective `ToolInfo` with its `id`, model `alias`,
+        /// member is the effective `ToolDescriptor` with its `id`, model `alias`,
         /// `vendor`, `script_callable` and adhoc `stop` flag. Only the
         /// Static Set goes to the model as `tools`. [`Effect::record`]
         /// keeps just those wire names. `None` for `models.infer`.
@@ -388,7 +386,7 @@ pub enum Effect {
         /// Each offered catalog Pack once, in the order its first tool was
         /// offered, with the tools the section offered from it into each
         /// set.
-        offered: Vec<PackToolSets<ToolInfo>>,
+        offered: Vec<PackToolSets<ToolDescriptor>>,
     },
     /// One call to a Pack's tool: a run catalog tool, or a tool only the
     /// model sees, from the section entry's render.
@@ -404,7 +402,7 @@ pub enum Effect {
         origin: ToolCallOrigin,
         /// The model of the round that asked for the call; `None` for a
         /// script call.
-        model: Option<ModelInfo>,
+        model: Option<ModelDescriptor>,
         /// Whether a stop leaves the call in flight, from the binding the
         /// call resolved to: the run catalog's flag for a catalog tool, and
         /// the flag the section entry's render gave a tool only the model
@@ -608,7 +606,7 @@ impl Effect {
                         "keep": keep,
                         "messages": messages,
                         "tools": tools,
-                        "temperature": invocation.temperature.map(Temperature::get),
+                        "temperature": invocation.temperature.map(SamplingTemperature::get),
                         "max_tokens": invocation.max_tokens.map(std::num::NonZeroU32::get),
                         "thinking": invocation.thinking,
                         "effort": invocation.effort,
@@ -628,12 +626,12 @@ impl Effect {
                         let static_set: Vec<Cow<'_, str>> = sets
                             .static_set
                             .iter()
-                            .map(ToolInfo::qualified_name)
+                            .map(ToolDescriptor::qualified_name)
                             .collect();
                         let dynamic_set: Vec<Cow<'_, str>> = sets
                             .dynamic_set
                             .iter()
-                            .map(ToolInfo::qualified_name)
+                            .map(ToolDescriptor::qualified_name)
                             .collect();
                         json!({
                             "pack": sets.pack,
@@ -732,7 +730,7 @@ impl Effect {
                 offered: offered
                     .iter()
                     .map(|sets| {
-                        let ids = |tools: &[ToolInfo]| {
+                        let ids = |tools: &[ToolDescriptor]| {
                             tools
                                 .iter()
                                 .filter_map(|tool| ToolId::from_tool_info(tool).ok())
@@ -779,13 +777,13 @@ impl Effect {
 #[derive(Debug)]
 pub enum EffectAnswer {
     /// The model round's completion or its failure.
-    Chat(std::result::Result<Box<InferenceResponse>, runvil_engine_types::error::Error>),
+    Chat(std::result::Result<Box<InferenceResponse>, runvil_types::Error>),
     /// Each offered Pack's rendered tools for each set, in the order the
     /// render asked.
-    Render(Vec<PackToolSets<ToolInfo>>),
+    Render(Vec<PackToolSets<ToolDescriptor>>),
     /// The tool's own output or its own failure, before the Engine applies
     /// its trust rule.
-    ToolCall(std::result::Result<ToolOutput, runvil_engine_types::error::Error>),
+    ToolCall(std::result::Result<ToolOutput, runvil_types::Error>),
     /// The answer to a `Vfs` effect that the prompt's Lua asked for: the
     /// whole outcome of the operation on the effect's store view, or the
     /// store's own structured failure. The `store` call resumes with it.
@@ -929,7 +927,7 @@ impl EffectRecord {
                     "keep": keep,
                     "messages": messages,
                     "tools": tools,
-                    "temperature": requested.temperature.map(Temperature::get),
+                    "temperature": requested.temperature.map(SamplingTemperature::get),
                     "max_tokens": requested.max_tokens,
                     "thinking": requested.thinking,
                     "effort": requested.effort,

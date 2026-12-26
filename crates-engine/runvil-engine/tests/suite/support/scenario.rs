@@ -22,9 +22,8 @@ use runvil_engine::ToolCatalog;
 use runvil_engine::effect::{Effect, EffectAnswer, EffectId, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
 use runvil_engine::ids::Provenance;
-use runvil_engine::model::{InferenceResponse, ModelInfo, ModelRole};
-use runvil_engine::{Error, ErrorCode};
-use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
+use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
+use runvil_types::{Error, ErrorCode, InferenceResponse, ModelDescriptor, ModelRole, Timestamp};
 use serde_json::{Value, json};
 
 use super::{Reply, TestResult, Tool, canned, tool_info};
@@ -43,8 +42,8 @@ pub(crate) struct Scenario {
     linked: BTreeMap<String, String>,
     args: String,
     started_at: Timestamp,
-    model: Option<ModelInfo>,
-    roles: Option<BTreeMap<ModelRole, ModelInfo>>,
+    model: Option<ModelDescriptor>,
+    roles: Option<BTreeMap<ModelRole, ModelDescriptor>>,
     tool: Option<Tool>,
     replies: Vec<Reply>,
     hold: Option<fn(&Effect) -> bool>,
@@ -118,7 +117,7 @@ impl Scenario {
     }
 
     /// Sets `model` as the `default` role's model, in place of [`canned`].
-    pub(crate) fn model(mut self, model: ModelInfo) -> Self {
+    pub(crate) fn model(mut self, model: ModelDescriptor) -> Self {
         self.model = Some(model);
         self
     }
@@ -126,7 +125,10 @@ impl Scenario {
     /// Sets the whole role map the run fills the roles from, in place of the
     /// one-model map [`model`](Self::model) and [`canned`] make. The map may
     /// leave `default` out.
-    pub(crate) fn roles(mut self, roles: impl IntoIterator<Item = (ModelRole, ModelInfo)>) -> Self {
+    pub(crate) fn roles(
+        mut self,
+        roles: impl IntoIterator<Item = (ModelRole, ModelDescriptor)>,
+    ) -> Self {
         self.roles = Some(roles.into_iter().collect());
         self
     }

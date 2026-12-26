@@ -8,11 +8,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::models::{ModelRole, ThinkingMode};
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::timestamp::Timestamp;
-use runvil_engine_types::tools::{ToolCatalog, ToolId};
+use runvil_engine_types::tools::ToolCatalog;
+use runvil_types::{ErrorCode, ModelRole, PackId, ThinkingSupport, Timestamp, ToolId};
 use serde_json::json;
 
 use crate::execute::{Run, RunParams, Step};
@@ -234,7 +231,7 @@ fn the_notice_lists_missing_then_unavailable_packs_then_reserved_ids_then_model_
         .with_packs([unavailable("kit", "the kit server is down")])
         .with_models(BTreeMap::from([(
             ModelRole::Default,
-            test_model_with("small", 32_000, ThinkingMode::Switchable),
+            test_model_with("small", 32_000, ThinkingSupport::Switchable),
         )]));
     let reserved = reserved_line("adhoc");
     let expected = [
@@ -255,11 +252,11 @@ fn the_refusal_is_placed_on_the_key_of_the_first_gap_the_prompt_caused() {
     let source = "models: { strong: { min_context: 200000 } }\nuses: [web]\n";
     let small = BTreeMap::from([(
         ModelRole::Default,
-        test_model_with("small", 32_000, ThinkingMode::Switchable),
+        test_model_with("small", 32_000, ThinkingSupport::Switchable),
     )]);
     let no_default = BTreeMap::from([(
         ModelRole::Strong,
-        test_model_with("big", 200_000, ThinkingMode::Switchable),
+        test_model_with("big", 200_000, ThinkingSupport::Switchable),
     )]);
     for (ctx, suffix, why) in [
         (

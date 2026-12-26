@@ -1,9 +1,9 @@
 use crate::test_support::{assistant, body, call, request};
 use crate::{Dialect::OpenAi, encode_request};
 use runvil_types::{
-    Block, BlockKind, ErrorCode, ErrorFact, Executor, Image, InferenceOptions, InferenceRequest,
-    Message, ModelId, ProviderData, Role, Temperature, Thinking, ToolCall, ToolDefinition,
-    ToolInfo, ToolResult,
+    BlockContent, ErrorCode, ErrorFact, ImageSource, InferenceOptions, InferenceRequest, Message,
+    MessageBlock, MessageRole, ModelId, ProviderReplayData, SamplingTemperature, ThinkingRequest,
+    ToolCall, ToolDescriptor, ToolExecutor, ToolOffer, ToolReply,
 };
 use serde_json::{Value, json};
 use std::num::NonZeroU32;
@@ -156,7 +156,7 @@ fn adjacent_user_and_assistant_fragments_use_different_separators() {
 #[test]
 fn mistral_replays_ordered_assistant_chunks_only_on_its_own_route() {
     let thought = |text: &str| {
-        Block::new(BlockKind::Reasoning {
+        MessageBlock::new(BlockContent::Reasoning {
             text: Some(text.into()),
         })
     };
@@ -164,9 +164,9 @@ fn mistral_replays_ordered_assistant_chunks_only_on_its_own_route() {
         Message::user("calculate"),
         assistant(vec![
             thought("first"),
-            Block::text("one"),
+            MessageBlock::text("one"),
             thought("second"),
-            Block::text("two"),
+            MessageBlock::text("two"),
         ]),
         Message::user("continue"),
     ]);
@@ -196,15 +196,15 @@ fn mistral_replays_ordered_assistant_chunks_only_on_its_own_route() {
 
 #[test]
 fn mistral_signature_and_closed_flag_belong_on_the_thinking_chunk() {
-    let thought = Block::new(BlockKind::Reasoning {
+    let thought = MessageBlock::new(BlockContent::Reasoning {
         text: Some("trace".into()),
     })
-    .with_replay(ProviderData {
+    .with_replay(ProviderReplayData {
         provider: "openai".into(),
         format: "mistral_thinking.v1".into(),
         payload: json!({"signature":"sig","closed":true}),
     });
-    let mut turn = vec![assistant(vec![thought, Block::text("answer")])];
+    let mut turn = vec![assistant(vec![thought, MessageBlock::text("answer")])];
     let encode = |provider: &str, messages: &[Message]| {
         crate::encode_for_provider(provider, OpenAi, &request(messages.to_vec()))
     };
@@ -234,10 +234,10 @@ fn typed_multimodal_parts_use_openai_content_arrays() {
         OpenAi,
         vec![
             Message::new(
-                Role::User,
+                MessageRole::User,
                 vec![
-                    Block::text("look"),
-                    Block::new(BlockKind::Image(Image { url: url.into() })),
+                    MessageBlock::text("look"),
+                    MessageBlock::new(BlockContent::Image(ImageSource { url: url.into() })),
                 ],
             ),
             Message::user("now"),
@@ -256,7 +256,7 @@ fn typed_multimodal_parts_use_openai_content_arrays() {
 fn effort_only_routes_require_a_level_unless_the_default_is_known_active() {
     let encode = |provider, model| {
         let req = InferenceRequest::prompt(ModelId::new("test", model).unwrap(), "hi")
-            .with_options(InferenceOptions::default().with_thinking(Thinking::Enabled));
+            .with_options(InferenceOptions::default().with_thinking(ThinkingRequest::Enabled));
         crate::encode_for_provider(provider, OpenAi, &req)
     };
     for provider in [
@@ -276,16 +276,17 @@ fn effort_only_routes_require_a_level_unless_the_default_is_known_active() {
 #[test]
 fn options_and_ordered_tool_definitions_use_effective_names() {
     let schema = json!({"type":"object","properties":{"q":{"type":"string"}}});
-    let fetch = ToolInfo::new("fetch", "Fetch.", schema.clone())
+    let fetch = ToolDescriptor::new("fetch", "Fetch.", schema.clone())
         .with_pack("web")
         .with_wire_name("WebFetch");
-    let echo = ToolInfo::new("echo", "Echo.", json!({"type":"object"})).with_pack("example/test");
+    let echo =
+        ToolDescriptor::new("echo", "Echo.", json!({"type":"object"})).with_pack("example/test");
     let req = InferenceRequest::new(
         ModelId::new("test", "m").unwrap(),
         vec![Message::user("go")],
-        vec![ToolDefinition::from(&fetch), ToolDefinition::from(&echo)],
+        vec![ToolOffer::from(&fetch), ToolOffer::from(&echo)],
         InferenceOptions {
-            temperature: Some(Temperature::new(0.0).unwrap()),
+            temperature: Some(SamplingTemperature::new(0.0).unwrap()),
             max_tokens: NonZeroU32::new(128),
             ..InferenceOptions::default()
         },
@@ -303,7 +304,11 @@ fn options_and_ordered_tool_definitions_use_effective_names() {
             {"type":"function","function":{"name":"example_test_echo","description":"Echo.","parameters":{"type":"object"}}}
         ])
     );
-    for mode in [Thinking::Enabled, Thinking::Disabled, Thinking::Adaptive] {
+    for mode in [
+        ThinkingRequest::Enabled,
+        ThinkingRequest::Disabled,
+        ThinkingRequest::Adaptive,
+    ] {
         let req = req.clone().with_options(InferenceOptions {
             thinking: Some(mode),
             ..InferenceOptions::default()
@@ -315,20 +320,23 @@ fn options_and_ordered_tool_definitions_use_effective_names() {
 #[test]
 fn invalid_wire_names_schemas_and_collisions_fail_at_request_construction() {
     let schema = json!({"type":"object"});
-    let packed = ToolInfo::new("fetch", "Fetch.", schema.clone()).with_pack("web");
-    let direct = ToolInfo::new("web_fetch", "Fetch.", schema.clone());
-    let build = |tools: Vec<ToolInfo>| {
+    let packed = ToolDescriptor::new("fetch", "Fetch.", schema.clone()).with_pack("web");
+    let direct = ToolDescriptor::new("web_fetch", "Fetch.", schema.clone());
+    let build = |tools: Vec<ToolDescriptor>| {
         InferenceRequest::new(
             ModelId::new("test", "m").unwrap(),
             vec![Message::user("go")],
-            tools.iter().map(ToolDefinition::from).collect(),
+            tools.iter().map(ToolOffer::from).collect(),
             InferenceOptions::default(),
         )
     };
     for (tools, reason) in [
-        (vec![ToolInfo::new("1search", "d", schema)], "invalid_name"),
         (
-            vec![ToolInfo::new("search", "d", json!("scalar"))],
+            vec![ToolDescriptor::new("1search", "d", schema)],
+            "invalid_name",
+        ),
+        (
+            vec![ToolDescriptor::new("search", "d", json!("scalar"))],
             "non_object_schema",
         ),
         (vec![packed.clone(), direct.clone()], "duplicate_name"),
@@ -347,15 +355,18 @@ fn replayed() -> Value {
     let first =
         ToolCall::from_parts("call_1", "example_test_echo", json!({"value":"one"})).unwrap();
     let second = ToolCall::from_parts("call_2", "find", json!({})).unwrap();
-    let failed = ToolResult::error(&second, "unavailable");
+    let failed = ToolReply::error(&second, "unavailable");
     body(
         OpenAi,
         vec![
             Message::user("go"),
             Message::assistant("checking"),
-            assistant(vec![Block::tool_call(first), Block::tool_call(second)]),
+            assistant(vec![
+                MessageBlock::tool_call(first),
+                MessageBlock::tool_call(second),
+            ]),
             Message::tool("call_1", "echoed: one"),
-            Message::tool_result(failed),
+            Message::tool_reply(failed),
         ],
     )
 }
@@ -379,7 +390,7 @@ fn a_replayed_turn_preserves_function_shape_json_strings_and_separate_results() 
 
 #[test]
 fn compatibility_signatures_require_the_exact_format_position_and_payload_size() {
-    let signed = |payload| ProviderData {
+    let signed = |payload| ProviderReplayData {
         provider: "openai".into(),
         format: "google_thought_signature.v1".into(),
         payload,
@@ -402,14 +413,14 @@ fn compatibility_signatures_require_the_exact_format_position_and_payload_size()
         signed(json!({"signature":format!("{sig}a")})),
         signed(json!({"signature":"s","extra":true})),
         signed(json!({"signature":" "})),
-        ProviderData {
+        ProviderReplayData {
             format: "unknown.v1".into(),
             ..signed(json!({"signature":"s"}))
         },
     ] {
         assert_eq!(encode(data).unwrap_err().code, ErrorCode::InvalidValue);
     }
-    let misplaced = Block::text("x").with_replay(signed(json!({"signature":"s"})));
+    let misplaced = MessageBlock::text("x").with_replay(signed(json!({"signature":"s"})));
     assert!(encode_request(OpenAi, &request(vec![assistant(vec![misplaced])])).is_err());
 }
 
@@ -417,15 +428,15 @@ fn compatibility_signatures_require_the_exact_format_position_and_payload_size()
 fn unrepresentable_calls_and_untyped_messages_are_rejected() {
     let provider = ToolCall::from_parts("id", "f", json!({}))
         .unwrap()
-        .with_executor(Executor::Provider);
+        .with_executor(ToolExecutor::Provider);
     for history in [
-        vec![assistant(vec![Block::tool_call(provider)])],
+        vec![assistant(vec![MessageBlock::tool_call(provider)])],
         vec![assistant(vec![
-            Block::new(BlockKind::Refusal { text: "no".into() }),
-            Block::text("after"),
+            MessageBlock::new(BlockContent::Refusal { text: "no".into() }),
+            MessageBlock::text("after"),
         ])],
         vec![
-            assistant(vec![call("id", "f"), Block::text("after")]),
+            assistant(vec![call("id", "f"), MessageBlock::text("after")]),
             Message::tool("id", "done"),
         ],
     ] {

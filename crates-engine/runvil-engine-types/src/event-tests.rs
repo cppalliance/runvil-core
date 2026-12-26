@@ -1,14 +1,13 @@
 //! Tests for `Event` serde round trips and coordinate exposure.
 
+use runvil_types::{InferenceMetrics, InferenceRoundId, InferenceRoundOrigin, TokenUsage, ToolId};
 use serde_json::json;
 
 use super::Event;
-use super::ReplyOrigin;
 use crate::event_lifecycle::{self as lifecycle, Lifecycle};
-use crate::ids::{AbandonReason, Provenance, RoundId, TaskId};
-use crate::metrics::{CallMetrics, ToolCallEvent, Usage};
+use crate::ids::{AbandonReason, Provenance, TaskId};
+use crate::metrics::ToolCallEvent;
 use crate::test_support::{assert_send_sync, assert_wire, round_trip};
-use crate::tools::ToolId;
 
 #[path = "event-tests-library.rs"]
 mod library;
@@ -26,8 +25,8 @@ fn provenance(path: &str, seq: u32) -> Provenance {
     Provenance::new(task(path), seq)
 }
 
-fn sample_metrics() -> CallMetrics {
-    CallMetrics::new().with_usage(Some(Usage::new(7, 3, 10)))
+fn sample_metrics() -> InferenceMetrics {
+    InferenceMetrics::new().with_usage(Some(TokenUsage::new(7, 3, 10)))
 }
 
 fn round_trips(event: &Event) {
@@ -169,7 +168,7 @@ fn content_samples() -> Vec<Event> {
         section: "Gather".to_owned(),
         provenance: provenance("0", seq),
         turn: 2,
-        round: RoundId::new(1),
+        round: InferenceRoundId::new(1),
         text: "hello".to_owned(),
         finish_reason: Some("stop".to_owned()),
         model: "llama-3".to_owned(),
@@ -181,17 +180,17 @@ fn content_samples() -> Vec<Event> {
             section: "Gather".to_owned(),
             provenance: provenance("0", 14),
             turn: 2,
-            round: RoundId::new(1),
+            round: InferenceRoundId::new(1),
             model: "llama-3".to_owned(),
             text: "considering".to_owned(),
         },
-        reply(3, ReplyOrigin::Chat),
-        reply(7, ReplyOrigin::Infer),
+        reply(3, InferenceRoundOrigin::Chat),
+        reply(7, InferenceRoundOrigin::Infer),
         Event::AssistantToolCalls {
             section: "Gather".to_owned(),
             provenance: provenance("0", 4),
             turn: 2,
-            round: RoundId::new(1),
+            round: InferenceRoundId::new(1),
             model: "llama-3".to_owned(),
             calls: vec![
                 ToolCallEvent::new("call_1", "read_file", json!({ "path": "notes.txt" }))
@@ -290,7 +289,7 @@ fn every_payload_free_variant_maps_to_its_lifecycle_constant() {
 
 #[test]
 fn a_reply_origin_defaults_to_chat() {
-    assert_eq!(ReplyOrigin::default(), ReplyOrigin::Chat);
+    assert_eq!(InferenceRoundOrigin::default(), InferenceRoundOrigin::Chat);
 }
 
 #[test]
@@ -299,12 +298,12 @@ fn a_reply_serializes_its_origin_and_its_round() {
         section: "Gather".to_owned(),
         provenance: provenance("0", 20),
         turn: 1,
-        round: RoundId::new(4),
+        round: InferenceRoundId::new(4),
         text: "inferred".to_owned(),
         finish_reason: None,
         model: "llama-3".to_owned(),
         metrics: None,
-        origin: ReplyOrigin::Infer,
+        origin: InferenceRoundOrigin::Infer,
     };
     let line = serde_json::to_string(&event).expect("an event serializes");
     assert!(

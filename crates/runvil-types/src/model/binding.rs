@@ -1,0 +1,371 @@
+//! Settings for the models a prompt can use.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use crate::inference::options::{resolve, setting_error};
+use crate::{
+    Error, InferenceOptions, ModelDescriptor, ModelId, SamplingTemperature, ThinkingEffort,
+};
+
+#[cfg(test)]
+#[path = "binding-tests.rs"]
+mod tests;
+
+/// Returns whether `name` follows the prompt-local alias grammar
+/// `[A-Za-z][A-Za-z0-9_-]{0,63}`: 1 to 64 bytes, an ASCII letter first, then
+/// ASCII letters, digits, `_`, or `-`.
+#[must_use]
+pub fn is_alias(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Settings you request when creating or adjusting a [`ModelBinding`].
+///
+/// An initial `thinking` choice in [`ModelBinding::new`] is a requirement.
+/// Later, [`ModelBinding::configure`] keeps the current temperature and output
+/// limit if omitted. Changing any of `thinking`, `effort`, or `thinking_budget`
+/// replaces all three choices together. If the binding requires reasoning
+/// off, requesting an effort level fails. To restore the initial requirement
+/// or server default, call `binding.configure(changes, true)` with all three
+/// reasoning fields set to `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelBindingOptions {
+    /// The sampling temperature, when the binding's builder or a `models.use`
+    /// option set one.
+    ///
+    /// It is a validated [`SamplingTemperature`], so the binding and the request carry
+    /// only finite values within `[0.0, 2.0]`.
+    pub temperature: Option<SamplingTemperature>,
+    /// The maximum number of tokens to generate, when the binding's builder or
+    /// a `models.use` option set a cap.
+    ///
+    /// The cap is at least one, so it always allows some output.
+    /// `models.use` rejects a zero cap when it is called.
+    pub max_tokens: Option<NonZeroU32>,
+    /// Requested thinking switch.
+    pub thinking: Option<bool>,
+    /// Literal or relative effort selection.
+    pub effort: Option<ThinkingEffort>,
+    /// Native reasoning-token allowance.
+    pub thinking_budget: Option<NonZeroU32>,
+}
+
+impl ModelBindingOptions {
+    /// Builds settings that set no temperature, token cap, or thinking
+    /// switch.
+    #[must_use]
+    pub fn new() -> ModelBindingOptions {
+        ModelBindingOptions::default()
+    }
+
+    /// Sets the sampling temperature.
+    #[must_use]
+    pub fn with_temperature(
+        mut self,
+        temperature: Option<SamplingTemperature>,
+    ) -> ModelBindingOptions {
+        self.temperature = temperature;
+        self
+    }
+
+    /// Sets the maximum number of tokens to generate.
+    #[must_use]
+    pub fn with_max_tokens(mut self, max_tokens: Option<NonZeroU32>) -> ModelBindingOptions {
+        self.max_tokens = max_tokens;
+        self
+    }
+
+    /// Sets the thinking switch.
+    #[must_use]
+    pub fn with_thinking(mut self, thinking: Option<bool>) -> ModelBindingOptions {
+        self.thinking = thinking;
+        self
+    }
+
+    /// Sets an advertised level, `"lowest"` or `"highest"`.
+    #[must_use]
+    pub fn with_effort(mut self, effort: impl Into<ThinkingEffort>) -> Self {
+        self.effort = Some(effort.into());
+        self
+    }
+
+    /// Sets a positive native reasoning budget.
+    #[must_use]
+    pub fn with_thinking_budget(mut self, budget: NonZeroU32) -> Self {
+        self.thinking_budget = Some(budget);
+        self
+    }
+}
+
+/// A name in a prompt that selects one model and its request settings.
+///
+/// For example, `strong` can refer to a particular model with reasoning
+/// required. [`Self::configure`] returns a new binding with checked settings.
+/// It preserves the original model and any reasoning requirement set at
+/// construction. Use [`Self::effective_options`] to see what the next call will
+/// send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelBinding {
+    alias: String,
+    description: String,
+    id: ModelId,
+    invocation: ModelBindingOptions,
+    required_thinking: Option<bool>,
+    context: Option<NonZeroU32>,
+    /// The maximum output tokens per completion, when set without a catalog
+    /// record.
+    max_output: Option<NonZeroU32>,
+    /// The model's provider id, when the catalog names one.
+    provider: Option<String>,
+    /// The catalog's description of the bound model, when the binding was
+    /// filled from the catalog.
+    catalog: Option<Arc<ModelDescriptor>>,
+}
+
+impl ModelBinding {
+    /// Builds a binding from its alias, description, identity, invocation
+    /// settings, and context window. A thinking switch in the initial invocation
+    /// is the role's binding requirement. Use [`Self::configure`] for a
+    /// replaceable choice after construction.
+    #[must_use]
+    pub fn new(
+        alias: impl Into<String>,
+        description: impl Into<String>,
+        id: ModelId,
+        invocation: ModelBindingOptions,
+        context: impl Into<Option<NonZeroU32>>,
+    ) -> Self {
+        Self {
+            alias: alias.into(),
+            description: description.into(),
+            id,
+            required_thinking: invocation.thinking,
+            invocation,
+            context: context.into(),
+            max_output: None,
+            provider: None,
+            catalog: None,
+        }
+    }
+
+    /// Sets the maximum output token limit for a binding built without
+    /// catalog info. A held catalog's `max_output` wins.
+    #[must_use]
+    pub fn with_max_output(mut self, max_output: impl Into<Option<NonZeroU32>>) -> Self {
+        self.max_output = max_output.into();
+        self
+    }
+
+    /// Sets the provider id for a binding built without catalog info. A held
+    /// catalog's provider wins.
+    #[must_use]
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = Some(provider.into());
+        self
+    }
+
+    /// Sets the catalog's description of the bound model, which
+    /// [`render_info`](Self::render_info) returns.
+    #[must_use]
+    pub fn with_catalog_info(mut self, info: ModelDescriptor) -> Self {
+        self.catalog = Some(Arc::new(info));
+        self
+    }
+
+    pub(crate) fn catalog_info(&self) -> Option<&Arc<ModelDescriptor>> {
+        self.catalog.as_ref()
+    }
+
+    /// Replaces all requested settings, preserving the role requirement.
+    /// Use [`Self::configure`] for checked partial changes.
+    #[must_use]
+    pub fn with_invocation(mut self, invocation: ModelBindingOptions) -> Self {
+        self.invocation = invocation;
+        self
+    }
+
+    /// Returns the original role requirement, independent of handle overrides.
+    #[must_use]
+    pub fn required_thinking(&self) -> Option<bool> {
+        self.required_thinking
+    }
+
+    /// Derives a new handle. Omitted temperature and output cap inherit.
+    /// Any thinking, effort or budget selection replaces that entire group.
+    /// `reset_thinking` implements `thinking = "default"`: restore the role
+    /// requirement or provider default while preserving unrelated settings.
+    ///
+    /// # Errors
+    /// Rejects a reset combined with a reasoning choice, role conflicts and
+    /// invalid selections before the caller changes its current handle.
+    pub fn configure(
+        &self,
+        changes: ModelBindingOptions,
+        reset_thinking: bool,
+    ) -> Result<Self, Error> {
+        let selected = changes.thinking.is_some()
+            || changes.effort.is_some()
+            || changes.thinking_budget.is_some();
+        if selected && reset_thinking {
+            return Err(setting_error(
+                self.id(),
+                "conflicting_settings",
+                "thinking = \"default\" must be the only reasoning selection",
+            ));
+        }
+        let mut next = self.clone();
+        let settings = &mut next.invocation;
+        settings.temperature = changes.temperature.or(settings.temperature);
+        settings.max_tokens = changes.max_tokens.or(settings.max_tokens);
+        if selected || reset_thinking {
+            settings.thinking = changes.thinking;
+            settings.effort = changes.effort;
+            settings.thinking_budget = changes.thinking_budget;
+        }
+        next.effective_options(false)?;
+        Ok(next)
+    }
+
+    /// Resolves the requested settings against this handle's frozen catalog.
+    /// Pass `true` when offering tools or continuing a tool exchange.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`InferenceOptions::resolve_for`], including
+    /// `requirement_conflict` if an override breaks the original role contract.
+    pub fn effective_options(&self, has_tools: bool) -> Result<InferenceOptions, Error> {
+        let fallback;
+        let info = if let Some(info) = self.catalog.as_deref() {
+            info
+        } else {
+            fallback = self.render_info();
+            &fallback
+        };
+        if self.id() != info.id() {
+            return Err(setting_error(
+                self.id(),
+                "requirement_conflict",
+                "binding and catalog identities differ",
+            ));
+        }
+        resolve(
+            info,
+            InferenceOptions::from(&self.invocation),
+            self.required_thinking,
+            has_tools,
+        )
+    }
+
+    /// Returns the exact prompt-local alias.
+    #[must_use]
+    pub fn alias(&self) -> &str {
+        &self.alias
+    }
+
+    /// Returns the description of the bound model.
+    #[must_use]
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Returns the stable identity of the bound model.
+    #[must_use]
+    pub fn id(&self) -> &ModelId {
+        &self.id
+    }
+
+    /// Returns the requested settings, preserving relative effort names.
+    #[must_use]
+    pub fn invocation(&self) -> &ModelBindingOptions {
+        &self.invocation
+    }
+
+    /// Returns the context window size in tokens, when known.
+    #[must_use]
+    pub fn context(&self) -> Option<NonZeroU32> {
+        self.context
+    }
+
+    /// Returns the maximum output tokens per completion, or `None` when
+    /// neither a held catalog nor the binding's own field names one.
+    ///
+    /// A held catalog's `max_output` wins, because the catalog is the record
+    /// the binding was filled from.
+    #[must_use]
+    pub fn max_output(&self) -> Option<NonZeroU32> {
+        self.catalog
+            .as_deref()
+            .and_then(ModelDescriptor::max_output)
+            .or(self.max_output)
+    }
+
+    /// Returns the provider id, or `None` when neither a held catalog nor the
+    /// binding's own field names one.
+    ///
+    /// A held catalog's provider wins, because the catalog is the record the
+    /// binding was filled from.
+    #[must_use]
+    pub fn provider(&self) -> Option<&str> {
+        self.catalog
+            .as_deref()
+            .and_then(ModelDescriptor::provider)
+            .or(self.provider.as_deref())
+    }
+
+    /// Returns the model info a section entry's render receives for this
+    /// binding: the catalog's, when the binding holds it, or else one built
+    /// from the binding's id, description, context window, max output, and
+    /// provider. A binding without a catalog has unknown reasoning support.
+    #[must_use]
+    pub fn render_info(&self) -> ModelDescriptor {
+        if let Some(info) = self.catalog.as_deref() {
+            return info.clone();
+        }
+        let info = ModelDescriptor::new(
+            self.id.clone(),
+            self.description.clone(),
+            self.context,
+            None,
+        )
+        .with_max_output(self.max_output);
+        match self.provider() {
+            Some(provider) => info.with_provider(provider.to_owned()),
+            None => info,
+        }
+    }
+}
+
+/// The models a prompt can use, listed in the order their bindings were added.
+///
+/// Add a [`ModelBinding`] for each name the prompt uses. Look up a name such as
+/// `fast` with [`Self::binding`] to get the first matching model and its
+/// request settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelBindings {
+    /// The bindings in the order they were pushed.
+    bindings: Vec<ModelBinding>,
+}
+
+impl ModelBindings {
+    /// Returns bindings in the order they were pushed.
+    #[must_use]
+    pub fn bindings(&self) -> &[ModelBinding] {
+        &self.bindings
+    }
+
+    /// Returns the binding for `alias`, if the set holds one.
+    #[must_use]
+    pub fn binding(&self, alias: &str) -> Option<&ModelBinding> {
+        self.bindings.iter().find(|binding| binding.alias == alias)
+    }
+
+    /// Appends `binding` after every binding already in the set.
+    pub fn push(&mut self, binding: ModelBinding) {
+        self.bindings.push(binding);
+    }
+}

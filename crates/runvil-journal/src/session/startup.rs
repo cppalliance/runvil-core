@@ -13,9 +13,9 @@ use std::sync::{MutexGuard, PoisonError};
 
 use runvil::effect::{EffectAnswer, VfsReceipt};
 use runvil::harness::{RecordKind, RunId, RunModels, make_recorder_error};
-use runvil::model::{ModelId, ModelRole};
 use runvil::vfs::{Origin, VfsRef};
-use runvil::{Error, Prompt, RunControl, RunSetup, Timestamp};
+use runvil::{Prompt, RunControl, RunSetup};
+use runvil_types::{Error, ModelId, ModelRole, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -406,13 +406,15 @@ mod tests {
     use std::time::Duration;
 
     use runvil::harness::{
-        FindTextPrompt, HostResources, MemoryRecorder, OfflineBroker, PromptSet, Record, Timer,
+        FindTextPrompt, HostResources, MemoryRecorder, PromptSet, Record, Timer,
     };
-    use runvil::model::{ModelCatalog, ModelInfo};
-    use runvil::packs::PackId;
     use runvil::plugin::{Pack, PackInfo, ToolContext};
     use runvil::vfs::{VfsError, VfsOp, VfsOutcome};
-    use runvil::{BoxFuture, Harness, Host, RunSeed, ToolId, ToolInfo, ToolOutput};
+    use runvil::{Harness, Host, RunSeed};
+    use runvil_types::{
+        BoxFuture, ModelCatalog, ModelDescriptor, OfflineInferenceBroker, PackId, ToolDescriptor,
+        ToolId, ToolOutput,
+    };
 
     use super::*;
     use crate::{ForkPoint, Journal, Launch};
@@ -428,7 +430,7 @@ mod tests {
     fn setup() -> RunSetup {
         RunSetup::new(
             Arc::new(MemoryRecorder::new()),
-            Arc::new(OfflineBroker),
+            Arc::new(OfflineInferenceBroker),
             Arc::new(Clock),
         )
     }
@@ -454,10 +456,10 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
 ```
 ";
 
-    struct Files(ToolInfo);
+    struct Files(ToolDescriptor);
 
     impl Pack for Files {
-        fn tools(&self) -> Vec<ToolInfo> {
+        fn tools(&self) -> Vec<ToolDescriptor> {
             vec![self.0.clone()]
         }
 
@@ -534,7 +536,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             })
             .build();
         let prompt = host.parse("files").unwrap();
-        let mut options = session.setup(Arc::new(OfflineBroker), Arc::new(Clock));
+        let mut options = session.setup(Arc::new(OfflineInferenceBroker), Arc::new(Clock));
         if let Some(vfs) = vfs {
             options.vfs = vfs;
         }
@@ -667,7 +669,8 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
 
     #[test]
     fn restores_limits_and_checks_roles_against_the_ordered_catalog() {
-        let model = |server| ModelInfo::new(ModelId::new(server, "same").unwrap(), "", None, None);
+        let model =
+            |server| ModelDescriptor::new(ModelId::new(server, "same").unwrap(), "", None, None);
         let first = model("a");
         let other = model("b");
         let models = (
@@ -778,7 +781,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         );
 
         let resume = journal.resume(run).await.unwrap();
-        let mut options = resume.setup(Arc::new(OfflineBroker), Arc::new(Clock));
+        let mut options = resume.setup(Arc::new(OfflineInferenceBroker), Arc::new(Clock));
         let control = Harness::new(host, Arc::clone(&prompt), setup()).control();
         let restored = resume
             .shared
@@ -816,7 +819,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             .provide("vendor/private", || unreachable!())
             .unwrap();
         let setup = session
-            .setup(Arc::new(OfflineBroker), Arc::new(Clock))
+            .setup(Arc::new(OfflineInferenceBroker), Arc::new(Clock))
             .resources(resources);
         let (host, prompt) = program(LEAF);
         let report = Harness::new(host, prompt, setup).run().await.unwrap();
@@ -847,7 +850,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             child.recorded_models().unwrap(),
             Some((BTreeMap::new(), ModelCatalog::empty()))
         );
-        let options = child.setup(Arc::new(OfflineBroker), Arc::new(Clock));
+        let options = child.setup(Arc::new(OfflineInferenceBroker), Arc::new(Clock));
         let replay = Harness::new(host, prompt, options).run().await.unwrap();
         replay.result.unwrap();
         let copy = journal.manifest(replay.run_id).await.unwrap().unwrap();

@@ -130,7 +130,7 @@ fn the_greeter_reports_a_version_failure_before_the_first_event() -> TestResult 
     assert!(trace.events.is_empty());
     assert_eq!(
         trace.error()?.code,
-        runvil_engine::ErrorCode::UnsupportedVersion
+        runvil_types::ErrorCode::UnsupportedVersion
     );
     let Err(error) = example::greet(&source) else {
         return Err("the greeter accepted an unsupported version".into());

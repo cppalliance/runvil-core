@@ -4,7 +4,7 @@
 //! library finished or raised; a failed substitution in it is placed on
 //! the library's own template line.
 
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::ErrorCode;
 
 use super::*;
 use crate::test_support::at_line;

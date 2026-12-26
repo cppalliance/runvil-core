@@ -22,7 +22,7 @@ use rmcp::transport::streamable_http_client::{
     StreamableHttpPostResponse,
 };
 use rmcp::{ServiceError, ServiceExt};
-use runvil_plugin::{Error, ErrorCode, ToolInfo};
+use runvil_types::{Error, ErrorCode, ToolDescriptor};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -64,8 +64,8 @@ pub(crate) enum State {
 #[derive(Debug)]
 pub(crate) struct Ready {
     pub(crate) peer: Peer<RoleClient>,
-    /// Shared [`ToolInfo`] definitions for every listed MCP tool, keyed by tool name.
-    pub(crate) catalog: BTreeMap<String, Arc<ToolInfo>>,
+    /// Shared [`ToolDescriptor`] definitions for every listed MCP tool, keyed by tool name.
+    pub(crate) catalog: BTreeMap<String, Arc<ToolDescriptor>>,
     /// Pre-serialized JSON for `get_dynamic_tools(namespace, toolName)`, keyed by tool name.
     pub(crate) tools: BTreeMap<String, String>,
     /// Pre-serialized JSON for `get_dynamic_tools(namespace)`.
@@ -336,8 +336,8 @@ fn json_str(text: &str) -> Result<String, String> {
 }
 
 /// Converts an MCP [`rmcp::model::Tool`] from `namespace` into a unified
-/// [`ToolInfo`].
-fn mcp_tool_info(namespace: &str, tool: rmcp::model::Tool) -> ToolInfo {
+/// [`ToolDescriptor`].
+fn mcp_tool_info(namespace: &str, tool: rmcp::model::Tool) -> ToolDescriptor {
     let name = tool.name.into_owned();
     let annotations = tool.annotations;
     let title = tool
@@ -350,7 +350,7 @@ fn mcp_tool_info(namespace: &str, tool: rmcp::model::Tool) -> ToolInfo {
         .or(title.as_deref())
         .unwrap_or(&name)
         .to_owned();
-    let mut info = ToolInfo::new(
+    let mut info = ToolDescriptor::new(
         name,
         description,
         Value::Object((*tool.input_schema).clone()),

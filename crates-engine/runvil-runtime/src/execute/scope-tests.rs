@@ -4,9 +4,8 @@
 //! makes of a render's answer, and the order around a render that adds a
 //! tool, are in the `render` child.
 
-use runvil_engine_types::error::{ErrorCode, ErrorFact};
-use runvil_engine_types::tools::ToolId;
 use runvil_lua::ToolOutputKind;
+use runvil_types::{ErrorCode, ErrorFact, ToolId};
 use serde_json::{Value, json};
 
 use super::*;
@@ -17,7 +16,7 @@ mod render;
 /// The catalog tool `id`, described as `<id> tool`, under its default wire
 /// name.
 #[track_caller]
-fn info(id: &str) -> ToolInfo {
+fn info(id: &str) -> ToolDescriptor {
     ToolId::parse(id)
         .expect("a fixture id is a tool id")
         .into_tool_info(format!("{id} tool"), json!({ "type": "object" }))
@@ -43,7 +42,7 @@ fn adhoc(name: &str) -> OfferedTool {
 
 /// The run catalog of `tools`.
 #[track_caller]
-fn catalog(tools: impl IntoIterator<Item = ToolInfo>) -> ToolCatalog {
+fn catalog(tools: impl IntoIterator<Item = ToolDescriptor>) -> ToolCatalog {
     ToolCatalog::new(tools).expect("the fixture ids differ")
 }
 
@@ -69,9 +68,9 @@ fn sited(set: &[ToolBinding]) -> Vec<String> {
 #[track_caller]
 fn sets(
     pack: &str,
-    static_set: Vec<ToolInfo>,
-    dynamic_set: Vec<ToolInfo>,
-) -> PackToolSets<ToolInfo> {
+    static_set: Vec<ToolDescriptor>,
+    dynamic_set: Vec<ToolDescriptor>,
+) -> PackToolSets<ToolDescriptor> {
     PackToolSets::new(
         PackId::parse(pack).expect("a fixture Pack id"),
         static_set,
@@ -81,7 +80,10 @@ fn sets(
 
 /// The `web` Pack's rendered tools: `static_set`, then `dynamic_set`.
 #[track_caller]
-fn web(static_set: Vec<ToolInfo>, dynamic_set: Vec<ToolInfo>) -> Vec<PackToolSets<ToolInfo>> {
+fn web(
+    static_set: Vec<ToolDescriptor>,
+    dynamic_set: Vec<ToolDescriptor>,
+) -> Vec<PackToolSets<ToolDescriptor>> {
     vec![sets("web", static_set, dynamic_set)]
 }
 

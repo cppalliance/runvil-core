@@ -1,7 +1,7 @@
 use crate::test_support::request;
 use crate::{Dialect::Anthropic, encode_request};
 use runvil_types::{
-    InferenceOptions, InferenceRequest, Message, Temperature, Thinking, ToolDefinition,
+    InferenceOptions, InferenceRequest, Message, SamplingTemperature, ThinkingRequest, ToolOffer,
 };
 use serde_json::json;
 use std::num::NonZeroU32;
@@ -18,15 +18,15 @@ fn model_settings_and_tools_use_messages_fields() {
     let req = InferenceRequest::new(
         req.model().clone(),
         req.messages().to_vec(),
-        vec![ToolDefinition {
+        vec![ToolOffer {
             name: "find".into(),
             description: "Finds.".into(),
             input_schema: schema.clone(),
         }],
         InferenceOptions {
-            temperature: Some(Temperature::new(0.25).unwrap()),
+            temperature: Some(SamplingTemperature::new(0.25).unwrap()),
             max_tokens: NonZeroU32::new(500),
-            thinking: Some(Thinking::Disabled),
+            thinking: Some(ThinkingRequest::Disabled),
             ..InferenceOptions::default()
         },
     )
@@ -55,12 +55,12 @@ fn adaptive_and_budgeted_thinking_are_distinct() {
         )
     };
     assert_eq!(
-        encode(Thinking::Adaptive, 4096).unwrap()["thinking"],
+        encode(ThinkingRequest::Adaptive, 4096).unwrap()["thinking"],
         json!({"type":"adaptive"})
     );
     assert_eq!(
-        encode(Thinking::Enabled, 4096).unwrap()["thinking"],
+        encode(ThinkingRequest::Enabled, 4096).unwrap()["thinking"],
         json!({"type":"enabled","budget_tokens":1024})
     );
-    assert!(encode(Thinking::Enabled, 1024).is_err());
+    assert!(encode(ThinkingRequest::Enabled, 1024).is_err());
 }

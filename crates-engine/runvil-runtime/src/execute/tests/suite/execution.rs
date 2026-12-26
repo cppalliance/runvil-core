@@ -2,7 +2,7 @@
 //! return, store fall-through, concurrent run isolation, and the typed
 //! execution-error contract.
 
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::ErrorCode;
 
 use crate::test_support::recording::detail;
 use crate::test_support::scenario::{Record, Scenario};

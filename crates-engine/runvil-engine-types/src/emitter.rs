@@ -23,13 +23,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use runvil_types::{
+    InferenceMetrics, InferenceRoundId, InferenceRoundOrigin, ToolId, ToolOutputTrust,
+};
 use serde_json::Value;
 
-use crate::event::{Event, ReplyOrigin};
+use crate::event::Event;
 use crate::event_lifecycle::Lifecycle;
-use crate::ids::{ChainId, Provenance, RoundId, TaskId};
-use crate::metrics::{CallMetrics, ToolCallEvent};
-use crate::tools::{OutputTrust, ToolId};
+use crate::ids::{ChainId, Provenance, TaskId};
+use crate::metrics::ToolCallEvent;
 
 /// Names one phase of loading a library section into a section's environment.
 ///
@@ -226,7 +228,14 @@ impl Emitter {
     }
 
     /// Reports one completed block of model thinking from `round`.
-    pub fn thinking(&self, section: &str, turn: u32, round: RoundId, model: &str, text: &str) {
+    pub fn thinking(
+        &self,
+        section: &str,
+        turn: u32,
+        round: InferenceRoundId,
+        model: &str,
+        text: &str,
+    ) {
         self.emit(section, |section, provenance| Event::Thinking {
             section,
             provenance,
@@ -238,17 +247,17 @@ impl Emitter {
     }
 
     /// Reports one completed assistant reply: `round`'s text reply with
-    /// its [`ReplyOrigin`] provenance.
+    /// its [`InferenceRoundOrigin`] provenance.
     pub fn assistant_reply(
         &self,
         section: &str,
         turn: u32,
-        round: RoundId,
+        round: InferenceRoundId,
         text: &str,
         finish_reason: Option<&str>,
         model: &str,
-        metrics: Option<&CallMetrics>,
-        origin: ReplyOrigin,
+        metrics: Option<&InferenceMetrics>,
+        origin: InferenceRoundOrigin,
     ) {
         self.emit(section, |section, provenance| Event::AssistantReply {
             section,
@@ -269,7 +278,7 @@ impl Emitter {
         &self,
         section: &str,
         turn: u32,
-        round: RoundId,
+        round: InferenceRoundId,
         model: &str,
         calls: &[ToolCallEvent],
     ) {
@@ -287,7 +296,7 @@ impl Emitter {
     /// empty for a script call. `tool` is the tool `alias` resolved to.
     /// Pass `runvil` for discovery tools and the Pack's roster vendor
     /// when known for other tools. The event records `trusted` as `true`
-    /// only for [`OutputTrust::Trusted`].
+    /// only for [`ToolOutputTrust::Trusted`].
     pub fn tool_result(
         &self,
         section: &str,
@@ -297,9 +306,9 @@ impl Emitter {
         tool: &ToolId,
         vendor: Option<&str>,
         content: &str,
-        trust: OutputTrust,
+        trust: ToolOutputTrust,
     ) {
-        let trusted = trust == OutputTrust::Trusted;
+        let trusted = trust == ToolOutputTrust::Trusted;
         self.emit(section, |section, provenance| Event::ToolResult {
             section,
             provenance,
@@ -353,8 +362,8 @@ mod tests {
     use super::{Emitter, EventSink, LibraryLoad};
     use crate::event::Event;
     use crate::event_lifecycle as lifecycle;
-    use crate::ids::{AbandonReason, ChainId, Provenance, RoundId, TaskId};
-    use crate::tools::{OutputTrust, ToolId};
+    use crate::ids::{AbandonReason, ChainId, Provenance, TaskId};
+    use runvil_types::{InferenceRoundId, ToolId, ToolOutputTrust};
 
     fn root() -> TaskId {
         TaskId::from(ChainId::root())
@@ -506,9 +515,9 @@ mod tests {
             &echo,
             Some("acme"),
             "out",
-            OutputTrust::Trusted,
+            ToolOutputTrust::Trusted,
         );
-        walk.thinking("Chat", 3, RoundId::new(2), "m", "hmm");
+        walk.thinking("Chat", 3, InferenceRoundId::new(2), "m", "hmm");
         let events = sink.take();
         assert!(matches!(
             &events[0],
@@ -517,7 +526,7 @@ mod tests {
         ));
         assert!(matches!(
             &events[1],
-            Event::Thinking { text, round, .. } if text == "hmm" && *round == RoundId::new(2)
+            Event::Thinking { text, round, .. } if text == "hmm" && *round == InferenceRoundId::new(2)
         ));
         assert_eq!(events[1].provenance().seq, 1);
     }
@@ -535,7 +544,7 @@ mod tests {
             &fetch,
             None,
             "<html>",
-            OutputTrust::Untrusted,
+            ToolOutputTrust::Untrusted,
         );
         assert_eq!(
             sink.take(),

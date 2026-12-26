@@ -62,7 +62,7 @@ fn runtime_assert_failure_reports_chunk_name_and_line() {
 #[test]
 fn adhoc_tools_list_and_lookup_reads_fail_closed_on_poison() {
     let adhoc = AdhocTools::default();
-    let id = runvil_engine_types::tools::ToolId::parse("adhoc/grab").expect("a valid adhoc id");
+    let id = runvil_types::ToolId::parse("adhoc/grab").expect("a valid adhoc id");
     let info = id
         .clone()
         .into_tool_info(
@@ -84,7 +84,7 @@ fn adhoc_tools_list_and_lookup_reads_fail_closed_on_poison() {
         .bindings()
         .expect_err("list reads must fail on a poisoned registry");
     let looked_up = adhoc
-        .by_id(&runvil_engine_types::tools::ToolId::parse("adhoc/grab").expect("a valid adhoc id"))
+        .by_id(&runvil_types::ToolId::parse("adhoc/grab").expect("a valid adhoc id"))
         .expect_err("lookups must fail on a poisoned registry");
     for error in [listed, looked_up] {
         assert!(
@@ -323,7 +323,7 @@ fn a_block_failure_names_the_vms_file_and_its_mapped_line() {
     );
     assert_eq!(
         error.at,
-        Some(runvil_engine_types::error::SourceLoc::line(
+        Some(runvil_types::SourceSpan::line(
             "agents/a.md",
             NonZeroU32::new(2).expect("2 is non-zero")
         ))
@@ -349,9 +349,7 @@ fn malformed_lua_reports_its_region_and_the_diagnostic() {
 
     assert_eq!(error.code, ErrorCode::LuaCompile);
     assert_eq!(
-        error
-            .facts
-            .get(&runvil_engine_types::error::ErrorFact::Section),
+        error.facts.get(&runvil_types::ErrorFact::Section),
         Some(&Json::from(location))
     );
     assert!(

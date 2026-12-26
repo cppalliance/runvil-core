@@ -59,8 +59,9 @@ use std::cmp::Ordering;
 use std::sync::LazyLock;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
+use runvil_types::Error;
 
-use crate::error::{self, Error, Result};
+use crate::error::{self, Result};
 use crate::order::{self, FirstRefusal, WalkPlace};
 use crate::program::LuaProgram;
 use crate::proxy::view_data;

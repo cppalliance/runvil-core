@@ -8,10 +8,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::ids::RoundId;
 use runvil_prompt::test_support::one_section;
-use runvil_types::make_context_overflow_error;
+use runvil_types::{ErrorCode, InferenceRoundId, make_context_overflow_error};
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
@@ -27,7 +25,7 @@ struct Sent {
 
 impl Sent {
     /// The record's `after`, `keep`, and logged messages.
-    fn shape(&self) -> (Option<RoundId>, u64, &[Value]) {
+    fn shape(&self) -> (Option<InferenceRoundId>, u64, &[Value]) {
         match &self.record {
             EffectRecord::Chat {
                 after,
@@ -94,7 +92,7 @@ fn assert_rebuilds(trace: &Trace, sent: &[Sent]) {
         )),
         "then only model rounds and tool calls are issued: {rest:?}"
     );
-    let mut requests: BTreeMap<RoundId, Vec<Value>> = BTreeMap::new();
+    let mut requests: BTreeMap<InferenceRoundId, Vec<Value>> = BTreeMap::new();
     for one in sent {
         let round = match &one.record {
             EffectRecord::Chat { round, .. } => round,
@@ -150,7 +148,7 @@ fn a_tool_round_logs_only_the_call_and_its_result() {
     assert_eq!(sent.len(), 2, "two rounds");
     assert_eq!(sent[0].shape(), (None, 0, &[user("hello")][..]));
     let (after, keep, messages) = sent[1].shape();
-    assert_eq!((after, keep), (Some(RoundId::new(0)), 1));
+    assert_eq!((after, keep), (Some(InferenceRoundId::new(0)), 1));
     let roles: Vec<&Value> = messages.iter().map(|message| &message["role"]).collect();
     assert_eq!(roles, [&json!("assistant"), &json!("tool")]);
 }
@@ -181,7 +179,7 @@ fn a_compaction_keeps_only_the_messages_before_the_first_change() {
     assert_eq!(
         sent[1].shape(),
         (
-            Some(RoundId::new(0)),
+            Some(InferenceRoundId::new(0)),
             2,
             &[assistant("a1"), user("two")][..]
         )
@@ -189,7 +187,7 @@ fn a_compaction_keeps_only_the_messages_before_the_first_change() {
     assert_eq!(
         sent[2].shape(),
         (
-            Some(RoundId::new(1)),
+            Some(InferenceRoundId::new(1)),
             1,
             &[user("one and two"), assistant("a2"), user("three")][..]
         ),
@@ -216,7 +214,7 @@ fn an_add_then_a_remove_between_two_sends_adds_nothing_to_the_log() {
     assert_eq!(
         sent[1].shape(),
         (
-            Some(RoundId::new(0)),
+            Some(InferenceRoundId::new(0)),
             1,
             &[assistant("a1"), user("two")][..]
         ),
@@ -240,7 +238,10 @@ fn a_resend_with_no_changes_logs_no_messages_and_keeps_the_whole_request() {
     assert_eq!(trace.text(), "a1");
     assert_rebuilds(&trace, &sent);
     assert_eq!(sent.len(), 2, "the failed send and its resend");
-    assert_eq!(sent[1].shape(), (Some(RoundId::new(0)), 1, &[][..]));
+    assert_eq!(
+        sent[1].shape(),
+        (Some(InferenceRoundId::new(0)), 1, &[][..])
+    );
 }
 
 #[test]
@@ -269,7 +270,7 @@ fn re_inserting_an_identical_record_adds_nothing_to_the_log() {
     assert_eq!(
         sent[2].shape(),
         (
-            Some(RoundId::new(1)),
+            Some(InferenceRoundId::new(1)),
             3,
             &[assistant("a2"), user("three")][..]
         ),
@@ -309,7 +310,7 @@ fn a_run_that_compacted_after_an_overflow_rebuilds_every_request_from_its_record
     assert_eq!(
         sent[4].shape(),
         (
-            Some(RoundId::new(2)),
+            Some(InferenceRoundId::new(2)),
             1,
             &[
                 user("Summary of the earlier conversation: s1\n\ntwo"),
@@ -340,7 +341,7 @@ fn a_replacement_that_differs_only_in_meta_adds_nothing_to_the_log() {
     assert_eq!(
         sent[1].shape(),
         (
-            Some(RoundId::new(0)),
+            Some(InferenceRoundId::new(0)),
             1,
             &[assistant("a1"), user("two")][..]
         ),
@@ -369,7 +370,7 @@ fn removing_the_terminal_reply_and_resending_repeats_the_request_it_answered() {
     assert_eq!(sent.len(), 3, "the tool round, its answer, and the resend");
     assert_eq!(
         sent[2].shape(),
-        (Some(RoundId::new(1)), 3, &[][..]),
+        (Some(InferenceRoundId::new(1)), 3, &[][..]),
         "the resend is round 1's request again"
     );
 }

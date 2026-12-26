@@ -7,11 +7,8 @@ use std::sync::Arc;
 
 use harness_runner::recorder::MemoryRecorder;
 use runvil_engine::vfs::{Origin, VfsRef};
-use runvil_engine::{Error, ErrorCode};
-use runvil_plugin::{
-    BoxFuture, Pack, PackId, PackInfo, ToolContext, ToolId, ToolInfo, ToolOutput, VfsError, VfsOp,
-    VfsOutcome,
-};
+use runvil_plugin::{Pack, PackInfo, ToolContext, VfsError, VfsOp, VfsOutcome};
+use runvil_types::{BoxFuture, Error, ErrorCode, PackId, ToolDescriptor, ToolId, ToolOutput};
 use serde_json::{Value, json};
 
 use crate::prepare::{building, report_of, setup_over};
@@ -37,7 +34,7 @@ const CALLS_RECORD: &str = "---\nname: calls-record\ndescription: d\nrunvil: 0\n
 const CONTEXT: (PackInfo, Make) = (PackInfo::new("tests/context"), new_record);
 
 struct Record {
-    tools: Vec<ToolInfo>,
+    tools: Vec<ToolDescriptor>,
 }
 
 #[expect(
@@ -57,7 +54,7 @@ fn new_record(name: &PackId) -> Result<Arc<dyn Pack>, Error> {
 }
 
 impl Pack for Record {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.tools.clone()
     }
 

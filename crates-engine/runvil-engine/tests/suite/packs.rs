@@ -1,6 +1,7 @@
 //! Handing Packs to a run.
 
-use runvil_engine::packs::{PackId, RosterEntry};
+use runvil_engine::packs::RosterEntry;
+use runvil_types::PackId;
 
 use super::prepare::refusal;
 use super::support::{Scenario, TestResult, greeter, prompt};

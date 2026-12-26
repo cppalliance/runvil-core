@@ -4,15 +4,15 @@ use crate::Dialect::Anthropic;
 use crate::replay;
 use crate::translate::{Turn, count, index, string};
 use runvil_types::{
-    Block, BlockKind, Citation, Delta, Error, Executor, InferenceEvent, Role, StopReason, ToolCall,
-    Usage,
+    BlockContent, Error, InferenceStopReason, MessageBlock, MessageRole, StreamDelta, StreamEvent,
+    TextCitation, TokenUsage, ToolCall, ToolExecutor,
 };
 use serde_json::Value;
 
 #[derive(Default, Debug)]
 pub(crate) struct Decoder {
     started: bool,
-    reason: Option<StopReason>,
+    reason: Option<InferenceStopReason>,
     open: Vec<Option<Pending>>,
     tokens: Tokens,
 }
@@ -35,7 +35,7 @@ impl Tokens {
         &mut self,
         data: &Value,
         turn: &mut Turn,
-        events: &mut Vec<InferenceEvent>,
+        events: &mut Vec<StreamEvent>,
     ) -> Result<(), Error> {
         if data.is_null() {
             return Ok(());
@@ -51,34 +51,34 @@ impl Tokens {
             .input
             .saturating_add(self.creation)
             .saturating_add(self.read.unwrap_or_default());
-        let mut usage = Usage::new(prompt, self.output, prompt.saturating_add(self.output));
+        let mut usage = TokenUsage::new(prompt, self.output, prompt.saturating_add(self.output));
         usage.cached_tokens = self.read;
         turn.usage(usage, events);
         Ok(())
     }
 }
 
-fn reason(data: &Value) -> Result<StopReason, Error> {
+fn reason(data: &Value) -> Result<InferenceStopReason, Error> {
     Ok(match string(data, "stop_reason")? {
-        "end_turn" | "stop_sequence" => StopReason::Stop,
-        "tool_use" => StopReason::ToolCalls,
-        "max_tokens" | "model_context_window_exceeded" => StopReason::Length,
-        "refusal" => StopReason::ContentFilter,
+        "end_turn" | "stop_sequence" => InferenceStopReason::Stop,
+        "tool_use" => InferenceStopReason::ToolCalls,
+        "max_tokens" | "model_context_window_exceeded" => InferenceStopReason::Length,
+        "refusal" => InferenceStopReason::ContentFilter,
         other if other.trim().is_empty() => {
             return Err(Error::malformed("empty Anthropic stop reason"));
         }
-        other => StopReason::Unknown(other.into()),
+        other => InferenceStopReason::Unknown(other.into()),
     })
 }
 
-fn citation(value: &Value) -> Result<Citation, Error> {
-    Ok(Citation {
+fn citation(value: &Value) -> Result<TextCitation, Error> {
+    Ok(TextCitation {
         url: string(value, "url")?.into(),
         title: value["title"].as_str().map(str::to_owned),
     })
 }
 
-fn block(data: &Value, streaming: bool) -> Result<Block, Error> {
+fn block(data: &Value, streaming: bool) -> Result<MessageBlock, Error> {
     Ok(match string(data, "type")? {
         "text" => {
             let mut citations = Vec::new();
@@ -87,13 +87,13 @@ fn block(data: &Value, streaming: bool) -> Result<Block, Error> {
                     citations.push(citation(item)?);
                 }
             }
-            Block::new(BlockKind::Text {
+            MessageBlock::new(BlockContent::Text {
                 text: string(data, "text")?.into(),
                 citations,
             })
         }
         "thinking" => {
-            let thinking = Block::new(BlockKind::Reasoning {
+            let thinking = MessageBlock::new(BlockContent::Reasoning {
                 text: Some(string(data, "thinking")?.into()),
             });
             match data.get("signature") {
@@ -111,11 +111,11 @@ fn block(data: &Value, streaming: bool) -> Result<Block, Error> {
             )
             .map_err(|e| Error::malformed(e.message))?;
             let executor = if kind == "server_tool_use" {
-                Executor::Provider
+                ToolExecutor::Provider
             } else {
-                Executor::Client
+                ToolExecutor::Client
             };
-            Block::tool_call(call.with_executor(executor))
+            MessageBlock::tool_call(call.with_executor(executor))
         }
         kind if replay::is_server_result(kind) => {
             replay::opaque(Anthropic, "server_result.v1", data.clone())
@@ -152,7 +152,7 @@ impl Decoder {
         name: Option<&str>,
         data: &Value,
         turn: &mut Turn,
-        events: &mut Vec<InferenceEvent>,
+        events: &mut Vec<StreamEvent>,
     ) -> Result<(), Error> {
         let tag = data["type"].as_str();
         if name.is_some() && tag.is_some() && name != tag {
@@ -181,9 +181,9 @@ impl Decoder {
                     ));
                 }
                 self.started = true;
-                events.push(InferenceEvent::MessageStart {
+                events.push(StreamEvent::MessageStart {
                     index: 0,
-                    role: Role::Assistant,
+                    role: MessageRole::Assistant,
                 });
                 self.tokens.update(&message["usage"], turn, events)?;
             }
@@ -203,14 +203,14 @@ impl Decoder {
                     .and_then(Option::take)
                     .ok_or_else(|| Error::malformed("stop for unopened Anthropic block"))?;
                 if let Some(raw) = pending.arguments
-                    && let BlockKind::ToolCall(call) = &mut turn.blocks[pos].kind
+                    && let BlockContent::ToolCall(call) = &mut turn.blocks[pos].kind
                 {
                     call.arguments = serde_json::from_str(&raw).map_err(|e| {
                         Error::malformed("expected complete Anthropic tool argument object")
                             .with_cause(&e)
                     })?;
                 }
-                events.push(InferenceEvent::BlockEnd { at: index(pos)? });
+                events.push(StreamEvent::BlockEnd { at: index(pos)? });
             }
             "message_delta" if self.reason.is_none() => {
                 if self.open.iter().any(Option::is_some) {
@@ -225,7 +225,7 @@ impl Decoder {
             }
             "message_stop" => {
                 if turn.blocks.iter().any(|block| {
-                    matches!(block.kind, BlockKind::Reasoning { .. }) && block.replay.is_none()
+                    matches!(block.kind, BlockContent::Reasoning { .. }) && block.replay.is_none()
                 }) {
                     return Err(Error::malformed("missing Anthropic thinking signature"));
                 }
@@ -234,7 +234,7 @@ impl Decoder {
                         .take()
                         .ok_or_else(|| Error::malformed("missing Anthropic stop reason"))?,
                 );
-                events.push(InferenceEvent::MessageEnd { index: 0 });
+                events.push(StreamEvent::MessageEnd { index: 0 });
             }
             _ => return Err(Error::malformed("unexpected Anthropic event")),
         }
@@ -246,7 +246,7 @@ impl Decoder {
         pos: usize,
         data: &Value,
         turn: &mut Turn,
-        events: &mut Vec<InferenceEvent>,
+        events: &mut Vec<StreamEvent>,
     ) -> Result<(), Error> {
         let at = index(pos)?;
         let block = turn
@@ -256,35 +256,35 @@ impl Decoder {
         let kind = string(data, "type")?;
         // Signatures may trail the final visible fragment, even after the
         // corresponding block closed. They never generate display events.
-        if kind == "signature_delta" && matches!(block.kind, BlockKind::Reasoning { .. }) {
+        if kind == "signature_delta" && matches!(block.kind, BlockContent::Reasoning { .. }) {
             let sig = string(data, "signature")?;
             if block.replay.is_some() {
                 return Err(Error::malformed("duplicate Anthropic signature"));
             }
             block.replay = Some(replay::signature(Anthropic, sig));
-            return replay::validate(Anthropic, Role::Assistant, block)
+            return replay::validate(Anthropic, MessageRole::Assistant, block)
                 .map_err(|e| Error::malformed(e.message));
         }
         let pending = self.open[pos]
             .as_mut()
             .ok_or_else(|| Error::malformed("delta for closed Anthropic block"))?;
         let (target, piece, reasoning) = match (&mut block.kind, kind) {
-            (BlockKind::Text { text, .. }, "text_delta") => (text, string(data, "text")?, false),
-            (BlockKind::Reasoning { text: Some(text) }, "thinking_delta") => {
+            (BlockContent::Text { text, .. }, "text_delta") => (text, string(data, "text")?, false),
+            (BlockContent::Reasoning { text: Some(text) }, "thinking_delta") => {
                 (text, string(data, "thinking")?, true)
             }
-            (BlockKind::Text { citations, .. }, "citations_delta") => {
+            (BlockContent::Text { citations, .. }, "citations_delta") => {
                 citations.push(citation(&data["citation"])?);
                 return Ok(());
             }
-            (BlockKind::ToolCall(call), "input_json_delta") if call.arguments.is_empty() => {
+            (BlockContent::ToolCall(call), "input_json_delta") if call.arguments.is_empty() => {
                 let fragment = string(data, "partial_json")?;
                 pending
                     .arguments
                     .get_or_insert_with(String::new)
                     .push_str(fragment);
                 if !fragment.is_empty() {
-                    events.push(InferenceEvent::ArgumentDelta {
+                    events.push(StreamEvent::ArgumentDelta {
                         at,
                         fragment: fragment.into(),
                     });
@@ -300,11 +300,11 @@ impl Decoder {
         if !piece.is_empty() {
             target.push_str(piece);
             let piece = if reasoning {
-                Delta::Reasoning(piece.into())
+                StreamDelta::Reasoning(piece.into())
             } else {
-                Delta::Text(piece.into())
+                StreamDelta::Text(piece.into())
             };
-            events.push(InferenceEvent::BlockDelta { at, piece });
+            events.push(StreamEvent::BlockDelta { at, piece });
         }
         Ok(())
     }

@@ -8,13 +8,15 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use harness_client::TokioTimer;
-use runvil::harness::{MemoryRecorder, OfflineBroker, RecordKind, RunId};
-use runvil::packs::PackId;
+use runvil::RunSetup;
+use runvil::harness::{MemoryRecorder, RecordKind, RunId};
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
 use runvil::vfs::{
     MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsOp, VfsOutcome, VfsPath, VfsRef,
 };
-use runvil::{BoxFuture, Error, ErrorCode, RunSetup, ToolId, ToolInfo, ToolOutput};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, OfflineInferenceBroker, PackId, ToolDescriptor, ToolId, ToolOutput,
+};
 use serde_json::{Value, json};
 
 use crate::support::{launch, launch_with};
@@ -46,11 +48,11 @@ const DESK: PackInfo = PackInfo::new("acme/desk").description("Reads the notes o
 
 /// One run's instance of [`DESK`].
 struct Desk {
-    read: ToolInfo,
+    read: ToolDescriptor,
 }
 
 impl Pack for Desk {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![self.read.clone()]
     }
 
@@ -200,7 +202,7 @@ async fn a_hosts_edit_of_a_file_the_run_read_applies_while_the_run_waits_on_its_
     let recorder = Arc::new(MemoryRecorder::new());
     let setup = RunSetup::new(
         recorder.clone(),
-        Arc::new(OfflineBroker),
+        Arc::new(OfflineInferenceBroker),
         Arc::new(TokioTimer),
     )
     .vfs(vfs.clone())
@@ -251,7 +253,7 @@ async fn a_hosts_policy_and_watcher_never_see_a_store_operation() {
     let (vfs, seen) = watched(Shut);
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineBroker),
+        Arc::new(OfflineInferenceBroker),
         Arc::new(TokioTimer),
     )
     .vfs(vfs.clone());

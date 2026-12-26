@@ -1,21 +1,15 @@
-//! A UTC instant in milliseconds, rendered to RFC 3339 over std alone.
-//!
-//! A run's `started_at` is an input the caller passes to `RunParams::new`;
-//! the clock belongs to the Harness.
-//! [`Timestamp`] is the value that crosses that boundary. Its one
-//! rendering, [`to_rfc3339`](Timestamp::to_rfc3339), is what a prompt
-//! reads as `sys.when`; it is written over std so the Engine takes no
-//! clock or calendar dependency, and it agrees byte for byte with the
-//! `time` crate's RFC 3339 rendering of the same instant (the tests hold
-//! it to that).
+//! UTC time with millisecond precision and a standard-library formatter.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// A UTC instant: signed milliseconds since the Unix epoch.
+/// A UTC instant measured in milliseconds since January 1, 1970 at midnight UTC.
 ///
-/// Serializes as that integer. Orders chronologically.
+/// The Harness supplies the run's start time. A prompt reads that same
+/// instant as text in `sys.when`. For example, a count of -1 gives
+/// `1969-12-31T23:59:59.999Z`. Use [`to_rfc3339`](Self::to_rfc3339) for
+/// that text. Timestamps sort in time order and serialize as signed integers.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]
@@ -113,7 +107,6 @@ mod tests {
     use time::format_description::well_known::Rfc3339;
 
     use super::Timestamp;
-    use crate::test_support::assert_wire;
 
     /// The `time` crate's rendering of the same instant: the reference the
     /// std-only formatter must agree with byte for byte.
@@ -176,10 +169,14 @@ mod tests {
 
     #[test]
     fn a_timestamp_is_its_millisecond_count_on_the_wire() {
-        let stamp = Timestamp::from_unix_millis(1_709_210_096_789);
-        assert_eq!(stamp.unix_millis(), 1_709_210_096_789);
-        assert_wire(&stamp, "1709210096789");
-        assert_eq!(stamp.to_string(), stamp.to_rfc3339());
-        assert!(Timestamp::UNIX_EPOCH < stamp);
+        for millis in [i64::MIN, -1, 0, 1_709_210_096_789, i64::MAX] {
+            let stamp = Timestamp::from_unix_millis(millis);
+            assert_eq!(stamp.unix_millis(), millis);
+            let wire = serde_json::to_string(&stamp).unwrap();
+            assert_eq!(wire, millis.to_string());
+            assert_eq!(serde_json::from_str::<Timestamp>(&wire).unwrap(), stamp);
+            assert_eq!(stamp.to_string(), stamp.to_rfc3339());
+            assert_eq!(stamp.cmp(&Timestamp::UNIX_EPOCH), millis.cmp(&0));
+        }
     }
 }

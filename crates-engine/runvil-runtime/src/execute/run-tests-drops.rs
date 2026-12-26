@@ -7,10 +7,7 @@
 //! `tasks.join` waits, and under a run cancel, where the drop wakes no one.
 
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_engine_types::event::ReplyOrigin;
-use runvil_engine_types::ids::RoundId;
-use runvil_engine_types::models::ThinkingMode;
-use runvil_types::InferenceResponse;
+use runvil_types::{InferenceResponse, InferenceRoundId, InferenceRoundOrigin, ThinkingSupport};
 
 use super::*;
 use crate::test_support::scenario::{chat_answer, test_model_with};
@@ -27,7 +24,7 @@ fn bound_run(body: &str, cancel: &CancelHandle) -> StepRig {
 #[track_caller]
 fn bound_sections(sections: &[(&str, &str)], cancel: &CancelHandle) -> StepRig {
     Scenario::sections(sections)
-        .current_model(test_model_with("test-model", 4096, ThinkingMode::Never))
+        .current_model(test_model_with("test-model", 4096, ThinkingSupport::Never))
         .tool(echo_catalog_tool())
         .with_cancel(cancel.clone())
         .into_rig()
@@ -48,7 +45,7 @@ fn a_dropped_chat_or_tool_call_resumes_a_pcall_with_the_canceled_error_and_the_r
     assert!(
         matches!(
             &chat,
-            (EffectRecord::Chat { round, .. }, AnswerRecord::Dropped) if *round == RoundId::new(0)
+            (EffectRecord::Chat { round, .. }, AnswerRecord::Dropped) if *round == InferenceRoundId::new(0)
         ),
         "the record holds the round and its dropped answer: {chat:?}"
     );
@@ -66,7 +63,7 @@ fn a_dropped_chat_or_tool_call_resumes_a_pcall_with_the_canceled_error_and_the_r
     );
     let (id, effect) = only_effect(run.step());
     assert!(
-        matches!(&effect, Effect::Chat { round, .. } if round.id == RoundId::new(1)),
+        matches!(&effect, Effect::Chat { round, .. } if round.id == InferenceRoundId::new(1)),
         "the run went on to its next round: {effect:?}"
     );
     let completion = InferenceResponse::text("m", "kept").expect("a text result is accepted");
@@ -100,7 +97,7 @@ fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_cont
         matches!(
             &effect,
             Effect::Chat { round, .. }
-                if *round == Round { id: RoundId::new(0), origin: ReplyOrigin::Chat }
+                if *round == InferenceRound { id: InferenceRoundId::new(0), origin: InferenceRoundOrigin::Chat }
         ),
         "the loop's first round is a chat round numbered 0: {effect:?}"
     );
@@ -109,7 +106,7 @@ fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_cont
     assert!(
         matches!(
             &records,
-            (EffectRecord::Chat { round, .. }, AnswerRecord::Dropped) if *round == RoundId::new(0)
+            (EffectRecord::Chat { round, .. }, AnswerRecord::Dropped) if *round == InferenceRoundId::new(0)
         ),
         "the record holds the loop round and its dropped answer: {records:?}"
     );
@@ -122,7 +119,7 @@ fn a_dropped_loop_round_resumes_a_pcall_with_the_canceled_error_and_the_run_cont
         matches!(
             &effect,
             Effect::Chat { round, .. }
-                if *round == Round { id: RoundId::new(1), origin: ReplyOrigin::Chat }
+                if *round == InferenceRound { id: InferenceRoundId::new(1), origin: InferenceRoundOrigin::Chat }
         ),
         "the run went on to the next loop's round: {effect:?}"
     );

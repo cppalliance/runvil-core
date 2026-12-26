@@ -1,6 +1,6 @@
 //! The closure check: every path a surface item's rendering names, and
 //! every target of its resolved intra-doc links, must be a facade
-//! re-export, std, core, alloc, or an allowlisted crate.
+//! re-export, a `runvil_types` root item, std, core, alloc, or an allowlisted crate.
 //!
 //! A link may also target a member of a surface item (a method, field,
 //! variant, or associated item), which rustdoc resolves to the member's
@@ -115,7 +115,7 @@ impl Links<'_> {
         );
         let owner = path.split_last().map(|(_, owner)| owner);
         match owner {
-            Some(owner) if member && self.surface.facade_path(krate, owner).is_some() => None,
+            Some(owner) if member && self.surface.public_path(krate, owner).is_some() => None,
             _ => Some(refusal),
         }
     }

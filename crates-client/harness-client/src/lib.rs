@@ -4,14 +4,15 @@
 //! from [`BrokerConfig`] and pass the same `Arc` to ordinary and journaled
 //! runs. Both inherit its choices. [`DirectClient`] is for one model or
 //! explicit provider discovery. Both implement
-//! [`runvil::harness::InferenceBroker`]. Pass the configured client in an
+//! [`runvil_types::InferenceBroker`]. Pass the configured client in an
 //! `Arc` to [`runvil::RunSetup::new`]. Clone the `Arc` to share the same
 //! connection pool and rate limits across runs.
 //!
 //! ```text
 //! use std::sync::Arc;
 //! use harness_client::{Broker, BrokerConfig, TokioTimer};
-//! use runvil::{RunSetup, model::ModelRole};
+//! use runvil::RunSetup;
+//! use runvil_types::ModelRole;
 //!
 //! let config = BrokerConfig::new(endpoints)
 //!     .with_model("gemini/gemini-2.5-pro")
@@ -30,9 +31,10 @@
 //! ```text
 //! use std::num::NonZeroU32;
 //! use std::sync::Arc;
-//! use harness_client::{DirectClient, SecretString, TokioTimer};
+//! use harness_client::{DirectClient, TokioTimer};
 //! use runvil::harness::MemoryRecorder;
-//! use runvil::{Error, Harness, Host, Prompt, RunSetup};
+//! use runvil::{Harness, Host, Prompt, RunSetup};
+//! use runvil_types::{Error, SecretString};
 //!
 //! async fn run(host: Arc<Host>, prompt: Arc<Prompt>, key: SecretString) -> Result<String, Error> {
 //!     let client = DirectClient::from_slug("anthropic/claude-sonnet-4-5", key)?
@@ -48,7 +50,7 @@
 //! choose an exact ID with [`runvil::RunSetup::selected_model`].
 //! An explicit `default` in [`runvil::RunSetup::role_models`] takes precedence.
 //!
-//! The Harness sends each round through [`runvil::harness::InferenceBroker::infer`].
+//! The Harness sends each round through [`runvil_types::InferenceBroker::infer`].
 //! [`runvil::RunSetup::streaming`] gives the Host live text
 //! and reasoning previews. Only the final reply determines which tools run.
 //!
@@ -70,7 +72,7 @@
 //! - Every `InferenceResponse` and `ToolCall` is built through the validating
 //!   constructors in `runvil-types`, so the model-independent reply
 //!   checks run on every decoded turn.
-//! - Credentials stay inside [`SecretString`] and [`WebSearchResource`];
+//! - Credentials stay inside [`runvil_types::SecretString`] and [`WebSearchResource`];
 //!   [`provide_web_search`] serializes the
 //!   `runvil/web-search` entry for Plugins through [`WebSearchResource`]
 //!   without calling `expose_secret` in this crate.
@@ -81,13 +83,13 @@ mod test_support;
 use std::time::Duration;
 
 use runvil::harness::{HostResources, Timer};
-use runvil::{BoxFuture, Error};
 pub use runvil_client::{
     ALL_PROVIDERS, BaseUrl, Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Dialect,
-    DirectClient, Endpoint, ModelSelection, ProviderSpec, RateLimit, SafeSearch, SearchFreshness,
-    SearchRequest, SearchResult, SearchResults, SecretString, WEB_SEARCH_RESOURCE, WebSearchClient,
-    WebSearchResource, provider_by_name, resolve_model_slug,
+    DirectClient, Endpoint, ProviderSpec, RateLimit, SafeSearch, SearchFreshness, SearchRequest,
+    SearchResult, SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource,
+    provider_by_name, resolve_model_slug,
 };
+use runvil_types::{BoxFuture, Error};
 use serde_json::Value;
 
 /// The name of the web search resource among a Host's resources. A Plugin
@@ -104,7 +106,7 @@ const WEB_SEARCH: &str = WEB_SEARCH_RESOURCE;
 /// task that polls the run, so `current` returns at once.
 ///
 /// # Errors
-/// Returns the [`InvalidValue`](runvil::ErrorCode::InvalidValue) error of
+/// Returns the [`InvalidValue`](runvil_types::ErrorCode::InvalidValue) error of
 /// [`HostResources::provide`], with the reason `duplicate_name`, when
 /// `resources` offers `runvil/web-search` already. The error names the
 /// resource and holds no key, and `resources` stays as it was.

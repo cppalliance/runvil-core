@@ -3,9 +3,9 @@
 //! `models.get` and `models.infer(handle, ...)` cases in `handles`.
 
 use runvil_prompt::test_support::{PromptSource, parse_ok};
+use runvil_types::ModelRole;
 
 use crate::test_support::scenario::{Trace, test_model};
-use runvil_engine_types::models::ModelRole;
 
 use super::*;
 
@@ -65,10 +65,10 @@ fn models_use_forwards_binding_inference_options_to_the_model() {
     assert_eq!(selected.model.name(), "small-model");
     assert_eq!(
         selected.options.thinking,
-        Some(runvil_types::Thinking::Disabled)
+        Some(runvil_types::ThinkingRequest::Disabled)
     );
     assert_eq!(
-        selected.options.temperature.map(Temperature::get),
+        selected.options.temperature.map(SamplingTemperature::get),
         Some(0.0)
     );
     assert_eq!(selected.options.max_tokens.map(NonZeroU32::get), Some(256));

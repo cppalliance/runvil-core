@@ -3,9 +3,10 @@ use std::num::NonZeroU32;
 
 use runvil::effect::EffectAnswer;
 use runvil::harness::make_recorder_error;
-use runvil::metrics::CallMetrics;
-use runvil::model::{InferenceResponse, Message, RawExchange, StopReason};
-use runvil::{Error, ErrorCode, ErrorFact, OutputTrust, SourceLoc, ToolOutput};
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceResponse, InferenceStopReason, Message,
+    RawProviderExchange, SourceSpan, ToolOutput, ToolOutputTrust,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -26,7 +27,7 @@ pub(crate) fn of_chat(result: &Result<Box<InferenceResponse>, Error>) -> Result<
     // timings where a subsequent decode could mistake null for missing data.
     if let Ok(response) = &stored
         && let Some(metrics) = &response.metrics
-        && CallMetrics::deserialize(&encoded["Ok"]["metrics"]).map_err(make_recorder_error)?
+        && InferenceMetrics::deserialize(&encoded["Ok"]["metrics"]).map_err(make_recorder_error)?
             != *metrics
     {
         return Err(make_recorder_error(
@@ -81,17 +82,17 @@ pub(crate) fn tool(answer: &Value) -> Result<EffectAnswer, Error> {
 struct StoredResponse {
     model: String,
     output: Vec<Message>,
-    stop_reason: StopReason,
-    metrics: Option<CallMetrics>,
+    stop_reason: InferenceStopReason,
+    metrics: Option<InferenceMetrics>,
     metadata_diagnostics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    raw: Option<RawExchange>,
+    raw: Option<RawProviderExchange>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct StoredOutput {
     text: String,
-    trust: OutputTrust,
+    trust: ToolOutputTrust,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -116,7 +117,7 @@ struct StoredLoc {
 
 impl StoredOutput {
     fn rebuild(self) -> ToolOutput {
-        if self.trust == OutputTrust::Trusted {
+        if self.trust == ToolOutputTrust::Trusted {
             ToolOutput::trusted(self.text)
         } else {
             ToolOutput::untrusted(self.text)
@@ -150,7 +151,7 @@ impl StoredError {
             .ok_or_else(|| make_recorder_error("unknown recorded error code"))?;
         let mut error = Error::new(code, self.message, self.prose);
         if let Some(at) = self.at {
-            let at = SourceLoc::new(
+            let at = SourceSpan::new(
                 at.file,
                 at.start_line,
                 at.start_column,
@@ -212,14 +213,14 @@ fn fact(name: &str) -> Option<ErrorFact> {
 #[cfg(test)]
 mod tests {
     use runvil::effect::EffectAnswer;
-    use runvil::model::{InferenceResponse, RawExchange, ToolCall};
+    use runvil_types::{InferenceResponse, RawProviderExchange, ToolCall};
     use serde_json::json;
 
     use super::{chat, of_chat};
 
     #[test]
     fn chat_answer_round_trips_raw_exchange() {
-        let raw = RawExchange::new(
+        let raw = RawProviderExchange::new(
             json!({ "model": "gpt-5", "messages": [] }),
             json!({ "id": "resp_1" }),
         );
@@ -263,7 +264,7 @@ mod tests {
             *corrupt.pointer_mut(path).unwrap() = value;
             assert_eq!(
                 chat(&corrupt).unwrap_err().code,
-                runvil::ErrorCode::RecorderFailed,
+                runvil_types::ErrorCode::RecorderFailed,
                 "{path}"
             );
         }

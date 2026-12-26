@@ -1,9 +1,9 @@
-//! Public configuration constructors return universal `runvil::Error`, so a
+//! Public configuration constructors return universal `runvil_types::Error`, so a
 //! Host depending only on `runvil` and `harness-client` can propagate
 //! setup errors with `?` without naming `runvil-client`.
 
-use harness_client::{BaseUrl, Dialect, DirectClient, SecretString};
-use runvil::{Error, ErrorCode, ErrorFact};
+use harness_client::{BaseUrl, Dialect, DirectClient};
+use runvil_types::{Error, ErrorCode, ErrorFact, SecretString};
 
 fn build_client(url: &str, key: &str) -> Result<DirectClient, Error> {
     DirectClient::with_endpoint(

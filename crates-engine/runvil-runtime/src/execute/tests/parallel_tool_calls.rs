@@ -10,9 +10,9 @@
 //! by hand, so it sees exactly what each step issued and withdrew, and
 //! answers each section's render with its tools unchanged.
 
-use runvil_engine_types::event::{Event, ReplyOrigin};
+use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::one_section;
-use runvil_types::{InferenceResponse, ToolCall};
+use runvil_types::{InferenceResponse, InferenceRoundOrigin, ToolCall};
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
@@ -102,7 +102,7 @@ fn tool_messages(effect: &Effect) -> Vec<String> {
     };
     messages
         .iter()
-        .filter(|message| message.role() == Role::Tool)
+        .filter(|message| message.role() == MessageRole::Tool)
         .map(|message| message.content().to_owned())
         .collect()
 }
@@ -248,7 +248,7 @@ fn canceling_a_task_parked_on_a_batch_orphans_every_call() {
               return 'child done'\n```\n";
     let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();
     let (rounds, _) = step_past_renders(&mut run);
-    let origin = |wanted: ReplyOrigin| {
+    let origin = |wanted: InferenceRoundOrigin| {
         rounds
             .iter()
             .find_map(|(id, effect)| match effect {
@@ -257,7 +257,10 @@ fn canceling_a_task_parked_on_a_batch_orphans_every_call() {
             })
             .unwrap_or_else(|| panic!("a {wanted:?} round: {rounds:?}"))
     };
-    let (infer, round) = (origin(ReplyOrigin::Infer), origin(ReplyOrigin::Chat));
+    let (infer, round) = (
+        origin(InferenceRoundOrigin::Infer),
+        origin(InferenceRoundOrigin::Chat),
+    );
     run.resume(
         round,
         calls_reply(&[
@@ -272,7 +275,7 @@ fn canceling_a_task_parked_on_a_batch_orphans_every_call() {
     // land on Child's cleared batch instead of in the run's teardown.
     let (linger, effect) = only_effect(run.step());
     assert!(
-        matches!(&effect, Effect::Chat { round, .. } if round.origin == ReplyOrigin::Infer),
+        matches!(&effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Infer),
         "the cancel issues only Main's next round: {effect:?}"
     );
     for (id, _) in &calls {

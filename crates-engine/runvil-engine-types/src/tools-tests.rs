@@ -1,10 +1,9 @@
-//! Tests for `ToolId`, `ToolInfo`, `ToolCatalog`, tool output trust, and
-//! `Error::from_text`.
+//! Tests for the tool catalog and call origins.
 
+use runvil_types::{Error, ErrorCode, ToolCaller, ToolDescriptor, ToolId};
 use serde_json::json;
 
-use super::{ToolCallOrigin, ToolCaller, ToolCatalog, ToolId, ToolInfo};
-use crate::packs::PackId;
+use super::{ToolCallOrigin, ToolCatalog};
 use crate::test_support::{assert_send_sync, assert_wire, round_trip};
 
 fn inspect_id() -> ToolId {
@@ -12,7 +11,7 @@ fn inspect_id() -> ToolId {
 }
 
 /// The fixture tool info: the `inspect` tool as data.
-fn inspect_info() -> ToolInfo {
+fn inspect_info() -> ToolDescriptor {
     inspect_id().into_tool_info(
         "Inspect a fixture.",
         json!({
@@ -25,25 +24,10 @@ fn inspect_info() -> ToolInfo {
 
 /// A catalog fixture tool info under `fixtures/tools/<id_name>`, described
 /// as `id_name`.
-fn catalog_info(id_name: &str) -> ToolInfo {
+fn catalog_info(id_name: &str) -> ToolDescriptor {
     ToolId::parse(&format!("fixtures/tools/{id_name}"))
         .expect("fixture id is valid")
         .into_tool_info(id_name, json!({"type": "object"}))
-}
-
-#[test]
-fn tool_output_has_mandatory_trust() {
-    use super::{OutputTrust, ToolOutput};
-    assert_eq!(ToolOutput::trusted("a").trust(), OutputTrust::Trusted);
-    assert_eq!(ToolOutput::untrusted("b").trust(), OutputTrust::Untrusted);
-    assert_eq!(ToolOutput::trusted("a").text(), "a");
-}
-
-#[test]
-fn output_trust_serializes_as_its_snake_case_name() {
-    use super::OutputTrust;
-    assert_wire(&OutputTrust::Trusted, r#""trusted""#);
-    assert_wire(&OutputTrust::Untrusted, r#""untrusted""#);
 }
 
 #[test]
@@ -56,7 +40,6 @@ fn tool_catalog_is_send_and_sync() {
 
 #[test]
 fn a_tool_error_shows_its_text_as_message_and_prose_and_keeps_a_cause_out_of_the_prose() {
-    use crate::error::{Error, ErrorCode};
     let error = Error::from_text(ErrorCode::ToolBackend, "backend failed");
     assert_eq!(error.code, ErrorCode::ToolBackend);
     assert_eq!(error.message, "backend failed");
@@ -83,7 +66,7 @@ fn an_empty_catalog_builds_and_holds_no_tools() {
 #[test]
 fn a_tool_info_has_the_tools_surface_and_round_trips_through_serde() {
     // The tool info is the tool as data: identity, description, schema,
-    // and the output kind, so a catalog built from `ToolInfo` values holds
+    // and the output kind, so a catalog built from `ToolDescriptor` values holds
     // no implementation and round-trips through serde.
     let info = inspect_info();
     assert_eq!(
@@ -132,7 +115,8 @@ fn tool_info_flags_and_wire_name_round_trip_through_serde() {
         &canonical,
         r#"{"description":"Inspect a fixture.","input_schema":{"properties":{"path":{"type":"string"}},"required":["path"],"type":"object"},"name":"tools/inspect","pack":"fixtures","wire_name":"inspect"}"#,
     );
-    let back: ToolInfo = serde_json::from_value(canonical).expect("the canonical form reads back");
+    let back: ToolDescriptor =
+        serde_json::from_value(canonical).expect("the canonical form reads back");
     assert_eq!(back, info);
     assert_eq!(round_trip(&info), info);
 }
@@ -142,7 +126,7 @@ fn a_script_origin_rejects_a_model_at_construction_and_on_the_wire() {
     let script = ToolCallOrigin::new("Chat", ToolCaller::Script);
     assert_eq!(
         script.with_model("fast").unwrap_err().code,
-        crate::error::ErrorCode::InvalidValue
+        ErrorCode::InvalidValue
     );
     let line = r#"{"section":"Chat","caller":"script","model":"fast"}"#;
     assert!(serde_json::from_str::<ToolCallOrigin>(line).is_err());
@@ -231,95 +215,4 @@ fn catalog_rejects_duplicate_tool_ids() {
         "duplicate tool identity `fixtures/tools/inspect` in the tool catalog",
         "the error must name the duplicated identity"
     );
-
-    let ungrouped = ToolInfo::new("fetch", "Fetch.", json!({ "type": "object" }));
-    assert!(
-        ToolId::from_tool_info(&ungrouped).is_err(),
-        "missing pack must be rejected"
-    );
-    let ungrouped_slash = ToolInfo::new("web/fetch", "Fetch.", json!({ "type": "object" }));
-    assert!(
-        ToolId::from_tool_info(&ungrouped_slash).is_err(),
-        "missing pack must be rejected even when name contains a slash"
-    );
-    let slashed_pack =
-        ToolInfo::new("fetch", "Fetch.", json!({ "type": "object" })).with_pack("acme/web");
-    assert!(
-        ToolId::from_tool_info(&slashed_pack).is_err(),
-        "slashed pack must be rejected"
-    );
-    let deep = ToolId::parse("github/issues/comments/create").expect("valid deep id");
-    let deep_info = deep
-        .clone()
-        .into_tool_info("Comment.", json!({ "type": "object" }));
-    assert_eq!(deep_info.pack(), Some("github"));
-    assert_eq!(deep_info.name(), "issues/comments/create");
-    assert_eq!(
-        ToolId::from_tool_info(&deep_info).expect("round-trips"),
-        deep
-    );
-}
-
-const SEGMENT_COUNT: &str = "invalid tool id: a tool id has two or more segments, its Pack's name first, such as `web/fetch`";
-const EMPTY: &str = "invalid tool id: segments must not be empty";
-const CONTROL: &str = "invalid tool id: segments must not contain a control character";
-const CHARSET: &str =
-    "invalid tool id: segments may contain only lowercase ASCII letters, digits, '-', '_', '.'";
-
-const VALID_TOOL_IDS: &[(&str, &str, &str)] = &[
-    ("web/fetch", "web", "fetch"),
-    ("web/search", "web", "search"),
-    ("user-input/ask", "user-input", "ask"),
-    ("github/issues/create", "github", "create"),
-    ("github/issues/comments/create", "github", "create"),
-    ("1pack/v1_2.tool", "1pack", "v1_2.tool"),
-];
-
-const INVALID_TOOL_IDS: &[(&str, &str)] = &[
-    ("web", SEGMENT_COUNT),
-    ("web_fetch", SEGMENT_COUNT),
-    ("", EMPTY),
-    ("web//fetch", EMPTY),
-    ("/web/fetch", EMPTY),
-    ("web/fetch/", EMPTY),
-    ("we\tb/fetch", CONTROL),
-    ("web/fe\u{7f}tch", CONTROL),
-    ("Web/fetch", CHARSET),
-    ("web/Fetch", CHARSET),
-    ("web@2/fetch", CHARSET),
-    ("web/f\u{e9}tch", CHARSET),
-];
-
-#[test]
-fn valid_tool_ids_parse_expose_pack_and_name_and_round_trip_on_the_wire() {
-    for &(raw, pack, name) in VALID_TOOL_IDS {
-        let id = ToolId::parse(raw).expect("a valid tool id");
-        assert_eq!(id.pack(), PackId::parse(pack).expect("a valid Pack id"));
-        assert_eq!(id.name(), name);
-        assert_eq!(id.to_string(), raw);
-        assert_eq!(
-            raw.parse::<ToolId>().expect("FromStr agrees with parse"),
-            id
-        );
-        assert_wire(&id, &format!("\"{raw}\""));
-    }
-}
-
-#[test]
-fn invalid_tool_ids_are_rejected_by_parse_from_str_and_serde() {
-    for &(raw, expected_message) in INVALID_TOOL_IDS {
-        let error = ToolId::parse(raw).expect_err("the input must be rejected");
-        assert_eq!(error.to_string(), expected_message, "{raw:?}");
-        assert_eq!(
-            raw.parse::<ToolId>()
-                .expect_err("FromStr agrees with parse"),
-            error,
-            "{raw:?}"
-        );
-        let quoted = serde_json::to_string(raw).expect("a string serializes");
-        assert!(
-            serde_json::from_str::<ToolId>(&quoted).is_err(),
-            "{raw:?} must fail serde deserialization"
-        );
-    }
 }

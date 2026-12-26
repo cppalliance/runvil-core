@@ -2,7 +2,7 @@
 //! uncaught run errors, the line a store view's failure is placed on, and
 //! write conflicts from library code.
 
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::ErrorCode;
 use runvil_vfs::VfsOp;
 
 use super::*;

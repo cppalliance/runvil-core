@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_engine_types::packs::PackId;
+use runvil_engine_types::packs::is_reserved;
+use runvil_types::{Error, ErrorCode, ErrorFact, PackId};
 use serde_json::Value;
 
 use crate::{PackDescriptor, PackFactory};
@@ -65,8 +65,8 @@ impl PackRegistry {
     /// - `invalid_fqn` when the FQN is not a `vendor/name` pair of valid
     ///   one-segment names;
     /// - `duplicate_pack` when the registry holds the FQN already;
-    /// - `reserved_pack_id` when the Pack id is
-    ///   [reserved](PackId::is_reserved), such as `adhoc`;
+    /// - `reserved_pack_id` when the Engine reserves the Pack id for
+    ///   its own use, such as `adhoc`;
     /// - `pack_id_taken` when a built-in Pack holds that Pack id, as
     ///   `runvil/user` holds `user`, or when the registry holds a Pack of
     ///   that Pack id under another FQN. The message names the holder.
@@ -138,7 +138,7 @@ impl PackRegistry {
                 fqn,
             ));
         }
-        if id.is_reserved() {
+        if is_reserved(&id) {
             return Err(make_refusal_error(
                 "reserved_pack_id",
                 format!("Pack `{fqn}` cannot take the Pack id {id}, which the Engine reserves"),

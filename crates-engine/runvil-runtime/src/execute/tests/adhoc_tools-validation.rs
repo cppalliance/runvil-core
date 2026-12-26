@@ -3,9 +3,9 @@
 //! invalid-argument retry cap (default 3 retries) across adhoc and catalog
 //! tools.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::one_section;
+use runvil_types::ErrorCode;
 
 use super::super::fixtures::{echo_tool, failing_tool};
 use super::super::models_loop::loop_scenario;

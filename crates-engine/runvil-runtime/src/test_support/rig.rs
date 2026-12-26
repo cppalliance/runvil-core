@@ -13,12 +13,13 @@
 
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::TaskId;
+use runvil_types::InferenceRound;
 
 use super::scenario::{Driving, EffectRecord, Scenario, Trace};
 use super::seeded::Seeded;
 use crate::execute::scheduler::Scheduler;
 use crate::execute::scheduler::test_hooks::TaskState;
-use crate::execute::{Effect, Round, Run};
+use crate::execute::{Effect, Run};
 
 /// What the rig keeps of the effects a run issues, in issue order.
 #[derive(Default)]
@@ -26,7 +27,7 @@ struct Tap {
     /// Every issued effect's record, performed, held, or dropped at issue.
     issued: Vec<EffectRecord>,
     /// The round of every issued `Chat` effect.
-    rounds: Vec<Round>,
+    rounds: Vec<InferenceRound>,
 }
 
 impl Tap {
@@ -189,7 +190,7 @@ impl RigTrace {
     }
 
     /// The round of every `Chat` effect the run issued, in issue order.
-    pub(crate) fn rounds(&self) -> &[Round] {
+    pub(crate) fn rounds(&self) -> &[InferenceRound] {
         &self.tap.rounds
     }
 

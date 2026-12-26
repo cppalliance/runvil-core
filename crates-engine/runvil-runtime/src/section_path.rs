@@ -26,8 +26,9 @@ use std::fmt::Write as _;
 use runvil_lua::{Library, LibraryBlock, LibraryKey, SectionRead, SectionText};
 use runvil_markdown::{Steps, escape_title, split};
 use runvil_prompt::{Block, Prompt, Section, detail};
+use runvil_types::Error;
 
-use crate::{Error, Result, error};
+use crate::{Result, error};
 
 /// Where a sibling slice sits in the prompt tree: the index of each
 /// ancestor section from the top level down to the slice's parent. The

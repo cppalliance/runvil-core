@@ -7,9 +7,8 @@
 
 use std::sync::Arc;
 
-use runvil_engine_types::models::ModelId;
 use runvil_prompt::test_support::{one_section, prompt};
-use runvil_types::{ModelBinding, ModelInvocation, ToolInfo};
+use runvil_types::{ModelBinding, ModelBindingOptions, ModelId, ToolDescriptor};
 
 use super::fixtures::{echo_tool, scoped_tool};
 use super::models_loop::{loop_models, loop_scenario};
@@ -22,13 +21,13 @@ const FIXED: &str = "the section's tool list is fixed at its first models.loop r
 
 /// The loop models plus `creative`, a model whose window is large enough for
 /// a request the 4096-token `default` refuses.
-fn wide_models() -> ModelSet {
+fn wide_models() -> ModelBindings {
     let mut models = loop_models();
     models.push(ModelBinding::new(
         "creative",
         "A model with a wide window",
         ModelId::new("test", "wide-model").expect("the test model id is valid"),
-        ModelInvocation::new(),
+        ModelBindingOptions::new(),
         NonZeroU32::new(131_072).expect("the window is non-zero"),
     ));
     models
@@ -195,8 +194,8 @@ fn dynamic_offers_add_exactly_the_two_discovery_schemas_at_the_end_of_the_list()
             .run();
         scripted.requests().remove(0).tools
     };
-    let bytes = |tools: &[Arc<ToolInfo>]| {
-        let refs: Vec<&ToolInfo> = tools.iter().map(Arc::as_ref).collect();
+    let bytes = |tools: &[Arc<ToolDescriptor>]| {
+        let refs: Vec<&ToolDescriptor> = tools.iter().map(Arc::as_ref).collect();
         serde_json::to_string(&refs).expect("tools serialize")
     };
     let plain = run("");
@@ -250,7 +249,7 @@ fn a_first_round_refused_for_a_missing_model_renders_nothing() {
          models.loop(models.get('strong'))
          return tostring(err)",
     );
-    let mut unset = ModelSet::default();
+    let mut unset = ModelBindings::default();
     unset.push(test_binding(
         "strong",
         "A general model for tests",

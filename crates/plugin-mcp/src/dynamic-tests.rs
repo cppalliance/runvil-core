@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use runvil_plugin::{Pack, PackId};
+use runvil_plugin::Pack;
+use runvil_types::PackId;
 use tokio::runtime::Handle;
 
 use super::Mcp;

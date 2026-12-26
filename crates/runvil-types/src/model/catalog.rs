@@ -11,16 +11,16 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, make_invalid_id_error};
-use crate::request::Temperature;
+use crate::{
+    Error, SamplingTemperature, ThinkingActivation, ThinkingSupport, make_invalid_id_error,
+};
 
-/// The stable identity of one catalogued model.
+/// The server and model name that together identify one model.
 ///
-/// The server namespace distinguishes endpoints that serve the same model name.
-///
-/// Both parts are always non-empty and free of control characters.
-/// The name must contain a non-whitespace character and is stored verbatim.
-/// [`ModelId::new`] rejects any other value.
+/// Use both parts to look up a model in the catalog or send it a request. Two
+/// servers can offer the same name. Both parts must be nonempty and free of
+/// control characters. The name must contain a character other than whitespace.
+/// [`ModelId::new`] keeps the exact spelling.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModelId {
     server: String,
@@ -82,22 +82,16 @@ impl ModelId {
     }
 }
 
-/// Whether a catalogued model can think. `None` in the catalog means unknown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThinkingMode {
-    /// The backend always runs with thinking off.
-    Never,
-    /// The backend always runs with reasoning enabled.
-    Always,
-    /// The client may turn thinking on or off per request.
-    Switchable,
-}
-
-/// What the deployment's [`ModelInfo::context`] counts.
+/// Which tokens count toward the model's context window, the token limit
+/// reported in [`ModelDescriptor::context`].
+///
+/// With `Shared` (the default), input and output share that limit. With
+/// `Independent`, the window limits only input and output has its own limit.
+/// Use [`ModelDescriptor::input_limit`] to see how much input fits after
+/// allowing for the reply and any separate input limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ContextKind {
+pub enum ContextWindowLayout {
     /// Input and generation share a window. The conservative default.
     #[default]
     Shared,
@@ -105,10 +99,17 @@ pub enum ContextKind {
     Independent,
 }
 
-/// Deployment rules for sampling or tool calls.
+/// Whether a server accepts an explicit temperature or the use of tools.
+///
+/// The catalog reports each separately in [`ModelControls`]. For
+/// `WithoutThinking`, Runvil accepts the setting only with reasoning off.
+/// You can turn reasoning off explicitly on a switchable model. You can
+/// also omit the switch if the catalog says reasoning is always off or
+/// off by default. `Unknown` lets the request proceed, but the server may
+/// still reject it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ControlSupport {
+pub enum ModelControlSupport {
     /// Keep ordinary calls working when discovery omits this fact.
     #[default]
     Unknown,
@@ -120,26 +121,12 @@ pub enum ControlSupport {
     Unsupported,
 }
 
-/// Controls required to turn thinking on. A supplied native budget takes
-/// precedence; a supplied level replaces only a default effort.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThinkingOn {
-    /// Use the switch, preferring adaptive mode where available.
-    #[default]
-    Enabled,
-    /// The route requires the advertised active default effort to enable thinking.
-    DefaultEffort,
-    /// The route requires this explicit native budget to enable thinking.
-    Budget(NonZeroU32),
-}
-
-/// Additional per-deployment facts, separate from the caller's choices.
+/// Rules and defaults for a model on a particular server.
 ///
-/// Supply these with [`ModelInfo::with_controls`]. List only active levels in
-/// [`ModelInfo::effort_levels`], ordered from least to most effort. Advertise
-/// the switch separately in [`ModelInfo::thinking`]. Omitted controls never
-/// imply support for new reasoning settings.
+/// Supply these facts with [`ModelDescriptor::with_controls`] so Runvil can
+/// check requests. A supported setting is one the caller may choose. A default
+/// describes what happens when the caller omits it. For example, a model may
+/// let you turn reasoning on but normally run with it off.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -148,7 +135,7 @@ pub enum ThinkingOn {
 #[serde(default, deny_unknown_fields)]
 pub struct ModelControls {
     /// How input and output share the window.
-    pub context_kind: ContextKind,
+    pub context_kind: ContextWindowLayout,
     /// Additional input-only cap, applied after subtracting any reply reserve.
     pub max_input: Option<NonZeroU32>,
     /// Output cap the transport must send if the caller omits one.
@@ -158,11 +145,11 @@ pub struct ModelControls {
     /// Used to check conflicts, not to inject a request setting.
     pub default_thinking: Option<bool>,
     /// The caller verified both settings of this deployment's boolean chat
-    /// template switch. Requires [`ThinkingMode::Switchable`]. A model name or
+    /// template switch. Requires [`ThinkingSupport::Switchable`]. A model name or
     /// a reported thinking mode alone cannot establish this fact.
     pub verified_template_switch: bool,
     /// Rule for enabling thinking without an explicit native budget.
-    pub thinking_on: ThinkingOn,
+    pub thinking_on: ThinkingActivation,
     /// Inclusive native reasoning-token bounds, both positive.
     pub budget_range: Option<RangeInclusive<NonZeroU32>>,
     /// A budget must leave at least one token inside the generation cap.
@@ -172,17 +159,21 @@ pub struct ModelControls {
     /// Effort controls response work independently when thinking is off.
     pub effort_when_off: bool,
     /// Restrictions on an explicit sampling temperature.
-    pub temperature: ControlSupport,
+    pub temperature: ModelControlSupport,
     /// Inclusive upper bound in addition to the portable range of 0 through 2.
-    pub max_temperature: Option<Temperature>,
+    pub max_temperature: Option<SamplingTemperature>,
     /// Restrictions on offering tools or continuing a tool exchange.
-    pub tools: ControlSupport,
+    pub tools: ModelControlSupport,
 }
 
-/// The workload a catalogued model serves.
+/// The kind of work a model does, such as chat or speech synthesis.
+///
+/// Use the catalog's [`ModelDescriptor::kind`] to find models for the task. For
+/// example, a transcription model turns speech into text, while a speech model
+/// turns text into audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ModelKind {
+pub enum ModelWorkload {
     /// Chat completions (`POST /v1/chat/completions`).
     Chat,
     /// Text embeddings (`POST /v1/embeddings`).
@@ -199,93 +190,52 @@ pub enum ModelKind {
     Video,
 }
 
-impl ModelKind {
+impl ModelWorkload {
     /// Every model kind, in declaration order.
-    pub const ALL: [ModelKind; 7] = [
-        ModelKind::Chat,
-        ModelKind::Embedding,
-        ModelKind::Classifier,
-        ModelKind::Speech,
-        ModelKind::Transcription,
-        ModelKind::Image,
-        ModelKind::Video,
+    pub const ALL: [ModelWorkload; 7] = [
+        ModelWorkload::Chat,
+        ModelWorkload::Embedding,
+        ModelWorkload::Classifier,
+        ModelWorkload::Speech,
+        ModelWorkload::Transcription,
+        ModelWorkload::Image,
+        ModelWorkload::Video,
     ];
 
     /// Returns the lowercase wire name for this workload kind.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            ModelKind::Chat => "chat",
-            ModelKind::Embedding => "embedding",
-            ModelKind::Classifier => "classifier",
-            ModelKind::Speech => "speech",
-            ModelKind::Transcription => "transcription",
-            ModelKind::Image => "image",
-            ModelKind::Video => "video",
+            ModelWorkload::Chat => "chat",
+            ModelWorkload::Embedding => "embedding",
+            ModelWorkload::Classifier => "classifier",
+            ModelWorkload::Speech => "speech",
+            ModelWorkload::Transcription => "transcription",
+            ModelWorkload::Image => "image",
+            ModelWorkload::Video => "video",
         }
     }
 }
 
-impl fmt::Display for ModelKind {
+impl fmt::Display for ModelWorkload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-/// One of the five fixed model tiers a prompt can ask for.
+/// What the catalog reports about one model on one server.
 ///
-/// Each role is a tier the caller maps to a model. A role with no model of its
-/// own uses the model mapped to [`ModelRole::Default`]. The names are
-/// lowercase on the wire, and [`ModelRole::ALL`] lists them in a fixed order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ModelRole {
-    /// The model every other role falls back to.
-    Default,
-    /// The most capable tier, for hard reasoning.
-    Strong,
-    /// A compact tier, for light work.
-    Small,
-    /// The lowest-latency tier.
-    Fast,
-    /// The tier for open-ended writing.
-    Creative,
-}
-
-impl ModelRole {
-    /// Every role, in declaration order.
-    pub const ALL: [ModelRole; 5] = [
-        ModelRole::Default,
-        ModelRole::Strong,
-        ModelRole::Small,
-        ModelRole::Fast,
-        ModelRole::Creative,
-    ];
-
-    /// Returns the role's lowercase name, the text a prompt writes.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ModelRole::Default => "default",
-            ModelRole::Strong => "strong",
-            ModelRole::Small => "small",
-            ModelRole::Fast => "fast",
-            ModelRole::Creative => "creative",
-        }
-    }
-}
-
-/// Describes one catalogued model.
-///
-/// It holds the model's identity, workload kind, description, context
-/// window, thinking mode, provider id, and the capability metadata the
-/// catalog advertises.
+/// Check the kind of work it does, the number of tokens it can handle, and the
+/// settings it accepts before choosing it. Pass this entry to
+/// [`InferenceRequest::resolve_for`](crate::InferenceRequest::resolve_for) to
+/// check a request against those limits. An optional field set to `None` means
+/// the catalog did not supply that fact.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelInfo {
+pub struct ModelDescriptor {
     /// The model's stable identity.
     pub id: ModelId,
     /// The workload the model serves, when the server reports one.
-    pub kind: Option<ModelKind>,
+    pub kind: Option<ModelWorkload>,
     /// Prose describing the model.
     pub description: String,
     /// The model's context window in tokens, when the server reports one.
@@ -293,7 +243,7 @@ pub struct ModelInfo {
     /// Deployment limits and control combinations.
     pub controls: ModelControls,
     /// Whether the model can emit thinking tokens, when the server reports it.
-    pub thinking: Option<ThinkingMode>,
+    pub thinking: Option<ThinkingSupport>,
     /// The provider id the catalog names for the model, when present.
     pub provider: Option<String>,
     /// The maximum output tokens the model can emit per completion, when
@@ -301,7 +251,7 @@ pub struct ModelInfo {
     pub max_output: Option<NonZeroU32>,
     /// The sampling temperature applied when a request omits one, when the
     /// server reports one.
-    pub default_temperature: Option<Temperature>,
+    pub default_temperature: Option<SamplingTemperature>,
     /// Whether the model accepts image inputs.
     pub images: bool,
     /// Whether the model can emit parallel tool calls.
@@ -317,17 +267,17 @@ pub struct ModelInfo {
     pub voices: Vec<String>,
 }
 
-impl ModelInfo {
-    /// Builds a `ModelInfo` from its identity and core catalog fields, with
+impl ModelDescriptor {
+    /// Builds a `ModelDescriptor` from its identity and core catalog fields, with
     /// optional capability fields set to their defaults.
     #[must_use]
     pub fn new(
         id: ModelId,
         description: impl Into<String>,
         context: impl Into<Option<NonZeroU32>>,
-        thinking: impl Into<Option<ThinkingMode>>,
-    ) -> ModelInfo {
-        ModelInfo {
+        thinking: impl Into<Option<ThinkingSupport>>,
+    ) -> ModelDescriptor {
+        ModelDescriptor {
             id,
             kind: None,
             description: description.into(),
@@ -361,7 +311,7 @@ impl ModelInfo {
     /// Independent windows charge generation separately.
     #[must_use]
     pub fn output_reserve(&self, max_tokens: Option<NonZeroU32>) -> u32 {
-        if self.controls.context_kind == ContextKind::Independent {
+        if self.controls.context_kind == ContextWindowLayout::Independent {
             return 0;
         }
         if let Some(cap) = max_tokens.or(self.controls.default_max_tokens) {
@@ -394,7 +344,7 @@ impl ModelInfo {
 
     /// Sets the workload kind the catalog names for this model.
     #[must_use]
-    pub fn with_kind(mut self, kind: impl Into<Option<ModelKind>>) -> Self {
+    pub fn with_kind(mut self, kind: impl Into<Option<ModelWorkload>>) -> Self {
         self.kind = kind.into();
         self
     }
@@ -417,7 +367,7 @@ impl ModelInfo {
     #[must_use]
     pub fn with_default_temperature(
         mut self,
-        default_temperature: impl Into<Option<Temperature>>,
+        default_temperature: impl Into<Option<SamplingTemperature>>,
     ) -> Self {
         self.default_temperature = default_temperature.into();
         self
@@ -473,7 +423,7 @@ impl ModelInfo {
 
     /// Returns the workload kind, when the catalog names one.
     #[must_use]
-    pub fn kind(&self) -> Option<ModelKind> {
+    pub fn kind(&self) -> Option<ModelWorkload> {
         self.kind
     }
 
@@ -491,7 +441,7 @@ impl ModelInfo {
 
     /// Returns the thinking capability, when known.
     #[must_use]
-    pub fn thinking(&self) -> Option<ThinkingMode> {
+    pub fn thinking(&self) -> Option<ThinkingSupport> {
         self.thinking
     }
 
@@ -509,7 +459,7 @@ impl ModelInfo {
 
     /// Returns the default sampling temperature, when known.
     #[must_use]
-    pub fn default_temperature(&self) -> Option<Temperature> {
+    pub fn default_temperature(&self) -> Option<SamplingTemperature> {
         self.default_temperature
     }
 
@@ -552,27 +502,29 @@ impl ModelInfo {
     }
 }
 
-/// A list of available models, each with a distinct identity.
+/// The models a broker makes available, in the order it lists them.
 ///
-/// [`ModelCatalog::new`] rejects a repeated `ModelId`, and
-/// [`ModelCatalog::empty`] returns an empty catalog.
+/// Build the catalog from one [`ModelDescriptor`] per model. Each [`ModelId`]
+/// must be unique. Use [`Self::get`] to look up a selection. If the caller
+/// leaves the default model unspecified, the Harness uses the first entry when
+/// available.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelCatalog {
-    models: Vec<ModelInfo>,
+    models: Vec<ModelDescriptor>,
 }
 
 impl ModelCatalog {
-    /// Builds a catalog from `ModelInfo` values, keeping the order they are
+    /// Builds a catalog from `ModelDescriptor` values, keeping the order they are
     /// given in.
     ///
     /// # Errors
     /// Returns an [`InvalidValue`](crate::ErrorCode::InvalidValue) error when two
-    /// `ModelInfo` values share one stable [`ModelId`], so each identity in
+    /// `ModelDescriptor` values share one stable [`ModelId`], so each identity in
     /// the catalog names exactly one model info.
     pub fn new(
-        models: impl IntoIterator<Item = ModelInfo>,
+        models: impl IntoIterator<Item = ModelDescriptor>,
     ) -> std::result::Result<ModelCatalog, Error> {
-        let models: Vec<ModelInfo> = models.into_iter().collect();
+        let models: Vec<ModelDescriptor> = models.into_iter().collect();
         let mut seen = HashSet::with_capacity(models.len());
         for model in &models {
             if !seen.insert(model.id()) {
@@ -594,13 +546,13 @@ impl ModelCatalog {
 
     /// Returns every model info.
     #[must_use]
-    pub fn models(&self) -> &[ModelInfo] {
+    pub fn models(&self) -> &[ModelDescriptor] {
         &self.models
     }
 
     /// Looks up a model info by stable identity.
     #[must_use]
-    pub fn get(&self, id: &ModelId) -> Option<&ModelInfo> {
+    pub fn get(&self, id: &ModelId) -> Option<&ModelDescriptor> {
         self.models.iter().find(|model| model.id() == id)
     }
 
@@ -613,8 +565,6 @@ impl ModelCatalog {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
 
     #[test]
@@ -665,24 +615,17 @@ mod tests {
     }
 
     #[test]
-    fn a_thinking_mode_deserializes_from_its_lowercase_wire_form() {
-        let mode: ThinkingMode =
-            serde_json::from_str("\"switchable\"").expect("a thinking mode deserializes");
-        assert_eq!(mode, ThinkingMode::Switchable);
-    }
-
-    #[test]
     fn a_model_info_keeps_its_context_window_and_thinking_mode() {
         let context = NonZeroU32::new(131_072).expect("test context window is non-zero");
         let max_output = NonZeroU32::new(16_384).expect("test max output is non-zero");
-        let temp = Temperature::new(0.7).expect("test temperature is valid");
-        let model = ModelInfo::new(
+        let temp = SamplingTemperature::new(0.7).expect("test temperature is valid");
+        let model = ModelDescriptor::new(
             ModelId::new("test", "analyst").expect("test model alias is valid"),
             "A careful analysis model",
             context,
-            ThinkingMode::Switchable,
+            ThinkingSupport::Switchable,
         )
-        .with_kind(ModelKind::Chat)
+        .with_kind(ModelWorkload::Chat)
         .with_provider("acme")
         .with_max_output(max_output)
         .with_default_temperature(temp)
@@ -692,10 +635,10 @@ mod tests {
         .with_default_effort("low")
         .with_adaptive_thinking(true)
         .with_voices(vec!["alloy".to_owned()]);
-        assert_eq!(model.kind(), Some(ModelKind::Chat));
+        assert_eq!(model.kind(), Some(ModelWorkload::Chat));
         assert_eq!(model.description(), "A careful analysis model");
         assert_eq!(model.context(), Some(context));
-        assert_eq!(model.thinking(), Some(ThinkingMode::Switchable));
+        assert_eq!(model.thinking(), Some(ThinkingSupport::Switchable));
         assert_eq!(model.provider(), Some("acme"));
         assert_eq!(model.max_output(), Some(max_output));
         assert_eq!(model.default_temperature(), Some(temp));
@@ -706,7 +649,7 @@ mod tests {
         assert!(model.adaptive_thinking());
         assert_eq!(model.voices(), ["alloy"]);
 
-        let unannotated = ModelInfo::new(
+        let unannotated = ModelDescriptor::new(
             ModelId::new("test", "stock").expect("test model alias is valid"),
             "",
             None,
@@ -729,22 +672,22 @@ mod tests {
     #[test]
     fn model_kind_all_lists_every_variant_and_round_trips_through_serde() {
         assert_eq!(
-            ModelKind::ALL,
+            ModelWorkload::ALL,
             [
-                ModelKind::Chat,
-                ModelKind::Embedding,
-                ModelKind::Classifier,
-                ModelKind::Speech,
-                ModelKind::Transcription,
-                ModelKind::Image,
-                ModelKind::Video,
+                ModelWorkload::Chat,
+                ModelWorkload::Embedding,
+                ModelWorkload::Classifier,
+                ModelWorkload::Speech,
+                ModelWorkload::Transcription,
+                ModelWorkload::Image,
+                ModelWorkload::Video,
             ]
         );
-        for kind in ModelKind::ALL {
+        for kind in ModelWorkload::ALL {
             let wire = serde_json::to_string(&kind).expect("model kind serializes");
             assert_eq!(wire, format!("\"{}\"", kind.as_str()));
             assert_eq!(kind.to_string(), kind.as_str());
-            let back: ModelKind = serde_json::from_str(&wire).expect("model kind deserializes");
+            let back: ModelWorkload = serde_json::from_str(&wire).expect("model kind deserializes");
             assert_eq!(back, kind);
         }
     }
@@ -753,11 +696,11 @@ mod tests {
     fn a_model_catalog_contains_each_model_info_it_was_built_from() {
         let ctx = NonZeroU32::new(8_192).expect("test context window is non-zero");
         let id = ModelId::new("test", "small").expect("test model alias is valid");
-        let catalog = ModelCatalog::new([ModelInfo::new(
+        let catalog = ModelCatalog::new([ModelDescriptor::new(
             id.clone(),
             "A tiny model",
             ctx,
-            ThinkingMode::Never,
+            ThinkingSupport::Never,
         )])
         .expect("a catalog with one model info builds");
         assert!(catalog.contains(&id));
@@ -771,11 +714,11 @@ mod tests {
     fn model_catalog_rejects_duplicate_ids() {
         let ctx = NonZeroU32::new(8_192).expect("test context window is non-zero");
         let info = |name: &str| {
-            ModelInfo::new(
+            ModelDescriptor::new(
                 ModelId::new("test", name).expect("test model alias is valid"),
                 "d",
                 ctx,
-                ThinkingMode::Never,
+                ThinkingSupport::Never,
             )
         };
         let err = ModelCatalog::new([info("dup"), info("dup")])
@@ -788,73 +731,16 @@ mod tests {
     }
 
     #[test]
-    fn each_model_role_name_deserializes_to_its_variant() {
-        let cases = [
-            ("default", ModelRole::Default),
-            ("strong", ModelRole::Strong),
-            ("small", ModelRole::Small),
-            ("fast", ModelRole::Fast),
-            ("creative", ModelRole::Creative),
-        ];
-        for (name, expected) in cases {
-            let role: ModelRole = serde_json::from_str(&format!("\"{name}\""))
-                .expect("a model role name deserializes");
-            assert_eq!(role, expected, "model_role name {name}");
-        }
-    }
-
-    #[test]
-    fn model_role_all_lists_the_five_roles_in_order_and_round_trips_through_as_str() {
-        assert_eq!(
-            ModelRole::ALL,
-            [
-                ModelRole::Default,
-                ModelRole::Strong,
-                ModelRole::Small,
-                ModelRole::Fast,
-                ModelRole::Creative,
-            ]
-        );
-        for role in ModelRole::ALL {
-            let back: ModelRole = serde_json::from_str(&format!("\"{}\"", role.as_str()))
-                .expect("a model_role as_str text deserializes");
-            assert_eq!(back, role);
-        }
-    }
-
-    #[test]
-    fn an_unknown_model_role_name_fails_and_the_error_names_all_five_roles() {
-        let err = serde_json::from_str::<ModelRole>("\"reviewer\"")
-            .expect_err("an unknown model_role name must be rejected")
-            .to_string();
-        for name in ["default", "strong", "small", "fast", "creative"] {
-            assert!(err.contains(name), "model_role error {err:?} omits {name}");
-        }
-    }
-
-    #[test]
-    fn a_model_role_works_as_a_btree_map_key_ordered_like_all() {
-        let map: BTreeMap<ModelRole, usize> = ModelRole::ALL
-            .iter()
-            .rev()
-            .enumerate()
-            .map(|(index, role)| (*role, index))
-            .collect();
-        let keys: Vec<ModelRole> = map.keys().copied().collect();
-        assert_eq!(keys, ModelRole::ALL, "model_role keys follow the ALL order");
-    }
-
-    #[test]
     fn large_model_catalog_constructs_and_catches_trailing_duplicate() {
         let count = 25_000_usize;
         let ctx = NonZeroU32::new(4096).expect("non-zero");
-        let models: Vec<ModelInfo> = (0..count)
+        let models: Vec<ModelDescriptor> = (0..count)
             .map(|i| {
-                ModelInfo::new(
+                ModelDescriptor::new(
                     ModelId::new("test", format!("model-{i:06}")).expect("valid id"),
                     "d",
                     ctx,
-                    ThinkingMode::Never,
+                    ThinkingSupport::Never,
                 )
             })
             .collect();
@@ -862,11 +748,11 @@ mod tests {
         assert_eq!(catalog.models().len(), count);
 
         let mut dup = models;
-        dup.push(ModelInfo::new(
+        dup.push(ModelDescriptor::new(
             ModelId::new("test", "model-000000").expect("valid id"),
             "d",
             ctx,
-            ThinkingMode::Never,
+            ThinkingSupport::Never,
         ));
         let err = ModelCatalog::new(dup).expect_err("duplicate must fail");
         assert!(err.to_string().contains("test/model-000000"), "{err}");

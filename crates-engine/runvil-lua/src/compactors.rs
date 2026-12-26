@@ -19,8 +19,9 @@ use std::io;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use runvil_engine_types::metrics::Usage;
-use runvil_types::{BlockKind, Message, ModelBinding, ModelInfo, ResultPart, Role};
+use runvil_types::{
+    BlockContent, Message, MessageRole, ModelBinding, ModelDescriptor, TokenUsage, ToolReplyPart,
+};
 use serde_json::json;
 
 #[cfg(test)]
@@ -144,9 +145,9 @@ pub(crate) fn exhaustion_detail(reason: &str) -> &str {
 }
 
 /// The reply reserve for this deployment, estimated only when the provider
-/// chooses the output cap. Use [`ModelInfo::input_limit`] for the precheck.
+/// chooses the output cap. Use [`ModelDescriptor::input_limit`] for the precheck.
 #[must_use]
-pub fn output_reserve(info: &ModelInfo, max_tokens: Option<NonZeroU32>) -> u32 {
+pub fn output_reserve(info: &ModelDescriptor, max_tokens: Option<NonZeroU32>) -> u32 {
     info.output_reserve(max_tokens)
 }
 
@@ -234,11 +235,11 @@ impl UsageAnchor {
     /// Anchors on `sent`, every original output item, and the `usage` the provider
     /// reported for that round.
     #[must_use]
-    pub fn new(mut sent: Vec<Message>, reply: &[Message], usage: &Usage) -> UsageAnchor {
+    pub fn new(mut sent: Vec<Message>, reply: &[Message], usage: &TokenUsage) -> UsageAnchor {
         let replayed_reasoning = reply
             .iter()
             .flat_map(|item| &item.blocks)
-            .any(|block| matches!(block.kind, BlockKind::Reasoning { .. }));
+            .any(|block| matches!(block.kind, BlockContent::Reasoning { .. }));
         let mut completion = u64::from(usage.completion_tokens);
         if !replayed_reasoning {
             completion = completion.saturating_sub(u64::from(usage.reasoning_tokens.unwrap_or(0)));
@@ -316,7 +317,7 @@ pub fn context_admission(
     }
 }
 
-/// Check projected messages against [`ModelInfo::input_limit`], which
+/// Check projected messages against [`ModelDescriptor::input_limit`], which
 /// already accounts for the reply. An exact fit passes.
 ///
 /// # Errors
@@ -404,20 +405,22 @@ fn message_chars(message: &Message) -> u64 {
             let _ = serde_json::to_writer(&mut counter, data);
         }
         match &block.kind {
-            BlockKind::Text { text, .. }
-            | BlockKind::Refusal { text }
-            | BlockKind::Reasoning { text: Some(text) } => counter.0 += text.len() as u64,
-            BlockKind::ToolResult(result) => {
+            BlockContent::Text { text, .. }
+            | BlockContent::Refusal { text }
+            | BlockContent::Reasoning { text: Some(text) } => counter.0 += text.len() as u64,
+            BlockContent::ToolReply(result) => {
                 for part in &result.content {
-                    if let ResultPart::Text { text } = part {
+                    if let ToolReplyPart::Text { text } = part {
                         counter.0 += text.len() as u64;
                     }
                 }
             }
-            BlockKind::ToolCall(_) | BlockKind::Opaque(_) => {
+            BlockContent::ToolCall(_) | BlockContent::Opaque(_) => {
                 let _ = serde_json::to_writer(&mut counter, &block.kind);
             }
-            BlockKind::Reasoning { text: None } | BlockKind::Image(_) | BlockKind::Document(_) => {}
+            BlockContent::Reasoning { text: None }
+            | BlockContent::Image(_)
+            | BlockContent::Document(_) => {}
         }
     }
     counter.0
@@ -471,7 +474,7 @@ pub(crate) struct SummaryPlan {
     pub(crate) prompt: String,
     /// Estimated token weight of the records summarized by this plan.
     pub(crate) summarizable_tokens: u64,
-    /// Leading `Role::System` records kept at the start of the list.
+    /// Leading `MessageRole::System` records kept at the start of the list.
     leading_system: Vec<Arc<MessageRecord>>,
     /// Records in the compaction window marked `meta.compact = "pin"`,
     /// preserved in order immediately after the summary record.
@@ -504,7 +507,7 @@ impl SummaryPlan {
             Vec::with_capacity(self.leading_system.len() + 1 + self.pinned.len() + self.tail.len());
         out.extend(self.leading_system);
         out.push(Arc::new(MessageRecord {
-            role: Role::User,
+            role: MessageRole::User,
             content: MessageContent::Text(format!("{SUMMARY_RECORD_PREFIX}{summary}")),
             tool_calls: Vec::new(),
             tool_call_id: None,

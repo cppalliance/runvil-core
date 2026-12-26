@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use runvil_engine_types::error::Error;
+use runvil_types::Error;
 use serde_json::Value as Json;
 
 use super::*;

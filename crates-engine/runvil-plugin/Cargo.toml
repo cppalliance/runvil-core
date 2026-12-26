@@ -6,9 +6,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# Every crate that defines a re-exported item, so a Plugin crate depends on
-# this one crate for the whole contract.
+# Rust Plugins use this crate for the Plugin contract and runvil-types
+# for the shared arguments and return values.
 [dependencies]
+runvil-types.workspace = true
 runvil-lua.workspace = true
 runvil-engine-types.workspace = true
 runvil-vfs.workspace = true

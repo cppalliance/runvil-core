@@ -5,7 +5,8 @@ use std::num::NonZeroU32;
 use std::ptr;
 use std::sync::Arc;
 
-use runvil_plugin::{ModelId, ModelInfo, Pack, PackId, PackRegistry, RenderContext, ThinkingMode};
+use runvil_plugin::{Pack, PackRegistry, RenderContext};
+use runvil_types::{ModelDescriptor, ModelId, PackId, ThinkingSupport};
 
 use crate::fakes::*;
 use crate::{HostResources, PluginReport, RunHandle, insert_plugin};
@@ -270,11 +271,11 @@ fn rendering_with_run_pointers_leaves_generic_help_unchanged() {
     let host = plugin.attach().expect("Host");
     let run = host.begin_run(HostResources::new()).expect("run");
     let pack = run.new_pack(FAKE_PACK).expect("Pack");
-    let model = ModelInfo::new(
+    let model = ModelDescriptor::new(
         ModelId::new("test", "small").expect("valid model id"),
         "Small model",
         NonZeroU32::new(4096).expect("positive context window"),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     );
     let rendered =
         block_on(pack.render(RenderContext::new("0.1", &model), pack.tools())).expect("render");

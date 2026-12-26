@@ -15,12 +15,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runvil_engine_types::ids::TaskId;
-use runvil_types::ModelBinding;
+use runvil_types::{Error, ModelBinding};
 use runvil_vfs::VfsOp;
 
 use super::NonEmpty;
 use super::record::ToolCallRecord;
-use crate::error::Error;
 use crate::messages::MessageList;
 use crate::section::LibraryKey;
 

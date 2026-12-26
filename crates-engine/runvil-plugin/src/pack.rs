@@ -5,10 +5,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use runvil_engine_types::error::Error;
-use runvil_engine_types::future::BoxFuture;
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::{ToolInfo, ToolOutput};
+use runvil_types::{BoxFuture, Error, PackId, ToolDescriptor, ToolOutput};
 
 use crate::{NativePrelude, RenderContext, ToolContext};
 
@@ -17,13 +14,13 @@ use crate::{NativePrelude, RenderContext, ToolContext};
 #[derive(Debug, Clone, Copy)]
 pub struct ReplayCall<'a> {
     /// Canonical catalog identity, independent of a model-facing alias.
-    pub tool: &'a crate::ToolId,
+    pub tool: &'a runvil_types::ToolId,
     /// The arguments that matched the recorded request.
     pub args: &'a serde_json::Value,
     /// The original script or model caller and section entry.
     pub origin: &'a crate::ToolCallOrigin,
     /// Model that requested the call, absent for a script.
-    pub model: Option<&'a crate::ModelInfo>,
+    pub model: Option<&'a runvil_types::ModelDescriptor>,
     /// Saved output or failure. A dropped call has no result.
     pub result: Option<&'a Result<ToolOutput, Error>>,
 }
@@ -55,7 +52,7 @@ pub trait Pack: Send + Sync {
     /// - `tools` must not panic. The Harness catches the panic at the
     ///   run's snapshot, logs it, and treats the Pack as unavailable to
     ///   that run.
-    fn tools(&self) -> Vec<ToolInfo>;
+    fn tools(&self) -> Vec<ToolDescriptor>;
 
     /// Public details needed to restore this catalog without discovery.
     fn catalog_metadata(&self) -> serde_json::Value {
@@ -102,7 +99,7 @@ pub trait Pack: Send + Sync {
     /// Refusal stops reconstruction. Opting in requires an implementation.
     fn observe_replay(&self, call: ReplayCall<'_>) -> Result<(), Error> {
         Err(Error::from_text(
-            crate::ErrorCode::ToolOther,
+            runvil_types::ErrorCode::ToolOther,
             format!("tool {} opted into replay without an observer", call.tool),
         ))
     }
@@ -179,8 +176,8 @@ pub trait Pack: Send + Sync {
     fn render<'a>(
         &'a self,
         _cx: RenderContext<'a>,
-        offered: Vec<ToolInfo>,
-    ) -> BoxFuture<'a, Result<Vec<ToolInfo>, Error>> {
+        offered: Vec<ToolDescriptor>,
+    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
         Box::pin(async move { Ok(offered) })
     }
 
@@ -217,7 +214,7 @@ pub trait PackFactory: Send + Sync {
     ///
     /// # Errors
     /// Returns an [`Error`] when the Plugin refuses the metadata query.
-    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolInfo>, Option<String>), Error> {
+    fn catalog(&self, _id: &PackId) -> Result<(Vec<ToolDescriptor>, Option<String>), Error> {
         Ok((Vec::new(), None))
     }
 

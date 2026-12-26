@@ -18,13 +18,13 @@ A prompt file names a model by a role, such as `strong`, and a set of tools by a
 
 ### A Host uses `runvil` to drive a run
 
-`runvil` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `RunReport` and `RunControl` at the crate root. `runvil::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources`, the stock prompt finders and the offline broker. `runvil::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
+`runvil` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `RunReport` and `RunControl` at the crate root. `runvil::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources` and the stock prompt finders. `runvil::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
 
 `PluginSet::builder()` accepts a Rust installer with `with_rust_plugin`, a linked C entry point with `with_plugin`, and libraries with `with_plugin_file` or `with_plugin_dir`. To reuse a load in another set, pass `with_loaded_plugin` a handle from `PluginSet::plugins()`, `load_plugin` or `load_plugin_file`. The new set checks the same Pack descriptors in its own installation order without reopening the library or repeating the load.
 
 For a standalone `PackRegistry`, `insert_plugin_dir` returns a `PluginReport` and leaves the accepted factories holding the loads. Each factory invocation gets its own attachment and Plugin run.
 
-The owner's goal: "I want the outside world to only see one runvil crate, not runvil-\*."
+The `runvil` facade keeps the Harness API in one crate. A Host that names shared items such as `Error` or `ModelId` depends directly on `runvil-types` and imports them from `runvil_types`.
 
 ### `runvil` leaves out the Engine's stepping API
 
@@ -46,7 +46,7 @@ The direct broker resolves each selector to an exact endpoint and upstream model
 
 `Broker::reconfigured` prepares a replacement for later runs while active runs keep the original credentials and roles. A Host with independent selections can create a `BrokerPool` first. The pool shares HTTP connections by destination and pacing by service, port and credential. Cooldowns and rolling usage windows survive the last client for that credential, so a new run respects the same limits. The application serializes refresh from reading credentials through publishing the replacement so that a delayed read cannot undo a rotation. A failed refresh fails that request.
 
-`runvil-types` defines `InferenceBroker`, `ModelSelection` and `OfflineBroker`. `runvil::harness` re-exports them. This lets the Harness accept either client or a Host's own broker while keeping HTTP and the choice of runtime with the Host.
+Import `InferenceBroker`, `ModelSelection` and `OfflineInferenceBroker` from `runvil_types`. The shared trait lets the Harness accept either client or a Host's own broker while keeping HTTP and the choice of runtime with the Host.
 
 ### The Harness's async code uses `futures-util`, and any executor can poll a run
 
@@ -104,7 +104,7 @@ The Harness calls `prepare_render` before each live render with only the Packs o
 
 The default of `args` is `{}`, which is what a caller sends when it leaves every argument out. A Host that leaves the field alone therefore starts a valid run of every prompt whose arguments are all optional.
 
-A Host that runs prompts without a model passes `Arc::new(OfflineBroker)`. When history supplies the catalog and roles, `RunSetup::restored` accepts either a ready broker or deferred services. The timer remains available because a run can reach live work after replay.
+A Host that runs prompts without a model passes `Arc::new(OfflineInferenceBroker)`. When history supplies the catalog and roles, `RunSetup::restored` accepts either a ready broker or deferred services. The timer remains available because a run can reach live work after replay.
 
 ### A journal session uses the ordinary Harness
 
@@ -234,15 +234,15 @@ Once history permits live work and binds the round's exact `ModelId`, the Harnes
 
 Lookup and inference belong to the same cancelable round. The Harness checks cancellation again when lookup returns. Even if the resolver cancels and returns a broker in the same poll, the Harness answers `Dropped` and skips inference. Otherwise a failed lookup answers the round with the error. A ready broker bypasses lookup.
 
-### `OfflineBroker` is the stock broker of a Host that runs prompts without a model
+### `OfflineInferenceBroker` is the stock broker of a Host that runs prompts without a model
 
-`runvil::harness` has a stock broker, `OfflineBroker`. Its `models()` lists an empty catalog, and its `infer` fails every round with the code `Unavailable`. The Harness passes the Engine an empty role map by default. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). A run that selects any `ModelId` ends with `RequirementsUnmet`, because the list lacks the selection.
+`runvil_types::OfflineInferenceBroker` returns an empty catalog from `models()` and fails every `infer` call with the code `Unavailable`. The Harness passes the Engine an empty role map by default. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). A run that selects any `ModelId` ends with `RequirementsUnmet`, because the list lacks the selection.
 
 The Harness exports the broker because Hosts run prompts without a model: a tool that runs a prompt whose Lua does all the work, and a Host waiting for the user to configure a provider. Each would otherwise write the same broker and import the chat vocabulary of a round to do it. The Host still passes the broker to `RunSetup::new`, so a run without a model is a choice that the Host's code states.
 
 ### A Host streams through a callback on its setup, and each Host owns its queue
 
-A Host that shows a reply as it forms sets `RunSetup::streaming` to a callback. The Harness forwards text and reasoning deltas from a section's own live loop rounds as `(Round, Delta)` in order. Argument fragments and interim usage stay out of this display. A nested `models.infer` supplies only its finished reply. Callbacks end when the future ends or is dropped. The journal records the final answer, so replay uses the same output even when the Host ignored all previews.
+A Host that shows a reply as it forms sets `RunSetup::streaming` to a callback. The Harness forwards text and reasoning deltas from a section's own live loop rounds as `(InferenceRound, StreamDelta)` in order. Argument fragments and interim usage stay out of this display. A nested `models.infer` supplies only its finished reply. Callbacks end when the future ends or is dropped. The journal records the final answer, so replay uses the same output even when the Host ignored all previews.
 
 The callback is the simpler primitive, and each Host owns its queue. The Host chooses the queue's type, its capacity, what happens when it is full, and how much memory it may use, where a stream from the Harness would choose one answer for every Host. A Host that lags stops taking pieces in its own code, keeps the first part of the reply, and takes the rest from the finished reply.
 
@@ -371,7 +371,7 @@ A Host sets `has_user` to `true` when a person can answer the run's main chain, 
 
 ### A stop drops the effects in flight, and the run continues
 
-`stop_round` raises a flag. When the loop sees it, the loop lowers the flag, aborts every effect in flight and every tool call waiting for a slot, and answers each `Dropped`. A tool call whose `ToolInfo` sets `survives_stop` continues. The cancel flag is still clear, so each Lua call that waited raises the canceled error, and a `pcall` around it lets the prompt continue.
+`stop_round` raises a flag. When the loop sees it, the loop lowers the flag, aborts every effect in flight and every tool call waiting for a slot, and answers each `Dropped`. A tool call whose `ToolDescriptor` sets `survives_stop` continues. The cancel flag is still clear, so each Lua call that waited raises the canceled error, and a `pcall` around it lets the prompt continue.
 
 The loop lowers the flag even when the set of effects in flight is empty, so a stop leaves every later effect untouched. A stop drops tool calls as well as model rounds, because a tool call in flight inside `models.loop` would otherwise continue, and the agent would still be busy after the stop.
 

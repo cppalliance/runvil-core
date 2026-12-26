@@ -7,9 +7,8 @@
 //! alone; and a store failure with no operation to render takes one fixed
 //! text.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_prompt::Prompt;
-use runvil_types::validate_tool_schema;
+use runvil_types::{ErrorCode, validate_tool_schema};
 use runvil_vfs::VfsError;
 
 use super::*;
@@ -97,7 +96,7 @@ fn the_lua_crates_failures_end_a_run_with_their_own_code_and_text() {
     )
     .expect_err("the block must not compile");
     let tool = Error::from_text(ErrorCode::ToolBackend, "the backend refused");
-    let id = runvil_engine_types::tools::ToolId::parse("tools/echo").expect("a valid tool id");
+    let id = runvil_types::ToolId::parse("tools/echo").expect("a valid tool id");
     let info = id
         .clone()
         .into_tool_info("echo tool", serde_json::json!({ "type": "object" }));
@@ -217,7 +216,7 @@ fn a_parse_failure_run_raises_names_the_prompt_and_its_file() {
     let code = ErrorCode::StructureInvalid;
     let message = "not a runvil prompt: no runvil version";
     let stamped = runvil_prompt::detail::with_prompt_context(
-        runvil_engine_types::error::make_failure_error(code, message),
+        runvil_types::make_failure_error(code, message),
         "greeter",
         "agents/greeter.md",
     );

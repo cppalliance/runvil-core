@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
 use harness_runner::{Harness, Host, PromptSet, RunControl, RunSetup};
-use runvil_engine::Error;
-use runvil_engine::model::{InferenceResponse, ToolCall};
-use runvil_engine::{BoxFuture, Prompt};
-use runvil_engine::{ToolId, ToolInfo, ToolOutput};
-use runvil_plugin::{Pack, PackId, PackInfo, ToolContext};
+use runvil_engine::Prompt;
+use runvil_plugin::{Pack, PackInfo, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, InferenceResponse, PackId, ToolCall, ToolDescriptor, ToolId, ToolOutput,
+};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 
@@ -102,7 +102,7 @@ impl ParkingTool {
 }
 
 impl Pack for ParkingTool {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![
             ToolId::parse(TOOL)
                 .expect("the tool id is valid")

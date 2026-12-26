@@ -3,14 +3,15 @@
 
 use std::num::NonZeroU32;
 
+use runvil_types::{
+    Error, ErrorCode, ErrorFact, ModelCatalog, ModelDescriptor, ModelId, PackId, ThinkingSupport,
+    ToolId, is_alias,
+};
 use serde_json::{Value, json};
 
-use super::{GlobalName, is_alias};
-use crate::error::{Error, ErrorCode, ErrorFact};
+use super::GlobalName;
 use crate::ids::{ChainId, TaskId};
-use crate::models::{ModelCatalog, ModelId, ModelInfo, ThinkingMode};
-use crate::packs::PackId;
-use crate::tools::{ToolCatalog, ToolId};
+use crate::tools::ToolCatalog;
 
 /// Asserts `error` is an invalid value that names `rejected` and keeps
 /// `message` as its message.
@@ -87,11 +88,11 @@ fn a_catalog_that_repeats_an_id_rejects_with_an_invalid_value_naming_it() {
         "duplicate tool identity `web/fetch` in the tool catalog",
     );
     let model = || {
-        ModelInfo::new(
+        ModelDescriptor::new(
             ModelId::new("test", "small").expect("a valid model id"),
             "A small model.",
             NonZeroU32::MIN,
-            ThinkingMode::Never,
+            ThinkingSupport::Never,
         )
     };
     assert_invalid_id(
@@ -135,34 +136,8 @@ const INVALID_GLOBAL_NAMES: &[(&str, &str)] = &[
     ("web\u{7f}", CONTROL),
 ];
 
-const VALID_PACK_IDS: &[&str] = &["web", "user-input", "subagents", "1pack", "my-pack_v1.2"];
-
-const INVALID_PACK_IDS: &[(&str, &str)] = &[
-    (
-        "a/b",
-        "invalid Pack id: a Pack id is one segment, such as `web`, with no '/'",
-    ),
-    (
-        "runvil/web",
-        "invalid Pack id: a Pack id is one segment, such as `web`, with no '/'",
-    ),
-    ("", "invalid Pack id: segments must not be empty"),
-    (
-        "Web",
-        "invalid Pack id: segments may contain only lowercase ASCII letters, digits, '-', '_', '.'",
-    ),
-    (
-        "web@2",
-        "invalid Pack id: segments may contain only lowercase ASCII letters, digits, '-', '_', '.'",
-    ),
-    (
-        "we\tb",
-        "invalid Pack id: segments must not contain a control character",
-    ),
-];
-
 #[test]
-fn global_names_and_pack_ids_parse_round_trip_and_reject_invalid_inputs() {
+fn global_names_parse_round_trip_and_reject_invalid_inputs() {
     for &(raw, expected_segments) in VALID_GLOBAL_NAMES {
         let name = GlobalName::parse(raw).expect("a valid global name");
         assert_eq!(name.segments(), expected_segments, "{raw}");
@@ -178,23 +153,6 @@ fn global_names_and_pack_ids_parse_round_trip_and_reject_invalid_inputs() {
         assert_invalid_id(&error, raw, expected_message);
         assert_eq!(
             raw.parse::<GlobalName>()
-                .expect_err("FromStr agrees with parse"),
-            error
-        );
-    }
-    for &raw in VALID_PACK_IDS {
-        let id = PackId::parse(raw).expect("a valid Pack id");
-        assert_eq!(id.to_string(), raw);
-        assert_eq!(
-            raw.parse::<PackId>().expect("FromStr agrees with parse"),
-            id
-        );
-    }
-    for &(raw, expected_message) in INVALID_PACK_IDS {
-        let error = PackId::parse(raw).expect_err("the Pack id must be rejected");
-        assert_invalid_id(&error, raw, expected_message);
-        assert_eq!(
-            raw.parse::<PackId>()
                 .expect_err("FromStr agrees with parse"),
             error
         );

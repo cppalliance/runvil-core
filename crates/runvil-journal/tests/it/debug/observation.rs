@@ -55,7 +55,7 @@ struct Notes {
 }
 
 impl Pack for Notes {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         ["add", "read"]
             .map(|name| {
                 ToolId::parse(&format!("notes/{name}"))

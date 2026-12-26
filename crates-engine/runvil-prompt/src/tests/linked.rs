@@ -325,7 +325,7 @@ fn a_listed_prompt_the_finder_lacks_fails_the_parse_on_the_listing_prompts_line(
     ]);
     let error = Prompt::parse(&sources, "a.md").expect_err("gone.md is not found");
     let mut expected = missing("gone.md");
-    expected.at = Some(runvil_engine_types::error::SourceLoc::line(
+    expected.at = Some(runvil_types::SourceSpan::line(
         "b.md",
         std::num::NonZeroU32::new(5).expect("5 is non-zero"),
     ));
@@ -339,7 +339,7 @@ fn a_listed_prompt_the_finder_lacks_fails_the_parse_on_the_listing_prompts_line(
 #[test]
 fn a_finder_failure_for_a_listed_prompt_keeps_the_location_it_has() {
     let mut refusal = missing("b.md");
-    refusal.at = Some(runvil_engine_types::error::SourceLoc::line(
+    refusal.at = Some(runvil_types::SourceSpan::line(
         "prompts.toml",
         std::num::NonZeroU32::new(3).expect("3 is non-zero"),
     ));

@@ -26,7 +26,7 @@ use std::borrow::Cow;
 use std::num::NonZeroU32;
 
 use mlua::{AnyUserData, Function, Lua, Table, Value};
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, coordinates};
+use runvil_types::{Error, ErrorCode, ErrorFact, coordinates};
 use runvil_vfs::{VfsError, VfsOp};
 use serde_json::Value as Json;
 

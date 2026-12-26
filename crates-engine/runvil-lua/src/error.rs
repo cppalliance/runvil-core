@@ -14,12 +14,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use mlua::{BorrowedStr, FromLua, Lua, LuaString, Value};
-use runvil_engine_types::error::{
-    ErrorCode, ErrorFact, SourceLoc, make_failure_error, place, with_fact,
-};
 use runvil_engine_types::ids::TaskId;
-
-pub(crate) use runvil_engine_types::error::Error;
+use runvil_types::{Error, ErrorCode, ErrorFact, SourceSpan, make_failure_error, place, with_fact};
 
 use crate::program::{STRING_CHUNK_OPENING, prompt_line, without_engine_position};
 
@@ -170,7 +166,7 @@ pub fn make_internal_at_error(
 ) -> Error {
     let text = format!("internal invariant violated: {}", message.into());
     let mut error = make_failure_error(ErrorCode::Internal, text);
-    error.at = NonZeroU32::new(site.line()).map(|line| SourceLoc::line(site.file(), line));
+    error.at = NonZeroU32::new(site.line()).map(|line| SourceSpan::line(site.file(), line));
     error
 }
 

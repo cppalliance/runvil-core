@@ -8,11 +8,12 @@ use std::mem::size_of;
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use runvil_plugin::{Error, ToolInfo, ToolOutput, VfsOp};
+use runvil_plugin::VfsOp;
 use runvil_plugin_sys::{
     RV_ERR_MISUSE, RV_ERR_REFUSED, RV_HOST_ATTACH, RV_MAX_LINE, RV_PACK_HELP, RV_PACK_NEW,
     RV_PACK_OPEN, RV_PACK_RENDER, RV_PLUGIN_LOAD, RV_RUN_BEGIN, RvStatus, RvStr, RvVerb,
 };
+use runvil_types::{Error, ToolDescriptor, ToolOutput};
 
 #[cfg(test)]
 #[path = "session-tests.rs"]
@@ -41,7 +42,7 @@ pub(crate) struct Session {
     /// order.
     pub(crate) packs: Vec<(String, String, String)>,
     /// The tools a Pack creation, render or help query added, in order.
-    pub(crate) tools: Vec<ToolInfo>,
+    pub(crate) tools: Vec<ToolDescriptor>,
     pub(crate) catalog_bytes: usize,
     /// The Markdown help text an `RV_PACK_HELP` call supplied.
     pub(crate) help: Option<String>,

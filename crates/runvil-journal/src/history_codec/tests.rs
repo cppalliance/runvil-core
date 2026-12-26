@@ -3,21 +3,17 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use runvil::effect::{
-    Effect, EffectAnswer, PackToolSets, Round, ToolCallOrigin, ToolCaller, VfsReceipt,
-};
-use runvil::event::ReplyOrigin;
+use runvil::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsReceipt};
 use runvil::harness::{Record, RecordKind};
-use runvil::ids::RoundId;
-use runvil::metrics::{CallMetrics, ClientTiming, Usage};
-use runvil::model::{
-    ContextKind, ControlSupport, InferenceRequest, InferenceResponse, Message, ModelBinding,
-    ModelCatalog, ModelControls, ModelId, ModelInfo, ModelInvocation, ModelKind, ModelRole,
-    RawExchange, Temperature, ThinkingMode, ThinkingOn, ToolResult,
-};
-use runvil::packs::PackId;
 use runvil::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
-use runvil::{Error, ErrorCode, ErrorFact, SourceLoc, ToolId, ToolInfo, ToolOutput};
+use runvil_types::{
+    ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceMetrics,
+    InferenceRequest, InferenceResponse, InferenceRound, InferenceRoundId, InferenceRoundOrigin,
+    Message, ModelBinding, ModelBindingOptions, ModelCatalog, ModelControlSupport, ModelControls,
+    ModelDescriptor, ModelId, ModelRole, ModelWorkload, PackId, RawProviderExchange,
+    SamplingTemperature, SourceSpan, ThinkingActivation, ThinkingSupport, TokenUsage, ToolCaller,
+    ToolDescriptor, ToolId, ToolOutput, ToolReply,
+};
 use serde_json::{Value, json};
 
 use super::{answer, decode_models, encode_models, request, restore};
@@ -36,32 +32,32 @@ fn stored(result: &EffectAnswer, file: Option<&Result<VfsOutcome, VfsError>>) ->
     }
 }
 
-fn model() -> ModelInfo {
-    ModelInfo::new(
+fn model() -> ModelDescriptor {
+    ModelDescriptor::new(
         ModelId::new("second", "shared").unwrap(),
         "model",
         NonZeroU32::new(8192),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     )
     .with_controls(ModelControls {
-        context_kind: ContextKind::Independent,
+        context_kind: ContextWindowLayout::Independent,
         max_input: NonZeroU32::new(7000),
         default_max_tokens: NonZeroU32::new(2048),
         default_thinking: Some(false),
         verified_template_switch: true,
-        thinking_on: ThinkingOn::DefaultEffort,
+        thinking_on: ThinkingActivation::DefaultEffort,
         budget_range: Some(NonZeroU32::new(32).unwrap()..=NonZeroU32::new(1024).unwrap()),
         budget_below_max_tokens: true,
         effort_with_budget: true,
         effort_when_off: true,
-        temperature: ControlSupport::WithoutThinking,
-        max_temperature: Some(Temperature::new(1.5).unwrap()),
-        tools: ControlSupport::Supported,
+        temperature: ModelControlSupport::WithoutThinking,
+        max_temperature: Some(SamplingTemperature::new(1.5).unwrap()),
+        tools: ModelControlSupport::Supported,
     })
-    .with_kind(ModelKind::Chat)
+    .with_kind(ModelWorkload::Chat)
     .with_provider("provider")
     .with_max_output(NonZeroU32::new(4096))
-    .with_default_temperature(Temperature::new(0.73).unwrap())
+    .with_default_temperature(SamplingTemperature::new(0.73).unwrap())
     .with_images(true)
     .with_parallel_tool_calls(true)
     .with_effort_levels(vec!["low".into(), "high".into()])
@@ -72,7 +68,7 @@ fn model() -> ModelInfo {
 
 #[test]
 fn ordered_catalog_with_unknowns_and_same_name_on_two_servers() {
-    let other = ModelInfo::new(ModelId::new("first", "shared").unwrap(), "", None, None);
+    let other = ModelDescriptor::new(ModelId::new("first", "shared").unwrap(), "", None, None);
     let models = (
         BTreeMap::from([
             (ModelRole::Strong, other.clone()),
@@ -133,8 +129,8 @@ fn binding() -> ModelBinding {
         "alias",
         "local",
         model().id,
-        ModelInvocation::new()
-            .with_temperature(Some(Temperature::new(1.25).unwrap()))
+        ModelBindingOptions::new()
+            .with_temperature(Some(SamplingTemperature::new(1.25).unwrap()))
             .with_max_tokens(NonZeroU32::new(60))
             .with_thinking(Some(false)),
         NonZeroU32::new(1000),
@@ -142,8 +138,8 @@ fn binding() -> ModelBinding {
     .with_catalog_info(model())
 }
 
-fn tool() -> ToolInfo {
-    ToolInfo::new("ask", "question", json!({"type": "object"}))
+fn tool() -> ToolDescriptor {
+    ToolDescriptor::new("ask", "question", json!({"type": "object"}))
         .with_pack("demo")
         .with_wire_name("alias")
         .with_output_schema(json!({"type": "string"}))
@@ -162,15 +158,15 @@ fn restored_role_keeps_relative_effort_and_checks_the_live_route() {
         "strong",
         "review",
         info.id().clone(),
-        ModelInvocation::new().with_thinking(Some(true)),
+        ModelBindingOptions::new().with_thinking(Some(true)),
         info.context(),
     )
     .with_catalog_info(info.clone());
     let selected = role
-        .configure(ModelInvocation::new().with_effort("highest"), false)
+        .configure(ModelBindingOptions::new().with_effort("highest"), false)
         .unwrap();
     let failed = selected
-        .configure(ModelInvocation::new().with_thinking(Some(false)), false)
+        .configure(ModelBindingOptions::new().with_thinking(Some(false)), false)
         .unwrap_err();
     assert_eq!(failed.facts[&ErrorFact::Reason], "requirement_conflict");
 
@@ -181,7 +177,7 @@ fn restored_role_keeps_relative_effort_and_checks_the_live_route() {
         messages,
         after: None,
         tools: vec![],
-        round: Round::new(RoundId::new(1), ReplyOrigin::Infer),
+        round: InferenceRound::new(InferenceRoundId::new(1), InferenceRoundOrigin::Infer),
         frozen_tools: None,
     };
     let chat = request(&effect).unwrap();
@@ -218,7 +214,7 @@ fn restored_role_keeps_relative_effort_and_checks_the_live_route() {
 #[test]
 fn tool_checks_use_actual_definitions_and_exchanges_in_the_kept_prefix() {
     let mut info = model();
-    info.controls.tools = ControlSupport::Unsupported;
+    info.controls.tools = ModelControlSupport::Unsupported;
     let binding = binding().with_catalog_info(info);
     let offered = vec![PackToolSets::new(
         PackId::parse("demo").unwrap(),
@@ -238,7 +234,7 @@ fn tool_checks_use_actual_definitions_and_exchanges_in_the_kept_prefix() {
             messages,
             after,
             tools,
-            round: Round::new(RoundId::new(2), ReplyOrigin::Chat),
+            round: InferenceRound::new(InferenceRoundId::new(2), InferenceRoundOrigin::Chat),
             frozen_tools: None,
         })
     };
@@ -246,10 +242,10 @@ fn tool_checks_use_actual_definitions_and_exchanges_in_the_kept_prefix() {
     assert!(chat(vec![], vec![Arc::new(tool())], None).is_err());
     let reply = signed_turn();
     let exchange = reply
-        .exchange(vec![ToolResult::error(reply.pending_calls()[0], "missing")])
+        .exchange(vec![ToolReply::error(reply.pending_calls()[0], "missing")])
         .unwrap();
     let keep = u64::try_from(exchange.len()).unwrap();
-    let error = chat(exchange, vec![], Some((RoundId::new(1), keep))).unwrap_err();
+    let error = chat(exchange, vec![], Some((InferenceRoundId::new(1), keep))).unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
 }
 
@@ -269,12 +265,12 @@ fn signed_turn() -> InferenceResponse {
     serde_json::from_value::<InferenceResponse>(fixture)
         .unwrap()
         .with_metrics(
-            CallMetrics::new()
-                .with_usage(Some(Usage::new(7, 3, 10)))
-                .with_client(Some(ClientTiming::new(23.75))),
+            InferenceMetrics::new()
+                .with_usage(Some(TokenUsage::new(7, 3, 10)))
+                .with_client(Some(ClientTimings::new(23.75))),
         )
         .with_metadata_diagnostics(vec!["notice".into()])
-        .with_raw(RawExchange::new(
+        .with_raw(RawProviderExchange::new(
             json!({"model":"claude"}),
             json!({"id":"turn"}),
         ))
@@ -285,16 +281,16 @@ fn complete_model_and_tools_link_to_the_compact_message_delta() {
     let frozen = json!({"static_set": [tool()], "dynamic_set": []});
     let reply = signed_turn();
     let delta = reply
-        .exchange(vec![ToolResult::error(reply.pending_calls()[0], "missing")])
+        .exchange(vec![ToolReply::error(reply.pending_calls()[0], "missing")])
         .unwrap();
     let mut messages = vec![Message::user("old")];
     messages.extend_from_slice(&delta);
     let effect = Effect::Chat {
         binding: binding(),
         messages,
-        after: Some((RoundId::new(3), 1)),
+        after: Some((InferenceRoundId::new(3), 1)),
         tools: vec![Arc::new(tool())],
-        round: Round::new(RoundId::new(5), ReplyOrigin::Chat),
+        round: InferenceRound::new(InferenceRoundId::new(5), InferenceRoundOrigin::Chat),
         frozen_tools: Some(frozen.clone()),
     };
     let detail = request(&effect).unwrap();
@@ -444,7 +440,7 @@ fn compact_tool_records_must_agree_with_full_results() {
 fn invalid_timing_is_an_explicit_capture_error() {
     let response = InferenceResponse::text("shared", "ok")
         .unwrap()
-        .with_metrics(CallMetrics::new().with_client(Some(ClientTiming::new(f64::NAN))));
+        .with_metrics(InferenceMetrics::new().with_client(Some(ClientTimings::new(f64::NAN))));
     assert_eq!(
         answer(&EffectAnswer::Chat(Ok(Box::new(response))), None)
             .unwrap_err()
@@ -458,7 +454,7 @@ fn recorded_failure_is_distinct_from_a_codec_error() {
     let mut failure = Error::new(ErrorCode::InvalidValue, "diagnostic", "prose");
     failure.facts.insert(ErrorFact::Name, json!("bad"));
     let one = NonZeroU32::MIN;
-    failure.at = SourceLoc::new("a.md", one, one, one, one);
+    failure.at = SourceSpan::new("a.md", one, one, one, one);
     let row = stored(&EffectAnswer::Chat(Err(failure.clone())), None);
     assert!(matches!(restore(&row), Ok(EffectAnswer::Chat(Err(e))) if e == failure));
     let row = stored(&EffectAnswer::ToolCall(Err(failure.clone())), None);

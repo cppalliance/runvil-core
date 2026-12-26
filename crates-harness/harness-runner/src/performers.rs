@@ -1,5 +1,5 @@
-//! Performer traits for chat effects ([`InferenceBroker`]) and timer
-//! effects ([`Timer`]), plus [`OfflineBroker`], the stock broker of a Host
+//! Performer traits for chat effects ([`runvil_types::InferenceBroker`]) and timer
+//! effects ([`Timer`]), plus [`runvil_types::OfflineInferenceBroker`], the stock broker of a Host
 //! that runs prompts without a model.
 //!
 //! The Engine issues an [`Effect`](runvil_engine::effect::Effect) as a
@@ -25,11 +25,7 @@
 use std::any::Any;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use runvil_engine::{BoxFuture, Timestamp};
-pub use runvil_types::{
-    Delta, EventSink, InferenceBroker, InferenceEvent, InferenceRequest, InferenceResponse,
-    ModelSelection, OfflineBroker,
-};
+use runvil_types::{BoxFuture, Timestamp};
 
 /// A panic payload's message, when it carries one.
 pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> &str {

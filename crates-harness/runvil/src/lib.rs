@@ -1,10 +1,10 @@
-//! Runs Runvil prompts for a Host. This is the one crate a Host depends on.
+//! Runs Runvil prompts for a Host.
 //!
-//! The crate holds three things: the Harness, which runs one prompt for a
-//! Host and records the run; the Engine's items a Host reads and builds,
-//! such as a [`Prompt`], an [`Error`], the events of a run, and a run's
-//! files; and the Plugin contract. Code that steps a run itself, as the
-//! Harness does, takes the Engine's stepping items from `runvil-engine`.
+//! This crate provides the Harness, the Plugin contract, and the Engine
+//! items a Host uses to parse a [`Prompt`], handle events, and access files.
+//! Import shared items such as [`runvil_types::Error`],
+//! [`runvil_types::InferenceBroker`], and [`runvil_types::ToolDescriptor`]
+//! directly from `runvil_types`.
 //!
 //! [`PluginSetBuilder::build`] installs queued Plugins in order and returns a shared
 //! set and disposable [`harness::PluginReport`] values. The set owns the
@@ -19,7 +19,7 @@
 //! may execute, and returns it behind an `Arc` that every run of it
 //! shares. For each run the launcher builds a [`RunSetup`] with the
 //! run's recorder, [`harness::BrokerSource`], and [`harness::Timer`], which also
-//! stamps the run's start as a [`Timestamp`], and with its filesystem,
+//! stamps the run's start as a [`runvil_types::Timestamp`], and with its filesystem,
 //! model selection, [`RunLimits`], tool-call cap, arguments, whether
 //! a user answers it, and the seed and the stops of a run it resumes, and
 //! [`Harness::new`] takes the Host, the parsed prompt or a clone of its
@@ -50,50 +50,22 @@ pub use harness_runner::RunControl;
 pub use harness_runner::RunReport;
 pub use harness_runner::RunSetup;
 
-/* The Engine's prompts, run limits, and run seed, and the start time a
-   run's timer stamps it with, which a prompt reads as `sys.when`.
-*/
+// The Engine's prompts, help, run limits, and run seed.
 pub use runvil_engine::Prompt;
 pub use runvil_engine::PromptFinder;
 pub use runvil_engine::RunLimits;
 pub use runvil_engine::RunSeed;
-pub use runvil_engine::Timestamp;
 pub use runvil_engine::engine_global_docs;
 pub use runvil_engine::engine_help;
 
-/* Universal Error types
-*/
-pub use runvil_engine::Error;
-pub use runvil_engine::ErrorCode;
-pub use runvil_engine::ErrorFact;
-pub use runvil_engine::SourceLoc;
-
-/* Tool descriptions, and the output or error that answers a tool call.
-*/
-pub use runvil_engine::OutputTrust;
-pub use runvil_engine::ToolId;
-pub use runvil_engine::ToolInfo;
-pub use runvil_engine::ToolOutput;
-
-/* The boxed future that the inference broker, the timer, the recorder,
-   and a Pack return.
-*/
-pub use runvil_engine::BoxFuture;
-
 pub mod harness {
-    //! What a Host gives the Harness beside a run's setup, and what the
-    //! Harness hands back: the inference broker and the timer a Host
-    //! supplies, beside a stock broker for a Host that runs prompts
-    //! without a model, the disposable reports a [`crate::PluginSet`]
-    //! builder returns for each installation step,
-    //! the function that inserts the library Plugins of a directory into
-    //! a Pack registry apart from a `Host`,
-    //! and the recorder that receives every effect, answer, and event of
-    //! a run, an event as its record and as the event itself, a note of
-    //! each stop the loop acts on, and the result each run ends with,
-    //! beside an in-memory recorder, and three stock prompt finders: one
-    //! prompt from text, one from a file, and a set a Host fills from
-    //! text, files, and directories.
+    //! Services and records a Host uses to run a prompt. A Host supplies
+    //! a timer, recorder, and broker. For prompts that run without a model,
+    //! use [`runvil_types::OfflineInferenceBroker`].
+    //!
+    //! The recorder receives every effect, answer, and event, each stop
+    //! the loop acts on, and the final result. [`MemoryRecorder`] keeps
+    //! these in memory.
     //! The loop hands the recorder the note of each stop through
     //! `RunRecorder::record_stop` as a [`StopAt`], whose [`StopCheck`]
     //! says where the loop acted, and a Host that resumes a run passes the
@@ -101,15 +73,16 @@ pub mod harness {
     //! [`crate::RunSetup::new`] takes the recorder, broker, and timer
     //! as `Arc` handles. A Host can pass `broker.clone()` to share one
     //! configured broker across runs. This constructor takes the run's
-    //! [`ModelSelection`] from [`InferenceBroker::model_selection`].
+    //! [`runvil_types::ModelSelection`] from [`runvil_types::InferenceBroker::model_selection`].
     //! [`crate::RunSetup::restored`] takes a [`BrokerSource`] instead.
     //! With [`BrokerSource::Deferred`], the Harness asks [`LiveServices`]
     //! for the saved model's broker only when a round needs live inference.
-    //! A streaming broker sends [`InferenceEvent`] previews to the
-    //! [`EventSink`] passed to [`InferenceBroker::infer`]. A Host that sets
-    //! [`crate::RunSetup::streaming`] receives each displayable [`Delta`]
-    //! of a section's own model rounds with its round, through a [`HostSink`],
-    //! which returns at once and never calls into the Harness.
+    //! A streaming broker sends [`runvil_types::StreamEvent`] previews to the
+    //! [`runvil_types::StreamEventSink`] passed to [`runvil_types::InferenceBroker::infer`].
+    //! A Host that sets [`crate::RunSetup::streaming`] receives each displayable
+    //! [`runvil_types::StreamDelta`] of a section's own model rounds with its
+    //! round, through a [`HostSink`] that returns at once and never calls into
+    //! the Harness.
     //! [`HostResources`] supplies JSON values under `vendor/name` names.
     //! A run can replace the Host defaults through [`crate::RunSetup::resources`].
     //! Each live C tool call reads its run's resources when the call
@@ -135,12 +108,6 @@ pub mod harness {
     pub use harness_runner::Replay;
     pub use harness_runner::RunHistory;
     pub use harness_runner::RunModels;
-    pub use harness_runner::performers::Delta;
-    pub use harness_runner::performers::EventSink;
-    pub use harness_runner::performers::InferenceBroker;
-    pub use harness_runner::performers::InferenceEvent;
-    pub use harness_runner::performers::ModelSelection;
-    pub use harness_runner::performers::OfflineBroker;
     pub use harness_runner::performers::Timer;
     pub use harness_runner::recorder::MemoryRecorder;
     pub use harness_runner::recorder::Record;
@@ -178,16 +145,13 @@ pub mod plugin {
 }
 
 pub mod effect {
-    //! The model round an inference broker answers, and who made a tool
-    //! call.
+    //! Effects the Engine issues, their answers, and who made a tool call.
 
     pub use runvil_engine::effect::Effect;
     pub use runvil_engine::effect::EffectAnswer;
     pub use runvil_engine::effect::EffectId;
     pub use runvil_engine::effect::PackToolSets;
-    pub use runvil_engine::effect::Round;
     pub use runvil_engine::effect::ToolCallOrigin;
-    pub use runvil_engine::effect::ToolCaller;
     pub use runvil_engine::effect::VfsAsker;
     pub use runvil_engine::effect::VfsReceipt;
 }
@@ -197,71 +161,23 @@ pub mod event {
     //! with its record, to log it and to show the run's progress.
 
     pub use runvil_engine::event::Event;
-    pub use runvil_engine::event::ReplyOrigin;
 }
 
 pub mod ids {
-    //! Task, chain, and round ids, and the provenance that orders a run's
+    //! Task and chain ids, and the provenance that orders a run's
     //! records.
 
     pub use runvil_engine::ids::AbandonReason;
     pub use runvil_engine::ids::ChainId;
     pub use runvil_engine::ids::Provenance;
-    pub use runvil_engine::ids::RoundId;
     pub use runvil_engine::ids::TaskId;
 }
 
-pub mod model {
-    //! Model descriptions and catalogs, the models a prompt's roles are
-    //! bound to, and the request and ordered output of a model round.
-
-    pub use runvil_engine::model::ArgumentNames;
-    pub use runvil_engine::model::Block;
-    pub use runvil_engine::model::BlockIndex;
-    pub use runvil_engine::model::BlockKind;
-    pub use runvil_engine::model::BlockType;
-    pub use runvil_engine::model::Citation;
-    pub use runvil_engine::model::ContextKind;
-    pub use runvil_engine::model::ControlSupport;
-    pub use runvil_engine::model::Document;
-    pub use runvil_engine::model::Effort;
-    pub use runvil_engine::model::Executor;
-    pub use runvil_engine::model::Image;
-    pub use runvil_engine::model::InferenceOptions;
-    pub use runvil_engine::model::InferenceRequest;
-    pub use runvil_engine::model::InferenceResponse;
-    pub use runvil_engine::model::Message;
-    pub use runvil_engine::model::ModelBinding;
-    pub use runvil_engine::model::ModelCatalog;
-    pub use runvil_engine::model::ModelControls;
-    pub use runvil_engine::model::ModelId;
-    pub use runvil_engine::model::ModelInfo;
-    pub use runvil_engine::model::ModelInvocation;
-    pub use runvil_engine::model::ModelKind;
-    pub use runvil_engine::model::ModelRole;
-    pub use runvil_engine::model::ProviderData;
-    pub use runvil_engine::model::RawExchange;
-    pub use runvil_engine::model::ResultPart;
-    pub use runvil_engine::model::Role;
-    pub use runvil_engine::model::StopReason;
-    pub use runvil_engine::model::Temperature;
-    pub use runvil_engine::model::Thinking;
-    pub use runvil_engine::model::ThinkingMode;
-    pub use runvil_engine::model::ThinkingOn;
-    pub use runvil_engine::model::ToolArguments;
-    pub use runvil_engine::model::ToolCall;
-    pub use runvil_engine::model::ToolDefinition;
-    pub use runvil_engine::model::ToolResult;
-    pub use runvil_engine::model::make_context_overflow_error;
-    pub use runvil_engine::model::phrase;
-}
-
 pub mod packs {
-    //! Pack ids, the `uses:` entries that declare Packs, and the global
+    //! The `uses:` entries that declare Packs and the global
     //! names a Pack's Lua prelude may define.
 
     pub use runvil_engine::packs::GlobalName;
-    pub use runvil_engine::packs::PackId;
     pub use runvil_engine::packs::PackRef;
 }
 
@@ -320,12 +236,7 @@ pub mod vfs {
 }
 
 pub mod metrics {
-    //! The token counts and timings of a model call.
+    //! Tool call events. For model usage and timing, see [`runvil_types::InferenceMetrics`].
 
-    pub use runvil_engine::metrics::CallMetrics;
-    pub use runvil_engine::metrics::ClientTiming;
-    pub use runvil_engine::metrics::LlamaTimings;
     pub use runvil_engine::metrics::ToolCallEvent;
-    pub use runvil_engine::metrics::Usage;
-    pub use runvil_engine::metrics::VllmMetrics;
 }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness_client::TokioTimer;
-use runvil::harness::{FindTextPrompt, MemoryRecorder, OfflineBroker};
+use runvil::harness::{FindTextPrompt, MemoryRecorder};
 use runvil::{Harness, Host, PluginSet, RunSetup};
 use runvil_plugin_sys::{
     RV_API_MAJOR, RV_API_MINOR, RV_ERR_UNSUPPORTED, RV_HOST_ATTACH, RV_HOST_DETACH, RV_INTEGER,
@@ -18,6 +18,7 @@ use runvil_plugin_sys::{
     RV_RUN_BEGIN, RV_RUN_END, RvCall, RvCx, RvFunctionInfo, RvLoadArgs, RvLua, RvMethod,
     RvPackInfo, RvPackOpenArgs, RvPluginInfo, RvStatus, RvStr, RvUserdataType, RvValue,
 };
+use runvil_types::OfflineInferenceBroker;
 
 static UD_DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -298,7 +299,7 @@ return tostring(native_kit.double(21)) .. ':' .. tostring(native_kit.box(10)) ..
     let prompt = host.parse("prompt.md").expect("prompt parses");
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineBroker),
+        Arc::new(OfflineInferenceBroker),
         Arc::new(TokioTimer),
     );
     let report = Harness::new(Arc::clone(&host), prompt, setup)

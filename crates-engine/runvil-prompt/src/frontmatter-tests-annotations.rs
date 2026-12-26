@@ -1,12 +1,12 @@
 //! Tests for the `annotations` key: the four behavior hints, unset versus
 //! written, and each refused map with its message and position.
 
-use runvil_engine_types::tools::ToolInfo;
+use runvil_types::ToolDescriptor;
 
 use super::*;
 
 /// The four hints of `info`, in the order MCP lists them.
-fn hints(info: &ToolInfo) -> [Option<bool>; 4] {
+fn hints(info: &ToolDescriptor) -> [Option<bool>; 4] {
     [
         info.read_only_hint(),
         info.destructive_hint(),

@@ -40,6 +40,31 @@ const DEFAULT_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default spacing between direct Brave Search calls (`1.0` request/second).
 const DEFAULT_BRAVE_INTERVAL: Duration = Duration::from_secs(1);
 
+/// A search failure grouped by what went wrong. Each variant keeps the
+/// redacted message from the search client for the caller to report.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SearchFailure {
+    /// The caller supplied invalid search arguments.
+    InvalidArguments(String),
+    /// The search service was unavailable or the request timed out.
+    Transport(String),
+    /// The backend rejected the request or returned an invalid response.
+    Backend(String),
+    /// Another failure, such as an invalid search resource.
+    Other(String),
+}
+
+impl From<Error> for SearchFailure {
+    fn from(error: Error) -> Self {
+        match error.code {
+            ErrorCode::ToolInvalidArguments => Self::InvalidArguments(error.message),
+            ErrorCode::Transport | ErrorCode::Timeout => Self::Transport(error.message),
+            ErrorCode::ToolBackend => Self::Backend(error.message),
+            _ => Self::Other(error.message),
+        }
+    }
+}
+
 /// Minimum interval pacer between consecutive outbound search calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimit {
@@ -312,6 +337,11 @@ impl SearchScope {
 }
 
 /// Shared HTTP client for Brave web searches.
+///
+/// Search lives in Client so the Web Plugin can call Brave directly and
+/// Gateway can link the same implementation into its proxy. With a proxy,
+/// several applications can share the search service while Gateway keeps
+/// the Brave API key in its own process.
 ///
 /// Clones share a connection pool and one send deadline per Brave key.
 /// Changing the API root or rate preserves any remaining wait. A new key

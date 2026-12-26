@@ -6,10 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use runvil::harness::{
-    OfflineBroker, Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer,
-};
-use runvil::{BoxFuture, PromptFinder, RunSeed, Timestamp};
+use runvil::harness::{Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer};
+use runvil::{PromptFinder, RunSeed};
+use runvil_types::{BoxFuture, OfflineInferenceBroker, Timestamp};
 use serde_json::{Value, json};
 
 use super::{ForkPoint, Journal, Launch, lineage, replay, validate_parent};
@@ -506,7 +505,7 @@ async fn abandonment_checkpoints_and_the_standalone_reader_cannot_create_sidecar
         assert!(reader.resume(run).await.is_err());
         assert!(reader.fork(run, ForkPoint::Record(0), None).await.is_err());
         let session = reader.start(launch());
-        let setup = session.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
+        let setup = session.setup(Arc::new(OfflineInferenceBroker), Arc::new(NoTimer));
         let meta = RunMeta {
             seed: RunSeed::from_bytes([0; 32]),
             started_at: Timestamp::from_unix_millis(50),

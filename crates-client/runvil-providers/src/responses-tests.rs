@@ -3,8 +3,8 @@ use crate::{
     provider_by_name,
 };
 use runvil_types::{
-    ErrorCode, ErrorFact, InferenceEvent, InferenceOptions, InferenceRequest, Message, ModelId,
-    ModelInfo, StopReason, Thinking, ToolDefinition, ToolResult,
+    ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, InferenceStopReason, Message,
+    ModelDescriptor, ModelId, StreamEvent, ThinkingRequest, ToolOffer, ToolReply,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -23,9 +23,9 @@ fn encode(
     options: InferenceOptions,
 ) -> Result<Value, runvil_types::Error> {
     let id = ModelId::new(ep.id(), name).unwrap();
-    let mut info = ModelInfo::new(id.clone(), "", None, None);
+    let mut info = ModelDescriptor::new(id.clone(), "", None, None);
     apply_profile("openai", ep.dialect(), &mut info);
-    let tools = vec![ToolDefinition {
+    let tools = vec![ToolOffer {
         name: "read".into(),
         description: "read".into(),
         input_schema: json!({"type":"object","properties":{"n":{"type":"integer"}}}),
@@ -70,15 +70,15 @@ fn ordered_round_trip_and_endpoint_ownership() {
     let ep = route("lab", "https://example.test");
     let data = body();
     let reply = ep.decode_reply("m", &data).unwrap();
-    assert_eq!(reply.stop_reason(), &StopReason::ToolCalls);
+    assert_eq!(reply.stop_reason(), &InferenceStopReason::ToolCalls);
     assert_eq!(reply.visible_text(), "héllo");
     assert_eq!(reply.output().len(), 4);
     assert_eq!(reply.usage().unwrap().reasoning_tokens, Some(4));
     assert_eq!(reply.usage().unwrap().cached_tokens, Some(3));
     let calls = reply.pending_calls();
     let results = vec![
-        ToolResult::error(calls[1], "failed"),
-        ToolResult::text(calls[0], "ok"),
+        ToolReply::error(calls[1], "failed"),
+        ToolReply::text(calls[0], "ok"),
     ];
     let mut msgs = vec![Message::system("sys"), Message::user("question")];
     msgs.extend(reply.exchange(results.clone()).unwrap());
@@ -128,9 +128,9 @@ fn split_utf8_and_interleaved_previews_use_terminal_output_once() {
         .chunks(1)
         .flat_map(|byte| stream.push(byte).unwrap())
         .collect();
-    assert!(matches!(&events[0],InferenceEvent::ArgumentDelta{at,..} if at.message==2));
-    assert!(matches!(&events[1],InferenceEvent::ArgumentDelta{at,..} if at.message==1));
-    assert!(matches!(&events[2],InferenceEvent::BlockDelta{at,..} if at.message==3 && at.block==1));
+    assert!(matches!(&events[0],StreamEvent::ArgumentDelta{at,..} if at.message==2));
+    assert!(matches!(&events[1],StreamEvent::ArgumentDelta{at,..} if at.message==1));
+    assert!(matches!(&events[2],StreamEvent::BlockDelta{at,..} if at.message==3 && at.block==1));
     assert!(!format!("{events:?}").contains("PRIVATE"));
     assert!(stream.finished());
     assert_eq!(
@@ -164,7 +164,7 @@ fn invalid_terminals_never_authorize_work() {
     data["output"] = json!([body()["output"][3]]);
     assert_eq!(
         ep.decode_reply("m", &data).unwrap().stop_reason(),
-        &StopReason::Length
+        &InferenceStopReason::Length
     );
     for items in [json!([]), json!([body()["output"][0]])] {
         data["output"] = items;
@@ -194,7 +194,7 @@ fn controls_distinguish_off_default_and_explicit_effort() {
             .get("reasoning")
             .is_none()
     );
-    let off = opts.clone().with_thinking(Thinking::Disabled);
+    let off = opts.clone().with_thinking(ThinkingRequest::Disabled);
     assert_eq!(
         send("gpt-5.4", off.clone()).unwrap()["reasoning"]["effort"],
         "none"
@@ -207,7 +207,11 @@ fn controls_distinguish_off_default_and_explicit_effort() {
             .is_none()
     );
     assert_eq!(
-        send("gpt-5.4", opts.clone().with_thinking(Thinking::Enabled)).unwrap()["reasoning"]["effort"],
+        send(
+            "gpt-5.4",
+            opts.clone().with_thinking(ThinkingRequest::Enabled)
+        )
+        .unwrap()["reasoning"]["effort"],
         "medium"
     );
     assert_eq!(

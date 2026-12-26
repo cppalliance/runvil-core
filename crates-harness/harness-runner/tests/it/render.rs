@@ -11,11 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use harness_runner::Harness;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
-use runvil_engine::Error;
-use runvil_engine::model::{InferenceResponse, ToolCall};
-use runvil_plugin::{
-    BoxFuture, ErrorCode, ModelInfo, Pack, PackFactory, PackId, PackInfo, PackRegistry,
-    RenderContext, ToolContext, ToolId, ToolInfo, ToolOutput,
+use runvil_plugin::{Pack, PackFactory, PackInfo, PackRegistry, RenderContext, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, InferenceResponse, ModelDescriptor, PackId, ToolCall,
+    ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -50,7 +49,7 @@ const FRONTMATTER: &str = "---\nname: renders\ndescription: d\nrunvil: 0\n\
 #[derive(Debug, Clone, PartialEq)]
 struct Rendered {
     entry: String,
-    model: ModelInfo,
+    model: ModelDescriptor,
     offered: Vec<String>,
 }
 
@@ -148,22 +147,22 @@ fn renderer(seen: &Arc<Seen>, config: Value) -> impl PackFactory + use<> {
 }
 
 /// A render Pack tool under `id` whose arguments are any object.
-fn tool(id: &str, description: &str) -> ToolInfo {
+fn tool(id: &str, description: &str) -> ToolDescriptor {
     ToolId::parse(id)
         .expect("a fixture tool id")
         .into_tool_info(description, json!({ "type": "object" }))
 }
 
 /// The render Pack's one catalog tool, as its tool list holds it.
-fn echo() -> ToolInfo {
+fn echo() -> ToolDescriptor {
     tool(ECHO, "Echo the value.")
 }
 
 /// What the render Pack shows the model `model` for `offered`: each
 /// offered tool as `shout_<model>`, then [`SECRET`] as `secret_<model>`,
 /// which survives a stop when `surviving` is set.
-fn shown(offered: Vec<ToolInfo>, model: &str, surviving: bool) -> Vec<ToolInfo> {
-    let mut shown: Vec<ToolInfo> = offered
+fn shown(offered: Vec<ToolDescriptor>, model: &str, surviving: bool) -> Vec<ToolDescriptor> {
+    let mut shown: Vec<ToolDescriptor> = offered
         .into_iter()
         .map(|tool| tool.with_wire_name(format!("shout_{model}")))
         .collect();
@@ -176,7 +175,7 @@ fn shown(offered: Vec<ToolInfo>, model: &str, surviving: bool) -> Vec<ToolInfo> 
 }
 
 impl Pack for RenderPack {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![echo()]
     }
 
@@ -223,8 +222,8 @@ impl Pack for RenderPack {
     fn render<'a>(
         &'a self,
         cx: RenderContext<'a>,
-        offered: Vec<ToolInfo>,
-    ) -> BoxFuture<'a, Result<Vec<ToolInfo>, Error>> {
+        offered: Vec<ToolDescriptor>,
+    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
         assert!(!self.panics, "the render Pack's render panics");
         let model = cx.model.id().name();
         self.seen.renders.lock().unwrap().push(Rendered {

@@ -4,15 +4,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use runvil_engine::Prompt;
 use runvil_engine::effect::{Effect, EffectAnswer};
 use runvil_engine::ids::Provenance;
-use runvil_engine::model::{ModelCatalog, ModelId, ModelInfo, ModelRole};
-use runvil_engine::packs::PackId;
 use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
-use runvil_engine::{BoxFuture, Error, Prompt, Timestamp, ToolId};
+use runvil_types::{
+    BoxFuture, Error, InferenceBroker, ModelCatalog, ModelDescriptor, ModelId, ModelRole, PackId,
+    Timestamp, ToolId,
+};
 use serde_json::Value;
 
-use crate::performers::InferenceBroker;
 use crate::recorder::{RunId, StopAt};
 use crate::{RunControl, RunSetup};
 
@@ -33,7 +34,7 @@ pub enum Replay {
 }
 
 /// Catalog in provider order and the actual role assignments for a run.
-pub type RunModels = (BTreeMap<ModelRole, ModelInfo>, ModelCatalog);
+pub type RunModels = (BTreeMap<ModelRole, ModelDescriptor>, ModelCatalog);
 
 /// Initializes application resources only when the driver needs a live
 /// model or tool. A recorded answer never invokes this service.

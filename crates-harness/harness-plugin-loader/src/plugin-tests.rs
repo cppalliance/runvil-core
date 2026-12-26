@@ -6,7 +6,8 @@ use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use runvil_plugin::{Error, ErrorCode, ErrorFact, PackRegistry};
+use runvil_plugin::PackRegistry;
+use runvil_types::{Error, ErrorCode, ErrorFact};
 use serde_json::json;
 
 use crate::fakes::*;

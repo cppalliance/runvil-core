@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::event::Event;
-use runvil_engine_types::tools::ToolId;
+use runvil_types::ToolId;
 
 /// One event folded to what a suite compares: a payload-free boundary by
 /// its serialized `kind`, a library load by its kind with its library, the

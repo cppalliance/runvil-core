@@ -4,21 +4,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use runvil::harness::{
-    EventSink, FindTextPrompt, InferenceBroker, LiveServices, PromptSet, RecordKind,
-};
-use runvil::model::{
-    Block, BlockKind, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelId,
-    ModelRole, ProviderData, Role, StopReason, ToolCall,
-};
-use runvil::packs::PackId;
+use runvil::harness::{FindTextPrompt, LiveServices, PromptSet, RecordKind};
 use runvil::plugin::{Pack, PackInfo, RenderContext, ToolContext};
 use runvil::vfs::{Op, Origin, VfsError, VfsOp, VfsOutcome, VfsRef};
-use runvil::{
-    BoxFuture, Error, Harness, Host, PromptFinder, RunReport, RunSetup, ToolId, ToolInfo,
-    ToolOutput,
-};
+use runvil::{Harness, Host, PromptFinder, RunReport, RunSetup};
 use runvil_journal::{ForkPoint, Journal, Launch, RunStatus, Session, StopCondition};
+use runvil_types::{
+    BlockContent, BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse,
+    InferenceStopReason, Message, MessageBlock, MessageRole, ModelCatalog, ModelId, ModelRole,
+    PackId, ProviderReplayData, StreamEventSink, ToolCall, ToolDescriptor, ToolId, ToolOutput,
+};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -56,20 +51,20 @@ fn start(journal: &Journal) -> Session {
 }
 
 struct Blobs {
-    info: ToolInfo,
+    info: ToolDescriptor,
     services: Arc<Services>,
 }
 
 impl Pack for Blobs {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![self.info.clone()]
     }
 
     fn render<'a>(
         &'a self,
         cx: RenderContext<'a>,
-        mut offered: Vec<ToolInfo>,
-    ) -> BoxFuture<'a, Result<Vec<ToolInfo>, Error>> {
+        mut offered: Vec<ToolDescriptor>,
+    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
         self.services.renders.fetch_add(1, Ordering::SeqCst);
         assert_eq!(cx.model.id().name(), OTHER_MODEL);
         assert_eq!(offered.len(), 1);
@@ -376,7 +371,7 @@ impl InferenceBroker for Broker {
     fn infer(
         &self,
         request: InferenceRequest,
-        _: Option<EventSink>,
+        _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let model = request.model().name().to_owned();
         self.models.lock().unwrap().push(model.clone());
@@ -388,7 +383,7 @@ impl InferenceBroker for Broker {
                 assert_eq!(tools.len(), 1);
                 let wire = tools[0].name.as_str();
                 assert_eq!(wire, "strong_change");
-                let signature = ProviderData {
+                let signature = ProviderReplayData {
                     provider: "gemini".into(),
                     format: "thought_signature.v1".into(),
                     payload: json!(SIGNATURE),
@@ -396,7 +391,7 @@ impl InferenceBroker for Broker {
                 if let Some(block) = messages
                     .iter()
                     .flat_map(|m| &m.blocks)
-                    .find(|block| matches!(block.kind, BlockKind::ToolCall(_)))
+                    .find(|block| matches!(block.kind, BlockContent::ToolCall(_)))
                 {
                     assert_eq!(block.replay.as_ref(), Some(&signature));
                     assert_eq!(last, "[0, 254, 255, 0]");
@@ -405,13 +400,13 @@ impl InferenceBroker for Broker {
                     assert_eq!(last, "Append and read");
                     let call = ToolCall::from_parts("signed-1", wire, json!({"phase":"prefix"}))?;
                     let output = Message::new(
-                        Role::Assistant,
+                        MessageRole::Assistant,
                         vec![
-                            Block::text("Checking the file."),
-                            Block::tool_call(call).with_replay(signature),
+                            MessageBlock::text("Checking the file."),
+                            MessageBlock::tool_call(call).with_replay(signature),
                         ],
                     );
-                    InferenceResponse::new(model, vec![output], StopReason::ToolCalls)
+                    InferenceResponse::new(model, vec![output], InferenceStopReason::ToolCalls)
                 }
             } else {
                 assert_eq!(model, MODEL);

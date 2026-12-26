@@ -6,11 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use runvil_keys::{
-    CredentialSource, CustomDialect, Error, KeyBackend, KeyStore, ResolvedSecrets, StorageKind,
-    catalog,
+    CredentialSource, CustomDialect, KeyBackend, KeyStore, ResolvedSecrets, StorageKind, catalog,
 };
-use runvil_providers::{ALL_PROVIDERS, Dialect, Endpoint, SecretString};
-use runvil_types::{ErrorFact, ModelRole};
+use runvil_providers::{ALL_PROVIDERS, Dialect, Endpoint};
+use runvil_types::{Error, ErrorFact, ModelRole, SecretString};
 
 fn endpoint<'a>(settings: &'a ResolvedSecrets, id: &str) -> &'a Endpoint {
     settings

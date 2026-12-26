@@ -7,8 +7,8 @@
 //! records back as they were. Cross-record `replace` validation sits in
 //! `rules`; `models.compact` outside a loop sits in `models_compact`.
 
-use runvil_engine_types::error::ErrorCode;
 use runvil_prompt::test_support::{one_section, prompt};
+use runvil_types::ErrorCode;
 
 use super::fixtures::echo_tool;
 use super::models_loop::loop_scenario;
@@ -94,7 +94,7 @@ fn the_built_in_compactor_lets_the_retried_round_succeed_under_a_cap_of_one() {
     let users: Vec<&str> = bodies[1]
         .messages
         .iter()
-        .filter(|message| message.role() == Role::User)
+        .filter(|message| message.role() == MessageRole::User)
         .map(Message::content)
         .collect();
     assert_eq!(

@@ -38,12 +38,11 @@
 //! name in `snake_case`) with the two coordinates and then the payload
 //! fields beside it.
 
-pub use runvil_types::ReplyOrigin;
+use runvil_types::{InferenceMetrics, InferenceRoundId, InferenceRoundOrigin, ToolId};
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{AbandonReason, Provenance, RoundId, TaskId};
-use crate::metrics::{CallMetrics, ToolCallEvent};
-use crate::tools::ToolId;
+use crate::ids::{AbandonReason, Provenance, TaskId};
+use crate::metrics::ToolCallEvent;
 
 #[cfg(test)]
 #[path = "event-tests.rs"]
@@ -298,19 +297,19 @@ events! {
             /// The model-turn counter the block was produced under.
             turn: u32,
             /// The round that produced it: the id its `Chat` effect held.
-            round: RoundId,
+            round: InferenceRoundId,
             /// The model that produced it.
             model: String,
             /// The thinking text: untrusted model output.
             text: String,
         },
         /// One completed assistant reply: a model round's text reply,
-        /// carrying the [`ReplyOrigin`] of the round that produced it.
+        /// carrying the [`InferenceRoundOrigin`] of the round that produced it.
         AssistantReply {
             /// The model-turn counter the reply was produced under.
             turn: u32,
             /// The round that produced it: the id its `Chat` effect held.
-            round: RoundId,
+            round: InferenceRoundId,
             /// The reply text: untrusted model output.
             text: String,
             /// The provider's stop label, when it sent one.
@@ -318,11 +317,11 @@ events! {
             /// The model that produced the reply.
             model: String,
             /// The call's measurements, when any were reported.
-            metrics: Option<CallMetrics>,
+            metrics: Option<InferenceMetrics>,
             /// The kind of round that produced the reply: a programmatic
             /// inference round (`infer`) or a user-facing chat turn
             /// (`chat`).
-            origin: ReplyOrigin,
+            origin: InferenceRoundOrigin,
         },
         /// One batch of tool calls the model requested, reported before
         /// dispatch.
@@ -330,7 +329,7 @@ events! {
             /// The model-turn counter the batch was requested under.
             turn: u32,
             /// The round that requested it: the id its `Chat` effect held.
-            round: RoundId,
+            round: InferenceRoundId,
             /// The model that requested the calls.
             model: String,
             /// The calls: untrusted model-authored names and arguments.

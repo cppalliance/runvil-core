@@ -7,7 +7,7 @@
 //! one line to `probe.txt`: the value's JSON text, `nil`, or `raises: `
 //! and the error's text. The last section returns the file.
 
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::ErrorCode;
 
 use super::*;
 

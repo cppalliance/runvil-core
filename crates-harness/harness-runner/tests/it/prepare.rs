@@ -26,11 +26,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use harness_runner::performers::Timer;
 use harness_runner::recorder::{MemoryRecorder, RecordKind, RunId};
 use harness_runner::{Harness, Host, RunReport, RunSetup};
-use runvil_engine::model::{InferenceResponse, ToolCall};
 use runvil_engine::vfs::{Origin, VfsRef};
-use runvil_engine::{Error, ErrorCode, ErrorFact, RunLimits, RunSeed, Timestamp};
-use runvil_plugin::{
-    BoxFuture, Pack, PackFactory, PackId, PackInfo, ToolContext, ToolId, ToolInfo, ToolOutput,
+use runvil_engine::{RunLimits, RunSeed};
+use runvil_plugin::{Pack, PackFactory, PackInfo, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ErrorFact, InferenceResponse, PackId, Timestamp, ToolCall,
+    ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 
@@ -135,7 +136,7 @@ pub(crate) const fn echo_pack(
 
 /// A Pack offering the one echo tool.
 struct Echo {
-    tools: Vec<ToolInfo>,
+    tools: Vec<ToolDescriptor>,
 }
 
 #[expect(
@@ -153,7 +154,7 @@ fn new_echo(name: &PackId) -> Result<Arc<dyn Pack>, Error> {
 }
 
 impl Pack for Echo {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.tools.clone()
     }
 
@@ -394,7 +395,7 @@ fn a_setup_built_in_one_chain_holds_each_value_its_methods_set() {
     let mut limits = RunLimits::default();
     limits.tool_iterations_ceiling = NonZeroU32::new(2).expect("2 is non-zero");
     let cap = NonZeroUsize::new(3).expect("3 is non-zero");
-    let picked = runvil_engine::model::ModelId::new("test", "picked").expect("valid model id");
+    let picked = runvil_types::ModelId::new("test", "picked").expect("valid model id");
     let setup = setup_over(&recorder())
         .vfs(vfs.clone())
         .selected_model(picked.clone())
@@ -541,7 +542,7 @@ impl Drop for Counted {
 }
 
 impl Pack for Counted {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.echo.tools()
     }
 

@@ -12,8 +12,8 @@
 
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
-use runvil_engine_types::tools::{OutputTrust, ToolOutput};
 use runvil_engine_types::untrusted::GuardNonce;
+use runvil_types::{ToolOutput, ToolOutputTrust};
 
 use crate::bindings::{ToolBinding, ToolOutputKind};
 use crate::error::{Result, tool};
@@ -43,7 +43,7 @@ pub struct ScriptReport {
 pub struct ToolDispatch {
     content: String,
     structured: Option<serde_json::Value>,
-    trust: OutputTrust,
+    trust: ToolOutputTrust,
     listing: bool,
 }
 
@@ -55,11 +55,11 @@ impl ToolDispatch {
         &self.content
     }
 
-    /// The content's trust marking: [`OutputTrust::Trusted`] for trusted
-    /// output, [`OutputTrust::Untrusted`] for external output.
+    /// The content's trust marking: [`ToolOutputTrust::Trusted`] for trusted
+    /// output, [`ToolOutputTrust::Untrusted`] for external output.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn trust(&self) -> OutputTrust {
+    pub(crate) fn trust(&self) -> ToolOutputTrust {
         self.trust
     }
 
@@ -101,7 +101,7 @@ impl ToolDispatch {
 pub fn prepare_dispatch(
     binding: &ToolBinding,
     vendor: Option<&str>,
-    call_result: std::result::Result<ToolOutput, runvil_engine_types::error::Error>,
+    call_result: std::result::Result<ToolOutput, runvil_types::Error>,
     nonce: &GuardNonce,
     emitter: &Emitter,
     section: &str,
@@ -128,7 +128,7 @@ pub fn prepare_dispatch(
 pub(crate) fn dispatch_body(
     binding: &ToolBinding,
     vendor: Option<&str>,
-    call_result: std::result::Result<ToolOutput, runvil_engine_types::error::Error>,
+    call_result: std::result::Result<ToolOutput, runvil_types::Error>,
     nonce: &GuardNonce,
     emitter: &Emitter,
     section: &str,
@@ -144,13 +144,12 @@ pub(crate) fn dispatch_body(
     // Trust still travels with the result while wrapping is disabled.
     // The listing flag propagates through the innermost adhoc call.
     let (content, trust, listing) = match output.trust() {
-        OutputTrust::Trusted => (output.text().to_owned(), OutputTrust::Trusted, false),
-        OutputTrust::Untrusted if script.is_some() && binding.describes_tools() => {
-            (output.text().to_owned(), OutputTrust::Untrusted, true)
+        ToolOutputTrust::Trusted => (output.text().to_owned(), ToolOutputTrust::Trusted, false),
+        ToolOutputTrust::Untrusted if script.is_some() && binding.describes_tools() => {
+            (output.text().to_owned(), ToolOutputTrust::Untrusted, true)
         }
-        // `OutputTrust` is `#[non_exhaustive]` in the contract crate: an
-        // unknown future variant is marked untrusted.
-        _ => (nonce.wrap(output.text()), OutputTrust::Untrusted, false),
+        // `ToolOutputTrust` is non-exhaustive. Treat future variants as untrusted.
+        _ => (nonce.wrap(output.text()), ToolOutputTrust::Untrusted, false),
     };
     // For script calls to structured tools, validate and parse the output as
     // JSON before emitting `TOOL_CALL_SUCCEEDED` so invalid
@@ -204,7 +203,7 @@ pub(crate) fn dispatch_body(
 pub fn prepare_model_dispatch(
     binding: &ToolBinding,
     vendor: Option<&str>,
-    call_result: std::result::Result<ToolOutput, runvil_engine_types::error::Error>,
+    call_result: std::result::Result<ToolOutput, runvil_types::Error>,
     nonce: &GuardNonce,
     emitter: &Emitter,
     section: &str,
@@ -215,7 +214,7 @@ pub fn prepare_model_dispatch(
         Err(failure) if error_kind(&failure) == ErrorKind::Tool => ToolDispatch {
             content: nonce.wrap(&failure.prose),
             structured: None,
-            trust: OutputTrust::Untrusted,
+            trust: ToolOutputTrust::Untrusted,
             listing: false,
         },
         Err(error) => return Err(error),

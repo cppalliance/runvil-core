@@ -14,14 +14,12 @@ use std::sync::Arc;
 
 use libloading::Library;
 use runvil::harness::{HostResources, PluginSource, PromptSet};
-use runvil::packs::PackId;
 use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil::{
-    BoxFuture, Error, ErrorCode, ErrorFact, Host, HostBuilder, PluginSet, ToolInfo, ToolOutput,
-};
+use runvil::{Host, HostBuilder, PluginSet};
 use runvil_plugin_sys::{
     PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_ERR_UNSUPPORTED, RV_PLUGIN_LOAD, RvCall, RvHost,
 };
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, PackId, ToolDescriptor, ToolOutput};
 use serde_json::Value;
 
 use crate::support::{
@@ -81,7 +79,7 @@ fn with_entry_of(builder: HostBuilder, library: &Library) -> HostBuilder {
 struct Idle;
 
 impl Pack for Idle {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         Vec::new()
     }
 

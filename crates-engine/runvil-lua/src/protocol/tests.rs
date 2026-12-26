@@ -11,13 +11,11 @@
 use std::num::NonZeroU32;
 
 use mlua::{AnyUserData, Function, IntoLuaMulti, Lua, LuaSerdeExt, MultiValue, Value};
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::ids::TaskId;
-use runvil_types::{ModelBinding, ModelId, ModelInvocation};
+use runvil_types::{Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelId};
 use serde_json::json;
 
 use super::*;
-use crate::error::Error;
 use crate::models::LuaModelHandle;
 use crate::test_support::answer_envelope;
 
@@ -32,7 +30,7 @@ fn test_binding() -> ModelBinding {
         "fast",
         "a fast model",
         ModelId::new("test", "test-model").expect("a static model id is valid"),
-        ModelInvocation::new(),
+        ModelBindingOptions::new(),
         NonZeroU32::new(4096).expect("4096 is non-zero"),
     )
 }

@@ -66,7 +66,7 @@ fn library_name(stem: &str) -> String {
 
 #[test]
 fn load_results_keep_file_order_and_paths_after_open_failures() {
-    use runvil_plugin::ErrorFact;
+    use runvil_types::ErrorFact;
 
     use crate::{load_plugin_dir, load_plugin_file};
 
@@ -185,7 +185,7 @@ fn plugin_files_makes_the_paths_of_a_relative_directory_absolute() {
 
 #[test]
 fn plugin_files_returns_the_error_for_a_directory_it_cannot_read() {
-    use runvil_plugin::{ErrorCode, ErrorFact};
+    use runvil_types::{ErrorCode, ErrorFact};
 
     let dir = Scratch::new("plugin_files_returns_the_read_error");
     let missing = dir.path().join("missing");

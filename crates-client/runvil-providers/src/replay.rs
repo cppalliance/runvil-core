@@ -1,13 +1,13 @@
 //! Private provider data is valid only at a known position in its dialect.
 
 use crate::Dialect;
-use runvil_types::{Block, BlockKind, Error, ProviderData, Role};
+use runvil_types::{BlockContent, Error, MessageBlock, MessageRole, ProviderReplayData};
 use serde_json::{Value, json};
 
 pub(crate) const MAX_REPLAY_BYTES: usize = 1024 * 1024;
 
-pub(crate) fn signature(dialect: Dialect, value: &str) -> ProviderData {
-    ProviderData {
+pub(crate) fn signature(dialect: Dialect, value: &str) -> ProviderReplayData {
+    ProviderReplayData {
         provider: dialect.as_str().into(),
         format: match dialect {
             Dialect::Anthropic => "thinking.v1",
@@ -21,23 +21,27 @@ pub(crate) fn signature(dialect: Dialect, value: &str) -> ProviderData {
     }
 }
 
-pub(crate) fn opaque(dialect: Dialect, format: &str, payload: Value) -> Block {
-    Block::new(BlockKind::Opaque(ProviderData {
+pub(crate) fn opaque(dialect: Dialect, format: &str, payload: Value) -> MessageBlock {
+    MessageBlock::new(BlockContent::Opaque(ProviderReplayData {
         provider: dialect.as_str().into(),
         format: format.into(),
         payload,
     }))
 }
 
-pub(crate) fn validate(dialect: Dialect, role: Role, block: &Block) -> Result<(), Error> {
+pub(crate) fn validate(
+    dialect: Dialect,
+    role: MessageRole,
+    block: &MessageBlock,
+) -> Result<(), Error> {
     let invalid =
         || Error::invalid_request(format!("incompatible {} replay block", dialect.as_str()));
     let data = match (&block.kind, &block.replay) {
-        (BlockKind::Opaque(_), Some(_)) => return Err(invalid()),
-        (BlockKind::Opaque(data), None) | (_, Some(data)) => data,
+        (BlockContent::Opaque(_), Some(_)) => return Err(invalid()),
+        (BlockContent::Opaque(data), None) | (_, Some(data)) => data,
         (_, None) => return Ok(()),
     };
-    if role != Role::Assistant || data.provider != dialect.as_str() {
+    if role != MessageRole::Assistant || data.provider != dialect.as_str() {
         return Err(invalid());
     }
     let payload = &data.payload;
@@ -49,7 +53,7 @@ pub(crate) fn validate(dialect: Dialect, role: Role, block: &Block) -> Result<()
             .is_some_and(|s| !s.trim().is_empty())
     };
     let valid = match (dialect, data.format.as_str(), &block.kind) {
-        (Dialect::OpenAi, "mistral_thinking.v1", BlockKind::Reasoning { text: Some(_) }) => {
+        (Dialect::OpenAi, "mistral_thinking.v1", BlockContent::Reasoning { text: Some(_) }) => {
             !fields.is_empty()
                 && fields.iter().all(|(key, value)| match key.as_str() {
                     "signature" => nonblank("signature"),
@@ -60,31 +64,31 @@ pub(crate) fn validate(dialect: Dialect, role: Role, block: &Block) -> Result<()
         (
             Dialect::OpenAi,
             "thought_signature.v1" | "google_thought_signature.v1",
-            BlockKind::ToolCall(call),
+            BlockContent::ToolCall(call),
         ) => {
-            call.executor == runvil_types::Executor::Client
+            call.executor == runvil_types::ToolExecutor::Client
                 && fields.len() == 1
                 && nonblank("signature")
         }
-        (Dialect::Anthropic, "thinking.v1", BlockKind::Reasoning { text: Some(_) })
+        (Dialect::Anthropic, "thinking.v1", BlockContent::Reasoning { text: Some(_) })
         | (
             Dialect::Gemini,
             "thought_signature.v1",
-            BlockKind::Text { .. }
-            | BlockKind::Reasoning { text: Some(_) }
-            | BlockKind::ToolCall(_)
-            | BlockKind::Image(_)
-            | BlockKind::Document(_),
+            BlockContent::Text { .. }
+            | BlockContent::Reasoning { text: Some(_) }
+            | BlockContent::ToolCall(_)
+            | BlockContent::Image(_)
+            | BlockContent::Document(_),
         ) => fields.len() == 1 && nonblank("signature"),
-        (Dialect::Anthropic, "redacted_thinking.v1", BlockKind::Opaque(_)) => {
+        (Dialect::Anthropic, "redacted_thinking.v1", BlockContent::Opaque(_)) => {
             fields.len() == 2 && payload["type"] == "redacted_thinking" && nonblank("data")
         }
-        (Dialect::Gemini, "function_call.v1", BlockKind::ToolCall(call)) => {
-            call.executor == runvil_types::Executor::Client
+        (Dialect::Gemini, "function_call.v1", BlockContent::ToolCall(call)) => {
+            call.executor == runvil_types::ToolExecutor::Client
                 && payload["id"] == call.id
                 && (fields.len() == 1 || (fields.len() == 2 && nonblank("signature")))
         }
-        (Dialect::Anthropic, "server_result.v1", BlockKind::Opaque(_)) => {
+        (Dialect::Anthropic, "server_result.v1", BlockContent::Opaque(_)) => {
             is_server_result(payload["type"].as_str().unwrap_or_default())
                 && nonblank("tool_use_id")
                 && (payload["content"].is_object() || payload["content"].is_array())
@@ -92,7 +96,7 @@ pub(crate) fn validate(dialect: Dialect, role: Role, block: &Block) -> Result<()
                     .keys()
                     .all(|k| matches!(k.as_str(), "type" | "tool_use_id" | "content" | "caller"))
         }
-        (Dialect::Gemini, "code_result.v1", BlockKind::Opaque(_)) => {
+        (Dialect::Gemini, "code_result.v1", BlockContent::Opaque(_)) => {
             fields.len() == 1 && payload["codeExecutionResult"]["outcome"].is_string()
         }
         _ => false,

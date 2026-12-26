@@ -1,5 +1,4 @@
-//! `runvil-plugin` - the contract a Plugin crate implements, and the
-//! one crate it depends on.
+//! `runvil-plugin` - the contract a Rust Plugin implements.
 //!
 //! A Pack has a fully qualified name (FQN) such as `runvil/web`. Its
 //! first segment is the vendor, and its Pack id is the second segment,
@@ -52,18 +51,18 @@
 //! section entry and its model, or an error when the Pack cannot render
 //! for that model, which ends the round that asked as canceled.
 //!
-//! The Engine never depends on this crate; it sees only `ToolInfo` values,
-//! preludes, and ids. The Engine and filesystem names a Plugin author
-//! needs are re-exported here, so a Plugin crate names no other
-//! runvil crate.
+//! The Engine sees tool descriptions, preludes, and ids. Import shared
+//! values such as [`runvil_types::ToolDescriptor`] and [`runvil_types::Error`]
+//! directly from `runvil_types`. This crate supplies the Plugin contract
+//! and the filesystem types a Plugin uses.
 //!
 //! The `test-support` feature adds `testing::TestCall`, which lends a
 //! [`ToolContext`] to a Plugin crate's own tests.
 //!
 //! ## Invariants
 //!
-//! - May depend on: `runvil-lua`, `runvil-engine-types`, and `runvil-vfs` among
-//!   workspace crates. As an Engine crate it declares no async runtime, no
+//! - May depend on: `runvil-types`, `runvil-lua`, `runvil-engine-types`, and
+//!   `runvil-vfs` among workspace crates. As an Engine crate it declares no async runtime, no
 //!   `async-trait`, and no HTTP client. `cargo test -p build-xtask`
 //!   enforces the Engine manifest guard and the product and container
 //!   boundaries.
@@ -106,7 +105,7 @@
 //!   call asks for each file operation through it, so the run's record
 //!   holds every file operation of a tool.
 //! - A tool whose calls change files sets `changes_files` in its
-//!   [`ToolInfo`]. The Engine then issues each of its calls alone, in the
+//!   [`runvil_types::ToolDescriptor`]. The Engine then issues each of its calls alone, in the
 //!   order the model listed them, so the changes of one model reply
 //!   apply one at a time.
 //! - [`Pack::tools`] must not panic. A panic is caught at the run's
@@ -114,7 +113,7 @@
 //!   run rather than the panic unwinding through the run's setup.
 //! - [`Pack::call`] must not panic. A panicking call's effect is
 //!   answered `Dropped`, and the panic is logged.
-//! - [`Pack::call`] chooses trust per caller. [`ToolOutput::untrusted`]
+//! - [`Pack::call`] chooses trust per caller. [`runvil_types::ToolOutput::untrusted`]
 //!   opts into wrapping attacker-influenced text. A script reads a
 //!   `describes_tools` listing verbatim even when marked untrusted.
 //! - [`Pack::call`] is cancellation-aware: its future may be dropped
@@ -135,13 +134,7 @@ pub use context::{RenderContext, ToolContext, ToolFiles};
 pub use pack::{Pack, PackDescriptor, PackFactory, PackInfo, ReplayCall};
 pub use registry::PackRegistry;
 
-pub use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, SourceLoc};
-pub use runvil_engine_types::future::BoxFuture;
-pub use runvil_engine_types::models::{ModelId, ModelInfo, ModelKind, ThinkingMode};
-pub use runvil_engine_types::packs::PackId;
-pub use runvil_engine_types::tools::{
-    OutputTrust, ToolCallOrigin, ToolCaller, ToolId, ToolInfo, ToolOutput,
-};
+pub use runvil_engine_types::tools::ToolCallOrigin;
 pub use runvil_lua::NativePrelude;
 pub use runvil_vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOp, VfsOutcome};
 

@@ -6,10 +6,10 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use mlua::{Function, LightUserData, Lua, LuaOptions, StdLib, Value};
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::{Error, ErrorCode};
 
 use crate::error::{
-    self, Error, Result, authored_at, failure_text, lua_text, make_lua_compile_error,
+    self, Result, authored_at, failure_text, lua_text, make_lua_compile_error,
     make_lua_runtime_error, root_text,
 };
 
@@ -559,7 +559,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use mlua::{Lua, MultiValue};
-    use runvil_engine_types::error::{ErrorCode, ErrorFact, SourceLoc};
+    use runvil_types::{ErrorCode, ErrorFact, SourceSpan};
     use serde_json::Value;
 
     use super::{
@@ -658,7 +658,7 @@ mod tests {
             error.message,
             format!("lua compilation error at {REGION} (line 11): syntax error: {diagnostic}")
         );
-        assert_eq!(error.at, Some(SourceLoc::line(FILE, line(12))));
+        assert_eq!(error.at, Some(SourceSpan::line(FILE, line(12))));
         assert_eq!(
             error.facts.get(&ErrorFact::Section),
             Some(&Value::from(REGION))
@@ -730,7 +730,7 @@ mod tests {
             );
             assert_eq!(
                 error.at,
-                Some(SourceLoc::line(FILE, line(11))),
+                Some(SourceSpan::line(FILE, line(11))),
                 "{source:?}"
             );
         }
@@ -888,7 +888,7 @@ mod tests {
             map_chunk_line_to_absolute(&raw.to_string(), &[("line 50", REGION, line(50))]);
         assert_eq!(mapped.code, ErrorCode::LuaRuntime);
         assert_eq!(mapped.message, message, "the message keeps its mapped text");
-        assert_eq!(mapped.at, Some(SourceLoc::line(FILE, line(51))));
+        assert_eq!(mapped.at, Some(SourceSpan::line(FILE, line(51))));
         assert_eq!(
             mapped.prose,
             format!("boom. {}", ErrorCode::LuaRuntime.prose())
@@ -897,10 +897,7 @@ mod tests {
 
     /// The failure running `program` raises in a Lua VM whose global `fail`
     /// raises `error` from Rust.
-    fn raised_through(
-        program: &LuaProgram,
-        error: &runvil_engine_types::error::Error,
-    ) -> mlua::Error {
+    fn raised_through(program: &LuaProgram, error: &runvil_types::Error) -> mlua::Error {
         let lua = Lua::new();
         let raise = error.clone();
         let fail = lua
@@ -930,7 +927,7 @@ mod tests {
             program.map_runtime_error_among(&raised_through(&program, &unlocated), &[], FILE);
         assert_eq!(
             (mapped.code, mapped.at),
-            (ErrorCode::LuaRuntime, Some(SourceLoc::line(FILE, line(6)))),
+            (ErrorCode::LuaRuntime, Some(SourceSpan::line(FILE, line(6)))),
             "one with no location has none to keep, so it maps as any other failure does"
         );
     }
@@ -946,7 +943,7 @@ mod tests {
             (exhausted.code, &exhausted.message, &exhausted.prose),
             "it keeps its own failure and its prose"
         );
-        assert_eq!(mapped.at, Some(SourceLoc::line(FILE, line(6))));
+        assert_eq!(mapped.at, Some(SourceSpan::line(FILE, line(6))));
     }
 
     #[test]
@@ -1003,7 +1000,7 @@ mod tests {
             (mapped.code, &mapped.message, &mapped.facts),
             (ErrorCode::LuaQuota, &quota.message, &quota.facts)
         );
-        assert_eq!(mapped.at, Some(SourceLoc::line(FILE, line(8))));
+        assert_eq!(mapped.at, Some(SourceSpan::line(FILE, line(8))));
         assert_eq!(
             mapped.prose,
             format!(

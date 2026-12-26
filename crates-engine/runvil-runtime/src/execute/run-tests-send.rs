@@ -2,8 +2,8 @@
 //! message for a task it spawned, wakes the task's `tasks.receive()`, and
 //! reports `InboxMessage` under the task's provenance.
 
-use runvil_engine_types::error::ErrorFact;
 use runvil_engine_types::ids::TaskId;
+use runvil_types::ErrorFact;
 use runvil_vfs::VfsOutcome;
 use serde_json::json;
 

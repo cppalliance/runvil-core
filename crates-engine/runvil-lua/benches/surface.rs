@@ -20,7 +20,7 @@ use runvil_engine_types::untrusted::GuardNonce;
 use runvil_lua::{
     LuaProgram, MessageContent, MessageRecord, SectionVm, ToolCallRecord, ToolSet, project_messages,
 };
-use runvil_types::{ModelSet, Role};
+use runvil_types::{MessageRole, ModelBindings};
 use serde_json::json;
 
 const SECTION: &str = "Bench";
@@ -41,7 +41,7 @@ fn builder_vm() -> SectionVm {
     SectionVm::new_for_section(
         &GuardNonce::from_seed(&RunSeed::from_bytes([1; 32])),
         &Arc::new(ToolSet::default()),
-        &Arc::new(ModelSet::default()),
+        &Arc::new(ModelBindings::default()),
         &emitter(),
         SECTION,
     )
@@ -91,7 +91,7 @@ fn message_building(c: &mut Criterion) {
     reason = "bench setup panics on construction failure, which is the desired behavior"
 )]
 fn projection(c: &mut Criterion) {
-    let text = |role: Role, body: &str| MessageRecord {
+    let text = |role: MessageRole, body: &str| MessageRecord {
         role,
         content: MessageContent::Text(body.to_owned()),
         tool_calls: Vec::new(),
@@ -101,23 +101,23 @@ fn projection(c: &mut Criterion) {
         is_error: false,
     };
     let messages = vec![
-        text(Role::System, "you are careful"),
-        text(Role::User, "summarize this"),
-        text(Role::Assistant, "a summary"),
-        text(Role::User, "now with tools"),
+        text(MessageRole::System, "you are careful"),
+        text(MessageRole::User, "summarize this"),
+        text(MessageRole::Assistant, "a summary"),
+        text(MessageRole::User, "now with tools"),
         MessageRecord {
             tool_calls: vec![ToolCallRecord::new(
                 "call_1",
                 "echo",
                 json!({ "value": "polish" }),
             )],
-            ..text(Role::Assistant, "")
+            ..text(MessageRole::Assistant, "")
         },
         MessageRecord {
             tool_call_id: Some("call_1".to_owned()),
-            ..text(Role::Tool, "echoed: polish")
+            ..text(MessageRole::Tool, "echoed: polish")
         },
-        text(Role::Assistant, "refined text"),
+        text(MessageRole::Assistant, "refined text"),
     ];
     c.bench_function("projection", |b| {
         b.iter(|| {

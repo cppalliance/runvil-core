@@ -27,8 +27,8 @@ mod author_shapes;
 /// The model set a loop test's run uses: `default` (the role every section
 /// starts on, model `test-model`) and `strong` (model `other-model`), so an
 /// explicit handle provably runs on its own frozen binding.
-pub(super) fn loop_models() -> ModelSet {
-    let mut set = ModelSet::default();
+pub(super) fn loop_models() -> ModelBindings {
+    let mut set = ModelBindings::default();
     set.push(test_binding(
         "default",
         "A general model for tests",
@@ -81,7 +81,7 @@ fn models_loop_appends_the_terminal_assistant_record_and_returns_nil() {
     assert_eq!(trace.text(), "ok");
     assert_eq!(scripted.call_count(), 1, "one terminal turn is one request");
     let bodies = scripted.requests();
-    assert_eq!(bodies[0].messages[0].role(), Role::User);
+    assert_eq!(bodies[0].messages[0].role(), MessageRole::User);
     assert_eq!(bodies[0].messages[0].content(), "hello");
     assert!(
         bodies[0].tools.is_empty(),
@@ -123,7 +123,7 @@ fn models_loop_repeats_model_tool_rounds_and_appends_each_exchange() {
     let tool_turns: Vec<&str> = bodies[2]
         .messages
         .iter()
-        .filter(|message| message.role() == Role::Tool)
+        .filter(|message| message.role() == MessageRole::Tool)
         .map(Message::content)
         .collect();
     assert_eq!(
@@ -162,7 +162,7 @@ fn replayed_tool_calls_reach_the_chat_effect_as_typed_blocks() {
     assert_eq!(
         messages[2],
         json!({"role":"tool", "blocks":[{
-            "type":"tool_result", "call_id":"call_1", "is_error":false,
+            "type":"tool_reply", "call_id":"call_1", "is_error":false,
             "content":[{"type":"text", "text":"echoed: one"}]
         }]})
     );
@@ -299,7 +299,7 @@ fn the_author_list_never_shows_a_half_answered_tool_batch() {
     let tool_turns = scripted.requests()[1]
         .messages
         .iter()
-        .filter(|message| message.role() == Role::Tool)
+        .filter(|message| message.role() == MessageRole::Tool)
         .count();
     assert_eq!(tool_turns, 2, "both results appear in the terminal round");
 }

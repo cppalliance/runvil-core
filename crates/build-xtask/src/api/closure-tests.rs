@@ -6,9 +6,45 @@
 use std::collections::BTreeSet;
 
 use super::super::fixture::{
-    HOST, findings, findings_of, leak, set, workspace, workspace_with_host, workspace_with_outer,
+    HOST, WITH_TYPES, findings, findings_of, leak, set, workspace, workspace_with_host,
+    workspace_with_outer, workspace_with_types,
 };
 use super::super::load::Facade;
+
+#[test]
+#[ignore = "needs the pinned nightly"]
+fn shared_signature_types_use_their_native_root_paths() {
+    let root = workspace_with_types(
+        "use runvil_types::ToolDescriptor as Local;\npub fn describe() -> Local { Local }\n",
+        "pub use runvil_inner::describe;\n",
+    );
+    let report = super::super::report(root.path(), &WITH_TYPES).expect("the fixture documents");
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(
+        report.listing,
+        ["pub fn runvil::describe() -> runvil_types::ToolDescriptor"]
+    );
+}
+
+#[test]
+#[ignore = "needs the pinned nightly"]
+fn shared_re_exports_are_refused_directly_and_through_another_crate() {
+    let root = workspace_with_types(
+        "pub use runvil_types::ToolDescriptor as Forwarded;\n",
+        "pub use runvil_types::ToolDescriptor;\npub use runvil_inner::Forwarded as Alias;\n",
+    );
+    let report = super::super::report(root.path(), &WITH_TYPES).expect("the fixture documents");
+    assert!(report.listing.is_empty(), "{:?}", report.listing);
+    assert_eq!(report.findings.len(), 2, "{:?}", report.findings);
+    for (finding, label) in report
+        .findings
+        .iter()
+        .zip(["runvil::Alias", "runvil::ToolDescriptor"])
+    {
+        assert_eq!(finding.item, label);
+        assert_eq!(finding.found, "a facade re-export of a shared item");
+    }
+}
 
 #[test]
 #[ignore = "needs the pinned nightly"]

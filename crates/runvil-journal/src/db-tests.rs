@@ -8,10 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use runvil::harness::{Record, RecordKind, StopAt, StopCheck};
+use runvil_types::Timestamp;
 use rusqlite::{Connection, MAIN_DB, backup::NO_PROGRESS};
 use serde_json::{Value, json};
 
-use super::{Db, JournalError, Launch, RunSeed, Timestamp};
+use super::{Db, JournalError, Launch, RunSeed};
 use crate::inspect::{MaterializedFiles, RunStatus};
 
 #[test]
@@ -23,7 +24,7 @@ fn inspection_times_a_fork_separately_from_its_replay_clock() {
         model: None,
     };
     let seed = super::RunSeed::from_bytes([0; 32]);
-    let logical = super::Timestamp::from_unix_millis(1_000);
+    let logical = Timestamp::from_unix_millis(1_000);
     let parent = db.begin(&launch, seed, logical, None, 0).unwrap();
     let before = super::now_ms();
     let child = db.begin(&launch, seed, logical, Some(parent), 1).unwrap();
@@ -41,7 +42,7 @@ struct TempDir(PathBuf);
 fn existing_rows_keep_their_logical_start_when_wall_time_is_added() {
     let dir = TempDir::new("wall_start");
     let path = dir.db_path();
-    let logical = super::Timestamp::from_unix_millis(1_000);
+    let logical = Timestamp::from_unix_millis(1_000);
     let launch = super::Launch {
         prompt: "old.md".to_owned(),
         args: "{}".to_owned(),
@@ -423,9 +424,9 @@ fn finalized_pause_keeps_only_clean_outputs_but_retains_the_cancellation_tail() 
 
 #[tokio::test]
 async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
-    use runvil::ToolOutput;
     use runvil::effect::EffectAnswer;
     use runvil::harness::RunId;
+    use runvil_types::ToolOutput;
 
     use crate::{ForkPoint, Journal, history_codec};
 

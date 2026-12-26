@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, SourceLoc};
 use runvil_lua::LuaProgram;
+use runvil_types::{Error, ErrorCode, ErrorFact, SourceSpan};
 
 use super::{make_internal_error, with_prompt_context};
 use crate::tests::location;
@@ -267,7 +267,7 @@ fn a_parser_invariant_failure_is_located_at_its_rust_call_site_with_the_default_
     assert_eq!(error.message, "internal invariant violated: parser: test");
     assert_eq!(
         error.at,
-        Some(SourceLoc::line(
+        Some(SourceSpan::line(
             file!(),
             NonZeroU32::new(expected_line).expect("a line is non-zero")
         )),

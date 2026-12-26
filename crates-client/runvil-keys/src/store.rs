@@ -6,7 +6,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use runvil_providers::{Endpoint, SecretString};
+use runvil_providers::Endpoint;
+use runvil_types::{Error, SecretString};
 use serde::Serialize;
 
 use crate::assets::{AssetEndpoint, encode_token, parse_asset_root};
@@ -16,7 +17,7 @@ use crate::endpoints::{
     CustomDialect, StoredConfig, build_custom_endpoint, parse_base_url, validate_role_name,
 };
 use crate::vault::Vault;
-use crate::{Error, keyring, validate_http_base};
+use crate::{keyring, validate_http_base};
 
 /// Selects a vault-only directory instead of the user's native keyring.
 pub const CREDENTIALS_DIR_ENV: &str = "RUNVIL_CREDENTIALS_DIR";
@@ -936,9 +937,9 @@ mod tests {
     use crate::endpoints::{CustomEndpoint, StoredConfig};
     use crate::vault::Vault;
     use crate::{
-        CredentialSource, CustomDialect, Error, KeyBackend, ProviderEntry, StorageKind,
-        find_provider,
+        CredentialSource, CustomDialect, KeyBackend, ProviderEntry, StorageKind, find_provider,
     };
+    use runvil_types::Error;
 
     #[test]
     fn hints_and_validation_do_not_reveal_the_secret() {

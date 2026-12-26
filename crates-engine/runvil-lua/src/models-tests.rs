@@ -1,10 +1,11 @@
 //! Tests for the `models` namespace: `use`, `get`, and the section's current model.
 
-use runvil_types::{
-    ContextKind, ModelBinding, ModelControls, ModelId, ModelInfo, ModelInvocation, ModelSet,
-    Temperature, ThinkingMode,
-};
 use std::num::NonZeroU32;
+
+use runvil_types::{
+    ContextWindowLayout, ModelBinding, ModelBindingOptions, ModelBindings, ModelControls,
+    ModelDescriptor, ModelId, SamplingTemperature, ThinkingSupport,
+};
 
 use crate::test_vm::{BuiltVm, TestVm};
 
@@ -17,7 +18,7 @@ fn bound_role(label: &str, model: &str) -> ModelBinding {
         label,
         "A general model for tests",
         ModelId::new("test", model).expect("a static model id is valid"),
-        ModelInvocation::new(),
+        ModelBindingOptions::new(),
         std::num::NonZeroU32::new(8192).expect("8192 is non-zero"),
     )
 }
@@ -26,7 +27,7 @@ fn bound_role(label: &str, model: &str) -> ModelBinding {
 /// the `default` and `strong` roles.
 #[track_caller]
 fn models_vm() -> BuiltVm {
-    let mut models = ModelSet::default();
+    let mut models = ModelBindings::default();
     models.push(bound_role("default", "m1"));
     models.push(bound_role("strong", "m2"));
     TestVm::new().models(models).build()
@@ -42,17 +43,17 @@ fn current_label(vm: &BuiltVm) -> Option<String> {
 
 #[test]
 fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
-    let mut models = ModelSet::default();
-    let info = ModelInfo::new(
+    let mut models = ModelBindings::default();
+    let info = ModelDescriptor::new(
         ModelId::new("test", "m1").expect("id"),
         "",
         NonZeroU32::new(8192),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     );
     models.push(
         bound_role("default", "m1")
             .with_catalog_info(info)
-            .with_invocation(ModelInvocation::new().with_thinking(Some(true)))
+            .with_invocation(ModelBindingOptions::new().with_thinking(Some(true)))
             .with_max_output(std::num::NonZeroU32::new(4096).expect("4096 is non-zero"))
             .with_provider("acme"),
     );
@@ -81,7 +82,7 @@ fn the_models_namespace_and_handles_expose_documented_fields_and_no_methods() {
 
 #[test]
 fn models_use_unseals_view_options() {
-    let mut models = ModelSet::default();
+    let mut models = ModelBindings::default();
     models.push(bound_role("default", "m1"));
     models.push(bound_role("strong", "m2"));
     let args = serde_json::json!({
@@ -336,7 +337,7 @@ fn effective_sampling(vm: &BuiltVm) -> (Option<f64>, Option<u32>) {
         .expect("a selection resolves");
     let invocation = binding.invocation();
     (
-        invocation.temperature.map(Temperature::get),
+        invocation.temperature.map(SamplingTemperature::get),
         invocation.max_tokens.map(std::num::NonZeroU32::get),
     )
 }
@@ -355,7 +356,7 @@ fn a_poisoned_selection_reaches_the_caller_as_an_internal_error() {
         .current_model()
         .expect_err("a poisoned selection cannot be read");
     assert!(
-        error.code == runvil_engine_types::error::ErrorCode::Internal
+        error.code == runvil_types::ErrorCode::Internal
             && error.message == "internal invariant violated: model selection lock was poisoned",
         "the lock failure is Engine misuse, neither an authoring nor a model failure: {error:?}"
     );
@@ -363,7 +364,7 @@ fn a_poisoned_selection_reaches_the_caller_as_an_internal_error() {
 
 #[test]
 fn a_poisoned_selection_raises_the_internal_failure_inside_lua() {
-    let mut models = ModelSet::default();
+    let mut models = ModelBindings::default();
     models.push(bound_role("default", "m1"));
     let vm = TestVm::new().models(models).shims().build();
     let poisoner = std::sync::Arc::clone(&vm.selection);
@@ -383,25 +384,25 @@ fn a_poisoned_selection_raises_the_internal_failure_inside_lua() {
 
 #[test]
 fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_handles() {
-    use runvil_engine_types::models::{ModelCatalog, ModelKind};
+    use runvil_types::{ModelCatalog, ModelWorkload};
 
-    let chat_info = ModelInfo::new(
+    let chat_info = ModelDescriptor::new(
         ModelId::new("anthropic", "claude-sonnet-4-6").expect("id"),
         "Claude Sonnet 4.6",
         NonZeroU32::new(200_000),
-        Some(ThinkingMode::Switchable),
+        Some(ThinkingSupport::Switchable),
     )
-    .with_kind(Some(ModelKind::Chat))
+    .with_kind(Some(ModelWorkload::Chat))
     .with_provider("anthropic")
     .with_images(true);
 
-    let tts_info = ModelInfo::new(
+    let tts_info = ModelDescriptor::new(
         ModelId::new("elevenlabs", "eleven-v3").expect("id"),
         "Eleven v3",
         None,
-        Some(ThinkingMode::Never),
+        Some(ThinkingSupport::Never),
     )
-    .with_kind(Some(ModelKind::Speech))
+    .with_kind(Some(ModelWorkload::Speech))
     .with_provider("elevenlabs")
     .with_voices(vec!["aria".to_owned(), "river".to_owned()]);
 
@@ -443,11 +444,11 @@ fn models_available_filters_by_kind_exposes_metadata_and_produces_selectable_han
 }
 
 fn reasoning_vm() -> BuiltVm {
-    let info = ModelInfo::new(
+    let info = ModelDescriptor::new(
         ModelId::new("test", "review").expect("id"),
         "",
         NonZeroU32::new(8192),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     )
     .with_effort_levels(vec!["minimal".into(), "medium".into(), "high".into()])
     .with_default_effort("medium")
@@ -459,7 +460,7 @@ fn reasoning_vm() -> BuiltVm {
         budget_below_max_tokens: true,
         ..ModelControls::default()
     });
-    let mut models = ModelSet::default();
+    let mut models = ModelBindings::default();
     models.push(bound_role("default", "unverified"));
     models.push(bound_role("strong", "review").with_catalog_info(info.clone()));
     models.push(
@@ -467,19 +468,19 @@ fn reasoning_vm() -> BuiltVm {
             "small",
             "",
             info.id().clone(),
-            ModelInvocation::new().with_thinking(Some(false)),
+            ModelBindingOptions::new().with_thinking(Some(false)),
             info.context(),
         )
         .with_catalog_info(info),
     );
-    let independent = ModelInfo::new(
+    let independent = ModelDescriptor::new(
         ModelId::new("test", "independent").expect("id"),
         "",
         NonZeroU32::new(8192),
-        ThinkingMode::Always,
+        ThinkingSupport::Always,
     )
     .with_controls(ModelControls {
-        context_kind: ContextKind::Independent,
+        context_kind: ContextWindowLayout::Independent,
         ..ModelControls::default()
     });
     models.push(bound_role("fast", "independent").with_catalog_info(independent));
@@ -541,7 +542,7 @@ fn configured_handles_inherit_sampling_and_replace_reasoning_as_a_group() {
             .invocation()
             .effort
             .as_ref()
-            .map(runvil_types::Effort::as_str),
+            .map(runvil_types::ThinkingEffort::as_str),
         Some("lowest")
     );
 }

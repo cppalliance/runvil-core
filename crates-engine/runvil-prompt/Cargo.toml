@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+runvil-types.workspace = true
 runvil-lua.workspace = true
 runvil-engine-types.workspace = true
 pulldown-cmark.workspace = true

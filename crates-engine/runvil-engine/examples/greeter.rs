@@ -10,12 +10,15 @@ use std::error::Error;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::{Effect, EffectAnswer, IssuedEffect, VfsAsker, VfsReceipt};
 use runvil_engine::event::Event;
-use runvil_engine::model::{InferenceResponse, ModelId, ModelInfo, ModelRole, ThinkingMode};
-use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step, Timestamp};
-use runvil_engine::{ToolCatalog, ToolId, ToolOutput};
+use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
+use runvil_types::{
+    InferenceResponse, ModelDescriptor, ModelId, ModelRole, ThinkingSupport, Timestamp, ToolId,
+    ToolOutput,
+};
 
 /// Writes a note, asks the default model to reply, and shouts the reply.
 pub const GREETER: &str = concat!(
@@ -90,11 +93,11 @@ pub fn greet(source: &str) -> Result<String, Box<dyn Error>> {
         serde_json::json!({"type": "object", "properties": {"text": {"type": "string"}}}),
     );
     let catalog = ToolCatalog::new([shout])?;
-    let model = ModelInfo::new(
+    let model = ModelDescriptor::new(
         ModelId::new("test", "canned")?,
         "Always replies hi there",
         NonZeroU32::new(8_192).ok_or("a context window is never zero")?,
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     );
     let ctx = ctx
         .with_tools(catalog)

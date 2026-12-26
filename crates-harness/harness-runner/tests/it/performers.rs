@@ -9,9 +9,8 @@ use std::time::{Duration, Instant};
 
 use harness_runner::performers::Timer;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
-use runvil_engine::Error;
-use runvil_engine::{BoxFuture, ToolInfo, ToolOutput};
 use runvil_plugin::{Pack, ToolContext};
+use runvil_types::{BoxFuture, Error, ToolDescriptor, ToolOutput};
 use serde_json::{Value, json};
 
 use crate::support::{
@@ -90,7 +89,7 @@ struct DelayedTool {
 }
 
 impl Pack for DelayedTool {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         vec![wait_tool()]
     }
 

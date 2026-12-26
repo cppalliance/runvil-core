@@ -26,8 +26,8 @@
 //! suites hold without rewriting their assertions. `FnTool` is the
 //! fixture tool, a closure answered at once.
 
-use runvil_engine_types::error::{Error, ErrorCode};
 use runvil_engine_types::event::Event;
+use runvil_types::{Error, ErrorCode};
 use runvil_vfs::{Access, VfsOp};
 
 use crate::execute::{
@@ -77,23 +77,22 @@ pub(crate) fn refused(line: u32, what: &str) -> String {
 /// `error` placed on `line` of a prompt that came from no file, as it
 /// arrives once it crossed into a section's Lua there.
 #[cfg(test)]
-pub(crate) fn placed(error: crate::Error, line: u32) -> crate::Error {
-    runvil_engine_types::error::place(error, "prompt", std::num::NonZeroU32::new(line))
+pub(crate) fn placed(error: runvil_types::Error, line: u32) -> runvil_types::Error {
+    runvil_types::place(error, "prompt", std::num::NonZeroU32::new(line))
 }
 
 /// The location of all of `line` of a prompt that came from no file, the
 /// `at` of a failure [`placed`] there.
 #[cfg(test)]
-pub(crate) fn at_line(line: u32) -> Option<runvil_engine_types::error::SourceLoc> {
-    std::num::NonZeroU32::new(line)
-        .map(|line| runvil_engine_types::error::SourceLoc::line("prompt", line))
+pub(crate) fn at_line(line: u32) -> Option<runvil_types::SourceSpan> {
+    std::num::NonZeroU32::new(line).map(|line| runvil_types::SourceSpan::line("prompt", line))
 }
 
 /// `error` as it crossed into a section's Lua on `line` of a prompt that
 /// came from no file: [`placed`] there, with the [`authored`] prose of its
 /// message.
 #[cfg(test)]
-pub(crate) fn with_author_prose(error: crate::Error, line: u32) -> crate::Error {
+pub(crate) fn with_author_prose(error: runvil_types::Error, line: u32) -> runvil_types::Error {
     let mut error = placed(error, line);
     error.prose = authored(error.code, &error.message);
     error

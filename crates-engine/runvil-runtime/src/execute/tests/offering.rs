@@ -4,12 +4,12 @@
 //! reaches by id.
 
 use runvil_prompt::test_support::{PromptSource, one_section, prompt};
+use runvil_types::PackId;
 
 use super::fixtures::{echo_tool, make_model_only_tool_error};
 use super::models_loop::{loop_model_name, loop_scenario};
 use super::*;
 use crate::test_support::rig::Rig;
-use runvil_engine_types::packs::PackId;
 
 /// A catalog tool under any id, described by its id, echoing its `value`
 /// argument as `<id>: <value>`, with parameters `schema`.

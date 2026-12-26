@@ -4,8 +4,8 @@
 
 use std::num::NonZeroUsize;
 
-use runvil_engine_types::error::ErrorFact;
 use runvil_engine_types::ids::{AbandonReason, ChainId, TaskId};
+use runvil_types::ErrorFact;
 use runvil_vfs::VfsOutcome;
 use serde_json::json;
 

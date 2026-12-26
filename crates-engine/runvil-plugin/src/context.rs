@@ -4,12 +4,9 @@
 
 use std::fmt;
 
-use runvil_engine_types::future::BoxFuture;
-use runvil_engine_types::models::ModelInfo;
-use runvil_engine_types::tools::{ToolCallOrigin, ToolCaller, ToolId};
+use runvil_engine_types::tools::ToolCallOrigin;
+use runvil_types::{BoxFuture, Error, ErrorCode, ModelDescriptor, ToolCaller, ToolId};
 use runvil_vfs::{VfsError, VfsOp, VfsOutcome};
-
-use crate::{Error, ErrorCode};
 
 /// The files of one tool call: the call asks for a file operation and
 /// waits for its outcome.
@@ -71,7 +68,7 @@ pub trait ToolFiles: Send + Sync {
 pub struct ToolContext<'a> {
     tool: &'a ToolId,
     origin: &'a ToolCallOrigin,
-    model: Option<&'a ModelInfo>,
+    model: Option<&'a ModelDescriptor>,
     files: &'a dyn ToolFiles,
 }
 
@@ -104,7 +101,7 @@ impl<'a> ToolContext<'a> {
     /// # Errors
     /// Returns [`ErrorCode::InvalidValue`] for a script call or if the
     /// origin names a different model.
-    pub fn with_model(mut self, model: &'a ModelInfo) -> Result<Self, Error> {
+    pub fn with_model(mut self, model: &'a ModelDescriptor) -> Result<Self, Error> {
         if self.origin.caller() != ToolCaller::Model {
             return Err(Error::from_text(
                 ErrorCode::InvalidValue,
@@ -148,7 +145,7 @@ impl<'a> ToolContext<'a> {
 
     /// Returns the supplied model information. Script calls always return `None`.
     #[must_use]
-    pub fn model(&self) -> Option<&'a ModelInfo> {
+    pub fn model(&self) -> Option<&'a ModelDescriptor> {
         self.model
     }
 }
@@ -166,14 +163,14 @@ pub struct RenderContext<'a> {
     /// The section entry, the value Lua reads as `sys.id`.
     pub entry: &'a str,
     /// The model of the section's first round.
-    pub model: &'a ModelInfo,
+    pub model: &'a ModelDescriptor,
 }
 
 impl<'a> RenderContext<'a> {
     /// A context naming the section entry `entry` and the model of its
     /// first round, `model`. The Harness builds one per render.
     #[must_use]
-    pub fn new(entry: &'a str, model: &'a ModelInfo) -> Self {
+    pub fn new(entry: &'a str, model: &'a ModelDescriptor) -> Self {
         Self { entry, model }
     }
 }
@@ -185,9 +182,8 @@ mod tests {
 
     use std::num::NonZeroU32;
 
-    use runvil_engine_types::future::BoxFuture;
-    use runvil_engine_types::models::{ModelId, ModelInfo, ThinkingMode};
-    use runvil_engine_types::tools::{ToolCallOrigin, ToolCaller, ToolId};
+    use runvil_engine_types::tools::ToolCallOrigin;
+    use runvil_types::{BoxFuture, ModelDescriptor, ModelId, ThinkingSupport, ToolCaller, ToolId};
     use runvil_vfs::{VfsError, VfsOp, VfsOutcome};
 
     use super::{RenderContext, ToolContext, ToolFiles};
@@ -221,11 +217,11 @@ mod tests {
         assert_eq!(cx.origin().caller(), ToolCaller::Model);
         assert_eq!(cx.model(), None);
 
-        let model = ModelInfo::new(
+        let model = ModelDescriptor::new(
             ModelId::new("test", "analyst").expect("a valid model id"),
             "A careful analysis model",
             NonZeroU32::new(8_192).expect("a non-zero context window"),
-            ThinkingMode::Switchable,
+            ThinkingSupport::Switchable,
         );
         let cx = cx.with_model(&model).unwrap();
         assert_eq!(cx.model(), Some(&model));
@@ -235,7 +231,7 @@ mod tests {
             let error = ToolContext::new(&tool, invalid, &files)
                 .with_model(&model)
                 .unwrap_err();
-            assert_eq!(error.code, crate::ErrorCode::InvalidValue);
+            assert_eq!(error.code, runvil_types::ErrorCode::InvalidValue);
         }
     }
 
@@ -253,11 +249,11 @@ mod tests {
 
     #[test]
     fn a_render_context_holds_the_entry_and_the_model_it_was_built_with() {
-        let model = ModelInfo::new(
+        let model = ModelDescriptor::new(
             ModelId::new("test", "analyst").expect("a valid model id"),
             "A careful analysis model",
             NonZeroU32::new(8_192).expect("a non-zero context window"),
-            ThinkingMode::Switchable,
+            ThinkingSupport::Switchable,
         );
         let entry = String::from("chat-1");
         let cx = RenderContext::new(&entry, &model);

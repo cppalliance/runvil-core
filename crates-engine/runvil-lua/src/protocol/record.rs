@@ -3,7 +3,7 @@
 //! the metadata the projection never sends, plus the per-record
 //! validation the list's builders run as they add a record.
 
-use runvil_types::{Message, Role, ToolCall};
+use runvil_types::{Message, MessageRole, ToolCall};
 
 use super::NonEmpty;
 use crate::compactors::ByteCounter;
@@ -86,7 +86,7 @@ pub enum CompactHint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageRecord {
     /// The message role.
-    pub role: Role,
+    pub role: MessageRole,
     /// The visible content.
     pub content: MessageContent,
     /// The normalized tool calls the record holds; the record parse refuses
@@ -324,7 +324,7 @@ pub(crate) fn parse_record(
         return Err(format!("messages[{index}] must be a message table"));
     };
     let role = match entry.get("role") {
-        Some(serde_json::Value::String(role)) => match role.parse::<Role>() {
+        Some(serde_json::Value::String(role)) => match role.parse::<MessageRole>() {
             Ok(role) => role,
             Err(_) => {
                 return Err(format!(
@@ -413,13 +413,14 @@ pub(crate) fn parse_record(
         }
     };
     match (role, &tool_call_id) {
-        (Role::Tool, Some(_)) | (Role::System | Role::User | Role::Assistant, None) => {}
-        (Role::Tool, None) => {
+        (MessageRole::Tool, Some(_))
+        | (MessageRole::System | MessageRole::User | MessageRole::Assistant, None) => {}
+        (MessageRole::Tool, None) => {
             return Err(format!(
                 "messages[{index}] is a tool message and must set a string tool_call_id"
             ));
         }
-        (Role::System | Role::User | Role::Assistant, Some(_)) => {
+        (MessageRole::System | MessageRole::User | MessageRole::Assistant, Some(_)) => {
             return Err(format!(
                 "messages[{index}] sets a tool_call_id but is not a tool message"
             ));
@@ -469,7 +470,7 @@ pub(crate) fn parse_record(
             return Err(format!("messages[{index}] tool_calls must be an array"));
         }
     };
-    if role != Role::Assistant && !tool_calls.is_empty() {
+    if role != MessageRole::Assistant && !tool_calls.is_empty() {
         return Err(format!(
             "messages[{index}] sets tool_calls but is not an assistant message"
         ));

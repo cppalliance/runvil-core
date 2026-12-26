@@ -7,15 +7,16 @@ use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
 use runvil_engine_types::event::Event;
-use runvil_engine_types::ids::{ChainId, Provenance, RoundId, TaskId};
-use runvil_engine_types::tools::{OutputTrust, ToolId, ToolInfo};
-use runvil_types::{InferenceOptions, InferenceResponse, ModelInvocation};
+use runvil_engine_types::ids::{ChainId, Provenance, TaskId};
+use runvil_types::{
+    Error, InferenceOptions, InferenceResponse, InferenceRoundId, ModelBindingOptions,
+    ToolDescriptor, ToolId, ToolOutputTrust,
+};
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::Value;
 
 use super::perform_locally;
 use super::scripted_chat::{ScriptedReply, text};
-use crate::Error;
 use crate::execute::{
     Effect, EffectAnswer, EffectId, IssuedEffect, PackToolSets, Run, Step, ToolCallOrigin,
     VfsAsker, VfsReceipt,
@@ -26,13 +27,13 @@ use crate::execute::{
 pub(crate) enum EffectRecord {
     /// One model round.
     Chat {
-        round: RoundId,
+        round: InferenceRoundId,
         alias: String,
-        after: Option<RoundId>,
+        after: Option<InferenceRoundId>,
         keep: u64,
         messages: Vec<Value>,
         tools: Vec<String>,
-        requested: ModelInvocation,
+        requested: ModelBindingOptions,
         effective: Box<InferenceOptions>,
     },
     /// One render of a section entry's offered catalog Packs.
@@ -60,7 +61,7 @@ pub(crate) enum AnswerRecord {
     /// The model round's outcome.
     Chat(std::result::Result<ChatAnswerRecord, FailureRecord>),
     /// Each Pack's rendered tools per set, in the order asked.
-    Render(Vec<PackToolSets<ToolInfo>>),
+    Render(Vec<PackToolSets<ToolDescriptor>>),
     /// The tool call's outcome.
     ToolCall(std::result::Result<ToolAnswerRecord, FailureRecord>),
     /// The outcome of the operation on the effect's store view.
@@ -151,12 +152,12 @@ impl From<&InferenceResponse> for ChatAnswerRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolAnswerRecord {
     pub(crate) text: String,
-    pub(crate) trust: OutputTrust,
+    pub(crate) trust: ToolOutputTrust,
 }
 
 impl ToolAnswerRecord {
     #[must_use]
-    pub(crate) fn new(text: impl Into<String>, trust: OutputTrust) -> ToolAnswerRecord {
+    pub(crate) fn new(text: impl Into<String>, trust: ToolOutputTrust) -> ToolAnswerRecord {
         ToolAnswerRecord {
             text: text.into(),
             trust,

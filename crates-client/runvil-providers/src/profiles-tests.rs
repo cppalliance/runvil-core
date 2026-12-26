@@ -1,12 +1,16 @@
 use std::collections::HashSet;
 
-use runvil_types::{InferenceOptions, InferenceRequest, ModelId, Thinking};
+use runvil_types::ThinkingSupport::{Always, Never, Switchable};
+use runvil_types::{
+    InferenceOptions, InferenceRequest, ModelDescriptor, ModelId, SamplingTemperature,
+    ThinkingRequest,
+};
 
 use super::*;
 use crate::{encode_for_provider, provider_by_name};
 
-fn profile(provider: &str, name: &str) -> ModelInfo {
-    let mut info = ModelInfo::new(
+fn profile(provider: &str, name: &str) -> ModelDescriptor {
+    let mut info = ModelDescriptor::new(
         ModelId::new("local-name", name).unwrap(),
         "test",
         None,
@@ -32,7 +36,7 @@ fn only_exact_chat_routes_are_changed() {
         ("unsloth", Dialect::OpenAi, "gpt-5.4-mini"),
         ("openai", Dialect::OpenAi, "GPT-5.4-mini"),
     ] {
-        let original = ModelInfo::new(
+        let original = ModelDescriptor::new(
             ModelId::new(provider, name).unwrap(),
             "local",
             tokens(512),
@@ -42,8 +46,8 @@ fn only_exact_chat_routes_are_changed() {
         apply_profile(provider, dialect, &mut info);
         assert_eq!(info, original);
     }
-    let original = ModelInfo::new(ModelId::new("test", "gpt-5.4").unwrap(), "", None, None)
-        .with_kind(ModelKind::Embedding);
+    let original = ModelDescriptor::new(ModelId::new("test", "gpt-5.4").unwrap(), "", None, None)
+        .with_kind(ModelWorkload::Embedding);
     let mut info = original.clone();
     apply_profile("openai", Dialect::OpenAi, &mut info);
     assert_eq!(info, original);
@@ -85,9 +89,9 @@ fn every_profile_is_unique_ordered_and_encodable() {
                 };
                 check(InferenceOptions::default());
                 for (mode, allowed) in [
-                    (Thinking::Enabled, row.mode != Never),
-                    (Thinking::Disabled, row.mode != Always),
-                    (Thinking::Adaptive, row.adaptive),
+                    (ThinkingRequest::Enabled, row.mode != Never),
+                    (ThinkingRequest::Disabled, row.mode != Always),
+                    (ThinkingRequest::Adaptive, row.adaptive),
                 ] {
                     let options = InferenceOptions::default().with_thinking(mode);
                     if allowed {
@@ -209,11 +213,11 @@ fn gemini_numeric_depth_and_input_accounting() {
         assert_eq!(info.max_output, Some(tokens(65_536)));
         assert_eq!(
             InferenceOptions::default()
-                .with_thinking(Thinking::Enabled)
+                .with_thinking(ThinkingRequest::Enabled)
                 .resolve_for(&info, false)
                 .unwrap()
                 .thinking,
-            Some(Thinking::Adaptive)
+            Some(ThinkingRequest::Adaptive)
         );
     }
     let lite = profile("gemini", "gemini-3.5-flash-lite");
@@ -226,7 +230,7 @@ fn gemini_numeric_depth_and_input_accounting() {
 
 #[test]
 fn anthropic_manual_adaptive_and_mandatory_thinking_are_distinct() {
-    let on = InferenceOptions::default().with_thinking(Thinking::Enabled);
+    let on = InferenceOptions::default().with_thinking(ThinkingRequest::Enabled);
     let manual = profile("anthropic", "claude-opus-4-5-20251101");
     let request = on
         .clone()
@@ -252,7 +256,7 @@ fn anthropic_manual_adaptive_and_mandatory_thinking_are_distinct() {
         assert_eq!(info.max_output, Some(tokens(128_000)));
         assert_eq!(
             on.resolve_for(&info, true).unwrap().thinking,
-            Some(Thinking::Adaptive)
+            Some(ThinkingRequest::Adaptive)
         );
         assert_eq!(budget.resolve_for(&info, false).is_ok(), accepts_budget);
     }
@@ -261,7 +265,7 @@ fn anthropic_manual_adaptive_and_mandatory_thinking_are_distinct() {
 #[test]
 fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
     let plain = InferenceOptions::default();
-    let on = plain.clone().with_thinking(Thinking::Enabled);
+    let on = plain.clone().with_thinking(ThinkingRequest::Enabled);
     for name in ["gpt-5.4-mini", "gpt-5.4-mini-2026-03-17", "gpt-5.4-nano"] {
         let info = profile("openai", name);
         assert_eq!(info.context, Some(tokens(400_000)));
@@ -277,7 +281,7 @@ fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
         assert!(review.resolve_for(&info, true).is_err());
         assert!(
             review
-                .with_temperature(Temperature::new(0.5).unwrap())
+                .with_temperature(SamplingTemperature::new(0.5).unwrap())
                 .resolve_for(&info, false)
                 .is_err()
         );
@@ -300,7 +304,7 @@ fn first_party_tool_and_sampling_restrictions_do_not_leak_to_the_router() {
         assert!(
             plain
                 .clone()
-                .with_thinking(Thinking::Disabled)
+                .with_thinking(ThinkingRequest::Disabled)
                 .resolve_for(&info, true)
                 .is_ok()
         );

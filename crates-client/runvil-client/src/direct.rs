@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use reqwest::{Client, RequestBuilder};
 use runvil_providers::{
-    BaseUrl, Dialect, Endpoint, NativeStream, ProviderSpec, SecretString, apply_profile,
-    gemini_address, provider_by_name, resolve_model_slug,
+    BaseUrl, Dialect, Endpoint, NativeStream, ProviderSpec, apply_profile, gemini_address,
+    provider_by_name, resolve_model_slug,
 };
 use runvil_types::{
-    BlockType, BoxFuture, ClientTiming, ContextKind, Error, ErrorCode, ErrorFact, EventSink,
-    InferenceBroker, InferenceEvent, InferenceRequest, InferenceResponse, ModelCatalog, ModelId,
-    ModelInfo, ModelKind, RawExchange, ThinkingMode, ThinkingOn, classify_http_failure, with_fact,
+    BoxFuture, ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceBroker,
+    InferenceRequest, InferenceResponse, ModelCatalog, ModelDescriptor, ModelId, ModelWorkload,
+    RawProviderExchange, SecretString, StreamBlockKind, StreamEvent, StreamEventSink,
+    ThinkingActivation, ThinkingSupport, classify_http_failure, with_fact,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -38,11 +39,11 @@ use crate::wire::stream::{CompletionRequest, read_body_capped, read_completion_s
 /// Anthropic API version header required by `POST /v1/messages`.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
-pub(crate) fn local_info(endpoint: &Endpoint, id: ModelId) -> ModelInfo {
+pub(crate) fn local_info(endpoint: &Endpoint, id: ModelId) -> ModelDescriptor {
     let provider = endpoint.provider();
     let desc = format!("Direct {} model `{}`", provider.display_name, id.name());
-    let mut info = ModelInfo::new(id, desc, None, None)
-        .with_kind(ModelKind::Chat)
+    let mut info = ModelDescriptor::new(id, desc, None, None)
+        .with_kind(ModelWorkload::Chat)
         .with_provider(&provider.name);
     apply_profile(&provider.name, provider.dialect, &mut info);
     endpoint.apply_transport_defaults(&mut info);
@@ -56,7 +57,7 @@ pub(crate) struct ModelLimits {
 }
 
 impl ModelLimits {
-    pub(crate) fn apply(self, info: &mut ModelInfo) {
+    pub(crate) fn apply(self, info: &mut ModelDescriptor) {
         if let Some(cap) = self.context {
             info.context = Some(info.context.map_or(cap, |n| n.min(cap)));
         }
@@ -74,8 +75,8 @@ impl ModelLimits {
 pub(crate) fn verified_info(
     endpoint: &Endpoint,
     id: &ModelId,
-    mut info: ModelInfo,
-) -> Result<ModelInfo, Error> {
+    mut info: ModelDescriptor,
+) -> Result<ModelDescriptor, Error> {
     if info.id() != id {
         return Err(Error::setup(
             "provider_config",
@@ -84,7 +85,7 @@ pub(crate) fn verified_info(
     }
     endpoint.validate_model_info(&info)?;
     info.provider = Some(endpoint.provider().name.clone());
-    info.kind.get_or_insert(ModelKind::Chat);
+    info.kind.get_or_insert(ModelWorkload::Chat);
     endpoint.apply_transport_defaults(&mut info);
     Ok(info)
 }
@@ -95,7 +96,7 @@ pub(crate) fn verified_info(
 #[derive(Clone)]
 pub struct DirectClient {
     http: Client,
-    info: Arc<ModelInfo>,
+    info: Arc<ModelDescriptor>,
     endpoint: Endpoint,
     limits: ModelLimits,
     receive_timeout: Duration,
@@ -195,7 +196,7 @@ impl DirectClient {
 
     pub(crate) fn with_transport(
         endpoint: Endpoint,
-        info: ModelInfo,
+        info: ModelDescriptor,
         http: Client,
         pacer: Arc<TokenRatePacer>,
     ) -> Self {
@@ -214,14 +215,14 @@ impl DirectClient {
     /// Use a matching [`Self::fetch_models`] entry or clone [`Self::model_info`]
     /// and edit its facts. The snapshot replaces the previous capabilities,
     /// including disabled controls. On a compatible local server, set
-    /// `info.thinking = Some(ThinkingMode::Switchable)` and
+    /// `info.thinking = Some(ThinkingSupport::Switchable)` and
     /// `info.controls.verified_template_switch = true` only after checking
     /// both settings as described in [`Endpoint::validate_model_info`].
     ///
     /// # Errors
     /// Rejects a different model, endpoint or provider and incompatible
     /// template settings.
-    pub fn with_model_info(mut self, info: ModelInfo) -> Result<Self, Error> {
+    pub fn with_model_info(mut self, info: ModelDescriptor) -> Result<Self, Error> {
         let mut info = verified_info(&self.endpoint, self.model_id(), info)?;
         self.limits.apply(&mut info);
         self.info = Arc::new(info);
@@ -273,7 +274,7 @@ impl DirectClient {
     /// # Errors
     /// Returns an [`Error`] if the request fails, a page exceeds the configured
     /// limits or the provider returns a malformed listing.
-    pub async fn fetch_models(&self) -> Result<Vec<ModelInfo>, Error> {
+    pub async fn fetch_models(&self) -> Result<Vec<ModelDescriptor>, Error> {
         self.discover(None).await
     }
 
@@ -282,11 +283,11 @@ impl DirectClient {
     ///
     /// # Errors
     /// Returns the same discovery errors as [`Self::fetch_models`].
-    pub async fn fetch_route_models(&self) -> Result<Vec<ModelInfo>, Error> {
+    pub async fn fetch_route_models(&self) -> Result<Vec<ModelDescriptor>, Error> {
         self.discover(self.endpoint.responses_sibling()).await
     }
 
-    async fn discover(&self, sibling: Option<Endpoint>) -> Result<Vec<ModelInfo>, Error> {
+    async fn discover(&self, sibling: Option<Endpoint>) -> Result<Vec<ModelDescriptor>, Error> {
         const MAX_PAGES: usize = 32;
 
         let url = format!("{}/models", self.endpoint.base_url().url());
@@ -419,7 +420,7 @@ impl DirectClient {
 
     /// The local snapshot used both for discovery-free startup and inference.
     #[must_use]
-    pub fn model_info(&self) -> &ModelInfo {
+    pub fn model_info(&self) -> &ModelDescriptor {
         &self.info
     }
 
@@ -443,7 +444,7 @@ impl DirectClient {
     async fn send(
         &self,
         request: InferenceRequest,
-        on_event: Option<EventSink>,
+        on_event: Option<StreamEventSink>,
     ) -> Result<InferenceResponse, Error> {
         if request.model() != self.model_id() {
             return Err(Error::specific(
@@ -618,7 +619,7 @@ async fn read_native_stream(
     mut decoder: NativeStream,
     request_body: Value,
     max_bytes: u64,
-    emit: impl Fn(InferenceEvent),
+    emit: impl Fn(StreamEvent),
     started: Instant,
 ) -> Result<InferenceResponse, Error> {
     let mut raw = Vec::new();
@@ -639,9 +640,9 @@ async fn read_native_stream(
         for event in decoder.push(&chunk)? {
             if matches!(
                 event,
-                InferenceEvent::BlockDelta { .. }
-                    | InferenceEvent::BlockStart {
-                        kind: BlockType::ToolCall,
+                StreamEvent::BlockDelta { .. }
+                    | StreamEvent::BlockStart {
+                        kind: StreamBlockKind::ToolCall,
                         ..
                     }
             ) {
@@ -654,7 +655,7 @@ async fn read_native_stream(
     }
     let mut reply = decoder.finish()?;
     let millis = |duration: Duration| (duration.as_secs_f64() * 1_000_000.0).round() / 1000.0;
-    let timing = ClientTiming::new(millis(started.elapsed()))
+    let timing = ClientTimings::new(millis(started.elapsed()))
         .with_ttft_ms(first.map(|at| millis(at.duration_since(started))))
         .with_mean_itl_ms(match (first, last) {
             (Some(start), Some(end)) if pieces > 1 => {
@@ -666,7 +667,10 @@ async fn read_native_stream(
     // Keep the native SSE for local debug capture, including signed blocks.
     let response_body = String::from_utf8(raw)
         .map_err(|err| Error::malformed("provider stream was not UTF-8").with_cause(&err))?;
-    Ok(reply.with_raw(RawExchange::new(request_body, Value::String(response_body))))
+    Ok(reply.with_raw(RawProviderExchange::new(
+        request_body,
+        Value::String(response_body),
+    )))
 }
 
 #[derive(Deserialize)]
@@ -701,7 +705,7 @@ struct RouterReasoning {
     required: Option<bool>,
 }
 
-fn discovered_info(endpoint: &Endpoint, name: &str) -> Result<ModelInfo, Error> {
+fn discovered_info(endpoint: &Endpoint, name: &str) -> Result<ModelDescriptor, Error> {
     let id = ModelId::new(endpoint.id(), name).map_err(|error| {
         Error::malformed("model catalog entry has an invalid id").with_cause(&error)
     })?;
@@ -717,7 +721,7 @@ fn discovered_limit(raw: Option<u32>, name: &str) -> Result<Option<NonZeroU32>, 
 }
 
 impl CompatibleModel {
-    fn into_info(self, endpoint: &Endpoint) -> Result<ModelInfo, Error> {
+    fn into_info(self, endpoint: &Endpoint) -> Result<ModelDescriptor, Error> {
         let mut entry = self.entry;
         let mut info = discovered_info(endpoint, &entry.id)?;
         let provider = &endpoint.provider().name;
@@ -748,9 +752,9 @@ impl CompatibleModel {
                 entry.default_effort = reasoning.default_effort.or(entry.default_effort);
                 if let Some(required) = reasoning.required {
                     entry.thinking = Some(if required {
-                        ThinkingMode::Always
+                        ThinkingSupport::Always
                     } else {
-                        ThinkingMode::Switchable
+                        ThinkingSupport::Switchable
                     });
                 }
                 if reasoning.supports_max_tokens == Some(false) {
@@ -767,7 +771,7 @@ impl CompatibleModel {
                 .iter()
                 .any(|s| !matches!(s.as_str(), "off" | "none" | ""))
         {
-            info.thinking = Some(ThinkingMode::Switchable);
+            info.thinking = Some(ThinkingSupport::Switchable);
         }
         // An omitted request can default to off while explicit on still
         // uses a pinned active level, if the deployment supports it.
@@ -805,7 +809,7 @@ fn supported(value: &Value) -> Option<bool> {
 }
 
 impl AnthropicModelWire {
-    fn into_info(self, endpoint: &Endpoint) -> Result<ModelInfo, Error> {
+    fn into_info(self, endpoint: &Endpoint) -> Result<ModelDescriptor, Error> {
         let mut info = discovered_info(endpoint, &self.id)?;
         info.context = discovered_limit(self.max_input_tokens, &self.id)?.or(info.context);
         info.max_output = discovered_limit(self.max_tokens, &self.id)?.or(info.max_output);
@@ -817,14 +821,14 @@ impl AnthropicModelWire {
         // A positive capability says the model can think, not that it
         // accepts the disabled mode. Preserve pinned facts for sparse lists.
         if supported(thinking) == Some(false) {
-            info.thinking = Some(ThinkingMode::Never);
+            info.thinking = Some(ThinkingSupport::Never);
         } else if let Some(off) = disabled
             && (adaptive == Some(true) || manual == Some(true) || info.thinking.is_some())
         {
             info.thinking = Some(if off {
-                ThinkingMode::Switchable
+                ThinkingSupport::Switchable
             } else {
-                ThinkingMode::Always
+                ThinkingSupport::Always
             });
         }
         info.adaptive_thinking = adaptive.unwrap_or(info.adaptive_thinking);
@@ -832,7 +836,7 @@ impl AnthropicModelWire {
             info.controls.budget_range = None;
             info.controls.budget_below_max_tokens = false;
             info.controls.effort_with_budget = false;
-            info.controls.thinking_on = ThinkingOn::Enabled;
+            info.controls.thinking_on = ThinkingActivation::Enabled;
         } else if manual == Some(true) {
             let minimum = NonZeroU32::MIN.saturating_add(1023);
             info.controls.budget_below_max_tokens = true;
@@ -843,9 +847,9 @@ impl AnthropicModelWire {
                 .map(|max| minimum..=max);
         }
         if info.adaptive_thinking {
-            info.controls.thinking_on = ThinkingOn::Enabled;
+            info.controls.thinking_on = ThinkingActivation::Enabled;
         } else if let Some(range) = &info.controls.budget_range {
-            info.controls.thinking_on = ThinkingOn::Budget(*range.start());
+            info.controls.thinking_on = ThinkingActivation::Budget(*range.start());
         }
         let effort = &self.capabilities["effort"];
         let levels = effort.get("levels").unwrap_or(effort);
@@ -926,7 +930,7 @@ struct GeminiModelsPage {
 fn parse_direct_models_body(
     endpoint: &Endpoint,
     body: &[u8],
-) -> Result<(Vec<ModelInfo>, Option<String>), Error> {
+) -> Result<(Vec<ModelDescriptor>, Option<String>), Error> {
     match endpoint.dialect() {
         Dialect::OpenAi | Dialect::OpenAiResponses => {
             let list: CompatiblePage = serde_json::from_slice(body).map_err(|error| {
@@ -981,19 +985,21 @@ fn parse_direct_models_body(
                         .iter()
                         .any(|m| m == "generateContent")
                 {
-                    ModelKind::Embedding
+                    ModelWorkload::Embedding
                 } else {
-                    ModelKind::Chat
+                    ModelWorkload::Chat
                 };
                 info.kind = Some(kind);
                 info.description = item.display_name.unwrap_or_else(|| slug.to_owned());
                 if let Some(limit) = discovered_limit(item.input_token_limit, slug)? {
-                    if info.context.is_some() && info.controls.context_kind == ContextKind::Shared {
+                    if info.context.is_some()
+                        && info.controls.context_kind == ContextWindowLayout::Shared
+                    {
                         // An input-only limit cannot replace a shared window.
                         info.controls.max_input = Some(limit);
                     } else {
                         info.context = Some(limit);
-                        info.controls.context_kind = ContextKind::Independent;
+                        info.controls.context_kind = ContextWindowLayout::Independent;
                     }
                 }
                 info.max_output =
@@ -1001,7 +1007,7 @@ fn parse_direct_models_body(
                 // A positive flag alone does not verify an off switch or
                 // the spelling of a native reasoning control.
                 if item.thinking == Some(false) {
-                    info.thinking = Some(ThinkingMode::Never);
+                    info.thinking = Some(ThinkingSupport::Never);
                 }
                 normalize_levels(&mut info);
                 models.push(info);
@@ -1024,7 +1030,7 @@ impl InferenceBroker for DirectClient {
     fn infer(
         &self,
         request: InferenceRequest,
-        on_event: Option<EventSink>,
+        on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         let client = self.clone();
         Box::pin(async move { client.send(request, on_event).await })

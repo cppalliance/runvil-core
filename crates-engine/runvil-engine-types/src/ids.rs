@@ -19,7 +19,7 @@
 //! [`AbandonReason`] names how a task's owner ended while the task was
 //! still live, for the `abandoned` terminal state. [`Provenance`] extends a
 //! task's id with a per-task sequence number: the replay key stamped on
-//! every effect and event the Engine emits. [`RoundId`] numbers the run's
+//! every effect and event the Engine emits. [`InferenceRoundId`](runvil_types::InferenceRoundId) numbers the run's
 //! model rounds, so a round's effect and its content events name it alike.
 //!
 //! Ids order as paths: a chain before its descendants, siblings by index.
@@ -29,11 +29,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-pub use runvil_types::RoundId;
+use runvil_types::{Error, make_invalid_id_error};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-use crate::error::Error;
-use crate::names::make_invalid_id_error;
 
 /// The hierarchical id of one chain: a path of child indices from the root
 /// chain.

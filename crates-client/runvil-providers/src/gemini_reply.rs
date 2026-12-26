@@ -5,8 +5,8 @@ use crate::Dialect::Gemini;
 use crate::replay;
 use crate::translate::{Turn, count, string};
 use runvil_types::{
-    Block, BlockKind, Document, Error, ErrorCode, Executor, Image, InferenceEvent, Role,
-    StopReason, ToolCall, Usage,
+    BlockContent, DocumentSource, Error, ErrorCode, ImageSource, InferenceStopReason, MessageBlock,
+    MessageRole, StreamEvent, TokenUsage, ToolCall, ToolExecutor,
 };
 use serde_json::{Value, json};
 
@@ -16,17 +16,17 @@ pub(crate) struct Decoder {
     calls: usize,
 }
 
-fn reason(raw: &str) -> Result<StopReason, Error> {
+fn reason(raw: &str) -> Result<InferenceStopReason, Error> {
     Ok(match raw {
-        "STOP" => StopReason::Stop,
-        "MAX_TOKENS" => StopReason::Length,
+        "STOP" => InferenceStopReason::Stop,
+        "MAX_TOKENS" => InferenceStopReason::Length,
         "SAFETY"
         | "RECITATION"
         | "BLOCKLIST"
         | "PROHIBITED_CONTENT"
         | "SPII"
         | "IMAGE_SAFETY"
-        | "IMAGE_PROHIBITED_CONTENT" => StopReason::ContentFilter,
+        | "IMAGE_PROHIBITED_CONTENT" => InferenceStopReason::ContentFilter,
         "MALFORMED_FUNCTION_CALL"
         | "UNEXPECTED_TOOL_CALL"
         | "TOO_MANY_TOOL_CALLS"
@@ -38,11 +38,11 @@ fn reason(raw: &str) -> Result<StopReason, Error> {
         other if other.trim().is_empty() => {
             return Err(Error::malformed("empty Gemini finishReason"));
         }
-        other => StopReason::Unknown(other.into()),
+        other => InferenceStopReason::Unknown(other.into()),
     })
 }
 
-fn usage(metadata: &Value) -> Result<Usage, Error> {
+fn usage(metadata: &Value) -> Result<TokenUsage, Error> {
     if !metadata.is_object() {
         return Err(Error::malformed("expected Gemini usageMetadata object"));
     }
@@ -53,7 +53,7 @@ fn usage(metadata: &Value) -> Result<Usage, Error> {
         .saturating_add(thoughts.unwrap_or_default());
     let total =
         count(metadata, "totalTokenCount")?.unwrap_or_else(|| prompt.saturating_add(completion));
-    let mut result = Usage::new(prompt, completion, total);
+    let mut result = TokenUsage::new(prompt, completion, total);
     result.cached_tokens = count(metadata, "cachedContentTokenCount")?;
     result.reasoning_tokens = thoughts;
     Ok(result)
@@ -64,7 +64,7 @@ impl Decoder {
         &mut self,
         data: &Value,
         turn: &mut Turn,
-        events: &mut Vec<InferenceEvent>,
+        events: &mut Vec<StreamEvent>,
     ) -> Result<(), Error> {
         if data["promptFeedback"].get("blockReason").is_some() {
             return Err(Error::phrased(ErrorCode::Refused));
@@ -83,9 +83,9 @@ impl Decoder {
             }
             if !self.started {
                 self.started = true;
-                events.push(InferenceEvent::MessageStart {
+                events.push(StreamEvent::MessageStart {
                     index: 0,
-                    role: Role::Assistant,
+                    role: MessageRole::Assistant,
                 });
             }
             if let Some(content) = candidate.get("content") {
@@ -103,7 +103,7 @@ impl Decoder {
             }
             if candidate.get("finishReason").is_some() {
                 turn.stop = Some(reason(string(candidate, "finishReason")?)?);
-                events.push(InferenceEvent::MessageEnd { index: 0 });
+                events.push(StreamEvent::MessageEnd { index: 0 });
             }
         } else if !candidates.is_empty() {
             return Err(Error::malformed("expected one Gemini candidate"));
@@ -118,7 +118,7 @@ impl Decoder {
         &mut self,
         data: &Value,
         turn: &mut Turn,
-        events: &mut Vec<InferenceEvent>,
+        events: &mut Vec<StreamEvent>,
     ) -> Result<(), Error> {
         let fields = data
             .as_object()
@@ -143,7 +143,7 @@ impl Decoder {
             } else {
                 previous.replay = Some(replay::signature(Gemini, sig));
             }
-            return replay::validate(Gemini, Role::Assistant, previous)
+            return replay::validate(Gemini, MessageRole::Assistant, previous)
                 .map_err(|e| Error::malformed(e.message));
         }
         let mut kinds = fields
@@ -161,10 +161,10 @@ impl Decoder {
             return Err(Error::malformed("ambiguous Gemini part"));
         }
         let mut block = match kind {
-            "text" if data["thought"] == true => Block::new(BlockKind::Reasoning {
+            "text" if data["thought"] == true => MessageBlock::new(BlockContent::Reasoning {
                 text: Some(string(data, "text")?.into()),
             }),
-            "text" => Block::text(string(data, "text")?),
+            "text" => MessageBlock::text(string(data, "text")?),
             "functionCall" => self.call(&data["functionCall"])?,
             "executableCode" => {
                 let code = &data["executableCode"];
@@ -176,7 +176,7 @@ impl Decoder {
                     code.clone(),
                 )
                 .map_err(|e| Error::malformed(e.message))?;
-                Block::tool_call(call.with_executor(Executor::Provider))
+                MessageBlock::tool_call(call.with_executor(ToolExecutor::Provider))
             }
             "codeExecutionResult" => replay::opaque(Gemini, "code_result.v1", data.clone()),
             "inlineData" => {
@@ -184,9 +184,9 @@ impl Decoder {
                 let mime = string(media, "mimeType")?;
                 let url = format!("data:{mime};base64,{}", string(media, "data")?);
                 if mime.starts_with("image/") {
-                    Block::new(BlockKind::Image(Image { url }))
+                    MessageBlock::new(BlockContent::Image(ImageSource { url }))
                 } else {
-                    Block::new(BlockKind::Document(Document { url }))
+                    MessageBlock::new(BlockContent::Document(DocumentSource { url }))
                 }
             }
             _ => return Err(Error::malformed("unsupported Gemini part")),
@@ -199,11 +199,11 @@ impl Decoder {
             }
         }
         let at = turn.start_block(Gemini, block, events)?;
-        events.push(InferenceEvent::BlockEnd { at });
+        events.push(StreamEvent::BlockEnd { at });
         Ok(())
     }
 
-    fn call(&mut self, value: &Value) -> Result<Block, Error> {
+    fn call(&mut self, value: &Value) -> Result<MessageBlock, Error> {
         if value.get("partialArgs").is_some()
             || value.get("willContinue").is_some_and(|v| v != false)
         {
@@ -214,11 +214,11 @@ impl Decoder {
         self.calls += 1;
         let call = ToolCall::from_parts(id, string(value, "name")?, value["args"].clone())
             .map_err(|e| Error::malformed(e.message))?;
-        let mut block = Block::tool_call(call);
+        let mut block = MessageBlock::tool_call(call);
         // A native id must be echoed on the response. A synthesized id is
         // local bookkeeping and must not change the original function part.
         if let Some(id) = provided {
-            block.replay = Some(runvil_types::ProviderData {
+            block.replay = Some(runvil_types::ProviderReplayData {
                 provider: "gemini".into(),
                 format: "function_call.v1".into(),
                 payload: json!({"id":id}),

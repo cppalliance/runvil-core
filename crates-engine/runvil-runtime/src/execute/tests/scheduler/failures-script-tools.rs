@@ -195,7 +195,7 @@ fn a_script_tools_call_before_infer_keeps_the_model_install_and_sets_sys_model()
         .run();
     assert_eq!(trace.text(), "prose answer");
 
-    let mut models = ModelSet::default();
+    let mut models = ModelBindings::default();
     models.push(test_binding(
         "default",
         "A general model for tests",

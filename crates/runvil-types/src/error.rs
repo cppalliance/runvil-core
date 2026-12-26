@@ -1,6 +1,6 @@
 //! The universal error: one [`Error`] record that can describe any Engine or
 //! client failure, by a stable [`ErrorCode`], text for people and for the
-//! model, an optional [`SourceLoc`], and values named by [`ErrorFact`].
+//! model, an optional [`SourceSpan`], and values named by [`ErrorFact`].
 //!
 //! [`make_classify_http_failure_error`] takes a non-success status and its
 //! bounded, control-escaped body, and [`classify_http_failure`] classifies
@@ -94,8 +94,13 @@ const REFUSAL_WORDS: &[&str] = &["content_filter", "content policy", "safety", "
 /// unavailable phrase.
 const CREDENTIALS_PHRASE: &str = "the model backend did not accept the credentials";
 
-/// One failure: what it is, the text for people and for the model, where it
-/// happened, and the values it names.
+/// A failure reported by Runvil, with separate text for people and for the
+/// model.
+///
+/// Match [`Error::code`] to decide how to handle it. Use `message` for
+/// diagnosis and `prose` when answering a model. Keep raw provider errors out
+/// of `prose`. Check `at` for the source location and `facts` for details such
+/// as a rejected name or token limit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     /// Which failure this is.
@@ -106,7 +111,7 @@ pub struct Error {
     /// it can never work.
     pub prose: String,
     /// Where it happened, when known.
-    pub at: Option<SourceLoc>,
+    pub at: Option<SourceSpan>,
     /// The values the failure names, such as a path or a task id.
     pub facts: BTreeMap<ErrorFact, Value>,
 }
@@ -337,10 +342,16 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// A range in a file, from the start position up to but not including the
-/// end. Lines and columns are 1-based, and columns count characters.
+/// A range of text in a source file, such as the part of a prompt that caused
+/// an error.
+///
+/// Use [`Error::at`] to find the range to highlight. Lines and columns
+/// start at 1. Count each Rust `char` as one column. A letter followed by a
+/// separate accent counts as two columns even when displayed as one letter.
+/// Include the start position and stop just before the end. A range with
+/// equal endpoints is empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceLoc {
+pub struct SourceSpan {
     /// The file. Its extension tells its kind, such as `.md` for a prompt or
     /// `.rs` for Rust.
     pub file: String,
@@ -354,7 +365,7 @@ pub struct SourceLoc {
     pub end_column: NonZeroU32,
 }
 
-impl SourceLoc {
+impl SourceSpan {
     /// Builds a range, or `None` when the end comes before the start.
     #[must_use]
     pub fn new(
@@ -363,8 +374,8 @@ impl SourceLoc {
         start_column: NonZeroU32,
         end_line: NonZeroU32,
         end_column: NonZeroU32,
-    ) -> Option<SourceLoc> {
-        ((end_line, end_column) >= (start_line, start_column)).then(|| SourceLoc {
+    ) -> Option<SourceSpan> {
+        ((end_line, end_column) >= (start_line, start_column)).then(|| SourceSpan {
             file: file.into(),
             start_line,
             start_column,
@@ -376,8 +387,8 @@ impl SourceLoc {
     /// Builds the range covering all of `line`, from column 1 up to column 1
     /// of the next line. On line `u32::MAX` the range is empty.
     #[must_use]
-    pub fn line(file: impl Into<String>, line: NonZeroU32) -> SourceLoc {
-        SourceLoc {
+    pub fn line(file: impl Into<String>, line: NonZeroU32) -> SourceSpan {
+        SourceSpan {
             file: file.into(),
             start_line: line,
             start_column: NonZeroU32::MIN,
@@ -396,7 +407,7 @@ impl SourceLoc {
 /// Rust location. Any other error that has a location keeps it, so the
 /// first placement wins; only an empty file in it becomes `file`, since the
 /// parser locates a failure before it knows the file. Otherwise a known
-/// `line` becomes [`SourceLoc::line`] in `file`, and with no `line` the
+/// `line` becomes [`SourceSpan::line`] in `file`, and with no `line` the
 /// error comes back unchanged.
 #[must_use]
 pub fn place(mut error: Error, file: &str, line: Option<NonZeroU32>) -> Error {
@@ -406,7 +417,7 @@ pub fn place(mut error: Error, file: &str, line: Option<NonZeroU32>) -> Error {
     match &mut error.at {
         Some(at) if at.file.is_empty() => file.clone_into(&mut at.file),
         Some(_) => {}
-        None => error.at = line.map(|line| SourceLoc::line(file, line)),
+        None => error.at = line.map(|line| SourceSpan::line(file, line)),
     }
     error
 }
@@ -437,7 +448,7 @@ pub fn with_fact(mut error: Error, key: ErrorFact, value: impl Into<Value>) -> E
 /// Formats `at` as `{file}:{line}`: its file and start line, with no
 /// column. This is the only code that formats a location as `file:line`.
 #[must_use]
-pub fn coordinates(at: &SourceLoc) -> String {
+pub fn coordinates(at: &SourceSpan) -> String {
     format!("{}:{}", at.file, at.start_line)
 }
 
@@ -833,8 +844,13 @@ fn first_count_before_tokens(text: &str) -> Option<u32> {
     None
 }
 
-/// The name of a fact. Each mirrors a field name in today's Lua error tables,
-/// apart from `Limit`, `Section`, `Chain`, and `Run`.
+/// A key for one detail of a failure in [`Error::facts`].
+///
+/// The code that reports the failure pairs each key with a JSON value. For
+/// example, on a context overflow, `error.facts.get(&ErrorFact::Count)` gives
+/// the prompt token count if the server reported it. `ErrorFact::Limit`
+/// identifies the window size. Use the keys to read those values without
+/// parsing the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ErrorFact {
     /// A file or store path, or a glob pattern, as a string.
@@ -875,10 +891,14 @@ macro_rules! define_error_codes {
         $(#[$meta:meta])*
         $variant:ident = $num:literal => $tag:literal, $prose:literal;
     )+) => {
-        /// A stable failure code. Numbers group by family in hundreds: 1xx parse,
-        /// 2xx Lua, 3xx tasks, 4xx model, 5xx tools, 6xx store, 7xx run, 8xx
-        /// caller. A number is never reused. Store and model codes are named after
-        /// the store and model failure kinds.
+        /// The stable kind of failure recorded in [`Error::code`].
+        ///
+        /// Match the code instead of parsing diagnostic text. For example,
+        /// `RateLimited` may call for a wait, while `QuotaExhausted` means the
+        /// quota must be restored first. Each code has a unique text tag and a
+        /// number that is never reused. The hundreds digit identifies the
+        /// family: parsing, Lua, tasks, models, tools, storage, runs, or
+        /// callers, in that order from 1 to 8.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u16)]
         pub enum ErrorCode {

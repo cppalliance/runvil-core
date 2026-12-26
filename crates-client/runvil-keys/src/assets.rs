@@ -2,11 +2,12 @@
 
 use std::fmt;
 
-use runvil_providers::{BaseUrl, SecretString};
+use runvil_providers::BaseUrl;
+use runvil_types::{Error, SecretString};
 use serde::{Deserialize, Serialize};
 
 use crate::endpoints::parse_base_url;
-use crate::{CredentialSource, Error, validate_secret};
+use crate::{CredentialSource, validate_secret};
 
 pub(crate) fn parse_asset_root(raw: &str) -> Result<BaseUrl, Error> {
     let root = parse_base_url(raw)?;

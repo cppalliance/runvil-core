@@ -8,10 +8,9 @@
 //! The run's answer rules (a drop, an orphan, a wrong kind) are pinned
 //! beside `Run` itself.
 
-use runvil_engine_types::event::ReplyOrigin;
-use runvil_engine_types::ids::{ChainId, RoundId};
-use runvil_engine_types::packs::PackId;
+use runvil_engine_types::ids::ChainId;
 use runvil_prompt::test_support::{one_section, prompt};
+use runvil_types::{InferenceRoundId, InferenceRoundOrigin, PackId};
 use runvil_vfs::{Store, VfsOp};
 
 use super::fixtures::echo_tool;
@@ -45,13 +44,13 @@ fn models_infer_issues_exactly_one_chat_effect_over_one_user_message() {
     assert_eq!(
         rig.issued(),
         vec![EffectRecord::Chat {
-            round: RoundId::new(0),
+            round: InferenceRoundId::new(0),
             alias: "default".to_owned(),
             after: None,
             keep: 0,
             messages: vec![json!({ "role": "user", "blocks": [{"type":"text", "text":"ask"}] })],
             tools: Vec::new(),
-            requested: runvil_types::ModelInvocation::new(),
+            requested: runvil_types::ModelBindingOptions::new(),
             effective: Box::default(),
         }],
         "an infer is one tool-free chat effect"
@@ -126,7 +125,7 @@ fn a_models_loop_round_issues_one_chat_effect_and_one_tool_call_effect_per_call(
     };
     assert_eq!(
         (*after, *keep),
-        (Some(RoundId::new(0)), 1),
+        (Some(InferenceRoundId::new(0)), 1),
         "the second round extends the first, repeating its one message"
     );
     let roles: Vec<&Value> = messages.iter().map(|message| &message["role"]).collect();
@@ -356,9 +355,9 @@ fn a_sections_round_is_the_runs_first_with_the_chat_origin() {
     assert_eq!(rig.trace().text(), "answer");
     assert_eq!(
         rig.rounds(),
-        vec![Round {
-            id: RoundId::new(0),
-            origin: ReplyOrigin::Chat,
+        vec![InferenceRound {
+            id: InferenceRoundId::new(0),
+            origin: InferenceRoundOrigin::Chat,
         }],
         "the section's round is the run's first and has the chat origin"
     );
@@ -372,9 +371,9 @@ fn a_nested_infer_round_is_the_runs_first_with_the_infer_origin() {
     assert_eq!(rig.trace().text(), "answer");
     assert_eq!(
         rig.rounds(),
-        vec![Round {
-            id: RoundId::new(0),
-            origin: ReplyOrigin::Infer,
+        vec![InferenceRound {
+            id: InferenceRoundId::new(0),
+            origin: InferenceRoundOrigin::Infer,
         }],
         "the nested round is the run's first and has the infer origin"
     );

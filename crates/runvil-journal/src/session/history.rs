@@ -8,7 +8,8 @@ use runvil::effect::{Effect, EffectAnswer};
 use runvil::harness::{Replay, RunHistory, RunId, RunModels, StopAt, make_recorder_error};
 use runvil::ids::Provenance;
 use runvil::vfs::{VfsError, VfsOp, VfsOutcome};
-use runvil::{BoxFuture, Error, Prompt, RunControl, RunSetup, Timestamp};
+use runvil::{Prompt, RunControl, RunSetup};
+use runvil_types::{BoxFuture, Error, Timestamp};
 use serde_json::Value;
 
 use super::Shared;

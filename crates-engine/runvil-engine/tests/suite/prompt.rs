@@ -1,8 +1,7 @@
 //! Reading what a prompt declares before it runs.
 
 use runvil_engine::Prompt;
-use runvil_engine::model::ModelRole;
-use runvil_engine::{Error, ErrorCode};
+use runvil_types::{Error, ErrorCode, ModelRole};
 use serde_json::json;
 
 use super::support::{TestResult, prompt};

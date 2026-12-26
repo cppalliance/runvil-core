@@ -9,12 +9,11 @@ use std::sync::{Arc, Mutex};
 use mlua::{Function, Lua, MultiValue, Table};
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::{ToolId, ToolInfo};
+use runvil_types::{Error, PackId, ToolDescriptor, ToolId};
 
 use crate::bindings::{RosterEntry, ToolBinding, ToolSet};
 use crate::coro::MODEL_TOOL_CALL_REGISTRY;
-use crate::error::{self, Error, Result, UNNAMED_FILE};
+use crate::error::{self, Result, UNNAMED_FILE};
 use crate::program::{LuaProgram, ran_off_marker};
 use crate::protocol::{Answer, render_envelope};
 use crate::section::{LuaBlockResult, block_result};
@@ -108,7 +107,7 @@ impl ToolBinding {
     /// Builds a binding for a test double: the identity and schema come
     /// from `id` and `info`, and the description is `description`.
     #[must_use]
-    pub fn for_test(alias: &str, description: &str, id: ToolId, info: &ToolInfo) -> Self {
+    pub fn for_test(alias: &str, description: &str, id: ToolId, info: &ToolDescriptor) -> Self {
         let described = info
             .clone()
             .with_description(description)
@@ -138,8 +137,8 @@ impl ToolSet {
 /// created on `lua`.
 pub fn answer_envelope(
     lua: &Lua,
-    answer: std::result::Result<Answer, runvil_engine_types::error::Error>,
-) -> mlua::Result<(MultiValue, Option<runvil_engine_types::error::Error>)> {
+    answer: std::result::Result<Answer, runvil_types::Error>,
+) -> mlua::Result<(MultiValue, Option<runvil_types::Error>)> {
     let (envelope, retained) = render_envelope(lua, answer)?;
     Ok((envelope, retained.map(|retained| retained.error)))
 }

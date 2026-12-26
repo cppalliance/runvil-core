@@ -1,9 +1,10 @@
 //! Provider-specific Chat Completions routes at the API roots in `catalog`.
 
-use super::{
-    Always, EXTENDED, FULL, Profile, STANDARD, Supported, Switchable, ThinkingOn, Unsupported,
-    WithoutThinking, model,
-};
+use runvil_types::ModelControlSupport::{Supported, Unsupported, WithoutThinking};
+use runvil_types::ThinkingActivation;
+use runvil_types::ThinkingSupport::{Always, Switchable};
+
+use super::{EXTENDED, FULL, Profile, STANDARD, model};
 
 // https://openrouter.ai/api/v1/models (2026-12-24: reasoning, supported_parameters)
 // https://openrouter.ai/docs/guides/best-practices/reasoning-tokens-providers
@@ -111,7 +112,7 @@ pub(super) fn openrouter() -> Vec<Profile> {
     ];
     for row in &mut rows {
         row.controls.tools = Supported;
-        if row.controls.temperature == runvil_types::ControlSupport::Unknown {
+        if row.controls.temperature == runvil_types::ModelControlSupport::Unknown {
             row.controls.temperature = Unsupported;
         }
     }
@@ -200,7 +201,7 @@ pub(super) fn cohere() -> Vec<Profile> {
             .effort(&["high"], Some("high"))
             .controls(|c| {
                 c.default_thinking = Some(true);
-                c.thinking_on = ThinkingOn::DefaultEffort;
+                c.thinking_on = ThinkingActivation::DefaultEffort;
                 c.tools = Supported;
                 c.temperature = Supported;
             })
@@ -261,7 +262,7 @@ pub(super) fn groq() -> Vec<Profile> {
             .effort(STANDARD, Some("medium"))
             .controls(|c| {
                 c.default_thinking = Some(false);
-                c.thinking_on = ThinkingOn::DefaultEffort;
+                c.thinking_on = ThinkingActivation::DefaultEffort;
             }),
         model(&["meta-models/muse-spark-open"], Always)
             .limits(131_072, 131_072)

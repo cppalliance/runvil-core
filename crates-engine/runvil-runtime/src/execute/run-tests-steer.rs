@@ -1,9 +1,7 @@
 //! Messages steering a running `models.loop`, at the run's boundary.
 
-use runvil_engine_types::models::ThinkingMode;
-use runvil_engine_types::tools::ToolOutput;
 use runvil_prompt::test_support::prompt;
-use runvil_types::{InferenceResponse, ToolCall};
+use runvil_types::{InferenceResponse, ThinkingSupport, ToolCall, ToolOutput};
 use runvil_vfs::VfsOutcome;
 use serde_json::json;
 
@@ -24,7 +22,7 @@ fn arrived(line: &str, text: &str) -> String {
 
 fn steered_run(front: &str, sections: &[(&str, &str)], cancel: &CancelHandle) -> StepRig {
     Scenario::new(prompt(front, sections))
-        .current_model(test_model_with("test-model", 4096, ThinkingMode::Never))
+        .current_model(test_model_with("test-model", 4096, ThinkingSupport::Never))
         .tool(echo_catalog_tool())
         .with_cancel(cancel.clone())
         .into_rig()

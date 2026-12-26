@@ -3,10 +3,9 @@
 //! start-check refusals that reach Engine-only items sit in
 //! `runvil-runtime`'s own suite.
 
-use runvil_engine::ErrorCode;
-use runvil_engine::model::{ModelRole, ThinkingMode};
+use runvil_engine::ToolCatalog;
 use runvil_engine::vfs::{Origin, RealBackend, VfsRef};
-use runvil_engine::{ToolCatalog, ToolInfo, ToolOutput};
+use runvil_types::{ErrorCode, ModelRole, ThinkingSupport, ToolDescriptor, ToolOutput};
 
 use super::support::{Scenario, TempRoot, TestResult, Tool, model, prompt, tool_info};
 
@@ -54,7 +53,7 @@ fn two_runs_writing_the_same_real_file_through_one_handle_both_write_and_the_lat
 
 #[test]
 fn a_role_map_with_models_but_no_default_is_refused_naming_the_default_role() -> TestResult {
-    let strong = model("strong-model", 200_000, ThinkingMode::Switchable)?;
+    let strong = model("strong-model", 200_000, ThinkingSupport::Switchable)?;
     let scenario = Scenario::default().roles([(ModelRole::Strong, strong)]);
     assert_eq!(
         refusal(scenario, &declaring(""))?,
@@ -65,7 +64,7 @@ fn a_role_map_with_models_but_no_default_is_refused_naming_the_default_role() ->
 }
 
 /// `scenario` with its catalog replaced by one that holds `info` alone.
-fn over_catalog(scenario: Scenario, info: &ToolInfo) -> TestResult<Scenario> {
+fn over_catalog(scenario: Scenario, info: &ToolDescriptor) -> TestResult<Scenario> {
     let catalog = ToolCatalog::new([info.clone()])?;
     Ok(scenario.params(move |ctx| ctx.with_tools(catalog.clone())))
 }

@@ -33,10 +33,10 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-use runvil_engine::BoxFuture;
 use runvil_engine::effect::EffectId;
 use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil_plugin::ToolFiles;
+use runvil_types::BoxFuture;
 
 /// How many file requests the effect loop takes before it gives its
 /// executor a turn.

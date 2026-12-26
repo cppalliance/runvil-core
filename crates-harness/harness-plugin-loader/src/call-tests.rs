@@ -13,9 +13,9 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use runvil_plugin::{
-    ErrorCode, ModelId, ModelInfo, OutputTrust, ThinkingMode, ToolCallOrigin, ToolCaller,
-    ToolContext, VfsError, VfsOp, VfsOutcome,
+use runvil_plugin::{ToolCallOrigin, ToolContext, VfsError, VfsOp, VfsOutcome};
+use runvil_types::{
+    ErrorCode, ModelDescriptor, ModelId, ThinkingSupport, ToolCaller, ToolOutputTrust,
 };
 use serde_json::json;
 
@@ -59,13 +59,13 @@ fn a_call_sends_the_tool_name_and_arguments_and_maps_trust_and_failure_kinds() {
     let pack = made(echo::entry);
     let output = call_tool(&*pack, "echo", json!({ "b": [1, 2], "a": "x" })).expect("the call");
     assert_eq!(output.text(), r#"echo {"a":"x","b":[1,2]}"#);
-    assert_eq!(output.trust(), OutputTrust::Trusted);
+    assert_eq!(output.trust(), ToolOutputTrust::Trusted);
     assert_eq!(echo::WELL_FORMED.load(Ordering::SeqCst), 1);
     assert_eq!(echo::CANCELS.load(Ordering::SeqCst), 0);
 
     let untrusted = call_tool(&*pack, "page", json!({})).expect("the call");
     assert_eq!(untrusted.text(), "text from outside");
-    assert_eq!(untrusted.trust(), OutputTrust::Untrusted);
+    assert_eq!(untrusted.trust(), ToolOutputTrust::Untrusted);
 
     for (kind, code) in [
         (RV_RESULT_INVALID_ARGUMENTS, ErrorCode::ToolInvalidArguments),
@@ -174,11 +174,11 @@ fn every_step_of_a_call_is_lent_its_caller_section_entry_and_model() {
     }));
 
     let call = test_call("tool");
-    let model = ModelInfo::new(
+    let model = ModelDescriptor::new(
         ModelId::new("test", "m").expect("a valid model id"),
         "The round's model",
         NonZeroU32::new(4096).expect("a non-zero context window"),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     )
     .with_provider("acme");
     let model_origin = ToolCallOrigin::new("Ask", ToolCaller::Model)

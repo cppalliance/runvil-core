@@ -50,7 +50,7 @@ fn user_texts(scripted: &ScriptedChat) -> Vec<Vec<String>> {
         .map(|body| {
             body.messages
                 .iter()
-                .filter(|message| message.role() == Role::User)
+                .filter(|message| message.role() == MessageRole::User)
                 .map(|message| message.content().to_owned())
                 .collect()
         })

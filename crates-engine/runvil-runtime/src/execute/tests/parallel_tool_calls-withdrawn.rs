@@ -63,7 +63,7 @@ fn canceled_child(cancel: &CancelHandle) -> (Run, EffectId, EffectId) {
         withdrawn.is_empty(),
         "nothing is withdrawn yet: {withdrawn:?}"
     );
-    let origin = |wanted: ReplyOrigin| {
+    let origin = |wanted: InferenceRoundOrigin| {
         rounds
             .iter()
             .find_map(|(id, effect)| match effect {
@@ -72,7 +72,10 @@ fn canceled_child(cancel: &CancelHandle) -> (Run, EffectId, EffectId) {
             })
             .unwrap_or_else(|| panic!("a {wanted:?} round: {rounds:?}"))
     };
-    let (infer, round) = (origin(ReplyOrigin::Infer), origin(ReplyOrigin::Chat));
+    let (infer, round) = (
+        origin(InferenceRoundOrigin::Infer),
+        origin(InferenceRoundOrigin::Chat),
+    );
     (run, infer, round)
 }
 
@@ -115,7 +118,7 @@ fn canceling_a_task_withdraws_its_unanswered_tool_calls() {
         issued.remove(0)
     };
     assert!(
-        matches!(&effect, Effect::Chat { round, .. } if round.origin == ReplyOrigin::Infer),
+        matches!(&effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Infer),
         "the cancel issues only Main's next round: {effect:?}"
     );
     for id in calls {
@@ -144,7 +147,7 @@ fn canceling_a_task_withdraws_its_unanswered_model_round_and_discards_its_droppe
         _ => panic!("the cancel issues only Main's next round: {issued:?}"),
     };
     assert!(
-        matches!(&effect, Effect::Chat { round, .. } if round.origin == ReplyOrigin::Infer),
+        matches!(&effect, Effect::Chat { round, .. } if round.origin == InferenceRoundOrigin::Infer),
         "Main lingers on its second round: {effect:?}"
     );
     run.resume(round, EffectAnswer::Dropped);

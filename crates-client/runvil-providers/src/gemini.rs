@@ -3,8 +3,8 @@
 use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
 use percent_encoding::percent_decode_str;
 use runvil_types::{
-    Block, BlockKind, Error, ErrorCode, Executor, InferenceRequest, ResultPart, Role, Thinking,
-    ToolResult, make_schema_error,
+    BlockContent, Error, ErrorCode, InferenceRequest, MessageBlock, MessageRole, ThinkingRequest,
+    ToolExecutor, ToolReply, ToolReplyPart, make_schema_error,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -37,16 +37,16 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
     let mut names = HashMap::new();
     for message in req.messages() {
         let role = match message.role {
-            Role::System => {
+            MessageRole::System => {
                 system.push(message.visible_text());
                 continue;
             }
-            Role::Assistant => "model",
-            Role::Tool | Role::User => "user",
+            MessageRole::Assistant => "model",
+            MessageRole::Tool | MessageRole::User => "user",
         };
         let mut parts = Vec::new();
         for block in &message.blocks {
-            if matches!(&block.kind, BlockKind::Text {text,..} if text.is_empty() && block.replay.is_none())
+            if matches!(&block.kind, BlockContent::Text {text,..} if text.is_empty() && block.replay.is_none())
             {
                 continue;
             }
@@ -56,7 +56,7 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
             continue;
         }
         // Keep parallel responses together even when they exceed the cache threshold.
-        if message.role == Role::User
+        if message.role == MessageRole::User
             && entries.last().is_some_and(|last| {
                 last.role == "user"
                     && !last.has_response
@@ -72,7 +72,7 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
             });
         }
         if let Some(last) = entries.last_mut() {
-            last.has_response |= message.role == Role::Tool;
+            last.has_response |= message.role == MessageRole::Tool;
             for part in parts {
                 last.text_bytes += part["text"].as_str().map_or(0, str::len);
                 last.parts.push(part);
@@ -103,13 +103,15 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
     // includeThoughts requests a summary, not a depth. Mandatory level-based
     // models can use their active default without a thinkingConfig.
     let config = match (options.thinking, &options.effort, options.thinking_budget) {
-        (Some(Thinking::Disabled), None, None) => Some(json!({"thinkingBudget":0})),
-        (Some(Thinking::Adaptive), None, None) => Some(json!({"thinkingBudget":-1})),
-        (Some(Thinking::Enabled), None, Some(budget)) => Some(json!({"thinkingBudget":budget})),
-        (Some(Thinking::Enabled | Thinking::Adaptive), Some(level), None) => {
+        (Some(ThinkingRequest::Disabled), None, None) => Some(json!({"thinkingBudget":0})),
+        (Some(ThinkingRequest::Adaptive), None, None) => Some(json!({"thinkingBudget":-1})),
+        (Some(ThinkingRequest::Enabled), None, Some(budget)) => {
+            Some(json!({"thinkingBudget":budget}))
+        }
+        (Some(ThinkingRequest::Enabled | ThinkingRequest::Adaptive), Some(level), None) => {
             Some(json!({"thinkingLevel":level.as_str().to_ascii_uppercase()}))
         }
-        (None | Some(Thinking::Enabled), None, None) => None,
+        (None | Some(ThinkingRequest::Enabled), None, None) => None,
         _ => {
             return Err(Error::setup(
                 "conflicting_settings",
@@ -140,13 +142,13 @@ fn media(url: &str) -> Result<Value, Error> {
     })
 }
 
-fn response(result: &ToolResult, name: &str, has_id: bool) -> Result<Value, Error> {
+fn response(result: &ToolReply, name: &str, has_id: bool) -> Result<Value, Error> {
     let mut texts = Vec::new();
     let mut media_parts = Vec::new();
     for part in &result.content {
         match part {
-            ResultPart::Text { text } => texts.push(text.as_str()),
-            ResultPart::Image(image) => media_parts.push(media(&image.url)?),
+            ToolReplyPart::Text { text } => texts.push(text.as_str()),
+            ToolReplyPart::Image(image) => media_parts.push(media(&image.url)?),
         }
     }
     let key = if result.is_error { "error" } else { "content" };
@@ -161,16 +163,16 @@ fn response(result: &ToolResult, name: &str, has_id: bool) -> Result<Value, Erro
 }
 
 fn encode_part<'a>(
-    block: &'a Block,
+    block: &'a MessageBlock,
     names: &mut HashMap<&'a str, (&'a str, bool)>,
 ) -> Result<Value, Error> {
     let mut part = match &block.kind {
-        BlockKind::Text { text, .. } | BlockKind::Refusal { text } => json!({"text":text}),
-        BlockKind::Reasoning { text: Some(text) } => json!({"thought":true,"text":text}),
-        BlockKind::Reasoning { text: None } => {
+        BlockContent::Text { text, .. } | BlockContent::Refusal { text } => json!({"text":text}),
+        BlockContent::Reasoning { text: Some(text) } => json!({"thought":true,"text":text}),
+        BlockContent::Reasoning { text: None } => {
             return Err(Error::invalid_request("Gemini thought requires text"));
         }
-        BlockKind::ToolCall(call) if call.executor == Executor::Provider => {
+        BlockContent::ToolCall(call) if call.executor == ToolExecutor::Provider => {
             if call.name != "executableCode"
                 || !call.arguments.get("code").is_some_and(Value::is_string)
                 || !call.arguments.get("language").is_some_and(Value::is_string)
@@ -179,7 +181,7 @@ fn encode_part<'a>(
             }
             json!({"executableCode":call.arguments})
         }
-        BlockKind::ToolCall(call) => {
+        BlockContent::ToolCall(call) => {
             let has_id = block
                 .replay
                 .as_ref()
@@ -191,15 +193,15 @@ fn encode_part<'a>(
             }
             value
         }
-        BlockKind::ToolResult(result) => {
+        BlockContent::ToolReply(result) => {
             let (name, has_id) = names.remove(result.call_id.as_str()).ok_or_else(|| {
                 Error::invalid_request("Gemini result requires a matching function call")
             })?;
             response(result, name, has_id)?
         }
-        BlockKind::Image(image) => media(&image.url)?,
-        BlockKind::Document(doc) => media(&doc.url)?,
-        BlockKind::Opaque(data) => data.payload.clone(),
+        BlockContent::Image(image) => media(&image.url)?,
+        BlockContent::Document(doc) => media(&doc.url)?,
+        BlockContent::Opaque(data) => data.payload.clone(),
     };
     if let Some(signature) = block
         .replay

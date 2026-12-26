@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use mlua::{LuaSerdeExt, Value};
-use runvil_engine_types::packs::PackId;
-use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo, ToolOutput};
+use runvil_engine_types::tools::ToolCatalog;
+use runvil_types::{PackId, ToolDescriptor, ToolId, ToolOutput};
 use serde_json::{Value as Json, json};
 
 use crate::ToolBinding;
@@ -31,7 +31,7 @@ fn search_schema() -> Json {
     })
 }
 
-fn search_tool() -> ToolInfo {
+fn search_tool() -> ToolDescriptor {
     ToolId::parse("web/search")
         .expect("a static valid tool id")
         .into_tool_info(

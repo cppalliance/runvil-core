@@ -1,20 +1,8 @@
-//! Canonical model-call metrics vocabulary.
-//!
-//! Everything measured about one model call - token accounting, backend
-//! timings, and the calling client's own clock - plus the tool-call record
-//! a model's request includes. The [`Event`](crate::event::Event) content
-//! variants embed these values, and the caller fills them from the backend's
-//! response and from its own clock; they cross every boundary as plain serde
-//! data.
-//!
-//! # Serialized form
-//! Every type here serializes with serde; absent optional fields are
-//! omitted and deserialize back as `None`.
+//! Tool calls reported by the Engine alongside the model's
+//! [`InferenceMetrics`](runvil_types::InferenceMetrics).
 
-pub use runvil_types::{CallMetrics, ClientTiming, LlamaTimings, Usage, VllmMetrics};
+use runvil_types::ToolId;
 use serde::{Deserialize, Serialize};
-
-use crate::tools::ToolId;
 
 /// Records one tool call the model requested.
 ///

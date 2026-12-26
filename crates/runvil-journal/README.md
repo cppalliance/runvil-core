@@ -19,6 +19,8 @@ For RAG, successful mutations rebuild a run-local index. Saved queries remain au
 
 For a `Chat` or `Render` effect, read `StoredRecord.answer` under `Chat.binding` or `Render.binding`. `requested_options` preserves the caller's selection, such as `effort: "highest"`. `options` gives the effective settings, such as `effort: "high"` and a required transport cap. `required_thinking` records the role constraint separately. `render_info` includes the ordered effort levels and the deployment's `controls`, also saved in the manifest catalog. Replay checks both selections, so replacing `highest` with `high` changes the request even when they resolve alike.
 
+After a model calls a tool, the next `Chat` effect stores its reply in `record.payload.Chat.messages`. Look for a message with role `tool` and a block with `type: "tool_reply"`. Its `call_id` matches the original call's `id`, and `is_error` distinguishes failure from success. Replay checks this conversation before reusing the saved model answer.
+
 Protect the database, its side files and exports as user data. Agent configuration excludes credentials and resource values. A custom Host's `Session::set_metadata` stores its JSON verbatim. Source, arguments, messages, files, results and optional raw exchanges can all contain secrets.
 
 ## Choose a session

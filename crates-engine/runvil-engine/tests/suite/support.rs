@@ -7,12 +7,11 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use runvil_engine::ErrorCode;
-use runvil_engine::model::{
-    Block, Message, ModelId, ModelInfo, Role, StopReason, ThinkingMode, ToolCall,
-};
 use runvil_engine::vfs::VfsOp;
-use runvil_engine::{ToolId, ToolInfo, ToolOutput};
+use runvil_types::{
+    ErrorCode, InferenceStopReason, Message, MessageBlock, MessageRole, ModelDescriptor, ModelId,
+    ThinkingSupport, ToolCall, ToolDescriptor, ToolId, ToolOutput,
+};
 use serde_json::Value;
 
 mod scenario;
@@ -21,7 +20,7 @@ pub(super) use scenario::{Scenario, Trace};
 
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-type Handler = Box<dyn Fn(&Value) -> Result<ToolOutput, runvil_engine::Error>>;
+type Handler = Box<dyn Fn(&Value) -> Result<ToolOutput, runvil_types::Error>>;
 
 /// A tool a scenario registers under its full id, not its wire name.
 pub(super) struct Tool {
@@ -111,25 +110,28 @@ fn push_trimmed(source: &mut String, text: &str) {
 }
 
 pub(super) enum Reply {
-    Output(Vec<Message>, StopReason),
-    Failure(runvil_engine::Error),
+    Output(Vec<Message>, InferenceStopReason),
+    Failure(runvil_types::Error),
 }
 
 pub(super) fn text(reply: &str) -> Reply {
-    Reply::Output(vec![Message::assistant(reply)], StopReason::Stop)
+    Reply::Output(vec![Message::assistant(reply)], InferenceStopReason::Stop)
 }
 
 /// A scripted reply that calls the tool whose wire name is `name`.
 pub(super) fn calls(name: &str, args: Value) -> TestResult<Reply> {
     let call = ToolCall::from_parts("call_1", name, args)?;
     Ok(Reply::Output(
-        vec![Message::new(Role::Assistant, vec![Block::tool_call(call)])],
-        StopReason::ToolCalls,
+        vec![Message::new(
+            MessageRole::Assistant,
+            vec![MessageBlock::tool_call(call)],
+        )],
+        InferenceStopReason::ToolCalls,
     ))
 }
 
 pub(super) fn fail(code: ErrorCode) -> Reply {
-    Reply::Failure(runvil_engine::Error::phrased(code))
+    Reply::Failure(runvil_types::Error::phrased(code))
 }
 
 pub(super) fn shout() -> Tool {
@@ -138,7 +140,7 @@ pub(super) fn shout() -> Tool {
         ops: Vec::new(),
         handler: Box::new(|args| match args.get("text").and_then(Value::as_str) {
             Some(text) => Ok(ToolOutput::trusted(text.to_uppercase())),
-            None => Err(runvil_engine::Error::from_text(
+            None => Err(runvil_types::Error::from_text(
                 ErrorCode::ToolOther,
                 format!("shout needs a string `text` argument; got {args}"),
             )),
@@ -148,12 +150,16 @@ pub(super) fn shout() -> Tool {
 
 /// The model every scenario gives the `default` role unless it names its
 /// own, and so the model every other role falls back to.
-pub(super) fn canned() -> TestResult<ModelInfo> {
-    model("canned", 8_192, ThinkingMode::Never)
+pub(super) fn canned() -> TestResult<ModelDescriptor> {
+    model("canned", 8_192, ThinkingSupport::Never)
 }
 
-pub(super) fn model(name: &str, window: u32, thinking: ThinkingMode) -> TestResult<ModelInfo> {
-    Ok(ModelInfo::new(
+pub(super) fn model(
+    name: &str,
+    window: u32,
+    thinking: ThinkingSupport,
+) -> TestResult<ModelDescriptor> {
+    Ok(ModelDescriptor::new(
         ModelId::new("test", name)?,
         "A model the facade suite describes.",
         NonZeroU32::new(window).ok_or("a context window is never zero")?,
@@ -161,7 +167,7 @@ pub(super) fn model(name: &str, window: u32, thinking: ThinkingMode) -> TestResu
     ))
 }
 
-pub(super) fn tool_info(id: &str, schema: Value) -> TestResult<ToolInfo> {
+pub(super) fn tool_info(id: &str, schema: Value) -> TestResult<ToolDescriptor> {
     Ok(ToolId::parse(id)?.into_tool_info("A tool the facade suite describes.", schema))
 }
 

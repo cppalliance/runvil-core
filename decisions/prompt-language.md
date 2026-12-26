@@ -40,7 +40,7 @@ annotations:
   openWorldHint: true
 ```
 
-The keys are camelCase where the other front matter keys are snake_case, because they are MCP's own words, as the keywords under `args:` are JSON Schema's own words. The parser combines `name`, `title`, `description`, `args`, and `annotations` into the prompt's `ToolInfo`, exposed by `Prompt::tool_info` and `Frontmatter::tool_info`, so a Host that publishes a prompt as a tool reads one descriptor, and the entry on `args:` in section 5 covers the tool's input schema.
+The keys are camelCase where the other front matter keys are snake_case, because they are MCP's own words, as the keywords under `args:` are JSON Schema's own words. The parser combines `name`, `title`, `description`, `args`, and `annotations` into the prompt's `ToolDescriptor`, exposed by `Prompt::tool_info` and `Frontmatter::tool_info`, so a Host that publishes a prompt as a tool reads one descriptor, and the entry on `args:` in section 5 covers the tool's input schema.
 
 A hint left out or written `null` is unset. An absent `annotations:` key, `annotations: {}`, and `annotations: null` all leave every hint unset. Unset does not mean false: MCP defaults `destructiveHint` and `openWorldHint` to true, so filling in false would change what the author left unsaid.
 

@@ -10,9 +10,8 @@ use std::sync::Arc;
 
 use harness_runner::RunReport;
 use harness_runner::recorder::{MemoryRecorder, Record, RecordKind};
-use runvil_engine::ErrorCode;
-use runvil_engine::model::{InferenceResponse, Role, ToolCall};
 use runvil_engine::vfs::{Origin, VfsRef};
+use runvil_types::{ErrorCode, InferenceResponse, MessageRole, ToolCall};
 use serde_json::json;
 
 use super::files::files_host;
@@ -49,10 +48,12 @@ fn worker(name: &str, tool: &str, order: &str) -> String {
 /// that tool with that path and text, and its next round replies `done`.
 fn obeying() -> ScriptedBroker {
     ScriptedBroker::new(|_round, messages| {
-        let called = messages.iter().any(|message| message.role() == Role::Tool);
+        let called = messages
+            .iter()
+            .any(|message| message.role() == MessageRole::Tool);
         let order = messages
             .iter()
-            .find(|message| message.role() == Role::User)
+            .find(|message| message.role() == MessageRole::User)
             .map(|message| message.content().to_owned())
             .unwrap_or_default();
         Box::pin(async move {

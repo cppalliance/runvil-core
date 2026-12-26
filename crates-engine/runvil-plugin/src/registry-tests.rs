@@ -9,12 +9,11 @@
 
 use std::sync::Arc;
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_engine_types::tools::{ToolInfo, ToolOutput};
+use runvil_types::{BoxFuture, Error, ErrorCode, ErrorFact, PackId, ToolDescriptor, ToolOutput};
 use serde_json::Value;
 
 use super::PackRegistry;
-use crate::{BoxFuture, Pack, PackId, PackInfo, ToolContext};
+use crate::{Pack, PackInfo, ToolContext};
 
 /// Asserts `result` refuses the insert of `fqn` for `reason`, with its
 /// message as its prose, and returns the message.
@@ -51,7 +50,7 @@ const fn fixture(fqn: &'static str) -> PackInfo {
 struct Idle;
 
 impl Pack for Idle {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         Vec::new()
     }
 

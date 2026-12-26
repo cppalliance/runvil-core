@@ -2,8 +2,8 @@
 
 use runvil_providers::{Dialect, encode_request};
 use runvil_types::{
-    Block, BlockKind, Delta, ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, ModelId,
-    StopReason, ToolResult,
+    BlockContent, ErrorCode, ErrorFact, InferenceOptions, InferenceRequest, InferenceStopReason,
+    MessageBlock, ModelId, StreamDelta, ToolReply,
 };
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ mod metrics;
 #[path = "read-tests.rs"]
 mod read;
 
-fn no_delta(_: InferenceEvent) {}
+fn no_delta(_: StreamEvent) {}
 
 fn content_chunk(text: &str) -> Value {
     json!({
@@ -157,7 +157,7 @@ fn finish_normalizes_the_turn_and_returns_the_metadata() {
         .expect("a streamed text turn finishes");
     assert_eq!(completion.visible_text(), "Hello!");
     assert!(completion.pending_calls().is_empty());
-    assert_eq!(completion.stop_reason(), &StopReason::Stop);
+    assert_eq!(completion.stop_reason(), &InferenceStopReason::Stop);
     assert_eq!(
         completion.model(),
         "m",
@@ -233,7 +233,7 @@ fn finish_returns_truncated_text_with_its_finish_reason() {
     .expect("truncated text is still a product");
     assert_eq!(completion.visible_text(), "partial answ");
     assert!(completion.pending_calls().is_empty());
-    assert_eq!(completion.stop_reason(), &StopReason::Length);
+    assert_eq!(completion.stop_reason(), &InferenceStopReason::Length);
 }
 
 #[test]
@@ -329,7 +329,7 @@ fn chat_completions_replays_each_signature_in_its_original_field() {
     let results = completion
         .pending_calls()
         .into_iter()
-        .map(|call| ToolResult::text(call, "ok"))
+        .map(|call| ToolReply::text(call, "ok"))
         .collect();
     let request = InferenceRequest::new(
         ModelId::new("compat", "gemini-2.5-pro").unwrap(),
@@ -376,7 +376,7 @@ fn malformed_or_oversized_signatures_never_yield_pending_calls() {
 fn reasoning_and_text_deltas_reach_the_callback_separated_in_order() {
     let seen = std::sync::Mutex::new(Vec::new());
     let mut accumulator = StreamAccumulator::new();
-    let record = |event: InferenceEvent| {
+    let record = |event: StreamEvent| {
         if let Some(delta) = event.into_delta() {
             seen.lock().expect("delta log").push(delta);
         }
@@ -394,9 +394,9 @@ fn reasoning_and_text_deltas_reach_the_callback_separated_in_order() {
     assert_eq!(
         *seen.lock().expect("delta log"),
         vec![
-            Delta::Reasoning("think".to_owned()),
-            Delta::Text("ans".to_owned()),
-            Delta::Text("wer".to_owned()),
+            StreamDelta::Reasoning("think".to_owned()),
+            StreamDelta::Text("ans".to_owned()),
+            StreamDelta::Text("wer".to_owned()),
         ]
     );
     let body = accumulator.into_body();
@@ -440,7 +440,7 @@ fn mixed_runs_and_parallel_calls_keep_their_preview_positions() {
     let reply = accumulator
         .finish(json!({"model":"m"}), None)
         .expect("mixed turn");
-    assert_eq!(reply.stop_reason(), &StopReason::Stop);
+    assert_eq!(reply.stop_reason(), &InferenceStopReason::Stop);
     assert_eq!(reply.visible_text(), "before 🦀after");
     assert_eq!(reply.reasoning_content().as_deref(), Some("whymore"));
     let calls = reply.pending_calls();
@@ -449,14 +449,14 @@ fn mixed_runs_and_parallel_calls_keep_their_preview_positions() {
     assert_eq!(
         reply.output()[0].blocks,
         [
-            Block::new(BlockKind::Reasoning {
+            MessageBlock::new(BlockContent::Reasoning {
                 text: Some("why".into())
             }),
-            Block::text("before 🦀"),
-            Block::tool_call(calls[0].clone()),
-            Block::tool_call(calls[1].clone()),
-            Block::text("after"),
-            Block::new(BlockKind::Reasoning {
+            MessageBlock::text("before 🦀"),
+            MessageBlock::tool_call(calls[0].clone()),
+            MessageBlock::tool_call(calls[1].clone()),
+            MessageBlock::text("after"),
+            MessageBlock::new(BlockContent::Reasoning {
                 text: Some("more".into())
             }),
         ]
@@ -468,24 +468,24 @@ fn mixed_runs_and_parallel_calls_keep_their_preview_positions() {
     let mut display = Vec::new();
     for event in &events {
         match event {
-            InferenceEvent::BlockStart { at, kind } => {
+            StreamEvent::BlockStart { at, kind } => {
                 assert_eq!(at.message, 0);
                 assert_eq!(at.block as usize, starts.len());
                 starts.push(*kind);
                 open[at.block as usize] = true;
             }
-            InferenceEvent::BlockEnd { at } => {
+            StreamEvent::BlockEnd { at } => {
                 assert!(open[at.block as usize]);
                 open[at.block as usize] = false;
             }
-            InferenceEvent::BlockDelta { at, piece } => {
+            StreamEvent::BlockDelta { at, piece } => {
                 assert!(open[at.block as usize]);
-                assert_ne!(starts[at.block as usize], BlockType::ToolCall);
+                assert_ne!(starts[at.block as usize], StreamBlockKind::ToolCall);
                 display.push(piece.clone());
             }
-            InferenceEvent::ArgumentDelta { at, fragment } => {
+            StreamEvent::ArgumentDelta { at, fragment } => {
                 assert!(open[at.block as usize]);
-                assert_eq!(starts[at.block as usize], BlockType::ToolCall);
+                assert_eq!(starts[at.block as usize], StreamBlockKind::ToolCall);
                 arguments.push((at.block, fragment.as_str()));
             }
             _ => {}
@@ -494,12 +494,12 @@ fn mixed_runs_and_parallel_calls_keep_their_preview_positions() {
     assert_eq!(
         starts,
         [
-            BlockType::Reasoning,
-            BlockType::Text,
-            BlockType::ToolCall,
-            BlockType::ToolCall,
-            BlockType::Text,
-            BlockType::Reasoning
+            StreamBlockKind::Reasoning,
+            StreamBlockKind::Text,
+            StreamBlockKind::ToolCall,
+            StreamBlockKind::ToolCall,
+            StreamBlockKind::Text,
+            StreamBlockKind::Reasoning
         ]
     );
     assert_eq!(open, [false; 6]);
@@ -507,10 +507,10 @@ fn mixed_runs_and_parallel_calls_keep_their_preview_positions() {
     assert_eq!(
         display,
         [
-            Delta::Reasoning("why".into()),
-            Delta::Text("before 🦀".into()),
-            Delta::Text("after".into()),
-            Delta::Reasoning("more".into())
+            StreamDelta::Reasoning("why".into()),
+            StreamDelta::Text("before 🦀".into()),
+            StreamDelta::Text("after".into()),
+            StreamDelta::Reasoning("more".into())
         ]
     );
 }

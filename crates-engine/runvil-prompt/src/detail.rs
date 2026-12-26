@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU32;
 
-use runvil_engine_types::error::Error;
+use runvil_types::Error;
 
 use crate::{Prompt, Section};
 

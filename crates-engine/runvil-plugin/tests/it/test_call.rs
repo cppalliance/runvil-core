@@ -6,9 +6,8 @@ use std::num::NonZeroU32;
 use std::task::{Context, Poll, Waker};
 
 use runvil_plugin::testing::TestCall;
-use runvil_plugin::{
-    ModelId, ModelInfo, ThinkingMode, ToolCaller, ToolId, VfsError, VfsOp, VfsOutcome,
-};
+use runvil_plugin::{VfsError, VfsOp, VfsOutcome};
+use runvil_types::{ModelDescriptor, ModelId, ThinkingSupport, ToolCaller, ToolId};
 
 fn inspect() -> ToolId {
     ToolId::parse("acme/inspect").expect("a two-segment tool id parses")
@@ -116,11 +115,11 @@ fn a_test_call_with_a_caller_lends_that_caller() {
     assert_eq!(cx.origin().section, "Test");
     assert_eq!(cx.model(), None);
 
-    let model = ModelInfo::new(
+    let model = ModelDescriptor::new(
         ModelId::new("test", "fast").expect("a valid model id"),
         "A fast model",
         NonZeroU32::new(4_096).expect("a non-zero context window"),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     );
     let call = call.with_model(model.clone());
     let cx = call.context();

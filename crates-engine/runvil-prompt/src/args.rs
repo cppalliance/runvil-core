@@ -22,9 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact};
-use runvil_engine_types::models::ModelRole;
-use runvil_engine_types::names::is_alias;
+use runvil_types::{Error, ErrorCode, ErrorFact, ModelRole, is_alias};
 use serde::de::{self, DeserializeSeed, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json};

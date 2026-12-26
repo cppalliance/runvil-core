@@ -1,6 +1,6 @@
 //! Stamping a run's start, and reading it back as `sys.when`.
 
-use runvil_engine::Timestamp;
+use runvil_types::Timestamp;
 
 use super::support::{Scenario, TestResult, note};
 

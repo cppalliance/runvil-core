@@ -7,9 +7,9 @@ use std::sync::Arc;
 use harness_plugin_loader::{
     Plugin, PluginReport, load_directory_with, load_file_with, load_with, make_report, pack_failure,
 };
-use runvil_engine::{Error, ErrorCode, ErrorFact};
-use runvil_plugin::{Pack, PackDescriptor, PackFactory, PackId, PackRegistry};
+use runvil_plugin::{Pack, PackDescriptor, PackFactory, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
+use runvil_types::{Error, ErrorCode, ErrorFact, PackId};
 use serde_json::Value;
 
 use crate::help::{self, HelpScope};

@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fmt, io, mem, ptr};
 
-use runvil_plugin::{Error, ErrorCode, ErrorFact, PackDescriptor, PackId, PackRegistry};
+use runvil_plugin::{PackDescriptor, PackRegistry};
 use runvil_plugin_sys::{
     PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_TOOL_TEXT, RV_OK,
     RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RvCall, RvHost, RvLoadArgs, RvPackInfo, RvPluginInfo,
     RvStatus, RvVerb,
 };
+use runvil_types::{Error, ErrorCode, ErrorFact, PackId};
 use serde_json::{Map, Value};
 
 use crate::call::Slots;

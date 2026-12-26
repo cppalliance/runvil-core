@@ -16,15 +16,13 @@
 
 use std::fmt::Write as _;
 
-pub(crate) use runvil_engine_types::error::Error;
-use runvil_engine_types::error::{ErrorCode, ErrorFact, make_failure_error, with_fact};
 use runvil_engine_types::ids::TaskId;
-use runvil_engine_types::tools::ToolId;
 use runvil_lua::{DiscoveryTool, OfferMode};
 pub(crate) use runvil_lua::{
     make_internal_error, make_lua_runtime_error, make_task_canceled_error,
     make_task_consumed_error, make_task_not_found_error, make_task_not_owned_error,
 };
+use runvil_types::{Error, ErrorCode, ErrorFact, ToolId, make_failure_error, with_fact};
 
 #[cfg(test)]
 #[path = "error-tests.rs"]

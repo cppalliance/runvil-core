@@ -100,7 +100,7 @@ fn receipt(outcome: std::result::Result<VfsOutcome, VfsError>) -> EffectAnswer {
 }
 
 struct Driven {
-    result: std::result::Result<String, runvil_engine_types::error::Error>,
+    result: std::result::Result<String, runvil_types::Error>,
     stores: Vec<ExecId>,
 }
 

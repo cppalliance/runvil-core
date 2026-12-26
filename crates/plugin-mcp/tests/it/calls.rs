@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use runvil_plugin::testing::TestCall;
-use runvil_plugin::{ErrorCode, OutputTrust, ToolId};
+use runvil_types::{ErrorCode, ToolId, ToolOutputTrust};
 use serde_json::json;
 
 use crate::fixture::Fixture;
@@ -31,7 +31,7 @@ async fn calls_from_model_and_script_preserve_trust_empty_args_and_backend_error
     )
     .await
     .expect("succeeds");
-    assert_eq!(output.trust(), OutputTrust::Trusted);
+    assert_eq!(output.trust(), ToolOutputTrust::Trusted);
     assert_eq!(output.text(), r#"echo: {"q":"hello"}"#);
 
     // 3. Omitted or null arguments default to `{}`

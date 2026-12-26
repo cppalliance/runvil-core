@@ -9,12 +9,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::Error;
 use crate::execute::run::{Effect, IssuedEffect, Run, Step};
 use crate::execute::tests::context::{parse, test_params};
 use crate::test_support::perform_locally;
 use crate::test_support::scenario::{Scenario, fresh_store_view};
 use runvil_prompt::test_support::{one_section, prompt};
+use runvil_types::Error;
 use runvil_vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsPath, VfsRef};
 
 #[test]

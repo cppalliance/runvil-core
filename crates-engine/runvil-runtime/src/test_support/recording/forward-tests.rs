@@ -6,10 +6,9 @@
 
 use std::sync::Mutex;
 
-use runvil_engine_types::event::ReplyOrigin;
-use runvil_engine_types::ids::{ChainId, Provenance, RoundId, TaskId};
+use runvil_engine_types::ids::{ChainId, Provenance, TaskId};
 use runvil_engine_types::metrics::ToolCallEvent;
-use runvil_engine_types::tools::ToolId;
+use runvil_types::{InferenceRoundId, InferenceRoundOrigin, ToolId};
 
 use super::*;
 
@@ -141,18 +140,18 @@ fn each_event_group_reaches_its_seam_in_batch_order() {
             section: "A".to_owned(),
             provenance: provenance(),
             turn: 1,
-            round: RoundId::new(0),
+            round: InferenceRoundId::new(0),
             text: "hi".to_owned(),
             finish_reason: Some("stop".to_owned()),
             model: "m".to_owned(),
             metrics: None,
-            origin: ReplyOrigin::Chat,
+            origin: InferenceRoundOrigin::Chat,
         },
         Event::Thinking {
             section: "A".to_owned(),
             provenance: provenance(),
             turn: 1,
-            round: RoundId::new(0),
+            round: InferenceRoundId::new(0),
             model: "m".to_owned(),
             text: "hmm".to_owned(),
         },
@@ -199,12 +198,12 @@ fn a_reply_forwards_its_origin_to_the_observer() {
             section: "A".to_owned(),
             provenance: provenance(),
             turn: 1,
-            round: RoundId::new(0),
+            round: InferenceRoundId::new(0),
             text: "inferred".to_owned(),
             finish_reason: Some("stop".to_owned()),
             model: "m".to_owned(),
             metrics: None,
-            origin: ReplyOrigin::Infer,
+            origin: InferenceRoundOrigin::Infer,
         }],
         &recorder,
     );

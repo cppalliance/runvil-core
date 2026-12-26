@@ -1,13 +1,15 @@
 use crate::Dialect::Anthropic;
 use crate::test_support::{assistant, body, call, signed_turn};
-use runvil_types::{Block, BlockKind, Image, Message, ResultPart, Role, ToolResult};
+use runvil_types::{
+    BlockContent, ImageSource, Message, MessageBlock, MessageRole, ToolReply, ToolReplyPart,
+};
 use serde_json::json;
 
 #[test]
 fn signed_turn_becomes_the_exact_next_request() {
     let reply = signed_turn();
     let mut history = vec![Message::user("Which version?")];
-    let result = ToolResult::text(reply.pending_calls()[0], "1.2");
+    let result = ToolReply::text(reply.pending_calls()[0], "1.2");
     history.extend(reply.exchange(vec![result]).unwrap());
     assert_eq!(
         body(Anthropic, history),
@@ -54,31 +56,31 @@ fn system_text_joins_and_empty_text_skips_without_splitting_roles() {
 #[test]
 fn ordered_error_parts_and_parallel_results_share_one_user_turn() {
     let url = "https://example.com/image.png";
-    let result = ToolResult {
+    let result = ToolReply {
         call_id: "b".into(),
         is_error: true,
         content: vec![
-            ResultPart::Text { text: "one".into() },
-            ResultPart::Image(Image { url: url.into() }),
-            ResultPart::Text { text: "two".into() },
+            ToolReplyPart::Text { text: "one".into() },
+            ToolReplyPart::Image(ImageSource { url: url.into() }),
+            ToolReplyPart::Text { text: "two".into() },
         ],
     };
     let encoded = body(
         Anthropic,
         vec![
             Message::new(
-                Role::User,
-                vec![Block::new(BlockKind::Image(Image {
+                MessageRole::User,
+                vec![MessageBlock::new(BlockContent::Image(ImageSource {
                     url: "data:image/png;base64,AAAA".into(),
                 }))],
             ),
             assistant(vec![
-                Block::text(""),
+                MessageBlock::text(""),
                 call("a", "first"),
                 call("b", "second"),
             ]),
             Message::tool("a", ""),
-            Message::tool_result(result),
+            Message::tool_reply(result),
             Message::user("then"),
         ],
     );

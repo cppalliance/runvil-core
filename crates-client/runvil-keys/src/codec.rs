@@ -2,8 +2,8 @@
 
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 
-use crate::Error;
 use crate::endpoints::StoredConfig;
+use runvil_types::Error;
 
 /// Windows Credential Manager's per-entry limit, including the version header.
 pub(crate) const WINCRED_BLOB_CAP: usize = 2560;

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use runvil_plugin::{ErrorCode, OutputTrust};
+use runvil_types::{ErrorCode, ToolOutputTrust};
 use serde_json::{Value, json};
 
 use crate::fixture::Fixture;
@@ -75,7 +75,7 @@ async fn listing_shapes_for_all_namespaces_one_namespace_one_tool_and_script_cal
     let output = invoke_as_script(&pack, "get_dynamic_tools", Value::Null)
         .await
         .expect("the listing answers");
-    assert_eq!(output.trust(), OutputTrust::Untrusted);
+    assert_eq!(output.trust(), ToolOutputTrust::Untrusted);
     let listing: Value = serde_json::from_str(output.text()).expect("the listing is JSON");
     assert_eq!(listing, list(&pack, json!({})).await);
 

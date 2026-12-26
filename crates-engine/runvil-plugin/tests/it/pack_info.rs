@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use runvil_plugin::testing::TestCall;
-use runvil_plugin::{
-    BoxFuture, Error, ErrorCode, ModelId, ModelInfo, OutputTrust, Pack, PackFactory, PackId,
-    PackInfo, PackRegistry, RenderContext, ThinkingMode, ToolContext, ToolId, ToolInfo, ToolOutput,
+use runvil_plugin::{Pack, PackFactory, PackInfo, PackRegistry, RenderContext, ToolContext};
+use runvil_types::{
+    BoxFuture, Error, ErrorCode, ModelDescriptor, ModelId, PackId, ThinkingSupport, ToolDescriptor,
+    ToolId, ToolOutput, ToolOutputTrust,
 };
 use serde_json::{Value, json};
 
@@ -79,11 +80,11 @@ fn new_plain(id: &PackId) -> Result<Arc<dyn Pack>, Error> {
 /// One run's instance: the greeting it took from its factory.
 struct Greeter {
     greeting: Arc<str>,
-    tools: Vec<ToolInfo>,
+    tools: Vec<ToolDescriptor>,
 }
 
 impl Pack for Greeter {
-    fn tools(&self) -> Vec<ToolInfo> {
+    fn tools(&self) -> Vec<ToolDescriptor> {
         self.tools.clone()
     }
 
@@ -189,7 +190,7 @@ fn a_call_through_dyn_pack_answers_from_what_its_instance_took() {
     let output =
         block_on(pack.call(call.context(), json!({"mark": "!"}))).expect("the greet call succeeds");
     assert_eq!(output.text(), "Hello!");
-    assert_eq!(output.trust(), OutputTrust::Untrusted);
+    assert_eq!(output.trust(), ToolOutputTrust::Untrusted);
 }
 
 #[test]
@@ -215,11 +216,11 @@ fn a_plain_function_of_the_pack_id_alone_is_a_factory() {
 #[test]
 fn the_default_render_returns_the_offered_tools_unchanged() {
     let pack = built_as("greeter");
-    let model = ModelInfo::new(
+    let model = ModelDescriptor::new(
         ModelId::new("test", "analyst").expect("a valid model id"),
         "A careful analysis model",
         NonZeroU32::new(8_192).expect("a non-zero context window"),
-        ThinkingMode::Never,
+        ThinkingSupport::Never,
     );
     let farewell = ToolId::parse("greeter/farewell")
         .expect("a two-segment tool id parses")

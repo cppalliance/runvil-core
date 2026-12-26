@@ -1,4 +1,4 @@
-//! Tests for `ErrorCode` numbering, `SourceLoc` ranges, the cause chain
+//! Tests for `ErrorCode` numbering, `SourceSpan` ranges, the cause chain
 //! `with_cause` appends, the text of `Error::canceled` and the errors
 //! `is_canceled` holds for, the location `located_message` ends with,
 //! how `place` locates an error and `coordinates` formats its location,
@@ -15,7 +15,7 @@ use super::ErrorCode::{
     Transport, Unavailable,
 };
 use super::{
-    Error, ErrorCode, ErrorFact, SourceLoc, classify_http_failure, coordinates, escape_controls,
+    Error, ErrorCode, ErrorFact, SourceSpan, classify_http_failure, coordinates, escape_controls,
     make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
     make_failure_error, make_invalid_parts_error, phrase, place, with_fact,
 };
@@ -340,8 +340,9 @@ fn every_code_has_default_prose_in_whole_sentences() {
 
 #[test]
 fn a_location_cannot_end_before_it_starts() {
-    let at =
-        |sl, sc, el, ec| SourceLoc::new("a.md", nonzero(sl), nonzero(sc), nonzero(el), nonzero(ec));
+    let at = |sl, sc, el, ec| {
+        SourceSpan::new("a.md", nonzero(sl), nonzero(sc), nonzero(el), nonzero(ec))
+    };
     assert!(at(2, 5, 2, 4).is_none());
     assert!(at(2, 5, 1, 9).is_none());
     assert!(at(2, 5, 2, 5).is_some());
@@ -350,13 +351,13 @@ fn a_location_cannot_end_before_it_starts() {
 
 #[test]
 fn a_line_location_covers_the_whole_line() {
-    let line = SourceLoc::line("a.md", nonzero(7));
+    let line = SourceSpan::line("a.md", nonzero(7));
     assert_eq!(
         (line.start_line, line.start_column),
         (nonzero(7), nonzero(1))
     );
     assert_eq!((line.end_line, line.end_column), (nonzero(8), nonzero(1)));
-    let last = SourceLoc::line("a.md", NonZeroU32::MAX);
+    let last = SourceSpan::line("a.md", NonZeroU32::MAX);
     assert_eq!(
         (last.end_line, last.end_column),
         (NonZeroU32::MAX, nonzero(1))
@@ -369,8 +370,8 @@ fn runtime() -> Error {
 }
 
 /// The range in `file` from line 2, column 5, up to line 4, column 7.
-fn span(file: &str) -> SourceLoc {
-    SourceLoc::new(file, nonzero(2), nonzero(5), nonzero(4), nonzero(7))
+fn span(file: &str) -> SourceSpan {
+    SourceSpan::new(file, nonzero(2), nonzero(5), nonzero(4), nonzero(7))
         .expect("the range ends after it starts")
 }
 
@@ -392,7 +393,7 @@ fn place_fills_an_empty_file_and_keeps_the_lines_and_columns() {
 #[test]
 fn place_sets_a_line_location_when_there_is_none() {
     let placed = place(runtime(), "a.md", Some(nonzero(7)));
-    assert_eq!(placed.at, Some(SourceLoc::line("a.md", nonzero(7))));
+    assert_eq!(placed.at, Some(SourceSpan::line("a.md", nonzero(7))));
 }
 
 #[test]
@@ -405,7 +406,7 @@ fn place_leaves_an_internal_error_unchanged() {
     let code = ErrorCode::Internal;
     let unlocated = Error::new(code, "internal invariant violated: x", code.prose());
     let mut in_rust = unlocated.clone();
-    in_rust.at = Some(SourceLoc::line("src/a.rs", nonzero(12)));
+    in_rust.at = Some(SourceSpan::line("src/a.rs", nonzero(12)));
     let mut unfiled = unlocated.clone();
     unfiled.at = Some(span(""));
     for error in [unlocated, in_rust, unfiled] {
@@ -417,7 +418,7 @@ fn place_leaves_an_internal_error_unchanged() {
 fn coordinates_formats_the_file_and_start_line() {
     assert_eq!(coordinates(&span("a.md")), "a.md:2");
     assert_eq!(
-        coordinates(&SourceLoc::line("src/a.rs", nonzero(12))),
+        coordinates(&SourceSpan::line("src/a.rs", nonzero(12))),
         "src/a.rs:12"
     );
 }
@@ -431,7 +432,7 @@ fn a_parse_failures_located_message_ends_with_the_prompt_name_and_the_start_posi
         error.located_message(),
         "duplicate section (prompt greeter)"
     );
-    error.at = SourceLoc::new(
+    error.at = SourceSpan::new(
         "agents/greeter.md",
         nonzero(3),
         nonzero(7),
@@ -458,7 +459,7 @@ fn an_internal_failures_located_message_ends_with_its_rust_file_and_line() {
         "internal invariant violated: x",
         "an internal failure with no location ends with its own text"
     );
-    error.at = Some(SourceLoc::line("src/a.rs", nonzero(12)));
+    error.at = Some(SourceSpan::line("src/a.rs", nonzero(12)));
     assert_eq!(
         error.located_message(),
         "internal invariant violated: x (at src/a.rs:12)"
@@ -477,7 +478,7 @@ fn any_other_located_failure_ends_with_its_file_and_line() {
         ErrorCode::LuaCompile,
         "lua compilation error at x (line 2): y",
     );
-    error.at = Some(SourceLoc::line("agents/a.md", nonzero(2)));
+    error.at = Some(SourceSpan::line("agents/a.md", nonzero(2)));
     error.facts.insert(ErrorFact::Name, "p".into());
     assert_eq!(
         error.located_message(),
@@ -501,7 +502,7 @@ fn a_run_time_invalid_value_takes_the_located_form_not_the_parse_form() {
         "unknown model role `bogus`",
         "the value its `Name` fact holds is no prompt name"
     );
-    error.at = Some(SourceLoc::line("agents/a.md", nonzero(9)));
+    error.at = Some(SourceSpan::line("agents/a.md", nonzero(9)));
     assert_eq!(
         error.located_message(),
         "unknown model role `bogus` (at agents/a.md:9)"
@@ -1089,4 +1090,155 @@ fn three_tier_429_distinguishes_hard_quota_from_transient_tpm_and_fallback_quota
         classified.message,
         format!("{}: {truncated_detail}", classified.prose)
     );
+}
+
+const MODEL_CODES: &[(ErrorCode, &str, &str)] = &[
+    (
+        ErrorCode::ContextOverflow,
+        "context_overflow",
+        "the request is larger than the model's context window",
+    ),
+    (
+        ErrorCode::RateLimited,
+        "rate_limited",
+        "the model backend is limiting the request rate",
+    ),
+    (
+        ErrorCode::QuotaExhausted,
+        "quota_exhausted",
+        "the model backend says the usage quota is spent",
+    ),
+    (
+        ErrorCode::Overloaded,
+        "overloaded",
+        "the model backend is overloaded",
+    ),
+    (
+        ErrorCode::Refused,
+        "refused",
+        "the model backend refused the request on content policy grounds",
+    ),
+    (
+        ErrorCode::Timeout,
+        "timeout",
+        "the model backend did not answer in time",
+    ),
+    (
+        ErrorCode::Transport,
+        "transport",
+        "the connection to the model backend failed",
+    ),
+    (
+        ErrorCode::ServerError,
+        "server_error",
+        "the model backend reported a fault of its own",
+    ),
+    (
+        ErrorCode::Rejected,
+        "rejected",
+        "the model backend rejected the request",
+    ),
+    (
+        ErrorCode::MalformedResponse,
+        "malformed_response",
+        "the model backend sent a reply that could not be understood",
+    ),
+    (
+        ErrorCode::EmptyReply,
+        "empty_reply",
+        "the model replied with no text and no tool calls",
+    ),
+    (
+        ErrorCode::Unavailable,
+        "unavailable",
+        "model access is turned off or not configured",
+    ),
+    (
+        ErrorCode::InvalidParts,
+        "invalid_parts",
+        "the completion was built from invalid parts",
+    ),
+];
+
+#[test]
+fn each_model_code_has_its_tag_fixed_phrase_and_phrased_failure() {
+    for &(code, tag, text) in MODEL_CODES {
+        assert_eq!(code.tag(), tag, "tag of {code:?}");
+        assert_eq!(phrase(code), text, "phrase of {code:?}");
+        let error = Error::phrased(code);
+        assert_eq!(error.code, code);
+        assert_eq!(error.message, text);
+        assert_eq!(error.prose, text);
+        assert_eq!(error.to_string(), text);
+        assert_eq!(error.at, None);
+        assert!(error.facts.is_empty());
+    }
+    for code in [
+        ErrorCode::NotFound,
+        ErrorCode::ContextExhausted,
+        ErrorCode::LuaRuntime,
+    ] {
+        assert_eq!(phrase(code), code.prose(), "phrase of {code:?}");
+    }
+}
+
+#[test]
+fn completion_error_builders_set_phrases_specifics_causes_and_facts() {
+    for (tokens, limit) in [
+        (Some(10), Some(8)),
+        (Some(10), None),
+        (None, Some(8)),
+        (None, None),
+    ] {
+        let err = make_context_overflow_error(tokens, limit, "too big");
+        assert_eq!(err.code, ErrorCode::ContextOverflow);
+        assert_eq!(
+            (err.message.as_str(), err.prose.as_str()),
+            ("too big", "too big")
+        );
+        assert_eq!(
+            err.facts.get(&ErrorFact::Count),
+            tokens.map(Value::from).as_ref()
+        );
+        assert_eq!(
+            err.facts.get(&ErrorFact::Limit),
+            limit.map(Value::from).as_ref()
+        );
+    }
+
+    for (code, cause_text) in [
+        (ErrorCode::Timeout, "deadline"),
+        (ErrorCode::Transport, "connection refused"),
+    ] {
+        let base = phrase(code);
+        let err = Error::from_text(code, base).with_cause(&std::io::Error::other(cause_text));
+        assert_eq!(err.code, code);
+        assert_eq!(err.message, format!("{base}: {cause_text}"));
+        assert_eq!(err.prose, base);
+    }
+
+    let invalid = make_invalid_parts_error("tool call id was blank");
+    assert_eq!(invalid.code, ErrorCode::InvalidParts);
+    assert_eq!(
+        invalid.prose,
+        "the completion was built from invalid parts: tool call id was blank"
+    );
+
+    let plain = Error::empty_reply(false);
+    assert_eq!(plain.code, ErrorCode::EmptyReply);
+    assert_eq!(plain.to_string(), phrase(ErrorCode::EmptyReply));
+    assert_eq!(plain.prose, phrase(ErrorCode::EmptyReply));
+    assert!(plain.facts.is_empty());
+
+    let reasoned = Error::empty_reply(true);
+    let expected = format!(
+        "{}: reasoning content was present but ignored",
+        phrase(ErrorCode::EmptyReply)
+    );
+    assert_eq!(reasoned.code, ErrorCode::EmptyReply);
+    assert_eq!(
+        (reasoned.message.as_str(), reasoned.prose.as_str()),
+        (expected.as_str(), expected.as_str())
+    );
+    assert!(reasoned.facts.is_empty());
 }

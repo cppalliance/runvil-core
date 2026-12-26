@@ -21,17 +21,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::TaskId;
-use runvil_engine_types::models::{ModelId, ModelInfo, ModelRole, ThinkingMode};
 use runvil_engine_types::seed::RunSeed;
-use runvil_engine_types::timestamp::Timestamp;
-use runvil_engine_types::tools::{ToolCatalog, ToolId, ToolInfo};
+use runvil_engine_types::tools::ToolCatalog;
 use runvil_lua::{ToolBinding, ToolOutputKind};
 use runvil_prompt::Prompt;
 use runvil_prompt::test_support::{PromptSource, one_section, prompt};
-use runvil_types::{ModelBinding, ModelInvocation, ModelSet};
+use runvil_types::{
+    Error, ErrorCode, ModelBinding, ModelBindingOptions, ModelBindings, ModelDescriptor, ModelId,
+    ModelRole, ThinkingSupport, Timestamp, ToolDescriptor, ToolId,
+};
 use runvil_vfs::{Access, Origin, Store, VfsError, VfsRef};
 
 use super::recording::{
@@ -39,7 +39,6 @@ use super::recording::{
 };
 use super::scripted_chat::ScriptedChat;
 use super::{FnTool, answer_vfs, drive_step, forward};
-use crate::Error;
 use crate::execute::{Effect, EffectAnswer, EffectId, Run, RunLimits, RunParams};
 
 pub(crate) use super::scenario_serial::{
@@ -64,15 +63,15 @@ pub(crate) const MAIN_PROMPT: &str = "prompt";
 /// The test model `id` as the tests bind it: a 131072-token window and
 /// switchable thinking.
 #[track_caller]
-pub(crate) fn test_model(id: &str) -> ModelInfo {
-    test_model_with(id, 131_072, ThinkingMode::Switchable)
+pub(crate) fn test_model(id: &str) -> ModelDescriptor {
+    test_model_with(id, 131_072, ThinkingSupport::Switchable)
 }
 
 /// The test model `id` on a `window`-token context window, with
 /// `thinking`.
 #[track_caller]
-pub(crate) fn test_model_with(id: &str, window: u32, thinking: ThinkingMode) -> ModelInfo {
-    ModelInfo::new(
+pub(crate) fn test_model_with(id: &str, window: u32, thinking: ThinkingSupport) -> ModelDescriptor {
+    ModelDescriptor::new(
         ModelId::new("test", id).expect("the test model id is valid"),
         "A general model for tests",
         NonZeroU32::new(window).expect("the test model's window is non-zero"),
@@ -89,7 +88,7 @@ pub(crate) fn test_binding(alias: &str, description: &str, model: &str) -> Model
         alias,
         description,
         ModelId::new("test", model).expect("the test model id is valid"),
-        ModelInvocation::new(),
+        ModelBindingOptions::new(),
         NonZeroU32::new(4096).expect("4096 is non-zero"),
     )
 }
@@ -279,13 +278,13 @@ pub(crate) struct Scenario {
     /// The catalog's tools.
     tools: Vec<FnTool>,
     /// The catalog's tools with no implementation behind them.
-    listed: Vec<ToolInfo>,
+    listed: Vec<ToolDescriptor>,
     prefill: Prefill,
     chat: Option<Chat>,
     hold: Option<Matcher>,
     signal: Option<Matcher>,
     /// The role map the run fills its model set from.
-    roles: BTreeMap<ModelRole, ModelInfo>,
+    roles: BTreeMap<ModelRole, ModelDescriptor>,
     /// The cancel flag the run's params take, which the scenario keeps.
     cancel: CancelHandle,
 }
@@ -379,13 +378,13 @@ impl Scenario {
 
     /// Makes `model` the run's `default` model, which fills every role the
     /// map gives no model of its own.
-    pub(crate) fn current_model(self, model: ModelInfo) -> Scenario {
+    pub(crate) fn current_model(self, model: ModelDescriptor) -> Scenario {
         self.role_model(ModelRole::Default, model)
     }
 
     /// Gives `role` its own model in the role map the run fills its model
     /// set from.
-    pub(crate) fn role_model(mut self, role: ModelRole, model: ModelInfo) -> Scenario {
+    pub(crate) fn role_model(mut self, role: ModelRole, model: ModelDescriptor) -> Scenario {
         self.roles.insert(role, model);
         self
     }
@@ -425,7 +424,7 @@ impl Scenario {
 
     /// Fills the model set of the run's own prompt with `set` before the
     /// run starts, in place of the set the role map fills.
-    pub(crate) fn models(mut self, set: ModelSet) -> Scenario {
+    pub(crate) fn models(mut self, set: ModelBindings) -> Scenario {
         self.prefill.models = Some(set);
         self
     }
@@ -615,7 +614,7 @@ impl Scenario {
 /// place of what the role map would leave there.
 #[derive(Default)]
 struct Prefill {
-    models: Option<ModelSet>,
+    models: Option<ModelBindings>,
     raw_shims: bool,
 }
 

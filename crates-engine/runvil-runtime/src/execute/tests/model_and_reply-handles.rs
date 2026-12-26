@@ -4,9 +4,10 @@
 //! caller gave no model fails `models.infer`, and a handle's `provider` reads
 //! the catalog's.
 
+use runvil_types::ModelRole;
+
 use super::*;
 use crate::test_support::scenario::test_model;
-use runvil_engine_types::models::ModelRole;
 
 /// A run of `source` whose caller maps the `default` role to `main-model` and
 /// the `strong` role to `strong-model`: the two-model shape a one-model

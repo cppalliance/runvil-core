@@ -1,6 +1,6 @@
 # harness-client
 
-Pass a configured `Broker` straight to the Harness. This crate re-exports it from `runvil-client` and supplies `TokioTimer` for Hosts on Tokio. Fresh runs take their choices from `runvil::harness::InferenceBroker`. For standalone calls, see [shared inference](../../docs/inference.md).
+Pass a configured `Broker` straight to the Harness. This crate re-exports it from `runvil-client` and supplies `TokioTimer` for Hosts on Tokio. Fresh runs take their choices from `runvil_types::InferenceBroker`. For standalone calls, see [shared inference](../../docs/inference.md).
 
 ## Share direct models across Hosts
 
@@ -9,7 +9,8 @@ Supply programmatic endpoints or use `let endpoints = keys.endpoints()?;` with a
 ```rust
 use std::sync::Arc;
 use harness_client::{Broker, BrokerConfig, TokioTimer};
-use runvil::{RunSetup, model::ModelRole};
+use runvil::RunSetup;
+use runvil_types::ModelRole;
 
 let config = BrokerConfig::new(endpoints)
     .with_model("gemini/gemini-2.5-pro")
@@ -30,7 +31,7 @@ HTTP 401 and 403 set the error reason to `provider_rejected_key`, with the key v
 
 ## Configure a single model
 
-For a direct connection, give `DirectClient::from_endpoint` an `Endpoint` and the upstream model name. The endpoint supplies the routing ID, provider, API root and optional key. For a built-in provider at its usual address, `DirectClient::from_slug("provider/model", key)?` takes a provider slug and a `SecretString`.
+For a direct connection, give `DirectClient::from_endpoint` an `Endpoint` and the upstream model name. The endpoint supplies the routing ID, provider, API root and optional key. For a built-in provider at its usual address, `DirectClient::from_slug("provider/model", key)?` takes a provider slug and a `runvil_types::SecretString`.
 
 ```rust
 use std::sync::Arc;
@@ -45,7 +46,7 @@ let setup = RunSetup::new(recorder, broker.clone(), Arc::new(TokioTimer));
 
 `with_request_limits` takes a `Duration` and a `NonZeroU64`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. `RunSetup::streaming` receives live text and reasoning deltas with the local round. The Harness waits for `infer` to succeed before the Engine acts on any calls.
 
-The direct client lists one model, `broker.model_id()` in the example. For a broker with several models, use `setup.selected_model(id)` to choose an exact `runvil::model::ModelId`. The Harness resolves each explicit `role_models` binding by exact ID. For `default` it uses the explicit binding first, then `selected_model`, then the first catalog entry. A missing ID fails the run only if the Harness looks it up. An explicit `default` makes the Harness skip the selected ID.
+The direct client lists one model, `broker.model_id()` in the example. For a broker with several models, use `setup.selected_model(id)` to choose an exact `runvil_types::ModelId`. The Harness resolves each explicit `role_models` binding by exact ID. For `default` it uses the explicit binding first, then `selected_model`, then the first catalog entry. A missing ID fails the run only if the Harness looks it up. An explicit `default` makes the Harness skip the selected ID.
 
 ## Test direct inference
 

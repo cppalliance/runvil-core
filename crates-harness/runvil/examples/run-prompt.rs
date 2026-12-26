@@ -7,8 +7,9 @@
 use std::sync::Arc;
 
 use harness_client::TokioTimer;
-use runvil::harness::{FindTextPrompt, MemoryRecorder, OfflineBroker};
+use runvil::harness::{FindTextPrompt, MemoryRecorder};
 use runvil::{Harness, Host, RunSetup};
+use runvil_types::OfflineInferenceBroker;
 
 /// The name the Host finds the greeting prompt by.
 const GREET_NAME: &str = "greet.md";
@@ -38,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     //    its `Arc` once and pass `broker.clone()` to each setup.
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineBroker),
+        Arc::new(OfflineInferenceBroker),
         Arc::new(TokioTimer),
     )
     .args(r#"{"text":"desk"}"#);

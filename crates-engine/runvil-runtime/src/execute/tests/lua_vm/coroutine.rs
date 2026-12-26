@@ -6,7 +6,7 @@
 
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_lua::{CoroStep, LuaBlockResult, LuaProgram, Request, YieldParse};
-use runvil_types::ModelSet;
+use runvil_types::ModelBindings;
 
 use super::{compile_block, scheduler_vm};
 
@@ -19,12 +19,12 @@ fn the_cancellation_hook_fires_inside_a_resumed_coroutine() {
     // pre-canceled loop would hang the test instead of aborting.
     let handle = CancelHandle::new();
     handle.cancel();
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     vm.set_cancel(handle);
     let program = compile_block("while true do end");
     match vm.start_block_coro(&program) {
         Err(error) => assert!(
-            error == crate::Error::canceled(),
+            error == runvil_types::Error::canceled(),
             "the per-coroutine hook must observe cancellation: {error:?}"
         ),
         other => panic!("a canceled infinite loop can only fail, got {other:?}"),
@@ -40,7 +40,7 @@ fn every_block_coroutine_has_the_cancellation_hook() {
     // block escaping cancellation fails this test.
     let handle = CancelHandle::new();
     handle.cancel();
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     vm.set_cancel(handle);
     for source in [
         "while true do end",
@@ -49,7 +49,7 @@ fn every_block_coroutine_has_the_cancellation_hook() {
         let program = compile_block(source);
         match vm.start_block_coro(&program) {
             Err(error) => assert!(
-                error == crate::Error::canceled(),
+                error == runvil_types::Error::canceled(),
                 "block {source:?} must abort on the canceled run: {error:?}"
             ),
             other => panic!("a canceled block can only fail, got {other:?}"),
@@ -62,7 +62,7 @@ fn a_shim_yield_suspends_and_resumes_across_pcall() {
     // Spike (b): yield across pcall (5.4+ semantics, re-confirmed on
     // 5.5). If yield could not cross the pcall boundary, the resume
     // would fail with "attempt to yield across a pcall boundary".
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let program = compile_block(
         "local ok, result = pcall(function() return models.infer(\"hi\") end)\n\
              assert(ok, result)\n\
@@ -96,7 +96,7 @@ fn jump_transfers_through_thread_resume_unchanged() {
     // marker; through `Thread::resume` the slot still takes precedence
     // over the chunk's error, so the outcome matches the direct
     // `run_chunk` path.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let program = compile_block("jump(\"../Target\")\nerror(\"unreachable\")");
     match vm
         .start_block_coro(&program)
@@ -112,7 +112,7 @@ fn at_named_chunk_errors_render_verbatim_through_resume() {
     // Spike (d): `set_name` passes an `@`-prefixed chunk name through to
     // lua_load untouched, so an error in a chunk resumed via `Thread`
     // renders as a verbatim file:line: reference with no wrapper.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let program = LuaProgram::compile_internal(
         "local x = nil\nreturn x.field",
         "@crates-engine/runvil-runtime/src/lua/__impl_probe.lua",
@@ -138,7 +138,7 @@ fn scalar_return_and_vm_state_roll_forward_across_block_coroutines() {
     // Chunk-return semantics: a block's scalar return survives the
     // coroutine boundary, and the VM state (`var`, `reply`) written by
     // one block's coroutine is visible to the next block's coroutine.
-    let vm = scheduler_vm(&ModelSet::default(), None);
+    let vm = scheduler_vm(&ModelBindings::default(), None);
     let first = compile_block("var.count = 41\nreply = \"rolled\"\nreturn \"first-result\"");
     match vm.start_block_coro(&first).expect("block one runs") {
         CoroStep::Done(LuaBlockResult::Returned(Some(text))) => {

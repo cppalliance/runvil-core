@@ -19,9 +19,9 @@ use mlua::{
     UserDataMethods, Value,
 };
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_engine_types::error::ErrorCode;
+use runvil_types::{Error, ErrorCode};
 
-use crate::error::{self, Error, author_refusal, make_lua_runtime_error, root_text};
+use crate::error::{self, author_refusal, make_lua_runtime_error, root_text};
 use crate::json::{json_of_text, to_json};
 use crate::order::{self, FirstRefusal, WalkPlace};
 use crate::proxy::{Unsealed, unseal, view_data};
@@ -1690,7 +1690,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use runvil_engine_types::packs::{PackId, Prelude};
+    use runvil_engine_types::packs::Prelude;
+    use runvil_types::PackId;
 
     use super::{LuaKind, LuaStatus, LuaValue, UserdataSpec};
     use crate::prelude::{attach_native, install_preludes, native_prelude};

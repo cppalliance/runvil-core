@@ -2,9 +2,9 @@
 use crate::responses::{Item, Metadata, Origin};
 use crate::translate::{count, string};
 use runvil_types::{
-    Block, BlockIndex, BlockKind, BlockType, CallMetrics, Citation, Delta, Error, ErrorCode,
-    ErrorFact, InferenceEvent, InferenceResponse, Message, Role, StopReason, ToolCall, Usage,
-    classify_http_failure, with_fact,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceResponse,
+    InferenceStopReason, Message, MessageBlock, MessageRole, StreamBlockKind, StreamBlockPosition,
+    StreamDelta, StreamEvent, TextCitation, TokenUsage, ToolCall, classify_http_failure, with_fact,
 };
 use serde_json::Value;
 
@@ -19,8 +19,8 @@ fn array<'a>(data: &'a Value, key: &str) -> Result<&'a [Value], Error> {
         .ok_or_else(malformed)
 }
 
-fn part(data: &Value, ranges: &mut Vec<(u32, u32)>) -> Result<Block, Error> {
-    Ok(Block::new(match string(data, "type")? {
+fn part(data: &Value, ranges: &mut Vec<(u32, u32)>) -> Result<MessageBlock, Error> {
+    Ok(MessageBlock::new(match string(data, "type")? {
         "output_text" => {
             let mut citations = Vec::new();
             if let Some(annotations) = data.get("annotations") {
@@ -34,18 +34,18 @@ fn part(data: &Value, ranges: &mut Vec<(u32, u32)>) -> Result<Block, Error> {
                         return Err(malformed());
                     }
                     ranges.push((start, end));
-                    citations.push(Citation {
+                    citations.push(TextCitation {
                         url: string(annotation, "url")?.into(),
                         title: annotation["title"].as_str().map(str::to_owned),
                     });
                 }
             }
-            BlockKind::Text {
+            BlockContent::Text {
                 text: string(data, "text")?.into(),
                 citations,
             }
         }
-        "refusal" => BlockKind::Refusal {
+        "refusal" => BlockContent::Refusal {
             text: string(data, "refusal")?.into(),
         },
         _ => return Err(malformed()),
@@ -99,7 +99,7 @@ fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<Messa
                 .collect::<Result<Vec<_>, Error>>()?;
             let text = (!summary.is_empty()).then(|| summary.concat());
             (
-                vec![Block::new(BlockKind::Reasoning { text })],
+                vec![MessageBlock::new(BlockContent::Reasoning { text })],
                 Item::Reasoning {
                     encrypted_content: optional(data, "encrypted_content")?,
                     summary,
@@ -118,7 +118,7 @@ fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<Messa
             )
             .map_err(|_| malformed())?;
             (
-                vec![Block::tool_call(call)],
+                vec![MessageBlock::tool_call(call)],
                 Item::Call {
                     arguments: arguments.into(),
                 },
@@ -126,7 +126,7 @@ fn message(data: &Value, origin: Option<Origin>, complete: bool) -> Result<Messa
         }
         _ => return Err(Error::malformed("unsupported Responses output item type")),
     };
-    let mut result = Message::new(Role::Assistant, blocks);
+    let mut result = Message::new(MessageRole::Assistant, blocks);
     Metadata {
         origin,
         id: id.into(),
@@ -171,10 +171,10 @@ pub(crate) fn decode(
         });
     }
     let mut stop = match string(body, "status")? {
-        "completed" => StopReason::Stop,
+        "completed" => InferenceStopReason::Stop,
         "incomplete" => match body["incomplete_details"]["reason"].as_str() {
-            Some("max_output_tokens") => StopReason::Length,
-            Some("content_filter") => StopReason::ContentFilter,
+            Some("max_output_tokens") => InferenceStopReason::Length,
+            Some("content_filter") => InferenceStopReason::ContentFilter,
             _ => return Err(Error::malformed("unknown Responses incomplete reason")),
         },
         _ => return Err(Error::malformed("expected terminal Responses result")),
@@ -185,12 +185,16 @@ pub(crate) fn decode(
         if !seen.insert(string(item, "id")?) {
             return Err(Error::malformed("duplicate Responses item ID"));
         }
-        output.push(message(item, origin.cloned(), stop == StopReason::Stop)?);
+        output.push(message(
+            item,
+            origin.cloned(),
+            stop == InferenceStopReason::Stop,
+        )?);
     }
     if output.iter().any(|m| m.tool_calls().next().is_some()) {
-        stop = StopReason::ToolCalls;
+        stop = InferenceStopReason::ToolCalls;
     } else if output.iter().all(|m| m.visible_text().trim().is_empty()) {
-        if stop == StopReason::ContentFilter {
+        if stop == InferenceStopReason::ContentFilter {
             return Err(Error::phrased(ErrorCode::Refused));
         }
         return Err(with_fact(
@@ -204,14 +208,14 @@ pub(crate) fn decode(
     if !data.is_null() {
         let input = count(data, "input_tokens")?.ok_or_else(malformed)?;
         let generated = count(data, "output_tokens")?.ok_or_else(malformed)?;
-        let mut usage = Usage::new(
+        let mut usage = TokenUsage::new(
             input,
             generated,
             count(data, "total_tokens")?.unwrap_or_else(|| input.saturating_add(generated)),
         );
         usage.cached_tokens = count(&data["input_tokens_details"], "cached_tokens")?;
         usage.reasoning_tokens = count(&data["output_tokens_details"], "reasoning_tokens")?;
-        reply = reply.with_metrics(CallMetrics::new().with_usage(Some(usage)));
+        reply = reply.with_metrics(InferenceMetrics::new().with_usage(Some(usage)));
     }
     Ok(reply)
 }
@@ -227,7 +231,7 @@ impl Decoder {
         &mut self,
         model: &str,
         data: &Value,
-        events: &mut Vec<InferenceEvent>,
+        events: &mut Vec<StreamEvent>,
     ) -> Result<(), Error> {
         if self.reply.is_some() {
             return Err(Error::malformed("event after Responses terminal"));
@@ -248,7 +252,7 @@ impl Decoder {
                 }
                 let reply = decode(model, self.origin.as_ref(), body)?;
                 if let Some(usage) = reply.usage() {
-                    events.push(InferenceEvent::Usage(usage.clone()));
+                    events.push(StreamEvent::Usage(usage.clone()));
                 }
                 self.reply = Some(reply);
             }
@@ -259,55 +263,55 @@ impl Decoder {
     }
 }
 
-fn preview(name: &str, data: &Value, events: &mut Vec<InferenceEvent>) -> Result<(), Error> {
+fn preview(name: &str, data: &Value, events: &mut Vec<StreamEvent>) -> Result<(), Error> {
     let index = count(data, "output_index")?.ok_or_else(malformed)?;
     let block = count(data, "content_index")?.unwrap_or(0);
-    let at = BlockIndex {
+    let at = StreamBlockPosition {
         message: index,
         block,
     };
     match name {
         "response.output_item.added" => {
-            events.push(InferenceEvent::MessageStart {
+            events.push(StreamEvent::MessageStart {
                 index,
-                role: Role::Assistant,
+                role: MessageRole::Assistant,
             });
             let kind = match string(&data["item"], "type")? {
-                "reasoning" => BlockType::Reasoning,
-                "function_call" => BlockType::ToolCall,
+                "reasoning" => StreamBlockKind::Reasoning,
+                "function_call" => StreamBlockKind::ToolCall,
                 _ => return Ok(()),
             };
-            events.push(InferenceEvent::BlockStart { at, kind });
+            events.push(StreamEvent::BlockStart { at, kind });
         }
         "response.output_item.done" => {
             if matches!(
                 data["item"]["type"].as_str(),
                 Some("reasoning" | "function_call")
             ) {
-                events.push(InferenceEvent::BlockEnd { at });
+                events.push(StreamEvent::BlockEnd { at });
             }
-            events.push(InferenceEvent::MessageEnd { index });
+            events.push(StreamEvent::MessageEnd { index });
         }
         "response.content_part.added" => {
             let kind = match string(&data["part"], "type")? {
-                "output_text" => BlockType::Text,
-                "refusal" => BlockType::Refusal,
+                "output_text" => StreamBlockKind::Text,
+                "refusal" => StreamBlockKind::Refusal,
                 _ => return Err(malformed()),
             };
-            events.push(InferenceEvent::BlockStart { at, kind });
+            events.push(StreamEvent::BlockStart { at, kind });
         }
-        "response.content_part.done" => events.push(InferenceEvent::BlockEnd { at }),
+        "response.content_part.done" => events.push(StreamEvent::BlockEnd { at }),
         "response.output_text.delta" | "response.refusal.delta" => {
-            events.push(InferenceEvent::BlockDelta {
+            events.push(StreamEvent::BlockDelta {
                 at,
-                piece: Delta::Text(string(data, "delta")?.into()),
+                piece: StreamDelta::Text(string(data, "delta")?.into()),
             });
         }
-        "response.reasoning_summary_text.delta" => events.push(InferenceEvent::BlockDelta {
+        "response.reasoning_summary_text.delta" => events.push(StreamEvent::BlockDelta {
             at,
-            piece: Delta::Reasoning(string(data, "delta")?.into()),
+            piece: StreamDelta::Reasoning(string(data, "delta")?.into()),
         }),
-        "response.function_call_arguments.delta" => events.push(InferenceEvent::ArgumentDelta {
+        "response.function_call_arguments.delta" => events.push(StreamEvent::ArgumentDelta {
             at,
             fragment: string(data, "delta")?.into(),
         }),

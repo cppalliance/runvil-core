@@ -1,5 +1,6 @@
 //! Parses Runvil prompt files and runs them, leaving their outside work
-//! to the caller.
+//! to the caller. Import shared values such as [`runvil_types::ModelId`]
+//! and [`runvil_types::ToolDescriptor`] directly from `runvil_types`.
 //!
 //! A [`Prompt`] is a parsed prompt file, with every prompt its `prompts:`
 //! lists reach. A [`Run`] executes one prompt, whose Lua may run each
@@ -20,23 +21,23 @@
 //! [`Run::deliver`] or cancellation can wake it. Other tasks can still
 //! make progress as the caller answers their effects.
 //! The run ends at [`Step::Done`] with its result: the final text, or the
-//! [`Error`] that ended it. A cancel is the error whose code
-//! is [`ErrorCode::Canceled`].
+//! [`Error`](runvil_types::Error) that ended it. A cancel is the error whose code
+//! is [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled).
 //! The caller makes a run's [`RunParams`] from its [`RunSeed`] and its
-//! start time, a [`Timestamp`], which a prompt reads as `sys.when`.
+//! start time, a [`Timestamp`](runvil_types::Timestamp), which a prompt reads as `sys.when`.
 //! The first step checks the versions of the prompt and its linked prompts,
 //! then the arguments, then requirements. A failed check can return
 //! [`Step::Done`] before the first event. The Engine checks required Packs
 //! when the caller supplies a roster through [`RunParams::with_packs`],
 //! and model requirements when the role map is nonempty. Such a map must
 //! include `default`. Reserved Pack ids in the tool catalog or roster also
-//! count as gaps. [`ErrorCode::RequirementsUnmet`] reports the gaps together.
+//! count as gaps. [`ErrorCode::RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet) reports the gaps together.
 //!
 //! The crate's `greeter` example is the loop for a prompt that never waits on
 //! a message, so it takes no `waiting_for_input` arm.
 
 pub use runvil_engine_types::seed::RunSeed;
-pub use runvil_engine_types::timestamp::Timestamp;
+pub use runvil_engine_types::tools::ToolCatalog;
 pub use runvil_prompt::Prompt;
 pub use runvil_prompt::PromptFinder;
 pub use runvil_prompt::engine_global_docs;
@@ -46,33 +47,11 @@ pub use runvil_runtime::RunLimits;
 pub use runvil_runtime::RunParams;
 pub use runvil_runtime::Step;
 
-/* Universal Error types
-*/
-pub use runvil_types::Error;
-pub use runvil_types::ErrorCode;
-pub use runvil_types::ErrorFact;
-pub use runvil_types::SourceLoc;
-
-/* Tool descriptions and catalogs, and the output or error that answers
-   a tool call.
-*/
-pub use runvil_engine_types::tools::OutputTrust;
-pub use runvil_engine_types::tools::ToolCatalog;
-pub use runvil_engine_types::tools::ToolId;
-pub use runvil_engine_types::tools::ToolOutput;
-pub use runvil_types::ToolInfo;
-
-/* The boxed future a trait method returns where the trait is used as a
-   trait object.
-*/
-pub use runvil_types::BoxFuture;
-
 pub mod effect {
     //! The outside work a run asks for, the answers it takes back, and the
     //! records a run log stores for both.
 
     pub use runvil_engine_types::tools::ToolCallOrigin;
-    pub use runvil_engine_types::tools::ToolCaller;
     pub use runvil_runtime::Effect;
     pub use runvil_runtime::EffectAnswer;
     pub use runvil_runtime::EffectId;
@@ -80,79 +59,29 @@ pub mod effect {
     pub use runvil_runtime::PackToolSets;
     pub use runvil_runtime::VfsAsker;
     pub use runvil_runtime::VfsReceipt;
-    pub use runvil_types::Round;
 }
 
 pub mod event {
     //! The events a run reports for the caller to log.
 
     pub use runvil_engine_types::event::Event;
-    pub use runvil_types::ReplyOrigin;
 }
 
 pub mod ids {
-    //! Task, chain, and round ids, and the provenance that orders a run's
-    //! records.
+    //! Task and chain ids, and the provenance that orders a run's records.
 
     pub use runvil_engine_types::ids::AbandonReason;
     pub use runvil_engine_types::ids::ChainId;
     pub use runvil_engine_types::ids::Provenance;
     pub use runvil_engine_types::ids::TaskId;
-    pub use runvil_types::RoundId;
-}
-
-pub mod model {
-    //! Model descriptions and catalogs, the models a prompt's roles are
-    //! bound to, and the request and ordered output of a model round.
-
-    pub use runvil_types::ArgumentNames;
-    pub use runvil_types::Block;
-    pub use runvil_types::BlockIndex;
-    pub use runvil_types::BlockKind;
-    pub use runvil_types::BlockType;
-    pub use runvil_types::Citation;
-    pub use runvil_types::ContextKind;
-    pub use runvil_types::ControlSupport;
-    pub use runvil_types::Document;
-    pub use runvil_types::Effort;
-    pub use runvil_types::Executor;
-    pub use runvil_types::Image;
-    pub use runvil_types::InferenceOptions;
-    pub use runvil_types::InferenceRequest;
-    pub use runvil_types::InferenceResponse;
-    pub use runvil_types::Message;
-    pub use runvil_types::ModelBinding;
-    pub use runvil_types::ModelCatalog;
-    pub use runvil_types::ModelControls;
-    pub use runvil_types::ModelId;
-    pub use runvil_types::ModelInfo;
-    pub use runvil_types::ModelInvocation;
-    pub use runvil_types::ModelKind;
-    pub use runvil_types::ModelRole;
-    pub use runvil_types::ProviderData;
-    pub use runvil_types::RawExchange;
-    pub use runvil_types::ResultPart;
-    pub use runvil_types::Role;
-    pub use runvil_types::StopReason;
-    pub use runvil_types::Temperature;
-    pub use runvil_types::Thinking;
-    pub use runvil_types::ThinkingMode;
-    pub use runvil_types::ThinkingOn;
-    pub use runvil_types::ToolArguments;
-    pub use runvil_types::ToolCall;
-    pub use runvil_types::ToolDefinition;
-    pub use runvil_types::ToolResult;
-    pub use runvil_types::make_context_overflow_error;
-    pub use runvil_types::phrase;
 }
 
 pub mod packs {
-    //! Pack ids, the `uses:` entries that declare Packs, how each Pack
+    //! The `uses:` entries that declare Packs, how each Pack
     //! stands in a run's roster, the Lua preludes Packs add to a run, and
     //! the global names those preludes may define.
 
     pub use runvil_engine_types::names::GlobalName;
-    pub use runvil_engine_types::packs::PackId;
     pub use runvil_engine_types::packs::PackRef;
     pub use runvil_engine_types::packs::Prelude;
     pub use runvil_lua::RosterEntry;
@@ -217,14 +146,9 @@ pub mod cancel {
 }
 
 pub mod metrics {
-    //! The token counts and timings of a model call.
+    //! The tool calls a run reports alongside [`runvil_types::InferenceMetrics`].
 
     pub use runvil_engine_types::metrics::ToolCallEvent;
-    pub use runvil_types::CallMetrics;
-    pub use runvil_types::ClientTiming;
-    pub use runvil_types::LlamaTimings;
-    pub use runvil_types::Usage;
-    pub use runvil_types::VllmMetrics;
 }
 
 pub mod markdown {

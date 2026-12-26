@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use runvil::event::Event;
 use runvil::harness::{
-    BrokerSource, InferenceBroker, LiveServices, Record, RecordKind, RunId, RunMeta, StopAt,
-    StopCheck, Timer, make_recorder_error,
+    BrokerSource, LiveServices, Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer,
+    make_recorder_error,
 };
 use runvil::plugin::PackRegistry;
-use runvil::{Error, Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup, Timestamp};
+use runvil::{Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup};
+use runvil_types::{Error, InferenceBroker, Timestamp};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, watch};
@@ -1303,20 +1304,19 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::Duration;
 
-    use runvil::effect::{Effect, EffectAnswer, ToolCallOrigin, ToolCaller, VfsReceipt};
+    use runvil::effect::{Effect, EffectAnswer, ToolCallOrigin, VfsReceipt};
     use runvil::event::Event;
     use runvil::harness::{
-        EventSink, FindTextPrompt, InferenceBroker, MemoryRecorder, OfflineBroker, Record,
-        RecordKind, Replay, RunHistory, RunId, RunMeta, RunRecorder, StopAt, StopCheck, Timer,
+        FindTextPrompt, MemoryRecorder, Record, RecordKind, Replay, RunHistory, RunId, RunMeta,
+        RunRecorder, StopAt, StopCheck, Timer,
     };
     use runvil::ids::{ChainId, Provenance};
-    use runvil::model::{
-        InferenceRequest, InferenceResponse, ModelCatalog, ModelId, ModelInfo, ThinkingMode,
-    };
     use runvil::vfs::VfsOutcome;
-    use runvil::{
-        BoxFuture, Error, Harness, Host, RunControl, RunSeed, RunSetup, Timestamp, ToolId,
-        ToolOutput,
+    use runvil::{Harness, Host, RunControl, RunSeed, RunSetup};
+    use runvil_types::{
+        BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, ModelCatalog,
+        ModelDescriptor, ModelId, OfflineInferenceBroker, StreamEventSink, ThinkingSupport,
+        Timestamp, ToolCaller, ToolId, ToolOutput,
     };
     use serde_json::{Value, json};
     use tokio::sync::Notify;
@@ -2011,11 +2011,11 @@ return models.infer('hello')
     impl InferenceBroker for ReplyBroker {
         fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
             let window = NonZeroU32::new(131_072).unwrap();
-            let catalog = ModelCatalog::new([ModelInfo::new(
+            let catalog = ModelCatalog::new([ModelDescriptor::new(
                 ModelId::new("test", "stub-model").unwrap(),
                 "stub",
                 window,
-                ThinkingMode::Never,
+                ThinkingSupport::Never,
             )]);
             Box::pin(async move { catalog })
         }
@@ -2027,7 +2027,7 @@ return models.infer('hello')
         fn infer(
             &self,
             request: InferenceRequest,
-            _: Option<EventSink>,
+            _: Option<StreamEventSink>,
         ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
             Box::pin(async move { InferenceResponse::text(request.model().name(), "ok") })
         }
@@ -2049,7 +2049,7 @@ return models.infer('hello')
         fn infer(
             &self,
             _: InferenceRequest,
-            _: Option<EventSink>,
+            _: Option<StreamEventSink>,
         ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
             let entered = Arc::clone(&self.entered);
             Box::pin(async move {
@@ -2090,7 +2090,7 @@ return models.infer('hello')
             prompt,
             RunSetup::new(
                 Arc::new(MemoryRecorder::new()),
-                Arc::new(OfflineBroker),
+                Arc::new(OfflineInferenceBroker),
                 Arc::new(StubTimer),
             ),
         )

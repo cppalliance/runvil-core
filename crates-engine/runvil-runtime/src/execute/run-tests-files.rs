@@ -4,7 +4,7 @@
 //! the next step returns it ahead of the effects that step issues.
 
 use runvil_engine_types::ids::Provenance;
-use runvil_engine_types::tools::ToolOutput;
+use runvil_types::ToolOutput;
 use runvil_vfs::{Access, Origin, VfsError, VfsRef};
 
 use super::*;

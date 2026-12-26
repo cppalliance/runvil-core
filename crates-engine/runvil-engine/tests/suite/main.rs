@@ -1,4 +1,5 @@
-//! The facade's integration suite, written against `runvil_engine` paths only.
+//! The facade's integration suite uses `runvil_engine` for the Engine
+//! and `runvil_types` for shared values.
 
 mod args;
 mod cancel;

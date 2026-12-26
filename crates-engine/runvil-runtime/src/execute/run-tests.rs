@@ -7,14 +7,13 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use runvil_engine_types::cancel::CancelHandle;
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::event::{Event, ReplyOrigin};
-use runvil_engine_types::ids::{ChainId, RoundId};
-use runvil_engine_types::tools::ToolId;
+use runvil_engine_types::event::Event;
+use runvil_engine_types::ids::ChainId;
 use runvil_prompt::test_support::one_section;
 use runvil_types::{
-    InferenceOptions, Message, ModelBinding, ModelControls, ModelInvocation, Temperature, Thinking,
-    ThinkingMode, ToolInfo,
+    ErrorCode, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, Message, ModelBinding,
+    ModelBindingOptions, ModelControls, SamplingTemperature, ThinkingRequest, ThinkingSupport,
+    ToolCaller, ToolDescriptor, ToolId,
 };
 use runvil_vfs::{VfsOp, VfsOutcome};
 use serde_json::json;
@@ -49,10 +48,7 @@ mod steer;
 /// The params for a run under fixed caller inputs; nothing here reads
 /// the seed or `sys.when`.
 fn run_params() -> RunParams {
-    RunParams::new(
-        TEST_SEED,
-        runvil_engine_types::timestamp::Timestamp::UNIX_EPOCH,
-    )
+    RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
 }
 
 /// The `tools/echo` catalog fixture for boundary runs stepped by hand.
@@ -80,15 +76,17 @@ fn rig_of_sections(sections: &[(&str, &str)]) -> StepRig {
 
 fn binding() -> ModelBinding {
     let binding = test_binding("writer", "A general model for tests", "test-model");
-    let info = ModelInfo::new(
+    let info = ModelDescriptor::new(
         binding.id().clone(),
         binding.description(),
         binding.context(),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     );
     binding.with_catalog_info(info).with_invocation(
-        ModelInvocation::new()
-            .with_temperature(Some(Temperature::new(0.2).expect("0.2 is in range")))
+        ModelBindingOptions::new()
+            .with_temperature(Some(
+                SamplingTemperature::new(0.2).expect("0.2 is in range"),
+            ))
             .with_max_tokens(NonZeroU32::new(256))
             .with_thinking(Some(false)),
     )
@@ -98,7 +96,7 @@ fn binding() -> ModelBinding {
 fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
     let binding = binding();
     let requested = binding.invocation().clone();
-    let grab = ToolInfo::new("grab", "Grab a value", json!({ "type": "object" }))
+    let grab = ToolDescriptor::new("grab", "Grab a value", json!({ "type": "object" }))
         .with_pack("adhoc")
         .with_wire_name("grab");
     let effect = Effect::Chat {
@@ -106,9 +104,9 @@ fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
         messages: vec![Message::user("ask")],
         after: None,
         tools: vec![Arc::new(grab.clone())],
-        round: Round {
-            id: RoundId::new(3),
-            origin: ReplyOrigin::Chat,
+        round: InferenceRound {
+            id: InferenceRoundId::new(3),
+            origin: InferenceRoundOrigin::Chat,
         },
         frozen_tools: Some(json!({ "entry": "0.0", "static_set": [grab], "dynamic_set": [] })),
     };
@@ -116,7 +114,7 @@ fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
     assert_eq!(
         record,
         EffectRecord::Chat {
-            round: RoundId::new(3),
+            round: InferenceRoundId::new(3),
             alias: "writer".to_owned(),
             after: None,
             keep: 0,
@@ -126,9 +124,9 @@ fn a_chat_effect_records_its_round_alias_messages_tools_and_invocation() {
             tools: vec!["grab".to_owned()],
             requested,
             effective: Box::new(InferenceOptions {
-                temperature: Some(Temperature::new(0.2).expect("valid temperature")),
+                temperature: Some(SamplingTemperature::new(0.2).expect("valid temperature")),
                 max_tokens: NonZeroU32::new(256),
-                thinking: Some(Thinking::Disabled),
+                thinking: Some(ThinkingRequest::Disabled),
                 ..InferenceOptions::default()
             }),
         }
@@ -154,16 +152,16 @@ fn chat_distinguishes_relative_effort_and_native_controls_from_the_resolved_opti
         });
     let effect = Effect::Chat {
         binding: binding.with_catalog_info(info).with_invocation(
-            ModelInvocation::new()
+            ModelBindingOptions::new()
                 .with_effort("highest")
                 .with_thinking_budget(budget),
         ),
         messages: vec![Message::user("review")],
         after: None,
         tools: Vec::new(),
-        round: Round {
-            id: RoundId::new(4),
-            origin: ReplyOrigin::Infer,
+        round: InferenceRound {
+            id: InferenceRoundId::new(4),
+            origin: InferenceRoundOrigin::Infer,
         },
         frozen_tools: None,
     };
@@ -186,13 +184,13 @@ fn chat_distinguishes_relative_effort_and_native_controls_from_the_resolved_opti
 #[test]
 fn a_chat_record_serializes_its_round_and_its_alias_and_no_model() {
     let record = EffectRecord::Chat {
-        round: RoundId::new(3),
+        round: InferenceRoundId::new(3),
         alias: "writer".to_owned(),
         after: None,
         keep: 0,
         messages: Vec::new(),
         tools: Vec::new(),
-        requested: ModelInvocation::new(),
+        requested: ModelBindingOptions::new(),
         effective: Box::default(),
     };
     let wire = record.record();

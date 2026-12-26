@@ -1,6 +1,6 @@
 //! The Lua `models` Engine global: `use` / `get` / `current`.
 //!
-//! Each prompt of a run builds its own [`ModelSet`], holding all five roles
+//! Each prompt of a run builds its own [`ModelBindings`], holding all five roles
 //! or, when the caller supplied no model, none, and the table selects among
 //! them by role name; a role read from the empty set fails saying so. `models.use`
 //! and `models.get` derive a new binding from a role name or handle and
@@ -15,10 +15,10 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, Value};
-use runvil_engine_types::models::{ModelCatalog, ModelInfo, ModelKind, ModelRole, ThinkingMode};
 use runvil_types::{
-    ContextKind, Error, InferenceOptions, ModelBinding, ModelInvocation, ModelSet, Temperature,
-    Thinking,
+    ContextWindowLayout, Error, InferenceOptions, ModelBinding, ModelBindingOptions, ModelBindings,
+    ModelCatalog, ModelDescriptor, ModelRole, ModelWorkload, SamplingTemperature, ThinkingRequest,
+    ThinkingSupport,
 };
 
 use crate::error::{self, Result};
@@ -29,7 +29,7 @@ use crate::proxy::{Unsealed, read_only_proxy, unseal};
 /// `models.use`, `models.get`, and `models.current` return: it exposes the
 /// binding's fields to Lua and nothing else. Its getters return raw
 /// Lua numbers where the binding keeps validated types (`NonZeroU32`,
-/// `Temperature`).
+/// `SamplingTemperature`).
 #[derive(Debug, Clone)]
 pub(crate) struct LuaModelHandle {
     binding: ModelBinding,
@@ -71,8 +71,8 @@ impl UserData for LuaModelHandle {
         fields.add_field_method_get("context_kind", |_, this| {
             let info = this.binding.render_info();
             Ok(info.context().map(|_| match info.controls.context_kind {
-                ContextKind::Shared => "shared",
-                ContextKind::Independent => "independent",
+                ContextWindowLayout::Shared => "shared",
+                ContextWindowLayout::Independent => "independent",
             }))
         });
         fields.add_field_method_get("max_output", |_, this| {
@@ -105,9 +105,9 @@ impl UserData for LuaModelHandle {
                 .render_info()
                 .thinking()
                 .map(|mode| match mode {
-                    ThinkingMode::Always => "always",
-                    ThinkingMode::Never => "never",
-                    ThinkingMode::Switchable => "switchable",
+                    ThinkingSupport::Always => "always",
+                    ThinkingSupport::Never => "never",
+                    ThinkingSupport::Switchable => "switchable",
                 }))
         });
         fields.add_field_method_get("effort_levels", |lua, this| {
@@ -146,7 +146,7 @@ impl UserData for LuaModelHandle {
             Ok(this
                 .effective()?
                 .thinking
-                .map(|mode| mode != Thinking::Disabled))
+                .map(|mode| mode != ThinkingRequest::Disabled))
         });
         fields.add_field_method_get("effort", |lua, this| {
             this.effective()?
@@ -158,7 +158,11 @@ impl UserData for LuaModelHandle {
             Ok(this.effective()?.thinking_budget.map(NonZeroU32::get))
         });
         fields.add_field_method_get("temperature", |_, this| {
-            Ok(this.binding.invocation().temperature.map(Temperature::get))
+            Ok(this
+                .binding
+                .invocation()
+                .temperature
+                .map(SamplingTemperature::get))
         });
         fields.add_field_method_get("max_tokens", |_, this| {
             Ok(this.binding.invocation().max_tokens.map(NonZeroU32::get))
@@ -196,7 +200,7 @@ const ROLE_LIST: &str = "default, strong, small, fast or creative";
 
 /// The binding that fills `role`, or the error saying the caller supplied
 /// no model for it.
-fn role_binding(set: &ModelSet, function: &str, label: &str) -> mlua::Result<ModelBinding> {
+fn role_binding(set: &ModelBindings, function: &str, label: &str) -> mlua::Result<ModelBinding> {
     let Some(role) = ModelRole::ALL
         .into_iter()
         .find(|role| role.as_str() == label)
@@ -231,7 +235,7 @@ fn token_count(name: &str, value: &Value) -> std::result::Result<NonZeroU32, Str
         })
 }
 
-fn temperature(value: &Value) -> std::result::Result<Temperature, String> {
+fn temperature(value: &Value) -> std::result::Result<SamplingTemperature, String> {
     let number = match value {
         Value::Number(number) => *number,
         Value::Integer(number) => {
@@ -252,12 +256,12 @@ fn temperature(value: &Value) -> std::result::Result<Temperature, String> {
     if !number.is_finite() {
         return Err(format!("temperature must be finite, got {number}"));
     }
-    Temperature::new(number).map_err(|error| error.message)
+    SamplingTemperature::new(number).map_err(|error| error.message)
 }
 
 #[derive(Default)]
 struct Options {
-    changes: ModelInvocation,
+    changes: ModelBindingOptions,
     reset_thinking: bool,
 }
 
@@ -305,7 +309,7 @@ impl Options {
 fn configure(
     lua: &Lua,
     function: &str,
-    set: &ModelSet,
+    set: &ModelBindings,
     (target, options, rest): (Value, Value, MultiValue),
 ) -> mlua::Result<ModelBinding> {
     let binding = match target {
@@ -366,14 +370,14 @@ fn configure(
         .map_err(mlua::Error::external)
 }
 
-/// Builds a catalog model handle from one [`ModelInfo`] entry.
-fn catalog_binding(info: &ModelInfo) -> ModelBinding {
+/// Builds a catalog model handle from one [`ModelDescriptor`] entry.
+fn catalog_binding(info: &ModelDescriptor) -> ModelBinding {
     let alias = format!("{}/{}", info.id().server(), info.id().name());
     ModelBinding::new(
         alias,
         info.description(),
         info.id().clone(),
-        ModelInvocation::new(),
+        ModelBindingOptions::new(),
         info.context(),
     )
     .with_catalog_info(info.clone())
@@ -384,7 +388,7 @@ fn parse_kind_filter(
     lua: &Lua,
     filter: Value,
     rest: &MultiValue,
-) -> mlua::Result<Option<ModelKind>> {
+) -> mlua::Result<Option<ModelWorkload>> {
     if !rest.is_empty() {
         return Err(mlua::Error::external(format!(
             "models.available takes at most 1 argument, got {}",
@@ -395,7 +399,7 @@ fn parse_kind_filter(
         Value::Nil => Ok(None),
         other => {
             let name = error::text_argument(lua, other, "models.available kind")?;
-            ModelKind::ALL
+            ModelWorkload::ALL
                 .into_iter()
                 .find(|kind| kind.as_str() == name)
                 .map(Some)
@@ -413,7 +417,7 @@ fn parse_kind_filter(
 pub(crate) fn install_models(
     lua: &Lua,
     globals: &Table,
-    set: &Arc<ModelSet>,
+    set: &Arc<ModelBindings>,
     catalog: &Arc<ModelCatalog>,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     sys_live: &Arc<Mutex<serde_json::Value>>,

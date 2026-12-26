@@ -34,11 +34,11 @@ use std::sync::Arc;
 
 use mlua::chunk::ChunkMode;
 use mlua::{Lua, Table, Value};
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::packs::{PackId, Prelude, detail as pack_detail};
+use runvil_engine_types::packs::{Prelude, detail as pack_detail};
+use runvil_types::{Error, ErrorCode, PackId};
 
 use self::native::{LuaHost, LuaValue};
-use crate::error::{self, Error, Result, TRACEBACK_HEADING, make_lua_runtime_error, raised_text};
+use crate::error::{self, Result, TRACEBACK_HEADING, make_lua_runtime_error, raised_text};
 use crate::order::FirstRefusal;
 use crate::proxy::{key_text, read_only_proxy};
 

@@ -45,7 +45,7 @@ const fn _public_execution_types_are_send_sync_static() {
     const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
     assert_send_sync_static::<RunParams>();
     assert_send_sync_static::<RunLimits>();
-    assert_send_sync_static::<Result<String, crate::Error>>();
+    assert_send_sync_static::<Result<String, runvil_types::Error>>();
 }
 
 /// Parses `md` as the prompt `prompt`.

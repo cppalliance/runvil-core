@@ -8,25 +8,24 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use regex::{Regex, RegexBuilder};
-use runvil_engine_types::error::ErrorCode;
 use runvil_engine_types::event_lifecycle;
-use runvil_engine_types::tools::{OutputTrust, ToolId, ToolOutput};
 use runvil_lua::{
     AdhocToolOutcome, Answer, DiscoveryTool, ModelCall, OfferMode, RenderedTools, ScriptReport,
     ToolBinding, ToolCallCounts, ToolCallOutcome, ToolCallRecord, ToolSet, prepare_dispatch,
     prepare_model_dispatch,
 };
 use runvil_prompt::Section;
+use runvil_types::{Error, ErrorCode, ToolCaller, ToolId, ToolOutput, ToolOutputTrust};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::chain::{Chain, Parked};
 use super::{CallSite, ChainIndex, Continuation, Scheduler, ToolCallContinuation, prompt_origin};
-use crate::execute::run::{Effect, ToolCallOrigin, ToolCaller};
+use crate::execute::run::{Effect, ToolCallOrigin};
 use crate::execute::scope::PATTERN_LIMIT;
 use crate::execute::section_context::AdhocCall;
 use crate::schema::{REGEX_SIZE_LIMIT, json_kind, validate_arguments};
-use crate::{Error, Result, error};
+use crate::{Result, error};
 
 /// The error for a name that resolves to no tool in the run: the name and
 /// the id of every catalog tool, in id order.
@@ -200,10 +199,10 @@ impl Chain {
 
 /// Local tools produce one text part. Trust has already been applied
 /// before this point and is independent of a tool reporting an error.
-fn model_result(call_id: String, text: String, is_error: bool) -> runvil_types::ToolResult {
-    runvil_types::ToolResult {
+fn model_result(call_id: String, text: String, is_error: bool) -> runvil_types::ToolReply {
+    runvil_types::ToolReply {
         call_id,
-        content: vec![runvil_types::ResultPart::Text { text }],
+        content: vec![runvil_types::ToolReplyPart::Text { text }],
         is_error,
     }
 }
@@ -275,7 +274,7 @@ impl Scheduler {
         id: ChainIndex,
         calls: &[ToolCallRecord],
         turn: u32,
-    ) -> Option<Result<Vec<runvil_types::ToolResult>>> {
+    ) -> Option<Result<Vec<runvil_types::ToolReply>>> {
         let mut stop_calls: Vec<(usize, ToolBinding)> = Vec::new();
         for (slot, call) in calls.iter().enumerate() {
             match self.chains[id].stop_target(call) {
@@ -349,7 +348,7 @@ impl Scheduler {
                     binding.id(),
                     tool_set.vendor_for(binding.id()),
                     &detail,
-                    OutputTrust::Trusted,
+                    ToolOutputTrust::Trusted,
                 );
             }
             Ok(calls
@@ -382,9 +381,9 @@ impl Scheduler {
                 AdhocToolOutcome::Returned(text) => {
                     emitter.report(section, event_lifecycle::TOOL_CALL_SUCCEEDED);
                     let (text, trust) = if call.listing {
-                        (chain.ctx.nonce().wrap(&text), OutputTrust::Untrusted)
+                        (chain.ctx.nonce().wrap(&text), ToolOutputTrust::Untrusted)
                     } else {
-                        (text, OutputTrust::Trusted)
+                        (text, ToolOutputTrust::Trusted)
                     };
                     emitter.tool_result(
                         section,
@@ -417,7 +416,7 @@ impl Scheduler {
         &mut self,
         id: ChainIndex,
         call: ToolCallContinuation,
-        result: std::result::Result<ToolOutput, runvil_engine_types::error::Error>,
+        result: std::result::Result<ToolOutput, runvil_types::Error>,
     ) -> Result<ToolCallOutcome> {
         let chain = &mut self.chains[id];
         let section = chain.section_name().to_owned();
@@ -626,7 +625,7 @@ impl Scheduler {
                         binding.id(),
                         None,
                         &detail,
-                        OutputTrust::Trusted,
+                        ToolOutputTrust::Trusted,
                     );
                     return Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Model(
                         model_result(call_id, detail, true),
@@ -654,7 +653,7 @@ impl Scheduler {
                 binding.id(),
                 None,
                 &detail,
-                OutputTrust::Trusted,
+                ToolOutputTrust::Trusted,
             );
             return Ok(Some(Answer::ToolCallResult(ToolCallOutcome::Model(
                 model_result(call_id.clone(), detail, true),
@@ -729,12 +728,12 @@ impl Scheduler {
             }
             Discovered::Listing(listing) => (
                 listing,
-                OutputTrust::Untrusted,
+                ToolOutputTrust::Untrusted,
                 event_lifecycle::TOOL_CALL_SUCCEEDED,
             ),
             Discovered::Refused(refusal) => (
                 refusal,
-                OutputTrust::Trusted,
+                ToolOutputTrust::Trusted,
                 event_lifecycle::TOOL_CALL_FAILED,
             ),
         };
@@ -743,7 +742,7 @@ impl Scheduler {
         chain.section_call_counts()?.increment(counted)?;
         let turn = chain.call_turn(&site);
         let text = match trust {
-            OutputTrust::Trusted => text,
+            ToolOutputTrust::Trusted => text,
             _ => chain.ctx.nonce().wrap(&text),
         };
         let emitter = chain.ctx.emitter();

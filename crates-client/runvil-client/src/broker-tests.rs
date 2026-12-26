@@ -3,11 +3,14 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
+use runvil_types::{
+    InferenceOptions, ModelControls, SecretString, ThinkingRequest, ThinkingSupport,
+};
 use serde_json::json;
 
 use super::*;
+use crate::provider_by_name;
 use crate::transport::tests::spawn_mock;
-use crate::{InferenceOptions, SecretString, Thinking, ThinkingMode, provider_by_name};
 
 fn endpoint(id: &str, url: &str, key: Option<&str>) -> Endpoint {
     let mut provider = (*provider_by_name("openai").unwrap()).clone();
@@ -72,11 +75,11 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
         .with_model("unsloth-desktop/team/model")
         .with_role(ModelRole::Fast, "unsloth/team/other");
     let id = config.resolve_model("unsloth/team/model").unwrap().1;
-    let info = ModelInfo::new(
+    let info = ModelDescriptor::new(
         id.clone(),
         "loaded",
         NonZeroU32::new(32_768),
-        ThinkingMode::Switchable,
+        ThinkingSupport::Switchable,
     )
     .with_max_output(NonZeroU32::new(8192));
     let capped = config
@@ -90,7 +93,7 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
     let profile = models.get(&id).unwrap();
     assert_eq!(profile.context(), NonZeroU32::new(32_768));
     assert_eq!(profile.max_output(), NonZeroU32::new(4096));
-    assert_eq!(profile.thinking(), Some(ThinkingMode::Switchable));
+    assert_eq!(profile.thinking(), Some(ThinkingSupport::Switchable));
     assert_eq!(profile.provider(), Some("unsloth"));
     let other = models
         .get(&ModelId::new("unsloth", "team/other").unwrap())
@@ -119,7 +122,7 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
     let error = original
         .infer(
             InferenceRequest::prompt(id.clone(), "hi")
-                .with_options(InferenceOptions::default().with_thinking(Thinking::Enabled)),
+                .with_options(InferenceOptions::default().with_thinking(ThinkingRequest::Enabled)),
             None,
         )
         .await
@@ -132,7 +135,7 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
             .with_model_info(info.clone().with_images(true)),
         capped
             .clone()
-            .with_model_info(info.clone().with_controls(crate::ModelControls {
+            .with_model_info(info.clone().with_controls(ModelControls {
                 default_thinking: Some(true),
                 ..Default::default()
             })),
@@ -150,7 +153,7 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
             InferenceRequest::prompt(id, "too long").with_options(
                 InferenceOptions::default()
                     .with_max_tokens(NonZeroU32::new(4097).unwrap())
-                    .with_thinking(Thinking::Enabled),
+                    .with_thinking(ThinkingRequest::Enabled),
             ),
             None,
         )
@@ -166,14 +169,18 @@ fn template_opt_in_requires_a_compatible_switch_only_profile() {
     for name in ["unsloth", "openai"] {
         let config = BrokerConfig::new(vec![endpoint(name, "http://localhost/v1", None)])
             .with_model(format!("{name}/model"));
-        let mut info = ModelInfo::new(ModelId::new(name, "model").unwrap(), "", None, None);
+        let mut info = ModelDescriptor::new(ModelId::new(name, "model").unwrap(), "", None, None);
         info.controls.verified_template_switch = true;
-        for mode in [None, Some(ThinkingMode::Never), Some(ThinkingMode::Always)] {
+        for mode in [
+            None,
+            Some(ThinkingSupport::Never),
+            Some(ThinkingSupport::Always),
+        ] {
             info.thinking = mode;
             let err = Broker::new(config.clone().with_model_info(info.clone())).unwrap_err();
             assert_eq!(err.facts[&ErrorFact::Reason], "provider_config");
         }
-        info.thinking = Some(ThinkingMode::Switchable);
+        info.thinking = Some(ThinkingSupport::Switchable);
         let mut budget = info.clone();
         budget.controls.budget_range = Some(NonZeroU32::MIN..=NonZeroU32::MAX);
         for invalid in [
@@ -204,7 +211,7 @@ async fn template_verification_follows_the_selected_model_across_local_aliases()
         .with_model("unsloth-desktop/team/model")
         .with_role(ModelRole::Fast, "unsloth/team/other");
     let id = config.resolve_model("unsloth-studio/team/model").unwrap().1;
-    let mut info = ModelInfo::new(id.clone(), "", None, ThinkingMode::Switchable);
+    let mut info = ModelDescriptor::new(id.clone(), "", None, ThinkingSupport::Switchable);
     let pool = BrokerPool::default();
     let original = pool
         .prepare(config.clone().with_model_info(info.clone()), None)
@@ -225,7 +232,7 @@ async fn template_verification_follows_the_selected_model_across_local_aliases()
             .verified_template_switch
     );
     let turn = InferenceRequest::prompt(id, "hi")
-        .with_options(InferenceOptions::default().with_thinking(Thinking::Disabled));
+        .with_options(InferenceOptions::default().with_thinking(ThinkingRequest::Disabled));
     assert_eq!(broker.infer(turn, None).await.unwrap().visible_text(), "ok");
 }
 

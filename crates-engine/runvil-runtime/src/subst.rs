@@ -33,8 +33,8 @@
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 
-use runvil_engine_types::error::{Error, ErrorCode, ErrorFact, place};
 use runvil_lua::{GlobalLookup, render_item};
+use runvil_types::{Error, ErrorCode, ErrorFact, place};
 use serde_json::Value;
 
 use crate::Result;

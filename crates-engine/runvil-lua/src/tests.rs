@@ -10,15 +10,13 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Value};
 use runvil_engine_types::emitter::Emitter;
-use runvil_engine_types::error::ErrorCode;
-use runvil_engine_types::tools::{ToolId, ToolInfo};
-use runvil_types::{ModelSet, Role};
+use runvil_types::{Error, ErrorCode, MessageRole, ModelBindings, ToolDescriptor, ToolId};
 use runvil_vfs::{Access, VfsOp, VfsOutcome};
 use serde_json::{Value as Json, json};
 
 use self::recording::{Observation, Recorder, boundary, null_emitter};
 use super::*;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::hardening::install_cancel_hook;
 use crate::program::{ENGINE_CHUNK_OPENING, without_engine_position};
 use crate::section::resolve_section_target;
@@ -155,9 +153,9 @@ fn program(source: &str) -> LuaProgram {
     block(source)
 }
 
-/// A fixture tool as data: `fixtures/<name>`. The VM binds `ToolInfo`
+/// A fixture tool as data: `fixtures/<name>`. The VM binds `ToolDescriptor`
 /// values and yields calls; no implementation is ever reached here.
-fn fixture_tool(name: &str) -> ToolInfo {
+fn fixture_tool(name: &str) -> ToolDescriptor {
     ToolId::parse(&format!("fixtures/{name}"))
         .expect("a fixtures/<name> id is a valid tool id")
         .into_tool_info("fixture", json!({}))
@@ -177,7 +175,7 @@ fn fixture_set(tools: &[(&str, &str)]) -> ToolSet {
 
 /// A text record under `role`, with no tool calls.
 #[track_caller]
-pub(crate) fn text(role: Role, content: &str) -> MessageRecord {
+pub(crate) fn text(role: MessageRole, content: &str) -> MessageRecord {
     MessageRecord {
         role,
         content: MessageContent::Text(content.to_owned()),
@@ -191,17 +189,17 @@ pub(crate) fn text(role: Role, content: &str) -> MessageRecord {
 
 #[track_caller]
 pub(crate) fn system(content: &str) -> MessageRecord {
-    text(Role::System, content)
+    text(MessageRole::System, content)
 }
 
 #[track_caller]
 pub(crate) fn user(content: &str) -> MessageRecord {
-    text(Role::User, content)
+    text(MessageRole::User, content)
 }
 
 #[track_caller]
 pub(crate) fn assistant(content: &str) -> MessageRecord {
-    text(Role::Assistant, content)
+    text(MessageRole::Assistant, content)
 }
 
 /// A tool result answering the call `id`, holding the text `content`.
@@ -209,7 +207,7 @@ pub(crate) fn assistant(content: &str) -> MessageRecord {
 pub(crate) fn tool_result(id: &str, content: &str) -> MessageRecord {
     MessageRecord {
         tool_call_id: Some(id.to_owned()),
-        ..text(Role::Tool, content)
+        ..text(MessageRole::Tool, content)
     }
 }
 
