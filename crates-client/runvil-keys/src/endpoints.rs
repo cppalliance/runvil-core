@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub use runvil_providers::Dialect as CustomDialect;
-use runvil_providers::{BaseUrl, ProviderSpec, provider_by_name};
+use runvil_providers::{BaseUrl, Dialect, ProviderSpec, provider_by_name};
 use runvil_types::{Error, ModelRole};
 use serde::{Deserialize, Serialize};
 
@@ -39,9 +38,9 @@ impl ProviderEntry {
             return Err(invalid());
         }
         let dialect = match self.probe {
-            ProbeKind::OpenaiModels | ProbeKind::OpenrouterKey => CustomDialect::OpenAi,
-            ProbeKind::AnthropicModels => CustomDialect::Anthropic,
-            ProbeKind::GeminiModels => CustomDialect::Gemini,
+            ProbeKind::OpenaiModels | ProbeKind::OpenrouterKey => Dialect::OpenAi,
+            ProbeKind::AnthropicModels => Dialect::Anthropic,
+            ProbeKind::GeminiModels => Dialect::Gemini,
             ProbeKind::BraveSearch | ProbeKind::HuggingFaceWhoami => return Err(invalid()),
         };
         if self.is_builtin()
@@ -66,7 +65,7 @@ pub(crate) struct CustomEndpoint {
     pub(crate) display_name: String,
     pub(crate) base_url: String,
     #[serde(default)]
-    pub(crate) dialect: CustomDialect,
+    pub(crate) dialect: Dialect,
 }
 
 impl CustomEndpoint {
@@ -107,9 +106,9 @@ impl CustomEndpoint {
             key_prefix: String::new(),
             dialect: Some(self.dialect),
             probe: match self.dialect {
-                CustomDialect::OpenAi | CustomDialect::OpenAiResponses => ProbeKind::OpenaiModels,
-                CustomDialect::Anthropic => ProbeKind::AnthropicModels,
-                CustomDialect::Gemini => ProbeKind::GeminiModels,
+                Dialect::OpenAi | Dialect::OpenAiResponses => ProbeKind::OpenaiModels,
+                Dialect::Anthropic => ProbeKind::AnthropicModels,
+                Dialect::Gemini => ProbeKind::GeminiModels,
             },
             oauth: None,
         }
@@ -133,14 +132,14 @@ impl StoredConfig {
     }
 }
 
-/// Parses an HTTP or HTTPS API root and returns its normalized URL with
+/// Parses an HTTP or HTTPS API root and returns a normalized [`BaseUrl`] with
 /// surrounding whitespace and trailing slashes removed.
 ///
 /// # Errors
 /// Returns `invalid_url` for an invalid URL, a scheme other than HTTP or HTTPS,
 /// embedded credentials, a query or a fragment.
-pub fn validate_http_base(raw: &str) -> Result<String, Error> {
-    parse_base_url(raw).map(String::from)
+pub fn validate_http_base(raw: &str) -> Result<BaseUrl, Error> {
+    parse_base_url(raw)
 }
 
 pub(crate) fn parse_base_url(raw: &str) -> Result<BaseUrl, Error> {
@@ -152,12 +151,16 @@ pub(crate) fn parse_base_url(raw: &str) -> Result<BaseUrl, Error> {
     })
 }
 
-/// Resolves a role name to its canonical spelling.
-pub(crate) fn validate_role_name(raw: &str) -> Result<&'static str, Error> {
+/// Parses a role name (ignoring surrounding whitespace and ASCII case) into a
+/// [`ModelRole`].
+///
+/// # Errors
+/// Returns `invalid_role` when `raw` does not name one of [`VALID_ROLES`].
+pub fn parse_role(raw: &str) -> Result<ModelRole, Error> {
     let trimmed = raw.trim();
-    VALID_ROLES
+    ModelRole::ALL
         .into_iter()
-        .find(|role| role.eq_ignore_ascii_case(trimmed))
+        .find(|role| role.as_str().eq_ignore_ascii_case(trimmed))
         .ok_or_else(|| {
             Error::setup(
                 "invalid_role",
@@ -188,7 +191,7 @@ pub(crate) fn validate_custom_id(raw: &str) -> Result<String, Error> {
             "start the endpoint ID with an ASCII letter or digit; use only ASCII letters, digits, hyphens and underscores",
         ));
     }
-    if id == CustomDialect::OpenAiResponses.as_str() || find_provider(&id).is_ok() {
+    if id == Dialect::OpenAiResponses.as_str() || find_provider(&id).is_ok() {
         return Err(Error::setup(
             "invalid_endpoint_id",
             "custom endpoint ID matches a built-in provider name, alias or key variable; choose another ID",
@@ -202,10 +205,10 @@ pub(crate) fn build_custom_endpoint(
     raw_id: &str,
     raw_display_name: &str,
     raw_base_url: &str,
-    dialect: CustomDialect,
+    dialect: Dialect,
 ) -> Result<CustomEndpoint, Error> {
     let id = validate_custom_id(raw_id)?;
-    let base_url = validate_http_base(raw_base_url)?;
+    let base_url = validate_http_base(raw_base_url)?.into();
     let trimmed_title = raw_display_name.trim();
     let display_name = if trimmed_title.is_empty() {
         id.clone()
@@ -223,18 +226,20 @@ pub(crate) fn build_custom_endpoint(
 #[cfg(test)]
 mod tests {
     use super::{
-        CustomDialect, ProbeKind, StoredConfig, VALID_ROLES, build_custom_endpoint,
-        validate_custom_id, validate_http_base, validate_role_name,
+        Dialect, ProbeKind, StoredConfig, VALID_ROLES, build_custom_endpoint, parse_role,
+        validate_custom_id, validate_http_base,
     };
 
     #[test]
     fn normalizes_http_roots_and_rejects_credentials_without_echoing_input() {
         assert_eq!(
-            validate_http_base(" HTTPS://EXAMPLE.TEST:443/v1/// ").unwrap(),
+            validate_http_base(" HTTPS://EXAMPLE.TEST:443/v1/// ")
+                .unwrap()
+                .url(),
             "https://example.test/v1"
         );
         assert_eq!(
-            validate_http_base("http://127.0.0.1:8080/").unwrap(),
+            validate_http_base("http://127.0.0.1:8080/").unwrap().url(),
             "http://127.0.0.1:8080"
         );
         for raw in [
@@ -255,9 +260,9 @@ mod tests {
     fn roles_are_case_insensitive_and_ids_reserve_provider_names() {
         for role in VALID_ROLES {
             let input = format!(" {} ", role.to_ascii_uppercase());
-            assert_eq!(validate_role_name(&input).unwrap(), role);
+            assert_eq!(parse_role(&input).unwrap().as_str(), role);
         }
-        assert!(validate_role_name("other").is_err());
+        assert!(parse_role("other").is_err());
         for invalid in ["", "-lab", "_lab", "lab box", "lab/box", "OpenAI", "GOOGLE"] {
             assert!(validate_custom_id(invalid).is_err());
         }
@@ -269,18 +274,14 @@ mod tests {
     #[test]
     fn custom_endpoints_keep_account_names_and_dialect_probes() {
         for (dialect, name, probe) in [
-            (CustomDialect::OpenAi, "openai", ProbeKind::OpenaiModels),
+            (Dialect::OpenAi, "openai", ProbeKind::OpenaiModels),
             (
-                CustomDialect::OpenAiResponses,
+                Dialect::OpenAiResponses,
                 "openai-responses",
                 ProbeKind::OpenaiModels,
             ),
-            (
-                CustomDialect::Anthropic,
-                "anthropic",
-                ProbeKind::AnthropicModels,
-            ),
-            (CustomDialect::Gemini, "gemini", ProbeKind::GeminiModels),
+            (Dialect::Anthropic, "anthropic", ProbeKind::AnthropicModels),
+            (Dialect::Gemini, "gemini", ProbeKind::GeminiModels),
         ] {
             let endpoint =
                 build_custom_endpoint(" Lab-Box_2 ", " ", "https://lab.test/v1/", dialect).unwrap();
@@ -306,6 +307,6 @@ mod tests {
         )
         .unwrap();
         assert!(!settings.is_empty());
-        assert_eq!(settings.custom[0].dialect, CustomDialect::OpenAi);
+        assert_eq!(settings.custom[0].dialect, Dialect::OpenAi);
     }
 }

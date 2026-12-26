@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use runvil_keys::{
-    CredentialSource, CustomDialect, KeyBackend, KeyStore, ResolvedSecrets, StorageKind, catalog,
+    CredentialSource, KeyBackend, KeyStore, ResolvedSecrets, StorageKind, catalog, parse_role,
 };
 use runvil_providers::{ALL_PROVIDERS, Dialect, Endpoint};
 use runvil_types::{Error, ErrorFact, ModelRole, SecretString};
@@ -27,7 +27,7 @@ fn key(item: &Endpoint) -> Option<&str> {
 fn in_memory_example() -> Result<(), Error> {
     let store = KeyStore::in_memory();
     store.set("google", "example-only")?;
-    store.set_role("fast", Some("gemini/example"))?;
+    store.set_role(ModelRole::Fast, Some("gemini/example"))?;
     let settings = store.resolver().with_environment(|_| None).resolve()?;
     assert_eq!(settings.role_models["fast"], "gemini/example");
     let gemini = endpoint(&settings, "gemini");
@@ -424,9 +424,45 @@ fn settings_fold_each_canonical_model_role() -> Result<(), Error> {
     );
     let store = KeyStore::in_memory();
     for name in runvil_keys::VALID_ROLES {
-        store.set_role(&format!(" {} ", name.to_ascii_uppercase()), Some("lab/m"))?;
+        let role = parse_role(&format!(" {} ", name.to_ascii_uppercase()))?;
+        store.set_role(role, Some("lab/m"))?;
+        assert_eq!(store.role(role)?.as_deref(), Some("lab/m"));
         assert_eq!(store.roles()?[name], "lab/m");
     }
+    // Partial batch updates leave omitted roles unchanged and clear None entries.
+    // Simulates two forms editing different roles and submitting only their changes.
+    store.update_roles([(ModelRole::Strong, Some("lab/strong"))])?;
+    store.update_roles([(ModelRole::Fast, None)])?;
+    assert_eq!(
+        store.role(ModelRole::Strong)?.as_deref(),
+        Some("lab/strong")
+    );
+    assert_eq!(store.role(ModelRole::Fast)?, None);
+    assert_eq!(store.role(ModelRole::Small)?.as_deref(), Some("lab/m"));
+
+    // Duplicate canonical spellings in replace_roles fail without altering stored roles.
+    let before = store.roles()?;
+    let dup = BTreeMap::from([
+        (" Fast ".into(), "lab/a".into()),
+        ("fast".into(), "lab/b".into()),
+    ]);
+    let err = store.replace_roles(&dup).unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "invalid_role");
+    assert_eq!(store.roles()?, before);
+
+    // Invalid batch edit leaves stored roles intact.
+    let err = store
+        .update_roles([(ModelRole::Fast, Some("bad\nmodel"))])
+        .unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "invalid_role");
+    assert_eq!(store.roles()?, before);
+
+    // Deliberate replacement replaces the entire map.
+    store.replace_roles(&BTreeMap::from([("creative".into(), "lab/c".into())]))?;
+    assert_eq!(
+        store.roles()?,
+        BTreeMap::from([("creative".into(), "lab/c".into())])
+    );
     Ok(())
 }
 
@@ -445,7 +481,9 @@ fn reset_damaged_settings_keeps_independent_accounts() -> Result<(), Error> {
         )?
         .entry;
     backend.set_bytes("config", &[1, 0, 7])?;
-    let err = store.set_role("strong", Some("lab/m")).unwrap_err();
+    let err = store
+        .set_role(ModelRole::Strong, Some("lab/m"))
+        .unwrap_err();
     assert_eq!(err.facts[&ErrorFact::Reason], "config_decode");
     let reads = backend.reads.load(Ordering::Relaxed);
     assert!(store.reset_settings()?);
@@ -464,7 +502,7 @@ fn reset_damaged_settings_keeps_independent_accounts() -> Result<(), Error> {
             .get_bytes(&lab.key_env)?
             .is_some_and(|key| key == b"synthetic-custom")
     );
-    reopened.set_role("strong", Some("gemini/m"))?;
+    reopened.set_role(ModelRole::Strong, Some("gemini/m"))?;
     assert_eq!(reopened.roles()?["strong"], "gemini/m");
     Ok(())
 }
@@ -473,7 +511,7 @@ fn reset_damaged_settings_keeps_independent_accounts() -> Result<(), Error> {
 fn removing_custom_definition_can_retry_after_key_deletion() -> Result<(), Error> {
     let backend = Arc::new(TestBackend::default());
     let store = KeyStore::with_backend(backend.clone());
-    store.set_role("strong", Some("gemini/m"))?;
+    store.set_role(ModelRole::Strong, Some("gemini/m"))?;
     let lab = store
         .upsert_custom_endpoint(
             "lab",
@@ -631,7 +669,7 @@ fn upsert_reports_definition_saved_when_key_write_fails() -> Result<(), Error> {
             "lab",
             "Lab",
             "https://lab.test/v1",
-            CustomDialect::OpenAi,
+            Dialect::OpenAi,
             Some("synthetic-key"),
         )
         .unwrap_err();
@@ -658,11 +696,11 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
         "lab",
         "Lab",
         "https://lab.test/v1",
-        CustomDialect::Anthropic,
+        Dialect::Anthropic,
         Some("custom-test-only"),
     )?;
-    store.set_role("Strong", Some("lab/example"))?;
-    store.set_role("fast", Some("gemini/example"))?;
+    store.set_role(ModelRole::Strong, Some("lab/example"))?;
+    store.set_role(ModelRole::Fast, Some("gemini/example"))?;
     drop(store);
 
     let store = KeyStore::open_vault_only(dir.path().to_owned());
@@ -706,7 +744,7 @@ fn vault_reopens_with_roles_and_independent_credentials() -> Result<(), Error> {
     assert_eq!(lab.base_url().url(), "https://override.test");
     assert!(!format!("{overridden:?}").contains("test-only"));
 
-    store.set_role("strong", None)?;
+    store.set_role(ModelRole::Strong, None)?;
     assert!(store.remove("lab")?);
     assert!(store.lookup_provider("lab").is_err());
     assert_eq!(
@@ -784,8 +822,8 @@ fn concurrent_clone_edits_preserve_both_changes_and_recover_from_failure() -> Re
 
     // Two concurrent role edits both survive.
     let roles_store = run_pair(
-        |s| s.set_role("fast", Some("gemini/flash")),
-        |s| s.set_role("strong", Some("gemini/pro")),
+        |s| s.set_role(ModelRole::Fast, Some("gemini/flash")),
+        |s| s.set_role(ModelRole::Strong, Some("gemini/pro")),
     )?;
     assert_eq!(
         roles_store.roles()?,
@@ -798,7 +836,7 @@ fn concurrent_clone_edits_preserve_both_changes_and_recover_from_failure() -> Re
     // Concurrent URL override and role edit both survive.
     let mixed_store = run_pair(
         |s| s.set_base_url("gemini", Some("https://proxy.test/v1beta")),
-        |s| s.set_role("fast", Some("gemini/flash")),
+        |s| s.set_role(ModelRole::Fast, Some("gemini/flash")),
     )?;
     assert_eq!(mixed_store.roles()?["fast"], "gemini/flash");
     let (gemini, _) = mixed_store.lookup_provider("gemini")?;
@@ -808,7 +846,7 @@ fn concurrent_clone_edits_preserve_both_changes_and_recover_from_failure() -> Re
     );
 
     // Clearing the last setting takes the lock only once (no deadlock).
-    mixed_store.set_role("fast", None)?;
+    mixed_store.set_role(ModelRole::Fast, None)?;
     mixed_store.set_base_url("gemini", None)?;
     assert!(mixed_store.roles()?.is_empty());
 
@@ -816,8 +854,12 @@ fn concurrent_clone_edits_preserve_both_changes_and_recover_from_failure() -> Re
     let backend = Arc::new(TestBackend::default());
     let store = KeyStore::with_backend(backend.clone());
     backend.fail_next_write.store(true, Ordering::Relaxed);
-    assert!(store.set_role("fast", Some("gemini/flash")).is_err());
-    store.set_role("strong", Some("gemini/pro"))?;
+    assert!(
+        store
+            .set_role(ModelRole::Fast, Some("gemini/flash"))
+            .is_err()
+    );
+    store.set_role(ModelRole::Strong, Some("gemini/pro"))?;
     assert_eq!(store.roles()?["strong"], "gemini/pro");
     Ok(())
 }
@@ -835,7 +877,7 @@ fn concurrent_vault_key_and_settings_writes_preserve_all_entries() -> Result<(),
     let s3 = store.clone();
     let t1 = std::thread::spawn(move || s1.set("gemini", "gem-key"));
     let t2 = std::thread::spawn(move || s2.set("openai", "oai-key"));
-    let t3 = std::thread::spawn(move || s3.set_role("fast", Some("gemini/flash")));
+    let t3 = std::thread::spawn(move || s3.set_role(ModelRole::Fast, Some("gemini/flash")));
     t1.join().expect("t1")?;
     t2.join().expect("t2")?;
     t3.join().expect("t3")?;

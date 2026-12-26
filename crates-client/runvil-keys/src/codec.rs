@@ -142,8 +142,10 @@ pub(crate) fn decode_config(blob: &[u8]) -> Result<StoredConfig, Error> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use runvil_providers::Dialect;
+
     use super::{MAX_JSON_BYTES, WINCRED_BLOB_CAP, compress_json, decode_config, encode_config};
-    use crate::endpoints::{CustomDialect, CustomEndpoint, StoredConfig};
+    use crate::endpoints::{CustomEndpoint, StoredConfig};
 
     #[test]
     fn preset_dictionary_packs_roles_and_many_endpoints_far_below_wincred_limit() {
@@ -162,7 +164,7 @@ mod tests {
                 id: format!("runpod-worker-{idx}"),
                 display_name: format!("RunPod vLLM Worker {idx}"),
                 base_url: format!("https://api.runpod.ai/v2/ep_worker_{idx}/openai/v1"),
-                dialect: CustomDialect::OpenAi,
+                dialect: Dialect::OpenAi,
             })
             .collect();
         let config = StoredConfig {

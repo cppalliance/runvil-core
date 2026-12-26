@@ -6,16 +6,14 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use runvil_providers::{BaseUrl, Endpoint};
-use runvil_types::{Error, ErrorFact, SecretString, with_fact};
+use runvil_providers::{BaseUrl, Dialect, Endpoint};
+use runvil_types::{Error, ErrorFact, ModelRole, SecretString, with_fact};
 use serde::Serialize;
 
 use crate::assets::{AssetEndpoint, encode_token, parse_asset_root};
 use crate::catalog::{ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider};
 use crate::codec::{WINCRED_BLOB_CAP, decode_config, encode_config};
-use crate::endpoints::{
-    CustomDialect, StoredConfig, build_custom_endpoint, parse_base_url, validate_role_name,
-};
+use crate::endpoints::{StoredConfig, build_custom_endpoint, parse_base_url, parse_role};
 use crate::vault::Vault;
 use crate::{keyring, validate_http_base};
 
@@ -690,7 +688,7 @@ impl KeyStore {
         id: &str,
         display_name: &str,
         base_url: &str,
-        dialect: CustomDialect,
+        dialect: Dialect,
         api_key: Option<&str>,
     ) -> Result<SavedEndpoint, Error> {
         let _guard = self.lock_writes();
@@ -770,45 +768,81 @@ impl KeyStore {
         Ok(self.load_config()?.roles)
     }
 
+    /// Returns the saved model slug for one role, or `None` when unset.
+    ///
+    /// # Errors
+    /// Returns an error if the settings cannot be read or decoded.
+    pub fn role(&self, role: ModelRole) -> Result<Option<String>, Error> {
+        Ok(self.load_config()?.roles.get(role.as_str()).cloned())
+    }
+
     /// Sets a single role. `None` or a blank slug clears the assignment.
     /// Returns the storage that accepted the updated settings, or `None` when
     /// clearing removed the last saved setting.
     ///
     /// # Errors
-    /// Returns an error for an invalid role, slug or storage failure.
+    /// Returns an error for an invalid slug or storage failure.
     pub fn set_role(
         &self,
-        role: &str,
+        role: ModelRole,
         model_slug: Option<&str>,
     ) -> Result<Option<StorageKind>, Error> {
+        self.update_roles([(role, model_slug)])
+    }
+
+    /// Updates only the supplied roles under the store's write lock. Omitted
+    /// roles stay unchanged; `None` or a blank slug clears a role.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid slug or storage failure.
+    pub fn update_roles<'a>(
+        &self,
+        updates: impl IntoIterator<Item = (ModelRole, Option<&'a str>)>,
+    ) -> Result<Option<StorageKind>, Error> {
         let _guard = self.lock_writes();
-        let role = validate_role_name(role)?;
         let mut cfg = self.load_config()?;
-        if let Some(slug) = model_slug.map(model_name).transpose()?.flatten() {
-            cfg.roles.insert(role.to_owned(), slug.to_owned());
-        } else {
-            cfg.roles.remove(role);
+        for (role, model_slug) in updates {
+            let key = role.as_str();
+            if let Some(slug) = model_slug.map(model_name).transpose()?.flatten() {
+                cfg.roles.insert(key.to_owned(), slug.to_owned());
+            } else {
+                cfg.roles.remove(key);
+            }
         }
         self.save_config(&cfg)
     }
 
-    /// Replaces all role assignments, omitting entries with blank slugs.
+    /// Replaces all role assignments from text names, omitting entries with
+    /// blank slugs. Rejects unknown roles and duplicate canonical spellings
+    /// (for example `" Fast "` and `"fast"`) before writing.
     /// Returns the storage that accepted the updated settings, or `None` when
     /// the resulting settings record is empty and was deleted.
     ///
     /// # Errors
-    /// Returns an error for an invalid role, slug or storage failure.
+    /// Returns an error for an invalid role, duplicate canonical role, invalid
+    /// slug, or storage failure.
     pub fn replace_roles(
         &self,
         updates: &BTreeMap<String, String>,
     ) -> Result<Option<StorageKind>, Error> {
+        let mut next = BTreeMap::new();
+        for (raw_role, name) in updates {
+            let role = parse_role(raw_role)?;
+            let key = role.as_str().to_owned();
+            if next.contains_key(&key) {
+                return Err(Error::setup(
+                    "invalid_role",
+                    format!("duplicate model role `{key}`; supply each role only once"),
+                ));
+            }
+            next.insert(key, model_name(name)?.map(str::to_owned));
+        }
         let _guard = self.lock_writes();
         let mut cfg = self.load_config()?;
         cfg.roles.clear();
-        for (role, name) in updates {
-            let role = validate_role_name(role)?;
-            if let Some(slug) = model_name(name)? {
-                cfg.roles.insert(role.to_owned(), slug.to_owned());
+        for (role, slug) in next {
+            if let Some(slug) = slug {
+                cfg.roles.insert(role, slug);
             }
         }
         self.save_config(&cfg)
@@ -1249,7 +1283,7 @@ impl KeyStore {
         for custom in &cfg.custom {
             if custom
                 .id
-                .eq_ignore_ascii_case(CustomDialect::OpenAiResponses.as_str())
+                .eq_ignore_ascii_case(Dialect::OpenAiResponses.as_str())
             {
                 return Err(Error::setup(
                     "invalid_endpoint_id",
@@ -1371,7 +1405,7 @@ fn validated_root(entry: &ProviderEntry, raw: &str) -> Result<String, Error> {
     if entry.kind == ProviderKind::Asset {
         parse_asset_root(raw).map(String::from)
     } else {
-        validate_http_base(raw)
+        validate_http_base(raw).map(String::from)
     }
 }
 
@@ -1562,7 +1596,7 @@ fn record_model_error(
     out.invalid_endpoint_urls.push(entry.id.clone());
     out.provider_errors.insert(entry.id.clone(), error.clone());
     if !is_custom && entry.id == "openai" && entry.key_env == "OPENAI_API_KEY" {
-        let sibling = CustomDialect::OpenAiResponses.as_str().to_owned();
+        let sibling = Dialect::OpenAiResponses.as_str().to_owned();
         out.invalid_endpoint_urls.push(sibling.clone());
         out.provider_errors.insert(sibling, error);
     }
@@ -1653,10 +1687,9 @@ mod tests {
     use super::{CONFIG_ACCOUNT, KeyStore, Memory, WINCRED_BLOB_CAP, secret_hint, validate_secret};
     use crate::endpoints::{CustomEndpoint, StoredConfig};
     use crate::vault::Vault;
-    use crate::{
-        CredentialSource, CustomDialect, KeyBackend, ProviderEntry, StorageKind, find_provider,
-    };
-    use runvil_types::Error;
+    use crate::{CredentialSource, KeyBackend, ProviderEntry, StorageKind, find_provider};
+    use runvil_providers::Dialect;
+    use runvil_types::{Error, ModelRole};
 
     #[test]
     fn hints_and_validation_do_not_reveal_the_secret() {
@@ -1737,10 +1770,10 @@ mod tests {
     #[test]
     fn rejected_edits_keep_the_previous_settings() -> Result<(), Error> {
         let store = KeyStore::in_memory();
-        store.set_role(" Default ", Some("nested/model/name"))?;
+        store.set_role(ModelRole::Default, Some("nested/model/name"))?;
         let before = store.roles()?;
         let err = store
-            .set_role("default", Some(&"x".repeat(256 * 1024)))
+            .set_role(ModelRole::Default, Some(&"x".repeat(256 * 1024)))
             .unwrap_err();
         assert_eq!(
             err.facts[&runvil_types::ErrorFact::Reason],
@@ -1758,7 +1791,7 @@ mod tests {
                 "lab",
                 "Lab",
                 "https://old.test",
-                CustomDialect::OpenAi,
+                Dialect::OpenAi,
                 Some("key"),
             )?
             .entry;
@@ -1768,7 +1801,7 @@ mod tests {
                     "lab",
                     "Lab",
                     "https://new.test",
-                    CustomDialect::OpenAi,
+                    Dialect::OpenAi,
                     Some("invalid\nkey"),
                 )
                 .is_err()
@@ -1788,7 +1821,7 @@ mod tests {
     fn conflicting_endpoint_names_cannot_replace_another_key() -> Result<(), Error> {
         let store = KeyStore::in_memory();
         let add = |id, key| {
-            store.upsert_custom_endpoint(id, "", "https://lab.test", CustomDialect::OpenAi, key)
+            store.upsert_custom_endpoint(id, "", "https://lab.test", Dialect::OpenAi, key)
         };
         let entry = add("lab-box", Some("original"))?.entry;
         assert!(add("lab_box", Some("replacement")).is_err());
@@ -1814,7 +1847,7 @@ mod tests {
             id: id.into(),
             display_name: "Lab".into(),
             base_url: "https://lab.test/v1".into(),
-            dialect: CustomDialect::Anthropic,
+            dialect: Dialect::Anthropic,
         };
         let entry = custom.to_provider_entry();
         // Load a saved account whose ID is now reserved by the catalog.
@@ -1834,7 +1867,7 @@ mod tests {
             assert_eq!(routes.len(), 1);
             let route = &routes[0];
             assert_eq!(route.base_url().url(), entry.base_url);
-            assert_eq!(route.dialect(), CustomDialect::Anthropic);
+            assert_eq!(route.dialect(), Dialect::Anthropic);
             assert_eq!(route.provider().name, id);
             assert_eq!(route.provider().key_env, entry.key_env);
             assert_eq!(route.key().unwrap().expose_secret(), "custom-test-only");
@@ -1855,17 +1888,17 @@ mod tests {
         let routes = store.resolver().with_environment(|_| None).endpoints()?;
         assert_eq!(routes.len(), 3);
         assert_eq!(routes[0].base_url().url(), "https://proxy.test");
-        assert_eq!(routes[0].dialect(), CustomDialect::OpenAi);
+        assert_eq!(routes[0].dialect(), Dialect::OpenAi);
         assert_eq!(
             routes[0].key().unwrap().expose_secret(),
             "builtin-test-only"
         );
         assert_eq!(routes[1].id(), "openai-responses");
-        assert_eq!(routes[1].dialect(), CustomDialect::OpenAiResponses);
+        assert_eq!(routes[1].dialect(), Dialect::OpenAiResponses);
         assert_eq!(routes[1].key(), routes[0].key());
         assert_eq!(routes[1].base_url(), routes[0].base_url());
         assert_eq!(routes[2].base_url().url(), entry.base_url);
-        assert_eq!(routes[2].dialect(), CustomDialect::Anthropic);
+        assert_eq!(routes[2].dialect(), Dialect::Anthropic);
         assert_eq!(routes[2].key().unwrap().expose_secret(), "custom-test-only");
         let status = store.status_with_cfg(&entry, true, &store.load_config()?, &|_| None)?;
         assert_eq!(status.effective_base_url, entry.base_url);
@@ -1966,12 +1999,12 @@ mod tests {
             "lab",
             "Lab",
             "https://example.test",
-            CustomDialect::OpenAiResponses,
+            Dialect::OpenAiResponses,
             Some("custom-test-only"),
         )?;
         let endpoints = store.resolver().with_environment(|_| None).endpoints()?;
         assert_eq!(endpoints.len(), 1);
-        assert_eq!(endpoints[0].dialect(), CustomDialect::OpenAiResponses);
+        assert_eq!(endpoints[0].dialect(), Dialect::OpenAiResponses);
         assert_eq!(endpoints[0].id(), "lab");
         assert_eq!(
             endpoints[0].key().unwrap().expose_secret(),
@@ -2109,7 +2142,7 @@ mod tests {
             "lab",
             "Lab",
             "https://lab.test/v1",
-            CustomDialect::OpenAi,
+            Dialect::OpenAi,
             Some("synthetic-key"),
         )?;
         assert_eq!(saved.settings_storage, StorageKind::EncryptedVault);

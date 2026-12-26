@@ -27,7 +27,7 @@ pub use crate::assets::AssetEndpoint;
 pub use crate::catalog::{
     OAuthPkceSpec, ProbeKind, ProviderEntry, ProviderKind, catalog, find_provider,
 };
-pub use crate::endpoints::{CustomDialect, VALID_ROLES, validate_http_base};
+pub use crate::endpoints::{VALID_ROLES, parse_role, validate_http_base};
 pub use crate::store::{
     CREDENTIALS_DIR_ENV, CredentialSource, CredentialStatus, KeyBackend, KeyStore, ModelSource,
     ModelSourceState, Provider, ResolvedSecrets, Resolver, SavedEndpoint, ServiceEndpoint,
