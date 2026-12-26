@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — library paths copied for refused events
+
+[Library reporting](../crates-engine/runvil-engine-types/src/emitter.rs) used to copy the path before the sink
+granted a stamp. [The standalone allocation test](Runvil/crates-engine/runvil-engine-types/src/emitter/library_alloc.rs)
+observed one path-sized allocation at exhaustion and one after closure.
+Both fell to zero. [Lean](Runvil/crates-engine/runvil-engine-types/src/emitter/LibraryLoad.lean) checks the three phases
+and the one required copy on success. The test file includes build instructions.
+
 ## Fixed — unused labels for prose sections
 
 [Section parsing](../crates-engine/runvil-prompt/src/sections.rs) scanned headings and allocated a Lua

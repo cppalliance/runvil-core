@@ -282,23 +282,25 @@ impl Emitter {
     /// Reports one boundary of loading `library`, the library section's
     /// path from the top of the prompt, into `section`'s environment.
     pub fn library_load(&self, section: &str, library: &str, phase: LibraryLoad) {
-        let library = library.to_owned();
-        self.emit(section, |section, provenance| match phase {
-            LibraryLoad::Started => Event::LuaLibraryLoadStarted {
-                section,
-                provenance,
-                library,
-            },
-            LibraryLoad::Succeeded => Event::LuaLibraryLoadSucceeded {
-                section,
-                provenance,
-                library,
-            },
-            LibraryLoad::Failed => Event::LuaLibraryLoadFailed {
-                section,
-                provenance,
-                library,
-            },
+        self.emit(section, |section, provenance| {
+            let library = library.to_owned();
+            match phase {
+                LibraryLoad::Started => Event::LuaLibraryLoadStarted {
+                    section,
+                    provenance,
+                    library,
+                },
+                LibraryLoad::Succeeded => Event::LuaLibraryLoadSucceeded {
+                    section,
+                    provenance,
+                    library,
+                },
+                LibraryLoad::Failed => Event::LuaLibraryLoadFailed {
+                    section,
+                    provenance,
+                    library,
+                },
+            }
         });
     }
 

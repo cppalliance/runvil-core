@@ -68,6 +68,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.NoFollow
 import Runvil.«crates-engine».«runvil-vfs».src.real.Remove
 import Runvil.«crates-engine».«runvil-prompt».src.args.Schema
 import Runvil.«crates-engine».«runvil-engine-types».src.cancel.Waiters
+import Runvil.«crates-engine».«runvil-engine-types».src.emitter.LibraryLoad
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -76,6 +77,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Emitter.LibraryLoad.issued, ``Emitter.LibraryLoad.exhausted,
+      ``Emitter.LibraryLoad.closed,
       ``Cancel.Waiters.created, ``Cancel.Waiters.counter_period,
       ``Cancel.Waiters.registered, ``Cancel.Waiters.replace_and_drop,
       ``Cancel.Waiters.poll_cost, ``Cancel.Waiters.no_lost_wake,
