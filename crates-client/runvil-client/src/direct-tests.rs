@@ -2699,6 +2699,10 @@ fn pagination_case_body(case: &str, token: Option<&str>) -> serde_json::Value {
                 "models": [{"name": "m", "supportedGenerationMethods": ["generateContent"]}]
             }),
         },
+        "gem-blank-token" => serde_json::json!({
+            "models": [{"name": "models/g1", "supportedGenerationMethods": ["generateContent"]}],
+            "nextPageToken": "   "
+        }),
         "page32-ok" | "page32-more" => {
             let page: usize = token
                 .and_then(|s| s.strip_prefix('p'))
@@ -2760,6 +2764,7 @@ async fn fetch_models_rejects_incomplete_or_duplicate_pagination_while_healthy_p
         ("openai", Dialect::OpenAi, "openai-cursor"),
         ("gemini", Dialect::Gemini, "gem-data-envelope"),
         ("gemini", Dialect::Gemini, "gem-dup"),
+        ("gemini", Dialect::Gemini, "gem-blank-token"),
         ("gemini", Dialect::Gemini, "page32-more"),
     ] {
         let err = client(id, dialect, case).fetch_models().await.unwrap_err();

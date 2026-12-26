@@ -1595,7 +1595,16 @@ fn parse_direct_models_body(
                     "model list response used an unexpected envelope",
                 ));
             }
-            let next_cursor = page.next_page_token.filter(|s| !s.is_empty());
+            let next_cursor = match page.next_page_token {
+                None => None,
+                Some(s) if s.is_empty() => None,
+                Some(s) if s.trim().is_empty() => {
+                    return Err(Error::malformed(
+                        "model list response contained a blank continuation token",
+                    ));
+                }
+                Some(s) => Some(s),
+            };
             let mut models = Vec::with_capacity(page.models.len());
             for item in page.models {
                 if !item.supported_generation_methods.is_empty()
