@@ -8,9 +8,7 @@ use runvil_providers::{BaseUrl, ProviderSpec, provider_by_name};
 use runvil_types::{Error, ModelRole};
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{
-    ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, catalog, find_provider,
-};
+use crate::catalog::{ProbeKind, ProviderCategory, ProviderEntry, ProviderKind, find_provider};
 
 /// Model roles that can be assigned to model slugs.
 pub const VALID_ROLES: [&str; ModelRole::ALL.len()] = {
@@ -25,8 +23,9 @@ pub const VALID_ROLES: [&str; ModelRole::ALL.len()] = {
 
 impl ProviderEntry {
     pub(crate) fn is_builtin(&self) -> bool {
-        // A stored custom ID can predate a catalog name or alias.
-        catalog().contains(self)
+        // Match identity only so editing display metadata never changes classification.
+        find_provider(&self.id)
+            .is_ok_and(|builtin| builtin.id == self.id && builtin.key_env == self.key_env)
     }
 
     /// Inference defaults for this credential entry, before URL overrides.

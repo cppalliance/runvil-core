@@ -91,6 +91,10 @@ pub enum CredentialSource {
 
 /// Provider settings and a masked credential preview for status displays.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal display flags serialized directly for the credentials console"
+)]
 pub struct CredentialStatus {
     /// Canonical provider ID.
     pub id: String,
@@ -106,12 +110,17 @@ pub struct CredentialStatus {
     pub console_url: String,
     /// Expected prefix for a new API key.
     pub key_prefix: String,
+    /// Service that accepts this provider's credential.
+    pub kind: ProviderKind,
     /// Group in the credentials console.
     pub category: String,
     /// Source selected for this provider.
     pub source: CredentialSource,
     /// Masked preview, if configured.
     pub hint: Option<String>,
+    /// Whether the effective address was explicitly set via a custom endpoint,
+    /// saved override, or environment variable (even if it matches the default).
+    pub explicit_url: bool,
     /// A token is still stored but cannot be used at the selected Hub.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub saved_for_other_url: bool,
@@ -333,6 +342,45 @@ impl KeyStore {
         self.kind
     }
 
+    /// Finds a provider by ID, alias or key variable and returns a handle that
+    /// remembers the exact selected account across subsequent operations.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown provider or unreadable settings.
+    pub fn provider(&self, query: &str) -> Result<Provider, Error> {
+        let (entry, is_custom) = self.lookup_provider(query)?;
+        Ok(Provider {
+            store: self.clone(),
+            entry,
+            is_custom,
+        })
+    }
+
+    /// Returns handles for all built-in providers in catalog order followed
+    /// by saved custom endpoints.
+    ///
+    /// # Errors
+    /// Returns an error if the settings cannot be read or decoded.
+    pub fn providers(&self) -> Result<Vec<Provider>, Error> {
+        let cfg = self.load_config()?;
+        let mut out = Vec::with_capacity(catalog().len() + cfg.custom.len());
+        for entry in catalog() {
+            out.push(Provider {
+                store: self.clone(),
+                entry: entry.clone(),
+                is_custom: false,
+            });
+        }
+        for custom in &cfg.custom {
+            out.push(Provider {
+                store: self.clone(),
+                entry: custom.to_provider_entry(),
+                is_custom: true,
+            });
+        }
+        Ok(out)
+    }
+
     /// Finds a provider by ID, alias or key variable, and reports whether
     /// the provider is a custom endpoint.
     ///
@@ -364,10 +412,10 @@ impl KeyStore {
     /// Returns an error for an unknown provider, invalid key or storage failure.
     pub fn set(&self, provider_or_env: &str, raw_secret: &str) -> Result<StorageKind, Error> {
         let _guard = self.lock_writes();
-        let (entry, _) = self.lookup_provider(provider_or_env)?;
+        let (entry, custom) = self.lookup_provider(provider_or_env)?;
         let secret = validate_secret(raw_secret)?;
         if entry.kind == ProviderKind::Asset {
-            let root = parse_asset_root(&saved_url(&self.load_config()?, &entry))?;
+            let root = parse_asset_root(&saved_url(&self.load_config()?, &entry, custom))?;
             return self.write(&entry.key_env, &encode_token(root.url(), secret)?);
         }
         self.write(&entry.key_env, secret.as_bytes())
@@ -643,7 +691,7 @@ impl KeyStore {
     pub fn effective_base_url(&self, entry: &ProviderEntry) -> Result<String, Error> {
         let url = match non_empty_env(&entry.url_env) {
             Some(url) => url,
-            None => saved_url(&self.load_config()?, entry),
+            None => saved_url(&self.load_config()?, entry, !entry.is_builtin()),
         };
         if entry.kind == ProviderKind::Asset {
             return parse_asset_root(&url).map(String::from);
@@ -692,6 +740,8 @@ impl KeyStore {
         read_env: &impl Fn(&str) -> Option<String>,
     ) -> Result<CredentialStatus, Error> {
         let mut saved_for_other_url = false;
+        let explicit_url =
+            is_custom || read_env(&entry.url_env).is_some() || cfg.urls.contains_key(&entry.id);
         let (source, hint, effective_base_url) = if entry.kind == ProviderKind::Asset {
             match self.resolve_asset(entry, cfg, true, read_env)? {
                 Some(hub) => {
@@ -710,7 +760,7 @@ impl KeyStore {
             (
                 source,
                 hint,
-                read_env(&entry.url_env).unwrap_or_else(|| saved_url(cfg, entry)),
+                read_env(&entry.url_env).unwrap_or_else(|| saved_url(cfg, entry, is_custom)),
             )
         };
         let category = match entry.category {
@@ -727,9 +777,11 @@ impl KeyStore {
             effective_base_url,
             console_url: entry.console_url.clone(),
             key_prefix: entry.key_prefix.clone(),
+            kind: entry.kind,
             category: category.to_owned(),
             source,
             hint,
+            explicit_url,
             saved_for_other_url,
             supports_oauth: entry.oauth.is_some(),
             is_custom,
@@ -992,14 +1044,172 @@ fn validated_root(entry: &ProviderEntry, raw: &str) -> Result<String, Error> {
     }
 }
 
-fn saved_url(cfg: &StoredConfig, entry: &ProviderEntry) -> String {
-    let saved = if entry.is_builtin() {
-        cfg.urls.get(&entry.id)
-    } else {
+/// Handle to a specific built-in provider or custom endpoint account.
+///
+/// Remembers whether the selected account is built in or custom so later
+/// operations never re-run an ambiguous name lookup when a legacy custom
+/// endpoint shares a built-in name or alias.
+#[derive(Clone, Debug)]
+pub struct Provider {
+    store: KeyStore,
+    entry: ProviderEntry,
+    is_custom: bool,
+}
+
+impl Provider {
+    /// Returns the selected account's catalog or custom entry metadata.
+    #[must_use]
+    pub const fn entry(&self) -> &ProviderEntry {
+        &self.entry
+    }
+
+    /// Returns whether this handle refers to a user-added custom endpoint.
+    #[must_use]
+    pub const fn is_custom(&self) -> bool {
+        self.is_custom
+    }
+
+    fn ensure_present(&self, cfg: &StoredConfig) -> Result<(), Error> {
+        if !self.is_custom {
+            return Ok(());
+        }
+        if cfg
+            .custom
+            .iter()
+            .any(|item| item.id == self.entry.id && item.key_env() == self.entry.key_env)
+        {
+            Ok(())
+        } else {
+            Err(Error::setup(
+                "unknown_provider",
+                "selected custom endpoint no longer exists",
+            ))
+        }
+    }
+
+    /// Returns a masked status row for this exact account.
+    ///
+    /// # Errors
+    /// Returns an error if settings are unreadable, the custom endpoint no
+    /// longer exists, or the stored credential cannot be read.
+    pub fn status(&self) -> Result<CredentialStatus, Error> {
+        let cfg = self.store.load_config()?;
+        self.ensure_present(&cfg)?;
+        self.store
+            .status_with_cfg(&self.entry, self.is_custom, &cfg, &non_empty_env)
+    }
+
+    /// Saves a credential for this exact account and returns the backend that
+    /// accepted it.
+    ///
+    /// # Errors
+    /// Returns an error if the custom endpoint no longer exists, the key is
+    /// invalid, or storage fails.
+    pub fn set_key(&self, raw_secret: &str) -> Result<StorageKind, Error> {
+        let _guard = self.store.lock_writes();
+        let secret = validate_secret(raw_secret)?;
+        if self.entry.kind == ProviderKind::Asset {
+            let cfg = self.store.load_config()?;
+            self.ensure_present(&cfg)?;
+            let root = parse_asset_root(&saved_url(&cfg, &self.entry, self.is_custom))?;
+            return self
+                .store
+                .write(&self.entry.key_env, &encode_token(root.url(), secret)?);
+        }
+        if self.is_custom {
+            let cfg = self.store.load_config()?;
+            self.ensure_present(&cfg)?;
+        }
+        self.store.write(&self.entry.key_env, secret.as_bytes())
+    }
+
+    /// Updates this exact account's base URL override (for built-ins) or
+    /// saved endpoint URL (for custom endpoints). `None` or a blank URL clears
+    /// a built-in override and leaves a custom endpoint unchanged.
+    ///
+    /// # Errors
+    /// Returns an error if the custom endpoint no longer exists, the URL is
+    /// invalid, or storage fails.
+    pub fn set_base_url(&self, raw_url: Option<&str>) -> Result<Option<StorageKind>, Error> {
+        let _guard = self.store.lock_writes();
+        let url = raw_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|url| validated_root(&self.entry, url))
+            .transpose()?;
+        let mut cfg = self.store.load_config()?;
+        self.ensure_present(&cfg)?;
+        if self.is_custom {
+            if let Some(url) = url
+                && let Some(endpoint) = cfg
+                    .custom
+                    .iter_mut()
+                    .find(|item| item.id == self.entry.id && item.key_env() == self.entry.key_env)
+            {
+                endpoint.base_url = url;
+            }
+        } else if let Some(url) = url {
+            cfg.urls.insert(self.entry.id.clone(), url);
+        } else {
+            cfg.urls.remove(&self.entry.id);
+        }
+        self.store.save_config(&cfg)
+    }
+
+    /// Removes only this exact account's stored credential. Built-in URL
+    /// overrides and custom endpoint definitions stay intact.
+    ///
+    /// # Errors
+    /// Returns an error if the custom endpoint no longer exists or removal
+    /// fails.
+    pub fn clear_key(&self) -> Result<bool, Error> {
+        let _guard = self.store.lock_writes();
+        if self.is_custom {
+            let cfg = self.store.load_config()?;
+            self.ensure_present(&cfg)?;
+        }
+        self.store.delete(&self.entry.key_env)
+    }
+
+    /// Deletes a custom endpoint's stored credential and definition. Rejects
+    /// built-in providers and obsolete handles.
+    ///
+    /// # Errors
+    /// Returns an error for built-in providers, obsolete handles, or storage
+    /// failures.
+    pub fn remove_custom_endpoint(&self) -> Result<bool, Error> {
+        if !self.is_custom {
+            return Err(Error::setup(
+                "invalid_provider",
+                "only custom endpoints can be removed; use clear_key for built-in providers",
+            ));
+        }
+        let _guard = self.store.lock_writes();
+        let mut cfg = self.store.load_config()?;
+        self.ensure_present(&cfg)?;
+        let _ = self.store.delete(&self.entry.key_env)?;
+        cfg.custom
+            .retain(|item| !(item.id == self.entry.id && item.key_env() == self.entry.key_env));
+        if let Err(err) = self.store.save_config(&cfg) {
+            let detail = if reason_is(&err, WRITE_OUTCOME_UNCERTAIN) {
+                "key removal completed; custom endpoint cleanup was uncertain, reload before retrying"
+            } else {
+                "key removal completed; custom endpoint definition remains for retry"
+            };
+            return Err(err.with_detail(detail));
+        }
+        Ok(true)
+    }
+}
+
+fn saved_url(cfg: &StoredConfig, entry: &ProviderEntry, is_custom: bool) -> String {
+    let saved = if is_custom {
         cfg.custom
             .iter()
-            .find(|c| c.id == entry.id)
+            .find(|c| c.id == entry.id && c.key_env() == entry.key_env)
             .map(|c| &c.base_url)
+    } else {
+        cfg.urls.get(&entry.id)
     };
     saved.unwrap_or(&entry.base_url).clone()
 }
@@ -1297,6 +1507,80 @@ mod tests {
         assert_eq!(store.endpoints_with_env(true, |_| None)?, &routes[..2]);
         store.remove("openai")?;
         assert!(store.endpoints_with_env(true, |_| None)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn provider_handle_preserves_selected_account_across_alias_collisions() -> Result<(), Error> {
+        for id in ["openai", "google"] {
+            let (store, entry) = store_with_reserved_id(id)?;
+            store.set(id, "builtin-test-only")?;
+            let builtin = store.provider(id)?;
+            let custom = store.provider(&entry.key_env)?;
+            assert!(!builtin.is_custom());
+            assert!(custom.is_custom());
+            assert!(builtin.remove_custom_endpoint().is_err());
+
+            let status = custom.status()?;
+            assert!(status.is_custom);
+            assert!(status.explicit_url);
+            assert_eq!(status.kind, crate::ProviderKind::Model);
+            assert_eq!(status.effective_base_url, entry.base_url);
+
+            custom.set_base_url(Some("https://edited.test/v1"))?;
+            assert_eq!(
+                custom.status()?.effective_base_url,
+                "https://edited.test/v1"
+            );
+            assert_eq!(
+                builtin.status()?.effective_base_url,
+                find_provider(id)?.base_url
+            );
+
+            custom.set_key("custom-updated")?;
+            assert_eq!(
+                store.resolve_entry(&entry)?.map(|(k, _)| k),
+                Some("custom-updated".into())
+            );
+            assert_eq!(
+                store.resolve_entry(find_provider(id)?)?.map(|(k, _)| k),
+                Some("builtin-test-only".into())
+            );
+
+            // Clearing the key leaves the custom definition intact.
+            assert!(custom.clear_key()?);
+            assert!(store.resolve_entry(&entry)?.is_none());
+            assert_eq!(
+                custom.status()?.effective_base_url,
+                "https://edited.test/v1"
+            );
+            assert_eq!(
+                store.resolve_entry(find_provider(id)?)?.map(|(k, _)| k),
+                Some("builtin-test-only".into())
+            );
+
+            // Removing the custom endpoint invalidates stale handles without touching built-ins.
+            assert!(custom.remove_custom_endpoint()?);
+            assert!(custom.status().is_err());
+            assert!(custom.clear_key().is_err());
+            assert!(custom.set_key("should-fail").is_err());
+            assert!(custom.remove_custom_endpoint().is_err());
+            assert_eq!(
+                store.resolve_entry(find_provider(id)?)?.map(|(k, _)| k),
+                Some("builtin-test-only".into())
+            );
+        }
+
+        // Changing display metadata on a copy never changes built-in identity.
+        let store = KeyStore::in_memory();
+        store.set_base_url("gemini", Some("https://override.test/v1beta"))?;
+        let mut renamed = find_provider("gemini")?.clone();
+        renamed.display_name = "Renamed Gemini".into();
+        assert!(renamed.is_builtin());
+        assert_eq!(
+            store.effective_base_url(&renamed)?,
+            "https://override.test/v1beta"
+        );
         Ok(())
     }
 
