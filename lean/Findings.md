@@ -80,8 +80,10 @@ We have no evidence of a run exhausting either counter.
 
 [Waiter registration](../crates-engine/runvil-engine-types/src/cancel.rs)
 uses a 64-bit incrementing key. An outstanding registration spanning an
-entire counter cycle could collide with a new waiter. No collision was
-observed. The polling proof covers flag observations only.
+full cycle of 2^64 creations can lose its callback to a new waiter.
+[Waiters.lean](Runvil/crates-engine/runvil-engine-types/src/cancel/Waiters.lean) proves the exact period and
+models the displacement. No runtime collision was observed. The wake
+guarantee assumes distinct live keys.
 
 ## Observations that do not establish defects
 

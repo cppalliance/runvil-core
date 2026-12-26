@@ -162,6 +162,14 @@ impl Scheduler {
         applied
     }
 
+    /// The first chain of this task waiting for a model round.
+    fn inbox_round(&self, task: &TaskId) -> Option<(ChainIndex, super::EffectId)> {
+        self.chains
+            .iter()
+            .filter(|(_, chain)| &chain.task == task)
+            .find_map(|(id, _)| Some((id, self.effects.awaited_round(id)?)))
+    }
+
     /// Applies one message to `task`'s inbox by the delivery rules.
     fn deliver_to(&mut self, task: &TaskId, text: String) -> Result<()> {
         if let Some(reader) = self.chains.inbox_reader(task) {
@@ -173,12 +181,7 @@ impl Scheduler {
             };
             return self.wake_from_wait(reader, Ok(answer));
         }
-        let round = self
-            .chains
-            .iter()
-            .filter(|(_, chain)| &chain.task == task)
-            .find_map(|(id, _)| Some((id, self.effects.awaited_round(id)?)));
-        let Some((chain, round)) = round else {
+        let Some((chain, round)) = self.inbox_round(task) else {
             self.inboxes.push(task, text);
             return Ok(());
         };

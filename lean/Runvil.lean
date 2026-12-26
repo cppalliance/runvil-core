@@ -58,6 +58,16 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.R
 import Runvil.«crates-engine».«runvil-engine-types».src.ids.TaskPaths
 import Runvil.«crates-engine».«runvil-prompt».src.fence.Violation
 import Runvil.«crates-engine».«runvil-runtime».src.execute.context.Requirements
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Round
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Routing
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Idle
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Reply
+import Runvil.«crates-engine».«runvil-prompt».src.Links
+import Runvil.«crates-engine».«runvil-prompt».src.args.Defaults
+import Runvil.«crates-engine».«runvil-vfs».src.real.NoFollow
+import Runvil.«crates-engine».«runvil-vfs».src.real.Remove
+import Runvil.«crates-engine».«runvil-prompt».src.args.Schema
+import Runvil.«crates-engine».«runvil-engine-types».src.cancel.Waiters
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -66,6 +76,28 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Cancel.Waiters.created, ``Cancel.Waiters.counter_period,
+      ``Cancel.Waiters.registered, ``Cancel.Waiters.replace_and_drop,
+      ``Cancel.Waiters.poll_cost, ``Cancel.Waiters.no_lost_wake,
+      ``Cancel.Waiters.key_reuse,
+      ``Join.deliver_waiting,
+      ``Tasks.Idle.idle_running, ``Tasks.Idle.not_idle, ``Tasks.Idle.wake_idle,
+      ``Tasks.Idle.idle_unchanged, ``Tasks.Idle.close_idle,
+      ``Schema.keywords_iff, ``Schema.first_keyword, ``Schema.object_iff,
+      ``RealRemove.read_only, ``RealRemove.root_protected, ``RealRemove.resolution_error,
+      ``RealRemove.metadata_error, ``RealRemove.delete_exact, ``RealRemove.rooted_delete,
+      ``NoFollow.root_result, ``NoFollow.no_parent, ``NoFollow.parent_only,
+      ``NoFollow.contained,
+      ``Defaults.default_stored_iff, ``Defaults.missing_uses_checked_default,
+      ``Defaults.null_default, ``Defaults.explicit_null, ``Defaults.supplied_wins,
+      ``Links.parsed_file, ``Links.lookup_once, ``Links.linked_exactly,
+      ``Tasks.Reply.publish, ``Tasks.Reply.rejected, ``Tasks.Reply.publish_to_wait,
+      ``Tasks.Idle.wake_iff, ``Tasks.Idle.idle_cycle, ``Tasks.Idle.idle_newest,
+      ``Tasks.Idle.close_waiting, ``Tasks.Idle.wait_after_wake,
+      ``Suspended.Routing.fallback, ``Suspended.Routing.reader_first,
+      ``Suspended.Routing.interrupt_once, ``Suspended.Routing.chat_delivery,
+      ``Suspended.Routing.chat_rejected,
+      ``Suspended.Round.first_live,
       ``Requirements.minimum_iff,
       ``Requirements.accepts_iff, ``Requirements.startup_iff,
       ``Fence.lua_like_iff, ``Fence.violation_iff, ``Fence.violation_in_bounds,

@@ -64,8 +64,11 @@ vector growth and the work inside callbacks need separate evidence.
 [Messages.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Messages.lean) checks a delivery batch.
 If the handler fails on the second of three messages, the third is still
 attempted on the state left by the second. The first failure is returned.
-A failed batch can therefore have applied work. The proof stops at the
-callbacks and does not establish a safe retry policy for the Harness.
+A failed batch can therefore have applied work.
+[Routing.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Routing.lean) checks the individual
+delivery callback separately. It gives readers priority over chats.
+Interrupting a chat withdraws its effect even if the answer slot refuses
+the arrival. A refused answer adds no ready turn.
 
 [Limit.lean](Runvil/crates-engine/runvil-engine-types/src/emitter/Limit.lean) proves that the extracted Rust
 stamp guard implements the per-task limit, including one distinct failure

@@ -285,7 +285,7 @@ def JoinsReturn : Prop :=
   (∀ state owner task, h.joinTask state owner task = ok ()) ∧
   (∀ state owner snap, h.joinSnapshot state owner snap = ok ())
 
-private theorem deliver_waiting (task : TaskId) (e : Entry E) (reply : Except E String)
+theorem deliver_waiting (task : TaskId) (e : Entry E) (reply : Except E String)
     (found : s.tasks.entries task = some e)
     (live : e.state ≠ .Canceled ∧ e.state ≠ .Abandoned)
     (waiting : e.outcome = .Waiting reply) (joins : JoinsReturn h) :
