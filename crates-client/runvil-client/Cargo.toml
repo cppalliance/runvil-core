@@ -30,6 +30,7 @@ url.workspace = true
 [dev-dependencies]
 # Loopback servers for provider and web search requests.
 axum.workspace = true
+runvil-keys.workspace = true
 # The raw-socket mocks read the request and write paced or truncated
 # responses by hand, and the transport tests pause tokio's clock.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "test-util"] }

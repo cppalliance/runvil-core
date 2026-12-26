@@ -33,6 +33,7 @@ harness-runner = { path = "crates-harness/harness-runner" }
 harness-plugin-loader = { path = "crates-harness/harness-plugin-loader" }
 runvil-providers = { path = "crates-client/runvil-providers" }
 runvil-client = { path = "crates-client/runvil-client" }
+runvil-keys = { path = "crates-client/runvil-keys" }
 harness-client = { path = "crates-client/harness-client" }
 speech-engine = { path = "crates-speech/speech-engine" }
 speech-whisper = { path = "crates-speech/speech-whisper" }

@@ -32,9 +32,11 @@ The `runvil` facade keeps the Harness API in one crate. A Host that names shared
 
 ### The Host controls saved destinations separately from keys
 
-With `KeyStore`, saving a built-in URL makes the choice explicit even when the URL matches the catalog. This lets the Host distinguish an intended local route from a suggested address. A blank URL or `None` clears that choice for a built-in and leaves a custom endpoint unchanged.
+With `KeyStore`, saving a built-in URL makes the choice explicit even when the URL matches the catalog. This lets the Host distinguish an intended local route from a suggested address. A blank URL or `None` clears that choice for a built-in and leaves a custom endpoint unchanged. Selecting a provider returns a handle that preserves whether it is built in or custom across edits, clearing its key, and deleting a custom endpoint, so legacy name collisions cannot target another account. Writes through clones of one store share a lock; partial failures distinguish a saved definition with a failed key write from an uncertain cleanup outcome that requires reloading.
 
 `KeyStore::reset_settings` discards URL overrides, custom definitions and role assignments even when the settings cannot be decoded. Keys stay in independent accounts. The Host must get approval before sending a retained key to a different destination, including a restored default.
+
+Settings resolution applies one policy across models, search, and downloads, returning each service's validated address, optional credential, and source together while keeping invalid URLs attached to their provider. Per-provider discovery reports ready endpoints, unconfigured providers, and invalid routes so the Host can explain missing choices without probing unconfigured local addresses. An invalid shared OpenAI address is reported for both OpenAI routes while discovery lists OpenAI once. Programmatic role edits take a typed role and support partial updates so omitted roles remain unchanged.
 
 Hugging Face Hub supplies downloadable assets. The Host receives the Hub root and an optional token separately from inference and search. A saved token applies only to the root approved when it was saved. An environment token applies to the default Hub unless the environment names a different root. This keeps a URL edit or settings reset from sending an existing token to another server.
 
