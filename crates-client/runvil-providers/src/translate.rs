@@ -323,8 +323,10 @@ impl NativeStream {
         Ok(previews)
     }
 
-    /// Whether a terminal event or failure has arrived. Call [`Self::finish`]
-    /// to validate the entire batch before acting on it.
+    /// Whether a provider completion signal or failure has arrived.
+    /// A completion signal can precede later events such as Gemini token counts.
+    /// Keep passing bytes to [`Self::push`] until the response body ends or a
+    /// read or decode fails. Call [`Self::finish`] at the end of the body.
     #[must_use]
     pub fn finished(&self) -> bool {
         self.failed.is_some()

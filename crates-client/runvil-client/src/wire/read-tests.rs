@@ -473,6 +473,56 @@ response stream exceeds the 8-byte limit"
 }
 
 #[test]
+fn done_does_not_hide_a_late_read_error_or_byte_limit() {
+    let body = sse_body(&[
+        text_chunk("ok"),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+    ]);
+    for (tail, expected) in [
+        (Err(Error::phrased(ErrorCode::Timeout)), ErrorCode::Timeout),
+        (Ok(b"\n".to_vec()), ErrorCode::MalformedResponse),
+    ] {
+        let mut source = Canned(VecDeque::from([Ok(body.as_bytes().to_vec()), tail]));
+        let error = block_on(read_completion_stream(
+            async || source.next_chunk(),
+            json!({"model":"m"}),
+            body.len() as u64,
+            |event| assert!(!matches!(event, StreamEvent::MessageEnd { .. })),
+            Instant::now(),
+            Instant::now,
+        ))
+        .expect_err("the HTTP body must complete within the limits");
+        assert_eq!(error.code, expected);
+    }
+}
+
+#[test]
+fn only_comments_and_framing_can_follow_done() {
+    let body = sse_body(&[
+        text_chunk("ok"),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+    ]);
+    for tail in [": keepalive\n\n", "data: [DONE]\n\n", "data: unfinished"] {
+        let combined = format!("{body}{tail}");
+        for mut source in [Canned::of(&[&combined]), Canned::of(&[&body, tail])] {
+            let result = block_on(read_completion_stream(
+                async || source.next_chunk(),
+                json!({"model":"m"}),
+                1024,
+                |_| {},
+                Instant::now(),
+                Instant::now,
+            ));
+            if tail.starts_with(':') {
+                assert_eq!(result.unwrap().visible_text(), "ok");
+            } else {
+                assert_eq!(result.unwrap_err().code, ErrorCode::MalformedResponse);
+            }
+        }
+    }
+}
+
+#[test]
 fn read_completion_stream_refuses_a_stream_without_the_sentinel() {
     let body = sse_events(&[text_chunk("half")]);
     let mut source = Canned::of(&[&body]);

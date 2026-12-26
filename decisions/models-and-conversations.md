@@ -274,7 +274,9 @@ Model names must contain a non-whitespace character and be free of control chara
 
 ### Previews are for display, and only a finished reply permits dispatch
 
-An optional callback receives indexed previews while a reply forms. Dropping the future ends callbacks. With or without a callback, the client requires the provider protocol's completion signal. A broken stream fails the turn because even complete-looking arguments may be the start of a longer batch. The client never retries an accepted stream or falls back to a less expressive protocol.
+An optional callback receives indexed previews while a reply forms. Dropping the future ends callbacks. With or without a callback, the client requires both the provider's completion signal and the end of the HTTP response body. A provider can finish generating text before it reports how many tokens it used. The client checks the whole reply so the timing of network reads cannot change which messages it accepts.
+
+A broken stream fails the turn because even complete-looking arguments may be the start of a longer batch. The client never retries an accepted stream or falls back to a less expressive protocol.
 
 The Anthropic and Gemini stream readers charge a partial UTF-8 character to the unfinished event after processing earlier event boundaries. A network chunk split cannot cause a completed event at the size limit to fail because the next character started in the same chunk.
 

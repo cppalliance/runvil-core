@@ -99,6 +99,8 @@ Pass `Some(sink)` instead of `None` to receive indexed `StreamEvent` previews. T
 
 For Responses, Anthropic and Gemini streams, the event size limit applies to the current unfinished event. If a chunk ends partway through a UTF-8 character, its bytes count toward the event where the character starts, even when the same chunk finishes an earlier event.
 
+`infer` waits for the entire HTTP response body, even after the model finishes generating text. Gemini can report token counts in a later message. Chat Completions permits comments after `[DONE]` but rejects further data. The byte limit and per-receive timeout apply through the end of the body.
+
 Wait for `infer` to succeed before acting, even if an argument fragment parses or a block has ended. An interrupted stream fails the turn. Discard the previews and keep the previous history. The clients can retry transient HTTP refusals before accepting a stream. They never resubmit a partial stream, even with `None`.
 
 A `RateLimited` error can reach you immediately if the provider asks you to wait longer than 65 seconds. A hard quota, including a zero limit, gives `QuotaExhausted` even when the provider also suggests a short retry delay.
