@@ -39,6 +39,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [replay_limit.rs](Runvil/crates-engine/runvil-engine-types/src/replay_limit.rs) | **Optional Rust reproducer.** Starts a public root emitter at zero and compares consecutive stamps at the 32-bit boundary. Keeps no growing event history. |
 | [Emitter.lean](Runvil/crates-engine/runvil-engine-types/src/Emitter.lean) | **Extracted.** Other tasks cannot change a task’s next replay key. From empty counters its number is the count of earlier stamps for that task, capped at `u32::MAX`. Two keys repeat precisely when the task matches and the earlier key already saturated. The public Rust emitter reproduces the collision. Reachability in a full Engine run remains open. |
+| [Limit.lean](Runvil/crates-engine/runvil-engine-types/src/emitter/Limit.lean) | **Proposed model.** Guards the extracted allocator before saturation. Proves the exact per-task limit, unique keys including the last failure event, and no more output after exhaustion. Rust still saturates. |
 | [extract_emitter.py](Runvil/crates-engine/runvil-engine-types/src/extract_emitter.py) | **Adapter.** Extracts `next_provenance`, the provenance constructor and task path clones, with standard map operations and saturating addition. |
 
 ## runvil-runtime

@@ -36,8 +36,29 @@ before the first step. [Each call stamps an event and queues the text](../crates
 [RunLimits](../crates-engine/runvil-runtime/src/execute/params.rs) contains
 no cap on the number of these deliveries. The queue itself would be very
 large. We have neither run that workload nor proved end-to-end reachability
-or downstream data loss. If unique keys are mandatory for every accepted
-input, enforce a limit before reuse or define an exhaustion error.
+or downstream data loss. The current behavior is defined saturation.
+The defect is loss of uniqueness.
+
+### Proposed stop rule
+
+Permit 4,294,967,295 ordinary stamps per task, numbered 0 through
+4,294,967,294. Before issuing the next ordinary stamp, fail the affected
+run. Use the root's next key for one final failure event, then close
+emission. The root can use 4,294,967,295 for that event even if it has
+used its full ordinary allowance.
+
+[Limit.lean](Runvil/crates-engine/runvil-engine-types/src/emitter/Limit.lean) checks this proposal
+against the extracted allocator. For every finite interleaving it proves
+the exact acceptance limit, uniqueness of the complete key list and
+that a failed trace cannot grow. The trace is a proof device. Runtime
+enforcement needs no log of past keys.
+
+**Rust still saturates.** Both event and effect allocation need the same
+check under the buffer lock. A staged shutdown must prevent further ordinary
+emissions, propagate exhaustion through the infallible stamping APIs and
+preserve [scheduler teardown](../crates-engine/runvil-runtime/src/execute/scheduler.rs)
+and outstanding reply handling. The proposed model assumes a single final
+event. It does not verify those shutdown paths.
 
 ## Effect and round IDs require space for the next increment
 
