@@ -11,12 +11,13 @@ work together. After `orphan_all`, the first `take_step` returns the original
 issue queue and every outstanding ID exactly once in increasing order.
 For any finite sequence of `Scheduler::resume` calls, which use `arrive`,
 a second `take_step` returns two empty queues. The decided result stays
-unchanged and `all_answered` succeeds exactly when every original ID has
+unchanged and `all_answered` returns true exactly when every original ID has
 received a reply. This assumes the scheduler is ending, another call to
 `end` leaves it unchanged, and no other operation intervenes.
 The [Rust regression test](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs)
 exercises the public loop with partial answers.
 
+See the [findings log](Findings.md) for counter limits and their practical impact.
 See the [file-by-file synopsis](Synopsis.md) for the exact scope of each
 proof, Rust source, adapter and supporting file.
 
@@ -37,6 +38,19 @@ model, tool and timer callbacks are parameters to these proofs.
 on several tasks. An invalid entry anywhere in the list prevents consumption
 of an earlier result. A valid wait selects in caller order. If only timers
 are pending, parking the chain keeps its concurrency slot.
+
+[Start.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Start.lean) checks the startup gate.
+For example, if the root declares version zero but a linked prompt omits
+its version, startup returns the missing declaration error for that prompt,
+even if the context also has a refusal. The proof covers the root and the
+values returned by `linked()`. It assumes the parsed metadata and tracks
+error constructor arguments without checking the rendered message.
+
+[Messages.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Messages.lean) checks a delivery batch.
+If the handler fails on the second of three messages, the third is still
+attempted on the state left by the second. The first failure is returned.
+A failed batch can therefore have applied work. The proof stops at the
+callbacks and does not establish a safe retry policy for the Harness.
 
 ## Run the checks
 

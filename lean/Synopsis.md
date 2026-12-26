@@ -13,15 +13,15 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [lib.rs](../crates-engine/runvil-engine/src/lib.rs) | Publishes the caller contract for effects, withdrawals and completion. Re-exports the run types from the runtime. |
 | [run.rs](../crates-engine/runvil-runtime/src/execute/run.rs) | Defines the caller-facing run loop. `Run::step` and `Run::resume` delegate to the scheduler. The wrappers have no separate proof. |
-| [scheduler.rs](../crates-engine/runvil-runtime/src/execute/scheduler.rs) | Drives scheduling, teardown and completion. `resume`, `apply_answer`, `issue`, `request_file` and final error conversion are extracted. The full `step` loop and `end` remain open. |
+| [scheduler.rs](../crates-engine/runvil-runtime/src/execute/scheduler.rs) | Drives scheduling, teardown and completion. `check_start`, `check_version`, `resume`, `apply_answer`, `issue`, `request_file` and final error conversion are extracted. The full `step` loop and `end` remain open. |
 | [effects.rs](../crates-engine/runvil-runtime/src/execute/scheduler/effects.rs) | Tracks issued effects and the continuations awaiting answers. Ten of eleven production `EffectTable` methods have extracted definitions. `has_awaited` remains open. The only Rust edit adds a unit test that reads the shared trace. |
 | [tasks.rs](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) | Defines task status and outcome storage. Proofs cover read-only status, ownership, wait selection, completion and result consumption. |
-| [admission.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) | Plans resumptions and new tasks under ancestor limits. Four methods are extracted. The ancestor scan still uses a handwritten model. |
+| [admission.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) | Plans resumptions and new tasks under ancestor limits. Six methods are extracted. The ancestor scan still uses a handwritten model. |
 | [parallel_tool_calls-withdrawn.rs](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs) | Extends a cancellation regression test. Answers two of three IDs out of order, checks for an empty pending step, then answers the last and checks the result. |
 | [selector.rs](../crates-engine/runvil-markdown/src/selector.rs) | Converts a signed match number to a zero-based position. The proof concerns index arithmetic and bounds. |
 | [traits.rs](../crates-engine/runvil-vfs/src/traits.rs) | Defines `copy_range`, used by the default range reader. The proof covers byte selection after data is available. |
 | [memory.rs](../crates-engine/runvil-vfs/src/memory.rs) | The memory backend also calls `copy_range`. Its lookup and access checks remain outside the proof. |
-| [inbox.rs](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) | Stores per-task messages. Six extracted queue operations cover consumption, restoration and teardown. Wake-up and routing logic remain outside the proof. |
+| [inbox.rs](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) | Stores per-task messages. Six extracted queue operations cover consumption, restoration and teardown. Batch application and receive dispatch are checked through their callback handoffs. Wake-up logic and the `deliver_to` implementation remain open. |
 | [emitter.rs](../crates-engine/runvil-engine-types/src/emitter.rs) | Assigns a per-task sequence to each event and effect. The proof tracks serialized allocations from an empty buffer. |
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. The emitter extraction includes the path clones and provenance constructor. |
 | [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. The proof covers the inner two-path check. |
@@ -48,6 +48,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [ToolCall.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/ToolCall.lean) | **Extracted portion.** Only an open slot in the target batch can change. An invalid or duplicate slot leaves the scheduler unchanged. An existing answer in any batch survives every fill up to the completion callback. |
 | [extract_tool_call.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_tool_call.py) | **Adapter.** Isolates the slot update after answer conversion. Takes the converted value and a valid chain as inputs. Models indexing and mutable writeback, stopping at `answer_full_batch`. |
+| [Start.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Start.lean) | **Extracted.** Startup succeeds exactly when the root and every linked value declare version zero and there is no refusal. The first invalid declaration wins. Valid versions preserve the original refusal. |
+| [extract_start.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_start.py) | **Adapter.** Extracts `check_start`, its loop and `check_version` together. Models map values as an ordered list and diagnostics as constructor calls. Lean checks loop termination. Formatting and frontmatter parsing are outside the proof. |
 | [ApplyAnswer.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/ApplyAnswer.lean) | **Extracted.** Rejects wrong reply kinds, routes drops, preserves tool batch slots and captured model bindings, and distinguishes ordinary store errors from fatal determinism errors. With `resume`, checks that tool receipts do not resume Lua and that duplicate timer answers cannot fire a second time under successful table operations. |
 | [extract_apply_answer.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_apply_answer.py) | **Adapter.** Retains the nested matches on continuation and answer. Models payloads abstractly, retains call site and slot, and supplies handlers as parameters. Shared-reference side effects are outside the projection. |
 | [Finished.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Finished.lean) | **Extracted.** Before returning a result, converts only caller errors numbered 800 through 899 to `Internal` (703) and its prose. Preserves message, location and facts. Successful results pass through unchanged. |
@@ -87,13 +89,15 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
-| [Slots.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Slots.lean) | **Extracted with a model link.** A yielding task releases its slot and queues for readmission on wake. A timer alone retains the slot. Timing out removes the matching request without disturbing others. The modeled planner blocks a woken task under a full ancestor. |
-| [extract_slots.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_slots.py) | **Adapter.** Extracts park, release, wake and timeout removal. Supplies a slot owner mapping and models the set of holders and the resumption queue. |
+| [Slots.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Slots.lean) | **Extracted with a model link.** A yielding task releases its slot and queues for readmission on wake. A timer alone retains the slot. Timing out removes the matching request without disturbing others. The modeled planner blocks a woken task under a full ancestor. Aborting a chain removes its queued requests in both queues and releases its holding. The next modeled plan excludes that chain. Clearing leaves no work to admit. |
+| [extract_slots.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_slots.py) | **Adapter.** Extracts park, release, wake, timeout removal, abort and clear. Supplies a slot owner mapping and models the set of holders, both queues and stable filtering. |
 
 ### execute/scheduler/inbox
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Messages.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Messages.lean) | **Extracted.** All buffered messages are attempted on the main task in order, even after an error. The first error survives. Receiving answers with the oldest message or parks on an empty queue. Uses `pop_fifo` to check task isolation up to the handoff. |
+| [extract_messages.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/extract_messages.py) | **Adapter.** Extracts `apply_deliveries` and `dispatch_receive` with valid chain indices. Models the batch iterator, `Result::and` and arbitrary delivery, park and answer callbacks. |
 | [Inbox.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Inbox.lean) | **Extracted.** Between resets, consumed messages followed by pending messages reconstruct every input to the task in order. Other inboxes stay isolated. Restoring unread text places it ahead of later arrivals before completion. |
 | [extract_inbox.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/extract_inbox.py) | **Adapter.** Extracts push, pop, drain, discard, unread retrieval and restoration including the reverse loop. Models queues as lists and the main path as `[0]`. |
 
@@ -156,6 +160,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [README.md](README.md) | Walks through cancellation, running checks, interpreting results and adding another crate. |
 | [Synopsis.md](Synopsis.md) | Maps files to guarantees, assumptions and unverified responsibilities. |
+| [Findings.md](Findings.md) | Lists counter limits, their evidence and what remains unknown about practical impact. |
 | [Runvil.lean](Runvil.lean) | Imports proof modules and checks each listed guarantee’s transitive dependencies against the three allowed Lean axioms. |
 | [Trace.lean](Trace.lean) | Parses the shared operations, executes the handwritten effect model and fails on unexpected IDs, classifications, reports or completion flags. |
 | [extract.py](extract.py) | Finds adapters under the mirrored crate tree, runs hax against the corresponding Rust crate in a temporary directory and compares or refreshes generated definitions. |
