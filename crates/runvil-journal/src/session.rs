@@ -236,10 +236,7 @@ impl Session {
             }));
         }
         let total = old.len();
-        let decisions = decisions::Decisions::new(
-            &old,
-            total != 0 || !stops.is_empty() || (run.is_some() && manifest["ready"] == true),
-        );
+        let decisions = decisions::Decisions::new(&old);
         let (progress, _) = watch::channel(Progress {
             cursor: 0,
             total,

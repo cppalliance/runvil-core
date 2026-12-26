@@ -40,7 +40,14 @@ impl Decisions {
     fn run(self: &Arc<Self>, scenario: Scenario) -> Run {
         let checks = Arc::clone(self);
         scenario
-            .params(move |params| params.with_model_decisions(checks))
+            .params(move |params| {
+                let params = if checks.replaying() {
+                    params.with_deferred_models()
+                } else {
+                    params
+                };
+                params.with_model_decisions(checks)
+            })
             .into_run()
     }
 
@@ -52,11 +59,15 @@ impl Decisions {
             .map(|choice| choice.input["operation"].as_str().unwrap().to_owned())
             .collect()
     }
+
+    fn replaying(&self) -> bool {
+        !self.prefix.lock().unwrap().is_empty()
+    }
 }
 
 impl ModelDecisions for Decisions {
-    fn replaying(&self) -> bool {
-        !self.prefix.lock().unwrap().is_empty()
+    fn invalid_outcome(&self, error: &Error) {
+        panic!("invalid test decision: {error}");
     }
 
     fn decide(

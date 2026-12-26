@@ -50,7 +50,7 @@ pub struct RunParams {
     /// The caller's role map, which fills the run's five roles; set by
     /// `with_models`.
     pub(super) models: BTreeMap<ModelRole, ModelDescriptor>,
-    pub(super) model_decisions: Option<Arc<dyn ModelDecisions>>,
+    pub(super) resolution: ModelResolution,
     /// The caller's model catalog exposed to `models.available`; set by
     /// `with_catalog`.
     pub(super) catalog: ModelCatalog,
@@ -62,6 +62,14 @@ pub struct RunParams {
     pub(super) packs: Option<BTreeMap<PackId, RosterEntry>>,
     /// The run's Pack preludes; set by `with_preludes`.
     pub(super) preludes: Vec<Prelude>,
+}
+
+/// A caller can defer live binding even with a history that stores only
+/// effect answers. Fresh recordings still check the complete role map.
+#[derive(Default)]
+pub(super) struct ModelResolution {
+    pub(super) deferred: bool,
+    pub(super) decisions: Option<Arc<dyn ModelDecisions>>,
 }
 
 impl RunParams {
@@ -86,7 +94,7 @@ impl RunParams {
             limits: RunLimits::default(),
             vfs: VfsRef::default(),
             models: BTreeMap::new(),
-            model_decisions: None,
+            resolution: ModelResolution::default(),
             catalog: ModelCatalog::empty(),
             tools: ToolCatalog::default(),
             packs: None,
@@ -241,11 +249,20 @@ impl RunParams {
     ///
     /// On a fresh run an empty `models` skips these checks and model rounds
     /// fail at run time. A nonempty map must include `default`. During
-    /// playback, [`Self::with_model_decisions`] allows a partial or empty
+    /// playback, [`Self::with_deferred_models`] allows a partial or empty
     /// map; an unresolved role keeps its requirements for live dispatch.
     #[must_use]
     pub fn with_models(mut self, models: BTreeMap<ModelRole, ModelDescriptor>) -> RunParams {
         self.models = models;
+        self
+    }
+
+    /// Treat the supplied roles as a partial local view. The caller must
+    /// bind and validate each live request before sending it. Use this for
+    /// replay even if the history supplies only recorded answers.
+    #[must_use]
+    pub fn with_deferred_models(mut self) -> RunParams {
+        self.resolution.deferred = true;
         self
     }
 
@@ -255,7 +272,7 @@ impl RunParams {
     /// must rebind resumed requests before sending them to a deployment.
     #[must_use]
     pub fn with_model_decisions(mut self, decisions: Arc<dyn ModelDecisions>) -> RunParams {
-        self.model_decisions = Some(decisions);
+        self.resolution.decisions = Some(decisions);
         self
     }
 

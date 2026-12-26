@@ -197,6 +197,7 @@ pub fn runvil_engine::Run::step(&mut self) -> runvil_engine::Step
 pub fn runvil_engine::RunParams::new(seed: runvil_engine::RunSeed, started_at: runvil_types::Timestamp) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_cancel(self, handle: runvil_engine::cancel::CancelHandle) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_catalog(self, catalog: runvil_types::ModelCatalog) -> runvil_engine::RunParams
+pub fn runvil_engine::RunParams::with_deferred_models(self) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_limits(self, limits: runvil_engine::RunLimits) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_model_decisions(self, decisions: alloc::sync::Arc<dyn runvil_types::ModelDecisions>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_models(self, models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelDescriptor>) -> runvil_engine::RunParams

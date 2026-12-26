@@ -1005,7 +1005,7 @@ async fn a_missing_selection_leaves_the_ready_brokers_local_catalog_visible() {
     let setup = RunSetup::new(history.clone(), broker.clone(), Arc::new(Unused))
         .history(history)
         .selected_model(model("missing"));
-    let report = with_lua(setup, "", "return models.available()[2].description")
+    let report = with_lua(setup, "", "assert(models.get('fast').description == 'first')\nreturn models.available()[2].description")
         .run()
         .await
         .unwrap();

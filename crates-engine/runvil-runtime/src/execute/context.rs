@@ -238,10 +238,7 @@ impl ChainState {
     /// run of `prompt` over `params`, which it consumes.
     #[must_use]
     pub(super) fn root(prompt: Arc<Prompt>, args: &str, params: RunParams) -> Self {
-        let resumed = params
-            .model_decisions
-            .as_ref()
-            .is_some_and(|log| log.replaying());
+        let resumed = params.resolution.deferred;
         let mut requirements = Requirements {
             resumed,
             ..Requirements::default()
@@ -297,7 +294,7 @@ impl ChainState {
                 refusal,
                 when: Arc::from(params.started_at.to_rfc3339()),
                 catalog: Arc::new(params.catalog),
-                model_decisions: params.model_decisions,
+                model_decisions: params.resolution.decisions,
                 resumed,
                 #[cfg(test)]
                 raw_shims: false,
@@ -498,16 +495,16 @@ impl ChainState {
 
     /// Scopes both scheduler and Lua decisions to the reporting task.
     pub(super) fn model_checks(&self) -> ModelChecks {
-        self.shared
-            .model_decisions
-            .as_ref()
-            .map_or_else(ModelChecks::default, |log| {
+        self.shared.model_decisions.as_ref().map_or_else(
+            || ModelChecks::unrecorded(self.shared.resumed),
+            |log| {
                 ModelChecks::new(
                     Arc::clone(log),
                     Arc::clone(self.emitter()),
                     self.shared.resumed,
                 )
-            })
+            },
+        )
     }
 
     /// The first argument or requirements failure, if any.
@@ -693,7 +690,7 @@ impl Requirements {
     ) -> ModelBindings {
         let mut set = ModelBindings::default();
         let default = params.models.get(&ModelRole::Default);
-        if default.is_none() && params.model_decisions.is_none() {
+        if default.is_none() && !self.resumed && params.resolution.decisions.is_none() {
             return set;
         }
         for role in ModelRole::ALL {

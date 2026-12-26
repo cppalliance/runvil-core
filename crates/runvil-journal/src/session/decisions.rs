@@ -22,11 +22,10 @@ struct Decision {
 pub(super) struct Decisions {
     saved: HashMap<Key, (usize, usize)>,
     pending: HashMap<Key, Vec<Value>>,
-    pub(super) resumed: bool,
 }
 
 impl Decisions {
-    pub(super) fn new(rows: &[Stored], resumed: bool) -> Self {
+    pub(super) fn new(rows: &[Stored]) -> Self {
         let saved = rows
             .iter()
             .enumerate()
@@ -38,7 +37,6 @@ impl Decisions {
         Self {
             saved,
             pending: HashMap::new(),
-            resumed,
         }
     }
 }
@@ -96,8 +94,16 @@ impl State {
 }
 
 impl ModelDecisions for Shared {
-    fn replaying(&self) -> bool {
-        self.state().decisions.resumed
+    fn invalid_outcome(&self, error: &Error) {
+        let mut state = self.state();
+        if state.divergence.is_none() {
+            state.divergence = Some(format!(
+                "replay diverged at record {}: {error}",
+                state.cursor
+            ));
+            self.progress
+                .send_modify(|progress| progress.diverged = true);
+        }
     }
 
     fn decide(
@@ -114,25 +120,17 @@ impl ModelDecisions for Shared {
                 return Err(make_recorder_error(reason.clone()));
             }
             if state.cursor < state.old.len() {
-                match state.next_check(&position, &input) {
-                    Ok(Some(choice)) => {
-                        return match choice.outcome {
-                            Ok(value) => Ok(value),
-                            Err(error) => Err(error.rebuild()?),
-                        };
-                    }
-                    // A new section can start before earlier events flush.
-                    // Its decisions belong to the child if the cutoff is here.
-                    Ok(None) => {}
-                    Err(error) => {
-                        // A prompt can catch a refusal. A mismatch must also stop
-                        // the recorder before any live performer can be released.
-                        let reason = format!("replay diverged at record {}: {error}", state.cursor);
-                        state.divergence = Some(reason.clone());
-                        self.progress
-                            .send_modify(|progress| progress.diverged = true);
-                        return Err(make_recorder_error(reason));
-                    }
+                let saved = state.next_check(&position, &input);
+                drop(state);
+                // A new section can start before earlier events flush.
+                // Its decisions belong to the child if the cutoff is here.
+                if let Some(choice) = saved.inspect_err(|error| self.invalid_outcome(error))? {
+                    return match choice.outcome {
+                        Ok(value) => Ok(value),
+                        Err(error) => {
+                            Err(error.rebuild().inspect_err(|e| self.invalid_outcome(e))?)
+                        }
+                    };
                 }
             }
         }

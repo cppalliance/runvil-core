@@ -92,6 +92,90 @@ async fn replay_decisions(source: &str, expected: &str, origins: &[&str]) {
 }
 
 #[tokio::test]
+async fn a_missing_local_choice_keeps_other_roles_visible() {
+    let source = "---\nname: roles\ndescription: Read fast\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        assert(models.get('fast').model_id == 'gemini-2.5-flash')\n\
+        return models.infer('draft')\n```\n";
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let broker = SharedBroker::new(PRO, FLASH);
+    let first = journal.start(launch()).setup(broker, Arc::new(FixedTimer));
+    let parent = program("roles.md", source, first).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), PRO);
+    for selected in [PRO, "missing"] {
+        let child = journal
+            .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
+        let current = SharedBroker::new(selected, FLASH);
+        let setup = child
+            .setup(current.clone(), Arc::new(FixedTimer))
+            .role_models(BTreeMap::from([
+                (ModelRole::Strong, id("unavailable")),
+                (ModelRole::Fast, id(FLASH)),
+            ]));
+        let report = program("roles.md", source, setup).run().await.unwrap();
+        assert_eq!(report.result.unwrap(), PRO);
+        assert_eq!(current.catalogs.load(Ordering::SeqCst), 0);
+        assert!(current.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_cannot_catch_a_corrupt_recorded_decision() {
+    let source = "---\nname: roles\ndescription: Ignore both outcomes\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        pcall(models.get, 'fast', { effort = 'high' })\n\
+        pcall(models.get, 'default')\n\
+        return models.infer('draft')\n```\n";
+    let path = journal_path("corrupt_decisions");
+    let journal = Journal::open(&path).await.unwrap();
+    let setup = journal
+        .start(launch())
+        .setup(Arc::new(SmallBroker::default()), Arc::new(FixedTimer));
+    let parent = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), "answered");
+    let records = journal.stored_records(parent.run_id).await.unwrap();
+    let (seq, original) = records
+        .iter()
+        .enumerate()
+        .find_map(|(seq, row)| {
+            let fields = row.answer.as_ref()?;
+            fields.pointer("/model_decisions/0/outcome/Err")?;
+            Some((i64::try_from(seq).unwrap(), fields))
+        })
+        .unwrap();
+    for (field, bad) in [
+        ("/model_decisions/0/outcome/Err/code", json!("unknown_code")),
+        ("/model_decisions/1/outcome/Ok", json!("invalid options")),
+    ] {
+        let mut detail = original.clone();
+        *detail.pointer_mut(field).unwrap() = bad;
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE records SET answer = ?1 WHERE run_id = ?2 AND seq = ?3",
+                rusqlite::params![detail.to_string(), parent.run_id.get(), seq],
+            )
+            .unwrap();
+        let child = journal
+            .fork(parent.run_id, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
+        let setup = child.setup(Arc::new(OfflineBroker), Arc::new(FixedTimer));
+        let error = program("roles.md", source, setup).run().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RecorderFailed);
+        assert!(
+            error.message.contains("replay diverged"),
+            "{field}: {error}"
+        );
+        assert!(!child.replayed().await);
+    }
+    drop(journal);
+    remove(&path);
+}
+
+#[tokio::test]
 async fn a_caught_effort_refusal_replays_before_default_inference() {
     let source = "---\nname: roles\ndescription: Fall back to default\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\n\

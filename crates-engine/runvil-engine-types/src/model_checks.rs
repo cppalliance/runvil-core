@@ -34,6 +34,15 @@ impl fmt::Debug for ModelChecks {
 }
 
 impl ModelChecks {
+    /// Check operations locally when the caller supplies only effect answers.
+    #[must_use]
+    pub fn unrecorded(resumed: bool) -> Self {
+        Self {
+            history: None,
+            resumed,
+        }
+    }
+
     /// Scopes the run's decisions to the task currently executing.
     #[must_use]
     pub fn new(history: Arc<dyn ModelDecisions>, emitter: Arc<Emitter>, resumed: bool) -> Self {
@@ -85,7 +94,7 @@ impl ModelChecks {
             input,
             &mut || checked(serde_json::to_value(live()?)),
         )?;
-        checked(serde_json::from_value(outcome))
+        checked(serde_json::from_value(outcome)).inspect_err(|error| history.invalid_outcome(error))
     }
 }
 

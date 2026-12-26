@@ -223,19 +223,22 @@ impl RunSetup {
             BrokerSource::Deferred(services) => services.local_models(),
             BrokerSource::Ready(broker) => {
                 let catalog = broker.local_catalog();
-                // A remote broker can supply selection IDs but have no local
-                // descriptors. Discover and validate them only for live work.
-                let roles = match resolve_roles(
-                    self.selected_model.as_ref(),
-                    &self.role_models,
-                    &catalog,
-                ) {
-                    Ok(roles) => roles,
-                    Err(error) => {
-                        tracing::debug!(code = ?error.code, "role selection requires live discovery");
-                        BTreeMap::new()
+                // A local catalog can cover only part of the selection. Keep
+                // every known role and leave unavailable IDs for live discovery.
+                let mut roles: BTreeMap<_, _> = self
+                    .role_models
+                    .iter()
+                    .filter_map(|(&role, id)| Some((role, catalog.get(id)?.clone())))
+                    .collect();
+                if !self.role_models.contains_key(&ModelRole::Default) {
+                    let default = match &self.selected_model {
+                        Some(id) => catalog.get(id),
+                        None => catalog.models().first(),
+                    };
+                    if let Some(info) = default {
+                        roles.insert(ModelRole::Default, info.clone());
                     }
-                };
+                }
                 (roles, catalog)
             }
         }
@@ -568,6 +571,11 @@ impl Harness {
             }
         };
 
+        let params = if saved.is_some() {
+            params.with_deferred_models()
+        } else {
+            params
+        };
         let Some((run, packs)) = prepare(
             &host,
             prompt,

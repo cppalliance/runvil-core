@@ -9,9 +9,9 @@ use crate::Error;
 /// Inputs describe the operation and the prompt's choices, independently of
 /// the currently configured provider.
 pub trait ModelDecisions: Send + Sync {
-    /// True when starting from prepared history, including a stop before
-    /// the first record. A role can then wait for live dispatch to bind.
-    fn replaying(&self) -> bool;
+    /// Stop replay if the result cannot be decoded. A prompt may catch a
+    /// normal refusal, but it must not be able to hide a corrupt recording.
+    fn invalid_outcome(&self, error: &Error);
 
     /// Match `input` to the next choice before the task's `seq`-numbered
     /// event or effect. For new work, run `live` once and record its outcome,
