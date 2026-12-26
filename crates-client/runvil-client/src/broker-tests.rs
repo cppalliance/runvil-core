@@ -34,6 +34,58 @@ fn request(
     broker.infer(InferenceRequest::prompt(model, "hi"), None)
 }
 
+#[tokio::test]
+async fn keyless_roles_share_one_model_across_aliases_and_match_the_live_broker() {
+    let config = Broker::builder()
+        .with_role(ModelRole::Default, "google/gemini-2.5-pro")
+        .with_role(ModelRole::Fast, "GEMINI/gemini-2.5-pro");
+    let (selection, catalog) = config.local_models().unwrap();
+    let id = ModelId::new("gemini", "gemini-2.5-pro").unwrap();
+    assert!(selection.selected_model.is_none());
+    assert_eq!(selection.role_models[&ModelRole::Default], id);
+    assert_eq!(selection.role_models[&ModelRole::Fast], id);
+    assert_eq!(catalog.models().len(), 1);
+    assert_eq!(catalog.get(&id).unwrap().provider(), Some("gemini"));
+
+    let provider = provider_by_name("gemini").unwrap();
+    let keyless = config.clone().with_endpoints(vec![
+        Endpoint::from_provider(provider.clone(), None).unwrap(),
+    ]);
+    assert_eq!(keyless.local_models().unwrap().1, catalog);
+    let error = keyless.resolve_model("google/gemini-2.5-pro").unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "provider_auth");
+    let error = keyless.build().unwrap_err();
+    assert_eq!(error.facts[&ErrorFact::Reason], "provider_auth");
+    assert_eq!(error.facts[&ErrorFact::Path], "google/gemini-2.5-pro");
+
+    let remote =
+        Endpoint::from_provider(provider, Some(SecretString::new("dummy").unwrap())).unwrap();
+    let broker = config.with_endpoints(vec![remote]).build().unwrap();
+    assert_eq!(broker.model_selection().role_models, selection.role_models);
+    assert_eq!(broker.local_catalog(), catalog);
+    assert_eq!(broker.models().await.unwrap(), catalog);
+    let model = broker.model(&id).unwrap();
+    assert_eq!(model.local_catalog(), catalog);
+    assert_eq!(model.models().await.unwrap(), catalog);
+}
+
+#[test]
+fn local_defaults_distinguish_openai_routes_without_registering_live_endpoints() {
+    let config = Broker::builder()
+        .with_model("openai-responses/gpt-5.4-mini")
+        .with_role(ModelRole::Fast, "openai/gpt-5.4-mini");
+    let (selection, catalog) = config.local_models().unwrap();
+    let responses = selection.selected_model.unwrap();
+    let chat = &selection.role_models[&ModelRole::Fast];
+    assert_eq!(responses.server(), "openai-responses");
+    assert_eq!(chat.server(), "openai");
+    assert_ne!(
+        catalog.get(&responses).unwrap().controls.tools,
+        catalog.get(chat).unwrap().controls.tools
+    );
+    assert!(config.build().is_err());
+}
+
 #[test]
 fn reuse_only_matching_snapshots_in_the_same_pool() {
     let pool = BrokerPool::default();
@@ -91,6 +143,7 @@ async fn deployment_facts_and_caps_are_local_per_route_and_invalidate_reuse() {
     let pool = BrokerPool::default();
     let original = pool.prepare(capped.clone(), None).unwrap();
     let models = original.models().await.unwrap();
+    assert_eq!(capped.local_models().unwrap().1, models);
     let profile = models.get(&id).unwrap();
     assert_eq!(profile.context(), NonZeroU32::new(32_768));
     assert_eq!(profile.max_output(), NonZeroU32::new(4096));
@@ -242,6 +295,14 @@ fn reject_invalid_selections_but_ignore_unselected_endpoints() {
     let remote = endpoint("gemini", "https://invalid.test/private-route", None);
     let local = endpoint("unsloth", "http://localhost:9999/v1", None);
     let config = BrokerConfig::new(vec![remote, local]);
+    assert!(config.local_models().is_err());
+    assert!(
+        config
+            .clone()
+            .with_model("unknown/other")
+            .local_models()
+            .is_err()
+    );
     assert!(Broker::new(config.clone()).is_err());
     assert!(Broker::new(config.clone().with_model("unknown/other")).is_err());
     let error = Broker::new(config.clone().with_model("google/model")).unwrap_err();
@@ -261,8 +322,10 @@ fn reject_ambiguous_aliases_and_runpod_deployments_before_dispatch() {
     let alias = BrokerConfig::new(vec![
         endpoint("gemini", "http://localhost:8888", None),
         endpoint("google", "http://localhost:8889", None),
-    ]);
-    assert!(Broker::new(alias.with_model("google/x")).is_err());
+    ])
+    .with_model("google/x");
+    assert!(alias.local_models().is_err());
+    assert!(Broker::new(alias).is_err());
     let config = BrokerConfig::new(vec![endpoint(
         "runpod",
         "https://api.runpod.ai/v2",
@@ -275,11 +338,14 @@ fn reject_ambiguous_aliases_and_runpod_deployments_before_dispatch() {
     assert_eq!(selector, "runpod/a/team/m");
     assert_eq!(id.name(), "team/m");
     assert_eq!(ep.base_url().url(), "https://api.runpod.ai/v2/a/openai/v1");
-    let error =
-        Broker::new(config.clone().with_role(ModelRole::Fast, "runpod/b/team/m")).unwrap_err();
+    let conflict = config.clone().with_role(ModelRole::Fast, "runpod/b/team/m");
+    assert!(conflict.local_models().is_err());
+    let error = Broker::new(conflict).unwrap_err();
     assert!(error.message.contains("multiple deployments"));
     for invalid in ["runpod/m", "runpod/../m", "runpod/a%2Fb/m", "runpod/a/"] {
-        assert!(Broker::new(config.clone().with_model(invalid)).is_err());
+        let invalid = config.clone().with_model(invalid);
+        assert!(invalid.local_models().is_err());
+        assert!(Broker::new(invalid).is_err());
     }
     let configured = BrokerConfig::new(vec![endpoint("runpod", "http://localhost:8888/v1", None)]);
     assert_eq!(
@@ -446,10 +512,12 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
     // Standalone keyless remote Model is rejected by Broker::builder.
     let keyless_remote =
         Model::from_endpoint(endpoint("remote", "https://example.org/v1", None), "m").unwrap();
-    let err = Broker::builder()
-        .with_model(keyless_remote)
-        .build()
-        .unwrap_err();
+    let keyless = Broker::builder().with_model(keyless_remote.clone());
+    assert_eq!(
+        keyless.local_models().unwrap().1,
+        keyless_remote.local_catalog()
+    );
+    let err = keyless.build().unwrap_err();
     assert_eq!(err.facts[&ErrorFact::Reason], "provider_auth");
 
     // Retrieved model sends the exact same payload and shares credentials.

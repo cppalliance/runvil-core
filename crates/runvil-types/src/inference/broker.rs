@@ -24,6 +24,15 @@ pub trait InferenceBroker: Send + Sync {
         ModelSelection::default()
     }
 
+    /// Lists the models currently known in memory for prompts inspecting
+    /// the catalog during replay. The default is an empty catalog.
+    ///
+    /// Keep credential lookup, discovery and transport setup in live work.
+    /// The Harness calls [`Self::models`] separately when it needs live facts.
+    fn local_catalog(&self) -> ModelCatalog {
+        ModelCatalog::empty()
+    }
+
     /// Lists the models the broker serves.
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>>;
 
@@ -91,10 +100,11 @@ mod tests {
     }
 
     #[test]
-    fn the_offline_broker_inherits_the_empty_selection() {
+    fn the_offline_broker_inherits_the_empty_selection_and_local_catalog() {
         let selection: crate::ModelSelection = OfflineBroker.model_selection();
         assert!(selection.selected_model.is_none());
         assert!(selection.role_models.is_empty());
+        assert_eq!(OfflineBroker.local_catalog(), ModelCatalog::empty());
     }
 
     #[test]

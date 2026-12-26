@@ -1659,9 +1659,16 @@ fn parse_direct_models_body(
 }
 
 impl InferenceBroker for Model {
+    #[expect(
+        clippy::expect_used,
+        reason = "catalog construction rejects only duplicate model IDs"
+    )]
+    fn local_catalog(&self) -> ModelCatalog {
+        ModelCatalog::new([self.model_info().clone()]).expect("a single model has a unique ID")
+    }
+
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        let info = self.model_info().clone();
-        Box::pin(async move { ModelCatalog::new(vec![info]) })
+        Box::pin(std::future::ready(Ok(self.local_catalog())))
     }
 
     fn supports_streaming(&self) -> bool {

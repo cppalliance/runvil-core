@@ -13,7 +13,7 @@ use runvil_types::{
 
 use crate::direct::{ModelConfig, ModelLimits};
 use crate::transport::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT};
-use crate::{BaseUrl, BrokerPool, Endpoint, Model};
+use crate::{BaseUrl, BrokerPool, Dialect, Endpoint, Model, provider_by_name};
 
 /// A model selection passed to [`BrokerConfig::with_model`] or
 /// [`BrokerConfig::with_role`]: either an `<endpoint>/<model>` selector string
@@ -152,8 +152,27 @@ impl BrokerConfig {
         Broker::new(self)
     }
 
-    /// Resolve one selector without opening a connection. Use this to check a
-    /// deployment before continuing a recorded run. The returned [`ModelId`]
+    /// Return the configured choices and their effective descriptors without
+    /// looking up credentials, building clients or contacting a provider.
+    /// Explicit endpoints take precedence. For a missing endpoint, a selector
+    /// may name a built-in provider from [`crate::ALL_PROVIDERS`] or its
+    /// OpenAI Responses route. [`Self::build`] still requires configured
+    /// endpoints and credentials for remote routes.
+    ///
+    /// # Errors
+    /// Rejects empty selections, unknown or ambiguous routes, malformed
+    /// selectors and conflicting deployment settings as in [`Self::build`].
+    pub fn local_models(&self) -> Result<(ModelSelection, ModelCatalog), Error> {
+        let resolved = Resolved::new(self, Resolution::Local)?;
+        let catalog = resolved.catalog()?;
+        Ok((resolved.selection, catalog))
+    }
+
+    fn into_live(self) -> Result<Resolved, Error> {
+        Resolved::new(&self, Resolution::Live)
+    }
+
+    /// Resolve one live selector without opening a connection. The returned [`ModelId`]
     /// names the endpoint and the exact upstream model. On the stock RunPod
     /// root `runpod/a/team/m` selects deployment `a` and model `team/m`.
     /// With a configured root the entire `a/team/m` is the upstream name.
@@ -179,28 +198,57 @@ pub(crate) fn resolve_endpoint_model(
     endpoints: &[Endpoint],
     selector: &str,
 ) -> Result<(Endpoint, ModelId), Error> {
+    resolve_route(endpoints, selector, Resolution::Live)
+}
+
+#[derive(Clone, Copy)]
+enum Resolution {
+    Local,
+    Live,
+}
+
+fn local_builtin(id: &str) -> Result<Option<Endpoint>, Error> {
+    let responses = id.eq_ignore_ascii_case(Dialect::OpenAiResponses.as_str());
+    let Some(provider) = provider_by_name(if responses { "openai" } else { id }) else {
+        return Ok(None);
+    };
+    let endpoint = Endpoint::from_provider(provider, None)?;
+    Ok(if responses {
+        endpoint.responses_sibling()
+    } else {
+        Some(endpoint)
+    })
+}
+
+fn resolve_route(
+    endpoints: &[Endpoint],
+    selector: &str,
+    resolution: Resolution,
+) -> Result<(Endpoint, ModelId), Error> {
     let (id, model) = BrokerConfig::selector_parts(selector)
         .ok_or_else(|| Error::setup("provider_config", "expected an endpoint/model slug"))?;
     let mut matches = endpoints
         .iter()
         .filter(|ep| canonical(ep.id()).eq_ignore_ascii_case(id));
-    let Some(endpoint) = matches.next() else {
-        return Err(Error::setup(
-            "provider_config",
-            format!("unknown direct endpoint `{id}`"),
-        ));
-    };
+    let endpoint = match matches.next() {
+        Some(endpoint) => Some(endpoint.clone()),
+        None => match resolution {
+            Resolution::Local => local_builtin(id)?,
+            Resolution::Live => None,
+        },
+    }
+    .ok_or_else(|| Error::setup("provider_config", format!("unknown direct endpoint `{id}`")))?;
     if matches.next().is_some() {
         return Err(conflict(
             "multiple endpoints share a provider name or alias",
         ));
     }
-    require_route_credentials(endpoint, selector)?;
-    let mut route = endpoint.clone();
+    if matches!(resolution, Resolution::Live) {
+        require_route_credentials(&endpoint, selector)?;
+    }
+    let mut route = endpoint;
     let mut upstream = model;
-    if endpoint.provider().name == "runpod"
-        && endpoint.base_url().url() == "https://api.runpod.ai/v2"
-    {
+    if route.provider().name == "runpod" && route.base_url().url() == "https://api.runpod.ai/v2" {
         let (deployment, name) = model.split_once('/').unwrap_or_default();
         let deployment = deployment.trim();
         upstream = name.trim();
@@ -218,10 +266,10 @@ pub(crate) fn resolve_endpoint_model(
         }
         let url = BaseUrl::new(&format!("https://api.runpod.ai/v2/{deployment}/openai/v1"))?;
         route = Endpoint::new(
-            endpoint.id(),
-            Arc::clone(endpoint.provider()),
+            route.id(),
+            Arc::clone(route.provider()),
             url,
-            endpoint.key().cloned(),
+            route.key().cloned(),
         )?;
     }
     let id = ModelId::new(route.id(), upstream)
@@ -261,7 +309,7 @@ fn canonical(id: &str) -> &str {
 }
 
 fn conflict(detail: &'static str) -> Error {
-    Error::setup("replay_route", detail)
+    Error::setup("ambiguous_route", detail)
 }
 
 /// One immutable selection of direct models. Share it via `Arc` across
@@ -312,7 +360,7 @@ impl Broker {
     /// remote key, incompatible template settings or two deployments that
     /// would have the same model ID.
     pub fn new(config: BrokerConfig) -> Result<Self, Error> {
-        Resolved::new(config)?.connect(&BrokerPool::default())
+        config.into_live()?.connect(&BrokerPool::default())
     }
 
     /// Prepare a replacement for subsequent runs in the same pool. Existing
@@ -322,7 +370,7 @@ impl Broker {
     /// Validation errors are the same as [`Self::new`]. The current broker
     /// stays unchanged; report a failed refresh to the requesting run.
     pub fn reconfigured(&self, config: BrokerConfig) -> Result<Self, Error> {
-        Resolved::new(config)?.connect(&self.pool)
+        config.into_live()?.connect(&self.pool)
     }
 
     /// Retrieve a configured [`Model`] handle for the exact `id`, sharing this
@@ -377,18 +425,16 @@ struct Target {
 }
 
 impl Resolved {
-    fn new(mut config: BrokerConfig) -> Result<Self, Error> {
-        let model = config.model.take();
-        let roles = std::mem::take(&mut config.roles);
+    fn new(config: &BrokerConfig, resolution: Resolution) -> Result<Self, Error> {
         let default_request_limits = config.limits.map_or(
             (DEFAULT_RECEIVE_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES),
             |(t, b)| (t, b.get()),
         );
         let mut targets = BTreeMap::<ModelId, Target>::new();
-        let mut register = |choice: ModelChoice| -> Result<ModelId, Error> {
+        let mut register = |choice: &ModelChoice| -> Result<ModelId, Error> {
             let (selector, endpoint, id, model_config, request_limits) = match choice {
                 ModelChoice::Selector(selector) => {
-                    let (endpoint, id) = resolve_endpoint_model(&config.endpoints, &selector)?;
+                    let (endpoint, id) = resolve_route(&config.endpoints, selector, resolution)?;
                     let base = match config.profiles.get(&id) {
                         Some(profile) => ModelConfig::verified(&endpoint, &id, profile.clone())?,
                         None => ModelConfig::local(&endpoint, id.clone()),
@@ -400,7 +446,7 @@ impl Resolved {
                         config.model_limits.get(&id).copied(),
                     )?;
                     (
-                        Arc::from(selector),
+                        Arc::from(selector.as_str()),
                         endpoint,
                         id,
                         model_config,
@@ -414,7 +460,9 @@ impl Resolved {
                         .selector()
                         .cloned()
                         .unwrap_or_else(|| Arc::from(format!("{}/{}", id.server(), id.name())));
-                    require_route_credentials(&endpoint, &selector)?;
+                    if matches!(resolution, Resolution::Live) {
+                        require_route_credentials(&endpoint, &selector)?;
+                    }
                     let model_config = model.config().with_overrides(
                         &endpoint,
                         &id,
@@ -446,10 +494,11 @@ impl Resolved {
             }
             Ok(id)
         };
-        let selected_model = model.map(&mut register).transpose()?;
-        let role_models = roles
-            .into_iter()
-            .map(|(role, choice)| Ok((role, register(choice)?)))
+        let selected_model = config.model.as_ref().map(&mut register).transpose()?;
+        let role_models = config
+            .roles
+            .iter()
+            .map(|(&role, choice)| Ok((role, register(choice)?)))
             .collect::<Result<_, Error>>()?;
         if targets.is_empty() {
             return Err(Error::setup(
@@ -481,14 +530,21 @@ impl Resolved {
             })
     }
 
+    fn catalog(&self) -> Result<ModelCatalog, Error> {
+        ModelCatalog::new(
+            self.targets
+                .values()
+                .map(|target| target.config.effective().clone()),
+        )
+    }
+
     fn connect(self, pool: &BrokerPool) -> Result<Broker, Error> {
+        let catalog = self.catalog()?;
         let mut routes = BTreeMap::new();
-        let mut infos = Vec::with_capacity(self.targets.len());
         for (id, target) in self.targets {
             let client = pool.route_client(target.endpoint, target.request_limits)?;
             let model =
                 Model::rebind_to_client(client, target.config, Arc::clone(&target.selector));
-            infos.push(model.model_info().clone());
             routes.insert(
                 id,
                 Route {
@@ -500,7 +556,7 @@ impl Resolved {
         Ok(Broker {
             pool: pool.clone(),
             selection: self.selection,
-            catalog: ModelCatalog::new(infos)?,
+            catalog,
             routes,
         })
     }
@@ -520,7 +576,7 @@ impl BrokerPool {
         config: BrokerConfig,
         current: Option<&Arc<Broker>>,
     ) -> Result<Arc<Broker>, Error> {
-        let next = Resolved::new(config)?;
+        let next = config.into_live()?;
         if let Some(active) = current
             && self.shares_transport(&active.pool)
             && next.matches(active)
@@ -536,9 +592,12 @@ impl InferenceBroker for Broker {
         self.selection.clone()
     }
 
+    fn local_catalog(&self) -> ModelCatalog {
+        self.catalog.clone()
+    }
+
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        let catalog = self.catalog.clone();
-        Box::pin(async move { Ok(catalog) })
+        Box::pin(std::future::ready(Ok(self.local_catalog())))
     }
 
     fn supports_streaming(&self) -> bool {
