@@ -100,9 +100,10 @@ impl From<Value> for CompletionRequest {
 /// Reads a streamed model reply from `next_chunk` and assembles it into a
 /// [`InferenceResponse`].
 ///
-/// The reply arrives as server-sent events (SSE). The function reads
-/// events until the `[DONE]` sentinel and fails if the stream exceeds
-/// `max_bytes` bytes. It sends indexed previews as the reply arrives.
+/// The reply arrives as server-sent events (SSE). The `[DONE]` sentinel
+/// ends the model data. The reader checks the rest of the HTTP body for
+/// additional data and counts all bytes toward `max_bytes`.
+/// It sends indexed previews as the reply arrives.
 /// Only the validated response establishes which calls the caller can run.
 ///
 /// `request_body` is the body the transport sent.
@@ -139,7 +140,7 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     let mut last_delta: Option<Instant> = None;
     let mut delta_chunks: u32 = 0;
     let mut done = false;
-    'read: while let Some(chunk) = next_chunk().await? {
+    while let Some(chunk) = next_chunk().await? {
         let bytes = chunk.as_ref();
         received += bytes.len() as u64;
         if received > max_bytes {
@@ -149,11 +150,11 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
         }
         scanner.extend(bytes);
         while let Some(data) = scanner.next_data()? {
+            if done {
+                return Err(Error::malformed("completion data after [DONE]"));
+            }
             match accumulator.apply(&data, &on_event)? {
-                Applied::Done => {
-                    done = true;
-                    break 'read;
-                }
+                Applied::Done => done = true,
                 Applied::Chunk { delta: true } => {
                     let at = now();
                     first_delta.get_or_insert(at);
@@ -171,6 +172,11 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
         return Err(Error::malformed(
             "completion stream ended without the [DONE] sentinel",
         ));
+    }
+    // Check the last line even when the server omitted its newline.
+    scanner.extend(b"\n");
+    if scanner.next_data()?.is_some() {
+        return Err(Error::malformed("completion data after [DONE]"));
     }
     let client_timing = ClientTimings::new(duration_ms(now().duration_since(started)))
         .with_ttft_ms(first_delta.map(|at| duration_ms(at.duration_since(started))))

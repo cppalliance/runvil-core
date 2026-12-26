@@ -626,10 +626,9 @@ async fn read_native_stream(
     let mut first = None;
     let mut last = None;
     let mut pieces = 0_u32;
-    while !decoder.finished() {
-        let Some(chunk) = next_chunk().await? else {
-            break;
-        };
+    // Gemini can report token counts after it finishes generating text.
+    // Let HTTP tell us when the body ends, regardless of how reads split events.
+    while let Some(chunk) = next_chunk().await? {
         if (raw.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
             return Err(Error::malformed(format!(
                 "response stream exceeds the {max_bytes}-byte limit"

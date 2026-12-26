@@ -867,6 +867,68 @@ async fn dropping_a_native_read_after_a_preview_releases_its_callback() {
 }
 
 #[tokio::test]
+async fn gemini_checks_the_whole_reply_at_every_byte_split() {
+    let answer = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+    let usage = "data: {\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":4,\"totalTokenCount\":6}}\n\n";
+    let duplicate = "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n";
+
+    for tail in [usage, duplicate] {
+        let body = Bytes::from(format!("{answer}{tail}"));
+        for split in 0..=body.len() {
+            let mut chunks = [body.slice(..split), body.slice(split..)].into_iter();
+            let result = read_native_stream(
+                async || Ok(chunks.next()),
+                NativeStream::new(Dialect::Gemini, "m").unwrap(),
+                Value::Null,
+                body.len() as u64,
+                |_| {},
+                Instant::now(),
+            )
+            .await;
+            if tail == usage {
+                let reply = result.unwrap();
+                assert_eq!(reply.visible_text(), "ok");
+                assert_eq!(
+                    reply.usage().map(|tokens| tokens.total_tokens),
+                    Some(6),
+                    "split at byte {split}"
+                );
+            } else {
+                assert_eq!(
+                    result.unwrap_err().code,
+                    ErrorCode::MalformedResponse,
+                    "split at byte {split}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_stop_does_not_hide_a_late_read_error_or_byte_limit() {
+    let turn = Bytes::from(format!(
+        "{SIGNED_TURN}data: {{\"type\":\"message_stop\"}}\n\n"
+    ));
+    for (tail, expected) in [
+        (Err(Error::phrased(ErrorCode::Timeout)), ErrorCode::Timeout),
+        (Ok(Bytes::from_static(b"\n")), ErrorCode::MalformedResponse),
+    ] {
+        let mut chunks = [Ok(turn.clone()), tail].into_iter();
+        let error = read_native_stream(
+            async || chunks.next().transpose(),
+            NativeStream::new(Dialect::Anthropic, "claude").unwrap(),
+            Value::Null,
+            turn.len() as u64,
+            |_| {},
+            Instant::now(),
+        )
+        .await
+        .expect_err("the HTTP body must complete within the limits");
+        assert_eq!(error.code, expected);
+    }
+}
+
+#[tokio::test]
 async fn native_byte_limit_counts_even_chunks_without_previews() {
     let ping = Bytes::from_static(b"data: {\"type\":\"ping\"}\n\n");
     let mut chunks = [ping.clone(), ping.clone()].into_iter();
