@@ -42,7 +42,9 @@ pub(crate) fn tool_info_sync_violations(root: &Path) -> Vec<String> {
 }
 
 fn normalized(path: &Path, name: &str) -> Result<syn::File, Box<dyn std::error::Error>> {
-    let source = fs::read_to_string(path)?;
+    let source = fs::read_to_string(path).map_err(|error| {
+        std::io::Error::new(error.kind(), format!("read {}: {error}", path.display()))
+    })?;
     let mut file = syn::parse_file(&source)?;
     let Some(item) = file.items.iter_mut().find_map(|item| match item {
         Item::Struct(item) if item.ident == name => Some(item),
