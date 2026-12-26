@@ -27,6 +27,12 @@ including its payload and provenance. After an effect is answered, another
 reply cannot resume its continuation. After withdrawal, its tool access
 cannot be used to queue a new file operation.
 
+[ApplyAnswer.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/ApplyAnswer.lean) connects `resume`
+to the extracted answer handler. For example, a file receipt removes the
+tool’s file request without delivering a second Lua reply. A determinism
+failure reaches the scheduler’s error path. The decisions of the storage,
+model, tool and timer callbacks are parameters to these proofs.
+
 ## Run the checks
 
 From this directory, use [Elan](https://lean-lang.org/getting-started/)
@@ -93,11 +99,12 @@ Effect and round counters must have room for the next increment. At
 The freshness theorem therefore has an explicit bound. A Harness that
 never answers can keep a run pending indefinitely.
 
-Full `Scheduler::step`, the `end` and `apply_answer` implementations, Lua,
-the delivery mutation and external I/O remain outside these proofs.
+Full `Scheduler::step`, `end`, the Lua VM, external I/O and the individual
+callbacks used by `apply_answer` remain outside these proofs.
 Extraction of `step` encounters unsupported function pointer types and
 control flow. `EffectTable::has_awaited` still encounters a lifetime issue
-with `Option::is_some`. A complete proof of the Engine would also have to
+with `Option::is_some`. The Plugin registry and tool context also rely
+on dynamic traits unsupported by this translator. A complete proof of the Engine would also have to
 cover the remaining crates and validate the translation assumptions.
 
 ## Add another crate

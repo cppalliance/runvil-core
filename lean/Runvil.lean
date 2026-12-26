@@ -22,6 +22,13 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Request
 import Runvil.«crates-engine».«runvil-vfs».src.Handle
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Slots
 import Runvil.«crates-engine».«runvil-lua».src.Compactors
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.ApplyAnswer
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Finished
+import Runvil.«crates-engine».«runvil-prompt».src.Frontmatter
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Delivery
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Visibility
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Anchor
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.ToolCall
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -30,6 +37,24 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``ToolCall.preserves_answer,
+      ``ToolCall.open_slot, ``ToolCall.duplicate, ``ToolCall.out_of_range,
+      ``ToolCall.no_batch,
+      ``Anchor.failed_round, ``Anchor.reuse_iff, ``Anchor.switched_model,
+      ``Visibility.owned_spec, ``Visibility.visible_spec, ``Visibility.wait_selection,
+      ``Visibility.wait_owned,
+      ``Tasks.Delivery.complete_live, ``Tasks.Delivery.complete_terminal,
+      ``Tasks.Delivery.take_waiting, ``Tasks.Delivery.take_rejected,
+      ``Tasks.Delivery.missing, ``Tasks.Delivery.final_once, ``Tasks.Delivery.after_take,
+      ``History.outstanding_exact, ``History.completion_iff, ``History.withdrawal_report,
+      ``Frontmatter.listed_prompts_iff, ``Frontmatter.first_invalid_prompt,
+      ``Finished.success_unchanged, ``Finished.error_exact, ``Finished.details_preserved,
+      ``Finished.no_caller,
+      ``Apply.wrong_kind, ``Apply.dropped, ``Apply.tool_destination,
+      ``Apply.store_failure, ``Apply.render_binding, ``Apply.chat_result,
+      ``Apply.infer_result, ``Apply.receipt_only, ``Apply.determinism_ends,
+      ``Apply.timer_once,
+      ``History.paid_stays_absent,
       ``Compactors.threshold_exact, ``Compactors.near_limit_iff,
       ``Compactors.precheck_exact, ``Compactors.admission_iff,
       ``Handle.both_permissions,

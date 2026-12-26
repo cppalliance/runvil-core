@@ -232,4 +232,209 @@ theorem access_after_issue {s u t : State A P E} {xs : List (Event P E)} {c p e 
   rw [asking_exact, entry_after_issue issue run]
   cases xs.any (Event.pays i) <;> cases xs.any (Event.cancels i) <;> cases r <;> rfl
 
+/-- After the scheduler removes an allocated ID, any successful calls
+    made while handling the answer leave that ID absent. -/
+theorem paid_stays_absent {s t : State A P E} {xs : List (Event P E)} {i : UInt64}
+    (old : i.toNat < s.next_effect.toNat)
+    (run : Runs { s with outstanding := s.outstanding.erase i } xs t) :
+    t.outstanding[i]? = none := by
+  rw [(lifetime run i old).2]
+  simp
+
+/-- An ID is owed if it was issued with no matching answer after that
+    issue. A stray answer before issuance cannot satisfy this condition. -/
+def Unpaid (xs : List (Event P E)) (i : UInt64) : Prop :=
+  ∃ before item after, xs = before ++ Event.issue item :: after ∧ item.id = i ∧
+    Event.answer i ∉ after
+
+private theorem unpaid_next (xs : List (Event P E)) (event : Event P E) (i : UInt64) :
+    Unpaid (xs ++ [event]) i ↔
+      (∃ item, event = .issue item ∧ item.id = i) ∨
+      (Unpaid xs i ∧ event ≠ .answer i) := by
+  constructor
+  · rintro ⟨before, item, after, eq, id, owed⟩
+    rw [← List.reverse_reverse after] at eq owed
+    cases rev : after.reverse with
+    | nil =>
+      rw [rev, List.reverse_nil] at eq
+      exact .inl ⟨item, (List.append_singleton_inj.mp eq).2, id⟩
+    | cons last rest =>
+      rw [rev, List.reverse_cons] at eq owed
+      rw [← List.cons_append, ← List.append_assoc, List.append_singleton_inj] at eq
+      obtain ⟨head, rfl⟩ := eq
+      simp at owed
+      exact .inr ⟨⟨before, item, rest.reverse, head, id, by simpa using owed.1⟩, Ne.symm owed.2⟩
+  · rintro (⟨item, rfl, id⟩ | ⟨⟨before, item, after, rfl, id, owed⟩, ne⟩)
+    · exact ⟨xs, item, [], rfl, id, by simp⟩
+    · exact ⟨before, item, after ++ [event], by simp, id, by simp [owed, Ne.symm ne]⟩
+
+/-- Any sequence of extracted calls starting with an empty map contains
+    exactly the IDs the caller still owes, including all orphans. -/
+theorem outstanding_exact {s t : State A P E} {xs : List (Event P E)}
+    (run : Runs s xs t) (empty : s.outstanding = ∅) (i : UInt64) :
+    i ∈ t.outstanding ↔ Unpaid xs i := by
+  induction run with
+  | start => simp [empty, Unpaid]
+  | @next xs u event t _ call ih =>
+    rw [unpaid_next, ← ih]
+    cases call with
+    | issue h =>
+      rw [(issued h).2.1]
+      simp [Std.HashMap.mem_insert]
+    | answer h =>
+      rw [arrived h]
+      simp [Std.HashMap.mem_erase, and_comm]
+    | withdraw h =>
+      simp only [Std.HashMap.mem_iff_isSome_getElem?, (withdrawn h).2.2]
+      split <;> simp
+    | teardown h =>
+      rw [orphan_all_spec] at h
+      cases h
+      rw [Std.HashMap.mem_iff_isSome_getElem?]
+      simp only [orphaned_lookup]
+      split <;> simp_all
+    | poll h => rw [take_step_exact] at h; cases h; simp
+    | round h => rw [numbered h]; simp
+
+/-- The scheduler's completion test succeeds exactly when every issue is
+    followed by an answer. Withdrawals and empty polls pay no debt. -/
+theorem completion_iff {s t : State A P E} {xs : List (Event P E)}
+    (run : Runs s xs t) (empty : s.outstanding = ∅) :
+    t.all_answered = .ok true ↔
+      ∀ before item after, xs = before ++ Event.issue item :: after →
+        Event.answer item.id ∈ after := by
+  rw [all_answered_iff]
+  constructor
+  · intro none before item after eq
+    apply Classical.byContradiction
+    intro absent
+    exact none item.id ((outstanding_exact run empty _).mpr ⟨before, item, after, eq, rfl, absent⟩)
+  · intro paid i mem
+    obtain ⟨before, item, after, eq, rfl, absent⟩ := (outstanding_exact run empty i).mp mem
+    exact absent (paid before item after eq)
+
+/- An answered orphan may remain in the raw report queue until the next
+    poll. In that case it is absent from the outstanding map. -/
+private structure Sound (s : State A P E) : Prop where
+  allocated : ∀ i ∈ s.outstanding, i.toNat < s.next_effect.toNat
+  unique : s.withdrawn.toList.Nodup
+  retired : ∀ i ∈ s.withdrawn, i.toNat < s.next_effect.toNat ∧ (s.outstanding[i]?).join = none
+
+private theorem Sound.next {s t : State A P E} {event : Event P E} (valid : Sound s)
+    (call : Call s event t) : Sound t := by
+  cases call with
+  | issue h =>
+    obtain ⟨id, table, inc⟩ := issued h
+    subst t
+    subst id
+    refine ⟨?_, valid.unique, ?_⟩
+    · intro j mem
+      simp only [Std.HashMap.mem_insert, beq_iff_eq] at mem
+      rw [show (s.next_effect + 1).toNat = _ from inc]
+      rcases mem with rfl | key
+      · omega
+      · exact Nat.lt_succ_of_lt (valid.allocated j key)
+    · intro j queued
+      obtain ⟨lt, gone⟩ := valid.retired j queued
+      have ne : s.next_effect ≠ j := by intro eq; rw [eq] at lt; omega
+      refine ⟨Nat.lt_of_lt_of_le (Nat.lt_succ_of_lt lt) (Nat.le_of_eq inc.symm), ?_⟩
+      simp [Std.HashMap.getElem?_insert, ne, gone]
+  | answer h =>
+    rw [arrived h]
+    refine ⟨?_, valid.unique, ?_⟩
+    · intro j mem
+      exact valid.allocated j (Std.HashMap.mem_erase.mp mem).2
+    · intro j queued
+      obtain ⟨lt, gone⟩ := valid.retired j queued
+      refine ⟨lt, ?_⟩
+      simp only [Std.HashMap.getElem?_erase]
+      split <;> simp [gone]
+  | @withdraw _ i _ h =>
+    cases key : s.outstanding[i]? with
+    | none => rw [orphan_missing s i key] at h; cases h; exact valid
+    | some entry =>
+      have lt := valid.allocated i (Std.HashMap.mem_iff_isSome_getElem?.mpr (by simp [key]))
+      have alloc : ∀ j ∈ s.outstanding.insert i none, j.toNat < s.next_effect.toNat := by
+        intro j mem
+        simp only [Std.HashMap.mem_insert, beq_iff_eq] at mem
+        rcases mem with rfl | old
+        · exact lt
+        · exact valid.allocated j old
+      have retired : ∀ j ∈ s.withdrawn, j.toNat < s.next_effect.toNat ∧
+          ((s.outstanding.insert i none)[j]?).join = none := by
+        intro j queued
+        obtain ⟨bound, gone⟩ := valid.retired j queued
+        refine ⟨bound, ?_⟩
+        rw [Std.HashMap.getElem?_insert]
+        split <;> simp [gone]
+      cases entry with
+      | none =>
+        rw [(orphan_repeated s i key).1] at h
+        cases h
+        exact ⟨alloc, valid.unique, retired⟩
+      | some w =>
+        have absent : i ∉ s.withdrawn := by
+          intro queued
+          have gone := (valid.retired i queued).2
+          simp [key] at gone
+        rw [orphan_open s i w key] at h
+        cases h
+        refine ⟨alloc, ?_, ?_⟩
+        · simp [List.nodup_append, valid.unique]
+          exact fun _ mem eq => absent (eq ▸ mem)
+        · intro j queued
+          simp only [Array.mem_push] at queued
+          rcases queued with old | rfl
+          · exact retired j old
+          · exact ⟨lt, by simp⟩
+  | teardown h =>
+    rw [orphan_all_spec] at h
+    cases h
+    refine ⟨?_, by simp [Std.HashMap.nodup_keys], ?_⟩
+    · intro i mem
+      apply valid.allocated i
+      rw [Std.HashMap.mem_iff_isSome_getElem?] at mem
+      simp only [orphaned_lookup] at mem
+      split at mem <;> simp_all
+    · intro i queued
+      refine ⟨valid.allocated i (by simpa using queued), ?_⟩
+      simp only [orphaned_lookup]
+      split <;> rfl
+  | poll h =>
+    rw [take_step_exact] at h
+    cases h
+    exact ⟨valid.allocated, by simp, by simp⟩
+  | round h => rw [numbered h]; exact ⟨valid.allocated, valid.unique, valid.retired⟩
+
+/-- A poll after arbitrary successful operations lists each withdrawal
+    at most once in order. Every reported ID still needs a reply, and its
+    reply is discarded even if the effect was issued in this same step. -/
+theorem withdrawal_report {s t : State A P E} {xs : List (Event P E)}
+    (run : Runs s xs t) (empty : s.outstanding = ∅) (clear : s.withdrawn = #[]) :
+    ∃ issued ids next, t.take_step = .ok ((issued, ids), next) ∧
+      ids.toList.Pairwise (· < ·) ∧
+      ∀ i ∈ ids, Unpaid xs i ∧
+        next.arrive Router.removeEntry i =
+          .ok (.Orphaned, { next with outstanding := next.outstanding.erase i }) := by
+  have valid : Sound t := by
+    induction run with
+    | start => exact ⟨by simp [empty], by simp [clear], by simp [clear]⟩
+    | next _ call ih => exact ih.next call
+  refine ⟨_, _, _, take_step_exact t, ?_, ?_⟩
+  · rw [List.toList_toArray]
+    have once : (report t).Nodup :=
+      (List.mergeSort_perm _ _).nodup_iff.mpr (List.Pairwise.filter _ valid.unique)
+    exact ((report_sorted t).and once).imp fun h => UInt64.lt_of_le_of_ne h.1 h.2
+  · intro i listed
+    rw [List.mem_toArray, reported_iff] at listed
+    refine ⟨(outstanding_exact run empty i).mp listed.2, ?_⟩
+    have gone := (valid.retired i listed.1).2
+    have owed := Std.HashMap.mem_iff_isSome_getElem?.mp listed.2
+    have key : t.outstanding[i]? = some none := by
+      cases eq : t.outstanding[i]? with
+      | none => simp [eq] at owed
+      | some entry => rw [eq] at gone; exact congrArg some gone
+    simp only [EffectTable.arrive, Router.removeEntry, key]
+    rfl
+
 end Runvil.History
