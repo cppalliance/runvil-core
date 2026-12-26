@@ -8,7 +8,7 @@ use std::time::Duration;
 use plugin_lexical::Lexical;
 use runvil::harness::{FindTextPrompt, MemoryRecorder, Timer};
 use runvil::{Harness, Host, PluginSet, RunSetup};
-use runvil_types::{BoxFuture, OfflineInferenceBroker};
+use runvil_types::{BoxFuture, OfflineBroker};
 
 struct InstantTimer;
 
@@ -40,7 +40,7 @@ async fn run_with_args(source: &str, args: &str) -> String {
     };
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineInferenceBroker),
+        Arc::new(OfflineBroker),
         Arc::new(InstantTimer),
     )
     .args(args);

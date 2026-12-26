@@ -716,7 +716,7 @@ mod startup_tests {
     use runvil_engine::effect::{Effect, EffectAnswer};
     use runvil_engine::ids::Provenance;
     use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
-    use runvil_types::{BoxFuture, OfflineInferenceBroker, Timestamp};
+    use runvil_types::{BoxFuture, OfflineBroker, Timestamp};
     use serde_json::Value;
 
     use super::*;
@@ -832,7 +832,7 @@ mod startup_tests {
             });
             let setup = RunSetup::new(
                 startup.recorder.clone(),
-                Arc::new(OfflineInferenceBroker),
+                Arc::new(OfflineBroker),
                 Arc::new(NoClock),
             );
             assert!(setup.history.is_none() && setup.live_services.is_none());

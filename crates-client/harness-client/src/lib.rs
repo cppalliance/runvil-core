@@ -1,23 +1,26 @@
 //! Model clients, a Tokio timer and web search resources for a Host.
 //!
-//! Use [`Broker`] for configured direct models and roles. Build it once
-//! from [`BrokerConfig`] and pass the same `Arc` to ordinary and journaled
-//! runs. Both inherit its choices. [`DirectClient`] is for one model or
-//! explicit provider discovery. Both implement
-//! [`runvil_types::InferenceBroker`]. Pass the configured client in an
-//! `Arc` to [`runvil::RunSetup::new`]. Clone the `Arc` to share the same
-//! connection pool and rate limits across runs.
+//! Use [`Broker`] for configured direct models and roles. Build it with
+//! [`Broker::builder`] from strings, configured [`Model`] handles, or both,
+//! and pass the same `Arc` to ordinary and journaled runs. Both inherit its
+//! choices. [`Client`] connects to one endpoint for discovery and model
+//! selection; [`Model`] represents one configured model. Both [`Broker`] and
+//! [`Model`] implement [`runvil_types::InferenceBroker`]. Pass the configured
+//! broker in an `Arc` to [`runvil::RunSetup::new`]. Clone the `Arc` to share
+//! the same connection pool and rate limits across runs.
 //!
 //! ```text
 //! use std::sync::Arc;
-//! use harness_client::{Broker, BrokerConfig, TokioTimer};
+//! use harness_client::{Broker, TokioTimer};
 //! use runvil::RunSetup;
 //! use runvil_types::ModelRole;
 //!
-//! let config = BrokerConfig::new(endpoints)
+//! let broker = Broker::builder()
+//!     .with_endpoints(endpoints)
 //!     .with_model("gemini/gemini-2.5-pro")
-//!     .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash");
-//! let broker = Arc::new(Broker::new(config)?);
+//!     .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash")
+//!     .build()?;
+//! let broker = Arc::new(broker);
 //! let timer = Arc::new(TokioTimer);
 //! let ordinary = RunSetup::new(recorder, broker.clone(), timer.clone());
 //! let recorded = session.setup(broker.clone(), timer);
@@ -31,22 +34,22 @@
 //! ```text
 //! use std::num::NonZeroU32;
 //! use std::sync::Arc;
-//! use harness_client::{DirectClient, TokioTimer};
+//! use harness_client::{Model, TokioTimer};
 //! use runvil::harness::MemoryRecorder;
 //! use runvil::{Harness, Host, Prompt, RunSetup};
 //! use runvil_types::{Error, SecretString};
 //!
 //! async fn run(host: Arc<Host>, prompt: Arc<Prompt>, key: SecretString) -> Result<String, Error> {
-//!     let client = DirectClient::from_slug("anthropic/claude-sonnet-4-5", key)?
+//!     let model = Model::from_slug("anthropic/claude-sonnet-4-5", key)?
 //!         .with_context_window(NonZeroU32::new(32_768).unwrap());
-//!     let client = Arc::new(client);
-//!     let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), client, Arc::new(TokioTimer));
+//!     let model = Arc::new(model);
+//!     let setup = RunSetup::new(Arc::new(MemoryRecorder::new()), model, Arc::new(TokioTimer));
 //!     let report = Harness::new(host, prompt, setup).run().await?;
 //!     report.result
 //! }
 //! ```
 //!
-//! A direct client lists its configured model. For a multi-model broker,
+//! A single [`Model`] lists its configured model. For a multi-model broker,
 //! choose an exact ID with [`runvil::RunSetup::selected_model`].
 //! An explicit `default` in [`runvil::RunSetup::role_models`] takes precedence.
 //!
@@ -84,10 +87,10 @@ use std::time::Duration;
 
 use runvil::harness::{HostResources, Timer};
 pub use runvil_client::{
-    ALL_PROVIDERS, BaseUrl, Broker, BrokerConfig, BrokerPool, DEFAULT_BRAVE_BASE_URL, Dialect,
-    DirectClient, Endpoint, ProviderSpec, RateLimit, SafeSearch, SearchFreshness, SearchRequest,
-    SearchResult, SearchResults, WEB_SEARCH_RESOURCE, WebSearchClient, WebSearchResource,
-    provider_by_name, resolve_model_slug,
+    ALL_PROVIDERS, BaseUrl, Broker, BrokerConfig, BrokerPool, Client, DEFAULT_BRAVE_BASE_URL,
+    Dialect, Endpoint, InferCall, InferInput, Model, ModelChoice, ProviderSpec, RateLimit,
+    SafeSearch, SearchFreshness, SearchRequest, SearchResult, SearchResults, WEB_SEARCH_RESOURCE,
+    WebSearchClient, WebSearchResource, provider_by_name, resolve_model_slug,
 };
 use runvil_types::{BoxFuture, Error};
 use serde_json::Value;

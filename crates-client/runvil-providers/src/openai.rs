@@ -2,8 +2,9 @@
 
 use crate::{Dialect, apply_profile};
 use runvil_types::{
-    BlockContent, Error, InferenceRequest, Message, MessageRole, ModelDescriptor,
-    ThinkingActivation, ThinkingRequest, ThinkingSupport, ToolExecutor, ToolReply, ToolReplyPart,
+    BlockContent, Error, InferenceOptions, Message, MessageRole, ModelDescriptor, ModelId,
+    ThinkingActivation, ThinkingRequest, ThinkingSupport, ToolExecutor, ToolOffer, ToolReply,
+    ToolReplyPart,
 };
 use serde_json::{Value, json};
 
@@ -41,16 +42,19 @@ pub(crate) fn apply_defaults(provider: &str, info: &mut ModelDescriptor) {
 
 pub(crate) fn request(
     provider: &str,
-    req: &InferenceRequest,
+    model_id: &ModelId,
+    messages_in: &[Message],
+    tools: &[ToolOffer],
+    options: &InferenceOptions,
     deployment: Option<&ModelDescriptor>,
 ) -> Result<Value, Error> {
     let mut body = json!({
-        "model":req.model().name(),
+        "model":model_id.name(),
         "stream":true,
         "stream_options":{"include_usage":true}
     });
     let mut messages = Vec::new();
-    for group in req.messages().chunk_by(|a, b| a.role == b.role) {
+    for group in messages_in.chunk_by(|a, b| a.role == b.role) {
         if group[0].role == MessageRole::Tool {
             for block in group.iter().flat_map(|m| &m.blocks) {
                 if let BlockContent::ToolReply(result) = &block.kind {
@@ -62,14 +66,13 @@ pub(crate) fn request(
         }
     }
     body["messages"] = Value::Array(messages);
-    if !req.tools().is_empty() {
-        body["tools"] = req.tools().iter().map(|tool| json!({
+    if !tools.is_empty() {
+        body["tools"] = tools.iter().map(|tool| json!({
             "type":"function",
             "function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}
         })).collect();
         body["tool_choice"] = json!("auto");
     }
-    let options = req.options();
     if let Some(value) = options.temperature {
         body["temperature"] = json!(value);
     }
@@ -86,7 +89,7 @@ pub(crate) fn request(
             body["chat_template_kwargs"] =
                 json!({"enable_thinking": mode == ThinkingRequest::Enabled});
         } else {
-            reasoning(provider, req, deployment, mode, &mut body)?;
+            reasoning(provider, model_id, options, deployment, mode, &mut body)?;
         }
     }
     Ok(body)
@@ -94,17 +97,17 @@ pub(crate) fn request(
 
 fn reasoning(
     provider: &str,
-    req: &InferenceRequest,
+    model_id: &ModelId,
+    options: &InferenceOptions,
     deployment: Option<&ModelDescriptor>,
     mode: ThinkingRequest,
     body: &mut Value,
 ) -> Result<(), Error> {
     use ThinkingRequest::{Adaptive, Disabled, Enabled};
 
-    let options = req.options();
     let enabled = mode != Disabled;
     let toggle = if enabled { "enabled" } else { "disabled" };
-    let model = req.model().name();
+    let model = model_id.name();
     let effort = options.effort.as_ref();
     let wire = switch(provider, model);
     let facts = || {
@@ -112,7 +115,7 @@ fn reasoning(
         let info = if let Some(info) = deployment {
             info
         } else {
-            pinned = ModelDescriptor::new(req.model().clone(), "", None, None);
+            pinned = ModelDescriptor::new(model_id.clone(), "", None, None);
             apply_profile(provider, Dialect::OpenAi, &mut pinned);
             &pinned
         };

@@ -1,38 +1,43 @@
-//! Direct inference client speaking OpenAI, Anthropic Messages, and
-//! Google Gemini dialects.
+//! Provider endpoint client and configured model handles speaking OpenAI,
+//! Anthropic Messages, and Google Gemini dialects.
 //!
-//! [`DirectClient`] applies HTTP limits and pacing to provider wire bytes.
-//! Each dialect validates its own terminal signal before returning a turn.
+//! [`Client`] owns endpoint authentication, HTTP connections, pacing and model
+//! discovery. [`Model`] binds one model identity and its deployment settings
+//! and implements [`InferenceBroker`].
 
 use std::fmt;
+use std::future::IntoFuture;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use reqwest::{Client, RequestBuilder};
+use reqwest::{Client as HttpClient, RequestBuilder};
 use runvil_providers::{
     BaseUrl, Dialect, Endpoint, NativeStream, ProviderSpec, apply_profile, gemini_address,
     provider_by_name, resolve_model_slug,
 };
 use runvil_types::{
     BoxFuture, ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceBroker,
-    InferenceRequest, InferenceResponse, ModelCatalog, ModelDescriptor, ModelId, ModelWorkload,
-    RawProviderExchange, SecretString, StreamBlockKind, StreamEvent, StreamEventSink,
-    ThinkingActivation, ThinkingSupport, classify_http_failure, with_fact,
+    InferenceOptions, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelDescriptor,
+    ModelId, ModelWorkload, RawProviderExchange, SecretString, StreamBlockKind, StreamEvent,
+    StreamEventSink, ThinkingActivation, ThinkingSupport, ToolOffer, classify_http_failure,
+    validate_history, validate_tool_offers, with_fact,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::time;
 
+use crate::broker::resolve_endpoint_model;
 use crate::pacer::{TokenRatePacer, estimate_prompt_tokens};
+use crate::pool::BrokerPool;
 use crate::retry::{
     MAX_MODEL_RETRY_DELAY, MAX_RETRY_BODY_BYTES, classify_model_http_failure, extract_retry_delay,
     is_retryable_model_failure, model_retry_delay,
 };
 use crate::transport::{
-    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT, MAX_ERROR_BODY_CHARS, ModelsListEntry,
-    apply_entry_metadata, from_elapsed, from_reqwest, malformed_detail, normalize_levels,
+    MAX_ERROR_BODY_CHARS, ModelsListEntry, apply_entry_metadata, from_elapsed, from_reqwest,
+    malformed_detail, normalize_levels,
 };
 use crate::wire::stream::{CompletionRequest, read_body_capped, read_completion_stream};
 
@@ -50,7 +55,7 @@ pub(crate) fn local_info(endpoint: &Endpoint, id: ModelId) -> ModelDescriptor {
     info
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ModelLimits {
     pub(crate) context: Option<NonZeroU32>,
     pub(crate) output: Option<NonZeroU32>,
@@ -70,17 +75,34 @@ impl ModelLimits {
             *default = (*default).min(limit);
         }
     }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.context.is_none() && self.output.is_none()
+    }
 }
 
 pub(crate) fn verified_info(
     endpoint: &Endpoint,
     id: &ModelId,
-    mut info: ModelDescriptor,
+    info: ModelDescriptor,
 ) -> Result<ModelDescriptor, Error> {
     if info.id() != id {
         return Err(Error::setup(
             "provider_config",
             "deployment profile must match the selected model",
+        ));
+    }
+    verified_descriptor(endpoint, info)
+}
+
+fn verified_descriptor(
+    endpoint: &Endpoint,
+    mut info: ModelDescriptor,
+) -> Result<ModelDescriptor, Error> {
+    if info.kind().is_some_and(|kind| kind != ModelWorkload::Chat) {
+        return Err(Error::setup(
+            "provider_config",
+            "selected model does not support chat",
         ));
     }
     endpoint.validate_model_info(&info)?;
@@ -90,186 +112,153 @@ pub(crate) fn verified_info(
     Ok(info)
 }
 
-/// An inference client that talks directly to a provider endpoint
-/// (Anthropic, Google Gemini, or any OpenAI-compatible API) and implements
-/// [`InferenceBroker`].
+fn effective_info(base: &Arc<ModelDescriptor>, limits: ModelLimits) -> Arc<ModelDescriptor> {
+    if limits.is_empty() {
+        return Arc::clone(base);
+    }
+    let mut info = (**base).clone();
+    limits.apply(&mut info);
+    Arc::new(info)
+}
+
+/// An HTTP client bound to one provider [`Endpoint`].
+///
+/// Use [`Client::fetch_models`] or [`Client::fetch_route_models`] to list
+/// available deployments without inventing a model name, then call
+/// [`Client::model`] or [`Client::model_from_info`] to build lightweight
+/// [`Model`] handles sharing this client's connections and rate limiter.
 #[derive(Clone)]
-pub struct DirectClient {
-    http: Client,
-    info: Arc<ModelDescriptor>,
+pub struct Client {
+    http: HttpClient,
     endpoint: Endpoint,
-    limits: ModelLimits,
     receive_timeout: Duration,
     max_response_bytes: u64,
     pacer: Arc<TokenRatePacer>,
 }
 
-impl fmt::Debug for DirectClient {
+impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DirectClient")
+        f.debug_struct("Client")
             .field("endpoint", &self.endpoint.id())
-            .field("model", &self.model_id().name())
             .finish_non_exhaustive()
     }
 }
 
-impl DirectClient {
-    /// Builds a direct client from a [`ProviderSpec`], an
-    /// upstream model name, and the provider's API key.
+impl Client {
+    /// Creates a standalone client for `endpoint` using its own HTTP pool and
+    /// rate limiter. To share connections and cooldowns across clients and
+    /// brokers, use [`BrokerPool::client`].
     ///
     /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] if `spec.name` is not a valid
-    /// endpoint ID or `model` is empty or contains control characters.
-    pub fn new(
-        spec: &ProviderSpec,
-        model: impl Into<String>,
-        key: SecretString,
-    ) -> Result<DirectClient, Error> {
-        Self::from_endpoint(
-            Endpoint::from_provider(Arc::new(spec.clone()), Some(key))?,
-            model,
-        )
+    /// Returns [`Error`] if HTTP client initialization fails or the endpoint
+    /// URL cannot be mapped to a quota key.
+    pub fn new(endpoint: Endpoint) -> Result<Self, Error> {
+        BrokerPool::default().client(endpoint)
     }
 
-    /// Builds a direct cloud client from a `<provider>/<model>` slug such as
-    /// `"anthropic/claude-sonnet-4-5"` and the provider's API key.
-    ///
-    /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] if `slug` does not name a built-in
-    /// provider and non-empty upstream model.
-    pub fn from_slug(slug: &str, key: SecretString) -> Result<DirectClient, Error> {
-        let Some((spec, upstream)) = resolve_model_slug(slug) else {
-            return Err(Error::specific(
-                ErrorCode::InvalidValue,
-                format!("unknown direct provider model slug `{slug}`"),
-            ));
-        };
-        Self::from_endpoint(Endpoint::from_provider(spec, Some(key))?, upstream)
-    }
-
-    /// Builds a direct client targeting an explicit `base_url` and
-    /// [`Dialect`], useful for custom compatible endpoints and local mocks.
-    ///
-    /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] for an invalid endpoint ID,
-    /// model name or HTTP(S) API root.
-    pub fn with_endpoint(
-        provider: impl Into<String>,
-        dialect: Dialect,
-        base_url: &str,
-        model: impl Into<String>,
-        key: SecretString,
-    ) -> Result<DirectClient, Error> {
-        let id = provider.into();
-        let base_url = BaseUrl::new(base_url)?;
-        let spec = provider_by_name(&id)
-            .filter(|spec| spec.dialect == dialect)
-            .unwrap_or_else(|| {
-                Arc::new(ProviderSpec {
-                    name: id.clone(),
-                    display_name: id.clone(),
-                    base_url: base_url.clone(),
-                    key_env: String::new(),
-                    dialect,
-                })
-            });
-        Self::from_endpoint(Endpoint::new(id, spec, base_url, Some(key))?, model)
-    }
-
-    /// Selects an upstream model on `endpoint`. Its local [`ModelId`] uses
-    /// the endpoint ID as the server. An endpoint configured without a key
-    /// sends both model listings and chat requests without authentication.
-    ///
-    /// # Errors
-    /// Returns [`ErrorCode::InvalidValue`] if `model` is empty or contains
-    /// control characters.
-    pub fn from_endpoint(endpoint: Endpoint, model: impl Into<String>) -> Result<Self, Error> {
-        let model_id = ModelId::new(endpoint.id(), model)?;
-        let info = local_info(&endpoint, model_id);
-        Ok(Self::with_transport(
-            endpoint,
-            info,
-            Client::new(),
-            Arc::new(TokenRatePacer::new()),
-        ))
-    }
-
-    pub(crate) fn with_transport(
+    pub(crate) fn from_transport(
         endpoint: Endpoint,
-        info: ModelDescriptor,
-        http: Client,
+        http: HttpClient,
         pacer: Arc<TokenRatePacer>,
+        limits: (Duration, u64),
     ) -> Self {
         Self {
             http,
-            info: Arc::new(info),
             endpoint,
-            limits: ModelLimits::default(),
-            receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
-            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            receive_timeout: limits.0,
+            max_response_bytes: limits.1,
             pacer,
         }
     }
 
-    /// Installs a verified deployment snapshot, retaining local token caps.
-    /// Use a matching [`Self::fetch_models`] entry or clone [`Self::model_info`]
-    /// and edit its facts. The snapshot replaces the previous capabilities,
-    /// including disabled controls. On a compatible local server, set
-    /// `info.thinking = Some(ThinkingSupport::Switchable)` and
-    /// `info.controls.verified_template_switch = true` only after checking
-    /// both settings as described in [`Endpoint::validate_model_info`].
-    ///
-    /// # Errors
-    /// Rejects a different model, endpoint or provider and incompatible
-    /// template settings.
-    pub fn with_model_info(mut self, info: ModelDescriptor) -> Result<Self, Error> {
-        let mut info = verified_info(&self.endpoint, self.model_id(), info)?;
-        self.limits.apply(&mut info);
-        self.info = Arc::new(info);
-        Ok(self)
+    fn with_same_transport(&self, endpoint: Endpoint) -> Self {
+        Self {
+            http: self.http.clone(),
+            endpoint,
+            receive_timeout: self.receive_timeout,
+            max_response_bytes: self.max_response_bytes,
+            pacer: Arc::clone(&self.pacer),
+        }
     }
 
-    /// Supplies a verified local window or lowers a known one.
-    #[must_use]
-    pub fn with_context_window(mut self, context_window: NonZeroU32) -> DirectClient {
-        self.limits.context = Some(context_window);
-        self.limits.apply(Arc::make_mut(&mut self.info));
-        self
-    }
-
-    /// Supplies a local generation limit or lowers a known one.
-    #[must_use]
-    pub fn with_max_output(mut self, max_output: NonZeroU32) -> DirectClient {
-        self.limits.output = Some(max_output);
-        self.limits.apply(Arc::make_mut(&mut self.info));
-        self
-    }
-
-    /// Overrides the per-receive timeout and response byte ceiling.
+    /// Overrides the per-receive timeout and response byte ceiling for model
+    /// listings and as the default for new [`Model`] handles created from this
+    /// client.
     #[must_use]
     pub fn with_request_limits(
         mut self,
         receive_timeout: Duration,
         max_response_bytes: NonZeroU64,
-    ) -> DirectClient {
+    ) -> Self {
         self.receive_timeout = receive_timeout;
         self.max_response_bytes = max_response_bytes.get();
         self
     }
 
-    /// Shares `other`'s adaptive rate-limit pacer and HTTP connection pool so
-    /// multiple models or endpoints backed by the same API key coordinate
-    /// cooldowns, probes, and sliding token budgets together.
+    pub(crate) fn request_limits(&self) -> (Duration, u64) {
+        (self.receive_timeout, self.max_response_bytes)
+    }
+
+    /// Shares `other`'s adaptive rate-limit pacer and HTTP connection pool
+    /// while preserving this client's endpoint, credentials and request limits.
     #[must_use]
-    pub fn share_pacer_from(mut self, other: &DirectClient) -> DirectClient {
+    pub fn share_pacer_from(mut self, other: &Client) -> Self {
         self.pacer = Arc::clone(&other.pacer);
         self.http = other.http.clone();
         self
     }
 
+    /// Selects an upstream model on this endpoint using built-in defaults.
+    ///
+    /// `name` is the exact identifier sent to the server, including embedded
+    /// slashes such as `"anthropic/claude-sonnet-4-6"` on OpenRouter.
+    ///
+    /// # Errors
+    /// Returns [`ErrorCode::InvalidValue`] if `name` is blank or contains
+    /// control characters.
+    pub fn model(&self, name: impl Into<String>) -> Result<Model, Error> {
+        let id = ModelId::new(self.endpoint.id(), name)?;
+        let base_info = Arc::new(local_info(&self.endpoint, id));
+        Ok(Model::from_parts(self.clone(), base_info, None))
+    }
+
+    /// Selects a chat model using a verified [`ModelDescriptor`], such as an
+    /// entry returned by [`Self::fetch_models`] or [`Self::fetch_route_models`].
+    ///
+    /// For built-in OpenAI route discovery, an `openai-responses` descriptor
+    /// reuses this client's address, credential, connections and rate limiter
+    /// through [`Endpoint::responses_sibling`].
+    ///
+    /// # Errors
+    /// Rejects non-chat models, mismatched endpoints or providers, and
+    /// incompatible template settings before contacting the server.
+    pub fn model_from_info(&self, info: ModelDescriptor) -> Result<Model, Error> {
+        if info.kind().is_some_and(|kind| kind != ModelWorkload::Chat) {
+            return Err(Error::setup(
+                "provider_config",
+                "selected model does not support chat",
+            ));
+        }
+        let client = if info.id().server() == self.endpoint.id() {
+            self.clone()
+        } else if let Some(sibling) = self.endpoint.responses_sibling()
+            && info.id().server() == sibling.id()
+        {
+            self.with_same_transport(sibling)
+        } else {
+            return Err(Error::setup(
+                "provider_config",
+                "deployment profile must match the endpoint and provider",
+            ));
+        };
+        let verified = verified_descriptor(&client.endpoint, info)?;
+        Ok(Model::from_parts(client, Arc::new(verified), None))
+    }
+
     /// Fetches `/models` and scopes each model ID under this endpoint's ID.
-    /// Reported fields override pinned facts. This does not change the local
-    /// snapshot. Install the matching entry with [`Self::with_model_info`].
+    /// Reported fields override pinned facts. Existing [`Model`] handles keep
+    /// their current descriptors; install an updated entry with
+    /// [`Self::model_from_info`] or [`Model::with_model_info`].
     ///
     /// # Errors
     /// Returns an [`Error`] if the request fails, a page exceeds the configured
@@ -412,18 +401,6 @@ impl DirectClient {
         &self.endpoint
     }
 
-    /// The [`ModelId`] this direct client serves (`<endpoint>/<model>`).
-    #[must_use]
-    pub fn model_id(&self) -> &ModelId {
-        self.info.id()
-    }
-
-    /// The local snapshot used both for discovery-free startup and inference.
-    #[must_use]
-    pub fn model_info(&self) -> &ModelDescriptor {
-        &self.info
-    }
-
     /// The canonical provider slug this client targets.
     #[must_use]
     pub fn provider(&self) -> &str {
@@ -440,26 +417,425 @@ impl DirectClient {
     pub(crate) fn pacer(&self) -> &TokenRatePacer {
         &self.pacer
     }
+}
 
-    async fn send(
-        &self,
-        request: InferenceRequest,
-        on_event: Option<StreamEventSink>,
-    ) -> Result<InferenceResponse, Error> {
-        if request.model() != self.model_id() {
+/// Input accepted by [`Model::infer`]: a single prompt or conversation history.
+#[derive(Debug)]
+pub enum InferInput<'a> {
+    /// A single borrowed user prompt.
+    Text(&'a str),
+    /// A single owned user prompt.
+    OwnedText(String),
+    /// Borrowed conversation history.
+    Messages(&'a [Message]),
+    /// Owned conversation history.
+    OwnedMessages(Vec<Message>),
+}
+
+impl<'a> From<&'a str> for InferInput<'a> {
+    fn from(text: &'a str) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl<'a> From<&'a String> for InferInput<'a> {
+    fn from(text: &'a String) -> Self {
+        Self::Text(text.as_str())
+    }
+}
+
+impl From<String> for InferInput<'_> {
+    fn from(text: String) -> Self {
+        Self::OwnedText(text)
+    }
+}
+
+impl<'a> From<&'a [Message]> for InferInput<'a> {
+    fn from(messages: &'a [Message]) -> Self {
+        Self::Messages(messages)
+    }
+}
+
+impl<'a> From<&'a Vec<Message>> for InferInput<'a> {
+    fn from(messages: &'a Vec<Message>) -> Self {
+        Self::Messages(messages.as_slice())
+    }
+}
+
+impl<'a, const N: usize> From<&'a [Message; N]> for InferInput<'a> {
+    fn from(messages: &'a [Message; N]) -> Self {
+        Self::Messages(messages.as_slice())
+    }
+}
+
+impl<'a> From<&'a Arc<[Message]>> for InferInput<'a> {
+    fn from(messages: &'a Arc<[Message]>) -> Self {
+        Self::Messages(messages.as_ref())
+    }
+}
+
+impl From<Vec<Message>> for InferInput<'_> {
+    fn from(messages: Vec<Message>) -> Self {
+        Self::OwnedMessages(messages)
+    }
+}
+
+/// Pending call returned by [`Model::infer`].
+///
+/// Awaiting it (or calling [`IntoFuture::into_future`]) validates and
+/// serializes the request synchronously before returning an owned `'static`
+/// future, so borrowed messages and tools can be dropped before polling.
+#[must_use = "futures do nothing unless you `.await` or poll them"]
+pub struct InferCall<'a> {
+    model: &'a Model,
+    input: InferInput<'a>,
+    tools: &'a [ToolOffer],
+    options: InferenceOptions,
+    on_event: Option<StreamEventSink>,
+}
+
+impl fmt::Debug for InferCall<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InferCall")
+            .field("model", &self.model.model_id().name())
+            .field("tool_count", &self.tools.len())
+            .field("has_on_event", &self.on_event.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> InferCall<'a> {
+    /// Offers tools for this model turn.
+    pub fn tools(mut self, tools: &'a [ToolOffer]) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// Sets sampling, output and reasoning options for this turn.
+    pub fn options(mut self, options: InferenceOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Delivers live stream previews to `sink` until the turn ends or drops.
+    pub fn on_event(mut self, sink: StreamEventSink) -> Self {
+        self.on_event = Some(sink);
+        self
+    }
+}
+
+impl IntoFuture for InferCall<'_> {
+    type Output = Result<InferenceResponse, Error>;
+    type IntoFuture = BoxFuture<'static, Result<InferenceResponse, Error>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        let prepared = match self.input {
+            InferInput::Text(text) => {
+                let single = Message::user(text);
+                self.model
+                    .prepare_parts(std::slice::from_ref(&single), self.tools, &self.options)
+            }
+            InferInput::OwnedText(text) => {
+                let single = Message::user(text);
+                self.model
+                    .prepare_parts(std::slice::from_ref(&single), self.tools, &self.options)
+            }
+            InferInput::Messages(messages) => {
+                self.model
+                    .prepare_parts(messages, self.tools, &self.options)
+            }
+            InferInput::OwnedMessages(messages) => {
+                self.model
+                    .prepare_parts(&messages, self.tools, &self.options)
+            }
+        };
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => return Box::pin(std::future::ready(Err(error))),
+        };
+        let client = self.model.client.clone();
+        let selector = self.model.selector.clone();
+        let on_event = self.on_event;
+        Box::pin(async move { send_prepared(client, selector, prepared, on_event).await })
+    }
+}
+
+pub(crate) struct PreparedRequest {
+    model_name: String,
+    url: String,
+    request_body: Value,
+    body_bytes: Bytes,
+    est_prompt_tokens: u64,
+}
+
+/// One configured model handle bound to a provider [`Client`].
+///
+/// Clones share HTTP connections, pacing and immutable deployment metadata.
+/// Implements [`InferenceBroker`] for Harness runs and provides
+/// [`Model::infer`] for standalone calls.
+#[derive(Clone)]
+pub struct Model {
+    client: Client,
+    base_info: Arc<ModelDescriptor>,
+    info: Arc<ModelDescriptor>,
+    limits: ModelLimits,
+    selector: Option<Arc<str>>,
+}
+
+impl fmt::Debug for Model {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Model")
+            .field("endpoint", &self.client.endpoint.id())
+            .field("model", &self.model_id().name())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Model {
+    /// Builds a model handle from a [`ProviderSpec`], an upstream model name,
+    /// and the provider's API key.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if `spec.name` is not a valid endpoint ID, `model` is
+    /// blank or contains control characters, or HTTP setup fails.
+    pub fn new(
+        spec: &ProviderSpec,
+        model: impl Into<String>,
+        key: SecretString,
+    ) -> Result<Self, Error> {
+        Self::from_endpoint(
+            Endpoint::from_provider(Arc::new(spec.clone()), Some(key))?,
+            model,
+        )
+    }
+
+    /// Builds a model handle from a `<provider>/<model>` slug such as
+    /// `"anthropic/claude-sonnet-4-6"` and the provider's API key.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if `slug` does not name a built-in provider and
+    /// non-empty upstream model, or HTTP setup fails.
+    pub fn from_slug(slug: &str, key: SecretString) -> Result<Self, Error> {
+        let Some((spec, upstream)) = resolve_model_slug(slug) else {
             return Err(Error::specific(
-                ErrorCode::Unavailable,
-                format!(
-                    "direct client serves `{}/{}`, requested `{}/{}`",
-                    self.model_id().server(),
-                    self.model_id().name(),
-                    request.model().server(),
-                    request.model().name()
-                ),
+                ErrorCode::InvalidValue,
+                format!("unknown direct provider model slug `{slug}`"),
             ));
+        };
+        let model = Self::from_endpoint(Endpoint::from_provider(spec, Some(key))?, upstream)?;
+        Ok(model.with_selector(Some(Arc::from(slug))))
+    }
+
+    /// Builds a model handle targeting an explicit `base_url` and [`Dialect`],
+    /// useful for custom compatible endpoints and local mocks.
+    ///
+    /// # Errors
+    /// Returns [`Error`] for an invalid endpoint ID, model name, HTTP(S) API
+    /// root, or HTTP setup failure.
+    pub fn with_endpoint(
+        provider: impl Into<String>,
+        dialect: Dialect,
+        base_url: &str,
+        model: impl Into<String>,
+        key: SecretString,
+    ) -> Result<Self, Error> {
+        let id = provider.into();
+        let base_url = BaseUrl::new(base_url)?;
+        let spec = provider_by_name(&id)
+            .filter(|spec| spec.dialect == dialect)
+            .unwrap_or_else(|| {
+                Arc::new(ProviderSpec {
+                    name: id.clone(),
+                    display_name: id.clone(),
+                    base_url: base_url.clone(),
+                    key_env: String::new(),
+                    dialect,
+                })
+            });
+        Self::from_endpoint(Endpoint::new(id, spec, base_url, Some(key))?, model)
+    }
+
+    /// Selects an upstream model on `endpoint` using a standalone [`Client`].
+    ///
+    /// # Errors
+    /// Returns [`Error`] if `model` is blank or contains control characters, or
+    /// HTTP setup fails.
+    pub fn from_endpoint(endpoint: Endpoint, model: impl Into<String>) -> Result<Self, Error> {
+        Client::new(endpoint)?.model(model)
+    }
+
+    /// Resolves a user-supplied `<endpoint>/<model>` selector against
+    /// `endpoints` using the same rules as [`crate::Broker::builder`].
+    ///
+    /// # Errors
+    /// Rejects unknown, ambiguous or malformed selectors, missing remote keys,
+    /// and HTTP setup failures.
+    pub fn resolve(endpoints: &[Endpoint], selector: &str) -> Result<Self, Error> {
+        let (endpoint, id) = resolve_endpoint_model(endpoints, selector)?;
+        let client = Client::new(endpoint)?;
+        let base_info = Arc::new(local_info(client.endpoint(), id));
+        Ok(Self::from_parts(
+            client,
+            base_info,
+            Some(Arc::from(selector)),
+        ))
+    }
+
+    pub(crate) fn from_parts(
+        client: Client,
+        base_info: Arc<ModelDescriptor>,
+        selector: Option<Arc<str>>,
+    ) -> Self {
+        let info = Arc::clone(&base_info);
+        Self {
+            client,
+            base_info,
+            info,
+            limits: ModelLimits::default(),
+            selector,
         }
-        let request_body = self.endpoint.encode_request(self.model_info(), request)?;
-        let base_url = self.endpoint.base_url().url();
+    }
+
+    pub(crate) fn with_selector(mut self, selector: Option<Arc<str>>) -> Self {
+        self.selector = selector;
+        self
+    }
+
+    pub(crate) fn selector(&self) -> Option<&Arc<str>> {
+        self.selector.as_ref()
+    }
+
+    pub(crate) fn base_info(&self) -> &Arc<ModelDescriptor> {
+        &self.base_info
+    }
+
+    pub(crate) fn limits(&self) -> ModelLimits {
+        self.limits
+    }
+
+    pub(crate) fn request_limits(&self) -> (Duration, u64) {
+        self.client.request_limits()
+    }
+
+    pub(crate) fn rebind_to_client(
+        client: Client,
+        base_info: Arc<ModelDescriptor>,
+        info: Arc<ModelDescriptor>,
+        limits: ModelLimits,
+        selector: Arc<str>,
+    ) -> Self {
+        Self {
+            client,
+            base_info,
+            info,
+            limits,
+            selector: Some(selector),
+        }
+    }
+
+    /// Starts one model turn from prompt text or conversation history.
+    ///
+    /// Chain `.tools(...)`, `.options(...)` or `.on_event(...)` and `.await`
+    /// the result. To call the [`InferenceBroker`] trait method with an owned
+    /// [`InferenceRequest`] on a concrete `Model`, write
+    /// `InferenceBroker::infer(&model, request, sink)`.
+    pub fn infer<'a>(&'a self, input: impl Into<InferInput<'a>>) -> InferCall<'a> {
+        InferCall {
+            model: self,
+            input: input.into(),
+            tools: &[],
+            options: InferenceOptions::default(),
+            on_event: None,
+        }
+    }
+
+    /// Installs a verified deployment snapshot, retaining local token caps.
+    ///
+    /// # Errors
+    /// Rejects a different model, endpoint or provider, non-chat models, and
+    /// incompatible template settings.
+    pub fn with_model_info(mut self, info: ModelDescriptor) -> Result<Self, Error> {
+        let verified = verified_info(&self.client.endpoint, self.model_id(), info)?;
+        self.base_info = Arc::new(verified);
+        self.info = effective_info(&self.base_info, self.limits);
+        Ok(self)
+    }
+
+    /// Supplies a verified local context window or lowers a known one.
+    #[must_use]
+    pub fn with_context_window(mut self, context_window: NonZeroU32) -> Self {
+        self.limits.context = Some(context_window);
+        self.info = effective_info(&self.base_info, self.limits);
+        self
+    }
+
+    /// Supplies a local generation ceiling or lowers a known one.
+    #[must_use]
+    pub fn with_max_output(mut self, max_output: NonZeroU32) -> Self {
+        self.limits.output = Some(max_output);
+        self.info = effective_info(&self.base_info, self.limits);
+        self
+    }
+
+    /// Overrides the per-receive timeout and response byte ceiling on this
+    /// handle only.
+    #[must_use]
+    pub fn with_request_limits(
+        mut self,
+        receive_timeout: Duration,
+        max_response_bytes: NonZeroU64,
+    ) -> Self {
+        self.client = self
+            .client
+            .with_request_limits(receive_timeout, max_response_bytes);
+        self
+    }
+
+    /// Shares `other`'s adaptive rate-limit pacer and HTTP connection pool
+    /// while preserving this model's endpoint, credentials and limits.
+    #[must_use]
+    pub fn share_pacer_from(mut self, other: &Model) -> Self {
+        self.client = self.client.share_pacer_from(&other.client);
+        self
+    }
+
+    /// The configured route to the provider.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        self.client.endpoint()
+    }
+
+    /// The [`ModelId`] this handle serves (`<endpoint>/<model>`).
+    #[must_use]
+    pub fn model_id(&self) -> &ModelId {
+        self.info.id()
+    }
+
+    /// The effective deployment descriptor used for validation and inference.
+    #[must_use]
+    pub fn model_info(&self) -> &ModelDescriptor {
+        &self.info
+    }
+
+    /// The canonical provider slug this handle targets.
+    #[must_use]
+    pub fn provider(&self) -> &str {
+        self.client.provider()
+    }
+
+    /// The wire dialect this handle speaks.
+    #[must_use]
+    pub fn dialect(&self) -> Dialect {
+        self.client.dialect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pacer(&self) -> &TokenRatePacer {
+        self.client.pacer()
+    }
+
+    fn finish_prepare(&self, request_body: Value) -> Result<PreparedRequest, Error> {
+        let base_url = self.client.endpoint.base_url().url();
         let url = match self.dialect() {
             Dialect::OpenAi => format!("{base_url}/chat/completions"),
             Dialect::OpenAiResponses => format!("{base_url}/responses"),
@@ -474,140 +850,225 @@ impl DirectClient {
             .with_cause(&err)
         })?);
         let est_prompt_tokens = estimate_prompt_tokens(body_bytes.len());
+        Ok(PreparedRequest {
+            model_name: self.model_id().name().to_owned(),
+            url,
+            request_body,
+            body_bytes,
+            est_prompt_tokens,
+        })
+    }
 
-        let timeout = self.receive_timeout;
-        let (mut response, started, mut permit) = {
-            let mut attempt = 0;
-            loop {
-                let mut permit = self.pacer.acquire(est_prompt_tokens).await;
-                let started = Instant::now();
-                let req = self
-                    .with_endpoint_headers(self.http.post(&url))
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(body_bytes.clone());
+    pub(crate) fn prepare_parts(
+        &self,
+        messages: &[Message],
+        tools: &[ToolOffer],
+        options: &InferenceOptions,
+    ) -> Result<PreparedRequest, Error> {
+        validate_history(messages)?;
+        validate_tool_offers(tools)?;
+        let request_body = self.client.endpoint.encode_parts(
+            self.model_info(),
+            self.model_id(),
+            messages,
+            tools,
+            options,
+        )?;
+        self.finish_prepare(request_body)
+    }
 
-                let response = time::timeout(timeout, req.send())
-                    .await
-                    .map_err(from_elapsed)?
-                    .map_err(direct_http_error)?;
+    pub(crate) fn prepare_request(
+        &self,
+        request: InferenceRequest,
+    ) -> Result<PreparedRequest, Error> {
+        if request.model() != self.model_id() {
+            return Err(Error::specific(
+                ErrorCode::Unavailable,
+                format!(
+                    "direct client serves `{}/{}`, requested `{}/{}`",
+                    self.model_id().server(),
+                    self.model_id().name(),
+                    request.model().server(),
+                    request.model().name()
+                ),
+            ));
+        }
+        let request_body = self
+            .client
+            .endpoint
+            .encode_request_shared(&self.info, request)?;
+        self.finish_prepare(request_body)
+    }
 
-                let status = response.status();
-                if status.is_success() {
-                    permit.note_headers_received(response.headers());
-                    break (response, started, permit);
-                }
-                if matches!(status.as_u16(), 401 | 403) {
-                    // A rejection body can echo the credential or private API root.
-                    // The status alone identifies the failure and releases the probe.
-                    let error = classify_http_failure(status.as_u16(), "", "(body omitted)", false);
-                    let error = with_fact(error, ErrorFact::Reason, "provider_rejected_key");
-                    return Err(with_fact(
-                        error,
-                        ErrorFact::Name,
-                        self.endpoint.provider().key_env.clone(),
-                    ));
-                }
+    pub(crate) fn dispatch_prepared(
+        &self,
+        prepared: PreparedRequest,
+        on_event: Option<StreamEventSink>,
+    ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        let client = self.client.clone();
+        let selector = self.selector.clone();
+        Box::pin(async move { send_prepared(client, selector, prepared, on_event).await })
+    }
+}
 
-                let headers = response.headers().clone();
-                let busy = matches!(status.as_u16(), 429 | 503 | 529);
-                if busy && let Some(delay) = extract_retry_delay(&headers, &[]) {
-                    permit.note_retry_after(delay);
-                }
-                let content_length = response.content_length();
-                let mut response = response;
-                let raw_body = read_body_capped(
-                    async move || {
-                        time::timeout(timeout, response.chunk())
-                            .await
-                            .map_err(from_elapsed)?
-                            .map_err(direct_http_error)
-                    },
-                    content_length,
-                    self.max_response_bytes,
-                    "response body",
-                )
-                .await?;
-                let mut error = classify_model_http_failure(
-                    status.as_u16(),
-                    &headers,
-                    &raw_body,
-                    MAX_ERROR_BODY_CHARS,
-                );
-                if self.dialect() == Dialect::OpenAiResponses {
-                    error.message.clone_from(&error.prose);
-                }
-                if is_retryable_model_failure(status.as_u16(), error.code)
-                    && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
-                {
-                    attempt += 1;
-                    permit.release_with_rate_limit(
-                        status.as_u16(),
-                        delay,
-                        &headers,
-                        &raw_body,
-                        est_prompt_tokens,
-                    );
-                    time::sleep(delay).await;
-                    continue;
-                }
-                if busy || matches!(error.code, ErrorCode::RateLimited | ErrorCode::Overloaded) {
-                    let fallback_delay = extract_retry_delay(&headers, &raw_body)
-                        .unwrap_or_else(|| Duration::from_secs(1_u64 << attempt.min(6)))
-                        .min(MAX_MODEL_RETRY_DELAY);
-                    permit.release_with_rate_limit(
-                        status.as_u16(),
-                        fallback_delay,
-                        &headers,
-                        &raw_body,
-                        est_prompt_tokens,
-                    );
-                } else {
-                    permit.release();
-                }
-                return Err(error);
-            }
-        };
+pub(crate) async fn send_prepared(
+    client: Client,
+    selector: Option<Arc<str>>,
+    prepared: PreparedRequest,
+    on_event: Option<StreamEventSink>,
+) -> Result<InferenceResponse, Error> {
+    let PreparedRequest {
+        model_name,
+        url,
+        request_body,
+        body_bytes,
+        est_prompt_tokens,
+    } = prepared;
+    let timeout = client.receive_timeout;
+    let max_response_bytes = client.max_response_bytes;
+    let (mut response, started, mut permit) = {
+        let mut attempt = 0;
+        loop {
+            let mut permit = client.pacer.acquire(est_prompt_tokens).await;
+            let started = Instant::now();
+            let req = client
+                .with_endpoint_headers(client.http.post(&url))
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body_bytes.clone());
 
-        // An accepted stream can already have exposed previews. Read it
-        // outside the retry loop, including when no callback was requested.
-        let next_chunk = async move || {
-            time::timeout(timeout, response.chunk())
+            let response = time::timeout(timeout, req.send())
                 .await
                 .map_err(from_elapsed)?
-                .map_err(direct_http_error)
-        };
-        let emit = move |event| {
-            if let Some(sink) = &on_event {
-                sink(event);
+                .map_err(direct_http_error)?;
+
+            let status = response.status();
+            if status.is_success() {
+                permit.note_headers_received(response.headers());
+                break (response, started, permit);
             }
-        };
-        let reply = match self.dialect() {
-            Dialect::OpenAi => {
-                read_completion_stream(
-                    next_chunk,
-                    CompletionRequest::new(self.provider(), request_body),
-                    self.max_response_bytes,
-                    emit,
-                    started,
-                    Instant::now,
-                )
-                .await?
+            if matches!(status.as_u16(), 401 | 403) {
+                // A rejection body can echo the credential or private API root.
+                // The status alone identifies the failure and releases the probe.
+                let error = classify_http_failure(status.as_u16(), "", "(body omitted)", false);
+                let error = with_fact(error, ErrorFact::Reason, "provider_rejected_key");
+                let error = with_fact(
+                    error,
+                    ErrorFact::Name,
+                    client.endpoint.provider().key_env.clone(),
+                );
+                let error = match selector {
+                    Some(path) => with_fact(error, ErrorFact::Path, path.as_ref()),
+                    None => error,
+                };
+                return Err(error);
             }
-            Dialect::Anthropic | Dialect::Gemini | Dialect::OpenAiResponses => {
-                read_native_stream(
-                    next_chunk,
-                    NativeStream::for_endpoint(&self.endpoint, self.model_id().name())?,
-                    request_body,
-                    self.max_response_bytes,
-                    emit,
-                    started,
-                )
-                .await?
+
+            let headers = response.headers().clone();
+            let busy = matches!(status.as_u16(), 429 | 503 | 529);
+            if busy && let Some(delay) = extract_retry_delay(&headers, &[]) {
+                permit.note_retry_after(delay);
             }
-        };
-        permit.reconcile_completion(&reply);
-        Ok(reply)
-    }
+            let content_length = response.content_length();
+            let mut response = response;
+            let raw_body = read_body_capped(
+                async move || {
+                    time::timeout(timeout, response.chunk())
+                        .await
+                        .map_err(from_elapsed)?
+                        .map_err(direct_http_error)
+                },
+                content_length,
+                max_response_bytes,
+                "response body",
+            )
+            .await?;
+            let mut error = classify_model_http_failure(
+                status.as_u16(),
+                &headers,
+                &raw_body,
+                MAX_ERROR_BODY_CHARS,
+            );
+            if client.dialect() == Dialect::OpenAiResponses {
+                error.message.clone_from(&error.prose);
+            }
+            if is_retryable_model_failure(status.as_u16(), error.code)
+                && let Some(delay) = model_retry_delay(attempt, &headers, &raw_body)
+            {
+                attempt += 1;
+                permit.release_with_rate_limit(
+                    status.as_u16(),
+                    delay,
+                    &headers,
+                    &raw_body,
+                    est_prompt_tokens,
+                );
+                time::sleep(delay).await;
+                continue;
+            }
+            if busy || matches!(error.code, ErrorCode::RateLimited | ErrorCode::Overloaded) {
+                let fallback_delay = extract_retry_delay(&headers, &raw_body)
+                    .unwrap_or_else(|| Duration::from_secs(1_u64 << attempt.min(6)))
+                    .min(MAX_MODEL_RETRY_DELAY);
+                permit.release_with_rate_limit(
+                    status.as_u16(),
+                    fallback_delay,
+                    &headers,
+                    &raw_body,
+                    est_prompt_tokens,
+                );
+            } else {
+                permit.release();
+            }
+            return Err(error);
+        }
+    };
+
+    // An accepted stream can already have exposed previews. Read it
+    // outside the retry loop, including when no callback was requested.
+    let next_chunk = async move || {
+        time::timeout(timeout, response.chunk())
+            .await
+            .map_err(from_elapsed)?
+            .map_err(direct_http_error)
+    };
+    let emit = move |event| {
+        if let Some(sink) = &on_event {
+            sink(event);
+        }
+    };
+    let reply = match client.dialect() {
+        Dialect::OpenAi => {
+            read_completion_stream(
+                next_chunk,
+                CompletionRequest::new(client.provider(), request_body),
+                max_response_bytes,
+                emit,
+                started,
+                Instant::now,
+            )
+            .await?
+        }
+        Dialect::Anthropic | Dialect::Gemini | Dialect::OpenAiResponses => {
+            let decoder = match NativeStream::for_endpoint(&client.endpoint, &model_name) {
+                Ok(decoder) => decoder,
+                Err(err) => {
+                    permit.release();
+                    return Err(err);
+                }
+            };
+            read_native_stream(
+                next_chunk,
+                decoder,
+                request_body,
+                max_response_bytes,
+                emit,
+                started,
+            )
+            .await?
+        }
+    };
+    permit.reconcile_completion(&reply);
+    Ok(reply)
 }
 
 fn direct_http_error(error: reqwest::Error) -> Error {
@@ -1016,7 +1477,7 @@ fn parse_direct_models_body(
     }
 }
 
-impl InferenceBroker for DirectClient {
+impl InferenceBroker for Model {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         let info = self.model_info().clone();
         Box::pin(async move { ModelCatalog::new(vec![info]) })
@@ -1031,8 +1492,10 @@ impl InferenceBroker for DirectClient {
         request: InferenceRequest,
         on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
-        let client = self.clone();
-        Box::pin(async move { client.send(request, on_event).await })
+        match self.prepare_request(request) {
+            Ok(prepared) => self.dispatch_prepared(prepared, on_event),
+            Err(error) => Box::pin(std::future::ready(Err(error))),
+        }
     }
 }
 

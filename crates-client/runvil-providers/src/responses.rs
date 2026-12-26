@@ -4,8 +4,9 @@
 mod tests;
 use crate::{Dialect, Endpoint, apply_profile, replay::MAX_REPLAY_BYTES};
 use runvil_types::{
-    BlockContent, Error, InferenceRequest, Message, MessageRole, ModelDescriptor,
-    ProviderReplayData, ThinkingRequest, ThinkingSupport, ToolExecutor, ToolReply, ToolReplyPart,
+    BlockContent, Error, InferenceOptions, Message, MessageRole, ModelDescriptor, ModelId,
+    ProviderReplayData, ThinkingRequest, ThinkingSupport, ToolExecutor, ToolOffer, ToolReply,
+    ToolReplyPart,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -93,20 +94,22 @@ fn metadata(message: &Message, origin: Option<&Origin>) -> Result<Option<Metadat
 }
 
 pub(crate) fn request(
-    req: &InferenceRequest,
+    model_id: &ModelId,
+    messages: &[Message],
+    tools: &[ToolOffer],
+    options: &InferenceOptions,
     provider: &str,
     info: Option<&ModelDescriptor>,
     origin: Option<&Origin>,
 ) -> Result<Value, Error> {
     let mut input = Vec::new();
-    for message in req.messages() {
+    for message in messages {
         let meta = metadata(message, origin)?;
         append(&mut input, message, meta)?;
     }
-    let mut body = json!({"model":req.model().name(),"input":input,"store":false,"stream":true});
-    if !req.tools().is_empty() {
-        body["tools"] = req
-            .tools()
+    let mut body = json!({"model":model_id.name(),"input":input,"store":false,"stream":true});
+    if !tools.is_empty() {
+        body["tools"] = tools
             .iter()
             .map(|tool| {
                 json!({
@@ -116,7 +119,6 @@ pub(crate) fn request(
             })
             .collect();
     }
-    let options = req.options();
     if let Some(max) = options.max_tokens {
         body["max_output_tokens"] = json!(max);
     }
@@ -132,7 +134,7 @@ pub(crate) fn request(
     let facts = if let Some(f) = info {
         f
     } else {
-        pinned = ModelDescriptor::new(req.model().clone(), "", None, None);
+        pinned = ModelDescriptor::new(model_id.clone(), "", None, None);
         apply_profile(provider, Dialect::OpenAiResponses, &mut pinned);
         &pinned
     };

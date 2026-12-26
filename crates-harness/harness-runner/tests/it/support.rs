@@ -17,8 +17,7 @@ use runvil_engine::{Prompt, PromptFinder, RunSeed};
 use runvil_plugin::{Pack, PackInfo, PackRegistry, ToolContext};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse,
-    ModelCatalog, OfflineInferenceBroker, PackId, StreamEventSink, ToolDescriptor, ToolId,
-    ToolOutput,
+    ModelCatalog, OfflineBroker, PackId, StreamEventSink, ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 
@@ -297,7 +296,7 @@ pub(crate) struct Unused;
 
 impl InferenceBroker for Unused {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        OfflineInferenceBroker.models()
+        OfflineBroker.models()
     }
 
     fn supports_streaming(&self) -> bool {

@@ -3,8 +3,8 @@
 use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
 use percent_encoding::percent_decode_str;
 use runvil_types::{
-    BlockContent, Error, ErrorCode, InferenceRequest, MessageBlock, MessageRole, ThinkingRequest,
-    ToolExecutor, ToolReply, ToolReplyPart, make_schema_error,
+    BlockContent, Error, ErrorCode, InferenceOptions, Message, MessageBlock, MessageRole,
+    ThinkingRequest, ToolExecutor, ToolOffer, ToolReply, ToolReplyPart, make_schema_error,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -31,11 +31,15 @@ impl Entry {
     }
 }
 
-pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
+pub(crate) fn request(
+    messages: &[Message],
+    tools: &[ToolOffer],
+    options: &InferenceOptions,
+) -> Result<Value, Error> {
     let mut system = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     let mut names = HashMap::new();
-    for message in req.messages() {
+    for message in messages {
         let role = match message.role {
             MessageRole::System => {
                 system.push(message.visible_text());
@@ -93,7 +97,6 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
         .into_iter()
         .map(|entry| json!({"role":entry.role,"parts":entry.parts}))
         .collect();
-    let options = req.options();
     if let Some(value) = options.temperature {
         body["generationConfig"]["temperature"] = json!(value);
     }
@@ -122,9 +125,9 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
     if let Some(config) = config {
         body["generationConfig"]["thinkingConfig"] = config;
     }
-    if !req.tools().is_empty() {
-        let mut declarations = Vec::with_capacity(req.tools().len());
-        for tool in req.tools() {
+    if !tools.is_empty() {
+        let mut declarations = Vec::with_capacity(tools.len());
+        for tool in tools {
             let schema = cleaned(&tool.input_schema, &tool.name)?;
             declarations.push(json!({
                 "name":tool.name,"description":tool.description,"parametersJsonSchema":schema

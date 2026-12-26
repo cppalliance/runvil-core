@@ -14,15 +14,14 @@ use runvil::harness::{
 };
 use runvil::{Harness, Host, RunSetup};
 use runvil_types::{
-    ErrorCode, ErrorFact, InferenceBroker, ModelId, OfflineInferenceBroker, SecretString,
-    StreamDelta,
+    ErrorCode, ErrorFact, InferenceBroker, ModelId, OfflineBroker, SecretString, StreamDelta,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 use tokio::time::Instant;
 
 use super::{
-    BaseUrl, DEFAULT_BRAVE_BASE_URL, DirectClient, Endpoint, RateLimit, TokioTimer, WEB_SEARCH,
+    BaseUrl, DEFAULT_BRAVE_BASE_URL, Endpoint, Model, RateLimit, TokioTimer, WEB_SEARCH,
     WebSearchResource, provide_web_search, provider_by_name, web_search_entry,
 };
 use crate::test_support::{openai_body, serve};
@@ -92,7 +91,7 @@ async fn configured_direct_client_serves_two_hosts() {
     )
     .unwrap();
     let client: Arc<dyn InferenceBroker> = Arc::new(
-        DirectClient::from_endpoint(endpoint, MODEL)
+        Model::from_endpoint(endpoint, MODEL)
             .unwrap()
             .with_context_window(NonZeroU32::new(8192).unwrap())
             .with_request_limits(TIMEOUT, BYTE_LIMIT),
@@ -166,7 +165,7 @@ async fn direct_client_lists_the_endpoint_model_with_its_provider_and_limits() {
     )
     .expect("endpoint");
     let context = std::num::NonZeroU32::new(8192).expect("context");
-    let client = DirectClient::from_endpoint(endpoint, "gemini-2.5-pro")
+    let client = Model::from_endpoint(endpoint, "gemini-2.5-pro")
         .expect("client")
         .with_context_window(context);
     let id = client.model_id().clone();
@@ -384,7 +383,7 @@ async fn a_prompts_timed_wait_ends_on_the_stock_timer_of_its_run() {
     let recorder = Arc::new(MemoryRecorder::new());
     let setup = RunSetup::new(
         recorder.clone(),
-        Arc::new(OfflineInferenceBroker),
+        Arc::new(OfflineBroker),
         Arc::new(TokioTimer),
     );
     let start = Instant::now();

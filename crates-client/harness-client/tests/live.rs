@@ -8,14 +8,14 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use harness_client::{BaseUrl, Dialect, DirectClient, Endpoint, ProviderSpec, TokioTimer};
+use harness_client::{BaseUrl, Dialect, Endpoint, Model, ProviderSpec, TokioTimer};
 use runvil::harness::{FindTextPrompt, MemoryRecorder};
 use runvil::{Harness, Host, RunSetup};
 
 /// The name the Host finds the shipped prompt by.
 const HELLO: &str = "hello.md";
 
-async fn run_hello(client: DirectClient) -> Result<String, Box<dyn Error>> {
+async fn run_hello(client: Model) -> Result<String, Box<dyn Error>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../prompts")
         .join(HELLO);
@@ -48,7 +48,7 @@ async fn a_host_runs_hello_directly_against_cheapseek() -> Result<(), Box<dyn Er
         dialect: Dialect::OpenAi,
     };
     let endpoint = Endpoint::from_provider(Arc::new(provider), None)?;
-    let client = DirectClient::from_endpoint(endpoint, "cheapseek")?;
+    let client = Model::from_endpoint(endpoint, "cheapseek")?;
     let text = run_hello(client).await?;
     assert!(!text.trim().is_empty(), "CheapSeek must return text");
     Ok(())

@@ -117,9 +117,10 @@ pub use crate::error::{
     prose_retry_seconds, with_fact,
 };
 pub use crate::future::BoxFuture;
-pub use crate::inference::broker::{InferenceBroker, OfflineInferenceBroker};
+pub use crate::inference::broker::{InferenceBroker, OfflineBroker};
 pub use crate::inference::exchange::{
     InferenceRequest, InferenceResponse, InferenceStopReason, RawProviderExchange, chat_has_tools,
+    validate_history, validate_tool_offers,
 };
 pub use crate::inference::metrics::{
     ClientTimings, InferenceMetrics, LlamaCppMetrics, TokenUsage, VllmMetrics,

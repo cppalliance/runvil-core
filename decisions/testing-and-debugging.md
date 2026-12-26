@@ -54,9 +54,9 @@ Each test is a separate function with a sentence for its name, so that one failu
 
 ### Harness tests write their own scripted brokers and use the stock offline broker and recorder
 
-A Harness test that needs a model's replies implements `runvil_types::InferenceBroker`. A test whose prompt asks no model uses `runvil_types::OfflineInferenceBroker`, the stock broker of a Host that runs prompts without a model ([The Harness and the Host API](harness-and-host.md)). `runvil::harness::MemoryRecorder` stores each run's records in a vector. `harness-runner` keeps the function that drives the effect loop public, so that tests have one entry point to the effect loop.
+A Harness test that needs a model's replies implements `runvil_types::InferenceBroker`. A test whose prompt asks no model uses `runvil_types::OfflineBroker`, the stock broker of a Host that runs prompts without a model ([The Harness and the Host API](harness-and-host.md)). `runvil::harness::MemoryRecorder` stores each run's records in a vector. `harness-runner` keeps the function that drives the effect loop public, so that tests have one entry point to the effect loop.
 
-A public scripted broker would be test API that only the Harness's own tests use, so the Harness leaves it out. `OfflineInferenceBroker` is public because Hosts use it, and the tests use it because it is there.
+A public scripted broker would be test API that only the Harness's own tests use, so the Harness leaves it out. `OfflineBroker` is public because Hosts use it, and the tests use it because it is there.
 
 ## 3. Rules for test code
 

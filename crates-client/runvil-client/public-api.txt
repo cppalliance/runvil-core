@@ -6,6 +6,44 @@ pub use runvil_client::Endpoint
 pub use runvil_client::ProviderSpec
 pub use runvil_client::provider_by_name
 pub use runvil_client::resolve_model_slug
+pub enum runvil_client::InferInput<'a>
+pub runvil_client::InferInput::Messages(&'a [runvil_types::message::Message])
+pub runvil_client::InferInput::OwnedMessages(alloc::vec::Vec<runvil_types::message::Message>)
+pub runvil_client::InferInput::OwnedText(alloc::string::String)
+pub runvil_client::InferInput::Text(&'a str)
+impl core::convert::From<alloc::string::String> for runvil_client::InferInput<'_>
+pub fn runvil_client::InferInput<'_>::from(alloc::string::String) -> Self
+impl core::convert::From<alloc::vec::Vec<runvil_types::message::Message>> for runvil_client::InferInput<'_>
+pub fn runvil_client::InferInput<'_>::from(alloc::vec::Vec<runvil_types::message::Message>) -> Self
+impl<'a, const N: usize> core::convert::From<&'a [runvil_types::message::Message; N]> for runvil_client::InferInput<'a>
+pub fn runvil_client::InferInput<'a>::from(&'a [runvil_types::message::Message; N]) -> Self
+impl<'a> core::convert::From<&'a [runvil_types::message::Message]> for runvil_client::InferInput<'a>
+pub fn runvil_client::InferInput<'a>::from(&'a [runvil_types::message::Message]) -> Self
+impl<'a> core::convert::From<&'a alloc::string::String> for runvil_client::InferInput<'a>
+pub fn runvil_client::InferInput<'a>::from(&'a alloc::string::String) -> Self
+impl<'a> core::convert::From<&'a alloc::sync::Arc<[runvil_types::message::Message]>> for runvil_client::InferInput<'a>
+pub fn runvil_client::InferInput<'a>::from(&'a alloc::sync::Arc<[runvil_types::message::Message]>) -> Self
+impl<'a> core::convert::From<&'a alloc::vec::Vec<runvil_types::message::Message>> for runvil_client::InferInput<'a>
+pub fn runvil_client::InferInput<'a>::from(&'a alloc::vec::Vec<runvil_types::message::Message>) -> Self
+impl<'a> core::convert::From<&'a str> for runvil_client::InferInput<'a>
+pub fn runvil_client::InferInput<'a>::from(&'a str) -> Self
+impl<'a> core::fmt::Debug for runvil_client::InferInput<'a>
+pub fn runvil_client::InferInput<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum runvil_client::ModelChoice
+pub runvil_client::ModelChoice::Model(runvil_client::Model)
+pub runvil_client::ModelChoice::Selector(alloc::string::String)
+impl core::clone::Clone for runvil_client::ModelChoice
+pub fn runvil_client::ModelChoice::clone(&self) -> runvil_client::ModelChoice
+impl core::convert::From<&alloc::string::String> for runvil_client::ModelChoice
+pub fn runvil_client::ModelChoice::from(&alloc::string::String) -> Self
+impl core::convert::From<&str> for runvil_client::ModelChoice
+pub fn runvil_client::ModelChoice::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for runvil_client::ModelChoice
+pub fn runvil_client::ModelChoice::from(alloc::string::String) -> Self
+impl core::convert::From<runvil_client::Model> for runvil_client::ModelChoice
+pub fn runvil_client::ModelChoice::from(runvil_client::Model) -> Self
+impl core::fmt::Debug for runvil_client::ModelChoice
+pub fn runvil_client::ModelChoice::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum runvil_client::SafeSearch
 pub runvil_client::SafeSearch::Moderate
 pub runvil_client::SafeSearch::Off
@@ -60,6 +98,8 @@ impl<'de> serde_core::de::Deserialize<'de> for runvil_client::SearchFreshness
 pub fn runvil_client::SearchFreshness::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct runvil_client::Broker
 impl runvil_client::Broker
+pub fn runvil_client::Broker::builder() -> runvil_client::BrokerConfig
+pub fn runvil_client::Broker::model(&self, &runvil_types::model::catalog::ModelId) -> core::result::Result<runvil_client::Model, runvil_types::error::Error>
 pub fn runvil_client::Broker::new(runvil_client::BrokerConfig) -> core::result::Result<Self, runvil_types::error::Error>
 pub fn runvil_client::Broker::reconfigured(&self, runvil_client::BrokerConfig) -> core::result::Result<Self, runvil_types::error::Error>
 pub fn runvil_client::Broker::routes(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &runvil_types::model::catalog::ModelId, &runvil_providers::endpoint::Endpoint)>
@@ -72,20 +112,26 @@ pub fn runvil_client::Broker::models(&self) -> runvil_types::future::BoxFuture<'
 pub fn runvil_client::Broker::supports_streaming(&self) -> bool
 pub struct runvil_client::BrokerConfig
 impl runvil_client::BrokerConfig
+pub fn runvil_client::BrokerConfig::build(self) -> core::result::Result<runvil_client::Broker, runvil_types::error::Error>
 pub fn runvil_client::BrokerConfig::new(alloc::vec::Vec<runvil_providers::endpoint::Endpoint>) -> Self
 pub fn runvil_client::BrokerConfig::resolve_model(&self, &str) -> core::result::Result<(runvil_providers::endpoint::Endpoint, runvil_types::model::catalog::ModelId), runvil_types::error::Error>
 pub fn runvil_client::BrokerConfig::selector_parts(&str) -> core::option::Option<(&str, &str)>
 pub fn runvil_client::BrokerConfig::with_context_window(self, runvil_types::model::catalog::ModelId, core::num::nonzero::NonZeroU32) -> Self
+pub fn runvil_client::BrokerConfig::with_endpoints(self, alloc::vec::Vec<runvil_providers::endpoint::Endpoint>) -> Self
 pub fn runvil_client::BrokerConfig::with_max_output(self, runvil_types::model::catalog::ModelId, core::num::nonzero::NonZeroU32) -> Self
-pub fn runvil_client::BrokerConfig::with_model(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_client::BrokerConfig::with_model(self, impl core::convert::Into<runvil_client::ModelChoice>) -> Self
 pub fn runvil_client::BrokerConfig::with_model_info(self, runvil_types::model::catalog::ModelDescriptor) -> Self
 pub fn runvil_client::BrokerConfig::with_request_limits(self, core::time::Duration, core::num::nonzero::NonZeroU64) -> Self
-pub fn runvil_client::BrokerConfig::with_role(self, runvil_types::model::selection::ModelRole, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn runvil_client::BrokerConfig::with_role(self, runvil_types::model::selection::ModelRole, impl core::convert::Into<runvil_client::ModelChoice>) -> Self
 impl core::clone::Clone for runvil_client::BrokerConfig
 pub fn runvil_client::BrokerConfig::clone(&self) -> runvil_client::BrokerConfig
+impl core::default::Default for runvil_client::BrokerConfig
+pub fn runvil_client::BrokerConfig::default() -> runvil_client::BrokerConfig
 impl core::fmt::Debug for runvil_client::BrokerConfig
 pub fn runvil_client::BrokerConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct runvil_client::BrokerPool
+impl runvil_client::BrokerPool
+pub fn runvil_client::BrokerPool::client(&self, runvil_providers::endpoint::Endpoint) -> core::result::Result<runvil_client::Client, runvil_types::error::Error>
 impl runvil_client::BrokerPool
 pub fn runvil_client::BrokerPool::prepare(&self, runvil_client::BrokerConfig, core::option::Option<&alloc::sync::Arc<runvil_client::Broker>>) -> core::result::Result<alloc::sync::Arc<runvil_client::Broker>, runvil_types::error::Error>
 impl core::clone::Clone for runvil_client::BrokerPool
@@ -94,32 +140,61 @@ impl core::default::Default for runvil_client::BrokerPool
 pub fn runvil_client::BrokerPool::default() -> runvil_client::BrokerPool
 impl core::fmt::Debug for runvil_client::BrokerPool
 pub fn runvil_client::BrokerPool::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct runvil_client::DirectClient
-impl runvil_client::DirectClient
-pub fn runvil_client::DirectClient::dialect(&self) -> runvil_providers::catalog::Dialect
-pub fn runvil_client::DirectClient::endpoint(&self) -> &runvil_providers::endpoint::Endpoint
-pub async fn runvil_client::DirectClient::fetch_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::model::catalog::ModelDescriptor>, runvil_types::error::Error>
-pub async fn runvil_client::DirectClient::fetch_route_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::model::catalog::ModelDescriptor>, runvil_types::error::Error>
-pub fn runvil_client::DirectClient::from_endpoint(runvil_providers::endpoint::Endpoint, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::error::Error>
-pub fn runvil_client::DirectClient::from_slug(&str, runvil_types::secret::SecretString) -> core::result::Result<runvil_client::DirectClient, runvil_types::error::Error>
-pub fn runvil_client::DirectClient::model_id(&self) -> &runvil_types::model::catalog::ModelId
-pub fn runvil_client::DirectClient::model_info(&self) -> &runvil_types::model::catalog::ModelDescriptor
-pub fn runvil_client::DirectClient::new(&runvil_providers::catalog::ProviderSpec, impl core::convert::Into<alloc::string::String>, runvil_types::secret::SecretString) -> core::result::Result<runvil_client::DirectClient, runvil_types::error::Error>
-pub fn runvil_client::DirectClient::provider(&self) -> &str
-pub fn runvil_client::DirectClient::share_pacer_from(self, &runvil_client::DirectClient) -> runvil_client::DirectClient
-pub fn runvil_client::DirectClient::with_context_window(self, core::num::nonzero::NonZeroU32) -> runvil_client::DirectClient
-pub fn runvil_client::DirectClient::with_endpoint(impl core::convert::Into<alloc::string::String>, runvil_providers::catalog::Dialect, &str, impl core::convert::Into<alloc::string::String>, runvil_types::secret::SecretString) -> core::result::Result<runvil_client::DirectClient, runvil_types::error::Error>
-pub fn runvil_client::DirectClient::with_max_output(self, core::num::nonzero::NonZeroU32) -> runvil_client::DirectClient
-pub fn runvil_client::DirectClient::with_model_info(self, runvil_types::model::catalog::ModelDescriptor) -> core::result::Result<Self, runvil_types::error::Error>
-pub fn runvil_client::DirectClient::with_request_limits(self, core::time::Duration, core::num::nonzero::NonZeroU64) -> runvil_client::DirectClient
-impl core::clone::Clone for runvil_client::DirectClient
-pub fn runvil_client::DirectClient::clone(&self) -> runvil_client::DirectClient
-impl core::fmt::Debug for runvil_client::DirectClient
-pub fn runvil_client::DirectClient::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl runvil_types::inference::broker::InferenceBroker for runvil_client::DirectClient
-pub fn runvil_client::DirectClient::infer(&self, runvil_types::inference::exchange::InferenceRequest, core::option::Option<runvil_types::inference::stream::StreamEventSink>) -> runvil_types::future::BoxFuture<'static, core::result::Result<runvil_types::inference::exchange::InferenceResponse, runvil_types::error::Error>>
-pub fn runvil_client::DirectClient::models(&self) -> runvil_types::future::BoxFuture<'static, core::result::Result<runvil_types::model::catalog::ModelCatalog, runvil_types::error::Error>>
-pub fn runvil_client::DirectClient::supports_streaming(&self) -> bool
+pub struct runvil_client::Client
+impl runvil_client::Client
+pub fn runvil_client::Client::dialect(&self) -> runvil_providers::catalog::Dialect
+pub fn runvil_client::Client::endpoint(&self) -> &runvil_providers::endpoint::Endpoint
+pub async fn runvil_client::Client::fetch_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::model::catalog::ModelDescriptor>, runvil_types::error::Error>
+pub async fn runvil_client::Client::fetch_route_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::model::catalog::ModelDescriptor>, runvil_types::error::Error>
+pub fn runvil_client::Client::model(&self, impl core::convert::Into<alloc::string::String>) -> core::result::Result<runvil_client::Model, runvil_types::error::Error>
+pub fn runvil_client::Client::model_from_info(&self, runvil_types::model::catalog::ModelDescriptor) -> core::result::Result<runvil_client::Model, runvil_types::error::Error>
+pub fn runvil_client::Client::new(runvil_providers::endpoint::Endpoint) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Client::provider(&self) -> &str
+pub fn runvil_client::Client::share_pacer_from(self, &runvil_client::Client) -> Self
+pub fn runvil_client::Client::with_request_limits(self, core::time::Duration, core::num::nonzero::NonZeroU64) -> Self
+impl core::clone::Clone for runvil_client::Client
+pub fn runvil_client::Client::clone(&self) -> runvil_client::Client
+impl core::fmt::Debug for runvil_client::Client
+pub fn runvil_client::Client::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct runvil_client::InferCall<'a>
+impl<'a> runvil_client::InferCall<'a>
+pub fn runvil_client::InferCall<'a>::on_event(self, runvil_types::inference::stream::StreamEventSink) -> Self
+pub fn runvil_client::InferCall<'a>::options(self, runvil_types::inference::options::InferenceOptions) -> Self
+pub fn runvil_client::InferCall<'a>::tools(self, &'a [runvil_types::tool::protocol::ToolOffer]) -> Self
+impl core::fmt::Debug for runvil_client::InferCall<'_>
+pub fn runvil_client::InferCall<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::future::into_future::IntoFuture for runvil_client::InferCall<'_>
+pub type runvil_client::InferCall<'_>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<runvil_types::inference::exchange::InferenceResponse, runvil_types::error::Error>> + core::marker::Send)>>
+pub type runvil_client::InferCall<'_>::Output = core::result::Result<runvil_types::inference::exchange::InferenceResponse, runvil_types::error::Error>
+pub fn runvil_client::InferCall<'_>::into_future(self) -> Self::IntoFuture
+pub struct runvil_client::Model
+impl runvil_client::Model
+pub fn runvil_client::Model::dialect(&self) -> runvil_providers::catalog::Dialect
+pub fn runvil_client::Model::endpoint(&self) -> &runvil_providers::endpoint::Endpoint
+pub fn runvil_client::Model::from_endpoint(runvil_providers::endpoint::Endpoint, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Model::from_slug(&str, runvil_types::secret::SecretString) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Model::infer<'a>(&'a self, impl core::convert::Into<runvil_client::InferInput<'a>>) -> runvil_client::InferCall<'a>
+pub fn runvil_client::Model::model_id(&self) -> &runvil_types::model::catalog::ModelId
+pub fn runvil_client::Model::model_info(&self) -> &runvil_types::model::catalog::ModelDescriptor
+pub fn runvil_client::Model::new(&runvil_providers::catalog::ProviderSpec, impl core::convert::Into<alloc::string::String>, runvil_types::secret::SecretString) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Model::provider(&self) -> &str
+pub fn runvil_client::Model::resolve(&[runvil_providers::endpoint::Endpoint], &str) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Model::share_pacer_from(self, &runvil_client::Model) -> Self
+pub fn runvil_client::Model::with_context_window(self, core::num::nonzero::NonZeroU32) -> Self
+pub fn runvil_client::Model::with_endpoint(impl core::convert::Into<alloc::string::String>, runvil_providers::catalog::Dialect, &str, impl core::convert::Into<alloc::string::String>, runvil_types::secret::SecretString) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Model::with_max_output(self, core::num::nonzero::NonZeroU32) -> Self
+pub fn runvil_client::Model::with_model_info(self, runvil_types::model::catalog::ModelDescriptor) -> core::result::Result<Self, runvil_types::error::Error>
+pub fn runvil_client::Model::with_request_limits(self, core::time::Duration, core::num::nonzero::NonZeroU64) -> Self
+impl core::clone::Clone for runvil_client::Model
+pub fn runvil_client::Model::clone(&self) -> runvil_client::Model
+impl core::convert::From<runvil_client::Model> for runvil_client::ModelChoice
+pub fn runvil_client::ModelChoice::from(runvil_client::Model) -> Self
+impl core::fmt::Debug for runvil_client::Model
+pub fn runvil_client::Model::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl runvil_types::inference::broker::InferenceBroker for runvil_client::Model
+pub fn runvil_client::Model::infer(&self, runvil_types::inference::exchange::InferenceRequest, core::option::Option<runvil_types::inference::stream::StreamEventSink>) -> runvil_types::future::BoxFuture<'static, core::result::Result<runvil_types::inference::exchange::InferenceResponse, runvil_types::error::Error>>
+pub fn runvil_client::Model::models(&self) -> runvil_types::future::BoxFuture<'static, core::result::Result<runvil_types::model::catalog::ModelCatalog, runvil_types::error::Error>>
+pub fn runvil_client::Model::supports_streaming(&self) -> bool
 pub struct runvil_client::RateLimit
 impl runvil_client::RateLimit
 pub fn runvil_client::RateLimit::every(core::time::Duration) -> core::result::Result<runvil_client::RateLimit, runvil_types::error::Error>

@@ -1314,12 +1314,14 @@ pub(crate) struct TokenRatePacer {
 impl TokenRatePacer {
     /// Creates an uninitialized pacer with empty windows, cold-start probe
     /// gating enabled, and [`DEFAULT_MIN_GAP`] (`1s`) inter-request spacing.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::with_min_gap(DEFAULT_MIN_GAP)
     }
 
     /// Creates an uninitialized pacer with a custom minimum inter-request launch gap.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn with_min_gap(min_gap: Duration) -> Self {
         Self {

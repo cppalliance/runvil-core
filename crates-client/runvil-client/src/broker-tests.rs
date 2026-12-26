@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
 use axum::routing::post;
 use runvil_types::{
     InferenceOptions, ModelControls, SecretString, ThinkingRequest, ThinkingSupport,
@@ -9,8 +10,8 @@ use runvil_types::{
 use serde_json::json;
 
 use super::*;
-use crate::provider_by_name;
 use crate::transport::tests::spawn_mock;
+use crate::{Client, provider_by_name};
 
 fn endpoint(id: &str, url: &str, key: Option<&str>) -> Endpoint {
     let mut provider = (*provider_by_name("openai").unwrap()).clone();
@@ -352,4 +353,175 @@ async fn delayed_rejection_preserves_the_configured_timeout_and_original_selecto
     assert_eq!(error.facts[&ErrorFact::Name], "OPENAI_API_KEY");
     assert_eq!(error.facts[&ErrorFact::Path], "OFFICE/team/model");
     assert!(!format!("{error:?} {broker:?}").contains("secret-echo"));
+}
+
+#[tokio::test]
+async fn broker_builder_combines_models_and_strings_and_reuses_effective_defaults() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(
+        String,
+        String,
+        serde_json::Value,
+    )>::new()));
+    let root = spawn_mock(Router::new().route(
+        "/{route}/chat/completions",
+        post({
+            let seen = Arc::clone(&seen);
+            move |axum::extract::Path(route): axum::extract::Path<String>,
+                  headers: HeaderMap,
+                  axum::Json(body): axum::Json<serde_json::Value>| async move {
+                if route == "deny" {
+                    return (StatusCode::FORBIDDEN, "nope").into_response();
+                }
+                seen.lock().unwrap().push((
+                    route,
+                    headers["authorization"].to_str().unwrap().into(),
+                    body["model"].clone(),
+                ));
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                    .into_response()
+            }
+        }),
+    ))
+    .await;
+
+    let ep_a = endpoint("a", &format!("{root}/a"), Some("key-a"));
+    let ep_b = endpoint("b", &format!("{root}/b"), Some("key-b"));
+    let ep_deny = endpoint("deny", &format!("{root}/deny"), Some("key-deny"));
+
+    let pro = Client::new(ep_a.clone())
+        .unwrap()
+        .model("pro")
+        .unwrap()
+        .with_context_window(NonZeroU32::new(32_768).unwrap())
+        .with_request_limits(Duration::from_secs(90), NonZeroU64::new(2048).unwrap());
+    let fast_id = ModelId::new("b", "flash").unwrap();
+    let pool = BrokerPool::default();
+
+    // Mixed builder: configured Model + string selector.
+    let broker = pool
+        .prepare(
+            Broker::builder()
+                .with_endpoints(vec![ep_b.clone()])
+                .with_model(pro.clone())
+                .with_role(ModelRole::Fast, "b/flash"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        broker.model(pro.model_id()).unwrap().model_info().context(),
+        NonZeroU32::new(32_768)
+    );
+    assert_eq!(
+        broker.model(pro.model_id()).unwrap().request_limits(),
+        (Duration::from_secs(90), 2048)
+    );
+    let unknown = ModelId::new("c", "missing").unwrap();
+    assert_eq!(
+        broker.model(&unknown).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+
+    // Identical configured Model may share a route across model and role.
+    let shared = Broker::builder()
+        .with_model(pro.clone())
+        .with_role(ModelRole::Strong, pro.clone())
+        .build()
+        .unwrap();
+    assert_eq!(shared.routes().count(), 1);
+
+    // Conflicting configurations for the same ModelId are rejected.
+    let conflicting = pro
+        .clone()
+        .with_context_window(NonZeroU32::new(8192).unwrap());
+    assert!(
+        Broker::builder()
+            .with_model(pro.clone())
+            .with_role(ModelRole::Strong, conflicting)
+            .build()
+            .is_err()
+    );
+
+    // Standalone keyless remote Model is rejected by Broker::builder.
+    let keyless_remote =
+        Model::from_endpoint(endpoint("remote", "https://example.org/v1", None), "m").unwrap();
+    let err = Broker::builder()
+        .with_model(keyless_remote)
+        .build()
+        .unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "provider_auth");
+
+    // Retrieved model sends the exact same payload and shares credentials.
+    let retrieved_pro = broker.model(pro.model_id()).unwrap();
+    let retrieved_fast = broker.model(&fast_id).unwrap();
+    assert_eq!(
+        retrieved_pro.infer("hi").await.unwrap().visible_text(),
+        "ok"
+    );
+    assert_eq!(
+        retrieved_fast.infer("hi").await.unwrap().visible_text(),
+        "ok"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("a".into(), "Bearer key-a".into(), json!("pro")),
+            ("b".into(), "Bearer key-b".into(), json!("flash")),
+        ]
+    );
+
+    // Retrieved model preserves original selector on HTTP 403.
+    let deny_broker = Broker::builder()
+        .with_endpoints(vec![ep_deny])
+        .with_model("DENY/model")
+        .build()
+        .unwrap();
+    let deny_model = deny_broker
+        .model(&ModelId::new("deny", "model").unwrap())
+        .unwrap();
+    let deny_err = deny_model.infer("hi").await.unwrap_err();
+    assert_eq!(deny_err.facts[&ErrorFact::Reason], "provider_rejected_key");
+    assert_eq!(deny_err.facts[&ErrorFact::Path], "DENY/model");
+
+    // Same selector for model and Default role with a custom profile shares one route.
+    let profile = ModelDescriptor::new(
+        fast_id.clone(),
+        "picked",
+        NonZeroU32::new(32_768),
+        ThinkingSupport::Never,
+    );
+    let picked = Broker::builder()
+        .with_endpoints(vec![ep_b.clone()])
+        .with_model("b/flash")
+        .with_role(ModelRole::Default, "b/flash")
+        .with_model_info(profile)
+        .build()
+        .unwrap();
+    assert_eq!(picked.routes().count(), 1);
+    assert_eq!(
+        picked.model(&fast_id).unwrap().model_info().context(),
+        NonZeroU32::new(32_768)
+    );
+
+    // Omitted limits reuse broker prepared with explicit 120s / 16 MiB defaults.
+    let omitted = pool
+        .prepare(
+            Broker::builder()
+                .with_endpoints(vec![ep_b.clone()])
+                .with_model("b/flash"),
+            None,
+        )
+        .unwrap();
+    let explicit_defaults = pool
+        .prepare(
+            Broker::builder()
+                .with_endpoints(vec![ep_b])
+                .with_model("b/flash")
+                .with_request_limits(
+                    Duration::from_secs(120),
+                    NonZeroU64::new(16 * 1024 * 1024).unwrap(),
+                ),
+            Some(&omitted),
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&omitted, &explicit_defaults));
 }

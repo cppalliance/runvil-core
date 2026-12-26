@@ -18,7 +18,7 @@ use runvil_plugin_sys::{
     RV_RUN_BEGIN, RV_RUN_END, RvCall, RvCx, RvFunctionInfo, RvLoadArgs, RvLua, RvMethod,
     RvPackInfo, RvPackOpenArgs, RvPluginInfo, RvStatus, RvStr, RvUserdataType, RvValue,
 };
-use runvil_types::OfflineInferenceBroker;
+use runvil_types::OfflineBroker;
 
 static UD_DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -299,7 +299,7 @@ return tostring(native_kit.double(21)) .. ':' .. tostring(native_kit.box(10)) ..
     let prompt = host.parse("prompt.md").expect("prompt parses");
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineInferenceBroker),
+        Arc::new(OfflineBroker),
         Arc::new(TokioTimer),
     );
     let report = Harness::new(Arc::clone(&host), prompt, setup)

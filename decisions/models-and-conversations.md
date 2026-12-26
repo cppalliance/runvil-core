@@ -30,7 +30,7 @@ The requirement belongs to the role even when several roles share one model. Thi
 
 ### The Harness resolves the role map once or restores it from history
 
-For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog. A `DirectClient` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `Broker` lists the models selected for the run and its roles. The server is part of the ID, so two endpoints can serve the same model name.
+For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog. A `Model` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `Broker` lists the models selected for the run and its roles. The server is part of the ID, so two endpoints can serve the same model name.
 
 The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins. Otherwise the Harness uses `RunSetup::selected_model`, falling back to the first listed model only when the Host omitted both choices. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`. The Engine receives the resolved map and ordered `ModelCatalog`, so a prompt can route roles to distinct models and inspect `models.available()`.
 
@@ -246,9 +246,9 @@ After a compaction the loop sends the round again and leaves the round count as 
 
 ### A configured client is the broker
 
-For one model, the Host builds `DirectClient::from_endpoint(endpoint, model)?` with the upstream model name. For multiple models or roles it builds a `Broker` from `BrokerConfig`. The Host configures request limits before putting the client in an `Arc` and passes a clone to each `RunSetup::new` or `Session::setup`.
+For one model, the Host builds `Client::new(endpoint)?.model(model)?` or `Model::resolve(&endpoints, selector)?`. For multiple models or roles it builds a `Broker` with `Broker::builder()` from selector strings, configured `Model` handles, or both, and can retrieve a configured handle with `broker.model(&id)?`. The Host configures request limits before putting the client or broker in an `Arc` and passes a clone to each `RunSetup::new` or `Session::setup`.
 
-Import `InferenceBroker`, `OfflineInferenceBroker` and the shared request and reply types directly from `runvil_types`. `DirectClient` and `Broker` implement the trait in `runvil-client`, and `harness-client` re-exports them for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
+Import `InferenceBroker`, `OfflineBroker` and the shared request and reply types directly from `runvil_types`. `Model` and `Broker` implement the trait in `runvil-client`, and `harness-client` re-exports them for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
 
 ### A direct model's capabilities describe its deployment
 
@@ -288,7 +288,7 @@ The Anthropic and Gemini stream readers charge a partial UTF-8 character to the 
 
 ### The receive timeout restarts with each chunk, and the client owns the request limits
 
-By default `DirectClient` waits at most 120 seconds for the response headers and then for each next chunk, and accepts at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The Host can set both limits with `with_request_limits(receive_timeout, max_response_bytes)`. The client uses these limits for model discovery as well as inference.
+By default `Client` and `Model` wait at most 120 seconds for the response headers and then for each next chunk, and accept at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The Host can set both limits with `with_request_limits(receive_timeout, max_response_bytes)`. `Client` uses its limits for model discovery and as defaults for new `Model` handles; overrides on a `Model` affect only that handle.
 
 The timeout restarts with each chunk because a cap of 120 seconds on the whole reply would end a long thinking turn.
 
@@ -312,7 +312,7 @@ Lua has these kinds because a single kind, `internal`, would cover unrelated con
 
 ### The endpoint supplies credentials for discovery and inference
 
-`DirectClient` uses the endpoint's `SecretString` for both model discovery and inference. It sends a bearer token for Chat Completions, `x-api-key` for Anthropic and `x-goog-api-key` for Gemini. A keyless endpoint sends requests without authentication. The client redacts the key in debug output.
+`Client` uses the endpoint's `SecretString` for both model discovery and inference. It sends a bearer token for Chat Completions, `x-api-key` for Anthropic and `x-goog-api-key` for Gemini. A keyless endpoint sends requests without authentication. The client redacts the key in debug output.
 
 The Host can offer Brave Search to trusted Plugins through `provide_web_search` independently of the selected model ([The Harness and the Host API](harness-and-host.md)).
 

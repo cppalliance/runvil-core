@@ -1315,8 +1315,8 @@ mod tests {
     use runvil::{Harness, Host, RunControl, RunSeed, RunSetup};
     use runvil_types::{
         BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, ModelCatalog,
-        ModelDescriptor, ModelId, OfflineInferenceBroker, StreamEventSink, ThinkingSupport,
-        Timestamp, ToolCaller, ToolId, ToolOutput,
+        ModelDescriptor, ModelId, OfflineBroker, StreamEventSink, ThinkingSupport, Timestamp,
+        ToolCaller, ToolId, ToolOutput,
     };
     use serde_json::{Value, json};
     use tokio::sync::Notify;
@@ -2090,7 +2090,7 @@ return models.infer('hello')
             prompt,
             RunSetup::new(
                 Arc::new(MemoryRecorder::new()),
-                Arc::new(OfflineInferenceBroker),
+                Arc::new(OfflineBroker),
                 Arc::new(StubTimer),
             ),
         )

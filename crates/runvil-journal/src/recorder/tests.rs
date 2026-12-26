@@ -6,7 +6,7 @@ use std::time::Duration;
 use runvil::event::Event;
 use runvil::harness::{FindTextPrompt, Record, RecordKind, RunId, RunMeta, Timer};
 use runvil::{Harness, Host, RunSeed, RunSetup};
-use runvil_types::{BoxFuture, Error, ErrorCode, OfflineInferenceBroker, Timestamp};
+use runvil_types::{BoxFuture, Error, ErrorCode, OfflineBroker, Timestamp};
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -34,7 +34,7 @@ fn launch() -> Launch {
 }
 
 fn setup(session: &Session) -> RunSetup {
-    session.setup(Arc::new(OfflineInferenceBroker), Arc::new(Clock))
+    session.setup(Arc::new(OfflineBroker), Arc::new(Clock))
 }
 
 fn harness(setup: RunSetup) -> Harness {

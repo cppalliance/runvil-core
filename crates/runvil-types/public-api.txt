@@ -652,6 +652,7 @@ pub fn runvil_types::InferenceRequest::options(&self) -> &runvil_types::Inferenc
 pub fn runvil_types::InferenceRequest::prompt(runvil_types::ModelId, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn runvil_types::InferenceRequest::requested_options(&self) -> &runvil_types::InferenceOptions
 pub fn runvil_types::InferenceRequest::resolve_for(self, &runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_types::InferenceRequest::resolve_for_shared(self, &alloc::sync::Arc<runvil_types::ModelDescriptor>) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_types::InferenceRequest::tools(&self) -> &[runvil_types::ToolOffer]
 pub fn runvil_types::InferenceRequest::with_messages(self, alloc::vec::Vec<runvil_types::Message>) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_types::InferenceRequest::with_model(self, runvil_types::ModelId) -> core::result::Result<Self, runvil_types::Error>
@@ -999,14 +1000,14 @@ impl core::default::Default for runvil_types::ModelSelection
 pub fn runvil_types::ModelSelection::default() -> runvil_types::ModelSelection
 impl core::fmt::Debug for runvil_types::ModelSelection
 pub fn runvil_types::ModelSelection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct runvil_types::OfflineInferenceBroker
-impl core::fmt::Debug for runvil_types::OfflineInferenceBroker
-pub fn runvil_types::OfflineInferenceBroker::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl runvil_types::InferenceBroker for runvil_types::OfflineInferenceBroker
-pub fn runvil_types::OfflineInferenceBroker::infer(&self, runvil_types::InferenceRequest, core::option::Option<runvil_types::StreamEventSink>) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>>
-pub fn runvil_types::OfflineInferenceBroker::model_selection(&self) -> runvil_types::ModelSelection
-pub fn runvil_types::OfflineInferenceBroker::models(&self) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>>
-pub fn runvil_types::OfflineInferenceBroker::supports_streaming(&self) -> bool
+pub struct runvil_types::OfflineBroker
+impl core::fmt::Debug for runvil_types::OfflineBroker
+pub fn runvil_types::OfflineBroker::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl runvil_types::InferenceBroker for runvil_types::OfflineBroker
+pub fn runvil_types::OfflineBroker::infer(&self, runvil_types::InferenceRequest, core::option::Option<runvil_types::StreamEventSink>) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>>
+pub fn runvil_types::OfflineBroker::model_selection(&self) -> runvil_types::ModelSelection
+pub fn runvil_types::OfflineBroker::models(&self) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>>
+pub fn runvil_types::OfflineBroker::supports_streaming(&self) -> bool
 #[non_exhaustive] pub struct runvil_types::PackId(_)
 impl runvil_types::PackId
 pub fn runvil_types::PackId::as_str(&self) -> &str
@@ -1426,11 +1427,11 @@ pub fn runvil_types::InferenceBroker::infer(&self, runvil_types::InferenceReques
 pub fn runvil_types::InferenceBroker::model_selection(&self) -> runvil_types::ModelSelection
 pub fn runvil_types::InferenceBroker::models(&self) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>>
 pub fn runvil_types::InferenceBroker::supports_streaming(&self) -> bool
-impl runvil_types::InferenceBroker for runvil_types::OfflineInferenceBroker
-pub fn runvil_types::OfflineInferenceBroker::infer(&self, runvil_types::InferenceRequest, core::option::Option<runvil_types::StreamEventSink>) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>>
-pub fn runvil_types::OfflineInferenceBroker::model_selection(&self) -> runvil_types::ModelSelection
-pub fn runvil_types::OfflineInferenceBroker::models(&self) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>>
-pub fn runvil_types::OfflineInferenceBroker::supports_streaming(&self) -> bool
+impl runvil_types::InferenceBroker for runvil_types::OfflineBroker
+pub fn runvil_types::OfflineBroker::infer(&self, runvil_types::InferenceRequest, core::option::Option<runvil_types::StreamEventSink>) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>>
+pub fn runvil_types::OfflineBroker::model_selection(&self) -> runvil_types::ModelSelection
+pub fn runvil_types::OfflineBroker::models(&self) -> runvil_types::BoxFuture<'static, core::result::Result<runvil_types::ModelCatalog, runvil_types::Error>>
+pub fn runvil_types::OfflineBroker::supports_streaming(&self) -> bool
 pub fn runvil_types::chat_has_tools<T>(&[runvil_types::Message], &[T]) -> bool
 pub fn runvil_types::classify_http_failure(u16, &str, &str, bool) -> runvil_types::Error
 pub fn runvil_types::coordinates(&runvil_types::SourceSpan) -> alloc::string::String
@@ -1447,7 +1448,9 @@ pub fn runvil_types::make_schema_error(&'static str, alloc::string::String, &str
 pub fn runvil_types::phrase(runvil_types::ErrorCode) -> &'static str
 pub fn runvil_types::place(runvil_types::Error, &str, core::option::Option<core::num::nonzero::NonZeroU32>) -> runvil_types::Error
 pub fn runvil_types::prose_retry_seconds(&str) -> core::option::Option<f64>
+pub fn runvil_types::validate_history(&[runvil_types::Message]) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::validate_name_segment(&str) -> core::result::Result<(), &'static str>
+pub fn runvil_types::validate_tool_offers(&[runvil_types::ToolOffer]) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::validate_tool_schema(&str, &serde_json::value::Value) -> core::result::Result<(), runvil_types::Error>
 pub fn runvil_types::with_fact(runvil_types::Error, runvil_types::ErrorFact, impl core::convert::Into<serde_json::value::Value>) -> runvil_types::Error
 pub type runvil_types::BoxFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = T> + core::marker::Send + 'a)>>

@@ -1,22 +1,24 @@
 //! Shared HTTP connections and per-credential pacing for direct inference.
 
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use reqwest::Client;
+use reqwest::Client as HttpClient;
 use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::pacer::PacerRegistry;
-use crate::{DirectClient, Endpoint};
-use runvil_types::{Error, ModelDescriptor};
+use crate::transport::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT};
+use crate::{Client, Endpoint};
+use runvil_types::{Error, ErrorCode};
 
-/// Shared connections and rate limits for independently configured brokers.
+/// Shared connections and rate limits for independently configured clients and brokers.
 ///
-/// Keep one pool across runs to preserve cooldowns even when the last broker
-/// using a credential has been dropped. Clones share the same pool. Creating
-/// the pool is cheap: the first configured route initializes HTTP. Each
-/// broker supplies its own credentials and request limits.
+/// Keep one pool across runs to preserve cooldowns even when the last client or
+/// broker using a credential has been dropped. Clones share the same pool.
+/// Creating the pool is cheap: the first client initializes HTTP. Each endpoint
+/// supplies its own credentials and request limits.
 ///
 /// The pool trims idle quota records on use. Active clients and unexpired
 /// windows stay available even when many other credentials are in use.
@@ -34,7 +36,7 @@ impl fmt::Debug for BrokerPool {
 #[derive(Default)]
 struct Pool {
     // reqwest already pools by destination. Authentication is per request.
-    http: OnceLock<Client>,
+    http: Mutex<Option<HttpClient>>,
     pacers: PacerRegistry<Quota>,
 }
 
@@ -77,22 +79,57 @@ impl BrokerPool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    #[cfg(test)]
-    fn client(&self, endpoint: Endpoint, model: &str) -> Result<DirectClient, Error> {
-        let id = runvil_types::ModelId::new(endpoint.id(), model)?;
-        let info = crate::direct::local_info(&endpoint, id);
-        self.client_for(endpoint, info)
+    pub(crate) fn http_client(&self) -> Result<HttpClient, Error> {
+        let mut slot = self
+            .inner
+            .http
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(http) = slot.as_ref() {
+            return Ok(http.clone());
+        }
+        let http = HttpClient::builder()
+            .tls_backend_rustls()
+            .build()
+            .map_err(|err| {
+                Error::specific(ErrorCode::Transport, "failed to initialize HTTP client")
+                    .with_cause(&err)
+            })?;
+        *slot = Some(http.clone());
+        Ok(http)
     }
 
-    pub(crate) fn client_for(
+    #[cfg(test)]
+    pub(crate) fn has_http(&self) -> bool {
+        self.inner
+            .http
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Creates a [`Client`] for `endpoint` sharing this pool's HTTP
+    /// connections and per-credential rate limits.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the endpoint URL cannot be mapped to a quota key
+    /// or HTTP client initialization fails.
+    pub fn client(&self, endpoint: Endpoint) -> Result<Client, Error> {
+        self.route_client(
+            endpoint,
+            (DEFAULT_RECEIVE_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES),
+        )
+    }
+
+    pub(crate) fn route_client(
         &self,
         endpoint: Endpoint,
-        info: ModelDescriptor,
-    ) -> Result<DirectClient, Error> {
+        limits: (Duration, u64),
+    ) -> Result<Client, Error> {
         let quota = Quota::for_endpoint(&endpoint)?;
-        let http = self.inner.http.get_or_init(Client::new).clone();
+        let http = self.http_client()?;
         let pacer = self.inner.pacers.get(quota);
-        Ok(DirectClient::with_transport(endpoint, info, http, pacer))
+        Ok(Client::from_transport(endpoint, http, pacer, limits))
     }
 }
 

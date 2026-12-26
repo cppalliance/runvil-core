@@ -2,8 +2,8 @@
 
 use crate::translate::{CACHE_CHECKPOINT_MIN_BYTES, inline_data};
 use runvil_types::{
-    BlockContent, Error, InferenceRequest, MessageBlock, MessageRole, ModelDescriptor,
-    ThinkingRequest, ToolExecutor, ToolReply, ToolReplyPart,
+    BlockContent, Error, InferenceOptions, Message, MessageBlock, MessageRole, ModelDescriptor,
+    ModelId, ThinkingRequest, ToolExecutor, ToolOffer, ToolReply, ToolReplyPart,
 };
 use serde_json::{Value, json};
 use std::num::NonZeroU32;
@@ -21,10 +21,15 @@ pub(crate) fn default_max_tokens(info: &ModelDescriptor) -> NonZeroU32 {
         .map_or(default, |limit| default.min(limit))
 }
 
-pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
+pub(crate) fn request(
+    model_id: &ModelId,
+    messages_in: &[Message],
+    tools: &[ToolOffer],
+    options: &InferenceOptions,
+) -> Result<Value, Error> {
     let mut system = Vec::new();
     let mut turns: Vec<(&str, Vec<Value>)> = Vec::new();
-    for message in req.messages() {
+    for message in messages_in {
         let role = match message.role {
             MessageRole::System => {
                 system.push(message.visible_text());
@@ -49,9 +54,8 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
         .map(|(role, blocks)| json!({"role":role,"content":blocks}))
         .collect();
     stamp_message_cache_checkpoints(&mut messages);
-    let options = req.options();
     let max = options.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS).get();
-    let mut body = json!({"model":req.model().name(),"max_tokens":max,"stream":true});
+    let mut body = json!({"model":model_id.name(),"max_tokens":max,"stream":true});
     body["messages"] = Value::Array(messages);
     if !system.is_empty() {
         let text = system.join("\n\n");
@@ -61,9 +65,8 @@ pub(crate) fn request(req: &InferenceRequest) -> Result<Value, Error> {
             Value::String(text)
         };
     }
-    if !req.tools().is_empty() {
-        body["tools"] = req
-            .tools()
+    if !tools.is_empty() {
+        body["tools"] = tools
             .iter()
             .map(|tool| {
                 json!({

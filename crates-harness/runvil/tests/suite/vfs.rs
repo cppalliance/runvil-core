@@ -15,7 +15,7 @@ use runvil::vfs::{
     MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsOp, VfsOutcome, VfsPath, VfsRef,
 };
 use runvil_types::{
-    BoxFuture, Error, ErrorCode, OfflineInferenceBroker, PackId, ToolDescriptor, ToolId, ToolOutput,
+    BoxFuture, Error, ErrorCode, OfflineBroker, PackId, ToolDescriptor, ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 
@@ -202,7 +202,7 @@ async fn a_hosts_edit_of_a_file_the_run_read_applies_while_the_run_waits_on_its_
     let recorder = Arc::new(MemoryRecorder::new());
     let setup = RunSetup::new(
         recorder.clone(),
-        Arc::new(OfflineInferenceBroker),
+        Arc::new(OfflineBroker),
         Arc::new(TokioTimer),
     )
     .vfs(vfs.clone())
@@ -253,7 +253,7 @@ async fn a_hosts_policy_and_watcher_never_see_a_store_operation() {
     let (vfs, seen) = watched(Shut);
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineInferenceBroker),
+        Arc::new(OfflineBroker),
         Arc::new(TokioTimer),
     )
     .vfs(vfs.clone());

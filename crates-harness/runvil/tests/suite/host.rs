@@ -11,7 +11,7 @@ use std::sync::mpsc::{Sender, channel};
 use harness_client::TokioTimer;
 use runvil::harness::{MemoryRecorder, RecordKind};
 use runvil::{Harness, RunSetup};
-use runvil_types::{ModelId, OfflineInferenceBroker, StreamDelta};
+use runvil_types::{ModelId, OfflineBroker, StreamDelta};
 
 use crate::support::{Started, SuiteBroker, launch};
 
@@ -95,7 +95,7 @@ async fn tasks_receive_returns_the_message_the_host_sends_byte_for_byte() {
     let typed = "Hello, desk.\r\n\"quoted\" 🦀";
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineInferenceBroker),
+        Arc::new(OfflineBroker),
         Arc::new(TokioTimer),
     )
     .has_user(true);
@@ -131,7 +131,7 @@ async fn a_run_canceled_before_it_begins_is_recorded_as_canceled_before_it_start
         PATIENT,
         RunSetup::new(
             recorder.clone(),
-            Arc::new(OfflineInferenceBroker),
+            Arc::new(OfflineBroker),
             Arc::new(TokioTimer),
         ),
     );

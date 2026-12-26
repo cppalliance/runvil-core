@@ -21,7 +21,7 @@ let ordinary = RunSetup::new(recorder, broker.clone(), timer.clone());
 let recorded = session.setup(broker.clone(), timer);
 ```
 
-Pro answers by default even though Flash sorts first. `Broker` validates just the selected routes and lists them locally. Use `DirectClient::fetch_models` for live discovery. For stored roles, `keys.resolve_for_run(true)?` also returns role selectors and invalid endpoint IDs. Check the selected IDs before binding those roles.
+Pro answers by default even though Flash sorts first. `Broker` validates just the selected routes and lists them locally. Use `Client::fetch_models` for live discovery. For stored roles, `keys.resolve_for_run(true)?` also returns role selectors and invalid endpoint IDs. Check the selected IDs before binding those roles.
 
 The broker supplies each role's actual model profile. To describe a particular deployment, use `BrokerConfig::with_model_info(info)`, `with_context_window(id, limit)` or `with_max_output(id, limit)` before preparation. See [deployment facts](../../docs/inference.md#supply-deployment-facts) for local models. A prompt can derive a one-call handle with `models.get("strong", {effort = "highest"})`. The Harness uses the same resolved controls through the tool loop, and a journal saves both the requested and effective settings.
 
@@ -31,14 +31,14 @@ HTTP 401 and 403 set the error reason to `provider_rejected_key`, with the key v
 
 ## Configure a single model
 
-For a direct connection, give `DirectClient::from_endpoint` an `Endpoint` and the upstream model name. The endpoint supplies the routing ID, provider, API root and optional key. For a built-in provider at its usual address, `DirectClient::from_slug("provider/model", key)?` takes a provider slug and a `runvil_types::SecretString`.
+For a single model, give `Model::from_endpoint` an `Endpoint` and the upstream model name. The endpoint supplies the routing ID, provider, API root and optional key. For a built-in provider at its usual address, `Model::from_slug("provider/model", key)?` takes a provider slug and a `runvil_types::SecretString`.
 
 ```rust
 use std::sync::Arc;
-use harness_client::{DirectClient, TokioTimer};
+use harness_client::{Model, TokioTimer};
 use runvil::RunSetup;
 
-let client = DirectClient::from_endpoint(endpoint, model)?
+let client = Model::from_endpoint(endpoint, model)?
     .with_request_limits(receive_timeout, max_response_bytes);
 let broker = Arc::new(client);
 let setup = RunSetup::new(recorder, broker.clone(), Arc::new(TokioTimer));
@@ -50,7 +50,7 @@ The direct client lists one model, `broker.model_id()` in the example. For a bro
 
 ## Test direct inference
 
-The required `live` job runs [hello.md](../../prompts/hello.md) through the Harness and a keyless `DirectClient`. [CheapSeek](https://github.com/cppalliance/cheapseek) serves OpenAI-compatible Chat Completions on loopback. To repeat the test, start CheapSeek, set `CHEAPSEEK_BASE_URL` to the API root it prints (including `/v1`), and run:
+The required `live` job runs [hello.md](../../prompts/hello.md) through the Harness and a keyless `Model`. [CheapSeek](https://github.com/cppalliance/cheapseek) serves OpenAI-compatible Chat Completions on loopback. To repeat the test, start CheapSeek, set `CHEAPSEEK_BASE_URL` to the API root it prints (including `/v1`), and run:
 
 ```sh
 cargo nextest run --locked -p harness-client --test live --run-ignored only --no-tests fail -E 'test(=a_host_runs_hello_directly_against_cheapseek)'

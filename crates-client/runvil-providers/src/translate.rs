@@ -3,11 +3,14 @@
 use crate::sse::{SseEvent, SseReader};
 use crate::{Dialect, Endpoint, anthropic, gemini, openai, replay};
 use crate::{responses, responses_reply};
+use std::sync::Arc;
+
 use runvil_types::{
-    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceRequest,
-    InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole, ModelDescriptor,
-    StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, ThinkingRequest, TokenUsage,
-    classify_http_failure, escape_controls, is_active_effort_name, with_fact,
+    BlockContent, Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceOptions,
+    InferenceRequest, InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole,
+    ModelDescriptor, ModelId, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent,
+    ThinkingRequest, TokenUsage, ToolOffer, chat_has_tools, classify_http_failure, escape_controls,
+    is_active_effort_name, with_fact,
 };
 use serde_json::Value;
 
@@ -45,10 +48,7 @@ impl Endpoint {
         // Callers can supply a raw snapshot without a Messages output cap.
         // Resolve budgets and shared input limits against the cap we will send.
         let mut bounded;
-        let info = if self.dialect() == Dialect::Anthropic
-            && request.options().max_tokens.is_none()
-            && info.controls.default_max_tokens != Some(anthropic::default_max_tokens(info))
-        {
+        let info = if self.needs_anthropic_default(info, request.options()) {
             bounded = info.clone();
             self.apply_transport_defaults(&mut bounded);
             &bounded
@@ -56,13 +56,104 @@ impl Endpoint {
             info
         };
         let request = request.resolve_for(info)?;
-        encode(
+        encode_parts(
             &self.provider().name,
             self.dialect(),
-            &request,
+            request.model(),
+            request.messages(),
+            request.tools(),
+            request.options(),
             Some(info),
             Some(self),
         )
+    }
+
+    /// Like [`Self::encode_request`], reusing `info` via [`Arc::clone`] when
+    /// freezing an unresolved request.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::encode_request`].
+    pub fn encode_request_shared(
+        &self,
+        info: &Arc<ModelDescriptor>,
+        request: InferenceRequest,
+    ) -> Result<Value, Error> {
+        self.validate_model_info(info)?;
+        let bounded_arc;
+        let info = if self.needs_anthropic_default(info, request.options()) {
+            let mut bounded = (**info).clone();
+            self.apply_transport_defaults(&mut bounded);
+            bounded_arc = Arc::new(bounded);
+            &bounded_arc
+        } else {
+            info
+        };
+        let request = request.resolve_for_shared(info)?;
+        encode_parts(
+            &self.provider().name,
+            self.dialect(),
+            request.model(),
+            request.messages(),
+            request.tools(),
+            request.options(),
+            Some(info.as_ref()),
+            Some(self),
+        )
+    }
+
+    /// Resolves options and encodes borrowed request parts for this deployment
+    /// without constructing an owned [`InferenceRequest`].
+    ///
+    /// Callers validate `messages` and `tools` beforehand (for example with
+    /// [`runvil_types::validate_history`] and [`runvil_types::validate_tool_offers`]).
+    ///
+    /// # Errors
+    /// Rejects inconsistent profiles, mismatched models, unsupported options,
+    /// and unrepresentable history or replay payloads.
+    pub fn encode_parts(
+        &self,
+        info: &ModelDescriptor,
+        model_id: &ModelId,
+        messages: &[Message],
+        tools: &[ToolOffer],
+        options: &InferenceOptions,
+    ) -> Result<Value, Error> {
+        self.validate_model_info(info)?;
+        if model_id != info.id() {
+            return Err(Error::setup(
+                "requirement_conflict",
+                format!(
+                    "{}/{}: selected deployment or its capabilities changed; start a new selection",
+                    model_id.server(),
+                    model_id.name()
+                ),
+            ));
+        }
+        let mut bounded;
+        let info = if self.needs_anthropic_default(info, options) {
+            bounded = info.clone();
+            self.apply_transport_defaults(&mut bounded);
+            &bounded
+        } else {
+            info
+        };
+        let effective = options.resolve_for(info, chat_has_tools(messages, tools))?;
+        encode_parts(
+            &self.provider().name,
+            self.dialect(),
+            model_id,
+            messages,
+            tools,
+            &effective,
+            Some(info),
+            Some(self),
+        )
+    }
+
+    fn needs_anthropic_default(&self, info: &ModelDescriptor, options: &InferenceOptions) -> bool {
+        self.dialect() == Dialect::Anthropic
+            && options.max_tokens.is_none()
+            && info.controls.default_max_tokens != Some(anthropic::default_max_tokens(info))
     }
 }
 
@@ -127,7 +218,28 @@ fn encode(
     deployment: Option<&ModelDescriptor>,
     endpoint: Option<&Endpoint>,
 ) -> Result<Value, Error> {
-    let options = request.options();
+    encode_parts(
+        provider,
+        dialect,
+        request.model(),
+        request.messages(),
+        request.tools(),
+        request.options(),
+        deployment,
+        endpoint,
+    )
+}
+
+fn encode_parts(
+    provider: &str,
+    dialect: Dialect,
+    model_id: &ModelId,
+    messages: &[Message],
+    tools: &[ToolOffer],
+    options: &InferenceOptions,
+    deployment: Option<&ModelDescriptor>,
+    endpoint: Option<&Endpoint>,
+) -> Result<Value, Error> {
     if options
         .effort
         .as_ref()
@@ -147,7 +259,7 @@ fn encode(
         ));
     }
     if dialect != Dialect::OpenAiResponses {
-        for item in request.messages() {
+        for item in messages {
             if item.replay.is_some() {
                 return Err(Error::invalid_request("unsupported message replay format"));
             }
@@ -157,11 +269,16 @@ fn encode(
         }
     }
     match dialect {
-        Dialect::Anthropic => anthropic::request(request),
-        Dialect::Gemini => gemini::request(request),
-        Dialect::OpenAi => openai::request(provider, request, deployment),
+        Dialect::Anthropic => anthropic::request(model_id, messages, tools, options),
+        Dialect::Gemini => gemini::request(messages, tools, options),
+        Dialect::OpenAi => {
+            openai::request(provider, model_id, messages, tools, options, deployment)
+        }
         Dialect::OpenAiResponses => responses::request(
-            request,
+            model_id,
+            messages,
+            tools,
+            options,
             provider,
             deployment,
             endpoint.map(responses::Origin::new).as_ref(),

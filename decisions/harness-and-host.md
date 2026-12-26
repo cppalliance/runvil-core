@@ -40,13 +40,13 @@ Hugging Face Hub supplies downloadable assets. The Host receives the Hub root an
 
 ### A Host can pass a configured client directly to the Harness
 
-`harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool` and `DirectClient` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `BrokerConfig`. Pass `Arc::new(Broker::new(config)?)` to each setup by cloning the `Arc`. A Host can also use `DirectClient` for one model.
+`harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool`, `Client`, `InferCall`, `InferInput`, `Model` and `ModelChoice` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `Broker::builder()`. Pass `Arc::new(broker)` to each setup by cloning the `Arc`. A Host can also use `Model` for one model.
 
 The direct broker resolves each selector to an exact endpoint and upstream model. It rejects two deployments with the same model identity because a round could not distinguish them. It lists the configured models locally. The Host requests live discovery separately.
 
 `Broker::reconfigured` prepares a replacement for later runs while active runs keep the original credentials and roles. A Host with independent selections can create a `BrokerPool` first. The pool shares HTTP connections by destination and pacing by service, port and credential. Cooldowns and rolling usage windows survive the last client for that credential, so a new run respects the same limits. The application serializes refresh from reading credentials through publishing the replacement so that a delayed read cannot undo a rotation. A failed refresh fails that request.
 
-Import `InferenceBroker`, `ModelSelection` and `OfflineInferenceBroker` from `runvil_types`. The shared trait lets the Harness accept either client or a Host's own broker while keeping HTTP and the choice of runtime with the Host.
+Import `InferenceBroker`, `ModelSelection` and `OfflineBroker` from `runvil_types`. The shared trait lets the Harness accept either client or a Host's own broker while keeping HTTP and the choice of runtime with the Host.
 
 ### The Harness's async code uses `futures-util`, and any executor can poll a run
 
@@ -104,7 +104,7 @@ The Harness calls `prepare_render` before each live render with only the Packs o
 
 The default of `args` is `{}`, which is what a caller sends when it leaves every argument out. A Host that leaves the field alone therefore starts a valid run of every prompt whose arguments are all optional.
 
-A Host that runs prompts without a model passes `Arc::new(OfflineInferenceBroker)`. When history supplies the catalog and roles, `RunSetup::restored` accepts either a ready broker or deferred services. The timer remains available because a run can reach live work after replay.
+A Host that runs prompts without a model passes `Arc::new(OfflineBroker)`. When history supplies the catalog and roles, `RunSetup::restored` accepts either a ready broker or deferred services. The timer remains available because a run can reach live work after replay.
 
 ### A journal session uses the ordinary Harness
 
@@ -234,9 +234,9 @@ Once history permits live work and binds the round's exact `ModelId`, the Harnes
 
 Lookup and inference belong to the same cancelable round. The Harness checks cancellation again when lookup returns. Even if the resolver cancels and returns a broker in the same poll, the Harness answers `Dropped` and skips inference. Otherwise a failed lookup answers the round with the error. A ready broker bypasses lookup.
 
-### `OfflineInferenceBroker` is the stock broker of a Host that runs prompts without a model
+### `OfflineBroker` is the stock broker of a Host that runs prompts without a model
 
-`runvil_types::OfflineInferenceBroker` returns an empty catalog from `models()` and fails every `infer` call with the code `Unavailable`. The Harness passes the Engine an empty role map by default. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). A run that selects any `ModelId` ends with `RequirementsUnmet`, because the list lacks the selection.
+`runvil_types::OfflineBroker` returns an empty catalog from `models()` and fails every `infer` call with the code `Unavailable`. The Harness passes the Engine an empty role map by default. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). A run that selects any `ModelId` ends with `RequirementsUnmet`, because the list lacks the selection.
 
 The Harness exports the broker because Hosts run prompts without a model: a tool that runs a prompt whose Lua does all the work, and a Host waiting for the user to configure a provider. Each would otherwise write the same broker and import the chat vocabulary of a round to do it. The Host still passes the broker to `RunSetup::new`, so a run without a model is a choice that the Host's code states.
 

@@ -54,9 +54,9 @@ pub trait InferenceBroker: Send + Sync {
 /// without sending previews. The futures returned by [`Self::models`] and
 /// [`Self::infer`] are ready the first time you poll them.
 #[derive(Debug)]
-pub struct OfflineInferenceBroker;
+pub struct OfflineBroker;
 
-impl InferenceBroker for OfflineInferenceBroker {
+impl InferenceBroker for OfflineBroker {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         Box::pin(async { Ok(ModelCatalog::empty()) })
     }
@@ -92,15 +92,14 @@ mod tests {
 
     #[test]
     fn the_offline_broker_inherits_the_empty_selection() {
-        let selection: crate::ModelSelection = OfflineInferenceBroker.model_selection();
+        let selection: crate::ModelSelection = OfflineBroker.model_selection();
         assert!(selection.selected_model.is_none());
         assert!(selection.role_models.is_empty());
     }
 
     #[test]
     fn the_offline_broker_lists_an_empty_catalog_at_the_first_poll() {
-        let catalog =
-            poll_ready(OfflineInferenceBroker.models()).expect("an empty list is not a failure");
+        let catalog = poll_ready(OfflineBroker.models()).expect("an empty list is not a failure");
         assert!(catalog.models().is_empty(), "{catalog:?}");
     }
 
@@ -110,7 +109,7 @@ mod tests {
             ModelId::new("test", "m").expect("a literal model name is valid"),
             "hi",
         );
-        let error = poll_ready(OfflineInferenceBroker.infer(request, None))
+        let error = poll_ready(OfflineBroker.infer(request, None))
             .expect_err("the offline broker refuses every round");
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert_eq!(error.prose, crate::error::phrase(ErrorCode::Unavailable));
@@ -118,6 +117,6 @@ mod tests {
 
     #[test]
     fn the_offline_broker_says_it_does_not_stream() {
-        assert!(!OfflineInferenceBroker.supports_streaming());
+        assert!(!OfflineBroker.supports_streaming());
     }
 }

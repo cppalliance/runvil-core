@@ -61,7 +61,7 @@ pub use runvil_engine::engine_help;
 pub mod harness {
     //! Services and records a Host uses to run a prompt. A Host supplies
     //! a timer, recorder, and broker. For prompts that run without a model,
-    //! use [`runvil_types::OfflineInferenceBroker`].
+    //! use [`runvil_types::OfflineBroker`].
     //!
     //! The recorder receives every effect, answer, and event, each stop
     //! the loop acts on, and the final result. [`MemoryRecorder`] keeps

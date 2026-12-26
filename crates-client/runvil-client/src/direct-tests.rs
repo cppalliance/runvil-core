@@ -11,9 +11,10 @@ use runvil_types::{ErrorFact, InferenceOptions, Message, StreamDelta, ThinkingRe
 
 use super::*;
 use crate::Endpoint;
+use crate::transport::DEFAULT_MAX_RESPONSE_BYTES;
 use crate::transport::tests::spawn_mock;
 
-fn prompt(client: &DirectClient, text: &str) -> InferenceRequest {
+fn prompt(client: &Model, text: &str) -> InferenceRequest {
     InferenceRequest::prompt(client.model_id().clone(), text)
 }
 
@@ -35,7 +36,7 @@ async fn provider_not_endpoint_id_or_model_name_selects_the_output_field() {
     });
     for (id, spec, native) in [("office", provider, true), ("openai", compatible, false)] {
         let endpoint = Endpoint::new(id, spec, url.clone(), None).unwrap();
-        let client = DirectClient::from_endpoint(endpoint, "gpt-5.4-mini").unwrap();
+        let client = Model::from_endpoint(endpoint, "gpt-5.4-mini").unwrap();
         let options = InferenceOptions::default().with_max_tokens(NonZeroU32::new(8192).unwrap());
         let request = if native {
             prompt(&client, "hi").with_options(options.with_effort("highest"))
@@ -43,7 +44,9 @@ async fn provider_not_endpoint_id_or_model_name_selects_the_output_field() {
             assert_eq!(client.model_info().thinking(), None);
             prompt(&client, "hi").with_options(options)
         };
-        let response = client.infer(request, None).await.unwrap();
+        let response = InferenceBroker::infer(&client, request, None)
+            .await
+            .unwrap();
         let sent = rx.try_recv().unwrap();
         assert_eq!(response.raw().unwrap().request(), &sent);
         assert_eq!(sent["model"], "gpt-5.4-mini");
@@ -69,7 +72,7 @@ async fn reject_unknown_unsupported_and_changed_profiles_before_even_probing() {
         StatusCode::BAD_REQUEST
     }))
     .await;
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "custom",
         Dialect::OpenAi,
         &root,
@@ -79,7 +82,9 @@ async fn reject_unknown_unsupported_and_changed_profiles_before_even_probing() {
     .unwrap();
     let selection =
         prompt(&client, "hi").with_options(InferenceOptions::default().with_effort("highest"));
-    let error = client.infer(selection.clone(), None).await.unwrap_err();
+    let error = InferenceBroker::infer(&client, selection.clone(), None)
+        .await
+        .unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "unknown_capability");
     let mut verified = client
         .model_info()
@@ -96,14 +101,18 @@ async fn reject_unknown_unsupported_and_changed_profiles_before_even_probing() {
     assert_eq!(client.model_info().context(), NonZeroU32::new(16_384));
     let frozen = selection.resolve_for(client.model_info()).unwrap();
     assert_eq!(frozen.options().effort.as_ref().unwrap().as_str(), "high");
-    let error = client.infer(frozen.clone(), None).await.unwrap_err();
+    let error = InferenceBroker::infer(&client, frozen.clone(), None)
+        .await
+        .unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
     let revised = client
         .model_info()
         .clone()
         .with_effort_levels(vec!["low".into()]);
     let client = client.with_model_info(revised).unwrap();
-    let error = client.infer(frozen, None).await.unwrap_err();
+    let error = InferenceBroker::infer(&client, frozen, None)
+        .await
+        .unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "requirement_conflict");
     assert!(!client.pacer().is_probed());
     assert_eq!(attempts.load(Ordering::SeqCst), 0);
@@ -123,7 +132,7 @@ async fn only_a_verified_local_template_sends_the_exact_boolean_switch() {
             tx.send(body).unwrap();
             "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
         }));
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "unsloth",
         Dialect::OpenAi,
         &spawn_mock(app).await,
@@ -131,7 +140,7 @@ async fn only_a_verified_local_template_sends_the_exact_boolean_switch() {
         SecretString::new("key").unwrap(),
     )
     .unwrap();
-    let mut info = client.fetch_models().await.unwrap().remove(0);
+    let mut info = client.client.fetch_models().await.unwrap().remove(0);
     assert_eq!(info.thinking(), Some(ThinkingSupport::Switchable));
     assert!(!info.controls.verified_template_switch);
     let unverified = client.with_model_info(info.clone()).unwrap();
@@ -139,7 +148,9 @@ async fn only_a_verified_local_template_sends_the_exact_boolean_switch() {
     let options = InferenceOptions::default().with_max_tokens(NonZeroU32::new(512).unwrap());
     for mode in [ThinkingRequest::Enabled, ThinkingRequest::Disabled] {
         let turn = request(options.clone().with_thinking(mode));
-        let error = unverified.infer(turn, None).await.unwrap_err();
+        let error = InferenceBroker::infer(&unverified, turn, None)
+            .await
+            .unwrap_err();
         assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
     }
     info.controls.verified_template_switch = true;
@@ -147,14 +158,18 @@ async fn only_a_verified_local_template_sends_the_exact_boolean_switch() {
     let frozen = request(options.clone().with_thinking(ThinkingRequest::Enabled))
         .resolve_for(client.model_info())
         .unwrap();
-    let error = unverified.infer(frozen, None).await.unwrap_err();
+    let error = InferenceBroker::infer(&unverified, frozen, None)
+        .await
+        .unwrap_err();
     assert_eq!(error.facts[&ErrorFact::Reason], "requirement_conflict");
     for invalid in [
         options.clone().with_thinking(ThinkingRequest::Adaptive),
         options.clone().with_effort("highest"),
         options.clone().with_thinking_budget(NonZeroU32::MIN),
     ] {
-        let error = client.infer(request(invalid), None).await.unwrap_err();
+        let error = InferenceBroker::infer(&client, request(invalid), None)
+            .await
+            .unwrap_err();
         assert_eq!(error.facts[&ErrorFact::Reason], "unsupported_setting");
     }
     assert!(!client.pacer().is_probed());
@@ -167,7 +182,9 @@ async fn only_a_verified_local_template_sends_the_exact_boolean_switch() {
     ] {
         let mut selected = options.clone();
         selected.thinking = mode;
-        let reply = client.infer(request(selected), None).await.unwrap();
+        let reply = InferenceBroker::infer(&client, request(selected), None)
+            .await
+            .unwrap();
         let mut expected = json!({
             "model":"team/model", "messages":[{"role":"user","content":"hi"}],
             "max_tokens":512, "stream":true, "stream_options":{"include_usage":true}
@@ -283,7 +300,7 @@ async fn discovered_profile_is_installed_explicitly_and_drives_the_wire() {
             assert_eq!(body["max_completion_tokens"], 4096);
             "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
         }));
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "openai",
         Dialect::OpenAi,
         &spawn_mock(app).await,
@@ -291,7 +308,7 @@ async fn discovered_profile_is_installed_explicitly_and_drives_the_wire() {
         SecretString::new("key").unwrap(),
     )
     .unwrap();
-    let discovered = client.fetch_models().await.unwrap().remove(0);
+    let discovered = client.client.fetch_models().await.unwrap().remove(0);
     assert_eq!(discovered.provider(), Some("openai"));
     assert_eq!(discovered.effort_levels(), ["low", "medium", "high"]);
     assert_eq!(discovered.default_effort(), Some("low"));
@@ -309,7 +326,10 @@ async fn discovered_profile_is_installed_explicitly_and_drives_the_wire() {
         .unwrap();
     let client = client.with_model_info(discovered).unwrap();
     assert_eq!(
-        client.infer(request, None).await.unwrap().visible_text(),
+        InferenceBroker::infer(&client, request, None)
+            .await
+            .unwrap()
+            .visible_text(),
         "ok"
     );
 }
@@ -436,7 +456,7 @@ async fn check_endpoint_requests(
         keyed.then(|| SecretString::new("test-key").expect("key")),
     )
     .expect("endpoint");
-    let client = DirectClient::from_endpoint(endpoint, model).expect("client");
+    let client = Model::from_endpoint(endpoint, model).expect("client");
     assert!(Arc::ptr_eq(client.endpoint().provider(), &provider));
     assert_eq!(client.provider(), "custom");
     let expected = ModelId::new("office", model).expect("id");
@@ -455,16 +475,16 @@ async fn check_endpoint_requests(
         configured.description(),
         format!("Direct Custom Service model `{model}`")
     );
-    let listed = client.fetch_models().await.expect("model list");
+    let listed = client.client.fetch_models().await.expect("model list");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id(), &expected);
     assert_eq!(listed[0].provider(), Some("custom"));
     assert_eq!(listed[0].thinking(), None);
     assert_eq!(listed[0].context(), None);
-    let completion = client
-        .infer(InferenceRequest::prompt(expected, "Hi"), None)
-        .await
-        .expect("completion");
+    let completion =
+        InferenceBroker::infer(&client, InferenceRequest::prompt(expected, "Hi"), None)
+            .await
+            .expect("completion");
     assert_eq!(completion.visible_text(), "ok");
     assert_eq!(completion.model(), model);
 }
@@ -488,8 +508,8 @@ async fn one_discovery_request_yields_distinct_openai_profiles() {
         None,
     )
     .unwrap();
-    let client = DirectClient::from_endpoint(endpoint, "gpt-5.4").unwrap();
-    let models = client.fetch_route_models().await.unwrap();
+    let client = Model::from_endpoint(endpoint, "gpt-5.4").unwrap();
+    let models = client.client.fetch_route_models().await.unwrap();
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].id().server(), "openai");
@@ -514,7 +534,7 @@ async fn responses_errors_do_not_repeat_private_input() {
             Router::new().route("/responses", post(move || async move { (status, reply) })),
         )
         .await;
-        let client = DirectClient::with_endpoint(
+        let client = Model::with_endpoint(
             "lab",
             Dialect::OpenAiResponses,
             &root,
@@ -522,8 +542,7 @@ async fn responses_errors_do_not_repeat_private_input() {
             SecretString::new("test-key").unwrap(),
         )
         .unwrap();
-        let error = client
-            .infer(prompt(&client, "hello"), None)
+        let error = InferenceBroker::infer(&client, prompt(&client, "hello"), None)
             .await
             .unwrap_err();
         assert!(!format!("{error:?}").contains("PRIVATE"));
@@ -536,7 +555,7 @@ async fn responses_errors_do_not_repeat_private_input() {
 #[tokio::test]
 async fn direct_rejects_other_models_and_endpoints_before_dispatch() {
     let root = spawn_mock(Router::new().fallback(|| async { StatusCode::BAD_REQUEST })).await;
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "openai",
         Dialect::OpenAi,
         &root,
@@ -546,8 +565,7 @@ async fn direct_rejects_other_models_and_endpoints_before_dispatch() {
     .expect("client");
     for (server, model) in [("other", "gpt-5"), ("openai", "other")] {
         let id = ModelId::new(server, model).expect("id");
-        let error = client
-            .infer(InferenceRequest::prompt(id, "hi"), None)
+        let error = InferenceBroker::infer(&client, InferenceRequest::prompt(id, "hi"), None)
             .await
             .expect_err("unconfigured model");
         assert_eq!(error.code, ErrorCode::Unavailable);
@@ -575,11 +593,10 @@ async fn direct_chat_tags_credential_rejections_by_status_without_echoing_the_re
             Some(SecretString::new("private-test-key").expect("key")),
         )
         .expect("endpoint");
-        let client = DirectClient::from_endpoint(endpoint, "model")
+        let client = Model::from_endpoint(endpoint, "model")
             .expect("client")
             .with_request_limits(Duration::from_secs(300), NonZeroU64::MAX);
-        let error = client
-            .infer(prompt(&client, "Hi"), None)
+        let error = InferenceBroker::infer(&client, prompt(&client, "Hi"), None)
             .await
             .expect_err("rejected");
         assert_eq!(error.code, ErrorCode::Unavailable);
@@ -595,7 +612,7 @@ async fn direct_chat_tags_credential_rejections_by_status_without_echoing_the_re
 #[test]
 fn slug_adapter_preserves_provider_key_and_nested_model() {
     let key = SecretString::new("test-only-secret").expect("key");
-    let client = DirectClient::from_slug("openrouter/vendor/model", key.clone()).expect("client");
+    let client = Model::from_slug("openrouter/vendor/model", key.clone()).expect("client");
     let endpoint = client.endpoint();
     assert_eq!(endpoint.id(), "openrouter");
     assert_eq!(endpoint.provider().display_name, "OpenRouter");
@@ -605,7 +622,7 @@ fn slug_adapter_preserves_provider_key_and_nested_model() {
     assert!(!format!("{client:?}").contains("test-only-secret"));
     for model in ["", "bad\nname"] {
         assert_eq!(
-            DirectClient::from_endpoint(endpoint.clone(), model)
+            Model::from_endpoint(endpoint.clone(), model)
                 .expect_err("invalid model")
                 .code,
             ErrorCode::InvalidValue
@@ -675,7 +692,7 @@ async fn direct_anthropic_streams_text_and_sends_headers() {
         }),
     );
     let base_url = spawn_mock(app).await;
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "anthropic",
         Dialect::Anthropic,
         &base_url,
@@ -686,17 +703,17 @@ async fn direct_anthropic_streams_text_and_sends_headers() {
 
     let deltas = Arc::new(Mutex::new(Vec::new()));
     let deltas_cb = Arc::clone(&deltas);
-    let completion = client
-        .infer(
-            prompt(&client, "Hi"),
-            Some(Arc::new(move |event| {
-                if let Some(StreamDelta::Text(text)) = event.into_delta() {
-                    deltas_cb.lock().expect("lock").push(text);
-                }
-            })),
-        )
-        .await
-        .expect("anthropic completion");
+    let completion = InferenceBroker::infer(
+        &client,
+        prompt(&client, "Hi"),
+        Some(Arc::new(move |event| {
+            if let Some(StreamDelta::Text(text)) = event.into_delta() {
+                deltas_cb.lock().expect("lock").push(text);
+            }
+        })),
+    )
+    .await
+    .expect("anthropic completion");
 
     assert_eq!(completion.visible_text(), "Hello Claude");
     assert_eq!(deltas.lock().expect("lock").concat(), "Hello Claude");
@@ -747,7 +764,7 @@ async fn native_mixed_turn_preserves_signed_output_with_or_without_previews() {
             format!("{SIGNED_TURN}data: {{\"type\":\"message_stop\"}}\n\n")
         }),
     );
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "anthropic",
         Dialect::Anthropic,
         &spawn_mock(app).await,
@@ -768,8 +785,7 @@ async fn native_mixed_turn_preserves_signed_output_with_or_without_previews() {
     let captured = Arc::clone(&events);
     let sink: StreamEventSink = Arc::new(move |event| captured.lock().expect("events").push(event));
     for callback in [None, Some(sink)] {
-        let reply = client
-            .infer(request.clone(), callback)
+        let reply = InferenceBroker::infer(&client, request.clone(), callback)
             .await
             .expect("mixed reply");
         assert_eq!(reply.output(), expected.output());
@@ -808,7 +824,7 @@ async fn native_eof_after_previews_fails_without_resubmission() {
             body
         }))
         .await;
-        let client = DirectClient::with_endpoint(
+        let client = Model::with_endpoint(
             provider,
             dialect,
             &root,
@@ -823,8 +839,7 @@ async fn native_eof_after_previews_fails_without_resubmission() {
                 received.fetch_add(1, Ordering::SeqCst);
             }
         });
-        let error = client
-            .infer(prompt(&client, "hi"), Some(sink))
+        let error = InferenceBroker::infer(&client, prompt(&client, "hi"), Some(sink))
             .await
             .expect_err("missing terminal");
         assert_eq!(error.code, ErrorCode::MalformedResponse);
@@ -965,7 +980,7 @@ async fn direct_gemini_streams_text_and_sends_api_key_header() {
         }),
     );
     let base_url = spawn_mock(app).await;
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "gemini",
         Dialect::Gemini,
         &base_url,
@@ -974,8 +989,7 @@ async fn direct_gemini_streams_text_and_sends_api_key_header() {
     )
     .expect("client");
 
-    let completion = client
-        .infer(prompt(&client, "Hi"), None)
+    let completion = InferenceBroker::infer(&client, prompt(&client, "Hi"), None)
         .await
         .expect("gemini completion");
 
@@ -985,7 +999,7 @@ async fn direct_gemini_streams_text_and_sends_api_key_header() {
 
 #[tokio::test]
 async fn direct_client_models_returns_matching_model_id() {
-    let client = DirectClient::from_slug(
+    let client = Model::from_slug(
         "anthropic/claude-sonnet-4-5",
         SecretString::new("sk-test").expect("key"),
     )
@@ -997,7 +1011,7 @@ async fn direct_client_models_returns_matching_model_id() {
     assert_eq!(anthropic_info.max_output(), NonZeroU32::new(64_000));
     assert_eq!(anthropic_info.thinking(), Some(ThinkingSupport::Switchable));
 
-    let gemini = DirectClient::from_slug(
+    let gemini = Model::from_slug(
         "gemini/gemini-2.5-pro",
         SecretString::new("gem-test").expect("key"),
     )
@@ -1040,7 +1054,7 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
         }),
     );
     let usage_url = spawn_mock(usage_app).await;
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "gemini",
         Dialect::Gemini,
         &usage_url,
@@ -1048,16 +1062,16 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
         SecretString::new("gem-key").expect("key"),
     )
     .expect("client");
-    let completion = client
-        .infer(
-            prompt(&client, "Hi").with_options(InferenceOptions {
-                thinking: Some(ThinkingRequest::Disabled),
-                ..InferenceOptions::default()
-            }),
-            None,
-        )
-        .await
-        .expect("gemini usage completion");
+    let completion = InferenceBroker::infer(
+        &client,
+        prompt(&client, "Hi").with_options(InferenceOptions {
+            thinking: Some(ThinkingRequest::Disabled),
+            ..InferenceOptions::default()
+        }),
+        None,
+    )
+    .await
+    .expect("gemini usage completion");
     assert_eq!(
         captured_body.lock().expect("lock")["generationConfig"]["thinkingConfig"],
         serde_json::json!({"thinkingBudget": 0})
@@ -1082,7 +1096,7 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
             post(move || async move { stream_payload }),
         );
         let url = spawn_mock(app).await;
-        let bad_client = DirectClient::with_endpoint(
+        let bad_client = Model::with_endpoint(
             "gemini",
             Dialect::Gemini,
             &url,
@@ -1090,8 +1104,7 @@ async fn direct_gemini_reports_thoughts_usage_and_rejects_truncated_or_malformed
             SecretString::new("gem-key").expect("key"),
         )
         .expect("client");
-        let err = bad_client
-            .infer(prompt(&bad_client, "Hi"), None)
+        let err = InferenceBroker::infer(&bad_client, prompt(&bad_client, "Hi"), None)
             .await
             .expect_err("must reject broken Gemini stream");
         assert_eq!(
@@ -1128,7 +1141,7 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
         }),
     );
     let gemini_url = spawn_mock(gemini_app).await;
-    let gemini_client = DirectClient::with_endpoint(
+    let gemini_client = Model::with_endpoint(
         "gemini",
         Dialect::Gemini,
         &gemini_url,
@@ -1143,8 +1156,7 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
         )
         .resolve_for(gemini_client.model_info())
         .unwrap();
-    let round1 = gemini_client
-        .infer(frozen.clone(), None)
+    let round1 = InferenceBroker::infer(&gemini_client, frozen.clone(), None)
         .await
         .expect("round 1");
     let calls = round1.pending_calls();
@@ -1164,8 +1176,7 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
     );
     let request = frozen.with_messages(history).expect("history");
 
-    let round2 = gemini_client
-        .infer(request.clone(), None)
+    let round2 = InferenceBroker::infer(&gemini_client, request.clone(), None)
         .await
         .expect("round 2");
     assert_eq!(round2.visible_text(), "All done");
@@ -1200,7 +1211,7 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
             StatusCode::BAD_REQUEST
         }))
         .await;
-        let client = DirectClient::with_endpoint(
+        let client = Model::with_endpoint(
             provider,
             dialect,
             &root,
@@ -1208,17 +1219,17 @@ async fn direct_gemini_replays_thought_signature_and_rejects_incompatible_routes
             SecretString::new("test-key").expect("key"),
         )
         .expect("client");
-        let error = client
-            .infer(
-                request
-                    .clone()
-                    .with_options(InferenceOptions::default())
-                    .with_model(client.model_id().clone())
-                    .unwrap(),
-                None,
-            )
-            .await
-            .expect_err("foreign replay");
+        let error = InferenceBroker::infer(
+            &client,
+            request
+                .clone()
+                .with_options(InferenceOptions::default())
+                .with_model(client.model_id().clone())
+                .unwrap(),
+            None,
+        )
+        .await
+        .expect_err("foreign replay");
         assert_eq!(error.code, ErrorCode::InvalidValue);
         assert_eq!(contacted.load(Ordering::SeqCst), 0);
     }
@@ -1269,7 +1280,7 @@ async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zer
         }),
     );
     let tpm_url = spawn_mock(tpm_app).await;
-    let tpm_client = DirectClient::with_endpoint(
+    let tpm_client = Model::with_endpoint(
         "gemini",
         Dialect::Gemini,
         &tpm_url,
@@ -1279,8 +1290,7 @@ async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zer
     .expect("client");
 
     let start = tokio::time::Instant::now();
-    let completion = tpm_client
-        .infer(prompt(&tpm_client, "Hi"), None)
+    let completion = InferenceBroker::infer(&tpm_client, prompt(&tpm_client, "Hi"), None)
         .await
         .expect("TPM 429 should retry and succeed");
     let elapsed_ms = start.elapsed().as_millis();
@@ -1327,7 +1337,7 @@ async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zer
         }),
     );
     let free_url = spawn_mock(free_app).await;
-    let free_client = DirectClient::with_endpoint(
+    let free_client = Model::with_endpoint(
         "gemini",
         Dialect::Gemini,
         &free_url,
@@ -1337,8 +1347,7 @@ async fn direct_gemini_retries_429_tpm_past_32_28s_and_fails_free_tier_limit_zer
     .expect("client");
 
     let free_start = tokio::time::Instant::now();
-    let err = free_client
-        .infer(prompt(&free_client, "Hi"), None)
+    let err = InferenceBroker::infer(&free_client, prompt(&free_client, "Hi"), None)
         .await
         .expect_err("limit: 0 must fail immediately");
     assert_eq!(err.code, ErrorCode::QuotaExhausted);
@@ -1388,7 +1397,7 @@ async fn direct_openai_and_anthropic_200_headers_proactively_pace_without_hittin
         }),
     );
     let openai_url = spawn_mock(openai_app).await;
-    let openai_client = DirectClient::with_endpoint(
+    let openai_client = Model::with_endpoint(
         "openai",
         Dialect::OpenAi,
         &openai_url,
@@ -1398,14 +1407,12 @@ async fn direct_openai_and_anthropic_200_headers_proactively_pace_without_hittin
     .expect("client");
 
     let start = tokio::time::Instant::now();
-    openai_client
-        .infer(prompt(&openai_client, "first"), None)
+    InferenceBroker::infer(&openai_client, prompt(&openai_client, "first"), None)
         .await
         .expect("first openai call");
     assert_eq!(openai_client.pacer().rolling_tokens(), 42);
 
-    openai_client
-        .infer(prompt(&openai_client, "second"), None)
+    InferenceBroker::infer(&openai_client, prompt(&openai_client, "second"), None)
         .await
         .expect("second openai call paced without 429");
     assert_eq!(
@@ -1470,7 +1477,7 @@ async fn direct_openai_and_anthropic_200_headers_proactively_pace_without_hittin
         }),
     );
     let anth_url = spawn_mock(anth_app).await;
-    let anth_client = DirectClient::with_endpoint(
+    let anth_client = Model::with_endpoint(
         "anthropic",
         Dialect::Anthropic,
         &anth_url,
@@ -1479,14 +1486,12 @@ async fn direct_openai_and_anthropic_200_headers_proactively_pace_without_hittin
     )
     .expect("client");
 
-    anth_client
-        .infer(prompt(&anth_client, "first"), None)
+    InferenceBroker::infer(&anth_client, prompt(&anth_client, "first"), None)
         .await
         .expect("first anthropic call");
     assert_eq!(anth_client.pacer().rolling_tokens(), 55);
 
-    anth_client
-        .infer(prompt(&anth_client, "second"), None)
+    InferenceBroker::infer(&anth_client, prompt(&anth_client, "second"), None)
         .await
         .expect("second anthropic call paced without 429");
     assert_eq!(anth_calls.load(Ordering::SeqCst), 2);
@@ -1551,7 +1556,7 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
     );
 
     let url = spawn_mock(app).await;
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         "gemini",
         Dialect::Gemini,
         &url,
@@ -1563,7 +1568,7 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
     let start = tokio::time::Instant::now();
     let c1 = client.clone();
     let t1 = tokio::spawn(async move {
-        c1.infer(prompt(&c1, "arm 1"), None)
+        InferenceBroker::infer(&c1, prompt(&c1, "arm 1"), None)
             .await
             .expect("arm 1 succeeds after retry");
         start.elapsed()
@@ -1573,7 +1578,7 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
     tokio::time::sleep(Duration::from_millis(50)).await;
     let c2 = client.clone();
     let t2 = tokio::spawn(async move {
-        c2.infer(prompt(&c2, "arm 2"), None)
+        InferenceBroker::infer(&c2, prompt(&c2, "arm 2"), None)
             .await
             .expect("arm 2 waits behind shared cooldown");
         start.elapsed()
@@ -1601,8 +1606,7 @@ async fn direct_gemini_429_shares_cooldown_across_clones_and_paces_sliding_windo
     // A third call now sees rolling_tokens (1,200) + est > effective_tpm (800) and paces
     // until arm 1's 60-second sliding window entry expires (~62.5s from start).
     let third_start = tokio::time::Instant::now();
-    client
-        .infer(prompt(&client, "arm 3"), None)
+    InferenceBroker::infer(&client, prompt(&client, "arm 3"), None)
         .await
         .expect("arm 3 paced smoothly by sliding 60s window");
     assert!(
@@ -1692,7 +1696,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
         }
     });
 
-    // Separate Gemini DirectClient responds immediately with zero delay.
+    // Separate Gemini Model responds immediately with zero delay.
     let gemini_arrivals = Arc::new(Mutex::new(Vec::<u128>::new()));
     let gemini_arrivals_cb = Arc::clone(&gemini_arrivals);
     let gemini_app = Router::new().route(
@@ -1707,7 +1711,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
     );
     let gemini_url = spawn_mock(gemini_app).await;
 
-    let anth_client = DirectClient::with_endpoint(
+    let anth_client = Model::with_endpoint(
         "anthropic",
         Dialect::Anthropic,
         &format!("http://{anth_addr}"),
@@ -1715,7 +1719,7 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
         SecretString::new("sk-ant").expect("key"),
     )
     .expect("anthropic client");
-    let gemini_client = DirectClient::with_endpoint(
+    let gemini_client = Model::with_endpoint(
         "gemini",
         Dialect::Gemini,
         &gemini_url,
@@ -1727,32 +1731,28 @@ async fn separate_direct_clients_isolate_cold_start_probes_and_wake_siblings_on_
     // Launch 2 Anthropic calls and 2 Gemini calls concurrently at t=0.
     let a1_client = anth_client.clone();
     let a1 = tokio::spawn(async move {
-        a1_client
-            .infer(prompt(&a1_client, "a1"), None)
+        InferenceBroker::infer(&a1_client, prompt(&a1_client, "a1"), None)
             .await
             .expect("a1");
         t0.elapsed().as_millis()
     });
     let a2_client = anth_client.clone();
     let a2 = tokio::spawn(async move {
-        a2_client
-            .infer(prompt(&a2_client, "a2"), None)
+        InferenceBroker::infer(&a2_client, prompt(&a2_client, "a2"), None)
             .await
             .expect("a2");
         t0.elapsed().as_millis()
     });
     let g1_client = gemini_client.clone();
     let g1 = tokio::spawn(async move {
-        g1_client
-            .infer(prompt(&g1_client, "g1"), None)
+        InferenceBroker::infer(&g1_client, prompt(&g1_client, "g1"), None)
             .await
             .expect("g1");
         t0.elapsed().as_millis()
     });
     let g2_client = gemini_client.clone();
     let g2 = tokio::spawn(async move {
-        g2_client
-            .infer(prompt(&g2_client, "g2"), None)
+        InferenceBroker::infer(&g2_client, prompt(&g2_client, "g2"), None)
             .await
             .expect("g2");
         t0.elapsed().as_millis()
@@ -1817,7 +1817,7 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
         }),
     );
     let no_retry_url = spawn_mock(no_retry_app).await;
-    let no_retry_client = DirectClient::with_endpoint(
+    let no_retry_client = Model::with_endpoint(
         "openai",
         Dialect::OpenAi,
         &no_retry_url,
@@ -1827,8 +1827,7 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
     .expect("client");
 
     let start = tokio::time::Instant::now();
-    let err = no_retry_client
-        .infer(prompt(&no_retry_client, "hi"), None)
+    let err = InferenceBroker::infer(&no_retry_client, prompt(&no_retry_client, "hi"), None)
         .await
         .expect_err("x-should-retry: FALSE must fail without retrying");
     assert_eq!(err.code, ErrorCode::RateLimited);
@@ -1865,7 +1864,7 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
         }),
     );
     let cache_url = spawn_mock(cache_app).await;
-    let cache_client = DirectClient::with_endpoint(
+    let cache_client = Model::with_endpoint(
         "anthropic",
         Dialect::Anthropic,
         &cache_url,
@@ -1874,10 +1873,10 @@ async fn direct_fast_fails_x_should_retry_false_and_excludes_anthropic_cache_rea
     )
     .expect("client");
 
-    let completion = cache_client
-        .infer(prompt(&cache_client, "warm prefix"), None)
-        .await
-        .expect("anthropic cached completion");
+    let completion =
+        InferenceBroker::infer(&cache_client, prompt(&cache_client, "warm prefix"), None)
+            .await
+            .expect("anthropic cached completion");
     let usage = completion
         .metrics()
         .and_then(|m| m.usage.as_ref())
@@ -2017,7 +2016,7 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
         }),
     );
     let anth_url = spawn_mock(anth_app).await;
-    let opus = DirectClient::with_endpoint(
+    let opus = Model::with_endpoint(
         "anthropic",
         Dialect::Anthropic,
         &anth_url,
@@ -2025,7 +2024,7 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
         SecretString::new("sk-ant-same").expect("key"),
     )
     .expect("opus");
-    let haiku = DirectClient::with_endpoint(
+    let haiku = Model::with_endpoint(
         "anthropic",
         Dialect::Anthropic,
         &anth_url,
@@ -2036,7 +2035,11 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
     .share_pacer_from(&opus);
     assert!(std::ptr::eq(opus.pacer(), haiku.pacer()));
 
-    let anth_models = opus.fetch_models().await.expect("anthropic fetch_models");
+    let anth_models = opus
+        .client
+        .fetch_models()
+        .await
+        .expect("anthropic fetch_models");
     assert_eq!(anth_models.len(), 2);
     assert_eq!(anth_models[0].id().server(), "anthropic");
     assert_eq!(anth_models[0].id().name(), "claude-opus-4-6");
@@ -2077,7 +2080,7 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
         }),
     );
     let gem_url = spawn_mock(gem_app).await;
-    let gem = DirectClient::with_endpoint(
+    let gem = Model::with_endpoint(
         "gemini",
         Dialect::Gemini,
         &gem_url,
@@ -2085,9 +2088,482 @@ async fn fetch_models_parses_openai_anthropic_and_gemini_lists_and_shares_pacer_
         SecretString::new("AIza-test").expect("key"),
     )
     .expect("gem");
-    let gem_models = gem.fetch_models().await.expect("gemini fetch_models");
+    let gem_models = gem
+        .client
+        .fetch_models()
+        .await
+        .expect("gemini fetch_models");
     assert_eq!(gem_models.len(), 2);
     assert_eq!(gem_models[0].id().name(), "gemini-2.5-pro");
     assert_eq!(gem_models[0].thinking(), Some(ThinkingSupport::Always));
     assert_eq!(gem_models[1].id().name(), "gemini-2.5-flash");
+}
+
+#[tokio::test]
+async fn client_discovers_selects_and_switches_models_independently() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::{Barrier, Notify};
+
+    let list_calls = Arc::new(AtomicUsize::new(0));
+    let fail_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let first_started = Arc::new(Barrier::new(2));
+    let release_first = Arc::new(Notify::new());
+    let sent_models = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let server_list_calls = Arc::clone(&list_calls);
+    let server_fail = Arc::clone(&fail_refresh);
+    let server_first_started = Arc::clone(&first_started);
+    let server_release = Arc::clone(&release_first);
+    let server_models = Arc::clone(&sent_models);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let list_calls = Arc::clone(&server_list_calls);
+            let fail_flag = Arc::clone(&server_fail);
+            let first_gate = Arc::clone(&server_first_started);
+            let release_gate = Arc::clone(&server_release);
+            let captured = Arc::clone(&server_models);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0_u8; 4096];
+                let header_end = loop {
+                    let Ok(n) = sock.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let req_line = head.lines().next().unwrap_or_default().to_owned();
+                let content_len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + 4 + content_len {
+                    let Ok(n) = sock.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let req_body = &buf[header_end + 4..header_end + 4 + content_len];
+                if req_line.starts_with("GET /models") {
+                    let count = list_calls.fetch_add(1, Ordering::SeqCst);
+                    let resp = if fail_flag.load(Ordering::SeqCst) && count > 0 {
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndown".to_owned()
+                    } else {
+                        let body = r#"{"data":[{"id":"flash","context_length":16384},{"id":"pro","context_length":65536}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                let parsed: Value = serde_json::from_slice(req_body).unwrap();
+                let model = parsed["model"].as_str().unwrap_or_default().to_owned();
+                captured.lock().unwrap().push(model.clone());
+                if model == "flash" {
+                    let part1 =
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"from \"}}]}\n\n";
+                    let part2 = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"flash\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    let headers = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        part1.len() + part2.len()
+                    );
+                    let _ = sock.write_all(headers.as_bytes()).await;
+                    let _ = sock.write_all(part1.as_bytes()).await;
+                    first_gate.wait().await;
+                    release_gate.notified().await;
+                    let _ = sock.write_all(part2.as_bytes()).await;
+                    return;
+                }
+                let body = format!(
+                    "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"from {model}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let endpoint = Endpoint::new(
+        "lab",
+        provider_by_name("openrouter").unwrap(),
+        BaseUrl::new(&root).unwrap(),
+        Some(SecretString::new("tok").unwrap()),
+    )
+    .unwrap();
+    let client = Client::new(endpoint)
+        .unwrap()
+        .with_request_limits(Duration::from_secs(10), NonZeroU64::new(64 * 1024).unwrap());
+
+    // Direct selection without listing works.
+    let direct_pro = client
+        .model("pro")
+        .unwrap()
+        .with_max_output(NonZeroU32::new(128).unwrap())
+        .with_max_output(NonZeroU32::new(512).unwrap());
+    assert_eq!(direct_pro.model_info().max_output(), NonZeroU32::new(512));
+
+    let choices = client.fetch_models().await.unwrap();
+    assert_eq!(list_calls.load(Ordering::SeqCst), 1);
+    let flash = client
+        .model_from_info(choices[0].clone())
+        .unwrap()
+        .with_request_limits(Duration::from_secs(10), NonZeroU64::new(4096).unwrap());
+    let pro = client.model_from_info(choices[1].clone()).unwrap();
+    assert!(std::ptr::eq(flash.pacer(), pro.pacer()));
+    assert_eq!(flash.model_info().context(), NonZeroU32::new(16_384));
+    assert_eq!(pro.model_info().context(), NonZeroU32::new(65_536));
+    assert_eq!(flash.request_limits().1, 4096);
+    assert_eq!(pro.request_limits().1, 64 * 1024);
+
+    // Failed refresh leaves existing handles usable.
+    fail_refresh.store(true, Ordering::SeqCst);
+    assert!(client.fetch_models().await.is_err());
+
+    // Switch to pro while flash is in flight.
+    let flash_call = tokio::spawn({
+        let flash = flash.clone();
+        async move { flash.infer("hi").await.unwrap().visible_text() }
+    });
+    first_started.wait().await;
+    assert_eq!(pro.infer("hi").await.unwrap().visible_text(), "from pro");
+    release_first.notify_one();
+    assert_eq!(flash_call.await.unwrap(), "from flash");
+    assert_eq!(list_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn model_from_info_rejects_non_chat_and_accepts_openai_responses_sibling() {
+    let gem_root = spawn_mock(Router::new().route(
+        "/models",
+        get(|| async {
+            axum::Json(serde_json::json!({"models": [
+                {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]}
+            ]}))
+        }),
+    ))
+    .await;
+    let gem_client = Client::new(
+        Endpoint::new(
+            "gemini",
+            provider_by_name("gemini").unwrap(),
+            BaseUrl::new(&gem_root).unwrap(),
+            Some(SecretString::new("gem-key").unwrap()),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let gem_models = gem_client.fetch_models().await.unwrap();
+    assert_eq!(gem_models.len(), 2);
+    assert!(gem_client.model_from_info(gem_models[0].clone()).is_err());
+    assert!(gem_client.model_from_info(gem_models[1].clone()).is_ok());
+
+    let seen_paths = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let paths = Arc::clone(&seen_paths);
+    let oai_root = spawn_mock(Router::new()
+        .route("/models", get(|| async {
+            axum::Json(serde_json::json!({"data": [{"id": "gpt-5.4-mini"}]}))
+        }))
+        .route("/chat/completions", post({
+            let paths = Arc::clone(&paths);
+            move |headers: HeaderMap| async move {
+                paths.lock().unwrap().push(("/chat/completions".into(), headers["authorization"].to_str().unwrap().into()));
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"chat\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            }
+        }))
+        .route("/responses", post({
+            let paths = Arc::clone(&paths);
+            move |headers: HeaderMap| async move {
+                paths.lock().unwrap().push(("/responses".into(), headers["authorization"].to_str().unwrap().into()));
+                "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":null,\"output\":[{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"resp\"}]}]}}\n\n"
+            }
+        }))).await;
+    let oai_client = Client::new(
+        Endpoint::new(
+            "openai",
+            provider_by_name("openai").unwrap(),
+            BaseUrl::new(&oai_root).unwrap(),
+            Some(SecretString::new("oai-key").unwrap()),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let route_models = oai_client.fetch_route_models().await.unwrap();
+    let chat = oai_client.model_from_info(route_models[0].clone()).unwrap();
+    let resp = oai_client.model_from_info(route_models[1].clone()).unwrap();
+    assert!(std::ptr::eq(chat.pacer(), resp.pacer()));
+    assert_eq!(chat.infer("hi").await.unwrap().visible_text(), "chat");
+    assert_eq!(resp.infer("hi").await.unwrap().visible_text(), "resp");
+    assert_eq!(
+        *seen_paths.lock().unwrap(),
+        [
+            ("/chat/completions".into(), "Bearer oai-key".into()),
+            ("/responses".into(), "Bearer oai-key".into()),
+        ]
+    );
+    let foreign = ModelDescriptor::new(
+        ModelId::new("other", "gpt-5.4-mini").unwrap(),
+        "other",
+        None,
+        None,
+    );
+    assert!(oai_client.model_from_info(foreign).is_err());
+}
+
+#[tokio::test]
+async fn share_pacer_from_preserves_endpoint_credentials_and_limits() {
+    let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let app = |tag: &'static str, seen: Arc<Mutex<Vec<(String, String)>>>| {
+        Router::new().route(
+            "/chat/completions",
+            post(move |headers: HeaderMap| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.lock().unwrap().push((
+                        tag.into(),
+                        headers["authorization"].to_str().unwrap().into(),
+                    ));
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                }
+            }),
+        )
+    };
+    let root_a = spawn_mock(app("a", Arc::clone(&seen))).await;
+    let root_b = spawn_mock(app("b", Arc::clone(&seen))).await;
+    let client_a = Client::new(
+        Endpoint::new(
+            "a",
+            provider_by_name("openai").unwrap(),
+            BaseUrl::new(&root_a).unwrap(),
+            Some(SecretString::new("key-a").unwrap()),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .with_request_limits(Duration::from_secs(10), NonZeroU64::new(1024).unwrap());
+    let client_b = Client::new(
+        Endpoint::new(
+            "b",
+            provider_by_name("openai").unwrap(),
+            BaseUrl::new(&root_b).unwrap(),
+            Some(SecretString::new("key-b").unwrap()),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .with_request_limits(Duration::from_secs(20), NonZeroU64::new(8).unwrap())
+    .share_pacer_from(&client_a);
+
+    assert!(std::ptr::eq(client_a.pacer(), client_b.pacer()));
+    assert_eq!(client_a.request_limits().1, 1024);
+    assert_eq!(client_b.request_limits().1, 8);
+    client_a.model("m").unwrap().infer("hi").await.unwrap();
+    let err = client_b.model("m").unwrap().infer("hi").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("a".into(), "Bearer key-a".into()),
+            ("b".into(), "Bearer key-b".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn model_infer_matches_owned_broker_across_tool_rounds_and_checks_synchronously() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let counter = Arc::clone(&calls);
+    let captured = Arc::clone(&seen_bodies);
+    let root = spawn_mock(Router::new().route(
+        "/chat/completions",
+        post(move |axum::Json(body): axum::Json<Value>| {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            let captured = Arc::clone(&captured);
+            async move {
+                captured.lock().unwrap().push(body);
+                if n.is_multiple_of(2) {
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+                } else {
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                }
+            }
+        }),
+    ))
+    .await;
+    let model = Model::with_endpoint(
+        "openai",
+        Dialect::OpenAi,
+        &root,
+        "gpt-5.4-mini",
+        SecretString::new("tok").unwrap(),
+    )
+    .unwrap();
+    let tools = vec![runvil_types::ToolOffer {
+        name: "ping".into(),
+        description: "Ping".into(),
+        input_schema: serde_json::json!({"type": "object", "properties": {}}),
+    }];
+    let options = InferenceOptions::default().with_thinking(ThinkingRequest::Disabled);
+
+    // Invalid history and duplicate tools fail synchronously without hitting HTTP.
+    assert!(
+        model
+            .infer(vec![Message::tool("orphan", "x")])
+            .await
+            .is_err()
+    );
+    assert!(
+        model
+            .infer("hi")
+            .tools(&[tools[0].clone(), tools[0].clone()])
+            .await
+            .is_err()
+    );
+    // Dropping an unpolled prepared future sends nothing.
+    let pending = model.infer("unused").tools(&tools).into_future();
+    drop(pending);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // Borrowed path across two rounds.
+    let mut history_a = vec![Message::user("go")];
+    let reply1 = model
+        .infer(&history_a)
+        .tools(&tools)
+        .options(options.clone())
+        .await
+        .unwrap();
+    let call = reply1.pending_calls()[0];
+    history_a.extend(
+        reply1
+            .exchange(vec![ToolReply::text(call, "pong")])
+            .unwrap(),
+    );
+    let reply2 = model
+        .infer(&history_a)
+        .tools(&tools)
+        .options(options.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply2.visible_text(), "done");
+
+    // Owned trait path across two rounds.
+    let mut history_b = vec![Message::user("go")];
+    let req1 = InferenceRequest::new(
+        model.model_id().clone(),
+        history_b.clone(),
+        tools.clone(),
+        options.clone(),
+    )
+    .unwrap();
+    let reply1 = InferenceBroker::infer(&model, req1, None).await.unwrap();
+    let call = reply1.pending_calls()[0];
+    history_b.extend(
+        reply1
+            .exchange(vec![ToolReply::text(call, "pong")])
+            .unwrap(),
+    );
+    let req2 = InferenceRequest::new(model.model_id().clone(), history_b, tools, options).unwrap();
+    let reply2 = InferenceBroker::infer(&model, req2, None).await.unwrap();
+    assert_eq!(reply2.visible_text(), "done");
+
+    let bodies = seen_bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 4);
+    assert_eq!(bodies[0], bodies[2]);
+    assert_eq!(bodies[1], bodies[3]);
+}
+
+#[tokio::test]
+async fn model_resolve_switches_between_anthropic_and_openrouter() {
+    let seen = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
+    let anth_root = spawn_mock(Router::new().route(
+        "/messages",
+        post({
+            let seen = Arc::clone(&seen);
+            move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                seen.lock().unwrap().push((
+                    "/messages".into(),
+                    headers["x-api-key"].to_str().unwrap().into(),
+                    body,
+                ));
+                concat!(
+                    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"anth\"}}\n\n",
+                    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                )
+            }
+        }),
+    ))
+    .await;
+    let or_root = spawn_mock(Router::new().route(
+        "/chat/completions",
+        post({
+            let seen = Arc::clone(&seen);
+            move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                seen.lock().unwrap().push((
+                    "/chat/completions".into(),
+                    headers["authorization"].to_str().unwrap().into(),
+                    body,
+                ));
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"or\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            }
+        }),
+    ))
+    .await;
+    let endpoints = vec![
+        Endpoint::new(
+            "anthropic",
+            provider_by_name("anthropic").unwrap(),
+            BaseUrl::new(&anth_root).unwrap(),
+            Some(SecretString::new("anth-key").unwrap()),
+        )
+        .unwrap(),
+        Endpoint::new(
+            "openrouter",
+            provider_by_name("openrouter").unwrap(),
+            BaseUrl::new(&or_root).unwrap(),
+            Some(SecretString::new("or-key").unwrap()),
+        )
+        .unwrap(),
+    ];
+    let direct = Model::resolve(&endpoints, "anthropic/claude-sonnet-4-6").unwrap();
+    let routed = Model::resolve(&endpoints, "openrouter/anthropic/claude-sonnet-4-6").unwrap();
+    assert_eq!(direct.infer("hi").await.unwrap().visible_text(), "anth");
+    assert_eq!(routed.infer("hi").await.unwrap().visible_text(), "or");
+
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls[0].0, "/messages");
+    assert_eq!(calls[0].1, "anth-key");
+    assert_eq!(calls[0].2["model"], "claude-sonnet-4-6");
+    assert_eq!(calls[1].0, "/chat/completions");
+    assert_eq!(calls[1].1, "Bearer or-key");
+    assert_eq!(calls[1].2["model"], "anthropic/claude-sonnet-4-6");
+
+    assert!(Model::resolve(&endpoints, "missing/model").is_err());
 }

@@ -11,7 +11,7 @@ use harness_client::TokioTimer;
 use runvil::event::Event;
 use runvil::harness::{FindTextPrompt, LiveServices, MemoryRecorder, Record, RunId};
 use runvil::{Harness, Host, RunSetup};
-use runvil_client::{Dialect, DirectClient};
+use runvil_client::{Dialect, Model};
 use runvil_journal::{ForkPoint, Journal, Launch, RecordObserver, RunStatus, StopCondition};
 use runvil_types::{BoxFuture, Error, InferenceBroker, ModelId, SecretString, StreamDelta};
 use serde_json::{Value, json};
@@ -173,8 +173,8 @@ impl Anthropic {
     }
 }
 
-fn direct(root: &str) -> DirectClient {
-    DirectClient::with_endpoint(
+fn direct(root: &str) -> Model {
+    Model::with_endpoint(
         "anthropic",
         Dialect::Anthropic,
         root,

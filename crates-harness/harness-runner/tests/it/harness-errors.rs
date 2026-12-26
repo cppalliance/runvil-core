@@ -8,7 +8,7 @@ use std::task::Poll;
 use harness_runner::recorder::{MemoryRecorder, RunId};
 use harness_runner::{Harness, RunReport, RunSetup};
 use runvil_types::{
-    Error, ErrorCode, ErrorFact, InferenceResponse, OfflineInferenceBroker, StreamDelta, phrase,
+    Error, ErrorCode, ErrorFact, InferenceResponse, OfflineBroker, StreamDelta, phrase,
 };
 
 use super::{
@@ -214,11 +214,11 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
         [serde_json::json!("Dropped")]
     );
 
-    // OfflineInferenceBroker reports `model_required` when a round starts.
+    // OfflineBroker reports `model_required` when a round starts.
     let recorder = Arc::new(MemoryRecorder::new());
     let offline_setup = RunSetup::new(
         recorder.clone(),
-        Arc::new(OfflineInferenceBroker),
+        Arc::new(OfflineBroker),
         Arc::new(PendingTimer::default()),
     );
     let report = harness_with(&catches_round, offline_setup)

@@ -18,13 +18,12 @@ Responses streams each request with `store: false`. Use `reply.exchange(results)
 Given a configured endpoint and its upstream model name, use the client's exact ID. `ModelId` rejects blank model names and control characters. It preserves spaces in a nonblank name. Options control sampling, output length and thinking. The request selects the model once.
 
 ```rust
-use runvil_client::{DirectClient, Endpoint};
-use runvil_types::{Error, InferenceBroker, InferenceRequest};
+use runvil_client::{Endpoint, Model};
+use runvil_types::Error;
 
 async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
-    let client = DirectClient::from_endpoint(endpoint, name)?;
-    let request = InferenceRequest::prompt(client.model_id().clone(), "What is a byte?");
-    let reply = client.infer(request, None).await?;
+    let model = Model::from_endpoint(endpoint, name)?;
+    let reply = model.infer("What is a byte?").await?;
     Ok(reply.visible_text())
 }
 ```
@@ -33,14 +32,14 @@ async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
 
 ## Choose reasoning for one request
 
-`DirectClient::infer` checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
+`Model::infer` validates and serializes the request synchronously before asynchronous I/O begins, and checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
 
 ```rust
-use runvil_client::DirectClient;
+use runvil_client::Model;
 use runvil_types::{Error, InferenceOptions, InferenceRequest, ThinkingEffort};
 use std::num::NonZeroU32;
 
-fn review(client: &DirectClient, text: &str, cap: NonZeroU32) -> Result<InferenceRequest, Error> {
+fn review(client: &Model, text: &str, cap: NonZeroU32) -> Result<InferenceRequest, Error> {
     let options = InferenceOptions::default()
         .with_effort(ThinkingEffort::Highest)
         .with_max_tokens(cap);
@@ -59,10 +58,10 @@ Use `with_thinking_budget(tokens)` for a positive native reasoning allowance. On
 If a task permits `high` instead of `xhigh`, retry only selection. `Error::is_unsupported_effort()` distinguishes a missing literal level from a model without named levels, unknown capabilities, conflicting controls or a different rejected setting.
 
 ```rust
-use runvil_client::DirectClient;
+use runvil_client::Model;
 use runvil_types::{Error, InferenceOptions, InferenceRequest};
 
-fn preferred(client: &DirectClient, text: &str) -> Result<InferenceRequest, Error> {
+fn preferred(client: &Model, text: &str) -> Result<InferenceRequest, Error> {
     let select = |level: &str| {
         InferenceRequest::prompt(client.model_id().clone(), text)
             .with_options(InferenceOptions::default().with_effort(level))
@@ -83,13 +82,13 @@ For Gemini, inline tool parameter schemas that refer to local `$defs`. The encod
 
 ## Supply deployment facts
 
-`client.model_info()` and a configured broker's local catalog use reviewed profiles keyed by provider, API and exact upstream ID. `fetch_models()` is explicit discovery. Install a matching verified snapshot with `DirectClient::with_model_info` or `BrokerConfig::with_model_info`. Provider listings can omit fields or describe models your account cannot call. Unknown models still accept plain requests.
+`client.model_info()` and a configured broker's local catalog use reviewed profiles keyed by provider, API and exact upstream ID. `Client::fetch_models()` is explicit discovery. Install a matching verified snapshot with `Client::model_from_info`, `Model::with_model_info` or `BrokerConfig::with_model_info`. Provider listings can omit fields or describe models your account cannot call. Unknown models still accept plain requests.
 
 `Endpoint::encode_request` uses the verified thinking mode and default for that deployment. For example, OpenAI Chat Completions omits `reasoning_effort` for a model that never thinks and sends `"none"` to switch a reasoning model off. The generic `encode_for_provider` uses the built-in profile.
 
 Anthropic Messages requires `max_tokens`. If you omit it, the client uses the deployment default (4096 tokens unless configured otherwise), bounded by `max_output`. With a 1024-token output limit and the standard default, the client sends 1024. An explicit 1025 fails before dispatch.
 
-Use `DirectClient::with_context_window(limit)` and `DirectClient::with_max_output(limit)` for local limits. On `BrokerConfig` pass the model ID before the limit. An Unsloth deployment loaded at 32768 tokens has that window even if the model supports a million. For a shared window, a requested output cap of 8192 leaves at most 24576 input tokens. `info.input_limit(request.options().max_tokens)` also accounts for separate input limits. Independent input windows keep their input allowance. Omitted output caps can use a planning estimate. Cached input still takes space. The Engine prechecks and compacts `models.loop` conversations. Standalone Rust requests and Lua `models.infer` leave input sizing to the caller and provider.
+Use `Model::with_context_window(limit)` and `Model::with_max_output(limit)` for local limits. On `BrokerConfig` pass the model ID before the limit. An Unsloth deployment loaded at 32768 tokens has that window even if the model supports a million. For a shared window, a requested output cap of 8192 leaves at most 24576 input tokens. `info.input_limit(request.options().max_tokens)` also accounts for separate input limits. Independent input windows keep their input allowance. Omitted output caps can use a planning estimate. Cached input still takes space. The Engine prechecks and compacts `models.loop` conversations. Standalone Rust requests and Lua `models.infer` leave input sizing to the caller and provider.
 
 Only after verifying both values of `chat_template_kwargs.enable_thinking` for a particular local template, set `info.thinking = Some(ThinkingSupport::Switchable)` and `info.controls.verified_template_switch = true` on that model's installed snapshot. Discovery alone cannot enable this. Recheck after changing the deployment.
 

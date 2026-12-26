@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, InferenceRequest, InferenceResponse, ModelCatalog,
-    ModelDescriptor, ModelId, OfflineInferenceBroker, StreamEventSink, ThinkingSupport, Timestamp,
-    phrase,
+    ModelDescriptor, ModelId, OfflineBroker, StreamEventSink, ThinkingSupport, Timestamp, phrase,
 };
 use serde_json::json;
 
@@ -37,7 +36,7 @@ impl Timer for Pinned {
     }
 }
 
-/// Test broker that runs an async closure for `models()` and delegates `infer` to [`OfflineInferenceBroker`].
+/// Test broker that runs an async closure for `models()` and delegates `infer` to [`OfflineBroker`].
 struct ModelsBroker<F>(F);
 
 impl<F, Fut> InferenceBroker for ModelsBroker<F>
@@ -58,14 +57,14 @@ where
         request: InferenceRequest,
         on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
-        OfflineInferenceBroker.infer(request, on_event)
+        OfflineBroker.infer(request, on_event)
     }
 }
 
 #[test]
 fn run_setup_preserves_shared_arcs_and_toggles_streaming() {
     let recorder = Arc::new(MemoryRecorder::new());
-    let broker = Arc::new(OfflineInferenceBroker);
+    let broker = Arc::new(OfflineBroker);
     let timer = Arc::new(Pinned(INSTANT));
     let concrete = RunSetup::new(recorder.clone(), broker.clone(), timer.clone());
     assert_eq!(Arc::strong_count(&recorder), 2);
@@ -117,7 +116,7 @@ async fn a_broker_without_a_selection_still_defaults_to_its_first_listed_model()
 async fn current_model_resolves_catalog_selections_and_reports_absent_or_failed_lookups() {
     // 1. Empty catalog with no selection -> Ok(None)
     assert!(
-        current_model(None, &OfflineInferenceBroker)
+        current_model(None, &OfflineBroker)
             .await
             .expect("empty list is not a failure")
             .is_none()

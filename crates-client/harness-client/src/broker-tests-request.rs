@@ -19,7 +19,7 @@ use runvil_types::{
 use serde_json::{Value, json};
 
 use crate::test_support::{openai_body, serve};
-use crate::{Dialect, DirectClient};
+use crate::{Dialect, Model};
 
 fn model_id() -> ModelId {
     ModelId::new("local", "analyst").expect("a valid direct model id")
@@ -165,7 +165,7 @@ fn recording_app(sent: Arc<Mutex<Option<Value>>>) -> axum::Router {
 async fn body_sent(request: InferenceRequest) -> Value {
     let sent = Arc::new(Mutex::new(None));
     let root = serve(recording_app(Arc::clone(&sent))).await;
-    let client = DirectClient::with_endpoint(
+    let client = Model::with_endpoint(
         request.model().server(),
         Dialect::OpenAi,
         &root,
@@ -175,8 +175,7 @@ async fn body_sent(request: InferenceRequest) -> Value {
     .expect("a loopback OpenAI endpoint")
     .with_model_info(deployment())
     .expect("same profile used by the Engine");
-    client
-        .infer(request, None)
+    InferenceBroker::infer(&client, request, None)
         .await
         .expect("the mock round completes");
     sent.lock()

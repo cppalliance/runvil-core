@@ -7,7 +7,7 @@ The Rust libraries that run [Runvil](https://github.com/cppalliance/runvil) prom
 
 The Engine parses a prompt and steps through it. Whenever the run needs a model reply, a tool's result, a timer, or a file, the Engine asks its caller for one and waits. The Harness answers each of those requests and records the run. A Host is any application that runs prompts through the Harness.
 
-For a model call on its own, use `runvil_client::DirectClient`. Import `InferenceBroker` and `InferenceRequest` from `runvil_types`. Build a request with `InferenceRequest::prompt(model, text)`, call `client.infer(request, None).await?` and read `reply.visible_text()` for the answer. See [shared inference](docs/inference.md) for reasoning controls, deployment limits, streaming, tool turns and replay.
+For a model call on its own, use `runvil_client::Model` or build a `runvil_client::Client` for an endpoint to list models first. Call `model.infer("...")` for prompt text or `model.infer(&messages).tools(&tools)` for a conversation, then read `reply.visible_text()` for the answer. See [shared inference](docs/inference.md) for reasoning controls, deployment limits, streaming, tool turns and replay.
 
 For Lua, start with [models](docs/engine/models.md). The bundled prompts demonstrate [one review at the highest supported effort](prompts/review-effort.md), [selective fallback](prompts/review-portable.md) and [a native thinking budget followed by a reset](prompts/budgeted-draft.md).
 
@@ -21,7 +21,7 @@ The workspace is grouped into five flat top-level directories with directory-sco
 |---|---|
 | `crates-engine/` (`runvil-engine`, `runvil-plugin`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-vfs`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine` and `runvil-plugin`. |
 | `crates-harness/` (`runvil`, `harness-runner`, `harness-plugin-loader`, `harness-test-plugin`) | Runtime-agnostic Harness crates (zero normal `tokio`). A Host uses the `runvil` facade to run prompts. |
-| `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | `DirectClient` for Anthropic, Google Gemini and OpenAI-compatible endpoints, `Broker` for configured models and roles, and `TokioTimer`. |
+| `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | `Client` and `Model` for Anthropic, Google Gemini and OpenAI-compatible endpoints, `Broker` for configured models and roles, and `TokioTimer`. |
 | `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
 | `crates/` (`runvil-types`, `runvil-journal`, `plugin-mcp`, `plugin-lexical`, `build-xtask`) | Shared types for errors, models, tools and inference (`runvil-types`), the SQLite run journal (`runvil-journal`), the built-in MCP client Plugin (`plugin-mcp`), the `lexical` native-prelude Plugin (`plugin-lexical`), and workspace structural checks (`build-xtask`). |
 
@@ -40,11 +40,11 @@ Configure a client once and share it across runs. Given an `Endpoint`, its upstr
 
 ```rust
 use std::sync::Arc;
-use harness_client::{DirectClient, TokioTimer};
+use harness_client::{Model, TokioTimer};
 use runvil::harness::MemoryRecorder;
 use runvil::{Harness, RunSetup};
 
-let broker = Arc::new(DirectClient::from_endpoint(endpoint, model)?);
+let broker = Arc::new(Model::from_endpoint(endpoint, model)?);
 let setup = RunSetup::new(
     Arc::new(MemoryRecorder::new()),
     broker.clone(),
@@ -56,7 +56,7 @@ let text = report.result?;
 
 `run().await?` checks whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation.
 
-The direct client lists its configured model, so it becomes the default automatically. For multiple models and roles, pass a configured `Broker` in the same slot. For offline work, pass `Arc::new(runvil_types::OfflineInferenceBroker)`. All three implement `runvil_types::InferenceBroker`. For a journal session with saved models, `session.setup_deferred(services, timer)?` postpones broker lookup until a live round. See [client configuration](crates-client/harness-client/README.md) and [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+The direct client lists its configured model, so it becomes the default automatically. For multiple models and roles, pass a configured `Broker` in the same slot. For offline work, pass `Arc::new(runvil_types::OfflineBroker)`. All three implement `runvil_types::InferenceBroker`. For a journal session with saved models, `session.setup_deferred(services, timer)?` postpones broker lookup until a live round. See [client configuration](crates-client/harness-client/README.md) and [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
 
 The Harness loads library Plugins through the C contract in [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), which this workspace pins by commit as `runvil-plugin-sys`. That crate sets `links`, so Cargo refuses two commits of the contract in one build. A Host whose build also names `runvil-plugin-sdk`, or a Plugin built on it, pins that same commit.
 

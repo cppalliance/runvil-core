@@ -22,7 +22,7 @@ fn text_prompt() {
     }
 
     let model = ModelId::new("local", "reviewer").unwrap();
-    assert_offline(ask(&runvil_types::OfflineInferenceBroker, model));
+    assert_offline(ask(&runvil_types::OfflineBroker, model));
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn tool_round() {
         None,
     );
     assert_offline(follow_up(
-        &runvil_types::OfflineInferenceBroker,
+        &runvil_types::OfflineBroker,
         &info,
         vec![],
         |call| ToolReply::error(call, "Permission denied"),

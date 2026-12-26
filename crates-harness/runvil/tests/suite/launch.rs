@@ -7,7 +7,7 @@ use std::sync::Arc;
 use harness_client::TokioTimer;
 use runvil::harness::MemoryRecorder;
 use runvil::{Harness, RunSetup};
-use runvil_types::{ErrorCode, OfflineInferenceBroker};
+use runvil_types::{ErrorCode, OfflineBroker};
 
 use crate::support::launch;
 
@@ -23,7 +23,7 @@ const SHOUTS: &str = concat!(
 fn harness(source: &str) -> Harness {
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
-        Arc::new(OfflineInferenceBroker),
+        Arc::new(OfflineBroker),
         Arc::new(TokioTimer),
     )
     .args(r#"{"text":"hello"}"#);

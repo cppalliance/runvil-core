@@ -5,29 +5,29 @@
 use std::io::{IsTerminal as _, stderr};
 use std::sync::Arc;
 
-use runvil_client::DirectClient;
-use runvil_types::{InferenceBroker, InferenceRequest, SecretString, StreamDelta, StreamEventSink};
+use runvil_client::Model;
+use runvil_types::{SecretString, StreamDelta, StreamEventSink};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let model = std::env::args()
+    let name = std::env::args()
         .nth(1)
         .ok_or("expected an OpenAI model name")?;
     let key =
         SecretString::new(std::env::var("OPENAI_API_KEY").map_err(|_| "set OPENAI_API_KEY")?)?;
-    let client = DirectClient::from_slug(&format!("openai/{model}"), key)?;
-    let request = InferenceRequest::prompt(client.model_id().clone(), "Why is the sky blue?");
+    let model = Model::from_slug(&format!("openai/{name}"), key)?;
     let interactive = stderr().is_terminal();
-    let sink: Option<StreamEventSink> = if interactive {
-        Some(Arc::new(|event| {
+    let call = model.infer("Why is the sky blue?");
+    let response = if interactive {
+        let sink: StreamEventSink = Arc::new(|event| {
             if let Some(StreamDelta::Text(_)) = event.into_delta() {
                 eprint!(".");
             }
-        }))
+        });
+        call.on_event(sink).await?
     } else {
-        None
+        call.await?
     };
-    let response = client.infer(request, sink).await?;
     if interactive {
         eprintln!();
     }

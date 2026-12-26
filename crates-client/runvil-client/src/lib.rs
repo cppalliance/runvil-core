@@ -1,65 +1,55 @@
 //! Run one model turn through a provider endpoint.
 //! Import shared requests, replies and errors from [`runvil_types`].
-//! Use [`runvil_types::InferenceRequest::prompt`] for a question or
-//! [`runvil_types::InferenceRequest::new`] for a conversation with tools.
-//! Send it with [`runvil_types::InferenceBroker::infer`] and read
-//! [`runvil_types::InferenceResponse::visible_text`] for the answer.
-//! Authorize only [`runvil_types::InferenceResponse::pending_calls`].
-//! Use [`runvil_types::InferenceResponse::exchange`] to append the complete
-//! model reply and its matching tool replies to history.
 //!
-//! For a configured set of direct models, build a [`Broker`] from
-//! [`BrokerConfig`]. It supplies the selected model and role bindings to
-//! ordinary and journaled runs. Its catalog is local. Use [`DirectClient`]
-//! for one model or explicit provider discovery and
-//! [`runvil_types::OfflineInferenceBroker`] when model access is disabled.
-//! All implement [`runvil_types::InferenceBroker`].
+//! Choose a model with a single `<endpoint>/<model>` string or build a
+//! [`Client`] for an [`Endpoint`] to discover deployments first. Call
+//! [`Model::infer`] for prompt text or a full conversation with tools.
+//! Authorize only [`runvil_types::InferenceResponse::pending_calls`] and use
+//! [`runvil_types::InferenceResponse::exchange`] to append the complete model
+//! reply and its matching tool replies to history.
+//!
+//! For a configured set of models, build a [`Broker`] with [`Broker::builder`]
+//! using strings, configured [`Model`] handles, or both. Retrieve an exact
+//! handle back with [`Broker::model`]. [`BrokerPool`] shares HTTP connections
+//! and quota state across clients and brokers. Use
+//! [`runvil_types::OfflineBroker`] when model access is disabled.
 //!
 //! ```text
+//! use runvil_client::{Broker, BrokerPool, Client};
 //! use runvil_types::ModelRole;
 //!
-//! let config = BrokerConfig::new(endpoints)
-//!     .with_model("gemini/gemini-2.5-pro")
-//!     .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash");
-//! let broker = Arc::new(Broker::new(config)?);
-//! let setup = RunSetup::new(recorder, broker.clone(), timer);
+//! let pool = BrokerPool::default();
+//! let client = pool.client(endpoint)?;
+//! let choices = client.fetch_models().await?;
+//! let selected = client.model_from_info(pick_chat(choices)?)?;
+//! let reply = selected.infer("Summarize this change.").await?;
+//! let broker = pool.prepare(Broker::builder().with_model(selected), None)?;
 //! ```
 //!
-//! [`DirectClient::from_endpoint`] selects a model on a local or cloud
-//! [`Endpoint`]. Each endpoint has an ID for routing, a shared [`ProviderSpec`]
-//! for its name and [`Dialect`], a [`BaseUrl`] and an optional [`runvil_types::SecretString`].
-//! [`BrokerPool`] shares HTTP connections and quota state across direct brokers.
-//! Local catalogs start with exact provider profiles. To use live deployment
-//! facts, pass the matching [`DirectClient::fetch_models`] entry to
-//! [`DirectClient::with_model_info`] or [`BrokerConfig::with_model_info`].
-//! A plain request also works on an unknown model. An explicit reasoning
-//! selection requires verified support.
-//!
 //! ```text
-//! use runvil_types::{InferenceBroker, InferenceOptions, InferenceRequest, ThinkingEffort};
+//! use runvil_client::Model;
+//! use runvil_keys::KeyStore;
 //!
-//! let info = client.model_info();
-//! let request = InferenceRequest::prompt(info.id().clone(), "Review this change.")
-//!     .with_options(InferenceOptions::default().with_effort(ThinkingEffort::Highest))
-//!     .resolve_for(info)?;
-//! let reply = client.infer(request, None).await?;
+//! let endpoints = KeyStore::open_default().endpoints()?;
+//! let model = Model::resolve(&endpoints, "openrouter/anthropic/claude-sonnet-4-6")?;
+//! let reply = model.infer(&messages).tools(&tools).await?;
 //! ```
 //!
 //! For a local model such as an Unsloth deployment, verify the loaded
 //! template's on and off behavior first (see [`Endpoint::validate_model_info`]).
-//! Discovery alone never opts a template in. Install the same snapshot with
-//! [`BrokerConfig::with_model_info`] when configuring multiple models.
+//! Discovery alone never opts a template in.
 //!
 //! ```text
-//! use runvil_types::{InferenceBroker, InferenceOptions, InferenceRequest, ThinkingRequest, ThinkingSupport};
+//! use runvil_types::{InferenceOptions, ThinkingRequest, ThinkingSupport};
 //!
-//! let mut info = client.model_info().clone();
+//! let mut info = model.model_info().clone();
 //! info.thinking = Some(ThinkingSupport::Switchable);
 //! info.controls.verified_template_switch = true;
-//! let client = client.with_model_info(info)?;
-//! let request = InferenceRequest::prompt(client.model_id().clone(), "Summarize this.")
-//!     .with_options(InferenceOptions::default().with_thinking(ThinkingRequest::Disabled));
-//! let reply = client.infer(request, None).await?;
+//! let model = model.with_model_info(info)?;
+//! let reply = model
+//!     .infer("Summarize this.")
+//!     .options(InferenceOptions::default().with_thinking(ThinkingRequest::Disabled))
+//!     .await?;
 //! ```
 //!
 //! [`runvil_types::Message`] preserves the order of blocks and provider replay data.
@@ -76,8 +66,8 @@
 //!   authentication header (`Authorization`, `x-api-key`, `x-goog-api-key`,
 //!   or `x-subscription-token`). [`BrokerPool`] identifies a credential by
 //!   its SHA-256 fingerprint and keeps authentication on each request.
-//! - A [`DirectClient`] sends requests without authentication when the
-//!   caller supplies a keyless [`Endpoint`].
+//! - A [`Client`] sends requests without authentication when the caller
+//!   supplies a keyless [`Endpoint`].
 //! - Each decoder enforces the response byte cap and its protocol's terminal
 //!   signal. Validation rejects partial calls before a tool can run.
 
@@ -94,8 +84,8 @@ pub use runvil_providers::{
     ALL_PROVIDERS, BaseUrl, Dialect, Endpoint, ProviderSpec, provider_by_name, resolve_model_slug,
 };
 
-pub use crate::broker::{Broker, BrokerConfig};
-pub use crate::direct::DirectClient;
+pub use crate::broker::{Broker, BrokerConfig, ModelChoice};
+pub use crate::direct::{Client, InferCall, InferInput, Model};
 pub use crate::pool::BrokerPool;
 pub use crate::search::{
     DEFAULT_BRAVE_BASE_URL, RateLimit, SafeSearch, SearchFailure, SearchFreshness, SearchRequest,

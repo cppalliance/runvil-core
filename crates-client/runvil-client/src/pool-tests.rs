@@ -8,15 +8,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
-use runvil_types::{
-    Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse, SecretString,
-};
+use runvil_types::{Error, ErrorCode, InferenceResponse, SecretString};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{self, Instant};
 
 use crate::transport::tests::spawn_mock;
-use crate::{BaseUrl, BrokerPool, DirectClient, Endpoint, provider_by_name};
+use crate::{BaseUrl, Broker, BrokerPool, Client, Endpoint, Model, provider_by_name};
 
 const OK: &str = concat!(
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -33,19 +31,17 @@ fn endpoint(id: &str, root: &str, key: Option<&str>) -> Endpoint {
     .expect("endpoint")
 }
 
-async fn send(client: &DirectClient) -> Result<InferenceResponse, Error> {
-    client
-        .infer(
-            InferenceRequest::prompt(client.model_id().clone(), "Hello"),
-            None,
-        )
-        .await
+async fn send(model: &Model) -> Result<InferenceResponse, Error> {
+    model.infer("Hello").await
 }
 
 fn pressure(pool: &BrokerPool, root: &str) {
     for index in 0..80 {
         let route = endpoint("other", root, Some(&format!("other-{index}")));
-        pool.client(route, "m").expect("other client");
+        pool.client(route)
+            .expect("other client")
+            .model("m")
+            .expect("other model");
     }
 }
 
@@ -55,12 +51,23 @@ fn pool_is_lazy_and_groups_quota_by_service_and_credential() {
     let key = Some("private-test-key");
     let root = "https://API.Example.org.:443/v1";
     let route = endpoint("primary", root, key);
-    assert!(pool.client(route.clone(), "").is_err());
-    assert!(pool.inner.http.get().is_none());
-    let first = pool.client(route.clone(), "one").expect("model");
+    assert!(
+        pool.client(route.clone())
+            .expect("client")
+            .model("")
+            .is_err()
+    );
+    assert!(pool.has_http());
+    let first = pool
+        .client(route.clone())
+        .expect("client")
+        .model("one")
+        .expect("model");
     let same = |url, key| {
         let other = pool
-            .client(endpoint("alias", url, key), "two")
+            .client(endpoint("alias", url, key))
+            .expect("client")
+            .model("two")
             .expect("model");
         std::ptr::eq(first.pacer(), other.pacer())
     };
@@ -68,7 +75,7 @@ fn pool_is_lazy_and_groups_quota_by_service_and_credential() {
     assert!(!same("https://api.example.com/v1", key));
     assert!(!same(root, Some("rotated")));
     assert!(!same(root, None));
-    let standalone = DirectClient::from_endpoint(route, "one").expect("standalone");
+    let standalone = Model::from_endpoint(route, "one").expect("standalone");
     assert!(!std::ptr::eq(first.pacer(), standalone.pacer()));
     let debug = format!("{pool:?}");
     assert!(!debug.contains("private-test-key"));
@@ -79,8 +86,10 @@ fn pool_is_lazy_and_groups_quota_by_service_and_credential() {
 fn runpod_deployments_share_quota_and_local_ports_stay_separate() {
     let pool = BrokerPool::default();
     let client = |root, key| {
-        pool.client(endpoint("office", root, key), "m")
+        pool.client(endpoint("office", root, key))
             .expect("client")
+            .model("m")
+            .expect("model")
     };
     let key = Some("key");
     let a = client("https://api.runpod.ai/v2/a/openai/v1", key);
@@ -131,17 +140,25 @@ async fn models_reuse_one_connection_and_send_their_own_credentials() {
 
     let pool = BrokerPool::default();
     let first = pool
-        .client(endpoint("old", &root, Some("first")), "one")
+        .client(endpoint("old", &root, Some("first")))
+        .expect("client")
+        .model("one")
         .expect("first");
     let other = pool.clone();
     let rotated = other
-        .client(endpoint("new", &root, Some("second")), "two")
+        .client(endpoint("new", &root, Some("second")))
+        .expect("client")
+        .model("two")
         .expect("rotated");
     let anonymous = other
-        .client(endpoint("anonymous", &root, None), "three")
+        .client(endpoint("anonymous", &root, None))
+        .expect("client")
+        .model("three")
         .expect("anonymous");
     let sibling = other
-        .client(endpoint("alias", &root, Some("first")), "four")
+        .client(endpoint("alias", &root, Some("first")))
+        .expect("client")
+        .model("four")
         .expect("sibling");
     let mut connection = None;
     let start = Instant::now();
@@ -203,8 +220,10 @@ async fn terminal_429_and_quota_windows_survive_last_drop_and_eviction_pressure(
     let root = spawn_mock(app).await;
     let pool = BrokerPool::default();
     let client = |model, key| {
-        pool.client(endpoint("office", &root, Some(key)), model)
+        pool.client(endpoint("office", &root, Some(key)))
             .expect("client")
+            .model(model)
+            .expect("model")
     };
     let error = send(&client("first", "original"))
         .await
@@ -254,7 +273,9 @@ async fn oversized_429_keeps_retry_after_when_the_last_client_drops() {
     .await;
     let pool = BrokerPool::default();
     let client = |key| {
-        pool.client(endpoint("office", &root, Some(key)), "model")
+        pool.client(endpoint("office", &root, Some(key)))
+            .unwrap()
+            .model("model")
             .unwrap()
     };
     let limited =
@@ -291,7 +312,9 @@ async fn stalled_429_keeps_the_remaining_header_delay_after_timeout() {
     let pool = BrokerPool::default();
     let route = endpoint("office", &root, Some("original"));
     let limited = pool
-        .client(route.clone(), "model")
+        .client(route.clone())
+        .unwrap()
+        .model("model")
         .unwrap()
         .with_request_limits(Duration::from_secs(2), std::num::NonZeroU64::MAX);
     let error = send(&limited).await.unwrap_err();
@@ -299,7 +322,7 @@ async fn stalled_429_keeps_the_remaining_header_delay_after_timeout() {
     server.abort();
     drop(limited);
     pressure(&pool, &root);
-    let next = pool.client(route, "other").unwrap();
+    let next = pool.client(route).unwrap().model("other").unwrap();
     let remaining = next.pacer().active_cooldown().expect("retry after");
     assert!((Duration::from_secs(32)..=Duration::from_secs(33)).contains(&remaining));
 }
@@ -324,13 +347,21 @@ async fn cancelling_the_probe_releases_the_shared_permit_under_pressure() {
     let root = spawn_mock(app).await;
     let pool = BrokerPool::default();
     let route = endpoint("office", &root, Some("shared"));
-    let slow = pool.client(route.clone(), "slow").expect("slow");
+    let slow = pool
+        .client(route.clone())
+        .expect("client")
+        .model("slow")
+        .expect("slow");
     let task = tokio::spawn(async move { send(&slow).await });
     time::timeout(Duration::from_secs(1), started.notified())
         .await
         .expect("probe received");
     pressure(&pool, &root);
-    let next = pool.client(route, "fast").expect("fast");
+    let next = pool
+        .client(route)
+        .expect("client")
+        .model("fast")
+        .expect("fast");
     let wait = Duration::from_millis(500);
     assert!(time::timeout(wait, send(&next)).await.is_err());
     assert!(next.pacer().rolling_tokens() > 0);
@@ -425,8 +456,52 @@ async fn direct_pacer_lifetimes_follow_clients_and_send_gates() {
                 "https://example.org",
                 Some(&format!("key-{index}")),
             );
-            pool.client(route, "m").expect("client")
+            pool.client(route).expect("client")
         };
-        check_lifetimes(count, client, DirectClient::pacer).await;
+        check_lifetimes(count, client, Client::pacer).await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_cooldown_applies_to_broker_prepared_from_the_same_pool() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let root = spawn_mock(Router::new().route(
+        "/chat/completions",
+        post(move || {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n == 0 {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("x-should-retry", "false"), ("retry-after", "35")],
+                        "rate limited",
+                    )
+                        .into_response()
+                } else {
+                    OK.into_response()
+                }
+            }
+        }),
+    ))
+    .await;
+    let pool = BrokerPool::default();
+    let route = endpoint("office", &root, Some("shared"));
+    let client = pool.client(route).expect("client");
+    let model = client.model("first").expect("model");
+    let error = send(&model).await.expect_err("terminal 429");
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    let start = Instant::now();
+    let broker = pool
+        .prepare(Broker::builder().with_model(model), None)
+        .expect("broker");
+    let id = runvil_types::ModelId::new("office", "first").unwrap();
+    broker
+        .model(&id)
+        .expect("configured model")
+        .infer("after cooldown")
+        .await
+        .expect("succeeds after cooldown");
+    assert!(start.elapsed() >= Duration::from_secs(35));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

@@ -217,3 +217,51 @@ fn history_requires_exact_local_results_but_allows_reused_ids_in_later_turns() {
     let request = build(history.clone()).expect("ids are scoped to one exchange");
     assert_eq!(request.messages(), history);
 }
+
+#[test]
+fn resolve_for_shared_reuses_the_descriptor_arc_and_keeps_route_checks() {
+    let info = Arc::new(
+        ModelDescriptor::new(
+            test_id("m"),
+            "initial",
+            ctx(8_192),
+            ThinkingSupport::Switchable,
+        )
+        .with_effort_levels(vec!["low".into(), "high".into()]),
+    );
+    let request = InferenceRequest::prompt(test_id("m"), "hi")
+        .with_options(InferenceOptions::default().with_effort(crate::ThinkingEffort::Highest));
+    let frozen = request
+        .resolve_for_shared(&info)
+        .expect("shared resolution succeeds");
+    assert_eq!(
+        frozen.requested_options().effort,
+        Some(crate::ThinkingEffort::Highest)
+    );
+    assert_eq!(frozen.options().effort.as_ref().unwrap().as_str(), "high");
+    let saved = Arc::clone(&frozen.frozen.as_ref().expect("frozen").info);
+    assert!(Arc::ptr_eq(&saved, &info));
+
+    let mut redescribed = (*info).clone();
+    redescribed.description = "updated".into();
+    let redescribed = Arc::new(redescribed);
+    assert!(frozen.clone().resolve_for_shared(&redescribed).is_ok());
+
+    let changed = Arc::new((*info).clone().with_effort_levels(vec!["low".into()]));
+    let err = frozen.resolve_for_shared(&changed).unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "requirement_conflict");
+}
+
+#[test]
+fn shared_validation_helpers_match_request_construction() {
+    assert!(validate_history(&[Message::user("ok")]).is_ok());
+    assert!(validate_history(&[Message::tool("orphan", "val")]).is_err());
+
+    let tool = ToolOffer {
+        name: "search".into(),
+        description: "Search".into(),
+        input_schema: json_object(),
+    };
+    assert!(validate_tool_offers(std::slice::from_ref(&tool)).is_ok());
+    assert!(validate_tool_offers(&[tool.clone(), tool]).is_err());
+}

@@ -82,17 +82,7 @@ impl InferenceRequest {
         options: InferenceOptions,
     ) -> Result<Self, Error> {
         validate_history(&messages)?;
-        let mut seen = HashSet::with_capacity(tools.len());
-        for tool in &tools {
-            validate_tool_schema(&tool.name, &tool.input_schema)?;
-            if !seen.insert(&tool.name) {
-                return Err(make_schema_error(
-                    "duplicate_name",
-                    format!("duplicate tool wire name {:?}", tool.name),
-                    &tool.name,
-                ));
-            }
-        }
+        validate_tool_offers(&tools)?;
         Ok(Self {
             model,
             messages,
@@ -150,7 +140,25 @@ impl InferenceRequest {
     /// # Errors
     /// Returns [`InferenceOptions::resolve_for`] errors or `requirement_conflict`
     /// when the target or its selection-relevant profile has changed.
-    pub fn resolve_for(mut self, info: &ModelDescriptor) -> Result<Self, Error> {
+    pub fn resolve_for(self, info: &ModelDescriptor) -> Result<Self, Error> {
+        self.resolve_inner(info, None)
+    }
+
+    /// Like [`Self::resolve_for`], reusing `info` via [`Arc::clone`] when
+    /// freezing the selection for the first time.
+    ///
+    /// # Errors
+    /// Returns [`InferenceOptions::resolve_for`] errors or `requirement_conflict`
+    /// when the target or its selection-relevant profile has changed.
+    pub fn resolve_for_shared(self, info: &Arc<ModelDescriptor>) -> Result<Self, Error> {
+        self.resolve_inner(info.as_ref(), Some(info))
+    }
+
+    fn resolve_inner(
+        mut self,
+        info: &ModelDescriptor,
+        shared: Option<&Arc<ModelDescriptor>>,
+    ) -> Result<Self, Error> {
         if self.model() != info.id()
             || self
                 .frozen
@@ -165,7 +173,8 @@ impl InferenceRequest {
         }
         if self.frozen.is_none() {
             let effective = self.options.resolve_for(info, self.has_tools())?;
-            self.freeze(Arc::new(info.clone()), effective);
+            let frozen_info = shared.map_or_else(|| Arc::new(info.clone()), Arc::clone);
+            self.freeze(frozen_info, effective);
         }
         Ok(self)
     }
@@ -243,7 +252,32 @@ impl InferenceRequest {
     }
 }
 
-fn validate_history(messages: &[Message]) -> Result<(), Error> {
+/// Validates tool schemas and rejects duplicate wire names.
+///
+/// # Errors
+/// Returns [`ErrorCode::ToolSchemaInvalid`](crate::ErrorCode::ToolSchemaInvalid)
+/// for an invalid name, non-object schema, or duplicate wire name.
+pub fn validate_tool_offers(tools: &[ToolOffer]) -> Result<(), Error> {
+    let mut seen = HashSet::with_capacity(tools.len());
+    for tool in tools {
+        validate_tool_schema(&tool.name, &tool.input_schema)?;
+        if !seen.insert(&tool.name) {
+            return Err(make_schema_error(
+                "duplicate_name",
+                format!("duplicate tool wire name {:?}", tool.name),
+                &tool.name,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates conversation message blocks and call/reply pairing.
+///
+/// # Errors
+/// Returns an invalid-request error for malformed blocks, unpaired tool calls
+/// or results, or duplicate tool call IDs within one turn.
+pub fn validate_history(messages: &[Message]) -> Result<(), Error> {
     let mut batch = HashSet::new();
     let mut pending = HashSet::new();
     let mut previous = None;
