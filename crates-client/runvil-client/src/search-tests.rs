@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect};
 use axum::routing::get;
 use axum::{Json, Router};
-use runvil_types::{ErrorCode, SecretString};
+use runvil_types::{ErrorCode, ErrorFact, SecretString};
 use serde_json::json;
 use tokio::time::Instant;
 
@@ -900,8 +900,80 @@ async fn brave_429_retries_pushes_next_slot_for_concurrent_arms_and_skips_monthl
         .await
         .expect_err("monthly 0 must fail immediately");
     assert_eq!(err.code, ErrorCode::ToolBackend);
+    assert_eq!(
+        err.facts.get(&ErrorFact::Reason).and_then(Value::as_str),
+        Some("quota_exhausted")
+    );
     assert_eq!(counter.load(Ordering::SeqCst) - before_monthly, 1);
     assert!(monthly_start.elapsed() < Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn brave_429_distinguishes_quota_exhausted_from_rate_limited_on_final_errors() {
+    let app = Router::new().route(
+        "/res/v1/web/search",
+        get(|Query(params): Query<HashMap<String, String>>| async move {
+            match params.get("q").map(String::as_str) {
+                Some("quota-header") => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("x-ratelimit-remaining", "0, 0")],
+                    "limit hit",
+                )
+                    .into_response(),
+                Some("rate-header") => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [
+                        ("x-ratelimit-remaining", "0, 100"),
+                        ("x-should-retry", "false"),
+                    ],
+                    "limit hit",
+                )
+                    .into_response(),
+                Some("quota-body") => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("x-should-retry", "false")],
+                    "quota exceeded for billing period",
+                )
+                    .into_response(),
+                Some("terminal-rate") => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(axum::http::header::RETRY_AFTER, "1")],
+                    "try again soon",
+                )
+                    .into_response(),
+                other => panic!("unexpected query {other:?}"),
+            }
+        }),
+    );
+    let base = spawn_mock(app).await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&format!("{base}/res/v1"))
+        .expect("brave backend");
+    let client = WebSearchClient::try_new()
+        .expect("client")
+        .without_rate_limit();
+
+    for (query, expected) in [
+        ("quota-header", "quota_exhausted"),
+        ("rate-header", "rate_limited"),
+        ("quota-body", "quota_exhausted"),
+        ("terminal-rate", "rate_limited"),
+    ] {
+        let err = client
+            .search(&backend, &SearchRequest::new(query))
+            .await
+            .expect_err(query);
+        assert_eq!(err.code, ErrorCode::ToolBackend, "query={query}");
+        assert_eq!(
+            err.facts.get(&ErrorFact::Reason).and_then(Value::as_str),
+            Some(expected),
+            "query={query}"
+        );
+        assert!(matches!(
+            SearchFailure::from(err),
+            SearchFailure::Backend(_)
+        ));
+    }
 }
 
 #[tokio::test]

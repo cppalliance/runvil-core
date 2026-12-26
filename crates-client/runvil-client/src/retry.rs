@@ -105,6 +105,27 @@ pub(crate) fn brave_monthly_quota_exhausted(headers: &HeaderMap) -> bool {
         .is_some_and(|segment| segment.trim() == "0")
 }
 
+/// Classifies an HTTP 429 search response as `rate_limited` or
+/// `quota_exhausted`, matching [`search_retry_delay`].
+pub(crate) fn search_rate_limit_reason(headers: &HeaderMap, raw_body: &[u8]) -> &'static str {
+    if brave_monthly_quota_exhausted(headers) {
+        return "quota_exhausted";
+    }
+    let bounded = &raw_body[..raw_body.len().min(MAX_RETRY_BODY_BYTES)];
+    let raw_text = String::from_utf8_lossy(bounded);
+    let classified = classify_http_failure(
+        429,
+        &raw_text,
+        "(empty body)",
+        has_short_retry_after(headers),
+    );
+    if classified.code == ErrorCode::QuotaExhausted {
+        "quota_exhausted"
+    } else {
+        "rate_limited"
+    }
+}
+
 /// Computes the sleep duration before retrying a web search request on
 /// `attempt` (`0..MAX_SEARCH_RETRIES`), or `None` when the status/body is not
 /// retryable, retries are exhausted, or the sleep exceeds 10 seconds or the
@@ -139,18 +160,7 @@ fn search_retry_delay_seeded(
     }
     match status {
         429 => {
-            if brave_monthly_quota_exhausted(headers) {
-                return None;
-            }
-            let bounded = &raw_body[..raw_body.len().min(MAX_RETRY_BODY_BYTES)];
-            let raw_text = String::from_utf8_lossy(bounded);
-            let classified = classify_http_failure(
-                429,
-                &raw_text,
-                "(empty body)",
-                has_short_retry_after(headers),
-            );
-            if classified.code == ErrorCode::QuotaExhausted {
+            if search_rate_limit_reason(headers, raw_body) == "quota_exhausted" {
                 return None;
             }
         }

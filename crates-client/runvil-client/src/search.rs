@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use runvil_types::{Error, ErrorCode};
+use runvil_types::{Error, ErrorCode, ErrorFact, with_fact};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -16,7 +16,9 @@ use tokio::time::Instant;
 
 pub use self::brave::{canonicalize_web_url, clean_web_url};
 pub use self::resource::{DEFAULT_BRAVE_BASE_URL, WEB_SEARCH_RESOURCE, WebSearchResource};
-use crate::retry::{MAX_RETRY_BODY_BYTES, extract_retry_delay, search_retry_delay};
+use crate::retry::{
+    MAX_RETRY_BODY_BYTES, extract_retry_delay, search_rate_limit_reason, search_retry_delay,
+};
 
 /// Maximum accepted `query` length in characters (Brave's documented cap).
 const MAX_QUERY_LEN: usize = 400;
@@ -511,12 +513,17 @@ impl WebSearchClient {
             self.defer(scope, received, delay);
         }
         let prose = format!("web_search: backend returned {code}");
+        let reason = (code == 429).then(|| search_rate_limit_reason(&headers, body));
+        let tag_reason = |err: Error| match reason {
+            Some(reason) => with_fact(err, ErrorFact::Reason, reason),
+            None => err,
+        };
         let Some(bytes) = raw else {
-            return Err(Error::new(
+            return Err(tag_reason(Error::new(
                 ErrorCode::ToolBackend,
                 format!("{prose}, and its error body could not be read"),
                 prose,
-            ));
+            )));
         };
         let capped = &bytes[..bytes.len().min(MAX_ERROR_BODY)];
         let detail = if capped.is_empty() {
@@ -524,11 +531,11 @@ impl WebSearchClient {
         } else {
             brave::redact_error_body(code, capped, key, private_path)
         };
-        Err(Error::new(
+        Err(tag_reason(Error::new(
             ErrorCode::ToolBackend,
             format!("{prose}: {}", sanitize_diagnostic(&detail)),
             prose,
-        ))
+        )))
     }
 
     /// Validates the request and applies the rate limit before sending it to Brave.
