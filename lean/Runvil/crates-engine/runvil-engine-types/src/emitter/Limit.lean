@@ -1,6 +1,6 @@
 import Runvil.«crates-engine».«runvil-engine-types».src.Emitter
 
-/-! Proposed limit, absent from the current Rust emitter. Serialize the
+/-! Specification and refinement of the extracted Stamps::grant. Serialize the
     check and allocation under the same lock. On the first exhausted task
     stop ordinary emission across the run. Allow only a final failure event
     from the root. This trace is proof data, not a runtime history to store. -/
@@ -115,5 +115,94 @@ theorem failure_is_final (b : EventBuffer Event) (xs ys : List TaskId) (t : Task
         Trace.mk ((b.next_provenance u).1 :: rest.keys) rest.exhausted)
         (ih (b.next_provenance u).2 failed)
     next full => rfl
+
+/-- Read the extracted decisions in lock order. On failure the sink records
+    a RunFailed with the supplied root key. Include even calls made by
+    teardown after the limit. Closed attempts publish nothing. -/
+def emitted (s : Stamps Event) : List TaskId → Trace
+  | [] => ⟨[], none⟩
+  | t :: ts =>
+    let (decision, next) := s.grant t [0]
+    let rest := emitted next ts
+    match decision with
+    | .Issued key => ⟨key :: rest.keys, rest.exhausted⟩
+    | .Limit key => ⟨key :: rest.keys, some t⟩
+    | .Closed => rest
+
+/-- The lock protects the closed bit as well as the counters. Even a call
+    for another task after exhaustion leaves the buffer unchanged. -/
+theorem closed (b : EventBuffer Event) (t root : TaskId) :
+    (Stamps.mk b true).grant t root = (Grant.Closed, ⟨b, true⟩) := rfl
+
+private theorem silent (b : EventBuffer Event) (ts : List TaskId) :
+    emitted ⟨b, true⟩ ts = ⟨[], none⟩ := by
+  induction ts with
+  | nil => rfl
+  | cons t ts ih => exact ih
+
+private theorem allowed (b : EventBuffer Event) (t : TaskId)
+    (room : (counter b t).toNat < 2^32 - 1) :
+    (Stamps.mk b false).grant t [0] =
+      (Grant.Issued (b.next_provenance t).1, ⟨(b.next_provenance t).2, false⟩) := by
+  have ne : counter b t ≠ (4294967295 : UInt32) := by
+    intro h
+    rw [h] at room
+    contradiction
+  simp [Stamps.grant, bind, allocation, ne]
+
+private theorem exhausted (b : EventBuffer Event) (t : TaskId)
+    (full : ¬ (counter b t).toNat < 2^32 - 1) :
+    ∃ b', (Stamps.mk b false).grant t [0] =
+      (Grant.Limit (b.next_provenance [0]).1, ⟨b', true⟩) := by
+  have eq : counter b t = (4294967295 : UInt32) := by
+    have := (counter b t).toNat_lt
+    apply UInt32.toNat_inj.mp
+    change (counter b t).toNat = 4294967295
+    omega
+  have same : counter (b.next_provenance t).2 [0] = counter b [0] := by
+    rw [allocation]
+    simp only [counter, Std.HashMap.getElem?_insert]
+    by_cases h : t = [0]
+    · subst t
+      change (if [0] == [0] then some (saturatingAdd (counter b [0]) 1) else b.seqs[[0]]?).getD 0 =
+        counter b [0]
+      rw [eq]
+      rfl
+    · simp [h]
+  refine ⟨(((b.next_provenance t).2).next_provenance [0]).2, ?_⟩
+  have root : (((b.next_provenance t).2).next_provenance [0]).1 =
+      (b.next_provenance [0]).1 := by
+    rw [allocation _ [0], allocation b [0], same]
+  have seq : (b.next_provenance t).1.seq = (4294967295 : UInt32) := by rw [allocation, eq]
+  simp only [Stamps.grant, bind, Bool.false_eq_true, ↓reduceIte]
+  cases hx : b.next_provenance t with
+  | mk k next =>
+    rw [hx] at seq root
+    change k.seq = 4294967295 at seq
+    simp only [seq, ↓reduceIte]
+    cases hy : next.next_provenance [0] with
+    | mk p final =>
+      change (next.next_provenance [0]).1 = _ at root
+      rw [hy] at root
+      exact congrArg (fun k => (Grant.Limit k, Stamps.mk final true)) root
+
+/-- Every extracted trace implements the stop rule, including the cause of
+    failure, the one terminal key and the absence of subsequent output. -/
+theorem implements_limit (b : EventBuffer Event) (ts : List TaskId) :
+    emitted ⟨b, false⟩ ts = run b ts := by
+  induction ts generalizing b with
+  | nil => rfl
+  | cons t ts ih =>
+    by_cases room : (counter b t).toNat < 2^32 - 1
+    · rw [emitted, run, allowed b t room, ite_eq_left room]
+      simp only [ih]
+    · obtain ⟨b', stop⟩ := exhausted b t room
+      rw [emitted, run, stop, ite_eq_right room]
+      simp only [silent]
+
+theorem no_duplicate_stamps (b : EventBuffer Event) (ts : List TaskId) :
+    (emitted ⟨b, false⟩ ts).keys.Nodup := by
+  rw [implements_limit]
+  exact unique_keys b ts
 
 end Runvil.Emitter.Limit

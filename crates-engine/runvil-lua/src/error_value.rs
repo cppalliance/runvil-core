@@ -247,6 +247,7 @@ fn kind_of(code: ErrorCode) -> ErrorKind {
         | ErrorCode::RequirementsUnmet
         | ErrorCode::Internal
         | ErrorCode::Stalled
+        | ErrorCode::StampLimitExceeded
         | ErrorCode::RecorderFailed
         | ErrorCode::PluginLoadFailed => ErrorKind::Internal,
     }

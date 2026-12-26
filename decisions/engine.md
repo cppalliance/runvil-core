@@ -231,6 +231,10 @@ A run that a caller builds over a prompt from another prompt's `Prompt::linked` 
 
 ## 6. Run limits
 
+### Replay positions never repeat
+
+Each task has 4,294,967,295 ordinary positions shared by its events and effects. A request beyond that allowance ends the run with `stamp_limit_exceeded`. Positions start at zero. The root keeps its last possible position in reserve so it can report failure even when it has used every ordinary position. The caller still answers withdrawn effects before the run returns its result.
+
 ### `RunLimits` is a struct with public fields
 
 A caller changes a limit by assigning a field of `RunLimits::default()` and passing the struct to `RunParams::with_limits`. The fields and their defaults:
@@ -253,7 +257,7 @@ Each Lua VM has a hook that fires every 10,000 instructions and reads the run's 
 
 The hook runs between two instructions of Lua, so a single Rust callback (such as a JSON or data conversion) finishes its bounded work before the hook runs again; the conversion's size budget and the VM memory limit keep each callback bounded.
 
-`log` has no event or byte quota: prompt Lua is trusted, and the VM memory limit already bounds Lua allocations.
+`log` shares the task's replay positions with other events and effects. It has no separate quota.
 
 ## 7. The one error type
 

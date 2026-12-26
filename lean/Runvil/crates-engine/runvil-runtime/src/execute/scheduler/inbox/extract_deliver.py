@@ -15,6 +15,8 @@ ARGS = (
     " --opaque runvil_runtime::execute::run::IssuedEffect"
     " --opaque runvil_runtime::execute::scheduler::inbox::_::deliver_to"
     " --opaque runvil_runtime::execute::scheduler::_::answer_inline"
+    " --opaque runvil_runtime::execute::scheduler::_::end"
+    " --opaque runvil_runtime::error::make_stamp_limit_error"
     " --opaque runvil_runtime::execute::scheduler::inbox::_::park_on_inbox"
     " --opaque runvil_runtime::execute::scheduler::chain::_::index"
     " --opaque runvil_runtime::execute::scheduler::inbox::_::pop"
@@ -41,6 +43,7 @@ def specialize(folder: Path) -> str:
     result = "def deliver\n" + result
     for source, target in {
         f"core.option.Option.map_or_else {DEFAULT} {LEAF}": "chooseSection",
+        "execute.scheduler.Scheduler.end": "finishRun",
         "execute.scheduler.Scheduler": "Scheduler",
         "alloc.vec.Vec runvil_engine_types.event.Event": "List Event",
         "execute.scheduler.inbox.main_task": "mainTask",
@@ -50,11 +53,16 @@ def specialize(folder: Path) -> str:
         "execute.context.ChainState.emitter": "emitter",
         "alloc.rcs.arc.Arc.Insts.CoreOpsDerefDeref.deref": "pure",
         "runvil_engine_types.emitter.Emitter.stamp_effect": "stamp",
+        "core.option.Option.None": "none",
+        "core.option.Option.Some": "some",
+        "error.make_stamp_limit_error": "pure Failure.stampLimit",
+        "core.result.Result.Err": "Except.error",
         "alloc.string.String.Insts.CoreCloneClone.clone": "cloneText",
         "alloc.string.String": "Payload",
         "alloc.vec.Vec.push": "push",
         "runvil_engine_types.event.Event.InboxMessage": "Event.inboxMessage",
         "RustM": "Delivery",
+        "ok (events,": "pure (events,",
         "ok (events1,": "pure (events1,",
     }.items():
         result, n = re.subn(r"\s+".join(map(re.escape, source.split())), target, result)

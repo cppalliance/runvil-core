@@ -822,7 +822,8 @@ impl Scheduler {
             access: Arc::new(access),
             changes_files,
         });
-        self.issue(id, effect, resume);
+        self.issue(id, effect, resume)
+            .ok_or_else(error::make_stamp_limit_error)?;
         Ok(())
     }
 }

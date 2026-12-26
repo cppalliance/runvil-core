@@ -31,6 +31,18 @@ mod tests;
 /// Crate-internal result alias over [`Error`].
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
+/// No new event or effect can be assigned a distinct replay key.
+pub(crate) fn make_stamp_limit_error() -> Error {
+    with_fact(
+        make_failure_error(
+            ErrorCode::StampLimitExceeded,
+            "a task reached its limit of 4294967295 event and effect stamps",
+        ),
+        ErrorFact::Limit,
+        u32::MAX,
+    )
+}
+
 /// A prompt that declares the `runvil:` major `version`, which this build
 /// does not support, so it is refused rather than run under mismatched
 /// rules. Major 0 is the only supported major.

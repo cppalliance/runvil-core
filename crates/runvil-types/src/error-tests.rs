@@ -106,7 +106,7 @@ fn an_error_is_a_cancel_exactly_when_its_code_is_canceled() {
 }
 
 /// Every code, in declaration order.
-const ALL: [ErrorCode; 67] = [
+const ALL: [ErrorCode; 68] = [
     ErrorCode::FrontmatterInvalid,
     ErrorCode::StructureInvalid,
     ErrorCode::FenceInvalid,
@@ -172,6 +172,7 @@ const ALL: [ErrorCode; 67] = [
     ErrorCode::Internal,
     ErrorCode::Stalled,
     ErrorCode::ArgsInvalid,
+    ErrorCode::StampLimitExceeded,
     ErrorCode::RecorderFailed,
     ErrorCode::PluginLoadFailed,
 ];
@@ -244,7 +245,8 @@ fn family(code: ErrorCode) -> u16 {
         | ErrorCode::Canceled
         | ErrorCode::Internal
         | ErrorCode::Stalled
-        | ErrorCode::ArgsInvalid => 7,
+        | ErrorCode::ArgsInvalid
+        | ErrorCode::StampLimitExceeded => 7,
         ErrorCode::RecorderFailed | ErrorCode::PluginLoadFailed => 8,
     }
 }

@@ -770,11 +770,13 @@ impl Scheduler {
     /// registers its effect-backed task entry.
     pub(super) fn prepare_timer(&mut self, id: ChainIndex, duration: Duration) -> Result<TaskId> {
         let task = TaskId::from(self.chains[id].next_child_id()?);
-        let effect = self.issue(
-            id,
-            Effect::Timer { duration },
-            Continuation::Timer(task.clone()),
-        );
+        let effect = self
+            .issue(
+                id,
+                Effect::Timer { duration },
+                Continuation::Timer(task.clone()),
+            )
+            .ok_or_else(error::make_stamp_limit_error)?;
         self.tasks.insert(
             task.clone(),
             TaskBacking::Effect(effect),

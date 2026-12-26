@@ -217,6 +217,17 @@ fn check_version(prompt: &Prompt) -> Result<()> {
     ))
 }
 
+/// Exhaustion interrupts Lua through the run-local cancel flag. It can
+/// also happen during teardown or the terminal report itself. Resolve it
+/// after the last report so a failed stamp always wins, even over success.
+fn ending(result: Result<String>, exhausted: bool) -> Result<String> {
+    if exhausted {
+        Err(error::make_stamp_limit_error())
+    } else {
+        result
+    }
+}
+
 /// The result `Done` reports for a run that ended with `result`.
 fn finished(result: Result<String>) -> Result<String> {
     result.map_err(|error| {
@@ -299,9 +310,9 @@ impl Scheduler {
 
     /// Issues one leaf effect for chain `id`, stamped with the chain's task
     /// provenance, into the effect table with `resume`.
-    fn issue(&mut self, id: ChainIndex, effect: Effect, resume: Continuation) -> EffectId {
-        let provenance = self.chains[id].ctx.emitter().stamp_effect();
-        self.effects.issue(id, provenance, effect, resume)
+    fn issue(&mut self, id: ChainIndex, effect: Effect, resume: Continuation) -> Option<EffectId> {
+        let provenance = self.chains[id].ctx.emitter().stamp_effect()?;
+        Some(self.effects.issue(id, provenance, effect, resume))
     }
 
     /// Whether the run's result is decided.
@@ -334,7 +345,9 @@ impl Scheduler {
 
     /// Drains the ready queue and returns the step's outcome.
     pub(crate) fn step(&mut self) -> Step {
-        if let Err(error) = self.apply_deliveries() {
+        if matches!(self.phase, Phase::Ending(_)) {
+            self.inboxes.keep_undelivered();
+        } else if let Err(error) = self.apply_deliveries() {
             self.end(Err(error));
         }
         if matches!(self.phase, Phase::Fresh) {
@@ -351,7 +364,9 @@ impl Scheduler {
                     self.ctx.prompt().frontmatter().name(),
                     lifecycle::RUN_STARTED,
                 );
-                if let Err(error) = self.start_root_walk() {
+                if self.ctx.stamps_exhausted() {
+                    self.end(Err(error::make_stamp_limit_error()));
+                } else if let Err(error) = self.start_root_walk() {
                     self.end(Err(error));
                 }
             }
@@ -453,7 +468,9 @@ impl Scheduler {
                     access,
                     op,
                 };
-                self.issue(chain, effect, Continuation::ToolVfs);
+                if self.issue(chain, effect, Continuation::ToolVfs).is_none() {
+                    self.end(Err(error::make_stamp_limit_error()));
+                }
                 Ok(())
             }
             Asking::Orphaned => Ok(()),
@@ -516,23 +533,21 @@ impl Scheduler {
     fn end(&mut self, result: Result<String>) {
         match self.phase {
             Phase::Ending(_) | Phase::Done => return,
-            Phase::Fresh => {
-                self.phase = Phase::Ending(result);
-                return;
+            Phase::Fresh => {}
+            Phase::Running => {
+                self.settle_all_tasks(AbandonReason::RunTerminated);
+                self.teardown();
+                self.ctx.emitter().report(
+                    self.ctx.prompt().frontmatter().name(),
+                    if result.is_ok() {
+                        lifecycle::RUN_SUCCEEDED
+                    } else {
+                        lifecycle::RUN_FAILED
+                    },
+                );
             }
-            Phase::Running => {}
         }
-        self.settle_all_tasks(AbandonReason::RunTerminated);
-        self.teardown();
-        self.ctx.emitter().report(
-            self.ctx.prompt().frontmatter().name(),
-            if result.is_ok() {
-                lifecycle::RUN_SUCCEEDED
-            } else {
-                lifecycle::RUN_FAILED
-            },
-        );
-        self.phase = Phase::Ending(result);
+        self.phase = Phase::Ending(ending(result, self.ctx.stamps_exhausted()));
     }
 
     /// Drops every chain's live state in the teardown order, orphans every
@@ -903,7 +918,8 @@ impl Scheduler {
             access: view,
             op,
         };
-        self.issue(id, effect, Continuation::Vfs(kind));
+        self.issue(id, effect, Continuation::Vfs(kind))
+            .ok_or_else(error::make_stamp_limit_error)?;
         Ok(())
     }
 

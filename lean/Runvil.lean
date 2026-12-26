@@ -43,6 +43,12 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``FileRequest.stamp_limit, ``FileRequest.issue_accepted,
+      ``FileRequest.issue_refused,
+      ``Inbox.Deliver.stamp_limit,
+      ``Finished.stamp_limit_wins,
+      ``Emitter.Limit.closed, ``Emitter.Limit.implements_limit,
+      ``Emitter.Limit.no_duplicate_stamps,
       ``Emitter.Limit.accepts_iff, ``Emitter.Limit.unique_keys,
       ``Emitter.Limit.failure_is_final,
       ``Inbox.Deliver.event_and_queue, ``Inbox.Deliver.batch_cost,

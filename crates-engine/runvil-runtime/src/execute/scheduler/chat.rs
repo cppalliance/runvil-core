@@ -319,7 +319,8 @@ impl Scheduler {
                     round: round.id,
                     debug_request,
                 },
-            );
+            )
+            .ok_or_else(error::make_stamp_limit_error)?;
             Ok(())
         })();
         match prepared {
@@ -390,7 +391,8 @@ impl Scheduler {
                     binding: binding.clone(),
                     offered,
                 };
-                self.issue(id, effect, Continuation::Render(Box::new(binding)));
+                self.issue(id, effect, Continuation::Render(Box::new(binding)))
+                    .ok_or_else(error::make_stamp_limit_error)?;
                 return Ok(None);
             }
             let frozen = freeze_tool_sets(&offers, offered, tool_set.catalog(), emitter, section)?;
@@ -448,7 +450,8 @@ impl Scheduler {
                 round: round.id,
                 debug_request,
             },
-        );
+        )
+        .ok_or_else(error::make_stamp_limit_error)?;
         Ok(None)
     }
 

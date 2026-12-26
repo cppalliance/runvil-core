@@ -75,9 +75,8 @@ struct SharedState {
     /// `take_events`.
     events: EventSink,
     /// The run's cancel flag: polled between chain steps and installed on
-    /// every section VM's instruction hook. It is the one handle the params
-    /// hold, the flag the caller supplies with `RunParams::with_cancel` and
-    /// keeps its own clone of.
+    /// every section VM's instruction hook. This private child observes
+    /// caller cancellation and also interrupts Lua on stamp exhaustion.
     cancel: CancelHandle,
     /// The first failure after version checks. Invalid arguments take
     /// precedence over missing requirements.
@@ -275,7 +274,8 @@ impl ChainState {
             Ok(args) => (Arc::new(args), requirements.refusal(&params)),
             Err(error) => (empty_args(), Some(error)),
         };
-        let events = EventSink::default();
+        let cancel = params.cancel.child();
+        let events = EventSink::for_run(own.prompt.frontmatter().name(), cancel.clone());
         // The root chain - the main walk - is task `0`.
         let emitter = Arc::new(Emitter::new(
             events.clone(),
@@ -290,7 +290,7 @@ impl ChainState {
                 vfs: params.vfs,
                 limits: params.limits,
                 events,
-                cancel: params.cancel,
+                cancel,
                 refusal,
                 when: Arc::from(params.started_at.to_rfc3339()),
                 catalog: Arc::new(params.catalog),
@@ -462,6 +462,15 @@ impl ChainState {
     /// the caller.
     pub(super) fn take_events(&self) -> Vec<Event> {
         self.shared.events.take()
+    }
+
+    pub(super) fn stamps_exhausted(&self) -> bool {
+        self.shared.events.exhausted()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_next_stamp(&self, task: TaskId, next: u32) {
+        self.shared.events.set_next_stamp(task, next);
     }
 
     /// The model-turn counter this context advances.

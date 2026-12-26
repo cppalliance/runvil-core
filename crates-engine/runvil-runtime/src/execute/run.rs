@@ -162,9 +162,11 @@ impl Run {
     }
 
     /// Queues `text` for the main chain's inbox and returns the events to
-    /// record before the next `step`.
+    /// record before the next `step`. The final event is an inbox message
+    /// on acceptance. If the stamp limit is reached, the text is returned
+    /// unread at completion without an inbox event.
     pub fn deliver(&mut self, text: String) -> Vec<Event> {
-        self.scheduler.deliver_message(text)
+        self.scheduler.queue_message(text)
     }
 
     /// Reports one file request of an open tool call: the tool behind the

@@ -40,7 +40,9 @@ When a chain ends normally while a task it spawned is still running, the chain's
 
 The owner's rule: "subagents spawned by Lua become a hard error on chain termination". A task left running at its owner's end is a bug in the prompt. An idle task is exempt from the error, and the guide states the reason: "It already handed its owner a reply, so an owner may end while it has idle tasks". The end states `abandoned` and `canceled` are separate because a task that lost its owner and a task that someone stopped are different facts for the log and the UI.
 
-### Every started task reports one start event and one terminal event
+### Started tasks report a terminal event while replay positions remain available
+
+If any task exhausts its replay positions, the root reports one run failure and closes the event stream. This failure ends every task still open in the record. No task can report another event with a repeated key.
 
 The scheduler emits `TaskStarted` at admission, the moment it starts the task's queued chain, under the section that spawned the task. The event's `args` field has the chain's own arguments as JSON, a string as an object with the one field `text`, and it is null for a chain that reads its spawner's `args`. One terminal event follows: `TaskSucceeded`, `TaskFailed`, `TaskCanceled`, or `TaskAbandoned` with an `AbandonReason`. The scheduler skips the start event and the terminal event for a task that ends while still queued.
 

@@ -375,6 +375,7 @@ A stop is a call of its own because a cancel ends the run. Stopping the round le
 
 `send` queues the text and returns `true`.
 The next time the loop waits, it delivers each queued message to the Engine, records the events of the delivery, and steps the run.
+If the run exhausts its replay positions, the Engine returns any unaccepted text unread. The Harness records the failure without inventing a delivery event.
 When a stop is raised as the loop takes the messages, the loop acts on the stop first and delivers them at a later wait, the next one unless another stop comes first.
 Once the run has ended, `send` drops the text and returns `false`.
 `RunReport::unread` lists the messages still in the inbox at the end and the ones that the loop left undelivered, so that a Host can return them to the person who sent them.

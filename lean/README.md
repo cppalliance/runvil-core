@@ -48,7 +48,9 @@ error constructor arguments without checking the rendered message.
 
 [Deliver.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Deliver.lean) tracks the text owned by
 the returned event and the text kept for the next step. The proof counts
-explicit payload clones and copied UTF-8 bytes. Adding a second clone or
+explicit payload clones and copied UTF-8 bytes for accepted deliveries.
+Refused deliveries retain the original text without cloning it.
+Adding a second clone or
 queuing the copy in place of the original breaks the proof. Heap usage,
 vector growth and the work inside callbacks need separate evidence.
 
@@ -57,6 +59,13 @@ If the handler fails on the second of three messages, the third is still
 attempted on the state left by the second. The first failure is returned.
 A failed batch can therefore have applied work. The proof stops at the
 callbacks and does not establish a safe retry policy for the Harness.
+
+[Limit.lean](Runvil/crates-engine/runvil-engine-types/src/emitter/Limit.lean) proves that the extracted Rust
+stamp guard implements the per-task limit, including one distinct failure
+key and permanent closure. [Finished.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Finished.lean)
+checks that exhaustion wins over success or cancellation at the final
+result gate. The [regression tests](../crates-engine/runvil-runtime/src/execute/tests/provenance-exhaustion.rs)
+exercise the surrounding run loop and withdrawal behavior.
 
 ## Run the checks
 

@@ -30,6 +30,7 @@ tracing.workspace = true
 test-support = []
 
 [dev-dependencies]
+runvil-engine-types = { workspace = true, features = ["test-support"] }
 criterion.workspace = true
 runvil-lua = { workspace = true, features = ["test-support"] }
 runvil-prompt = { workspace = true, features = ["test-support"] }

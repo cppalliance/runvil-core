@@ -3,7 +3,9 @@ import Runvil.«crates-engine».«runvil-engine-types».src.Emitter
 /-! Explicit message clones in Scheduler::deliver_message. Carry a ghost
     generation so equality of text cannot hide a copy. Count logical UTF-8
     bytes cloned, independently of String capacity and allocator behavior.
-    Assume the main emitter is serialized and no external writer intervenes. -/
+    The main emitter supplies a list of successful stamps up to the first
+    refusal or the end of the batch. No external writer intervenes. The
+    counter guard and the internals of Scheduler::end are separate. -/
 namespace Runvil.Inbox.Deliver
 
 open Runvil.Emitter
@@ -24,10 +26,16 @@ structure Scheduler where
   chains : TaskId → Option String
   inboxes : Pending
 
+inductive Failure where
+  | stampLimit
+
 structure Ledger where
-  buffer : EventBuffer Event
+  events : List Event
+  grants : List Provenance
   clones : Nat
   bytes : Nat
+  /-- Arbitrary scheduler result and events buffered by refusal and teardown. -/
+  finish : Scheduler → Except Failure String → Scheduler × List Event
 
 abbrev Delivery := StateM Ledger
 
@@ -37,11 +45,13 @@ private def chooseSection (leaf : Option String) (root : String) (_ : TaskId →
     Delivery String := pure (leaf.getD root)
 private def sectionOwned (s : String) : Delivery String := pure s
 private def takeEvents (_ : String) : Delivery (List Event) := fun l =>
-  (l.buffer.events.toList, { l with buffer.events := #[] })
+  (l.events, { l with events := [] })
 private def emitter (_ : String) : Delivery TaskId := pure [0]
-private def stamp (t : TaskId) : Delivery Provenance := fun l =>
-  let (p, b) := l.buffer.next_provenance t
-  (p, { l with buffer := b })
+private def stamp (_ : TaskId) : Delivery (Option Provenance) := fun l =>
+  (l.grants.head?, { l with grants := l.grants.tail })
+private def finishRun (s : Scheduler) (result : Except Failure String) : Delivery Scheduler := fun l =>
+  let (next, pending) := l.finish s result
+  (next, { l with events := pending })
 private def cloneText (x : Payload) : Delivery Payload := fun l =>
   ({ x with generation := x.generation + 1 },
     { l with clones := l.clones + 1, bytes := l.bytes + x.text.utf8ByteSize })
@@ -53,34 +63,58 @@ def deliver
   Delivery ((List Event) ×
     Scheduler)
   := do
-  let ti ← mainTask
-  let o ← leafOf self.chains ti
-  let s ←
-    chooseSection
-      o self.ctx self.chains
-  let «section» ← sectionOwned s
   let events ← takeEvents self.ctx
   let a ← emitter self.ctx
   let e ← pure a
-  let p ← stamp e
-  let s1 ← cloneText text
-  let events1 ←
-    push events (Event.inboxMessage
-      «section» p s1)
-  let v ← push self.inboxes.delivered text
-  pure (events1, { self with inboxes := { self.inboxes with delivered := v } })
+  let o ← stamp e
+  match o with
+  | none =>
+    let e1 ← pure Failure.stampLimit
+    let self1 ←
+      finishRun self (Except.error e1)
+    let v ← push self1.inboxes.delivered text
+    pure (events,
+      { self1 with inboxes := { self1.inboxes with delivered := v } })
+  | some provenance =>
+    let ti ← mainTask
+    let o1 ← leafOf self.chains ti
+    let s ←
+      chooseSection
+        o1 self.ctx self.chains
+    let «section» ← sectionOwned s
+    let s1 ← cloneText text
+    let events1 ←
+      push events (Event.inboxMessage
+        «section» provenance s1)
+    let v ← push self.inboxes.delivered text
+    pure (events1, { self with inboxes := { self.inboxes with delivered := v } })
 -- END generated
 
 /-- Only the newly returned event gets a copy. The queued message keeps
     its identity. The previous events come first and are drained once. -/
-theorem event_and_queue (s : Scheduler) (x : Payload) (l : Ledger) :
-    let (p, b) := ({ l.buffer with events := #[] } : EventBuffer Event).next_provenance [0]
+theorem event_and_queue (s : Scheduler) (x : Payload) (l : Ledger)
+    (p : Provenance) (ps : List Provenance) (granted : l.grants = p :: ps) :
     let label := (s.chains [0]).getD s.ctx
     let copy := { x with generation := x.generation + 1 }
     deliver s x l =
-      ((l.buffer.events.toList ++ [.inboxMessage label p copy],
+      ((l.events ++ [.inboxMessage label p copy],
         { s with inboxes.delivered := s.inboxes.delivered ++ [x] }),
-       ⟨b, l.clones + 1, l.bytes + x.text.utf8ByteSize⟩) := by
+       { l with events := [], grants := ps, clones := l.clones + 1,
+                bytes := l.bytes + x.text.utf8ByteSize }) := by
+  cases l
+  cases granted
+  rfl
+
+/-- A refused stamp sends the original scheduler to the error handler.
+    The original text is retained for unread delivery without cloning it.
+    Only the previously buffered events
+    are returned, whatever events refusal and teardown leave behind. -/
+theorem stamp_limit (s : Scheduler) (x : Payload) (l : Ledger) (refused : l.grants = []) :
+    let (next, pending) := l.finish s (.error .stampLimit)
+    deliver s x l = ((l.events, { next with inboxes.delivered := next.inboxes.delivered ++ [x] }),
+      { l with events := pending }) := by
+  cases l
+  cases refused
   rfl
 
 /-- Discard each returned event list, just as a caller can. -/
@@ -90,9 +124,10 @@ def send : List Payload → Scheduler → Ledger → Scheduler × Ledger
     let ((_, next), ledger) := deliver s x l
     send xs next ledger
 
-/-- The explicit clone budget depends only on the new messages.
+/-- The explicit clone budget for an accepted batch depends only on the new messages.
     No charge grows with the number or size of earlier queued messages. -/
-theorem batch_cost (xs : List Payload) (s : Scheduler) (l : Ledger) :
+theorem batch_cost (xs : List Payload) (s : Scheduler) (l : Ledger)
+    (available : xs.length ≤ l.grants.length) :
     let (last, ledger) := send xs s l
     last.inboxes.delivered = s.inboxes.delivered ++ xs ∧
     ledger.clones = l.clones + xs.length ∧
@@ -100,11 +135,14 @@ theorem batch_cost (xs : List Payload) (s : Scheduler) (l : Ledger) :
   induction xs generalizing s l with
   | nil => simp [send]
   | cons x xs ih =>
-    have step := event_and_queue s x l
-    rw [send, step]
-    specialize ih { s with inboxes.delivered := s.inboxes.delivered ++ [x] }
-      ⟨(({ l.buffer with events := #[] } : EventBuffer Event).next_provenance [0]).2,
-       l.clones + 1, l.bytes + x.text.utf8ByteSize⟩
-    simpa [List.append_assoc, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using! ih
+    cases grants : l.grants with
+    | nil => simp [grants] at available
+    | cons p ps =>
+      simp [grants] at available
+      rw [send, event_and_queue s x l p ps grants]
+      specialize ih { s with inboxes.delivered := s.inboxes.delivered ++ [x] }
+        { l with events := [], grants := ps, clones := l.clones + 1,
+                 bytes := l.bytes + x.text.utf8ByteSize } available
+      simpa [List.append_assoc, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using! ih
 
 end Runvil.Inbox.Deliver

@@ -1231,6 +1231,10 @@ define_error_codes! {
         "The arguments do not match what the prompt declares. Send one JSON object that \
          matches its declared arguments.";
 
+    /// A task exhausted its event and effect sequence.
+    StampLimitExceeded = 706 => "stamp_limit_exceeded",
+        "A task reached its event and effect limit, so the run stopped.";
+
     /// The run recorder failed to store a write.
     RecorderFailed = 801 => "recorder_failed",
         "The run could not be recorded, so it stopped.";

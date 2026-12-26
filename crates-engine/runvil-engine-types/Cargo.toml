@@ -14,5 +14,9 @@ serde_json.workspace = true
 # The one-way derivations from the run seed: the guard nonce and the run id.
 sha2.workspace = true
 
+[features]
+# Boundary injection for the runtime tests.
+test-support = []
+
 [lints]
 workspace = true

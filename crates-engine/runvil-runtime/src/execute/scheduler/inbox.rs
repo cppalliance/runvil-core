@@ -84,6 +84,14 @@ impl Inboxes {
         self.queues.remove(task);
     }
 
+    /// A decided run cannot wake a reader. Return any staged messages
+    /// after the messages the reader already left behind.
+    pub(super) fn keep_undelivered(&mut self) {
+        for text in std::mem::take(&mut self.delivered) {
+            self.push(main_task(), text);
+        }
+    }
+
     /// Takes the main chain's unread messages, oldest first, for `Done`.
     pub(super) fn take_unread(&mut self) -> Vec<String> {
         self.take_all(main_task())
@@ -91,9 +99,30 @@ impl Inboxes {
 }
 
 impl Scheduler {
+    pub(crate) fn queue_message(&mut self, text: String) -> Vec<Event> {
+        if matches!(self.phase, super::Phase::Done) {
+            return Vec::new();
+        }
+        // Late input must not turn a previously reported result into a
+        // second terminal event, even if the last ordinary key was used.
+        if matches!(self.phase, super::Phase::Ending(_))
+            && (self.ctx.stamps_exhausted() || self.ctx.emitter().next_seq() == u32::MAX)
+        {
+            self.inboxes.delivered.push(text);
+            return self.ctx.take_events();
+        }
+        self.deliver_message(text)
+    }
+
     /// Queues `text` for the main chain's inbox, for the next step to
     /// apply, and returns the events to record before that step.
     pub(crate) fn deliver_message(&mut self, text: String) -> Vec<Event> {
+        let mut events = self.ctx.take_events();
+        let Some(provenance) = self.ctx.emitter().stamp_effect() else {
+            self.end(Err(error::make_stamp_limit_error()));
+            self.inboxes.delivered.push(text);
+            return events;
+        };
         let section = self
             .chains
             .leaf_of(main_task())
@@ -102,10 +131,9 @@ impl Scheduler {
                 |leaf| self.chains[leaf].section_name(),
             )
             .to_owned();
-        let mut events = self.ctx.take_events();
         events.push(Event::InboxMessage {
             section,
-            provenance: self.ctx.emitter().stamp_effect(),
+            provenance,
             text: text.clone(),
         });
         self.inboxes.delivered.push(text);

@@ -23,6 +23,10 @@
 //! The run ends at [`Step::Done`] with its result: the final text, or the
 //! [`Error`](runvil_types::Error) that ended it. A cancel is the error whose code
 //! is [`ErrorCode::Canceled`](runvil_types::ErrorCode::Canceled).
+//! A task can issue 4,294,967,295 events and effects combined. The next
+//! request ends the run with [`StampLimitExceeded`](runvil_types::ErrorCode::StampLimitExceeded).
+//! The root reports one failure and no more keys are issued. The caller
+//! still answers outstanding effects, including withdrawals.
 //! The caller makes a run's [`RunParams`] from its [`RunSeed`] and its
 //! start time, a [`Timestamp`](runvil_types::Timestamp), which a prompt reads as `sys.when`.
 //! The first step checks the versions of the prompt and its linked prompts,

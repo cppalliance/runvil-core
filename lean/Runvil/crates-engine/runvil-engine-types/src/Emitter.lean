@@ -37,6 +37,15 @@ structure Provenance where
   task : TaskId
   seq : UInt32
 
+inductive Grant where
+| Issued : Provenance → Grant
+| Limit : Provenance → Grant
+| Closed : Grant
+
+structure Stamps (Event : Type) where
+  buffer : EventBuffer Event
+  closed : Bool
+
 def Provenance.new
   (task : TaskId) (seq : UInt32) : RustM Provenance := do
   ok { task, seq }
@@ -76,6 +85,20 @@ def EventBuffer.next_provenance {Event : Type}
   let ti ← TaskId.clone task
   let p ← Provenance.new ti seq
   ok (p, { self with seqs := hm })
+
+def Stamps.grant {Event : Type}
+  (self : Stamps Event) (task : TaskId) (root : TaskId) :
+  RustM (Grant × Stamps Event)
+  := do
+  if self.closed
+  then ok (Grant.Closed, self)
+  else
+    let (key, eb) ← EventBuffer.next_provenance self.buffer task
+    if key.seq = (4294967295 : UInt32)
+    then
+      let (p, eb1) ← EventBuffer.next_provenance eb root
+      ok (Grant.Limit p, { buffer := eb1, closed := true })
+    else ok (Grant.Issued key, { self with buffer := eb })
 -- END generated
 
 variable {Event : Type}

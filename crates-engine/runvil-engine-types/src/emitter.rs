@@ -14,6 +14,8 @@
 //! that task's next `seq`. The counters sit in the buffer, under its one
 //! lock, so a task's sequence is dense from zero however its chains and
 //! the run's leaf tasks interleave.
+//! Each task has `u32::MAX` ordinary positions. The first request beyond
+//! that allowance closes the shared sink with one root failure event.
 //!
 //! The emitter is the one reporting seam every Engine crate takes: the
 //! section VM reports its chunk boundaries through it, the tool-dispatch
@@ -28,6 +30,7 @@ use runvil_types::{
 };
 use serde_json::Value;
 
+use crate::cancel::CancelHandle;
 use crate::event::Event;
 use crate::event_lifecycle::Lifecycle;
 use crate::ids::{ChainId, Provenance, TaskId};
@@ -59,7 +62,8 @@ struct EventBuffer {
 
 impl EventBuffer {
     /// Allocates `task`'s next provenance: its current counter, advanced
-    /// by one. Saturating at `u32::MAX`, which no reachable run approaches.
+    /// by one. Only Stamps::grant may publish a key. It reserves the
+    /// saturated value for the root's final failure report.
     fn next_provenance(&mut self, task: &TaskId) -> Provenance {
         let seq = if let Some(seq) = self.seqs.get_mut(task) {
             let current = *seq;
@@ -73,46 +77,112 @@ impl EventBuffer {
     }
 }
 
-/// The shared handle onto one run's event buffer: every chain's emitter
-/// pushes through a clone, and the run drains through its own.
-#[derive(Clone, Debug, Default)]
-pub struct EventSink(Arc<Mutex<EventBuffer>>);
+/// One decision per event or effect, including the terminal report.
+enum Grant {
+    Issued(Provenance),
+    Limit(Provenance),
+    Closed,
+}
+
+#[derive(Debug, Default)]
+struct Stamps {
+    buffer: EventBuffer,
+    closed: bool,
+}
+
+impl Stamps {
+    fn grant(&mut self, task: &TaskId, root: &TaskId) -> Grant {
+        if self.closed {
+            return Grant::Closed;
+        }
+        let key = self.buffer.next_provenance(task);
+        if key.seq == u32::MAX {
+            self.closed = true;
+            return Grant::Limit(self.buffer.next_provenance(root));
+        }
+        Grant::Issued(key)
+    }
+}
+
+#[derive(Debug)]
+struct Sink {
+    stamps: Mutex<Stamps>,
+    root: TaskId,
+    section: String,
+    interrupt: CancelHandle,
+}
+
+/// Shared by the run's emitters. Checking, stamping and publishing an
+/// event all hold the same lock, including on the last available stamp.
+#[derive(Clone, Debug)]
+pub struct EventSink(Arc<Sink>);
+
+impl Default for EventSink {
+    fn default() -> Self {
+        Self::for_run("", CancelHandle::new())
+    }
+}
 
 impl EventSink {
-    /// Pushes one event built from `task`'s next provenance. The lock is
-    /// held only for the allocation and the push; `build` runs under it,
-    /// so it must not touch the sink.
-    fn push(&self, task: &TaskId, build: impl FnOnce(Provenance) -> Event) {
-        // A poisoned lock means an emitter panicked mid-push; the buffer's
-        // contents are still consistent, so recover it rather than turn a
-        // report into a second panic.
-        let mut buffer = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let provenance = buffer.next_provenance(task);
-        buffer.events.push(build(provenance));
+    /// Interrupt the run's Lua hooks on exhaustion. Supply a private child
+    /// handle so the interruption never cancels a caller or another run.
+    #[must_use]
+    pub fn for_run(section: &str, interrupt: CancelHandle) -> Self {
+        Self(Arc::new(Sink {
+            stamps: Mutex::default(),
+            root: TaskId::from(ChainId::root()),
+            section: section.to_owned(),
+            interrupt,
+        }))
     }
 
-    /// Allocates `task`'s next provenance without pushing an event: the
-    /// stamp on an issued effect, drawn from the same counter as the
-    /// task's events so effects and events from one task share one dense
-    /// sequence.
-    fn allocate(&self, task: &TaskId) -> Provenance {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Stamps> {
         self.0
+            .stamps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .next_provenance(task)
+    }
+
+    /// Whether this run exhausted a task's stamp allowance.
+    #[must_use]
+    pub fn exhausted(&self) -> bool {
+        self.lock().closed
+    }
+
+    /// Start a runtime boundary test near exhaustion without billions of calls.
+    #[cfg(feature = "test-support")]
+    pub fn set_next_stamp(&self, task: TaskId, next: u32) {
+        let mut stamps = self.lock();
+        let current = stamps.buffer.seqs.entry(task).or_default();
+        *current = (*current).max(next);
+    }
+
+    fn record<T>(
+        &self,
+        task: &TaskId,
+        publish: impl FnOnce(&mut Vec<Event>, Provenance) -> T,
+    ) -> Option<T> {
+        let mut stamps = self.lock();
+        match stamps.grant(task, &self.0.root) {
+            Grant::Issued(key) => Some(publish(&mut stamps.buffer.events, key)),
+            Grant::Limit(provenance) => {
+                stamps.buffer.events.push(Event::RunFailed {
+                    section: self.0.section.clone(),
+                    provenance,
+                });
+                // Waking a waiter may call back into the sink.
+                drop(stamps);
+                self.0.interrupt.cancel();
+                None
+            }
+            Grant::Closed => None,
+        }
     }
 
     /// Takes every event pushed since the last drain, in push order.
     #[must_use]
     pub fn take(&self) -> Vec<Event> {
-        let mut buffer = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut buffer.events)
+        std::mem::take(&mut self.lock().buffer.events)
     }
 }
 
@@ -171,9 +241,8 @@ impl Emitter {
     #[must_use]
     pub fn next_seq(&self) -> u32 {
         self.sink
-            .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .buffer
             .seqs
             .get(&self.task)
             .copied()
@@ -190,18 +259,19 @@ impl Emitter {
     /// caller instead of pushing it: this task's next provenance, drawn
     /// from the counter its events advance, so the stamped value orders
     /// among them.
+    /// Returns None when the run has exhausted its stamp allowance.
     #[must_use]
-    pub fn stamp_effect(&self) -> Provenance {
-        self.sink.allocate(&self.task)
+    pub fn stamp_effect(&self) -> Option<Provenance> {
+        self.sink.record(&self.task, |_, key| key)
     }
 
     /// Pushes one event built from this task's next coordinates: the
     /// general form every named report below is a case of, for the
     /// variants with a payload and no dedicated method.
     pub fn emit(&self, section: &str, build: impl FnOnce(String, Provenance) -> Event) {
-        let section = section.to_owned();
-        self.sink
-            .push(&self.task, |provenance| build(section, provenance));
+        self.sink.record(&self.task, |events, key| {
+            events.push(build(section.to_owned(), key));
+        });
     }
 
     /// Reports one payload-free lifecycle boundary under `section`.
@@ -383,6 +453,33 @@ mod tests {
         TaskId::from(ChainId::root())
     }
 
+    #[test]
+    fn exhaustion_closes_every_handle_even_after_draining_the_failure() {
+        let sink = EventSink::default();
+        let main = Emitter::root(sink.clone(), false);
+        let child = main.for_task("0.1".parse().expect("child"));
+        {
+            let mut state = sink.lock();
+            state.buffer.seqs.insert(root(), u32::MAX);
+            state.buffer.seqs.insert(child.task().clone(), u32::MAX);
+        }
+        child.emit("Child", |_, _| {
+            panic!("the refused event must not be built")
+        });
+        let events = sink.take();
+        assert!(
+            matches!(events.as_slice(), [Event::RunFailed { provenance, .. }]
+            if provenance == &Provenance::new(root(), u32::MAX))
+        );
+        assert!(sink.exhausted());
+        assert!(child.stamp_effect().is_none());
+        assert!(main.stamp_effect().is_none());
+        let sibling = main.for_task("0.2".parse().expect("sibling"));
+        sibling.report("Sibling", lifecycle::RUN_STARTED);
+        assert!(sibling.stamp_effect().is_none());
+        assert!(sink.take().is_empty());
+    }
+
     fn emitter(sink: &EventSink, task: TaskId) -> Emitter {
         Emitter::new(sink.clone(), task, false)
     }
@@ -439,7 +536,7 @@ mod tests {
         let sink = EventSink::default();
         let walk = emitter(&sink, root());
         walk.report("A", lifecycle::SECTION_STARTED);
-        let stamp = walk.stamp_effect();
+        let stamp = walk.stamp_effect().expect("second stamp");
         walk.report("A", lifecycle::SECTION_FINISHED);
         let events = sink.take();
         assert_eq!(

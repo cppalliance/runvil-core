@@ -9,7 +9,8 @@ OPAQUE = [
     "runvil_runtime::execute::context::ChainState", f"{S}::chain::ChainArena",
     f"{S}::tasks::TaskArena", f"{S}::inbox::Inboxes", f"{S}::admission::Admission",
     f"{S}::effects::Pending", f"{S}::_::end", "runvil_runtime::execute::run::IssuedEffect",
-    "runvil_runtime::error::make_internal_error", f"{S}::chain::_::index",
+    "runvil_runtime::error::make_internal_error", "runvil_runtime::error::make_stamp_limit_error",
+    f"{S}::chain::_::index",
     "runvil_runtime::execute::context::_::emitter", f"{S}::effects::_::issue",
     f"{S}::effects::StoreOp", f"{S}::effects::CallSite", f"{S}::effects::_::asking",
 ]
@@ -20,7 +21,8 @@ ISSUE = """def execute.scheduler.Scheduler.issue
   (self : execute.scheduler.Scheduler)
   (id : execute.scheduler.chain.ChainIndex) (effect : execute.run.Effect)
   (resume : execute.scheduler.effects.Continuation) :
-  RustM (execute.run.EffectId × execute.scheduler.Scheduler)
+  RustM ((core.option.Option execute.run.EffectId) ×
+    execute.scheduler.Scheduler)
   := do"""
 REQUEST = """def execute.scheduler.Scheduler.request_file
   (self : execute.scheduler.Scheduler) (call : execute.run.EffectId)
@@ -37,7 +39,7 @@ def specialize(folder: Path) -> str:
         return method.split("\n\n")[0]
 
     result = """def issue (self : State A P Op S E) (id : UInt32) (effect : Effect A Op)
-    (resume : Continuation A) : M (UInt64 × State A P Op S E) := do""" + body(ISSUE)
+    (resume : Continuation A) : M (Option UInt64 × State A P Op S E) := do""" + body(ISSUE)
     result += """\n\ndef request (hooks : Hooks A P Op S E) (self : State A P Op S E)
     (call : UInt64) (op : Op) : M (State A P Op S E) := do""" + body(REQUEST)
     for old, new in {
@@ -55,6 +57,14 @@ def specialize(folder: Path) -> str:
         "execute.run.Effect.Vfs": "Effect.Vfs",
         "execute.run.VfsAsker.Tool": "Asker.Tool",
         "execute.scheduler.Scheduler.end": "hooks.finish",
+        "core.option.Option.Insts.CoreOpsTry_traitTry.branch": "Lib.branch",
+        "core.ops.control_flow.ControlFlow.": "Lib.Flow.",
+        "core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual":
+            "Lib.fromResidual",
+        "execute.run.EffectId": "UInt64",
+        "core.option.Option.Some": "some",
+        "core.option.Option.is_none": "missing",
+        "error.make_stamp_limit_error": "ok hooks.stampLimit",
         "core.result.Result.Err": "Except.error",
         """runvil_lua.error.make_internal_error (core.convert.Into.Blanket
           alloc.borrow.CowAStrString.Insts.CoreConvertFromSharedAStr) (toStr""":

@@ -14,6 +14,9 @@ use super::context::{sequence, task};
 use super::scheduler::scheduler_scenario;
 use super::*;
 
+#[path = "provenance-exhaustion.rs"]
+mod exhaustion;
+
 /// The `seq` of every event, grouped by task in emission order.
 fn seqs_by_task(events: &[Event]) -> BTreeMap<TaskId, Vec<u32>> {
     let mut grouped: BTreeMap<TaskId, Vec<u32>> = BTreeMap::new();
