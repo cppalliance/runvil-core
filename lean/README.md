@@ -19,6 +19,8 @@ connects those calls to the extracted `step` and `end` decisions. Starting
 in the ending phase with outstanding work, the second step returns `Done`
 exactly when the replies cover every original ID. The trace assumes only
 replies intervene between those steps.
+[Run.lean](Runvil/crates-engine/runvil-runtime/src/execute/Run.lean)
+lifts this result to the public `Run::step` and `Run::resume` wrappers.
 The [Rust regression test](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs)
 exercises the public loop with partial answers.
 
@@ -138,7 +140,8 @@ Effect and round counters must have room for the next increment. At
 The freshness theorem therefore has an explicit bound. A Harness that
 never answers can keep a run pending indefinitely.
 
-The extracted scheduler leaves ready processing, task settlement, shared
+The ready loop covers every finite execution with independent cancellation
+reads. It leaves individual chain execution, task settlement, shared
 emitter operations, scope closure and other callbacks as inputs. The teardown
 proof projects chain state onto unread messages and access handles. Its
 external task joins remain open. For the Plugin registry, hax supplies the

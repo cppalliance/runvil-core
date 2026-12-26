@@ -42,6 +42,11 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Shutdow
 import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Transactions
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Staged
 import Runvil.«crates-engine».«runvil-vfs».src.Memory
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Ready
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.QueueMessage
+import Runvil.«crates-engine».«runvil-runtime».src.execute.Run
+import Runvil.«crates-engine».«runvil-markdown».src.Pick
+import Runvil.«crates-engine».«runvil-plugin».src.PackId
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -50,6 +55,15 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Registry.pack_id_iff, ``Registry.registration_iff,
+      ``Selector.pick_found_iff, ``Selector.ambiguous_iff, ``Selector.diagnostic_cost,
+      ``Public.replay, ``Public.cancellation, ``Public.tool_file, ``Public.late_input,
+      ``Inbox.QueueMessage.done, ``Inbox.QueueMessage.ending_late,
+      ``Inbox.QueueMessage.ordinary, ``Inbox.QueueMessage.granted,
+      ``Inbox.QueueMessage.refused,
+      ``Router.Ready.drain_quiet, ``Router.Ready.cancel_before_work,
+      ``Router.Ready.canceled_on_failure, ``Router.Ready.admit_if_empty,
+      ``Router.Ready.wait_or_stall,
       ``Memory.source_error, ``Memory.rejected_destination, ``Memory.self_copy,
       ``Memory.distinct_copy, ``Memory.cloned_iff,
       ``Inbox.Staged.transfer_cost, ``Inbox.Staged.keep_fifo,
