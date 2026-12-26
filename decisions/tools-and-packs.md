@@ -451,7 +451,9 @@ The contract reports what a path names and how long a file is, and it lacks a fu
 
 `web` is the Pack of a library Plugin. The web Plugin has a repository of its own, `runvil-plugin-web`, written against `runvil-plugin-sdk` and `runvil-client` (`default-features = false`). It inserts the Pack `runvil/web`, which has the tools `web/search` and `web/fetch`. The Plugin owns a tokio runtime, because a library links its own copy of tokio, so the Host's runtime is out of its reach. Each search and each fetch runs on that runtime, and its call is parked until the request ends (see The C contract).
 
-`web/search` reads the Host's `runvil/web-search` entry at the start of each call. Version 1 requires `provider: "brave"` and `api_key`, with optional `base_url` and `max_rps`. The Web Plugin shares its search client and one rate limit per key across runs. The client cleans and deduplicates result URLs. If the Host omits the entry, the search fails before sending and `web/fetch` still works.
+`web/search` uses the Host's `runvil/web-search` entry from startup settings. An empty startup object selects per-call resources instead. Version 1 requires `provider: "brave"` and `api_key`, with optional `base_url` and `max_rps`. The web Plugin shares its search client and one rate limit per key across runs. If the selected settings omit the entry, the search fails before sending and `web/fetch` still works.
+
+Search skips recognized PDF links before counting unique URLs, results per site and the requested total. This lets the next eligible article in the same response fill the slot. The tool can return fewer results when the response runs out of eligible links.
 
 A fetch reports a failure of the target, such as a 404 or a timeout, as text the model can act on. The text states the status and the URL, and the Pack drops the error page's body, because the body is untrusted HTML and unhelpful for recovery.
 

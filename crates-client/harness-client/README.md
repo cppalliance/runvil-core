@@ -4,18 +4,19 @@ Pass a configured `Broker` straight to the Harness. This crate re-exports it fro
 
 ## Share direct models across Hosts
 
-Supply programmatic endpoints or use `let endpoints = keys.endpoints()?;` with a `runvil_keys::KeyStore`. The same broker works for ordinary and journaled runs. `Launch.model` is a display label.
+Keep one `BrokerPool` across runs to share HTTP connections and rate limits. Supply programmatic endpoints or use `let endpoints = keys.endpoints()?;` with a `runvil_keys::KeyStore`. The same broker works for ordinary and journaled runs. `Launch.model` is a display label.
 
 ```rust
 use std::sync::Arc;
-use harness_client::{Broker, BrokerConfig, TokioTimer};
+use harness_client::{BrokerConfig, BrokerPool, TokioTimer};
 use runvil::RunSetup;
 use runvil_types::ModelRole;
 
+let pool = BrokerPool::default();
 let config = BrokerConfig::new(endpoints)
     .with_model("gemini/gemini-2.5-pro")
     .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash");
-let broker = Arc::new(Broker::new(config)?);
+let broker = pool.prepare(config, None)?;
 let timer = Arc::new(TokioTimer);
 let ordinary = RunSetup::new(recorder, broker.clone(), timer.clone());
 let recorded = session.setup(broker.clone(), timer);
@@ -25,13 +26,15 @@ Pro answers by default even though Flash sorts first. `Broker` validates just th
 
 The broker supplies each role's actual model profile. To describe a particular deployment, use `BrokerConfig::with_model_info(info)`, `with_context_window(id, limit)` or `with_max_output(id, limit)` before preparation. See [deployment facts](../../docs/inference.md#supply-deployment-facts) for local models. A prompt can derive a one-call handle with `models.get("strong", {effort = "highest"})`. A loop keeps the requested settings. The journal records the request and, when known, its locally resolved settings. A new live round can resolve `highest` to a different level after a model change.
 
-On a key or role change, `broker.reconfigured(config)?` prepares a replacement. Serialize the credential read through publication and release the lock before inference. Active runs keep the original broker. If validation fails, report it to the new run. Applications with request-local overrides can keep a `BrokerPool` from startup and use `pool.prepare(config, None)?` for an override or `pool.prepare(config, current.as_ref())?` to refresh their default. This shares connections and credential quotas even if an override runs first.
+On a key or role change, use `pool.prepare(config, Some(&broker))?` to refresh the default or `pool.prepare(config, None)?` for a request-local override. Serialize the credential read through publication and release the lock before inference. Active runs keep the original broker. If validation fails, report it to the new run.
+
+String selectors use the refreshed endpoints. A `Model` passed to `with_model` or `with_role` keeps its own endpoint, key and HTTP limits until you replace the handle. `BrokerConfig::with_request_limits` sets the per-receive timeout and response byte cap for selectors only (defaults: 120 seconds and 16 MiB). The token caps `with_context_window` and `with_max_output` apply to either choice by exact `ModelId`.
 
 HTTP 401 and 403 set the error reason to `provider_rejected_key`, with the key variable in `Name` and the selector in `Path`. Correct the credential for subsequent runs. A live failure may follow tools that already changed data.
 
 ## Configure a single model
 
-For a single model, give `Model::from_endpoint` an `Endpoint` and the upstream model name. The endpoint supplies the routing ID, provider, API root and optional key. For a built-in provider at its usual address, `Model::from_slug("provider/model", key)?` takes a provider slug and a `runvil_types::SecretString`.
+For a single model, give `Model::from_endpoint` an `Endpoint` and the upstream model name. The endpoint supplies the routing ID, provider, API root and optional key. For a built-in provider at its usual address, use `Model::from_slug("openai/gpt-5.4-mini", key)?`. For a configured route such as OpenAI Responses, use `Model::resolve(&endpoints, "openai-responses/gpt-5.4-mini")?`. See [choosing an endpoint](../../docs/inference.md#ask-a-question) for custom servers.
 
 ```rust
 use std::sync::Arc;
@@ -44,9 +47,20 @@ let broker = Arc::new(client);
 let setup = RunSetup::new(recorder, broker.clone(), Arc::new(TokioTimer));
 ```
 
-`with_request_limits` takes a `Duration` and a `NonZeroU64`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. `RunSetup::streaming` receives live text and reasoning deltas with the local round. The Harness waits for `infer` to succeed before the Engine acts on any calls.
+`with_request_limits` takes a `Duration` and a `NonZeroU64`. Share the configured `Arc` across Hosts to reuse the connection pool and pacing. `RunSetup::streaming` receives live text and reasoning previews for each `models.loop` round. Lua's `models.infer` returns only the finished reply. The Harness waits for `infer` to succeed before the Engine acts on any calls.
 
-The direct client lists one model, `broker.model_id()` in the example. For a broker with several models, use `setup.selected_model(id)` to choose an exact `runvil_types::ModelId`. The Harness resolves each explicit `role_models` binding by exact ID. For `default` it uses the explicit binding first, then `selected_model`, then the first catalog entry. A missing ID fails the run only if the Harness looks it up. An explicit `default` makes the Harness skip the selected ID.
+## Change one role for a run
+
+`RunSetup::new` copies the ready broker's role bindings. To change the default while keeping `Fast` and other bindings, edit that map in place:
+
+```rust
+let mut setup = RunSetup::new(recorder, broker, timer);
+setup.role_models.insert(ModelRole::Default, id);
+```
+
+`setup.role_models(bindings)` replaces the whole map. The Harness resolves each binding by exact `ModelId`. For `default` it uses the explicit binding first, then `setup.selected_model(id)`, then the first catalog entry. A missing ID fails the run only if the Harness looks it up.
+
+Deferred journal setup starts with an empty map. Leave it empty to inherit the broker's roles when live work starts. Even one insertion replaces the resolved broker's entire role map, so supply every binding you want to keep.
 
 ## Test direct inference
 

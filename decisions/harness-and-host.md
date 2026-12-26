@@ -34,6 +34,8 @@ The `runvil` facade keeps the Harness API in one crate. A Host that names shared
 
 With `KeyStore`, saving a built-in URL makes the choice explicit even when the URL matches the catalog. This lets the Host distinguish an intended local route from a suggested address. A blank URL or `None` clears that choice for a built-in and leaves a custom endpoint unchanged. Selecting a provider returns a handle that preserves whether it is built in or custom across edits, clearing its key, and deleting a custom endpoint, so legacy name collisions cannot target another account. Writes through clones of one store share a lock; partial failures distinguish a saved definition with a failed key write from an uncertain cleanup outcome that requires reloading.
 
+One application edits settings at a time. When the user supplies a new address and key together, `Provider::set_key_and_base_url` validates both before writing. It removes a previous model or search key before changing its destination so a failed replacement cannot send the previous key to the new server. If that removal succeeds but saving the settings fails, the user must supply both values again. Active runs keep their startup settings.
+
 `KeyStore::reset_settings` discards URL overrides, custom definitions and role assignments even when the settings cannot be decoded. Keys stay in independent accounts. The Host must get approval before sending a retained key to a different destination, including a restored default.
 
 Settings resolution applies one policy across models, search, and downloads, returning each service's validated address, optional credential, and source together while keeping invalid URLs attached to their provider. When the search URL fails validation, resolution still reports whether a search key was present so the Host can reject configured search without sending the key to a fallback or re-reading storage. Per-provider discovery reports ready endpoints, unconfigured providers, and invalid routes so the Host can explain missing choices without probing unconfigured local addresses. An invalid shared OpenAI address is reported for both OpenAI routes while discovery lists OpenAI once. Programmatic role edits take a typed role and support partial updates so omitted roles remain unchanged.
@@ -300,6 +302,8 @@ Relative paths resolve at build time. A directory step tries libraries in file-n
 
 `harness_client::provide_web_search(resources, current)` registers `runvil/web-search` once per `HostResources`. The Harness calls `current` as each tool call starts. It returns a `WebSearchResource` or `None` to omit the entry for that call. The [web Pack](tools-and-packs.md) makes its own HTTP request, so every Plugin receiving the entry can read the Brave key.
 
+When the Host supplies a nonempty startup settings object, the web Plugin uses that choice until unload, including a decision to omit search. Only an empty startup object lets the Host choose search settings per call. `WebSearchClient::try_new()` reports an initialization failure immediately so a retry keeps the system proxy policy.
+
 `provide_web_search` also accepts direct Brave Search. The entry supplies a key and can override the Brave API root. When reading either route, `WebSearchResource` validates the supplied destination before a request can use the key. A missing entry returns `Transport`. An invalid entry returns `ToolOther` so a configuration error stays distinct from temporary unavailability.
 
 ## 5. The recorder and run events
@@ -321,7 +325,7 @@ The record is JSON because a store keeps it as text. The event itself is for a H
 
 The loop writes a step's events before it starts the step's effects, each effect before its performer starts, and each answer before the run resumes with it. A finished Engine run answers each effect once, including a `Dropped` answer for an effect issued and withdrawn in one step. An interruption can leave requests unanswered. A recorder that returns an error stops its run.
 
-The journal saves typed detail with each corresponding compact record. A `Chat` request keeps the binding, options and actual tool definitions alongside the message delta. A tool file answer keeps the observed result alongside the Engine's receipt, which may be only a byte count. The enclosing `ToolCall` has its own answer ([The Engine](engine.md)).
+The journal saves the binding, options and actual tool definitions alongside each `Chat` request's message delta. A successful model answer keeps the ordered output the prompt received. Inspection and replay derive the compact answer from that output and check it against the original summary's checksum. This keeps one copy of the reply text in the answer even if the Host displayed a preview twice. A tool file answer keeps the observed result alongside the Engine's receipt, which may be only a byte count. The enclosing `ToolCall` has its own answer ([The Engine](engine.md)).
 
 For a dispatched model call, the answer's `attribution` gives the configured `provider` (or server ID), `requested_model`, optional `reported_model` and status `answered`, `failed` or `dropped`. A request alone identifies neither a dispatch nor a reply. A fork preserves the attribution of copied answers. If it copies only the request, the new answer identifies the actual attempt, which can use a different provider.
 

@@ -1,5 +1,4 @@
-//! Tests for the usage, backend timings, client timing, and raw exchange that
-//! `finish` attaches to an [`InferenceResponse`].
+//! Tests for the usage and timings that `finish` attaches to a reply.
 
 use runvil_types::{ClientTimings, InferenceMetrics, LlamaCppMetrics, TokenUsage, VllmMetrics};
 use serde_json::{Value, json};
@@ -17,24 +16,6 @@ fn text_and_stop() -> [Value; 2] {
             "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
         }),
     ]
-}
-
-#[test]
-fn finish_attaches_the_request_and_the_reassembled_response_as_the_raw_exchange() {
-    let request = json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] });
-    let accumulator = accumulate(&text_and_stop());
-    let response = accumulate(&text_and_stop()).into_body();
-    let completion = accumulator
-        .finish(request.clone(), None)
-        .expect("a complete turn finishes");
-    let raw = completion.raw().expect("raw exchange attached");
-    assert_eq!(raw.request(), &request);
-    assert_eq!(raw.response(), &response);
-    assert_eq!(
-        raw.response().pointer("/choices/0/message/content"),
-        Some(&json!("Hello!")),
-        "the response is the buffered shape a non-streaming backend returns"
-    );
 }
 
 fn client_timing() -> ClientTimings {
@@ -61,7 +42,7 @@ fn finish_merges_usage_llama_vllm_and_client_clock_into_call_metrics() {
         "metrics": { "time_to_first_token_ms": 8.5 }
     });
     let completion = accumulate(&[text, stop, summary])
-        .finish(json!({ "model": "m" }), Some(client_timing()))
+        .finish("m".into(), Some(client_timing()))
         .expect("a complete turn finishes");
     assert_eq!(
         completion.metrics(),
@@ -84,7 +65,7 @@ fn finish_merges_usage_llama_vllm_and_client_clock_into_call_metrics() {
 #[test]
 fn a_stream_with_no_usage_chunk_yields_no_usage_and_keeps_the_client_timing() {
     let completion = accumulate(&text_and_stop())
-        .finish(json!({ "model": "m" }), Some(client_timing()))
+        .finish("m".into(), Some(client_timing()))
         .expect("a complete turn finishes");
     let metrics = completion.metrics().expect("client timing was measured");
     assert_eq!(metrics.usage, None);
@@ -96,8 +77,11 @@ fn a_stream_with_no_usage_chunk_yields_no_usage_and_keeps_the_client_timing() {
 #[test]
 fn a_turn_nothing_measured_has_no_metrics() {
     let completion = accumulate(&text_and_stop())
-        .finish(json!({ "model": "m" }), None)
+        .finish("m".into(), None)
         .expect("a complete turn finishes");
+    assert_eq!(completion.visible_text(), "Hello!");
+    assert_eq!(completion.model(), "m");
+    assert_eq!(completion.reported_model.as_deref(), Some("qwen3-30b"));
     assert_eq!(completion.metrics(), None);
 }
 
@@ -113,7 +97,7 @@ fn malformed_metadata_sections_degrade_independently_with_bounded_diagnostics() 
         }
     });
     let completion = accumulate(&[text, stop, summary])
-        .finish(Value::Null, None)
+        .finish("m".into(), None)
         .expect("metadata never fails a usable turn");
     let metrics = completion.metrics().expect("timings measured");
     assert!(metrics.usage.is_none() && metrics.llama.is_some());
@@ -128,7 +112,7 @@ fn malformed_metadata_sections_degrade_independently_with_bounded_diagnostics() 
             "metrics": "bad-metrics"
         }),
     ])
-    .finish(json!({ "model": "m" }), None)
+    .finish("m".into(), None)
     .expect("metadata never fails a usable turn");
     assert_eq!(quad.visible_text(), "Hello!");
     assert!(quad.pending_calls().is_empty());
@@ -144,7 +128,7 @@ fn huge_and_control_char_usage_diagnostics_are_bounded_and_escaped() {
     for payload in ["x".repeat(100_000), "\u{0007}".repeat(10_000)] {
         let [text, stop] = text_and_stop();
         let completion = accumulate(&[text, stop, json!({ "choices": [], "usage": payload })])
-            .finish(json!({ "model": "m" }), None)
+            .finish("m".into(), None)
             .expect("metadata never fails a usable turn");
         assert_eq!(completion.metadata_diagnostics().len(), 1);
         let line = &completion.metadata_diagnostics()[0];

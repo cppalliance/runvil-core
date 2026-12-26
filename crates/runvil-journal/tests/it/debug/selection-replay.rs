@@ -390,7 +390,7 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_tool_argu
     let parent = program("roles.md", source, setup).run().await.unwrap();
     assert_eq!(parent.result.unwrap(), "new reply");
 
-    // Give the request, compact answer, typed answer and event distinct labels.
+    // The compact answer gets its model label from the typed answer.
     let changed = rusqlite::Connection::open(&path)
         .unwrap()
         .execute(
@@ -402,14 +402,21 @@ async fn replay_ignores_diagnostic_labels_but_checks_the_same_names_in_tool_argu
                  '$.attribution.provider', 'answer-provider',
                  '$.attribution.requested_model', 'requested-label',
                  '$.attribution.reported_model', 'reported-label'),
-               payload = json_replace(payload,
-                 '$.Chat.Ok.model', 'compact-label', '$.model', 'event-label')
+               payload = json_replace(payload, '$.model', 'event-label')
              WHERE run_id = ?1 AND (json_type(payload, '$.Chat') IS NOT NULL
                OR json_extract(payload, '$.kind') = 'assistant_reply')",
             [parent.run_id.get()],
         )
         .unwrap();
     assert_eq!(changed, 3);
+    assert!(
+        journal
+            .records(parent.run_id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| { row.payload.pointer("/Chat/Ok/model") == Some(&json!("detail-label")) })
+    );
     super::super::replay_complete(&journal, parent.run_id).await;
 
     let broker = SharedBroker::new(PRO, FLASH);

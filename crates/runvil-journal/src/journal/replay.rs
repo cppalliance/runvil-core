@@ -116,7 +116,7 @@ fn valid_config(config: &Value) -> bool {
     };
     valid_files
         && config["journal_version"].is_string()
-        && ["has_user", "streaming", "resource_override"]
+        && ["has_user", "resource_override"]
             .into_iter()
             .all(|key| config[key].is_boolean())
         && positive(&config["max_tool_calls_in_flight"])

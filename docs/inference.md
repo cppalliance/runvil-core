@@ -11,7 +11,9 @@ Use Anthropic Messages, Gemini, OpenAI Chat Completions or OpenAI Responses. For
 | `openai/gpt-5.4-mini` | `Dialect::OpenAi` | `/chat/completions` |
 | `openai-responses/gpt-5.4-mini` | `Dialect::OpenAiResponses` | `/responses` |
 
-The built-in routes share the OpenAI credential and API root override. Choose Responses to combine reasoning and function tools on GPT-5.4 mini. A custom endpoint keeps its own credential. Discovery through `fetch_models()` returns one route, while `fetch_route_models()` includes the built-in sibling using the same model list.
+`Model::from_slug("openai/gpt-5.4-mini", key)?` looks up a built-in provider at its usual API root. `openai-responses` names a route, so `from_slug` rejects it. Use `Model::resolve(&endpoints, "openai-responses/gpt-5.4-mini")?` with a configured endpoint list that includes the Responses route. The built-in OpenAI endpoint's `responses_sibling()` shares its credential and API root override. Choose Responses to combine reasoning and function tools on GPT-5.4 mini. Discovery through `fetch_models()` returns one route, while `fetch_route_models()` includes the built-in sibling using the same model list.
+
+`Model::with_endpoint(provider, dialect, root, name, key)?` constructs a fresh model and requires a key. When the name and dialect match a built-in provider, it uses that provider's settings at the supplied root. To choose the settings yourself, pass an explicit `ProviderSpec` to `Model::new(&spec, name, key)?`. For a keyless local server, use `Endpoint::from_provider(Arc::new(spec), None)?` with `Model::from_endpoint`.
 
 Responses streams each request with `store: false`. Use `reply.exchange(results)` to keep reasoning items, message phases and function calls in order. Private items require the original endpoint ID and effective API root. Changing the model on that route is allowed. The provider may discard reasoning after a model switch, edits or compaction. Runvil supports client functions and local history here. Hosted tools, background jobs and server-managed conversations are outside this interface.
 
@@ -32,9 +34,24 @@ async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
 
 `reply.model()` is the local label, normally the requested model name. `reply.reported_model.as_deref()` gives the nonblank name the service reported, if any. `with_model` changes only the label. The reported name is diagnostic and ordinary reply serialization omits it. The journal saves it separately with the answer.
 
+## Borrow messages and tools
+
+For a conversation, use `let reply = model.infer(&messages).tools(&tools).await?;` and edit the vectors after the call. The `InferCall` builder borrows them until you await it, convert it to a future or drop it.
+
+To reuse or drop the vectors before polling, call `into_future()` explicitly. It validates and serializes the request just as `.await` does. The resulting future owns the prepared turn and reports any preparation error when polled.
+
+```rust
+use std::future::IntoFuture;
+
+let pending = model.infer(&messages).tools(&tools).into_future();
+drop(messages);
+drop(tools);
+let reply = pending.await?;
+```
+
 ## Choose reasoning for one request
 
-`Model::infer` validates and serializes the request synchronously before asynchronous I/O begins, and checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
+`Model::infer` checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
 
 ```rust
 use runvil_client::Model;
@@ -96,19 +113,31 @@ Only after verifying both values of `chat_template_kwargs.enable_thinking` for a
 
 ## Show progress and handle interruption
 
-Pass `Some(sink)` instead of `None` to receive indexed `StreamEvent` previews. The [streaming example](../crates-client/runvil-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
+Use `model.infer(prompt).on_event(sink).await?` or pass `Some(sink)` to `InferenceBroker::infer` to receive indexed `StreamEvent` previews. The [streaming example](../crates-client/runvil-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
 
 For Responses, Anthropic and Gemini streams, the event size limit applies to the current unfinished event. If a chunk ends partway through a UTF-8 character, its bytes count toward the event where the character starts, even when the same chunk finishes an earlier event.
 
 `infer` waits for the entire HTTP response body, even after the model finishes generating text. Gemini can report token counts in a later message. Chat Completions permits comments after `[DONE]` but rejects further data. The byte limit and per-receive timeout apply through the end of the body.
 
-Wait for `infer` to succeed before acting, even if an argument fragment parses or a block has ended. An interrupted stream fails the turn. Discard the previews and keep the previous history. The clients can retry transient HTTP refusals before accepting a stream. They never resubmit a partial stream, even with `None`.
+Wait for `infer` to succeed before acting, even if an argument fragment parses or a block has ended. With or without previews, the direct client returns validated `output()` and skips raw request and response capture. An interrupted stream fails the turn. Discard the previews and keep the previous history.
+
+For `ErrorCode::Timeout`, display `error.prose` and check `error.facts.get(&ErrorFact::Reason)` if the application needs the phase. `inference_headers` means the client was waiting for response headers, `inference_error_body` means it was reading an HTTP error, and `inference_reply_body` means it was reading an accepted reply. The provider may already have processed the request. The client can retry transient HTTP refusals before accepting a stream. It never resubmits an accepted stream, even with previews turned off.
 
 A `RateLimited` error can reach you immediately if the provider asks you to wait longer than 65 seconds. A hard quota, including a zero limit, gives `QuotaExhausted` even when the provider also suggests a short retry delay. Actual HTTP 401 and 403 responses from both model listing and inference fail immediately without reading the body and report the status through `Error::provider_rejection_status()` (synthetic errors inside an HTTP 200 stream leave it empty).
 
 Keep one `BrokerPool` across runs to share direct limits by service, port and credential, including across different models. A 429, 503 or 529 can delay sibling requests even if the rejection body exceeds the size cap, times out or you cancel the read. The clients apply the delay from the headers as soon as they arrive.
 
 ## Continue a tool turn
+
+With an owned `InferenceRequest` and a concrete `Model`, call the trait method explicitly. The shorter `model.infer(...)` takes prompt text or messages.
+
+```rust
+use runvil_types::InferenceBroker;
+
+let reply = InferenceBroker::infer(&model, request, Some(sink)).await?;
+```
+
+With `&dyn InferenceBroker`, call `broker.infer(request, None)` directly to wait for the validated turn without previews.
 
 This example allows one local operation with empty arguments. Start `history` with `vec![Message::user("Which build is running?")]` and pass a `ToolOffer` named `build_id` with an empty-object input schema. Call `step` again with the same history and tools when it returns `None`, up to the application's round limit.
 

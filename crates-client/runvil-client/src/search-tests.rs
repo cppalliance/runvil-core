@@ -24,6 +24,31 @@ fn secret(value: &str) -> SecretString {
     SecretString::new(value).expect("non-empty secret")
 }
 
+#[tokio::test]
+async fn failed_http_setup_returns_transport_and_retry_preserves_the_proxy() {
+    // Only the proxy can answer. Going directly to the origin gets a 404.
+    let origin = spawn_mock(Router::new()).await;
+    let proxy = spawn_mock(Router::new().route(
+        "/web/search",
+        get(|| async { Json(json!({"web":{"results":[]}})) }),
+    ))
+    .await;
+    let builder = || reqwest::Client::builder().proxy(reqwest::Proxy::all(&proxy).unwrap());
+    let invalid = builder().user_agent("invalid\nheader");
+    let err = WebSearchClient::from_builder(invalid).expect_err("setup must fail immediately");
+    assert_eq!(err.code, ErrorCode::Transport);
+
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&origin)
+        .unwrap();
+    let client = WebSearchClient::from_builder(builder()).expect("retry setup");
+    let reply = client
+        .search(&backend, &SearchRequest::new("retry"))
+        .await
+        .expect("retry uses the proxy");
+    assert!(reply.results.is_empty());
+}
+
 #[test]
 fn search_failures_preserve_the_redacted_message_and_group_timeouts_with_transport() {
     let message = "web_search: redacted detail";
@@ -130,7 +155,7 @@ fn web_search_resource_rejects_invalid_brave_bases() {
             "version": 1, "provider": "brave", "base_url": route, "api_key": SECRET_KEY,
         });
         let raw = json!({ WEB_SEARCH_RESOURCE: entry }).to_string();
-        let err = WebSearchResource::read(&raw).expect_err("invalid route");
+        let err = WebSearchResource::from_resources_json(&raw).expect_err("invalid route");
         assert_eq!(err.code, ErrorCode::ToolOther);
         let direct = serde_json::from_value::<WebSearchResource>(entry).unwrap_err();
         let shown = format!("{err} {err:?} {direct}");
@@ -142,7 +167,9 @@ fn web_search_resource_rejects_invalid_brave_bases() {
 #[test]
 fn web_search_resource_normalizes_supplied_routes_and_keeps_optional_fields() {
     let entry = json!({"version": 1, "provider": "brave", "base_url": " HTTPS://EXAMPLE.TEST:443/search/// ", "api_key": SECRET_KEY, "max_rps": 2.5});
-    let parsed = WebSearchResource::read(&json!({WEB_SEARCH_RESOURCE: entry}).to_string()).unwrap();
+    let parsed =
+        WebSearchResource::from_resources_json(&json!({WEB_SEARCH_RESOURCE: entry}).to_string())
+            .unwrap();
     let normalized = json!(parsed);
     assert_eq!(normalized["base_url"], "https://example.test/search");
     assert_eq!(normalized["max_rps"], 2.5);
@@ -187,6 +214,86 @@ fn search_request_validates_fields_and_omits_unset_options() {
     let err = mutated.validate().expect_err("mutated country must fail");
     assert_eq!(err.code, ErrorCode::ToolInvalidArguments);
     assert_eq!(err.message, "web_search: country must be two ASCII letters");
+}
+
+#[tokio::test]
+async fn freshness_round_trips_and_reaches_brave_with_the_same_token() {
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let root = spawn_mock(Router::new().route(
+        "/web/search",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            tx.send(params["freshness"].clone()).unwrap();
+            async { Json(json!({"web":{"results":[]}})) }
+        }),
+    ))
+    .await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&root)
+        .unwrap();
+    let client = WebSearchClient::try_new().unwrap().without_rate_limit();
+    for (window, token) in [
+        (SearchFreshness::PastDay, "pd"),
+        (SearchFreshness::PastWeek, "pw"),
+        (SearchFreshness::PastMonth, "pm"),
+        (SearchFreshness::PastYear, "py"),
+    ] {
+        assert_eq!(window.as_str(), token);
+        let args = json!({"query":"rust", "freshness":token});
+        let request = SearchRequest::from_args(args.clone()).unwrap();
+        assert_eq!(request.freshness, Some(window));
+        assert_eq!(json!(request), args);
+        client.search(&backend, &request).await.unwrap();
+        assert_eq!(seen.try_recv().unwrap(), token);
+    }
+    assert!(seen.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn filtered_search_checks_clean_domain_matches_before_deduplication_and_limits() {
+    let root = spawn_mock(Router::new().route(
+        "/web/search",
+        get(|| async {
+            Json(json!({"web":{"results":[
+                {"url":"https://outside.test/"},
+                {"url":"https://skip.example.com/"},
+                {"url":"https://example.com/guide.pdf#page=1", "title":"<b>PDF</b>"},
+                {"url":"https://example.com/article?utm_source=feed", "title":"Draft"},
+                {"url":"https://example.com/article#top", "title":"<b>Final</b>"}
+            ]}}))
+        }),
+    ))
+    .await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&root)
+        .unwrap();
+    let client = WebSearchClient::try_new().unwrap().without_rate_limit();
+    let mut request = SearchRequest::new("guide");
+    request.count = Some(1);
+    request.include_domains = Some(vec!["example.com".into()]);
+    request.exclude_domains = Some(vec!["skip.example.com".into()]);
+
+    let mut seen = Vec::new();
+    let filtered = client
+        .search_filtered(&backend, &request, |hit| {
+            seen.push((hit.title.clone(), hit.url.clone()));
+            hit.title == "Final"
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        seen,
+        [
+            ("PDF".into(), "https://example.com/guide.pdf".into()),
+            ("Draft".into(), "https://example.com/article".into()),
+            ("Final".into(), "https://example.com/article".into())
+        ]
+    );
+    assert_eq!(filtered.results.len(), 1);
+    assert_eq!(filtered.results[0].title, "Final");
+
+    let ordinary = client.search(&backend, &request).await.unwrap();
+    assert_eq!(ordinary.results.len(), 1);
+    assert_eq!(ordinary.results[0].url, "https://example.com/guide.pdf");
 }
 
 #[tokio::test]
@@ -313,7 +420,7 @@ async fn direct_brave_mode_cleans_filters_deduplicates_redacts_and_isolates_redi
 
     let mut req = SearchRequest::new("  rust programming  ");
     req.count = Some(4);
-    req.freshness = Some(SearchFreshness::Pm);
+    req.freshness = Some(SearchFreshness::PastMonth);
     req.safesearch = Some(SafeSearch::Strict);
     req.country = Some("US".to_owned());
     req.search_lang = Some("en".to_owned());
@@ -414,23 +521,17 @@ async fn direct_brave_mode_cleans_filters_deduplicates_redacts_and_isolates_redi
     let redirect_backend = WebSearchResource::brave(secret(SECRET_KEY))
         .with_base_url(&format!("{redirect_base}/res/v1"))
         .expect("redirect backend");
-    for candidate in [
-        client.clone(),
-        WebSearchClient::new().without_rate_limit(),
-        WebSearchClient::new_fallback().without_rate_limit(),
-    ] {
-        *target_token.lock().expect("lock") = Some("stale".to_owned());
-        let empty = candidate
-            .search(&redirect_backend, &SearchRequest::new("redirected"))
-            .await
-            .expect("redirect search");
-        assert!(empty.results.is_empty());
-        assert_eq!(
-            *target_token.lock().expect("lock"),
-            None,
-            "X-Subscription-Token must never cross origins on redirect"
-        );
-    }
+    *target_token.lock().expect("lock") = Some("stale".to_owned());
+    let empty = client
+        .search(&redirect_backend, &SearchRequest::new("redirected"))
+        .await
+        .expect("redirect search");
+    assert!(empty.results.is_empty());
+    assert_eq!(
+        *target_token.lock().expect("lock"),
+        None,
+        "X-Subscription-Token must never cross origins on redirect"
+    );
 
     // Brave-specific argument checks return ToolInvalidArguments.
     let mut bad_country = SearchRequest::new("rust");
@@ -1093,6 +1194,8 @@ async fn brave_distinguishes_valid_empty_results_from_malformed_containers() {
                 Some("empty-root") => "{}".to_owned(),
                 Some("empty-web") => r#"{"web":{}}"#.to_owned(),
                 Some("empty-array") => r#"{"web":{"results":[]}}"#.to_owned(),
+                Some("root-null") => "null".to_owned(),
+                Some("root-array") => "[]".to_owned(),
                 Some("web-null") => r#"{"web":null}"#.to_owned(),
                 Some("web-str") => r#"{"web":"bad"}"#.to_owned(),
                 Some("web-array") => r#"{"web":[]}"#.to_owned(),
@@ -1121,6 +1224,8 @@ async fn brave_distinguishes_valid_empty_results_from_malformed_containers() {
         assert!(res.results.is_empty(), "query={query}");
     }
     for query in [
+        "root-null",
+        "root-array",
         "web-null",
         "web-str",
         "web-array",

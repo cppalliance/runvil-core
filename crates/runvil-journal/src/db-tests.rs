@@ -156,6 +156,43 @@ fn start(db: &mut Db, archive: &Value, parent: Option<i64>) -> Result<i64, Journ
     )
 }
 
+#[test]
+fn chat_summary_is_derived_from_one_ordered_answer_and_checked_on_read() {
+    use runvil::effect::EffectAnswer;
+    use runvil_types::InferenceResponse;
+
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    let run = start(&mut db, &manifest(), None).unwrap();
+    let reply = InferenceResponse::text("test", "$500, then another $500").unwrap();
+    let result = EffectAnswer::Chat(Ok(Box::new(reply)));
+    let detail = crate::history_codec::answer(&result, None).unwrap();
+    let record = Record {
+        task_id: "0".to_owned(),
+        task_seq: 1,
+        kind: RecordKind::Answer,
+        effect_id: Some(1),
+        payload: result.record(),
+    };
+    db.append(run, 0, &record, detail.as_ref()).unwrap();
+    let payload: String = db
+        .lock_conn()
+        .query_row("SELECT payload FROM records", [], |row| row.get(0))
+        .unwrap();
+    assert!(!payload.contains("$500"));
+    let restored = db.records(run).unwrap().remove(0);
+    assert_eq!(restored.record.payload, record.payload);
+    assert_eq!(restored.answer, detail);
+    // A plausible but changed answer still decodes. The independent check
+    // made from the original summary must reject it.
+    db.lock_conn()
+        .execute(
+            "UPDATE records SET answer = json_replace(answer, '$.Ok.output[0].blocks[0].text', '$501')",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(db.records(run), Err(JournalError::Corrupt(_))));
+}
+
 fn file_pair(db: &mut Db, run: i64, store: Option<&str>, op: &Value) {
     let seq = u64::try_from(db.count(run).unwrap().0).unwrap();
     let mut record = Record {
@@ -440,7 +477,7 @@ async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
     setup["ready"] = json!(true);
     setup["agent"] = Value::Null;
     setup["config"] = json!({
-        "journal_version": "test", "has_user": false, "streaming": false,
+        "journal_version": "test", "has_user": false,
         "resource_override": false, "max_tool_calls_in_flight": 4,
         "vfs": "memory",
         "limits": {"max_tool_iterations": 10, "tool_iterations_ceiling": 1000,

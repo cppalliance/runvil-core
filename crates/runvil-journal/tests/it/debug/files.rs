@@ -12,7 +12,8 @@ use runvil_journal::{ForkPoint, Journal, Launch, RunStatus, Session, StopConditi
 use runvil_types::{
     BlockContent, BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse,
     InferenceStopReason, Message, MessageBlock, MessageRole, ModelCatalog, ModelId, ModelRole,
-    PackId, ProviderReplayData, StreamEventSink, ToolCall, ToolDescriptor, ToolId, ToolOutput,
+    PackId, ProviderReplayData, RawProviderExchange, StreamEventSink, ToolCall, ToolDescriptor,
+    ToolId, ToolOutput,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -388,12 +389,14 @@ impl InferenceBroker for Broker {
                     format: "thought_signature.v1".into(),
                     payload: json!(SIGNATURE),
                 };
-                if let Some(block) = messages
-                    .iter()
-                    .flat_map(|m| &m.blocks)
-                    .find(|block| matches!(block.kind, BlockContent::ToolCall(_)))
-                {
-                    assert_eq!(block.replay.as_ref(), Some(&signature));
+                if let Some(message) = messages.iter().find(|m| m.role == MessageRole::Assistant) {
+                    let [before, call, after] = message.blocks.as_slice() else {
+                        panic!("expected text, a signed call and text");
+                    };
+                    assert_eq!(*before, MessageBlock::text("Checking the file."));
+                    assert!(matches!(call.kind, BlockContent::ToolCall(_)));
+                    assert_eq!(call.replay.as_ref(), Some(&signature));
+                    assert_eq!(*after, MessageBlock::text("One moment."));
                     assert_eq!(last, "[0, 254, 255, 0]");
                     InferenceResponse::text(model, "verified")
                 } else {
@@ -404,9 +407,17 @@ impl InferenceBroker for Broker {
                         vec![
                             MessageBlock::text("Checking the file."),
                             MessageBlock::tool_call(call).with_replay(signature),
+                            MessageBlock::text("One moment."),
                         ],
                     );
-                    InferenceResponse::new(model, vec![output], InferenceStopReason::ToolCalls)
+                    InferenceResponse::new(model, vec![output], InferenceStopReason::ToolCalls).map(
+                        |reply| {
+                            reply.with_raw(RawProviderExchange::new(
+                                json!({"request":"debug input"}),
+                                json!({"response":"debug output"}),
+                            ))
+                        },
+                    )
                 }
             } else {
                 assert_eq!(model, MODEL);
@@ -501,12 +512,15 @@ async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_
     assert_eq!(chats[1]["tools"], chats[0]["tools"]);
     assert_eq!(chats[2]["binding"]["alias"], "default");
     assert_eq!(chats[2]["binding"]["id"]["name"], MODEL);
-    assert!(rows.iter().any(|row| {
-        row.answer
-            .as_ref()
-            .and_then(|v| v.pointer("/Ok/output/0/blocks/1/replay/payload"))
-            == Some(&json!(SIGNATURE))
-    }));
+    let signed = rows
+        .iter()
+        .filter_map(|row| row.answer.as_ref()?.get("Ok"))
+        .find(|v| v.pointer("/output/0/blocks/1/replay/payload") == Some(&json!(SIGNATURE)))
+        .unwrap();
+    assert!(signed.get("raw").is_none());
+    let blocks = &signed["output"][0]["blocks"];
+    assert_eq!(blocks[0]["text"], "Checking the file.");
+    assert_eq!(blocks[2]["text"], "One moment.");
     assert_eq!(archive.outputs(id).await.unwrap().unwrap(), outputs);
     drop(archive);
 

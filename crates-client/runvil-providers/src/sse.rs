@@ -218,7 +218,7 @@ pub fn data(event: &[u8]) -> Option<String> {
 
 /// One structured event read from a provider's SSE stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SseEvent {
+pub(crate) struct SseEvent {
     /// Its `event:` name, if non-empty.
     pub(crate) name: Option<String>,
     /// Its `data:` lines joined with `\n`, if any.

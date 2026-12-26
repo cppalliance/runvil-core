@@ -296,6 +296,8 @@ The Anthropic and Gemini stream readers charge a partial UTF-8 character to the 
 
 `InferenceResponse` keeps the ordered assistant messages. `visible_text()` joins text and refusals, `reasoning_content()` reports reasoning separately, and `pending_calls()` lists only work for the caller. Construction and decoding enforce the same rules: call ids and names must be nonblank, arguments must be objects and ids must be unique within the turn.
 
+The direct client keeps signed blocks and the other provider data needed to continue a conversation in their original positions. Network request and response bodies serve only to send and decode the turn. Keeping them alongside the answer would repeat the conversation on every round.
+
 `model()` is a local label, often the requested model. `reported_model` preserves a nonblank name supplied by the provider, even if `with_model` replaces the label. The journal records the configured provider, requested model and optional reported name with the answer for inspection. Replay checks the output and stop reason independently of those labels.
 
 `reply.exchange(results)` checks one result per pending call and returns the original output followed by the results in call order. The caller appends that exchange and sends the full history next time. Rebuilding a turn from its text and calls would lose their positions, provider work and signatures on otherwise empty blocks.
@@ -305,6 +307,8 @@ The Anthropic and Gemini stream readers charge a partial UTF-8 character to the 
 By default `Client` and `Model` wait at most 120 seconds for the response headers and then for each next chunk, and accept at most 16 MiB for one reply. A stream that continues to send data completes, and a silent stream fails with the code `Timeout`. The Host can set both limits with `with_request_limits(receive_timeout, max_response_bytes)`. `Client` uses its limits for model discovery and as defaults for new `Model` handles; overrides on a `Model` affect only that handle.
 
 The timeout restarts with each chunk because a cap of 120 seconds on the whole reply would end a long thinking turn.
+
+On inference timeouts the message and `ErrorFact::Reason` distinguish waiting for the server to respond (`inference_headers`), reading its rejection (`inference_error_body`) and receiving an accepted reply (`inference_reply_body`). This explains the interruption. Even while the caller waits for headers the provider may already have acted on the request.
 
 ### The client paces concurrent rounds against provider rate limits and retries transient throttling
 

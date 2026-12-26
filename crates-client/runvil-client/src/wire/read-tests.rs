@@ -7,7 +7,9 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use runvil_types::{ClientTimings, Error, ErrorCode, InferenceStopReason, TokenUsage};
+use runvil_types::{
+    BlockContent, ClientTimings, Error, ErrorCode, InferenceStopReason, MessageBlock, TokenUsage,
+};
 use serde_json::json;
 
 use super::super::*;
@@ -70,7 +72,8 @@ fn read_route(
     let mut chunks = body.as_bytes().chunks(11);
     block_on(read_completion_stream(
         async || Ok(chunks.next()),
-        CompletionRequest::new(provider, json!({"model":"mistral-large-4-0"})),
+        provider,
+        "mistral-large-4-0".into(),
         cap,
         emit,
         Instant::now(),
@@ -111,13 +114,13 @@ fn mistral_transition_and_plain_string_tail_keep_thoughts_private() {
         ]
     );
     assert_eq!(
-        reply.raw().unwrap().response["choices"][0]["message"],
-        json!({
-            "role":"assistant","content":[
-                {"type":"thinking","thinking":[{"type":"text","text":"aβc"}]},
-                {"type":"text","text":"answer"}
-            ]
-        })
+        reply.output()[0].blocks,
+        [
+            MessageBlock::new(BlockContent::Reasoning {
+                text: Some("aβc".into())
+            }),
+            MessageBlock::text("answer"),
+        ]
     );
     for (provider, limit) in [("mistral", cap - 1), ("openai", cap), ("", cap)] {
         assert_eq!(
@@ -305,7 +308,8 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
     let seen = std::cell::RefCell::new(Vec::new());
     let completion = block_on(read_completion_stream(
         async || source.next_chunk(),
-        json!({ "model": "m" }),
+        "openai",
+        "m".into(),
         1024,
         |event| seen.borrow_mut().push(event),
         started,
@@ -354,11 +358,7 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
         serde_json::to_string(timing).expect("timing serializes"),
         r#"{"ttft_ms":10.0,"mean_itl_ms":10.0,"e2e_ms":30.0}"#
     );
-    assert_eq!(
-        completion.raw().expect("raw exchange").request(),
-        &json!({ "model": "m" }),
-        "the completion carries back the request body the transport sent"
-    );
+    assert_eq!(completion.model(), "m");
 }
 
 #[test]
@@ -383,7 +383,8 @@ fn read_completion_stream_keeps_the_requested_label_and_provider_name_separate()
         let started = Instant::now();
         let completion = block_on(read_completion_stream(
             async || source.next_chunk(),
-            json!({ "model": "routed-to" }),
+            "openai",
+            "routed-to".into(),
             1024,
             |_| {},
             started,
@@ -396,10 +397,7 @@ fn read_completion_stream_keeps_the_requested_label_and_provider_name_separate()
             "the label is the requested model, whatever the body named ({body_model:?})"
         );
         assert_eq!(completion.reported_model.as_deref(), expected);
-        assert_eq!(
-            completion.raw().unwrap().response()["model"],
-            json!(body_model)
-        );
+        assert_eq!(completion.visible_text(), "ok");
         if body_model.is_none() {
             assert_eq!(
                 completion.metadata_diagnostics(),
@@ -411,14 +409,14 @@ fn read_completion_stream_keeps_the_requested_label_and_provider_name_separate()
 }
 
 #[test]
-fn blank_summary_keeps_the_last_reported_name_and_the_raw_summary_value() {
+fn blank_summary_keeps_the_last_reported_name() {
     let body = sse_body(&[
         json!({"model":"served", "choices":[{"index":0, "delta":{"content":"ok"}, "finish_reason":"stop"}]}),
         json!({"model":" ", "choices":[]}),
     ]);
     let completion = read_route("openai", &body, 1024, |_| {}).unwrap();
     assert_eq!(completion.reported_model.as_deref(), Some("served"));
-    assert_eq!(completion.raw().unwrap().response()["model"], " ");
+    assert!(completion.metadata_diagnostics().is_empty());
 }
 
 #[test]
@@ -451,7 +449,8 @@ fn read_completion_stream_rounds_timings_to_microseconds_for_the_log() {
     };
     let completion = block_on(read_completion_stream(
         async || source.next_chunk(),
-        json!({ "model": "m" }),
+        "openai",
+        "m".into(),
         1024,
         |_| {},
         started,
@@ -478,7 +477,8 @@ fn read_completion_stream_refuses_a_stream_over_the_byte_cap() {
     let started = Instant::now();
     let err = block_on(read_completion_stream(
         async || source.next_chunk(),
-        json!({}),
+        "openai",
+        "m".into(),
         8,
         |_| {},
         started,
@@ -506,7 +506,8 @@ fn done_does_not_hide_a_late_read_error_or_byte_limit() {
         let mut source = Canned(VecDeque::from([Ok(body.as_bytes().to_vec()), tail]));
         let error = block_on(read_completion_stream(
             async || source.next_chunk(),
-            json!({"model":"m"}),
+            "openai",
+            "m".into(),
             body.len() as u64,
             |event| assert!(!matches!(event, StreamEvent::MessageEnd { .. })),
             Instant::now(),
@@ -528,7 +529,8 @@ fn only_comments_and_framing_can_follow_done() {
         for mut source in [Canned::of(&[&combined]), Canned::of(&[&body, tail])] {
             let result = block_on(read_completion_stream(
                 async || source.next_chunk(),
-                json!({"model":"m"}),
+                "openai",
+                "m".into(),
                 1024,
                 |_| {},
                 Instant::now(),
@@ -550,7 +552,8 @@ fn read_completion_stream_refuses_a_stream_without_the_sentinel() {
     let started = Instant::now();
     let err = block_on(read_completion_stream(
         async || source.next_chunk(),
-        json!({}),
+        "openai",
+        "m".into(),
         1024,
         |_| {},
         started,
@@ -577,7 +580,8 @@ fn a_finished_tool_call_without_done_is_only_a_preview() {
     let events = std::cell::RefCell::new(Vec::new());
     let error = block_on(read_completion_stream(
         async || source.next_chunk(),
-        json!({"model":"m"}),
+        "openai",
+        "m".into(),
         1024,
         |event| events.borrow_mut().push(event),
         Instant::now(),
@@ -614,7 +618,8 @@ fn read_completion_stream_returns_the_source_failure_as_is() {
     let started = Instant::now();
     let err = block_on(read_completion_stream(
         async || source.next_chunk(),
-        json!({}),
+        "openai",
+        "m".into(),
         1024,
         |_| {},
         started,

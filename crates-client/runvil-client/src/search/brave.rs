@@ -191,6 +191,7 @@ pub(super) async fn execute_brave_search(
     api_key: &str,
     prepared: &ValidatedBraveQuery,
     limit: Option<RateLimit>,
+    keep: impl FnMut(&SearchResult) -> bool,
 ) -> Result<SearchResults, Error> {
     let mut url = Url::parse(&format!("{}/web/search", base_url.trim_end_matches('/')))
         .map_err(|_| tool_error(ErrorCode::Transport, "web_search: invalid Brave base URL"))?;
@@ -232,7 +233,6 @@ pub(super) async fn execute_brave_search(
     })?;
     token.set_sensitive(true);
 
-    let brave_http = client.brave_http.as_ref().map_err(Clone::clone)?;
     let scope = SearchScope::brave(api_key);
     let private_path = url.path().strip_suffix("/web/search").unwrap_or_default();
     client.admit(scope, limit).await;
@@ -241,10 +241,11 @@ pub(super) async fn execute_brave_search(
     let exchange = async {
         let mut attempt = 0;
         loop {
-            let response = send_following_safe_redirects(brave_http, url.clone(), &token, || {
-                client.admit(scope, limit)
-            })
-            .await?;
+            let response =
+                send_following_safe_redirects(&client.brave_http, url.clone(), &token, || {
+                    client.admit(scope, limit)
+                })
+                .await?;
             if !response.status().is_success() {
                 client
                     .retry(scope, started, attempt, response, api_key, private_path)
@@ -255,7 +256,7 @@ pub(super) async fn execute_brave_search(
             }
             let body = read_capped(response, MAX_BRAVE_RESPONSE_BYTES).await?;
             let raw_hits = parse_brave_results(body.as_bytes())?;
-            return Ok(clean_and_filter_results(prepared, raw_hits));
+            return Ok(clean_and_filter_results(prepared, raw_hits, keep));
         }
     };
 
@@ -409,6 +410,7 @@ fn parse_one_hit(entry: &Map<String, Value>) -> Option<RawHit> {
 fn clean_and_filter_results(
     prepared: &ValidatedBraveQuery,
     raw_hits: Vec<RawHit>,
+    mut keep: impl FnMut(&SearchResult) -> bool,
 ) -> SearchResults {
     let limit = usize::try_from(prepared.count).unwrap_or(usize::MAX);
     let mut seen_urls: HashSet<String> = HashSet::new();
@@ -417,6 +419,7 @@ fn clean_and_filter_results(
         .into_iter()
         .filter_map(clean_hit)
         .filter(|(_, host, _)| domain_matches(host, prepared))
+        .filter(|(hit, _, _)| keep(hit))
         .filter(|(hit, _, _)| seen_urls.insert(hit.url.clone()))
         .filter(|(_, _, host_group)| {
             let seen = per_host.entry(host_group.clone()).or_default();

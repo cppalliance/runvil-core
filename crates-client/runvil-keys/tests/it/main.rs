@@ -635,9 +635,28 @@ fn a_failed_save_can_be_cleared_and_reapplied() -> Result<(), Error> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    RejectRemoval,
+    RejectWrite,
+    UncertainBeforeCommit,
+    UncertainAfterCommit,
+}
+
 struct FailAccountWrite {
-    inner: TestBackend,
-    fail_account: String,
+    inner: Arc<TestBackend>,
+    account: String,
+    fault: Fault,
+}
+
+impl TestBackend {
+    fn failing(self: &Arc<Self>, account: &str, fault: Fault) -> KeyStore {
+        KeyStore::with_backend(Arc::new(FailAccountWrite {
+            inner: self.clone(),
+            account: account.to_owned(),
+            fault,
+        }))
+    }
 }
 
 impl KeyBackend for FailAccountWrite {
@@ -646,24 +665,33 @@ impl KeyBackend for FailAccountWrite {
     }
 
     fn set_bytes(&self, account: &str, value: &[u8]) -> Result<(), Error> {
-        if account == self.fail_account {
-            return Err(Error::setup("test_write", "key write refused"));
+        if account != self.account || self.fault == Fault::RejectRemoval {
+            return self.inner.set_bytes(account, value);
         }
-        self.inner.set_bytes(account, value)
+        if self.fault == Fault::RejectWrite {
+            return Err(Error::setup("test_write", "account write refused"));
+        }
+        if self.fault == Fault::UncertainAfterCommit {
+            self.inner.set_bytes(account, value)?;
+        }
+        Err(Error::setup(
+            "write_outcome_uncertain",
+            "test write interrupted",
+        ))
     }
 
     fn remove(&self, account: &str) -> Result<bool, Error> {
+        if account == self.account && self.fault == Fault::RejectRemoval {
+            return Err(Error::setup("test_remove", "account removal refused"));
+        }
         self.inner.remove(account)
     }
 }
 
 #[test]
 fn upsert_reports_definition_saved_when_key_write_fails() -> Result<(), Error> {
-    let backend = Arc::new(FailAccountWrite {
-        inner: TestBackend::default(),
-        fail_account: "RUNVIL_CUSTOM_LAB_API_KEY".into(),
-    });
-    let store = KeyStore::with_backend(backend);
+    let backend = Arc::new(TestBackend::default());
+    let store = backend.failing("RUNVIL_CUSTOM_LAB_API_KEY", Fault::RejectWrite);
     let err = store
         .upsert_custom_endpoint(
             "lab",
@@ -676,9 +704,170 @@ fn upsert_reports_definition_saved_when_key_write_fails() -> Result<(), Error> {
     assert_eq!(err.facts[&ErrorFact::Reason], "endpoint_saved_key_failed");
     assert!(err.message.contains("retry saving the API key"));
     // Reopening confirms the definition was saved while the key was absent.
-    let (entry, custom) = store.lookup_provider("lab")?;
-    assert!(custom);
-    assert!(store.resolve_entry(&entry)?.is_none());
+    let reopened = KeyStore::with_backend(backend);
+    assert!(reopened.provider("lab")?.is_custom());
+    assert!(saved_service(&reopened, "lab")?.key.is_none());
+    Ok(())
+}
+
+fn saved_service(store: &KeyStore, id: &str) -> Result<runvil_keys::ServiceEndpoint, Error> {
+    store
+        .resolver()
+        .with_environment(|_| None)
+        .resolve_provider(&store.provider(id)?)
+}
+
+#[test]
+fn paired_edits_validate_both_fields_before_touching_either_account() -> Result<(), Error> {
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    let hub = store.provider("hf")?;
+    assert_eq!(
+        hub.set_key_and_base_url("  synthetic-token\n", " https://MIRROR.test/hub/ ")?,
+        (Some(StorageKind::Custom), StorageKind::Custom)
+    );
+    let before = backend.entries().clone();
+    for (secret, url, reason) in [
+        ("private\ninput", "https://other.test", "invalid_secret"),
+        ("private", "http://other.test", "invalid_url"),
+        ("private", "https://private@other.test", "invalid_url"),
+    ] {
+        let err = hub.set_key_and_base_url(secret, url).unwrap_err();
+        assert_eq!(err.facts[&ErrorFact::Reason], reason);
+        assert!(!format!("{err:?} {err}").contains("private"));
+        assert_eq!(*backend.entries(), before);
+    }
+    let saved = saved_service(&store, "hf")?;
+    assert_eq!(saved.base_url.url(), "https://mirror.test/hub");
+    assert_eq!(saved.key.unwrap().expose_secret(), "synthetic-token");
+    assert_eq!(
+        hub.set_key_and_base_url("synthetic-default", "  ")?,
+        (None, StorageKind::Custom)
+    );
+    let saved = saved_service(&store, "hf")?;
+    assert_eq!(saved.base_url.url(), hub.entry().base_url);
+    assert_eq!(saved.key.unwrap().expose_secret(), "synthetic-default");
+    hub.set_base_url(Some("https://other.test"))?;
+    assert!(saved_service(&store, "hf")?.saved_for_other_url);
+    Ok(())
+}
+
+#[test]
+fn failed_replacement_never_pairs_a_new_destination_with_the_old_key() -> Result<(), Error> {
+    let old = "https://old.test/v1";
+    let new = "https://new.test/v1";
+    for (id, upsert) in [
+        ("openai", false),
+        ("brave", false),
+        ("hf", false),
+        ("lab", false),
+        ("lab", true),
+    ] {
+        for fault in [
+            Fault::RejectWrite,
+            Fault::UncertainBeforeCommit,
+            Fault::UncertainAfterCommit,
+        ] {
+            let backend = Arc::new(TestBackend::default());
+            let open = || KeyStore::with_backend(backend.clone());
+            if id == "lab" {
+                open().upsert_custom_endpoint(id, "Lab", old, Dialect::OpenAi, Some("old-key"))?;
+            } else {
+                open().provider(id)?.set_key_and_base_url("old-key", old)?;
+            }
+            let failed = backend.failing(&open().provider(id)?.entry().key_env, fault);
+            let err = if upsert {
+                failed
+                    .upsert_custom_endpoint(id, "Lab", new, Dialect::OpenAi, Some("new-key"))
+                    .unwrap_err()
+            } else {
+                failed
+                    .provider(id)?
+                    .set_key_and_base_url("new-key", new)
+                    .unwrap_err()
+            };
+            let reason = if fault == Fault::RejectWrite {
+                "endpoint_saved_key_failed"
+            } else {
+                "write_outcome_uncertain"
+            };
+            assert_eq!(err.facts[&ErrorFact::Reason], reason);
+            assert!(!format!("{err:?} {err}").contains("-key"));
+            let reopened = open();
+            let saved = saved_service(&reopened, id)?;
+            assert_eq!(saved.base_url.url(), new);
+            let committed = fault == Fault::UncertainAfterCommit;
+            assert_eq!(
+                saved.key.as_ref().map(SecretString::expose_secret),
+                committed.then_some("new-key")
+            );
+            assert_eq!(saved.saved_for_other_url, id == "hf" && !committed);
+            if !committed {
+                reopened.provider(id)?.set_key("retry-key")?;
+                let retried = saved_service(&open(), id)?;
+                assert_eq!(retried.base_url.url(), new);
+                assert_eq!(retried.key.unwrap().expose_secret(), "retry-key");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_destination_requires_removal_before_publishing_settings() -> Result<(), Error> {
+    let backend = Arc::new(TestBackend::default());
+    let open = || KeyStore::with_backend(backend.clone());
+    let old = "https://old.test";
+    let new = "https://new.test";
+    open()
+        .provider("google")?
+        .set_key_and_base_url("old-key", old)?;
+    let blocked = backend.failing("GEMINI_API_KEY", Fault::RejectRemoval);
+    let err = blocked
+        .provider("google")?
+        .set_key_and_base_url("new-key", new)
+        .unwrap_err();
+    assert_eq!(err.facts[&ErrorFact::Reason], "test_remove");
+    let saved = saved_service(&open(), "gemini")?;
+    assert_eq!(saved.base_url.url(), old);
+    assert_eq!(saved.key.unwrap().expose_secret(), "old-key");
+
+    // Rotating a key at the same normalized URL needs no prior removal.
+    let refused = backend.failing("GEMINI_API_KEY", Fault::RejectWrite);
+    assert!(
+        refused
+            .provider("gemini")?
+            .set_key_and_base_url("new-key", "https://OLD.test/")
+            .is_err()
+    );
+    assert_eq!(
+        saved_service(&open(), "gemini")?
+            .key
+            .unwrap()
+            .expose_secret(),
+        "old-key"
+    );
+
+    for fault in [Fault::RejectWrite, Fault::UncertainAfterCommit] {
+        let failed = backend.failing("config", fault);
+        let err = failed
+            .provider("gemini")?
+            .set_key_and_base_url("new-key", new)
+            .unwrap_err();
+        assert!(err.message.contains("previous key removed"));
+        let saved = saved_service(&open(), "gemini")?;
+        assert!(saved.key.is_none());
+        if fault == Fault::RejectWrite {
+            assert_eq!(err.facts[&ErrorFact::Reason], "test_write");
+            assert_eq!(saved.base_url.url(), old);
+        } else {
+            assert_eq!(err.facts[&ErrorFact::Reason], "write_outcome_uncertain");
+            assert_eq!(saved.base_url.url(), new);
+        }
+        open()
+            .provider("gemini")?
+            .set_key_and_base_url("retry-key", old)?;
+    }
     Ok(())
 }
 
@@ -882,7 +1071,10 @@ fn concurrent_vault_key_and_settings_writes_preserve_all_entries() -> Result<(),
     let s1 = store.clone();
     let s2 = store.clone();
     let s3 = store.clone();
-    let t1 = std::thread::spawn(move || s1.set("gemini", "gem-key"));
+    let t1 = std::thread::spawn(move || {
+        s1.provider("gemini")?
+            .set_key_and_base_url("gem-key", "https://gem.test/v1")
+    });
     let t2 = std::thread::spawn(move || s2.set("openai", "oai-key"));
     let t3 = std::thread::spawn(move || s3.set_role(ModelRole::Fast, Some("gemini/flash")));
     t1.join().expect("t1")?;
@@ -893,6 +1085,10 @@ fn concurrent_vault_key_and_settings_writes_preserve_all_entries() -> Result<(),
     let reopened = KeyStore::open_vault_only(dir.path().to_owned());
     let resolved = reopened.resolver().with_environment(|_| None).resolve()?;
     assert_eq!(key(endpoint(&resolved, "gemini")), Some("gem-key"));
+    assert_eq!(
+        endpoint(&resolved, "gemini").base_url().url(),
+        "https://gem.test/v1"
+    );
     assert_eq!(key(endpoint(&resolved, "openai")), Some("oai-key"));
     assert_eq!(resolved.role_models["fast"], "gemini/flash");
     Ok(())

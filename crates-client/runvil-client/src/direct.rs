@@ -21,9 +21,8 @@ use runvil_providers::{
 use runvil_types::{
     BoxFuture, ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceBroker,
     InferenceOptions, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelDescriptor,
-    ModelId, ModelWorkload, RawProviderExchange, SecretString, StreamBlockKind, StreamEvent,
-    StreamEventSink, ThinkingActivation, ThinkingSupport, ToolOffer, classify_http_failure,
-    with_fact,
+    ModelId, ModelWorkload, SecretString, StreamBlockKind, StreamEvent, StreamEventSink,
+    ThinkingActivation, ThinkingSupport, ToolOffer, classify_http_failure, with_fact,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -40,7 +39,7 @@ use crate::transport::{
     MAX_ERROR_BODY_CHARS, ModelsListEntry, apply_entry_metadata, from_elapsed, from_reqwest,
     malformed_detail, normalize_levels,
 };
-use crate::wire::stream::{CompletionRequest, read_body_capped, read_completion_stream};
+use crate::wire::stream::{read_body_capped, read_completion_stream};
 
 /// Anthropic API version header required by `POST /v1/messages`.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -698,7 +697,6 @@ impl IntoFuture for InferCall<'_> {
 pub(crate) struct PreparedRequest {
     model_name: String,
     url: String,
-    request_body: Value,
     body_bytes: Bytes,
     est_prompt_tokens: u64,
 }
@@ -950,7 +948,7 @@ impl Model {
         self.client.pacer()
     }
 
-    fn finish_prepare(&self, request_body: Value) -> Result<PreparedRequest, Error> {
+    fn finish_prepare(&self, request_body: &Value) -> Result<PreparedRequest, Error> {
         let base_url = self.client.endpoint.base_url().url();
         let url = match self.dialect() {
             Dialect::OpenAi => format!("{base_url}/chat/completions"),
@@ -958,7 +956,7 @@ impl Model {
             Dialect::Anthropic => format!("{base_url}/messages"),
             Dialect::Gemini => gemini_address(base_url, self.model_id().name(), true)?,
         };
-        let body_bytes = Bytes::from(serde_json::to_vec(&request_body).map_err(|err| {
+        let body_bytes = Bytes::from(serde_json::to_vec(request_body).map_err(|err| {
             Error::specific(
                 ErrorCode::InvalidValue,
                 "failed to serialize outbound request body",
@@ -969,7 +967,6 @@ impl Model {
         Ok(PreparedRequest {
             model_name: self.model_id().name().to_owned(),
             url,
-            request_body,
             body_bytes,
             est_prompt_tokens,
         })
@@ -988,7 +985,7 @@ impl Model {
             tools,
             options,
         )?;
-        self.finish_prepare(request_body)
+        self.finish_prepare(&request_body)
     }
 
     pub(crate) fn prepare_request(
@@ -1011,7 +1008,7 @@ impl Model {
             .client
             .endpoint
             .encode_request_shared(self.config.effective_arc(), request)?;
-        self.finish_prepare(request_body)
+        self.finish_prepare(&request_body)
     }
 
     pub(crate) fn dispatch_prepared(
@@ -1034,7 +1031,6 @@ pub(crate) async fn send_prepared(
     let PreparedRequest {
         model_name,
         url,
-        request_body,
         body_bytes,
         est_prompt_tokens,
     } = prepared;
@@ -1050,10 +1046,7 @@ pub(crate) async fn send_prepared(
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body_bytes.clone());
 
-            let response = time::timeout(timeout, req.send())
-                .await
-                .map_err(from_elapsed)?
-                .map_err(direct_http_error)?;
+            let response = InferencePhase::Headers.receive(timeout, req.send()).await?;
 
             let status = response.status();
             if status.is_success() {
@@ -1077,10 +1070,9 @@ pub(crate) async fn send_prepared(
             let mut response = response;
             let raw_body = read_body_capped(
                 async move || {
-                    time::timeout(timeout, response.chunk())
+                    InferencePhase::ErrorBody
+                        .receive(timeout, response.chunk())
                         .await
-                        .map_err(from_elapsed)?
-                        .map_err(direct_http_error)
                 },
                 content_length,
                 max_response_bytes,
@@ -1130,11 +1122,11 @@ pub(crate) async fn send_prepared(
 
     // An accepted stream can already have exposed previews. Read it
     // outside the retry loop, including when no callback was requested.
+    drop(body_bytes);
     let next_chunk = async move || {
-        time::timeout(timeout, response.chunk())
+        InferencePhase::ReplyBody
+            .receive(timeout, response.chunk())
             .await
-            .map_err(from_elapsed)?
-            .map_err(direct_http_error)
     };
     let emit = move |event| {
         if let Some(sink) = &on_event {
@@ -1145,7 +1137,8 @@ pub(crate) async fn send_prepared(
         Dialect::OpenAi => {
             read_completion_stream(
                 next_chunk,
-                CompletionRequest::new(client.provider(), request_body),
+                client.provider(),
+                model_name,
                 max_response_bytes,
                 emit,
                 started,
@@ -1161,15 +1154,7 @@ pub(crate) async fn send_prepared(
                     return Err(err);
                 }
             };
-            read_native_stream(
-                next_chunk,
-                decoder,
-                request_body,
-                max_response_bytes,
-                emit,
-                started,
-            )
-            .await?
+            read_native_stream(next_chunk, decoder, max_response_bytes, emit, started).await?
         }
     };
     permit.reconcile_completion(&reply);
@@ -1193,28 +1178,99 @@ fn direct_http_error(error: reqwest::Error) -> Error {
     from_reqwest(error.without_url())
 }
 
+enum InferencePhase {
+    Headers,
+    ErrorBody,
+    ReplyBody,
+}
+
+impl InferencePhase {
+    async fn receive<T>(
+        self,
+        timeout: Duration,
+        operation: impl Future<Output = reqwest::Result<T>>,
+    ) -> Result<T, Error> {
+        match time::timeout(timeout, operation).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) if error.is_timeout() => Err(self.timeout_error(&error.without_url())),
+            Ok(Err(error)) => Err(direct_http_error(error)),
+            Err(error) => Err(self.timeout_error(&error)),
+        }
+    }
+
+    fn timeout_error(self, cause: &(dyn std::error::Error + 'static)) -> Error {
+        let (reason, detail) = match self {
+            Self::Headers => (
+                "inference_headers",
+                "Timed out waiting for the model to respond.",
+            ),
+            Self::ErrorBody => (
+                "inference_error_body",
+                "Timed out reading the server's error response.",
+            ),
+            Self::ReplyBody => (
+                "inference_reply_body",
+                "Timed out while receiving the model's answer.",
+            ),
+        };
+        with_fact(
+            Error::from_text(ErrorCode::Timeout, detail).with_cause(cause),
+            ErrorFact::Reason,
+            reason,
+        )
+    }
+}
+
+// The native SSE decoder replaces malformed characters. Check the original
+// bytes too, keeping just the unfinished character between reads.
+fn check_native_utf8(mut bytes: &[u8], partial: &mut Vec<u8>) -> Result<(), std::str::Utf8Error> {
+    while !partial.is_empty() {
+        let Some((&next, rest)) = bytes.split_first() else {
+            return Ok(());
+        };
+        partial.push(next);
+        bytes = rest;
+        match std::str::from_utf8(partial) {
+            Ok(_) => partial.clear(),
+            Err(error) => {
+                if error.error_len().is_some() {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    if let Err(error) = std::str::from_utf8(bytes) {
+        if error.error_len().is_some() {
+            return Err(error);
+        }
+        partial.extend_from_slice(&bytes[error.valid_up_to()..]);
+    }
+    Ok(())
+}
+
 async fn read_native_stream(
     mut next_chunk: impl AsyncFnMut() -> Result<Option<Bytes>, Error>,
     mut decoder: NativeStream,
-    request_body: Value,
     max_bytes: u64,
     emit: impl Fn(StreamEvent),
     started: Instant,
 ) -> Result<InferenceResponse, Error> {
-    let mut raw = Vec::new();
+    let mut remaining = max_bytes;
+    let mut partial = Vec::new();
+    let invalid_utf8 = |err| Error::malformed("provider stream was not UTF-8").with_cause(&err);
     let mut first = None;
     let mut last = None;
     let mut pieces = 0_u32;
     // Gemini can report token counts after it finishes generating text.
     // Let HTTP tell us when the body ends, regardless of how reads split events.
     while let Some(chunk) = next_chunk().await? {
-        if (raw.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
-            return Err(Error::malformed(format!(
+        remaining = remaining.checked_sub(chunk.len() as u64).ok_or_else(|| {
+            Error::malformed(format!(
                 "response stream exceeds the {max_bytes}-byte limit"
-            )));
-        }
-        raw.extend_from_slice(&chunk);
+            ))
+        })?;
         let arrived = Instant::now();
+        check_native_utf8(&chunk, &mut partial).map_err(invalid_utf8)?;
         for event in decoder.push(&chunk)? {
             if matches!(
                 event,
@@ -1231,6 +1287,7 @@ async fn read_native_stream(
             emit(event);
         }
     }
+    std::str::from_utf8(&partial).map_err(invalid_utf8)?;
     let mut reply = decoder.finish()?;
     let millis = |duration: Duration| (duration.as_secs_f64() * 1_000_000.0).round() / 1000.0;
     let timing = ClientTimings::new(millis(started.elapsed()))
@@ -1242,13 +1299,7 @@ async fn read_native_stream(
             _ => None,
         });
     reply.metrics.get_or_insert_default().client = Some(timing);
-    // Keep the native SSE for local debug capture, including signed blocks.
-    let response_body = String::from_utf8(raw)
-        .map_err(|err| Error::malformed("provider stream was not UTF-8").with_cause(&err))?;
-    Ok(reply.with_raw(RawProviderExchange::new(
-        request_body,
-        Value::String(response_body),
-    )))
+    Ok(reply)
 }
 
 #[derive(Deserialize)]

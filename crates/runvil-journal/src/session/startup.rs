@@ -307,7 +307,6 @@ fn config(setup: &RunSetup) -> Value {
         },
         "max_tool_calls_in_flight": setup.max_tool_calls_in_flight,
         "has_user": setup.has_user,
-        "streaming": setup.streaming.is_some(),
         "resource_override": setup.resources.is_some(),
     })
 }
@@ -757,6 +756,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         assert_eq!(raw["entry"], "Entry");
         assert_eq!(raw["sources"], json!({"Entry": ENTRY, "leaf": LEAF}));
         assert_eq!(raw["agent"], metadata);
+        assert!(raw["config"].get("streaming").is_none());
         assert_eq!(raw["ready"], true);
         assert!(matches!(
             session.set_metadata(Value::Null),

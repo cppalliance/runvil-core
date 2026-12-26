@@ -358,39 +358,62 @@ fn reject_ambiguous_aliases_and_runpod_deployments_before_dispatch() {
 #[tokio::test(start_paused = true)]
 async fn dispatch_uses_full_id_and_rotation_preserves_in_flight_configuration() {
     let (send, mut seen) = tokio::sync::mpsc::unbounded_channel();
-    let app = Router::new().route("/{route}/chat/completions", post(
-        move |axum::extract::Path(route): axum::extract::Path<String>, headers: HeaderMap,
-              axum::Json(body): axum::Json<serde_json::Value>| {
-            send.send((route, headers["authorization"].to_str().unwrap().to_owned(), body["model"].clone())).unwrap();
-            async {
-                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-            }
-        }
-    ));
+    let (release, replies) = tokio::sync::watch::channel(false);
+    let app = Router::new().route(
+        "/{route}/chat/completions",
+        post(
+            move |axum::extract::Path(route): axum::extract::Path<String>,
+                  headers: HeaderMap,
+                  axum::Json(body): axum::Json<serde_json::Value>| {
+                let auth = headers["authorization"].to_str().unwrap().to_owned();
+                send.send((route, auth, body["model"].clone())).unwrap();
+                let mut replies = replies.clone();
+                async move {
+                    replies.wait_for(|ready| *ready).await.unwrap();
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                }
+            },
+        ),
+    );
     let root = spawn_mock(app).await;
+    let service = |key| endpoint("a", &format!("{root}/a"), Some(key));
+    let fixed = Model::from_endpoint(service("old"), "team/fixed").unwrap();
     let config = |key| {
         BrokerConfig::new(vec![
-            endpoint("a", &format!("{root}/a"), Some(key)),
+            service(key),
             endpoint("b", &format!("{root}/b"), Some("other")),
         ])
         .with_model("a/team/m")
         .with_role(ModelRole::Fast, "b/team/m")
+        .with_role(ModelRole::Strong, fixed.clone())
     };
     let old = Broker::new(config("old")).unwrap();
-    let outstanding = request(&old, "a", "team/m");
+    let mut outstanding = request(&old, "a", "team/m");
+    let first = tokio::select! {
+        captured = seen.recv() => captured.unwrap(),
+        result = &mut outstanding => panic!("request ended before rotation: {result:?}"),
+    };
+    assert_eq!(first, ("a".into(), "Bearer old".into(), json!("team/m")));
     assert!(old.reconfigured(BrokerConfig::new(Vec::new())).is_err());
     let new = old.reconfigured(config("new")).unwrap();
     assert!(request(&new, "a", "unlisted").await.is_err());
     assert!(request(&new, "c", "team/m").await.is_err());
     assert!(seen.try_recv().is_err());
+    release.send(true).unwrap();
     outstanding.await.unwrap();
     request(&new, "b", "team/m").await.unwrap();
     request(&new, "a", "team/m").await.unwrap();
+    request(&new, "a", "team/fixed").await.unwrap();
     request(&old, "a", "team/m").await.unwrap();
-    for (route, key) in [("a", "old"), ("b", "other"), ("a", "new"), ("a", "old")] {
+    for (route, key, model) in [
+        ("b", "other", "team/m"),
+        ("a", "new", "team/m"),
+        ("a", "old", "team/fixed"),
+        ("a", "old", "team/m"),
+    ] {
         assert_eq!(
             seen.try_recv().unwrap(),
-            (route.into(), format!("Bearer {key}"), json!("team/m"))
+            (route.into(), format!("Bearer {key}"), json!(model))
         );
     }
     assert!(seen.try_recv().is_err());
@@ -461,27 +484,46 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
         .model("pro")
         .unwrap()
         .with_context_window(NonZeroU32::new(32_768).unwrap())
+        .with_max_output(NonZeroU32::new(4096).unwrap())
         .with_request_limits(Duration::from_secs(90), NonZeroU64::new(2048).unwrap());
     let fast_id = ModelId::new("b", "flash").unwrap();
     let pool = BrokerPool::default();
 
-    // Mixed builder: configured Model + string selector.
+    // HTTP defaults apply only to selectors. Token caps follow the exact ID.
     let broker = pool
         .prepare(
             Broker::builder()
                 .with_endpoints(vec![ep_b.clone()])
                 .with_model(pro.clone())
-                .with_role(ModelRole::Fast, "b/flash"),
+                .with_role(ModelRole::Fast, "b/flash")
+                .with_request_limits(Duration::from_secs(45), NonZeroU64::new(8192).unwrap())
+                .with_context_window(pro.model_id().clone(), NonZeroU32::new(16_384).unwrap())
+                .with_max_output(fast_id.clone(), NonZeroU32::new(1024).unwrap()),
             None,
         )
         .unwrap();
+    let retrieved_pro = broker.model(pro.model_id()).unwrap();
+    let retrieved_fast = broker.model(&fast_id).unwrap();
     assert_eq!(
-        broker.model(pro.model_id()).unwrap().model_info().context(),
-        NonZeroU32::new(32_768)
+        retrieved_pro.model_info().context(),
+        NonZeroU32::new(16_384)
     );
     assert_eq!(
-        broker.model(pro.model_id()).unwrap().request_limits(),
+        retrieved_pro.model_info().max_output(),
+        NonZeroU32::new(4096)
+    );
+    assert_eq!(
+        retrieved_pro.request_limits(),
         (Duration::from_secs(90), 2048)
+    );
+    assert_eq!(retrieved_fast.model_info().context(), None);
+    assert_eq!(
+        retrieved_fast.model_info().max_output(),
+        NonZeroU32::new(1024)
+    );
+    assert_eq!(
+        retrieved_fast.request_limits(),
+        (Duration::from_secs(45), 8192)
     );
     let unknown = ModelId::new("c", "missing").unwrap();
     assert_eq!(
@@ -520,9 +562,7 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
     let err = keyless.build().unwrap_err();
     assert_eq!(err.facts[&ErrorFact::Reason], "provider_auth");
 
-    // Retrieved model sends the exact same payload and shares credentials.
-    let retrieved_pro = broker.model(pro.model_id()).unwrap();
-    let retrieved_fast = broker.model(&fast_id).unwrap();
+    // Retrieved models use their own upstream names and credentials.
     assert_eq!(
         retrieved_pro.infer("hi").await.unwrap().visible_text(),
         "ok"

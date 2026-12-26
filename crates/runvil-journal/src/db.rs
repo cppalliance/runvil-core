@@ -1,6 +1,6 @@
 //! SQLite persistence layer backed by `rusqlite` in WAL mode.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -10,11 +10,13 @@ use runvil::RunSeed;
 use runvil::harness::{Record, RecordKind, StopAt, StopCheck};
 use runvil_types::Timestamp;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Row, params};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::error::JournalError;
 use crate::inspect::{RunInfo, RunStatus};
 use crate::journal::Launch;
+use crate::{answer, history_codec};
 
 mod archive;
 
@@ -152,7 +154,12 @@ impl Db {
         record: &Record,
         answer: Option<&Value>,
     ) -> Result<(), JournalError> {
-        let payload = serde_json::to_string(&record.payload)?;
+        let payload =
+            if record.kind == RecordKind::Answer && record.payload.pointer("/Chat/Ok").is_some() {
+                serde_json::to_string(&checked_summary(&record.payload)?)?
+            } else {
+                serde_json::to_string(&record.payload)?
+            };
         let answer = answer.map(serde_json::to_string).transpose()?;
         let conn = self.lock_conn();
         let inserted = conn.execute(
@@ -313,11 +320,15 @@ impl Db {
         let mut rows = stmt.query(params![run])?;
         let mut records = Vec::new();
         while let Some(row) = rows.next()? {
-            let record = record_row(row, records.len())?;
+            let mut record = record_row(row, records.len())?;
             let answer = row
                 .get::<_, Option<String>>(5)?
                 .map(|text| serde_json::from_str::<Value>(&text))
                 .transpose()?;
+            if record.kind == RecordKind::Answer && record.payload.pointer("/Chat/Ok").is_some() {
+                record.payload =
+                    checked_chat_payload(&record.payload, answer.as_ref(), records.len())?;
+            }
             records.push(Stored { record, answer });
         }
         Ok(records)
@@ -551,6 +562,37 @@ fn history_counts(conn: &Connection, run: i64) -> Result<(i64, i64), JournalErro
         [run],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?)
+}
+
+// The Engine produces the summary independently of the recorded detail.
+// Keep that check without repeating the answer text. As in matches_payload,
+// the deployment label is informational.
+fn checked_summary(payload: &Value) -> Result<Value, JournalError> {
+    let summary = &payload["Chat"]["Ok"];
+    let fields = (
+        &summary["finish_reason"],
+        &summary["reply"],
+        &summary["tool_calls"],
+    );
+    let mut check = String::with_capacity(64);
+    for byte in Sha256::digest(serde_json::to_vec(&fields)?) {
+        let _ = write!(check, "{byte:02x}");
+    }
+    Ok(json!({"Chat":{"Ok":check}}))
+}
+
+fn checked_chat_payload(
+    check: &Value,
+    detail: Option<&Value>,
+    seq: usize,
+) -> Result<Value, JournalError> {
+    let corrupt = || JournalError::Corrupt(format!("inconsistent model answer at record {seq}"));
+    let saved = history_codec::semantic_detail(detail.ok_or_else(corrupt)?);
+    let payload = answer::chat(&saved).map_err(|_| corrupt())?.record();
+    if payload.pointer("/Chat/Ok").is_none() || check != &checked_summary(&payload)? {
+        return Err(corrupt());
+    }
+    Ok(payload)
 }
 
 fn record_row(row: &Row<'_>, index: usize) -> Result<Record, JournalError> {

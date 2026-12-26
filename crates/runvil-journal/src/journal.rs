@@ -283,8 +283,8 @@ impl Journal {
             .collect::<Vec<_>>())
     }
 
-    /// Returns all records stored for `run` together with their persisted sidecar
-    /// answer payloads (including model completion metrics and raw exchanges).
+    /// Returns records with their details, including ordered model output and
+    /// metrics. Each successful model answer supplies its compact summary.
     ///
     /// # Errors
     ///

@@ -119,16 +119,19 @@ impl RateLimit {
 
 /// Freshness window filter for [`SearchRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
 pub enum SearchFreshness {
     /// Past day (`"pd"`).
-    Pd,
+    #[serde(rename = "pd")]
+    PastDay,
     /// Past week (`"pw"`).
-    Pw,
+    #[serde(rename = "pw")]
+    PastWeek,
     /// Past month (`"pm"`).
-    Pm,
+    #[serde(rename = "pm")]
+    PastMonth,
     /// Past year (`"py"`).
-    Py,
+    #[serde(rename = "py")]
+    PastYear,
 }
 
 impl SearchFreshness {
@@ -136,10 +139,10 @@ impl SearchFreshness {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            SearchFreshness::Pd => "pd",
-            SearchFreshness::Pw => "pw",
-            SearchFreshness::Pm => "pm",
-            SearchFreshness::Py => "py",
+            SearchFreshness::PastDay => "pd",
+            SearchFreshness::PastWeek => "pw",
+            SearchFreshness::PastMonth => "pm",
+            SearchFreshness::PastYear => "py",
         }
     }
 }
@@ -344,11 +347,6 @@ impl SearchScope {
 
 /// Shared HTTP client for Brave web searches.
 ///
-/// Search lives in Client so the Web Plugin can call Brave directly and
-/// Gateway can link the same implementation into its proxy. With a proxy,
-/// several applications can share the search service while Gateway keeps
-/// the Brave API key in its own process.
-///
 /// Clones share a connection pool and one send deadline per Brave key.
 /// Changing the API root or rate preserves any remaining wait. A new key
 /// starts independently.
@@ -357,7 +355,7 @@ impl SearchScope {
 /// HTTP date can outlast the rejected call.
 #[derive(Clone)]
 pub struct WebSearchClient {
-    brave_http: Result<reqwest::Client, Error>,
+    brave_http: reqwest::Client,
     timeout: Duration,
     pacing: Option<RateLimit>,
     deadlines: Arc<Mutex<HashMap<SearchScope, Instant>>>,
@@ -372,49 +370,34 @@ impl fmt::Debug for WebSearchClient {
     }
 }
 
-impl Default for WebSearchClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl WebSearchClient {
     /// Builds a [`WebSearchClient`] with a 30-second timeout, rustls TLS,
     /// system proxy support and one request per second per key.
     ///
     /// # Errors
-    /// Returns [`ErrorCode::Transport`] if the underlying TLS HTTP client
-    /// cannot be initialized.
+    /// Returns [`ErrorCode::Transport`] if HTTP setup fails. Calling
+    /// `try_new` again retries setup with the same system proxy policy.
     pub fn try_new() -> Result<WebSearchClient, Error> {
-        let brave_http = build_http_client(true)?;
+        Self::from_builder(reqwest::Client::builder())
+    }
+
+    fn from_builder(builder: reqwest::ClientBuilder) -> Result<WebSearchClient, Error> {
+        let brave_http = builder
+            .tls_backend_rustls()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|err| {
+                Error::specific(ErrorCode::Transport, "failed to initialize HTTP client")
+                    .with_cause(&err)
+            })?;
         Ok(WebSearchClient {
-            brave_http: Ok(brave_http),
+            brave_http,
             timeout: DEFAULT_SEARCH_TIMEOUT,
             pacing: Some(RateLimit {
                 interval: DEFAULT_BRAVE_INTERVAL,
             }),
             deadlines: Arc::default(),
         })
-    }
-
-    /// Builds a [`WebSearchClient`] with default settings.
-    #[must_use]
-    pub fn new() -> WebSearchClient {
-        if let Ok(client) = Self::try_new() {
-            return client;
-        }
-        Self::new_fallback()
-    }
-
-    fn new_fallback() -> WebSearchClient {
-        WebSearchClient {
-            brave_http: build_http_client(false),
-            timeout: DEFAULT_SEARCH_TIMEOUT,
-            pacing: Some(RateLimit {
-                interval: DEFAULT_BRAVE_INTERVAL,
-            }),
-            deadlines: Arc::default(),
-        }
     }
 
     /// Overrides the exchange deadline, including retry waits. The initial
@@ -540,6 +523,11 @@ impl WebSearchClient {
 
     /// Validates the request and applies the rate limit before sending it to Brave.
     ///
+    /// An omitted `web` or `web.results` section or an empty results array
+    /// means an empty search. A present section must have the expected type:
+    /// an object for `web` and an array for `web.results`. Unusable entries
+    /// in the array are skipped.
+    ///
     /// # Errors
     /// Returns [`Error`] with [`ErrorCode::ToolInvalidArguments`] for invalid
     /// caller parameters, [`ErrorCode::Timeout`] when the deadline elapses,
@@ -551,6 +539,33 @@ impl WebSearchClient {
         backend: &WebSearchResource,
         request: &SearchRequest,
     ) -> Result<SearchResults, Error> {
+        self.search_filtered(backend, request, |_| true).await
+    }
+
+    /// Searches as in [`Self::search`], keeping only hits accepted by `keep`.
+    ///
+    /// `keep` sees cleaned hits that pass the domain filters, in response
+    /// order. Only accepted hits take part in URL deduplication, the
+    /// two-result limit per site and the requested `count`. The client
+    /// uses later hits in the same response without fetching another page.
+    ///
+    /// ```text
+    /// let client = WebSearchClient::try_new()?;
+    /// let backend = WebSearchResource::from_resources_json(resources)?;
+    /// let request = SearchRequest::new("rust async");
+    /// let hits = client
+    ///     .search_filtered(&backend, &request, |hit| !hit.title.is_empty())
+    ///     .await?;
+    /// ```
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::search`].
+    pub async fn search_filtered(
+        &self,
+        backend: &WebSearchResource,
+        request: &SearchRequest,
+        keep: impl FnMut(&SearchResult) -> bool,
+    ) -> Result<SearchResults, Error> {
         let prepared = brave::validate_brave_request(request)?;
         let limit = self
             .pacing
@@ -561,21 +576,10 @@ impl WebSearchClient {
             backend.api_key.expose_secret(),
             &prepared,
             limit,
+            keep,
         )
         .await
     }
-}
-
-fn build_http_client(use_system_proxy: bool) -> Result<reqwest::Client, Error> {
-    let mut builder = reqwest::Client::builder()
-        .tls_backend_rustls()
-        .redirect(reqwest::redirect::Policy::none());
-    if !use_system_proxy {
-        builder = builder.no_proxy();
-    }
-    builder.build().map_err(|err| {
-        Error::specific(ErrorCode::Transport, "failed to initialize HTTP client").with_cause(&err)
-    })
 }
 
 fn tool_error(code: ErrorCode, text: impl Into<String>) -> Error {

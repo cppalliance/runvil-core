@@ -151,9 +151,8 @@ fn finish_normalizes_the_turn_and_returns_the_metadata() {
             "usage": { "completion_tokens": 3, "prompt_tokens": 7, "total_tokens": 10 }
         }),
     ]);
-    let request = serde_json::json!({ "model": "m" });
     let completion = accumulator
-        .finish(request.clone(), None)
+        .finish("m".into(), None)
         .expect("a streamed text turn finishes");
     assert_eq!(completion.visible_text(), "Hello!");
     assert!(completion.pending_calls().is_empty());
@@ -169,7 +168,7 @@ fn finish_normalizes_the_turn_and_returns_the_metadata() {
         Some(10)
     );
     assert!(metrics.client.is_none());
-    assert_eq!(completion.raw().expect("raw exchange").request(), &request);
+    assert_eq!(completion.reported_model.as_deref(), Some("qwen3-30b"));
 }
 
 #[test]
@@ -185,7 +184,7 @@ fn finish_fails_a_tool_call_batch_truncated_by_length_or_content_filter() {
             }),
         ]);
         let error = accumulator
-            .finish(Value::Null, None)
+            .finish("m".into(), None)
             .expect_err("a truncated tool-call batch must fail");
         assert_eq!(
             error.code,
@@ -213,7 +212,7 @@ fn finish_fails_a_tool_call_batch_sharing_an_id_as_a_retryable_malformed_reply()
             "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }]
         }),
     ])
-    .finish(json!({"model":"m"}), None)
+    .finish("m".into(), None)
     .expect_err("two calls sharing an id must fail");
     assert_eq!(error.code, ErrorCode::MalformedResponse);
     assert!(error.prose.contains("duplicate tool call id"));
@@ -229,7 +228,7 @@ fn finish_returns_truncated_text_with_its_finish_reason() {
             "choices": [{ "index": 0, "delta": {}, "finish_reason": "length" }]
         }),
     ])
-    .finish(Value::Null, None)
+    .finish("m".into(), None)
     .expect("truncated text is still a product");
     assert_eq!(completion.visible_text(), "partial answ");
     assert!(completion.pending_calls().is_empty());
@@ -243,7 +242,7 @@ fn finish_hard_fails_on_an_empty_model_reply() {
             "delta": { "reasoning_content": "ignored" } }] }),
         serde_json::json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] }),
     ])
-    .finish(Value::Null, None)
+    .finish("m".into(), None)
     .expect_err("empty product must fail");
     assert_eq!(error.code, ErrorCode::EmptyReply);
     assert_eq!(
@@ -312,7 +311,7 @@ fn chat_completions_replays_each_signature_in_its_original_field() {
             "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }]
         }),
     ])
-    .finish(serde_json::json!({ "model": "gemini-2.5-pro" }), None)
+    .finish("gemini-2.5-pro".into(), None)
     .expect("stream finishes");
 
     assert_eq!(completion.pending_calls().len(), 3);
@@ -365,9 +364,7 @@ fn malformed_or_oversized_signatures_never_yield_pending_calls() {
             {"index":0,"id":"call","function":{"name":"find","arguments":"{}"},
              "extra_content":{"google":{"thought_signature":sig}}}
         ]}}]});
-        let error = accumulate(&[chunk])
-            .finish(json!({"model":"m"}), None)
-            .unwrap_err();
+        let error = accumulate(&[chunk]).finish("m".into(), None).unwrap_err();
         assert_eq!(error.code, ErrorCode::MalformedResponse);
     }
 }
@@ -437,9 +434,7 @@ fn mixed_runs_and_parallel_calls_keep_their_preview_positions() {
         .apply(&finish.to_string(), &record)
         .expect("normal stop");
     accumulator.apply("[DONE]", &record).expect("complete");
-    let reply = accumulator
-        .finish(json!({"model":"m"}), None)
-        .expect("mixed turn");
+    let reply = accumulator.finish("m".into(), None).expect("mixed turn");
     assert_eq!(reply.stop_reason(), &InferenceStopReason::Stop);
     assert_eq!(reply.visible_text(), "before 🦀after");
     assert_eq!(reply.reasoning_content().as_deref(), Some("whymore"));
@@ -525,7 +520,7 @@ fn complete_json_alone_never_authorizes_a_tool_batch() {
     ] {
         let error = accumulate(&[json!({"choices":[{"index":0, "finish_reason":reason, "delta":{
             "content":"Checking", "tool_calls":[{"index":0, "id":"a","function":{"name":"x","arguments":"{}"}}]
-        }}]})]).finish(json!({"model":"m"}), None).expect_err("missing or invalid finish");
+        }}]})]).finish("m".into(), None).expect_err("missing or invalid finish");
         assert_eq!(error.code, ErrorCode::MalformedResponse, "{reason:?}");
     }
 }

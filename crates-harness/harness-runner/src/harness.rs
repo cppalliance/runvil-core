@@ -33,7 +33,8 @@ use crate::{LiveServices, RunModels};
 /// otherwise.
 const DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(9);
 
-/// A Host's callback for the live pieces of a section's own model rounds.
+/// A Host's callback for live `models.loop` previews. A `models.infer`
+/// call returns only the finished reply.
 ///
 /// The Harness calls it with each piece and the round the piece belongs
 /// to, in the order the broker produces the pieces, one call at a time,
@@ -164,7 +165,9 @@ impl RunSetup {
 
     /// A setup for a run with history. A ready broker supplies the same
     /// choices as in [`Self::new`]. A deferred source requires prepared
-    /// Packs and supplies its live choices on demand.
+    /// Packs and starts with an empty role map. During replay the Harness
+    /// uses [`LiveServices::local_models`]. For live work it takes the
+    /// resolved broker's choices unless the setup overrides them.
     #[must_use]
     pub fn restored(
         recorder: Arc<dyn RunRecorder>,
@@ -266,7 +269,17 @@ impl RunSetup {
         self
     }
 
-    /// Replaces the entire role map, keeping the selected model.
+    /// Replaces the entire role map, keeping the selected model. With a
+    /// ready broker, edit the existing map to change just one binding:
+    ///
+    /// ```text
+    /// let mut setup = RunSetup::new(recorder, broker, timer);
+    /// setup.role_models.insert(ModelRole::Default, id);
+    /// ```
+    ///
+    /// With a deferred broker the map starts empty. An empty map inherits
+    /// the broker's roles at live resolution. Any nonempty map, even a
+    /// single insertion, replaces all of them.
     #[must_use]
     pub fn role_models(mut self, role_models: BTreeMap<ModelRole, ModelId>) -> RunSetup {
         self.role_models = role_models;
@@ -302,8 +315,9 @@ impl RunSetup {
         self
     }
 
-    /// Turns streaming on for the run: `sink` receives each live piece of
-    /// a section's own model rounds, with its round.
+    /// Sends `sink` the round and each live text or reasoning preview from
+    /// a section's `models.loop`. A `models.infer` call returns only the
+    /// finished reply. See [`HostSink`] for the callback rules.
     #[must_use]
     pub fn streaming(
         mut self,

@@ -34,7 +34,7 @@ fn setup() -> Value {
         "version": 1, "entry": "entry.md", "sources": {"entry.md": ARCHIVED},
         "ready": true, "copy_pending": false, "agent": null,
         "config": {
-            "journal_version": "test", "has_user": false, "streaming": false,
+            "journal_version": "test", "has_user": false,
             "resource_override": false, "max_tool_calls_in_flight": 4,
             "vfs": "memory",
             "limits": {

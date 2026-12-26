@@ -5,7 +5,7 @@ use runvil::effect::EffectAnswer;
 use runvil::harness::make_recorder_error;
 use runvil_types::{
     Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceResponse, InferenceStopReason, Message,
-    RawProviderExchange, SourceSpan, ToolOutput, ToolOutputTrust,
+    SourceSpan, ToolOutput, ToolOutputTrust,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,7 +18,6 @@ pub(crate) fn of_chat(result: &Result<Box<InferenceResponse>, Error>) -> Result<
             stop_reason: response.stop_reason().clone(),
             metrics: response.metrics.clone(),
             metadata_diagnostics: response.metadata_diagnostics.clone(),
-            raw: response.raw.clone(),
         }),
         Err(error) => Err(StoredError::of(error)),
     };
@@ -48,7 +47,6 @@ pub(crate) fn chat(answer: &Value) -> Result<EffectAnswer, Error> {
                 .map_err(make_recorder_error)?;
             response.metrics = saved.metrics;
             response.metadata_diagnostics = saved.metadata_diagnostics;
-            response.raw = saved.raw;
             Ok(Box::new(response))
         }
         Err(error) => Err(error.rebuild()?),
@@ -75,8 +73,8 @@ pub(crate) fn tool(answer: &Value) -> Result<EffectAnswer, Error> {
     }))
 }
 
-// The wire response sends usage alone. Replay also needs local measurements,
-// diagnostics and any debug capture alongside the original ordered output.
+// Replay uses the validated output, including signed blocks. Network debug
+// copies supplied by a custom broker belong to that broker.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredResponse {
@@ -85,8 +83,6 @@ struct StoredResponse {
     stop_reason: InferenceStopReason,
     metrics: Option<InferenceMetrics>,
     metadata_diagnostics: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    raw: Option<RawProviderExchange>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -221,20 +217,22 @@ mod tests {
     use super::{chat, of_chat};
 
     #[test]
-    fn chat_answer_round_trips_raw_exchange() {
+    fn chat_answer_omits_even_a_custom_brokers_debug_copy() {
         let raw = RawProviderExchange::new(
             json!({ "model": "gpt-5", "messages": [] }),
             json!({ "id": "resp_1" }),
         );
         let original = InferenceResponse::text("gpt-5", "hi")
             .expect("valid response")
-            .with_raw(raw.clone());
+            .with_raw(raw);
         let stored = of_chat(&Ok(Box::new(original))).expect("completion serializes");
+        assert!(stored["Ok"].get("raw").is_none());
         let EffectAnswer::Chat(Ok(rebuilt)) = chat(&stored).expect("completion rebuilds") else {
             panic!("expected completion");
         };
 
-        assert_eq!(rebuilt.raw(), Some(&raw));
+        assert_eq!(rebuilt.visible_text(), "hi");
+        assert!(rebuilt.raw().is_none());
     }
 
     #[test]

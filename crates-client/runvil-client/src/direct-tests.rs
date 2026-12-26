@@ -14,6 +14,9 @@ use crate::Endpoint;
 use crate::transport::DEFAULT_MAX_RESPONSE_BYTES;
 use crate::transport::tests::spawn_mock;
 
+#[path = "direct-tests-timeouts.rs"]
+mod timeouts;
+
 fn prompt(client: &Model, text: &str) -> InferenceRequest {
     InferenceRequest::prompt(client.model_id().clone(), text)
 }
@@ -48,8 +51,11 @@ async fn provider_not_endpoint_id_or_model_name_selects_the_output_field() {
             .await
             .unwrap();
         let sent = rx.try_recv().unwrap();
-        assert_eq!(response.raw().unwrap().request(), &sent);
+        assert_eq!(response.model(), "gpt-5.4-mini");
+        assert_eq!(response.visible_text(), "ok");
+        assert!(response.raw().is_none());
         assert_eq!(sent["model"], "gpt-5.4-mini");
+        assert_eq!(sent["messages"][0]["content"], "hi");
         if native {
             assert_eq!(sent["max_completion_tokens"], 8192);
             assert_eq!(sent["reasoning_effort"], "xhigh");
@@ -194,7 +200,8 @@ async fn only_a_verified_local_template_sends_the_exact_boolean_switch() {
                 json!({"enable_thinking":mode == ThinkingRequest::Enabled});
         }
         assert_eq!(rx.try_recv().unwrap(), expected);
-        assert_eq!(reply.raw().unwrap().request(), &expected);
+        assert_eq!(reply.model(), "team/model");
+        assert_eq!(reply.visible_text(), "ok");
     }
 }
 
@@ -790,7 +797,9 @@ async fn direct_anthropic_streams_text_and_sends_headers() {
     assert_eq!(key, "sk-ant-test");
     assert_eq!(version, ANTHROPIC_VERSION);
     assert_eq!(body["model"], "claude-sonnet-4-5");
-    assert_eq!(completion.raw().expect("debug capture").request(), &body);
+    assert_eq!(body["messages"][0]["content"][0]["text"], "Hi");
+    assert_eq!(body["stream"], true);
+    assert_eq!(completion.model(), "claude-sonnet-4-5");
 }
 
 const SIGNED_TURN: &str = r#"data: {"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}}
@@ -819,10 +828,11 @@ data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}
 
 #[tokio::test(start_paused = true)]
 async fn native_mixed_turn_preserves_signed_output_with_or_without_previews() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let app = Router::new().route(
         "/messages",
-        post(|axum::Json(body): axum::Json<Value>| async move {
-            assert_eq!(body["thinking"]["type"], "adaptive");
+        post(move |body: Bytes| async move {
+            tx.send(body).unwrap();
             format!("{SIGNED_TURN}data: {{\"type\":\"message_stop\"}}\n\n")
         }),
     );
@@ -853,9 +863,12 @@ async fn native_mixed_turn_preserves_signed_output_with_or_without_previews() {
         assert_eq!(reply.output(), expected.output());
         assert_eq!(reply.stop_reason(), expected.stop_reason());
         assert_eq!(reply.pending_calls()[0].id(), "toolu_7");
-        let sent = reply.raw().expect("captured turn").request();
-        estimated_tokens +=
-            estimate_prompt_tokens(serde_json::to_vec(sent).expect("wire body").len());
+        assert!(reply.raw().is_none());
+        let sent = rx.try_recv().expect("request");
+        let body: Value = serde_json::from_slice(&sent).expect("request JSON");
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert_eq!(body["messages"][0]["content"][0]["text"], "Read VERSION");
+        estimated_tokens += estimate_prompt_tokens(sent.len());
         assert_eq!(client.pacer().rolling_tokens(), estimated_tokens);
     }
     let events = events.lock().expect("events");
@@ -921,7 +934,6 @@ async fn dropping_a_native_read_after_a_preview_releases_its_callback() {
             None => std::future::pending().await,
         },
         NativeStream::new(Dialect::Anthropic, "claude").expect("decoder"),
-        Value::Null,
         DEFAULT_MAX_RESPONSE_BYTES,
         move |event| captured.lock().expect("events").push(event),
         Instant::now(),
@@ -945,7 +957,7 @@ async fn dropping_a_native_read_after_a_preview_releases_its_callback() {
 
 #[tokio::test]
 async fn gemini_checks_the_whole_reply_at_every_byte_split() {
-    let answer = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+    let answer = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok 🦀\"}]},\"finishReason\":\"STOP\"}]}\n\n";
     let usage = "data: {\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":4,\"totalTokenCount\":6}}\n\n";
     let duplicate = "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n";
 
@@ -956,7 +968,6 @@ async fn gemini_checks_the_whole_reply_at_every_byte_split() {
             let result = read_native_stream(
                 async || Ok(chunks.next()),
                 NativeStream::new(Dialect::Gemini, "m").unwrap(),
-                Value::Null,
                 body.len() as u64,
                 |_| {},
                 Instant::now(),
@@ -964,7 +975,7 @@ async fn gemini_checks_the_whole_reply_at_every_byte_split() {
             .await;
             if tail == usage {
                 let reply = result.unwrap();
-                assert_eq!(reply.visible_text(), "ok");
+                assert_eq!(reply.visible_text(), "ok 🦀");
                 assert_eq!(
                     reply.usage().map(|tokens| tokens.total_tokens),
                     Some(6),
@@ -982,6 +993,37 @@ async fn gemini_checks_the_whole_reply_at_every_byte_split() {
 }
 
 #[tokio::test]
+async fn native_utf8_validation_includes_comments_and_unfinished_characters_at_eof() {
+    let turn = Bytes::from(format!(
+        "{SIGNED_TURN}data: {{\"type\":\"message_stop\"}}\n\n"
+    ));
+    for (tail, valid) in [
+        (": 🦀\n\n".as_bytes(), true),
+        (b": \xff\n\n", false),
+        (b": \xf0\x9fX\n\n", false),
+        (b": \xf0\x9f\xa6", false),
+    ] {
+        let mut chunks =
+            std::iter::once(turn.clone()).chain(tail.chunks(1).map(Bytes::from_static));
+        let result = read_native_stream(
+            async || Ok(chunks.next()),
+            NativeStream::new(Dialect::Anthropic, "claude").unwrap(),
+            (turn.len() + tail.len()) as u64,
+            |_| {},
+            Instant::now(),
+        )
+        .await;
+        if valid {
+            assert_eq!(result.unwrap().visible_text(), "I'll check VERSION.");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, ErrorCode::MalformedResponse);
+            assert!(error.prose.contains("provider stream was not UTF-8"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn native_stop_does_not_hide_a_late_read_error_or_byte_limit() {
     let turn = Bytes::from(format!(
         "{SIGNED_TURN}data: {{\"type\":\"message_stop\"}}\n\n"
@@ -994,7 +1036,6 @@ async fn native_stop_does_not_hide_a_late_read_error_or_byte_limit() {
         let error = read_native_stream(
             async || chunks.next().transpose(),
             NativeStream::new(Dialect::Anthropic, "claude").unwrap(),
-            Value::Null,
             turn.len() as u64,
             |_| {},
             Instant::now(),
@@ -1012,7 +1053,6 @@ async fn native_byte_limit_counts_even_chunks_without_previews() {
     let error = read_native_stream(
         async move || Ok(chunks.next()),
         NativeStream::new(Dialect::Anthropic, "claude").expect("decoder"),
-        Value::Null,
         ping.len() as u64,
         |_| panic!("ping produced a preview"),
         Instant::now(),

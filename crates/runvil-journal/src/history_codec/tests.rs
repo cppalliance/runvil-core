@@ -501,8 +501,9 @@ fn event_labels_are_scoped_to_the_model_turn() {
 
 #[test]
 fn signed_mixed_output_preserves_every_item_and_local_measurement() {
-    let response = signed_turn();
+    let mut response = signed_turn();
     let mut row = stored(&EffectAnswer::Chat(Ok(Box::new(response.clone()))), None);
+    assert!(response.raw.take().is_some());
     assert_eq!(row.metrics().as_ref(), response.metrics());
     let EffectAnswer::Chat(Ok(restored)) = restore(&row).unwrap() else {
         panic!("expected a successful model turn");
@@ -531,11 +532,11 @@ fn signed_mixed_output_preserves_every_item_and_local_measurement() {
     row.answer = Some(saved.clone());
     row.answer.as_mut().unwrap()["Ok"]["raw"]["unexpected"] = json!(true);
     assert!(restore(&row).is_err());
+    row.answer = Some(saved.clone());
     row.answer.as_mut().unwrap()["Ok"]["output"]
         .as_array_mut()
         .unwrap()
         .swap(0, 1);
-    row.answer.as_mut().unwrap()["Ok"]["raw"] = saved["Ok"]["raw"].clone();
     assert!(restore(&row).is_err());
     row.answer = Some(saved.clone());
     row.record.payload["Chat"]["Ok"]["model"] = json!("changed");

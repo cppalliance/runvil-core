@@ -108,7 +108,7 @@ pub struct StoredRecord {
     /// Recorded event, effect, or answer entry.
     pub record: Record,
     /// Request details for effects, serialized results for answers (including
-    /// metrics, reasoning and raw exchanges), or additional event metadata.
+    /// ordered output, reasoning and metrics), or additional event metadata.
     pub answer: Option<Value>,
 }
 

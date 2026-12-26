@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
-use runvil_types::{Error, ErrorCode, InferenceResponse, SecretString};
+use runvil_types::{Error, ErrorCode, ErrorFact, InferenceResponse, SecretString};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{self, Instant};
@@ -319,6 +319,12 @@ async fn stalled_429_keeps_the_remaining_header_delay_after_timeout() {
         .with_request_limits(Duration::from_secs(2), std::num::NonZeroU64::MAX);
     let error = send(&limited).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(error.facts[&ErrorFact::Reason], "inference_error_body");
+    assert_eq!(
+        error.prose,
+        "Timed out reading the server's error response."
+    );
+    assert_eq!(limited.pacer().rolling_tokens(), 0);
     server.abort();
     drop(limited);
     pressure(&pool, &root);

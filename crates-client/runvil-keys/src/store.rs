@@ -600,20 +600,14 @@ impl KeyStore {
     }
 
     /// Saves a provider key and returns the backend that accepted it.
-    /// A Hub token authorizes the saved URL or the catalog default. To authorize
-    /// a mirror, set its URL first and then supply the token.
+    /// A Hub token authorizes the saved URL or the catalog default. To change
+    /// both together, use [`Provider::set_key_and_base_url`].
     ///
     /// # Errors
     /// Returns an error for an unknown provider, invalid key or storage failure.
     pub fn set(&self, provider_or_env: &str, raw_secret: &str) -> Result<StorageKind, Error> {
         let _guard = self.lock_writes();
-        let (entry, custom) = self.lookup_provider(provider_or_env)?;
-        let secret = validate_secret(raw_secret)?;
-        if entry.kind == ProviderKind::Asset {
-            let root = parse_asset_root(&saved_url(&self.load_config()?, &entry, custom))?;
-            return self.write(&entry.key_env, &encode_token(root.url(), secret)?);
-        }
-        self.write(&entry.key_env, secret.as_bytes())
+        self.provider(provider_or_env)?.set_key_locked(raw_secret)
     }
 
     /// Removes a key and, for a custom endpoint, its definition.
@@ -661,29 +655,13 @@ impl KeyStore {
         raw_url: Option<&str>,
     ) -> Result<Option<StorageKind>, Error> {
         let _guard = self.lock_writes();
-        let (entry, custom) = self.lookup_provider(provider_or_env)?;
-        let url = raw_url
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|url| validated_root(&entry, url))
-            .transpose()?;
-        let mut cfg = self.load_config()?;
-        if custom {
-            if let Some(url) = url
-                && let Some(endpoint) = cfg.custom.iter_mut().find(|item| item.id == entry.id)
-            {
-                endpoint.base_url = url;
-            }
-        } else if let Some(url) = url {
-            cfg.urls.insert(entry.id, url);
-        } else {
-            cfg.urls.remove(&entry.id);
-        }
-        self.save_config(&cfg)
+        self.provider(provider_or_env)?.set_base_url_locked(raw_url)
     }
 
     /// Adds or updates a custom endpoint. A missing or blank key leaves
-    /// the stored credential unchanged.
+    /// the stored credential unchanged. The Host must approve reusing it at
+    /// another destination. With a replacement key, a changed destination
+    /// retires the old key before saving the definition.
     ///
     /// # Errors
     /// Returns an error for invalid settings or a failed write. Settings
@@ -726,33 +704,25 @@ impl KeyStore {
                 ));
             }
         }
-        if let Some(existing) = cfg.custom.iter_mut().find(|item| item.id == entry.id) {
+        let changed = if let Some(existing) = cfg.custom.iter_mut().find(|item| item.id == entry.id)
+        {
+            let changed = existing.base_url != endpoint.base_url;
             *existing = endpoint;
+            changed
         } else {
+            // A settings reset can leave a key under this account name.
             cfg.custom.push(endpoint);
-        }
-        let settings_storage = self.save_config(&cfg)?.unwrap_or(self.kind);
-        let key_storage = match key {
-            Some(key) => Some(self.write(&entry.key_env, key.as_bytes()).map_err(|err| {
-                if reason_is(&err, WRITE_OUTCOME_UNCERTAIN) {
-                    err.with_detail(
-                        "custom endpoint definition was saved; key cleanup failed, reload before retrying",
-                    )
-                } else {
-                    with_fact(
-                        err.with_detail(
-                            "custom endpoint definition was saved; retry saving the API key",
-                        ),
-                        ErrorFact::Reason,
-                        ENDPOINT_SAVED_KEY_FAILED,
-                    )
-                }
-            })?),
-            None => None,
+            true
+        };
+        let (settings, key_storage) = if let Some(key) = key {
+            let (settings, storage) = self.save_endpoint_and_key(&cfg, &entry, key, changed)?;
+            (settings, Some(storage))
+        } else {
+            (self.save_config(&cfg)?, None)
         };
         Ok(SavedEndpoint {
             entry,
-            settings_storage,
+            settings_storage: settings.unwrap_or(self.kind),
             key_storage,
         })
     }
@@ -1333,13 +1303,67 @@ impl KeyStore {
     }
 
     fn save_config(&self, cfg: &StoredConfig) -> Result<Option<StorageKind>, Error> {
-        // Callers already hold `write_lock`; delete directly to avoid re-locking.
-        if cfg.is_empty() {
-            self.delete(CONFIG_ACCOUNT)?;
-            Ok(None)
+        self.write_config(cfg, None)
+    }
+
+    fn write_config(
+        &self,
+        cfg: &StoredConfig,
+        retire_key: Option<&str>,
+    ) -> Result<Option<StorageKind>, Error> {
+        // Finish encoding before removing anything. Both copies of an unbound
+        // key must be gone before a changed URL can become visible, even if
+        // publishing the settings commits and then returns an error.
+        let blob = (!cfg.is_empty()).then(|| encode_config(cfg)).transpose()?;
+        let removed = match retire_key {
+            Some(account) => self.delete(account)?,
+            None => false,
+        };
+        let result = if let Some(blob) = blob {
+            self.write(CONFIG_ACCOUNT, &blob).map(Some)
         } else {
-            self.write(CONFIG_ACCOUNT, &encode_config(cfg)?).map(Some)
-        }
+            self.delete(CONFIG_ACCOUNT).map(|_| None)
+        };
+        result.map_err(|err| {
+            if removed {
+                err.with_detail("previous key removed; reload settings and retry both changes")
+            } else {
+                err
+            }
+        })
+    }
+
+    fn save_endpoint_and_key(
+        &self,
+        cfg: &StoredConfig,
+        entry: &ProviderEntry,
+        secret: &str,
+        destination_changed: bool,
+    ) -> Result<(Option<StorageKind>, StorageKind), Error> {
+        // Hub tokens already bind their approved root in the secret account.
+        let token;
+        let (key, retire) = if entry.kind == ProviderKind::Asset {
+            token = hub_token(cfg, entry, secret)?;
+            (token.as_slice(), None)
+        } else {
+            (
+                secret.as_bytes(),
+                destination_changed.then_some(entry.key_env.as_str()),
+            )
+        };
+        let settings = self.write_config(cfg, retire)?;
+        let storage = self.write(&entry.key_env, key).map_err(|err| {
+            if reason_is(&err, WRITE_OUTCOME_UNCERTAIN) {
+                err.with_detail("endpoint settings saved; reload before retrying the key")
+            } else {
+                with_fact(
+                    err.with_detail("endpoint settings saved; retry saving the API key"),
+                    ErrorFact::Reason,
+                    ENDPOINT_SAVED_KEY_FAILED,
+                )
+            }
+        })?;
+        Ok((settings, storage))
     }
 
     fn read_stored(&self, account: &str) -> Result<Option<(String, CredentialSource)>, Error> {
@@ -1428,6 +1452,11 @@ impl KeyStore {
             (Err(err), Ok(false)) | (Ok(false), Err(err)) => Err(err),
         }
     }
+}
+
+fn hub_token(cfg: &StoredConfig, entry: &ProviderEntry, secret: &str) -> Result<Vec<u8>, Error> {
+    let root = parse_asset_root(&saved_url(cfg, entry, false))?;
+    encode_token(root.url(), secret)
 }
 
 fn validated_root(entry: &ProviderEntry, raw: &str) -> Result<String, Error> {
@@ -1521,20 +1550,44 @@ impl Provider {
     /// invalid, or storage fails.
     pub fn set_key(&self, raw_secret: &str) -> Result<StorageKind, Error> {
         let _guard = self.store.lock_writes();
+        self.set_key_locked(raw_secret)
+    }
+
+    fn set_key_locked(&self, raw_secret: &str) -> Result<StorageKind, Error> {
         let secret = validate_secret(raw_secret)?;
         if self.entry.kind == ProviderKind::Asset {
             let cfg = self.store.load_config()?;
-            self.ensure_present(&cfg)?;
-            let root = parse_asset_root(&saved_url(&cfg, &self.entry, self.is_custom))?;
             return self
                 .store
-                .write(&self.entry.key_env, &encode_token(root.url(), secret)?);
+                .write(&self.entry.key_env, &hub_token(&cfg, &self.entry, secret)?);
         }
         if self.is_custom {
             let cfg = self.store.load_config()?;
             self.ensure_present(&cfg)?;
         }
         self.store.write(&self.entry.key_env, secret.as_bytes())
+    }
+
+    /// Saves a key and its destination under one write lock. Returns the
+    /// settings backend first, then the key backend. A blank URL follows
+    /// [`Self::set_base_url`]; clearing the last setting returns `None`.
+    ///
+    /// # Errors
+    /// Invalid input or an obsolete handle leaves storage untouched. Changing
+    /// destinations removes the previous unbound key before saving settings,
+    /// so a storage failure can leave the account without a key. On
+    /// `endpoint_saved_key_failed`, retry [`Self::set_key`] for the saved
+    /// destination. On `write_outcome_uncertain`, reload before retrying.
+    pub fn set_key_and_base_url(
+        &self,
+        raw_secret: &str,
+        raw_url: &str,
+    ) -> Result<(Option<StorageKind>, StorageKind), Error> {
+        let _guard = self.store.lock_writes();
+        let secret = validate_secret(raw_secret)?;
+        let (cfg, changed) = self.edited_base_url(Some(raw_url))?;
+        self.store
+            .save_endpoint_and_key(&cfg, &self.entry, secret, changed)
     }
 
     /// Updates this exact account's base URL override (for built-ins) or
@@ -1546,6 +1599,15 @@ impl Provider {
     /// invalid, or storage fails.
     pub fn set_base_url(&self, raw_url: Option<&str>) -> Result<Option<StorageKind>, Error> {
         let _guard = self.store.lock_writes();
+        self.set_base_url_locked(raw_url)
+    }
+
+    fn set_base_url_locked(&self, raw_url: Option<&str>) -> Result<Option<StorageKind>, Error> {
+        let (cfg, _) = self.edited_base_url(raw_url)?;
+        self.store.save_config(&cfg)
+    }
+
+    fn edited_base_url(&self, raw_url: Option<&str>) -> Result<(StoredConfig, bool), Error> {
         let url = raw_url
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1553,6 +1615,7 @@ impl Provider {
             .transpose()?;
         let mut cfg = self.store.load_config()?;
         self.ensure_present(&cfg)?;
+        let before = saved_url(&cfg, &self.entry, self.is_custom);
         if self.is_custom {
             if let Some(url) = url
                 && let Some(endpoint) = cfg
@@ -1567,7 +1630,8 @@ impl Provider {
         } else {
             cfg.urls.remove(&self.entry.id);
         }
-        self.store.save_config(&cfg)
+        let changed = before != saved_url(&cfg, &self.entry, self.is_custom);
+        Ok((cfg, changed))
     }
 
     /// Removes only this exact account's stored credential. Built-in URL
@@ -1836,6 +1900,24 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.lookup_provider("lab")?.0, old);
+        let err = store
+            .upsert_custom_endpoint(
+                "lab",
+                &"x".repeat(256 * 1024),
+                "https://new.test",
+                Dialect::OpenAi,
+                Some("replacement"),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.facts[&runvil_types::ErrorFact::Reason],
+            "edit_too_large"
+        );
+        assert_eq!(store.lookup_provider("lab")?.0, old);
+        assert_eq!(
+            store.primary.get_bytes(&old.key_env)?.as_deref(),
+            Some(b"key".as_slice())
+        );
         store.set_base_url("lab", Some("https://new.test"))?;
         let status = store.status_with_cfg(&old, true, &store.load_config()?, &|_| None)?;
         assert_eq!(status.effective_base_url, "https://new.test");
@@ -2006,11 +2088,24 @@ mod tests {
                 Some("builtin-test-only".into())
             );
 
+            custom.set_key_and_base_url("paired-custom", "https://paired.test")?;
+            let saved = store
+                .resolver()
+                .with_environment(|_| None)
+                .resolve_provider(&custom)?;
+            assert_eq!(saved.base_url.url(), "https://paired.test");
+            assert_eq!(saved.key.unwrap().expose_secret(), "paired-custom");
+
             // Removing the custom endpoint invalidates stale handles without touching built-ins.
             assert!(custom.remove_custom_endpoint()?);
             assert!(custom.status().is_err());
             assert!(custom.clear_key().is_err());
             assert!(custom.set_key("should-fail").is_err());
+            assert!(
+                custom
+                    .set_key_and_base_url("should-fail", "https://stale.test")
+                    .is_err()
+            );
             assert!(custom.remove_custom_endpoint().is_err());
             assert_eq!(
                 store.resolve_entry(find_provider(id)?)?.map(|(k, _)| k),
@@ -2188,6 +2283,15 @@ mod tests {
         assert_eq!(
             saved.key_storage,
             Some(StorageKind::WindowsCredentialManager)
+        );
+        assert_eq!(
+            store
+                .provider("lab")?
+                .set_key_and_base_url("replacement", "https://new.test")?,
+            (
+                Some(StorageKind::EncryptedVault),
+                StorageKind::WindowsCredentialManager
+            )
         );
         store.write(CONFIG_ACCOUNT, b"small")?;
         assert_eq!(vault.get_bytes(CONFIG_ACCOUNT)?, None);

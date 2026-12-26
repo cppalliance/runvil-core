@@ -1,10 +1,31 @@
-//! Provider wire-dialect translators, bounded UTF-8-safe Server-Sent Events
-//! framing, provider defaults and configured inference endpoints.
+//! Use an [`Endpoint`] to translate a model turn for a configured server.
+//! [`Endpoint::encode_request`] takes an owned request. [`Endpoint::encode_parts`]
+//! borrows messages, tools and options. Both check the model and its limits.
 //!
-//! [`encode_request`] writes a portable turn directly in its target dialect.
-//! [`NativeStream`] and [`decode_reply`] decode Responses, Anthropic Messages and Gemini
-//! replies into the same ordered output. Only a finished response authorizes
-//! inspection of pending calls. Previews exclude private replay data.
+//! ```text
+//! let body = endpoint.encode_request(&info, request)?;
+//! let mut stream = NativeStream::for_endpoint(&endpoint, info.id().name())?;
+//! ```
+//!
+//! For Responses, Anthropic Messages and Gemini use [`Endpoint::decode_reply`]
+//! for a buffered reply or [`NativeStream::for_endpoint`] for a stream. This
+//! keeps private Responses items tied to their original route. Feed each
+//! chunk to [`NativeStream::push`] for previews. Only [`NativeStream::finish`]
+//! returns the validated turn that authorizes tool calls.
+//!
+//! ## Inspect a format
+//!
+//! Use [`encode_request`], [`encode_for_provider`] and [`decode_reply`] to
+//! inspect a dialect independently of a deployment. For example:
+//!
+//! ```text
+//! let body = encode_request(Dialect::Gemini, &request)?;
+//! let reply = decode_reply(Dialect::Gemini, model, &recorded_body)?;
+//! ```
+//!
+//! For raw Server-Sent Events, [`SseSplitter`] frames bounded events.
+//! [`sse_data`], [`ends_sse_event`], [`sse_lines`] and [`sse_lines_inclusive`]
+//! inspect the event data and line boundaries.
 //!
 //! ## Invariants
 //!
@@ -42,7 +63,7 @@ pub use self::endpoint::{BaseUrl, Endpoint};
 pub use self::gemini::address as gemini_address;
 pub use self::profiles::apply_profile;
 pub use self::sse::{
-    SseEvent, SseSplitter, data as sse_data, ends_event as ends_sse_event, lines as sse_lines,
+    SseSplitter, data as sse_data, ends_event as ends_sse_event, lines as sse_lines,
     lines_inclusive as sse_lines_inclusive,
 };
 pub use self::translate::{NativeStream, decode_reply, encode_for_provider, encode_request};

@@ -21,7 +21,7 @@ For a `Chat` or `Render` effect, read `StoredRecord.answer` under `Chat.binding`
 
 After a model calls a tool, the next `Chat` effect stores its reply in `record.payload.Chat.messages`. Look for a message with role `tool` and a block with `type: "tool_reply"`. Its `call_id` matches the original call's `id`, and `is_error` distinguishes failure from success. Replay checks this conversation before reusing the saved model answer.
 
-Protect the database, its side files and exports as user data. Agent configuration excludes credentials and resource values. A custom Host's `Session::set_metadata` stores its JSON verbatim. Source, arguments, messages, files, results and optional raw exchanges can all contain secrets.
+Protect the database, its side files and exports as user data. Agent configuration excludes credentials and resource values. A custom Host's `Session::set_metadata` stores its JSON verbatim. Source, arguments, messages, files and results can all contain secrets.
 
 ## Choose a session
 
@@ -44,7 +44,11 @@ let report = harness.run().await?;
 
 `Session::setup` pairs the recorder and history for one execution. `Harness::run` binds control automatically. Take `harness.control()` before `run` if the application sends messages, stops a round or cancels. Drive journal replay on Tokio with timers enabled. `set_observer` sees replayed and live records; `set_stop_condition` matches only live ones. Check `session.breakpoint_hit()` for a pause and `report.result` for the prompt outcome.
 
-A replayed prefix uses saved limits, decisions and answers. The Harness prepares current Packs and checks them against the archive. It runs preludes and Lua again, rebuilding private stores. Recorded renders, tool calls, nested tool file operations, model requests and sleeps use history. A recorded model answer restores the validated output in order, including signed blocks, provider replay data, the stop reason, metrics, diagnostics and any raw exchange. The journal checks the restored answer against both the compact record and the full detail.
+A replayed prefix uses saved limits, decisions and answers. The Harness prepares current Packs and checks them against the archive. It runs preludes and Lua again, rebuilding private stores. Recorded renders, tool calls, nested tool file operations, model requests and sleeps use history.
+
+The journal records the model answer the prompt received: validated output in order, including signed blocks, provider replay data, the stop reason, metrics and diagnostics. The Host handles live previews separately. Network debugging copies stay with the caller. If the stream fails, replay delivers the recorded failure.
+
+Inspection and replay derive each successful model answer's compact summary from that answer. The journal checks the summary against a checksum of the original Engine summary before returning it. Execution events keep their own positions in the run.
 
 When `session.replay_ready()?` is true, `session.setup_deferred(services, timer)?` can start replay without opening a broker. A resume can be ready even before the first record if Pack preparation finished. Fresh runs, forks at record zero and runs interrupted before preparation need `Session::setup` with a ready broker for discovery.
 

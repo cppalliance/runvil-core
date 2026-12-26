@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use runvil_types::{
-    BlockContent, ClientTimings, Error, InferenceMetrics, InferenceResponse, MessageRole,
-    ProviderReplayData, RawProviderExchange, StreamBlockKind, StreamBlockPosition, StreamDelta,
-    StreamEvent, escape_controls, make_classify_stream_error,
+    ClientTimings, Error, InferenceMetrics, InferenceResponse, MessageRole, ProviderReplayData,
+    StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, escape_controls,
+    make_classify_stream_error,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -74,29 +74,6 @@ pub(crate) async fn read_body_capped<C: AsRef<[u8]>>(
     Ok(body)
 }
 
-/// The route, not a model name or an effort field, determines which
-/// extensions to Chat Completions the reader accepts.
-#[derive(Debug)]
-pub(crate) struct CompletionRequest {
-    body: Value,
-    mistral: bool,
-}
-
-impl CompletionRequest {
-    pub(crate) fn new(provider: &str, body: Value) -> Self {
-        Self {
-            body,
-            mistral: provider == "mistral",
-        }
-    }
-}
-
-impl From<Value> for CompletionRequest {
-    fn from(body: Value) -> Self {
-        Self::new("", body)
-    }
-}
-
 /// Reads a streamed model reply from `next_chunk` and assembles it into a
 /// [`InferenceResponse`].
 ///
@@ -106,10 +83,8 @@ impl From<Value> for CompletionRequest {
 /// It sends indexed previews as the reply arrives.
 /// Only the validated response establishes which calls the caller can run.
 ///
-/// `request_body` is the body the transport sent.
-/// The completion holds it in its [`RawProviderExchange`], so a caller that records a
-/// round has exactly what was sent. The completion is labeled with the model
-/// that `request_body` names.
+/// `provider` selects the accepted extensions to Chat Completions.
+/// `model` labels the reply independently of the provider's reported name.
 ///
 /// `started` is the transport's clock reading from just before it sent
 /// the request, and `now` reads that same clock. The completion's
@@ -125,16 +100,16 @@ impl From<Value> for CompletionRequest {
 /// truncated tool-call batch, or an empty turn.
 pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     mut next_chunk: impl AsyncFnMut() -> Result<Option<C>, Error>,
-    request_body: impl Into<CompletionRequest>,
+    provider: &str,
+    model: String,
     max_bytes: u64,
     on_event: impl Fn(StreamEvent),
     started: Instant,
     now: impl Fn() -> Instant,
 ) -> Result<InferenceResponse, Error> {
     let mut scanner = SseScanner::new();
-    let request = request_body.into();
     let mut accumulator = StreamAccumulator::new();
-    accumulator.mistral = request.mistral;
+    accumulator.mistral = provider == "mistral";
     let mut received: u64 = 0;
     let mut first_delta: Option<Instant> = None;
     let mut last_delta: Option<Instant> = None;
@@ -189,7 +164,7 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     // The truncation rule, the strict turn normalizer, and the lenient
     // metadata parser all run inside `finish`: one rule set for every
     // transport.
-    let response = accumulator.finish(request.body, Some(client_timing))?;
+    let response = accumulator.finish(model, Some(client_timing))?;
     if let Some(usage) = response.usage() {
         on_event(StreamEvent::Usage(usage.clone()));
     }
@@ -313,7 +288,6 @@ fn argument_preview(at: StreamBlockPosition, fragment: &str) -> StreamEvent {
 #[derive(Debug, Default)]
 struct StreamAccumulator {
     mistral: bool,
-    chunked_content: bool,
     /// Answer text; `None` until the first `content` fragment arrives.
     content: Option<String>,
     /// Reasoning side-channel text; `None` until the first fragment.
@@ -324,9 +298,7 @@ struct StreamAccumulator {
     /// Next native call index that can start in provider order.
     next_call: u64,
     finish_reason: Option<String>,
-    /// A blank summary can replace the raw field but not the last reported name.
-    reported_model: Option<String>,
-    /// Raw top-level metadata sections, latest occurrence wins.
+    /// Top-level metadata sections, latest occurrence wins.
     sections: Map<String, Value>,
 }
 
@@ -461,12 +433,11 @@ impl StreamAccumulator {
             }
             return Err(make_classify_stream_error(&escaped));
         }
+        // A blank summary cannot replace an earlier reported name.
         if let Some((key, Value::String(model))) = chunk.remove_entry("model")
             && !model.is_empty()
+            && (!model.trim().is_empty() || !self.sections.contains_key("model"))
         {
-            if self.reported_model.as_deref() != Some(model.as_str()) && !model.trim().is_empty() {
-                self.reported_model = Some(model.clone());
-            }
             self.sections.insert(key, Value::String(model));
         }
         for key in ["usage", "timings", "metrics"] {
@@ -555,7 +526,6 @@ impl StreamAccumulator {
             if self.mistral && key == "content" && delta.get(key).is_some_and(Value::is_array) {
                 let chunks = serde_json::from_value::<Vec<MistralChunk>>(delta[key].take())
                     .map_err(|_| Error::malformed("invalid Mistral content chunk"))?;
-                self.chunked_content = true;
                 for chunk in chunks {
                     held |= self.mistral_chunk(chunk, emit)?;
                 }
@@ -743,11 +713,8 @@ impl StreamAccumulator {
     }
 
     /// Builds the [`InferenceResponse`] with validated output and any
-    /// available measurements. `request_body` is the body the
-    /// transport sent. Its model labels the completion. The provider's name
-    /// stays separate in `reported_model`. Both bodies are captured in the
-    /// [`RawProviderExchange`].
-    /// `client_timing` is what the transport measured on its own clock.
+    /// available measurements. The requested `model` labels the reply;
+    /// the name sent by the provider stays separate in `reported_model`.
     ///
     /// # Errors
     /// Returns an [`Error`] with code `MalformedResponse` when a
@@ -758,45 +725,14 @@ impl StreamAccumulator {
     /// reported as a `MalformedResponse`.
     fn finish(
         mut self,
-        request_body: Value,
+        model: String,
         client_timing: Option<ClientTimings>,
     ) -> Result<InferenceResponse, Error> {
         let order = std::mem::take(&mut self.previews.order);
-        let chunked_content = self.chunked_content;
-        let reported_model = self.reported_model.take();
-        let mut response_body = self.into_body();
+        let response_body = self.into_body();
         let metadata = response_metadata(&response_body);
-        let model = match request_body.get("model") {
-            Some(Value::String(model)) => model.clone(),
-            _ => metadata.model,
-        };
         let mut completion = normalize(&response_body, model, order)?;
-        completion.reported_model = reported_model;
-        if chunked_content {
-            // The normalizer works with flat strings. Restore native chunks
-            // in the captured exchange, including any closing signature.
-            let message = &mut response_body["choices"][0]["message"];
-            if let Some(fields) = message.as_object_mut() {
-                fields.remove("reasoning_content");
-            }
-            message["content"] = completion.output()[0]
-                .blocks
-                .iter()
-                .filter_map(|block| match &block.kind {
-                    BlockContent::Text { text, .. } => Some(json!({"type":"text","text":text})),
-                    BlockContent::Reasoning { text: Some(text) } => {
-                        let mut chunk = block
-                            .replay
-                            .as_ref()
-                            .map_or_else(|| json!({}), |data| data.payload.clone());
-                        chunk["type"] = json!("thinking");
-                        chunk["thinking"] = json!([{"type":"text","text":text}]);
-                        Some(chunk)
-                    }
-                    _ => None,
-                })
-                .collect();
-        }
+        completion.reported_model = (!metadata.model.trim().is_empty()).then_some(metadata.model);
         let measured = metadata.usage.is_some()
             || metadata.llama.is_some()
             || metadata.vllm.is_some()
@@ -810,7 +746,7 @@ impl StreamAccumulator {
         if measured {
             completion = completion.with_metrics(metrics);
         }
-        Ok(completion.with_raw(RawProviderExchange::new(request_body, response_body)))
+        Ok(completion)
     }
 
     /// Reassembles the accumulation into the buffered chat-completion body

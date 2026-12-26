@@ -53,6 +53,33 @@ impl From<Model> for ModelChoice {
 /// Direct endpoints and the models a Host wants to serve. A selector is
 /// `endpoint/upstream-model`. Only the first slash separates the endpoint.
 /// Each setter replaces the previous value for that choice.
+///
+/// Keep a [`BrokerPool`] across runs. Here `original` and `rotated` are
+/// endpoints for the same Gemini service with different keys:
+///
+/// ```text
+/// let pool = BrokerPool::default();
+/// let pro = pool.client(original.clone())?.model("gemini-2.5-pro")?;
+/// let config = BrokerConfig::new(vec![original])
+///     .with_context_window(pro.model_id().clone(), window)
+///     .with_model(pro)
+///     .with_role(ModelRole::Fast, "gemini/gemini-2.5-flash")
+///     .with_request_limits(receive_timeout, max_bytes);
+/// let current = pool.prepare(config.clone(), None)?;
+/// let next = pool.prepare(config.with_endpoints(vec![rotated]), Some(&current))?;
+/// ```
+///
+/// In `next`, Flash uses the new key. Pro keeps its original endpoint and
+/// key until you supply a new [`Model`]. Calls in flight use `current`'s
+/// settings. Two choices with the same [`ModelId`] must agree on the
+/// endpoint, deployment settings and HTTP limits.
+///
+/// - [`Self::with_request_limits`] sets HTTP defaults for string selectors:
+///   120 seconds per receive and 16 MiB per response unless changed.
+///   A handle keeps its own [`Model::with_request_limits`] settings.
+/// - [`Self::with_context_window`] and [`Self::with_max_output`] apply to
+///   both forms by exact model ID. Each replaces the corresponding local
+///   token cap, keeping the other cap and respecting the deployment ceiling.
 #[derive(Clone, Default)]
 pub struct BrokerConfig {
     endpoints: Vec<Endpoint>,
