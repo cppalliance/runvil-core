@@ -121,6 +121,112 @@ fn effective_info(base: &Arc<ModelDescriptor>, limits: ModelLimits) -> Arc<Model
     Arc::new(info)
 }
 
+#[derive(Clone)]
+pub(crate) struct ModelConfig {
+    base: Arc<ModelDescriptor>,
+    limits: ModelLimits,
+    effective: Arc<ModelDescriptor>,
+}
+
+impl PartialEq for ModelConfig {
+    fn eq(&self, other: &Self) -> bool {
+        // `effective` is derived strictly from `base` and `limits`.
+        self.base == other.base && self.limits == other.limits
+    }
+}
+
+impl Eq for ModelConfig {}
+
+impl ModelConfig {
+    pub(crate) fn from_base(base: Arc<ModelDescriptor>) -> Self {
+        let effective = Arc::clone(&base);
+        Self {
+            base,
+            limits: ModelLimits::default(),
+            effective,
+        }
+    }
+
+    pub(crate) fn local(endpoint: &Endpoint, id: ModelId) -> Self {
+        Self::from_base(Arc::new(local_info(endpoint, id)))
+    }
+
+    pub(crate) fn verified(
+        endpoint: &Endpoint,
+        id: &ModelId,
+        info: ModelDescriptor,
+    ) -> Result<Self, Error> {
+        Ok(Self::from_base(Arc::new(verified_info(
+            endpoint, id, info,
+        )?)))
+    }
+
+    pub(crate) fn effective(&self) -> &ModelDescriptor {
+        &self.effective
+    }
+
+    pub(crate) fn effective_arc(&self) -> &Arc<ModelDescriptor> {
+        &self.effective
+    }
+
+    pub(crate) fn with_verified_info(
+        &self,
+        endpoint: &Endpoint,
+        id: &ModelId,
+        info: ModelDescriptor,
+    ) -> Result<Self, Error> {
+        let base = Arc::new(verified_info(endpoint, id, info)?);
+        Ok(Self::recompute(base, self.limits))
+    }
+
+    pub(crate) fn with_context_window(&self, context: NonZeroU32) -> Self {
+        let mut limits = self.limits;
+        limits.context = Some(context);
+        Self::recompute(Arc::clone(&self.base), limits)
+    }
+
+    pub(crate) fn with_max_output(&self, output: NonZeroU32) -> Self {
+        let mut limits = self.limits;
+        limits.output = Some(output);
+        Self::recompute(Arc::clone(&self.base), limits)
+    }
+
+    pub(crate) fn with_overrides(
+        &self,
+        endpoint: &Endpoint,
+        id: &ModelId,
+        profile: Option<&ModelDescriptor>,
+        extra: Option<ModelLimits>,
+    ) -> Result<Self, Error> {
+        if profile.is_none() && extra.is_none() {
+            return Ok(self.clone());
+        }
+        let base = match profile {
+            Some(info) => Arc::new(verified_info(endpoint, id, info.clone())?),
+            None => Arc::clone(&self.base),
+        };
+        let mut limits = self.limits;
+        if let Some(extra) = extra {
+            if extra.context.is_some() {
+                limits.context = extra.context;
+            }
+            if extra.output.is_some() {
+                limits.output = extra.output;
+            }
+        }
+        Ok(Self::recompute(base, limits))
+    }
+
+    fn recompute(base: Arc<ModelDescriptor>, limits: ModelLimits) -> Self {
+        let effective = effective_info(&base, limits);
+        Self {
+            base,
+            limits,
+            effective,
+        }
+    }
+}
+
 /// An HTTP client bound to one provider [`Endpoint`].
 ///
 /// Use [`Client::fetch_models`] or [`Client::fetch_route_models`] to list
@@ -218,8 +324,11 @@ impl Client {
     /// control characters.
     pub fn model(&self, name: impl Into<String>) -> Result<Model, Error> {
         let id = ModelId::new(self.endpoint.id(), name)?;
-        let base_info = Arc::new(local_info(&self.endpoint, id));
-        Ok(Model::from_parts(self.clone(), base_info, None))
+        Ok(Model::from_parts(
+            self.clone(),
+            ModelConfig::local(&self.endpoint, id),
+            None,
+        ))
     }
 
     /// Selects a chat model using a verified [`ModelDescriptor`], such as an
@@ -252,7 +361,11 @@ impl Client {
             ));
         };
         let verified = verified_descriptor(&client.endpoint, info)?;
-        Ok(Model::from_parts(client, Arc::new(verified), None))
+        Ok(Model::from_parts(
+            client,
+            ModelConfig::from_base(Arc::new(verified)),
+            None,
+        ))
     }
 
     /// Fetches `/models` and scopes each model ID under this endpoint's ID.
@@ -576,9 +689,7 @@ pub(crate) struct PreparedRequest {
 #[derive(Clone)]
 pub struct Model {
     client: Client,
-    base_info: Arc<ModelDescriptor>,
-    info: Arc<ModelDescriptor>,
-    limits: ModelLimits,
+    config: ModelConfig,
     selector: Option<Arc<str>>,
 }
 
@@ -673,25 +784,18 @@ impl Model {
     pub fn resolve(endpoints: &[Endpoint], selector: &str) -> Result<Self, Error> {
         let (endpoint, id) = resolve_endpoint_model(endpoints, selector)?;
         let client = Client::new(endpoint)?;
-        let base_info = Arc::new(local_info(client.endpoint(), id));
-        Ok(Self::from_parts(
-            client,
-            base_info,
-            Some(Arc::from(selector)),
-        ))
+        let config = ModelConfig::local(client.endpoint(), id);
+        Ok(Self::from_parts(client, config, Some(Arc::from(selector))))
     }
 
     pub(crate) fn from_parts(
         client: Client,
-        base_info: Arc<ModelDescriptor>,
+        config: ModelConfig,
         selector: Option<Arc<str>>,
     ) -> Self {
-        let info = Arc::clone(&base_info);
         Self {
             client,
-            base_info,
-            info,
-            limits: ModelLimits::default(),
+            config,
             selector,
         }
     }
@@ -705,12 +809,8 @@ impl Model {
         self.selector.as_ref()
     }
 
-    pub(crate) fn base_info(&self) -> &Arc<ModelDescriptor> {
-        &self.base_info
-    }
-
-    pub(crate) fn limits(&self) -> ModelLimits {
-        self.limits
+    pub(crate) fn config(&self) -> &ModelConfig {
+        &self.config
     }
 
     pub(crate) fn request_limits(&self) -> (Duration, u64) {
@@ -719,16 +819,12 @@ impl Model {
 
     pub(crate) fn rebind_to_client(
         client: Client,
-        base_info: Arc<ModelDescriptor>,
-        info: Arc<ModelDescriptor>,
-        limits: ModelLimits,
+        config: ModelConfig,
         selector: Arc<str>,
     ) -> Self {
         Self {
             client,
-            base_info,
-            info,
-            limits,
+            config,
             selector: Some(selector),
         }
     }
@@ -755,25 +851,23 @@ impl Model {
     /// Rejects a different model, endpoint or provider, non-chat models, and
     /// incompatible template settings.
     pub fn with_model_info(mut self, info: ModelDescriptor) -> Result<Self, Error> {
-        let verified = verified_info(&self.client.endpoint, self.model_id(), info)?;
-        self.base_info = Arc::new(verified);
-        self.info = effective_info(&self.base_info, self.limits);
+        self.config =
+            self.config
+                .with_verified_info(&self.client.endpoint, self.model_id(), info)?;
         Ok(self)
     }
 
     /// Supplies a verified local context window or lowers a known one.
     #[must_use]
     pub fn with_context_window(mut self, context_window: NonZeroU32) -> Self {
-        self.limits.context = Some(context_window);
-        self.info = effective_info(&self.base_info, self.limits);
+        self.config = self.config.with_context_window(context_window);
         self
     }
 
     /// Supplies a local generation ceiling or lowers a known one.
     #[must_use]
     pub fn with_max_output(mut self, max_output: NonZeroU32) -> Self {
-        self.limits.output = Some(max_output);
-        self.info = effective_info(&self.base_info, self.limits);
+        self.config = self.config.with_max_output(max_output);
         self
     }
 
@@ -808,13 +902,13 @@ impl Model {
     /// The [`ModelId`] this handle serves (`<endpoint>/<model>`).
     #[must_use]
     pub fn model_id(&self) -> &ModelId {
-        self.info.id()
+        self.config.effective().id()
     }
 
     /// The effective deployment descriptor used for validation and inference.
     #[must_use]
     pub fn model_info(&self) -> &ModelDescriptor {
-        &self.info
+        self.config.effective()
     }
 
     /// The canonical provider slug this handle targets.
@@ -896,7 +990,7 @@ impl Model {
         let request_body = self
             .client
             .endpoint
-            .encode_request_shared(&self.info, request)?;
+            .encode_request_shared(self.config.effective_arc(), request)?;
         self.finish_prepare(request_body)
     }
 

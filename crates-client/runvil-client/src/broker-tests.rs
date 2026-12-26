@@ -539,3 +539,150 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
         .unwrap();
     assert!(Arc::ptr_eq(&omitted, &explicit_defaults));
 }
+
+#[tokio::test]
+async fn refresh_and_duplicates_compare_underlying_limits_and_descriptions() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let root = spawn_mock(Router::new().fallback(move || async move {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        StatusCode::BAD_REQUEST
+    }))
+    .await;
+    let ep = endpoint("local", &root, None);
+    let pool = BrokerPool::default();
+    let client = pool.client(ep.clone()).unwrap();
+    let id = ModelId::new("local", "summary").unwrap();
+    let nz = |n| NonZeroU32::new(n).unwrap();
+
+    let model_with = |context, max_output| {
+        ModelDescriptor::new(id.clone(), "summary", Some(nz(context)), None)
+            .with_max_output(Some(nz(max_output)))
+    };
+    let build = |context, max_output, local_context, local_output| {
+        let m = client
+            .model_from_info(model_with(context, max_output))
+            .unwrap()
+            .with_context_window(nz(local_context))
+            .with_max_output(nz(local_output));
+        Broker::builder().with_model(m)
+    };
+
+    // 1. Server lowers max_output from 8,192 to 2,048 beneath a 1,024 app cap.
+    let current = pool
+        .prepare(build(32_768, 8_192, 16_384, 1_024), None)
+        .unwrap();
+    let updated = build(32_768, 2_048, 16_384, 1_024);
+    let next = pool.prepare(updated.clone(), Some(&current)).unwrap();
+    let fresh = pool.prepare(updated, None).unwrap();
+    assert!(!Arc::ptr_eq(&current, &next));
+    assert_eq!(
+        next.model(&id).unwrap().model_info().max_output(),
+        Some(nz(1_024))
+    );
+    assert_eq!(
+        fresh.model(&id).unwrap().model_info().max_output(),
+        Some(nz(1_024))
+    );
+
+    let raised_next = next.model(&id).unwrap().with_max_output(nz(4_096));
+    let raised_fresh = fresh.model(&id).unwrap().with_max_output(nz(4_096));
+    assert_eq!(raised_next.model_info().max_output(), Some(nz(2_048)));
+    assert_eq!(raised_fresh.model_info().max_output(), Some(nz(2_048)));
+    let ok_2048 = InferenceRequest::prompt(id.clone(), "Summarize this report.")
+        .with_options(InferenceOptions::default().with_max_tokens(nz(2_048)))
+        .resolve_for(raised_next.model_info());
+    assert!(ok_2048.is_ok());
+    let err = raised_next
+        .infer("Summarize this report.")
+        .options(InferenceOptions::default().with_max_tokens(nz(4_096)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidValue);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // 2. Reverse case: server is 2,048; app cap rises from 4,096 to 8,192.
+    let low_server = pool
+        .prepare(build(32_768, 2_048, 16_384, 4_096), None)
+        .unwrap();
+    let raised_cap = pool
+        .prepare(build(32_768, 2_048, 16_384, 8_192), Some(&low_server))
+        .unwrap();
+    assert!(!Arc::ptr_eq(&low_server, &raised_cap));
+    let widened = raised_cap
+        .model(&id)
+        .unwrap()
+        .with_model_info(model_with(32_768, 16_384))
+        .unwrap();
+    assert_eq!(widened.model_info().max_output(), Some(nz(8_192)));
+
+    // 3. Same checks for context_window.
+    let ctx_current = pool
+        .prepare(build(65_536, 4_096, 8_192, 2_048), None)
+        .unwrap();
+    let ctx_lowered = pool
+        .prepare(build(16_384, 4_096, 8_192, 2_048), Some(&ctx_current))
+        .unwrap();
+    assert!(!Arc::ptr_eq(&ctx_current, &ctx_lowered));
+    assert_eq!(
+        ctx_lowered
+            .model(&id)
+            .unwrap()
+            .with_context_window(nz(32_768))
+            .model_info()
+            .context(),
+        Some(nz(16_384))
+    );
+    let ctx_cap_low = pool
+        .prepare(build(8_192, 4_096, 16_384, 2_048), None)
+        .unwrap();
+    let ctx_cap_high = pool
+        .prepare(build(8_192, 4_096, 32_768, 2_048), Some(&ctx_cap_low))
+        .unwrap();
+    assert!(!Arc::ptr_eq(&ctx_cap_low, &ctx_cap_high));
+    assert_eq!(
+        ctx_cap_high
+            .model(&id)
+            .unwrap()
+            .with_model_info(model_with(65_536, 4_096))
+            .unwrap()
+            .model_info()
+            .context(),
+        Some(nz(32_768))
+    );
+
+    // 4. Conflicting hidden descriptions under one ModelId fail in both orders.
+    let model_a = client
+        .model_from_info(model_with(32_768, 8_192))
+        .unwrap()
+        .with_max_output(nz(1_024));
+    let model_b = client
+        .model_from_info(model_with(32_768, 2_048))
+        .unwrap()
+        .with_max_output(nz(1_024));
+    assert!(
+        Broker::builder()
+            .with_model(model_a.clone())
+            .with_role(ModelRole::Fast, model_b.clone())
+            .build()
+            .is_err()
+    );
+    assert!(
+        Broker::builder()
+            .with_model(model_b)
+            .with_role(ModelRole::Fast, model_a)
+            .build()
+            .is_err()
+    );
+
+    // Equivalent choices under different spellings share a single route.
+    let alias_ep = endpoint("unsloth", &root, None);
+    let equiv = Broker::builder()
+        .with_endpoints(vec![alias_ep])
+        .with_model("unsloth-desktop/team/m")
+        .with_role(ModelRole::Fast, "unsloth/team/m")
+        .build()
+        .unwrap();
+    assert_eq!(equiv.routes().count(), 1);
+    assert_eq!(equiv.routes().next().unwrap().0, "unsloth-desktop/team/m");
+}

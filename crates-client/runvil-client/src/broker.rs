@@ -11,7 +11,7 @@ use runvil_types::{
     ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelSelection, StreamEventSink, with_fact,
 };
 
-use crate::direct::{ModelLimits, local_info, verified_info};
+use crate::direct::{ModelConfig, ModelLimits};
 use crate::transport::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_RECEIVE_TIMEOUT};
 use crate::{BaseUrl, BrokerPool, Endpoint, Model};
 
@@ -372,9 +372,7 @@ struct Resolved {
 struct Target {
     selector: Arc<str>,
     endpoint: Endpoint,
-    base_info: Arc<ModelDescriptor>,
-    info: Arc<ModelDescriptor>,
-    limits: ModelLimits,
+    config: ModelConfig,
     request_limits: (Duration, u64),
 }
 
@@ -388,44 +386,26 @@ impl Resolved {
         );
         let mut targets = BTreeMap::<ModelId, Target>::new();
         let mut register = |choice: ModelChoice| -> Result<ModelId, Error> {
-            match choice {
+            let (selector, endpoint, id, model_config, request_limits) = match choice {
                 ModelChoice::Selector(selector) => {
                     let (endpoint, id) = resolve_endpoint_model(&config.endpoints, &selector)?;
-                    let base_info = Arc::new(match config.profiles.get(&id) {
-                        Some(profile) => verified_info(&endpoint, &id, profile.clone())?,
-                        None => local_info(&endpoint, id.clone()),
-                    });
-                    let limits = config.model_limits.get(&id).copied().unwrap_or_default();
-                    let info = if limits.is_empty() {
-                        Arc::clone(&base_info)
-                    } else {
-                        let mut capped = (*base_info).clone();
-                        limits.apply(&mut capped);
-                        Arc::new(capped)
+                    let base = match config.profiles.get(&id) {
+                        Some(profile) => ModelConfig::verified(&endpoint, &id, profile.clone())?,
+                        None => ModelConfig::local(&endpoint, id.clone()),
                     };
-                    if let Some(previous) = targets.get(&id) {
-                        if previous.endpoint != endpoint
-                            || previous.info != info
-                            || previous.request_limits != default_request_limits
-                        {
-                            return Err(conflict(
-                                "multiple deployments share the same model identity",
-                            ));
-                        }
-                    } else {
-                        targets.insert(
-                            id.clone(),
-                            Target {
-                                selector: Arc::from(selector),
-                                endpoint,
-                                base_info,
-                                info,
-                                limits,
-                                request_limits: default_request_limits,
-                            },
-                        );
-                    }
-                    Ok(id)
+                    let model_config = base.with_overrides(
+                        &endpoint,
+                        &id,
+                        None,
+                        config.model_limits.get(&id).copied(),
+                    )?;
+                    (
+                        Arc::from(selector),
+                        endpoint,
+                        id,
+                        model_config,
+                        default_request_limits,
+                    )
                 }
                 ModelChoice::Model(model) => {
                     let endpoint = model.endpoint().clone();
@@ -435,65 +415,36 @@ impl Resolved {
                         .cloned()
                         .unwrap_or_else(|| Arc::from(format!("{}/{}", id.server(), id.name())));
                     require_route_credentials(&endpoint, &selector)?;
-                    let request_limits = model.request_limits();
-                    let mut limits = model.limits();
-                    let (base_info, info, limits) =
-                        match (config.profiles.get(&id), config.model_limits.get(&id)) {
-                            (None, None) => (
-                                Arc::clone(model.base_info()),
-                                Arc::new(model.model_info().clone()),
-                                limits,
-                            ),
-                            (profile, extra_limits) => {
-                                let base_info = match profile {
-                                    Some(profile) => {
-                                        Arc::new(verified_info(&endpoint, &id, profile.clone())?)
-                                    }
-                                    None => Arc::clone(model.base_info()),
-                                };
-                                if let Some(extra) = extra_limits {
-                                    if extra.context.is_some() {
-                                        limits.context = extra.context;
-                                    }
-                                    if extra.output.is_some() {
-                                        limits.output = extra.output;
-                                    }
-                                }
-                                let info = if limits.is_empty() {
-                                    Arc::clone(&base_info)
-                                } else {
-                                    let mut capped = (*base_info).clone();
-                                    limits.apply(&mut capped);
-                                    Arc::new(capped)
-                                };
-                                (base_info, info, limits)
-                            }
-                        };
-                    if let Some(previous) = targets.get(&id) {
-                        if previous.endpoint != endpoint
-                            || previous.info != info
-                            || previous.request_limits != request_limits
-                        {
-                            return Err(conflict(
-                                "multiple deployments share the same model identity",
-                            ));
-                        }
-                    } else {
-                        targets.insert(
-                            id.clone(),
-                            Target {
-                                selector,
-                                endpoint,
-                                base_info,
-                                info,
-                                limits,
-                                request_limits,
-                            },
-                        );
-                    }
-                    Ok(id)
+                    let model_config = model.config().with_overrides(
+                        &endpoint,
+                        &id,
+                        config.profiles.get(&id),
+                        config.model_limits.get(&id).copied(),
+                    )?;
+                    (selector, endpoint, id, model_config, model.request_limits())
                 }
+            };
+            if let Some(previous) = targets.get(&id) {
+                if previous.endpoint != endpoint
+                    || previous.config != model_config
+                    || previous.request_limits != request_limits
+                {
+                    return Err(conflict(
+                        "multiple deployments share the same model identity",
+                    ));
+                }
+            } else {
+                targets.insert(
+                    id.clone(),
+                    Target {
+                        selector,
+                        endpoint,
+                        config: model_config,
+                        request_limits,
+                    },
+                );
             }
+            Ok(id)
         };
         let selected_model = model.map(&mut register).transpose()?;
         let role_models = roles
@@ -524,7 +475,7 @@ impl Resolved {
                 active.routes.get(id).is_some_and(|route| {
                     route.selector == target.selector
                         && route.model.endpoint() == &target.endpoint
-                        && route.model.model_info() == target.info.as_ref()
+                        && route.model.config() == &target.config
                         && route.model.request_limits() == target.request_limits
                 })
             })
@@ -535,14 +486,9 @@ impl Resolved {
         let mut infos = Vec::with_capacity(self.targets.len());
         for (id, target) in self.targets {
             let client = pool.route_client(target.endpoint, target.request_limits)?;
-            let model = Model::rebind_to_client(
-                client,
-                target.base_info,
-                Arc::clone(&target.info),
-                target.limits,
-                Arc::clone(&target.selector),
-            );
-            infos.push((*target.info).clone());
+            let model =
+                Model::rebind_to_client(client, target.config, Arc::clone(&target.selector));
+            infos.push(model.model_info().clone());
             routes.insert(
                 id,
                 Route {
