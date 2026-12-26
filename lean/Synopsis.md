@@ -2,7 +2,7 @@
 
 Start with the [caller example and check commands](README.md). The Engine
 publishes the API in `runvil-engine`. The verified implementations live in
-six crates it uses. Each section below follows the corresponding source
+all seven supporting crates. Each section below follows the corresponding source
 directory. **Extracted** means Lean checked an adapted Rust definition.
 **Model** means a handwritten specification. An **adapter** is part of the
 trusted translation. Tests supply evidence for the examples they run.
@@ -13,8 +13,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [lib.rs](../crates-engine/runvil-engine/src/lib.rs) | Publishes the caller contract for effects, withdrawals and completion. Re-exports the run types from the runtime. |
 | [run.rs](../crates-engine/runvil-runtime/src/execute/run.rs) | Defines the caller-facing run loop. `Run::step` and `Run::resume` delegate to the scheduler. The wrappers have no separate proof. |
-| [scheduler.rs](../crates-engine/runvil-runtime/src/execute/scheduler.rs) | Drives scheduling, teardown and completion. `check_start`, `check_version`, `resume`, `apply_answer`, `issue`, `request_file`, `ending` and final error conversion are extracted. The full `step` loop and `end` remain open. |
-| [effects.rs](../crates-engine/runvil-runtime/src/execute/scheduler/effects.rs) | Tracks issued effects and the continuations awaiting answers. Ten of eleven production `EffectTable` methods have extracted definitions. `has_awaited` remains open. The only Rust edit adds a unit test that reads the shared trace. |
+| [scheduler.rs](../crates-engine/runvil-runtime/src/execute/scheduler.rs) | Drives scheduling, teardown and completion. `check_start`, `check_version`, `resume`, `apply_answer`, `issue`, `request_file`, `ending` and final error conversion are extracted. `step`, `end` and `teardown` are extracted with callbacks. Lifecycle reporting and the read-only task join were factored out for extraction. |
+| [effects.rs](../crates-engine/runvil-runtime/src/execute/scheduler/effects.rs) | Tracks issued effects and the continuations awaiting answers. All eleven production `EffectTable` methods have extracted definitions. `has_awaited` uses an explicit closure so the translator can follow the predicate. A Rust test reads the shared trace. |
 | [tasks.rs](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) | Defines task status and outcome storage. Proofs cover read-only status, ownership, wait selection, completion and result consumption. |
 | [admission.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) | Plans resumptions and new tasks under ancestor limits. Six methods are extracted. The ancestor scan still uses a handwritten model. |
 | [parallel_tool_calls-withdrawn.rs](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs) | Extends a cancellation regression test. Answers two of three IDs out of order, checks for an empty pending step, then answers the last and checks the result. |
@@ -25,7 +25,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [emitter.rs](../crates-engine/runvil-engine-types/src/emitter.rs) | Assigns a per-task sequence to each event and effect. The extracted guard closes the shared sink at exhaustion. A Rust test drains the failure and checks old and new handles remain closed. |
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. The emitter extraction includes the path clones and provenance constructor. |
 | [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. The proof covers the inner two-path check. |
-| [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Candidate discovery and the clock test are inputs. |
+| [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. Candidate discovery and the clock test are inputs. |
+| [registry.rs](../crates-engine/runvil-plugin/src/registry.rs) | Registers Packs and reserves their IDs even if setup fails. The proof covers insertion and conflict handling. |
 | [compactors.rs](../crates-engine/runvil-lua/src/compactors.rs) | Decides whether a model call fits, merits compaction or must be refused. The estimate and compaction plan are supplied. |
 | [frontmatter.rs](../crates-engine/runvil-prompt/src/frontmatter.rs) | Validates the decoded list of linked prompt names and identifies the first invalid entry. |
 | [error.rs](../crates/runvil-types/src/error.rs) | Supplies `StampLimitExceeded` and the `Internal` code and standard prose checked by the final-result adapter. |
@@ -73,6 +74,13 @@ trusted translation. Tests supply evidence for the examples they run.
 | [RequestFile.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/RequestFile.lean) | **Extracted.** A tool file request queues its exact operation and access under the owning chain. A withdrawn request is ignored, an answered or invalid ID takes the error path and a finished run ignores every request. Assumes a valid chain and its next provenance value, and space for a new ID. A refused stamp cannot register an effect. |
 | [extract_request_file.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_request_file.py) | **Adapter.** Connects `Scheduler::request_file` and `Scheduler::issue` to extracted table operations. Models the optional stamp as input and leaves error handling opaque. |
 | [Drain.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Drain.lean) | **Extracted composition.** Connects teardown, both output polls, reply routing and completion. The first report contains each outstanding ID exactly once in order. The second has no new output. Each original ID still needs an answer, even if others arrive twice. Assumes an error cannot change an already decided result or state. |
+| [End.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/End.lean) | **Extracted.** Once decided, the outcome is immutable. A running scheduler settles tasks, tears down and reports before checking exhaustion. A fresh one skips these actions. |
+| [extract_end.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_end.py) | **Adapter.** Threads the shared emitter through the final report and specializes result handling to `ending`. |
+| [Step.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Step.lean) | **Extracted.** Covers startup refusal and stamp exhaustion, stalls, repeated calls and final output. After withdrawal, `Done` requires every original reply, even in the presence of duplicates. Delivery, root walk, ready processing and event and scope operations are callbacks. |
+| [extract_step.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_step.py) | **Adapter.** Names three consecutive blocks in `step` and carries event and stamp state through shared-reference calls. Uses the extracted effect and result gates. |
+| [Teardown.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Teardown.lean) | **Extracted.** Clears slots, ready work, frames and access handles. Restores each unread batch in order, putting later batches first for a shared task. Orphans effects while retaining reply obligations. |
+| [extract_scheduler_teardown.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_scheduler_teardown.py) | **Adapter.** Projects the mutable chain loop onto unread batches, access handles and inboxes. Assumes arena order and abstracts external joins and other chain cleanup. |
+| [Shutdown.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Shutdown.lean) | **Composition.** Connects the deciding step to the publication gate and links teardown to terminal stamp failure through an explicit projection. |
 | [Resume.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Resume.lean) | **Extracted.** Proves the four routes through `Scheduler::resume`. A finished run ignores a reply, an orphan loses its entry, an unknown ID invokes the error path and a live ID invokes its handler. A failing handler passes its updated state to `end`. |
 | [extract_resume.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_resume.py) | **Adapter.** Selects `resume`, connects it to the extracted `arrive`, groups the remaining scheduler fields and exposes answer application, error creation and finishing as callbacks. |
 | [Dispatch.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Dispatch.lean) | **Model with an extraction link.** Relates arrival classification to dispatch. Proves how duplicates and failed applications end a running scheduler, and why later input cannot replace a decided result. |
@@ -132,8 +140,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [Issue.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Issue.lean) | **Extracted.** Proves the returned ID, stored continuation, outgoing effect and counter updates. Freshness requires a reachable matching state and space for the increment. Also proves the checked and wrapping cases at the counter limit. |
 | [Arrive.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Arrive.lean) | **Extracted.** Returns the exact continuation or classifies the answer as orphaned or unknown. Removes only the selected key. States the map-removal contract and proves Lean’s map can satisfy it. |
 | [Orphan.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Orphan.lean) | **Extracted.** Only an open tool call yields its chain and file access. Withdrawal returns tool cleanup identity when applicable, preserves the unpaid key and leaves other entries alone. Repeating it has no effect. |
-| [Awaited.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Awaited.lean) | **Extracted.** Proves `awaited_by` lists the live IDs of one chain in order. `awaited_round` returns a matching live chat if one exists. Multiple matches depend on traversal order. Also checks that callbacks preserve their captures. |
-| [extract_awaited.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/extract_awaited.py) | **Adapter.** Selects the two queries and their three closures. Maps iterator filtering, mapping, collecting and search to Lean operations. |
+| [Awaited.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Awaited.lean) | **Extracted.** Proves `awaited_by` lists the live IDs of one chain in order. `awaited_round` returns a matching live chat if one exists. Multiple matches depend on traversal order. `has_awaited` detects exactly the live waits. Teardown clears them without paying the reply debt. Checks that callbacks preserve their captures. |
+| [extract_awaited.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/extract_awaited.py) | **Adapter.** Selects all three queries and their closures. Maps iterator filtering, mapping, collecting and search to Lean operations. |
 | [Teardown.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Teardown.lean) | **Extracted.** Proves the `orphan_all` loop clears each continuation, keeps every key and replaces the withdrawal queue with all outstanding IDs, including previous orphans. Models one legal mutable iteration order. |
 | [extract_teardown.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/extract_teardown.py) | **Adapter.** Translates the generated mutable iterator loop and its writeback functions, retaining the loop body and exit conditions. |
 | [Report.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Report.lean) | **Extracted.** Proves `take_step` drains both queues, keeps issue order and sorts withdrawals after filtering paid IDs. Links `all_answered` to the model’s completion condition. |
@@ -154,6 +162,13 @@ trusted translation. Tests supply evidence for the examples they run.
 | [Selector.lean](Runvil/crates-engine/runvil-markdown/src/Selector.lean) | **Extracted.** Proves the signed arithmetic stays in range for Rust inputs. Positive positions count from one and negative positions count back from the end. Zero, out-of-bounds positions and counts too large for `i64` yield no position. |
 | [extract_selector.py](Runvil/crates-engine/runvil-markdown/src/extract_selector.py) | **Adapter.** Checks the generated position function and its bounds predicate, then maps integer conversions and optional results to Lean with 64-bit `usize`. |
 
+## runvil-plugin
+
+| File | What it does and what the evidence covers |
+| --- | --- |
+| [Registry.lean](Runvil/crates-engine/runvil-plugin/src/Registry.lean) | **Mixed.** A refusal skips setup and preserves entries. Accepted setup runs once. Even a failed setup reserves the ID through any sequence of later attempts. Assumes parsing, reservation rules, map semantics and a returning setup callback. |
+| [extract_registry.py](Runvil/crates-engine/runvil-plugin/src/extract_registry.py) | **Adapter.** Extracts built-in names with hax. Checks and translates the Rust `insert_with` guards directly because the factory trait object blocks Aeneas. Ignores error formatting. |
+
 ## runvil-prompt
 
 | File | What it does and what the evidence covers |
@@ -169,6 +184,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_handle.py](Runvil/crates-engine/runvil-vfs/src/extract_handle.py) | **Adapter.** Extracts `gate_parts` and its callbacks, records each permission check and leaves policy and error conversion to the caller. |
 | [Claims.lean](Runvil/crates-engine/runvil-vfs/src/handle/Claims.lean) | **Extracted.** For fixed conflict decisions the search accepts exactly when no candidate conflicts. The reported conflict is genuine and deterministic under reordering or repetition. |
 | [extract_claims.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_claims.py) | **Adapter.** Maps conflict search construction, comparison, candidate inspection and completion to Lean. The underlying overlap and clock decisions are supplied. |
+| [Transactions.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/Transactions.lean) | **Extracted.** Copy and rename check all paths before recording claims. Proves first-error precedence, successful record order and the prune threshold under a 64-bit accounting bound. |
+| [extract_transactions.py](Runvil/crates-engine/runvil-vfs/src/handle/claims/extract_transactions.py) | **Adapter.** Records calls under one lock. Treats scope lookup, permission decisions, record updates and pruning internals as inputs. |
 | [Traits.lean](Runvil/crates-engine/runvil-vfs/src/Traits.lean) | **Extracted.** Proves `copy_range` drops the requested offset and takes at most the requested length. The exact length is the smaller of that length and the bytes remaining, including at EOF and when addition saturates. |
 | [extract_traits.py](Runvil/crates-engine/runvil-vfs/src/extract_traits.py) | **Adapter.** Specializes range arithmetic, slice lookup, empty fallback and copying to 64-bit sizes and successful allocation. |
 

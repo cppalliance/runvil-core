@@ -14,8 +14,11 @@ issue queue and every outstanding ID exactly once in increasing order.
 For any finite sequence of `Scheduler::resume` calls, which use `arrive`,
 a second `take_step` returns two empty queues. The decided result stays
 unchanged and `all_answered` returns true exactly when every original ID has
-received a reply. This assumes the scheduler is ending, another call to
-`end` leaves it unchanged, and no other operation intervenes.
+received a reply. [Step.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Step.lean)
+connects those calls to the extracted `step` and `end` decisions. Starting
+in the ending phase with outstanding work, the second step returns `Done`
+exactly when the replies cover every original ID. The trace assumes only
+replies intervene between those steps.
 The [Rust regression test](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs)
 exercises the public loop with partial answers.
 
@@ -135,13 +138,13 @@ Effect and round counters must have room for the next increment. At
 The freshness theorem therefore has an explicit bound. A Harness that
 never answers can keep a run pending indefinitely.
 
-Full `Scheduler::step`, `end`, the Lua VM, external I/O and the individual
-callbacks used by `apply_answer` remain outside these proofs.
-Extraction of `step` encounters unsupported function pointer types and
-control flow. `EffectTable::has_awaited` still encounters a lifetime issue
-with `Option::is_some`. The Plugin registry and tool context also rely
-on dynamic traits unsupported by this translator. A complete proof of the Engine would also have to
-cover the remaining crates and validate the translation assumptions.
+The extracted scheduler leaves ready processing, task settlement, shared
+emitter operations, scope closure and other callbacks as inputs. The teardown
+proof projects chain state onto unread messages and access handles. Its
+external task joins remain open. For the Plugin registry, hax supplies the
+built-in names. A separate adapter checks and translates the insertion body
+directly because Aeneas cannot handle the factory trait object. The Lua VM,
+external I/O and the remaining callback implementations still need coverage.
 
 ## Add another crate
 

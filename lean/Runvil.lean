@@ -35,6 +35,11 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Start
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Messages
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Deliver
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Limit
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Step
+import Runvil.«crates-engine».«runvil-plugin».src.Registry
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Teardown
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Shutdown
+import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Transactions
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -43,6 +48,19 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Transactions.copy_transaction, ``Transactions.rename_transaction,
+      ``Transactions.accepted_iff,
+      ``Router.step_decides, ``Router.shutdown_limit,
+      ``Teardown.teardown_loop_spec, ``Teardown.teardown_spec,
+      ``Teardown.teardown_effects,
+      ``Registry.registration_contract, ``Registry.first_pack_keeps_id,
+      ``Extracted.has_awaited_iff, ``Extracted.no_awaited_iff, ``Extracted.teardown_waits,
+      ``Router.already_decided, ``Router.stable_finish, ``Router.before_start,
+      ``Router.after_report,
+      ``Router.publish_ending, ``Router.step_ending, ``Router.done_iff,
+      ``Router.cancellation_trace, ``Router.live_pending, ``Router.repeat_error,
+      ``Router.progress_possible, ``Router.stalled, ``Router.refused_start,
+      ``Router.start_exhausted,
       ``FileRequest.stamp_limit, ``FileRequest.issue_accepted,
       ``FileRequest.issue_refused,
       ``Inbox.Deliver.stamp_limit,

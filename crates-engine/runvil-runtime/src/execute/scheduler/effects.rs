@@ -367,7 +367,7 @@ impl EffectTable {
 
     /// Whether any chain awaits an effect's answer.
     pub(super) fn has_awaited(&self) -> bool {
-        self.outstanding.values().any(Option::is_some)
+        self.outstanding.iter().any(|(_, entry)| entry.is_some())
     }
 
     /// Whether every issued effect has had its answer, the orphans'

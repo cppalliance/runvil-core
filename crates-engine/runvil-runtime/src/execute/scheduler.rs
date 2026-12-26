@@ -343,6 +343,24 @@ impl Scheduler {
         Ok(())
     }
 
+    fn report_started(&self) {
+        self.ctx.emitter().report(
+            self.ctx.prompt().frontmatter().name(),
+            lifecycle::RUN_STARTED,
+        );
+    }
+
+    fn report_ended(&self, success: bool) {
+        self.ctx.emitter().report(
+            self.ctx.prompt().frontmatter().name(),
+            if success {
+                lifecycle::RUN_SUCCEEDED
+            } else {
+                lifecycle::RUN_FAILED
+            },
+        );
+    }
+
     /// Drains the ready queue and returns the step's outcome.
     pub(crate) fn step(&mut self) -> Step {
         if matches!(self.phase, Phase::Ending(_)) {
@@ -360,10 +378,7 @@ impl Scheduler {
                 self.phase = Phase::Ending(Err(error));
             } else {
                 self.phase = Phase::Running;
-                self.ctx.emitter().report(
-                    self.ctx.prompt().frontmatter().name(),
-                    lifecycle::RUN_STARTED,
-                );
+                self.report_started();
                 if self.ctx.stamps_exhausted() {
                     self.end(Err(error::make_stamp_limit_error()));
                 } else if let Err(error) = self.start_root_walk() {
@@ -537,14 +552,7 @@ impl Scheduler {
             Phase::Running => {
                 self.settle_all_tasks(AbandonReason::RunTerminated);
                 self.teardown();
-                self.ctx.emitter().report(
-                    self.ctx.prompt().frontmatter().name(),
-                    if result.is_ok() {
-                        lifecycle::RUN_SUCCEEDED
-                    } else {
-                        lifecycle::RUN_FAILED
-                    },
-                );
+                self.report_ended(result.is_ok());
             }
         }
         self.phase = Phase::Ending(ending(result, self.ctx.stamps_exhausted()));
@@ -555,12 +563,7 @@ impl Scheduler {
     fn teardown(&mut self) {
         self.ready.clear();
         self.admission.clear();
-        for (owner, chain) in self.chains.iter() {
-            let Some(access) = chain.access.as_ref() else {
-                continue;
-            };
-            self.join_owned_tasks(owner, access);
-        }
+        self.join_all_owned_tasks();
         for chain in self.chains.iter_mut() {
             let unread = chain.take_unread_messages();
             self.inboxes.put_back(&chain.task, unread);
@@ -569,6 +572,15 @@ impl Scheduler {
             chain.clear_ended();
         }
         self.effects.orphan_all();
+    }
+
+    fn join_all_owned_tasks(&self) {
+        for (owner, chain) in self.chains.iter() {
+            let Some(access) = chain.access.as_ref() else {
+                continue;
+            };
+            self.join_owned_tasks(owner, access);
+        }
     }
 
     /// Runs one ready chain to its next suspension point. Returns
