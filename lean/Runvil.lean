@@ -29,6 +29,8 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.D
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Visibility
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Anchor
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.ToolCall
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Join
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Walk
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -37,6 +39,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Navigation.nesting_limit, ``Navigation.return_to_parent,
+      ``Navigation.root_exhaustion,
+      ``Join.invalid_wait, ``Join.canceled_timer, ``Join.waiting_reply, ``Join.pending,
       ``ToolCall.preserves_answer,
       ``ToolCall.open_slot, ``ToolCall.duplicate, ``ToolCall.out_of_range,
       ``ToolCall.no_batch,

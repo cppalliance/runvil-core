@@ -33,6 +33,11 @@ tool’s file request without delivering a second Lua reply. A determinism
 failure reaches the scheduler’s error path. The decisions of the storage,
 model, tool and timer callbacks are parameters to these proofs.
 
+[Join.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Join.lean) checks a caller waiting
+on several tasks. An invalid entry anywhere in the list prevents consumption
+of an earlier result. A valid wait selects in caller order. If only timers
+are pending, parking the chain keeps its concurrency slot.
+
 ## Run the checks
 
 From this directory, use [Elan](https://lean-lang.org/getting-started/)

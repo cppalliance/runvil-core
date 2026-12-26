@@ -29,8 +29,9 @@ trusted translation. Tests supply evidence for the examples they run.
 | [compactors.rs](../crates-engine/runvil-lua/src/compactors.rs) | Decides whether a model call fits, merits compaction or must be refused. The estimate and compaction plan are supplied. |
 | [frontmatter.rs](../crates-engine/runvil-prompt/src/frontmatter.rs) | Validates the decoded list of linked prompt names and identifies the first invalid entry. |
 | [error.rs](../crates/runvil-types/src/error.rs) | Supplies the `Internal` code and standard prose checked by the final-result adapter. |
-| [chain.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) | Holds the in-flight chat and latest usage measurement. The proofs cover sending, settling and choosing a prior measurement. |
+| [chain.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) | Maintains section walks, call depth, in-flight chats and provider measurements. |
 | [tool_call.rs](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) | Fills slots in parallel tool batches. The extracted check runs between answer conversion and the batch completion callback. |
+| [section_path.rs](../crates-engine/runvil-runtime/src/section_path.rs) | Defines a position in a sibling list. The walk proof includes `SectionIndex::next`. Resolving a user-supplied path is a separate operation. |
 
 ## runvil-engine-types
 
@@ -66,6 +67,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Walk.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Walk.lean) | **Extracted composition.** After any balanced child walk, returning resumes at the original parent’s next sibling. Root exhaustion leaves the cursor unchanged. Starting at the root, eight nested calls are admitted and the ninth returns the depth error. Assumes resolved targets and room to increment the parent index. |
+| [extract_walk.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/extract_walk.py) | **Adapter.** Extracts walk operations, the call depth check and constants, and the section-index increment. Models vector append and pop with lists and checked 64-bit arithmetic. |
 | [Anchor.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Anchor.lean) | **Extracted with two modeled closures.** A failed or unmeasured settlement clears the in-flight request and keeps the previous measurement. The newest measured round is available only to its model. A different model gets the same budget decision as a call with no measurement. |
 | [extract_anchor.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/extract_anchor.py) | **Adapter.** Extracts send, settle and lookup. The borrowed projection blocks translation of the closures. The adapter checks the Rust source of both the model equality test and the projection before using Lean equivalents. The estimator and usage constructor are supplied. |
 
@@ -73,6 +76,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Join.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Join.lean) | **Extracted composition.** An invalid wait returns an error before consuming any result. A selected ordinary reply reaches the owner with its task ID and original outcome. A canceled timer reports cancellation. When nothing is ready, parking a wait on timers alone preserves the slot. Assumes the read and mutable views agree and scope joins return normally. |
+| [extract_join.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/extract_join.py) | **Adapter.** Extracts `dispatch_join_any`, `deliver` and the timer, clock, execution and owner lookups. Connects the wait scan, delivery and admission methods. Observes the inline answer handoff and models the presence of each reply clock. |
 | [Visibility.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Visibility.lean) | **Extracted.** Visibility permits an owner or the task itself. A wait checks ownership of every listed task before returning the first eligible index in list order. A later invalid task can veto an earlier ready task. |
 | [extract_visibility.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/extract_visibility.py) | **Adapter.** Extracts the ownership and visibility checks and `first_deliverable` loop. Represents task paths, entry lookup, caller IDs and refusal reasons. The scheduler supplies caller identity. |
 | [Delivery.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Delivery.lean) | **Extracted.** Completing a live task publishes its exact outcome. Taking it once preserves the success bit and other tasks. Taking it again or completing that terminal task again cannot overwrite the result. |
