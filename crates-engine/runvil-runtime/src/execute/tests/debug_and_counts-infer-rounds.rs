@@ -4,7 +4,10 @@
 
 use runvil_engine_types::event::Event;
 use runvil_prompt::test_support::PromptSource;
-use runvil_types::InferenceRoundOrigin;
+use runvil_types::{
+    BlockContent, InferenceResponse, InferenceRoundOrigin, InferenceStopReason, Message,
+    MessageBlock, MessageRole,
+};
 
 use super::*;
 
@@ -28,6 +31,43 @@ fn text_with_reasoning(content: &str, reasoning: &str) -> ScriptedReply {
         finish_reason: None,
         reasoning: Some(reasoning.to_owned()),
         metrics: None,
+    }
+}
+
+#[test]
+fn infer_debug_preserves_reasoning_while_only_nonempty_text_gets_a_thinking_event() {
+    for reasoning in ["", "one completed block"] {
+        // The scripted text shortcut discards empty blocks. Keep this one explicit.
+        let blocks = vec![
+            MessageBlock::new(BlockContent::Reasoning {
+                text: Some(reasoning.to_owned()),
+            }),
+            MessageBlock::text("pong"),
+        ];
+        let turn = InferenceResponse::new(
+            MOCK_MODEL,
+            vec![Message::new(MessageRole::Assistant, blocks)],
+            InferenceStopReason::Stop,
+        )
+        .expect("a valid model turn");
+        let scripted = ScriptedChat::new(vec![ScriptedReply::Turn(Box::new(turn))]);
+        let trace = debugged(ask_the_model()).chat(&scripted).run();
+        assert_eq!(trace.text(), "pong");
+        let captures = trace.captures();
+        assert!(matches!(
+            &captures[1].event,
+            DebugEvent::Response {
+                finish_reason: Some(reason),
+                reasoning_content: Some(content),
+                ..
+            } if reason == "stop" && content == reasoning
+        ));
+        let mut blocks = trace.events().iter().filter_map(|event| match event {
+            Event::Thinking { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(blocks.next(), (!reasoning.is_empty()).then_some(reasoning));
+        assert_eq!(blocks.next(), None);
     }
 }
 

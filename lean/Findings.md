@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — discarded model-turn strings
+
+[Model reporting](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) cloned the entire assembled reasoning
+string for a thinking event and allocated a temporary finish label. The
+event now takes the original buffer. [The Rust pointer test](../crates-engine/runvil-engine-types/src/emitter.rs)
+failed on the borrowed path and passed after transfer. [Lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chat/ModelTurn.lean)
+counts zero extra reasoning copies on ordinary success and one for a
+successful debug response. Finish labels are copied only for emitted fields.
+This excludes assembling the initial strings.
+
 ## Fixed — library paths copied for refused events
 
 [Library reporting](../crates-engine/runvil-engine-types/src/emitter.rs) used to copy the path before the sink

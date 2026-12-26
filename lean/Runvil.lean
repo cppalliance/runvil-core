@@ -75,6 +75,8 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.I
 import Runvil.«crates-engine».«runvil-engine-types».src.tools.Catalog
 import Runvil.«crates-engine».«runvil-engine-types».src.tools.Origin
 import Runvil.«crates-engine».«runvil-plugin».src.Context
+import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Thinking
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.ModelTurn
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -83,6 +85,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``ModelTurn.report_exact, ``ModelTurn.order, ``ModelTurn.ordinary_success,
+      ``ModelTurn.debug_success, ``ModelTurn.signed_empty, ``ModelTurn.tool_only,
+      ``ModelTurn.refused_all,
+      ``Emitter.Thinking.issued, ``Emitter.Thinking.refused,
       ``Context.starts_empty, ``Context.attach_iff, ``Context.refused_iff,
       ``Context.decoded_call_iff,
       ``Origin.named_origin, ``Origin.decoded_iff,

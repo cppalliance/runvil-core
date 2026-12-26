@@ -314,13 +314,14 @@ impl Emitter {
     }
 
     /// Reports one completed block of model thinking from `round`.
+    /// An owned string moves into the event without copying its bytes.
     pub fn thinking(
         &self,
         section: &str,
         turn: u32,
         round: InferenceRoundId,
         model: &str,
-        text: &str,
+        text: impl Into<String>,
     ) {
         self.emit(section, |section, provenance| Event::Thinking {
             section,
@@ -328,7 +329,7 @@ impl Emitter {
             turn,
             round,
             model: model.to_owned(),
-            text: text.to_owned(),
+            text: text.into(),
         });
     }
 
@@ -613,6 +614,20 @@ mod tests {
             ],
             "each phase builds its own variant under the loading section"
         );
+    }
+
+    #[test]
+    fn thinking_reuses_the_completed_reasoning_buffer() {
+        let sink = EventSink::default();
+        let walk = emitter(&sink, root());
+        let reasoning = String::from("one completed block");
+        let original = reasoning.as_ptr();
+        walk.thinking("Chat", 3, InferenceRoundId::new(2), "m", reasoning);
+        let events = sink.take();
+        assert!(matches!(
+            events.as_slice(),
+            [Event::Thinking { text, .. }] if text.as_ptr() == original && text == "one completed block"
+        ));
     }
 
     #[test]

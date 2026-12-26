@@ -107,7 +107,6 @@ pub(super) fn report_model_turn(
     origin: InferenceRoundOrigin,
 ) -> String {
     let reasoning_content = completion.reasoning_content();
-    let finish_reason = completion.stop_reason().as_str().to_owned();
     if emitter.captures_debug() {
         let (request, response) = completion
             .raw
@@ -117,13 +116,14 @@ pub(super) fn report_model_turn(
                 (request, response)
             });
         emitter.request(section, turn, request);
-        emitter.response(
+        emitter.emit(section, |section, provenance| Event::Response {
             section,
+            provenance,
             turn,
-            response,
-            Some(finish_reason.clone()),
-            reasoning_content.clone(),
-        );
+            body: response,
+            finish_reason: Some(completion.stop_reason().as_str().to_owned()),
+            reasoning_content: reasoning_content.clone(),
+        });
     }
     emitter.report(section, event_lifecycle::MODEL_TURN_COMPLETED);
     for message in std::mem::take(&mut completion.metadata_diagnostics) {
@@ -136,7 +136,7 @@ pub(super) fn report_model_turn(
             }
         });
     }
-    if let Some(thinking) = reasoning_content.as_deref().filter(|text| !text.is_empty()) {
+    if let Some(thinking) = reasoning_content.filter(|text| !text.is_empty()) {
         emitter.thinking(section, turn, round, completion.model(), thinking);
     }
     let text = completion.visible_text();
@@ -149,7 +149,7 @@ pub(super) fn report_model_turn(
             turn,
             round,
             &text,
-            Some(&finish_reason),
+            Some(completion.stop_reason().as_str()),
             completion.model(),
             completion.metrics(),
             origin,
