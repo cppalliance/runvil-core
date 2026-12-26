@@ -21,7 +21,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [selector.rs](../crates-engine/runvil-markdown/src/selector.rs) | Converts a signed match number to a zero-based position. The proof concerns index arithmetic and bounds. |
 | [traits.rs](../crates-engine/runvil-vfs/src/traits.rs) | Defines `copy_range`, used by the default range reader. The proof covers byte selection after data is available. |
 | [memory.rs](../crates-engine/runvil-vfs/src/memory.rs) | The memory backend also calls `copy_range`. Its lookup and access checks remain outside the proof. |
-| [inbox.rs](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) | Stores per-task messages. Six extracted queue operations cover consumption, restoration and teardown. Batch application and receive dispatch are checked through their callback handoffs. Wake-up logic and the `deliver_to` implementation remain open. |
+| [inbox.rs](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) | Stores per-task messages. Six extracted queue operations cover consumption, restoration and teardown. Event delivery, batch application and receive dispatch are checked through their callback handoffs. Wake-up logic and the `deliver_to` implementation remain open. |
 | [emitter.rs](../crates-engine/runvil-engine-types/src/emitter.rs) | Assigns a per-task sequence to each event and effect. The proof tracks serialized allocations from an empty buffer. |
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. The emitter extraction includes the path clones and provenance constructor. |
 | [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. The proof covers the inner two-path check. |
@@ -37,7 +37,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
-| [Emitter.lean](Runvil/crates-engine/runvil-engine-types/src/Emitter.lean) | **Extracted.** Other tasks cannot change a task’s next replay key. From empty counters its number is the count of earlier stamps for that task, capped at `u32::MAX`. Two keys repeat precisely when the task matches and the earlier key already saturated. Reachability of that bound is open. |
+| [replay_limit.rs](Runvil/crates-engine/runvil-engine-types/src/replay_limit.rs) | **Optional Rust reproducer.** Starts a public root emitter at zero and compares consecutive stamps at the 32-bit boundary. Keeps no growing event history. |
+| [Emitter.lean](Runvil/crates-engine/runvil-engine-types/src/Emitter.lean) | **Extracted.** Other tasks cannot change a task’s next replay key. From empty counters its number is the count of earlier stamps for that task, capped at `u32::MAX`. Two keys repeat precisely when the task matches and the earlier key already saturated. The public Rust emitter reproduces the collision. Reachability in a full Engine run remains open. |
 | [extract_emitter.py](Runvil/crates-engine/runvil-engine-types/src/extract_emitter.py) | **Adapter.** Extracts `next_provenance`, the provenance constructor and task path clones, with standard map operations and saturating addition. |
 
 ## runvil-runtime
@@ -96,6 +97,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Deliver.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Deliver.lean) | **Extracted.** The returned event list ends with a copy of the new message, the queue retains the original and the prior events drain. Over any batch, the explicit payload clone count is the number of new messages and the byte cost is their total UTF-8 length. |
+| [extract_deliver.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/extract_deliver.py) | **Adapter.** Preserves explicit text clones and vector pushes in `deliver_message`. Models a serialized root emitter and section lookup. Excludes allocation strategy, section name ownership costs and hidden work in library calls. |
 | [Messages.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Messages.lean) | **Extracted.** All buffered messages are attempted on the main task in order, even after an error. The first error survives. Receiving answers with the oldest message or parks on an empty queue. Uses `pop_fifo` to check task isolation up to the handoff. |
 | [extract_messages.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/extract_messages.py) | **Adapter.** Extracts `apply_deliveries` and `dispatch_receive` with valid chain indices. Models the batch iterator, `Result::and` and arbitrary delivery, park and answer callbacks. |
 | [Inbox.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Inbox.lean) | **Extracted.** Between resets, consumed messages followed by pending messages reconstruct every input to the task in order. Other inboxes stay isolated. Restoring unread text places it ahead of later arrivals before completion. |
@@ -160,6 +163,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [README.md](README.md) | Walks through cancellation, running checks, interpreting results and adding another crate. |
 | [Synopsis.md](Synopsis.md) | Maps files to guarantees, assumptions and unverified responsibilities. |
+| [AGENTS.md](AGENTS.md) | Sets the standard for correctness, ownership and memory cost proofs. |
 | [Findings.md](Findings.md) | Lists counter limits, their evidence and what remains unknown about practical impact. |
 | [Runvil.lean](Runvil.lean) | Imports proof modules and checks each listed guarantee’s transitive dependencies against the three allowed Lean axioms. |
 | [Trace.lean](Trace.lean) | Parses the shared operations, executes the handwritten effect model and fails on unexpected IDs, classifications, reports or completion flags. |

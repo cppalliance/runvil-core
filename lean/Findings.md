@@ -1,13 +1,13 @@
 # Engine verification findings
 
-**No failing ordinary run has been reproduced.** This log covers issues
+**One reproducible defect in the public emitter.** No ordinary Engine run failed in testing. This log covers issues
 identified while checking the [Engine contract](../crates-engine/runvil-engine/src/lib.rs).
 The [synopsis](Synopsis.md) lists the functions covered. Passing proofs
 and tests leave other paths open.
 
-## Replay keys can repeat at the per-task limit
+## Replay keys repeat at the per-task limit
 
-**Confirmed arithmetic behavior. Low practical urgency.** A replay key
+**Reproduced in Rust. Low practical urgency.** A replay key
 combines a task path with its position in that task's stream of events and
 effects. [The allocator](../crates-engine/runvil-engine-types/src/emitter.rs)
 uses saturating addition. [The key contract](../crates-engine/runvil-engine-types/src/ids.rs)
@@ -18,6 +18,17 @@ Item 4,294,967,297 gets that same sequence. Every subsequent stamp for
 the task repeats it. The key alone can no longer distinguish the items.
 Other tasks cannot accelerate the collision. See
 [`keys_repeat_iff`](Runvil/crates-engine/runvil-engine-types/src/Emitter.lean).
+
+The [reproducer](Runvil/crates-engine/runvil-engine-types/src/replay_limit.rs) created one emitter
+with `Emitter::root(EventSink::default(), false)` and repeatedly called
+`stamp_effect()` on it. The release build checked every
+preceding position without seeding or modifying private state. It printed
+
+```text
+Item 4294967296 = Provenance { task: TaskId(ChainId([0])), seq: 4294967295 }
+Item 4294967297 = Provenance { task: TaskId(ChainId([0])), seq: 4294967295 }
+Same replay key = true
+```
 
 The source assumes no run approaches the limit. One path to examine is
 repeated [`Run::deliver`](../crates-engine/runvil-runtime/src/execute/run.rs)
@@ -44,7 +55,34 @@ We have no evidence of a run exhausting either counter.
   still attempts later messages. It reports the first error and retains
   the resulting state. Retrying the whole batch could repeat work.
 * The message event returned to the caller and the queued message both
-  own text. A copy serves those two lifetimes. No unnecessary allocation
-  or leak was demonstrated.
+  own text. [The delivery proof](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Deliver.lean)
+  counts one explicit clone per incoming body, independent of the backlog.
+  This serves two lifetimes. Allocation counts and peak memory remain unmeasured.
 * Unsupported translations, opaque callbacks and unproved code are
   [coverage gaps](README.md). They provide no evidence of a runtime failure.
+
+## Reproduce the emitter limit
+
+The [Rust reproducer](Runvil/crates-engine/runvil-engine-types/src/replay_limit.rs)
+uses the public root emitter. It drops each stamp after checking it.
+This optional test takes several minutes and runs outside the normal suite.
+From the worktree root in Bash, use a temporary Cargo package.
+
+```sh
+mkdir -p lean/.tools
+d=$(mktemp -d lean/.tools/replay.XXXXXXXX)
+cp Cargo.lock "$d/"
+cat > "$d/Cargo.toml" <<'EOF'
+[workspace]
+[package]
+name = "replay-limit"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+runvil-engine-types = { path = "../../../crates-engine/runvil-engine-types" }
+[[bin]]
+name = "replay-limit"
+path = "../../Runvil/crates-engine/runvil-engine-types/src/replay_limit.rs"
+EOF
+cargo run --release --manifest-path "$d/Cargo.toml"
+```

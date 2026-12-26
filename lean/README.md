@@ -46,6 +46,12 @@ even if the context also has a refusal. The proof covers the root and the
 values returned by `linked()`. It assumes the parsed metadata and tracks
 error constructor arguments without checking the rendered message.
 
+[Deliver.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Deliver.lean) tracks the text owned by
+the returned event and the text kept for the next step. The proof counts
+explicit payload clones and copied UTF-8 bytes. Adding a second clone or
+queuing the copy in place of the original breaks the proof. Heap usage,
+vector growth and the work inside callbacks need separate evidence.
+
 [Messages.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Messages.lean) checks a delivery batch.
 If the handler fails on the second of three messages, the third is still
 attempted on the state left by the second. The first failure is returned.
