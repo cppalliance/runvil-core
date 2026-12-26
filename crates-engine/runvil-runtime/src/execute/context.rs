@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fmt::Write as _;
+use std::num::NonZeroU32;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, LazyLock};
 
@@ -22,6 +23,7 @@ use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::emitter::{Emitter, EventSink};
 use runvil_engine_types::event::Event;
 use runvil_engine_types::ids::{ChainId, TaskId};
+use runvil_engine_types::model_checks::ModelChecks;
 use runvil_engine_types::packs::{Prelude, is_reserved};
 use runvil_engine_types::seed::LuaRandom;
 use runvil_engine_types::untrusted::GuardNonce;
@@ -29,7 +31,7 @@ use runvil_lua::{RosterEntry, ToolSet};
 use runvil_prompt::{Prompt, RoleRequirements};
 use runvil_types::{
     Error, ErrorCode, ErrorFact, ModelBinding, ModelBindingOptions, ModelBindings, ModelCatalog,
-    ModelDescriptor, ModelRole, PackId, ThinkingSupport, place,
+    ModelDecisions, ModelRole, PackId, ThinkingSupport, place,
 };
 use runvil_vfs::{Store, VfsRef};
 
@@ -85,6 +87,8 @@ struct SharedState {
     when: Arc<str>,
     /// The caller's model catalog, shared across every section VM.
     catalog: Arc<ModelCatalog>,
+    model_decisions: Option<Arc<dyn ModelDecisions>>,
+    resumed: bool,
     /// Test-only: installs the raw `tools.call_as_model` shim in every
     /// section VM, so a fixture section can yield one model-issued
     /// `tool_call` at the scheduler's dispatch arm without going through a
@@ -140,7 +144,7 @@ impl PromptState {
             String::new()
         };
         requirements.check_packs(&prompt, &prefix, params.packs.as_ref());
-        let model_set = requirements.fill_model_set(&prompt, &prefix, &params.models);
+        let model_set = requirements.fill_model_set(&prompt, &prefix, params);
         let uses = prompt.frontmatter().uses();
         let tool_set = ToolSet::new(
             uses.iter().map(|entry| entry.id().clone()).collect(),
@@ -234,7 +238,30 @@ impl ChainState {
     /// run of `prompt` over `params`, which it consumes.
     #[must_use]
     pub(super) fn root(prompt: Arc<Prompt>, args: &str, params: RunParams) -> Self {
-        let mut requirements = Requirements::default();
+        let resumed = params
+            .model_decisions
+            .as_ref()
+            .is_some_and(|log| log.replaying());
+        let mut requirements = Requirements {
+            resumed,
+            ..Requirements::default()
+        };
+        // Rebinding a role must still satisfy every linked prompt's window.
+        for source in std::iter::once(&prompt).chain(prompt.linked()) {
+            for role in ModelRole::ALL {
+                if let Some(minimum) = source
+                    .frontmatter()
+                    .role_requirements(role)
+                    .and_then(RoleRequirements::min_context)
+                {
+                    requirements
+                        .minimum
+                        .entry(role)
+                        .and_modify(|held| *held = (*held).max(minimum))
+                        .or_insert(minimum);
+                }
+            }
+        }
         // Check the main prompt first, then linked prompts in name order.
         let own = Arc::new(PromptState::build(
             prompt,
@@ -270,6 +297,8 @@ impl ChainState {
                 refusal,
                 when: Arc::from(params.started_at.to_rfc3339()),
                 catalog: Arc::new(params.catalog),
+                model_decisions: params.model_decisions,
+                resumed,
                 #[cfg(test)]
                 raw_shims: false,
             }),
@@ -467,6 +496,20 @@ impl ChainState {
         &self.shared.catalog
     }
 
+    /// Scopes both scheduler and Lua decisions to the reporting task.
+    pub(super) fn model_checks(&self) -> ModelChecks {
+        self.shared
+            .model_decisions
+            .as_ref()
+            .map_or_else(ModelChecks::default, |log| {
+                ModelChecks::new(
+                    Arc::clone(log),
+                    Arc::clone(self.emitter()),
+                    self.shared.resumed,
+                )
+            })
+    }
+
     /// The first argument or requirements failure, if any.
     pub(super) fn refusal(&self) -> Option<&Error> {
         self.shared.refusal.as_ref()
@@ -576,6 +619,8 @@ impl fmt::Debug for SharedState {
             .field("refusal", &self.refusal)
             .field("when", &self.when)
             .field("catalog", &self.catalog)
+            .field("model_decisions", &self.model_decisions.is_some())
+            .field("resumed", &self.resumed)
             .finish()
     }
 }
@@ -598,6 +643,8 @@ impl fmt::Debug for PromptState {
 /// visited in location order. Only the first declaration sets the location.
 #[derive(Default)]
 struct Requirements {
+    resumed: bool,
+    minimum: BTreeMap<ModelRole, NonZeroU32>,
     first: Option<(Arc<Prompt>, &'static str)>,
     reported: BTreeSet<PackId>,
     missing: String,
@@ -642,17 +689,36 @@ impl Requirements {
         &mut self,
         prompt: &Arc<Prompt>,
         prefix: &str,
-        models: &BTreeMap<ModelRole, ModelDescriptor>,
+        params: &RunParams,
     ) -> ModelBindings {
         let mut set = ModelBindings::default();
-        let Some(default) = models.get(&ModelRole::Default) else {
+        let default = params.models.get(&ModelRole::Default);
+        if default.is_none() && params.model_decisions.is_none() {
             return set;
-        };
+        }
         for role in ModelRole::ALL {
-            let info = models.get(&role).unwrap_or(default).clone();
             let declared = prompt.frontmatter().role_requirements(role);
             let minimum = declared.and_then(RoleRequirements::min_context);
             let thinking = declared.and_then(RoleRequirements::thinking);
+            let required_window = self.minimum.get(&role).copied();
+            let Some(info) = params.models.get(&role).or(default) else {
+                set.push(
+                    ModelBinding::anonymous(role, thinking).with_minimum_context(required_window),
+                );
+                continue;
+            };
+            let binding = ModelBinding::new(
+                role.as_str(),
+                info.description(),
+                info.id().clone(),
+                ModelBindingOptions::new().with_thinking(thinking),
+                info.context(),
+            )
+            .with_catalog_info(info.clone());
+            if self.resumed {
+                set.push(binding.with_minimum_context(required_window));
+                continue;
+            }
             let mut gap = |reason: fmt::Arguments<'_>| {
                 self.first
                     .get_or_insert_with(|| (Arc::clone(prompt), "models"));
@@ -674,14 +740,6 @@ impl Requirements {
                 ));
             }
             let mode = info.thinking();
-            let binding = ModelBinding::new(
-                role.as_str(),
-                info.description(),
-                info.id().clone(),
-                ModelBindingOptions::new().with_thinking(thinking),
-                info.context(),
-            )
-            .with_catalog_info(info);
             // A switchable deployment can still require an active default
             // level or budget to honor the prompt's switch.
             if let Some(on) = thinking
@@ -702,7 +760,7 @@ impl Requirements {
                     gap(format_args!("requires 'thinking: {on}'; {error}"));
                 }
             }
-            set.push(binding);
+            set.push(binding.with_minimum_context(required_window));
         }
         set
     }
@@ -718,7 +776,9 @@ impl Requirements {
             .chain(params.packs.iter().flat_map(BTreeMap::keys).cloned())
             .filter(is_reserved)
             .collect();
-        let unbound = !params.models.is_empty() && !params.models.contains_key(&ModelRole::Default);
+        let unbound = !self.resumed
+            && !params.models.is_empty()
+            && !params.models.contains_key(&ModelRole::Default);
         if self.first.is_none() && reserved.is_empty() && !unbound {
             return None;
         }

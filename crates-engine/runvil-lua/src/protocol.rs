@@ -40,7 +40,7 @@ pub(crate) use record::{JsonSize, parse_record};
 pub use request::{AdhocToolOutcome, ModelCall, Request};
 
 /// A vector holding at least one element.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct NonEmpty<T>(Vec<T>);
 
 impl<T> NonEmpty<T> {

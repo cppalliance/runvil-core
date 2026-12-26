@@ -29,8 +29,9 @@
 //! then the arguments, then requirements. A failed check can return
 //! [`Step::Done`] before the first event. The Engine checks required Packs
 //! when the caller supplies a roster through [`RunParams::with_packs`],
-//! and model requirements when the role map is nonempty. Such a map must
-//! include `default`. Reserved Pack ids in the tool catalog or roster also
+//! and model requirements on fresh runs when the role map is nonempty.
+//! Such a map must include `default`. Playback checks current models when
+//! binding live work. Reserved Pack ids in the tool catalog or roster also
 //! count as gaps. [`ErrorCode::RequirementsUnmet`](runvil_types::ErrorCode::RequirementsUnmet) reports the gaps together.
 //!
 //! The crate's `greeter` example is the loop for a prompt that never waits on
@@ -38,6 +39,7 @@
 
 pub use runvil_engine_types::seed::RunSeed;
 pub use runvil_engine_types::tools::ToolCatalog;
+pub use runvil_lua::estimate_tokens;
 pub use runvil_prompt::Prompt;
 pub use runvil_prompt::PromptFinder;
 pub use runvil_prompt::engine_global_docs;

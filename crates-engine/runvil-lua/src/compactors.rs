@@ -167,7 +167,8 @@ pub(crate) enum WindowTier {
 }
 
 /// Token budget parameters derived from the active model binding.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CompactionBudget {
     /// Net of any shared reply reserve and separate input cap.
     input_limit: Option<u32>,
@@ -273,7 +274,8 @@ impl UsageAnchor {
 }
 
 /// How the scheduler should treat this round before dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ContextAdmission {
     /// Send the round.
     Fit,
@@ -358,11 +360,11 @@ fn should_compact(list: &MessageList, count: u64, input_limit: u32) -> bool {
     }
 }
 
-/// The request's estimated prompt tokens: text characters over
-/// [`CHARS_PER_TOKEN`], plus per-message framing overhead. A compaction
-/// after an overflow must bring this below the estimate it started from.
+/// Estimates input tokens from the messages alone, without reusing any
+/// prior deployment's usage. Includes private replay data and framing,
+/// while image and document token costs depend on the provider.
 #[must_use]
-pub(crate) fn estimate_tokens(messages: &[Message]) -> u64 {
+pub fn estimate_tokens(messages: &[Message]) -> u64 {
     let chars: u64 = messages.iter().map(message_chars).sum();
     chars / CHARS_PER_TOKEN + MESSAGE_OVERHEAD_TOKENS * messages.len() as u64
 }

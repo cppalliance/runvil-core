@@ -198,6 +198,7 @@ pub fn runvil_engine::RunParams::new(seed: runvil_engine::RunSeed, started_at: r
 pub fn runvil_engine::RunParams::with_cancel(self, handle: runvil_engine::cancel::CancelHandle) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_catalog(self, catalog: runvil_types::ModelCatalog) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_limits(self, limits: runvil_engine::RunLimits) -> runvil_engine::RunParams
+pub fn runvil_engine::RunParams::with_model_decisions(self, decisions: alloc::sync::Arc<dyn runvil_types::ModelDecisions>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_models(self, models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelDescriptor>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_packs(self, roster: impl core::iter::traits::collect::IntoIterator<Item = (runvil_types::PackId, runvil_engine::packs::RosterEntry)>) -> runvil_engine::RunParams
 pub fn runvil_engine::RunParams::with_preludes(self, preludes: alloc::vec::Vec<runvil_engine::packs::Prelude>) -> runvil_engine::RunParams
@@ -221,6 +222,7 @@ pub fn runvil_engine::effect::ToolCallOrigin::new(section: impl core::convert::I
 pub fn runvil_engine::effect::ToolCallOrigin::with_entry(self, entry: impl core::convert::Into<alloc::string::String>) -> runvil_engine::effect::ToolCallOrigin
 pub fn runvil_engine::effect::ToolCallOrigin::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
 pub fn runvil_engine::effect::VfsReceipt::of(outcome: &runvil_engine::vfs::VfsOutcome) -> runvil_engine::effect::VfsReceipt
+pub fn runvil_engine::estimate_tokens(messages: &[runvil_types::Message]) -> u64
 pub fn runvil_engine::event::Event::provenance(&self) -> &runvil_engine::ids::Provenance
 pub fn runvil_engine::event::Event::section(&self) -> &str
 pub fn runvil_engine::ids::AbandonReason::why(self) -> &'static str

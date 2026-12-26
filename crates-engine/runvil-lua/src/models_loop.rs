@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use mlua::{
     AnyUserData, Function, Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value,
 };
+use runvil_engine_types::model_checks::ModelChecks;
 use runvil_types::{
     BlockContent, Error, ErrorCode, ErrorFact, InferenceResponse, InferenceStopReason, MessageRole,
     ModelBinding, ToolReply, ToolReplyPart,
@@ -45,7 +46,7 @@ use crate::error::{
 use crate::error_value::{error_table, lua_error_table};
 use crate::hardening::CancelHook;
 use crate::messages::{MessageList, Snapshot};
-use crate::models::{LuaModelHandle, selection_poisoned};
+use crate::models::{LuaModelHandle, model_checks, selection_poisoned};
 use crate::protocol::{
     ChatOutcome, ChatResult, MessageContent, MessageRecord, ModelResult, ToolCallRecord,
 };
@@ -196,25 +197,65 @@ fn parse_optional_handle(
     }
 }
 
-/// Freeze the current selection just like an explicit handle. A tool can
-/// change the chain's model, but retries and summaries belong to this loop.
+/// Freeze the selection, not the budget. A tool can change the chain's model,
+/// but retries and summaries belong to this loop.
 fn resolve_model(
     lua: &Lua,
     handle: Option<Value>,
     selection: &Mutex<Option<ModelBinding>>,
-) -> mlua::Result<(Option<Value>, CompactionBudget)> {
-    if let Some(Value::UserData(userdata)) = &handle {
-        let budget =
-            CompactionBudget::from_binding(Some(userdata.borrow::<LuaModelHandle>()?.binding()));
-        return Ok((handle, budget));
+) -> mlua::Result<(Option<Value>, Compaction)> {
+    let binding = if let Some(Value::UserData(userdata)) = &handle {
+        Some(userdata.borrow::<LuaModelHandle>()?.binding().clone())
+    } else {
+        selection.lock().map_err(|_| selection_poisoned())?.clone()
+    };
+    let handle = match (handle, &binding) {
+        (None, Some(model)) => Some(Value::UserData(
+            lua.create_userdata(LuaModelHandle::from_binding(model.clone()))?,
+        )),
+        (handle, _) => handle,
+    };
+    Ok((
+        handle,
+        Compaction {
+            checks: model_checks(lua),
+            binding,
+        },
+    ))
+}
+
+#[derive(Debug, Default)]
+struct Compaction {
+    checks: ModelChecks,
+    binding: Option<ModelBinding>,
+}
+
+impl Compaction {
+    fn plan(&self, list: &MessageList, reason: Option<OverflowReason>) -> Result<CompactionPlan> {
+        let binding = self.binding.as_ref();
+        // The usable input limit is the planner's only deployment-dependent
+        // parameter. The same records and limit reproduce inline pruning,
+        // the exact summary prompt and its splice, or an unchanged list.
+        let budget = self.checks.decide(
+            "compact",
+            binding,
+            || {
+                Ok(serde_json::json!({
+                    "reason": reason.map_or("explicit", |why| why.tag()),
+                    "records": list.input_digest()?,
+                }))
+            },
+            || {
+                if let Some(model) = binding
+                    && model.deployment().is_some()
+                {
+                    model.effective_options(false)?;
+                }
+                Ok(CompactionBudget::from_binding(binding))
+            },
+        )?;
+        Ok(plan_compaction_with_budget(&list.records_shared(), budget))
     }
-    let current = selection.lock().map_err(|_| selection_poisoned())?.clone();
-    let budget = CompactionBudget::from_binding(current.as_ref());
-    let handle = current
-        .map(|binding| lua.create_userdata(LuaModelHandle::from_binding(binding)))
-        .transpose()?
-        .map(Value::UserData);
-    Ok((handle, budget))
 }
 
 /// `loop_begin`'s body.
@@ -231,7 +272,7 @@ fn begin(
         Ok(handle) => handle,
         Err(message) => return refuse(lua, &message),
     };
-    let (handle, budget) = resolve_model(lua, handle, selection)?;
+    let (handle, compaction) = resolve_model(lua, handle, selection)?;
     let messages = crate::globals::messages(lua).map_err(mlua::Error::external)?;
     let list = MessageList::clone(&*messages.borrow::<MessageList>()?);
     if running.load(Ordering::Relaxed) {
@@ -245,7 +286,7 @@ fn begin(
     let messages = Value::UserData(messages);
     let (mut machine, first) =
         Machine::begin(max_rounds, list, messages, handle, on_task, hook.clone());
-    machine.budget = budget;
+    machine.compaction = compaction;
     let started = !matches!(machine.phase, Phase::Done);
     let guard = if started {
         let guard = lua.create_userdata(LoopGuard {
@@ -305,14 +346,17 @@ fn compact(
         Ok(handle) => handle,
         Err(message) => return refuse(lua, &message),
     };
-    let (handle, budget) = resolve_model(lua, handle, selection)?;
+    let (handle, compaction) = resolve_model(lua, handle, selection)?;
     let messages = crate::globals::messages(lua).map_err(mlua::Error::external)?;
     let list = MessageList::clone(&*messages.borrow::<MessageList>()?);
     if running.load(Ordering::Relaxed) {
         return refuse(lua, COMPACT_RUNNING);
     }
     let snapshot = list.snapshot();
-    match plan_compaction_with_budget(&list.records_shared(), budget) {
+    match compaction
+        .plan(&list, None)
+        .map_err(mlua::Error::external)?
+    {
         CompactionPlan::Unchanged => {
             let mut action = act(lua, Then::Return(None))?;
             action.push_front(Value::Nil);
@@ -589,7 +633,7 @@ pub(super) struct Machine<V> {
     list: MessageList,
     messages: V,
     handle: Option<V>,
-    budget: CompactionBudget,
+    compaction: Compaction,
     turn: u32,
     pending: Option<Box<InferenceResponse>>,
     calls: Vec<ToolCallRecord>,
@@ -765,7 +809,7 @@ impl<V: Clone> Machine<V> {
             list,
             messages,
             handle,
-            budget: CompactionBudget::default(),
+            compaction: Compaction::default(),
             turn: 0,
             pending: None,
             calls: Vec::new(),
@@ -1007,12 +1051,13 @@ impl<V: Clone> Machine<V> {
             return Then::RaiseNew(make_context_exhausted_error(reason.tag()));
         }
         let snapshot = self.list.snapshot();
-        match plan_compaction_with_budget(&self.list.records_shared(), self.budget) {
-            CompactionPlan::Unchanged => {
+        match self.compaction.plan(&self.list, Some(reason)) {
+            Err(error) => Then::RaiseNew(error),
+            Ok(CompactionPlan::Unchanged) => {
                 self.list.restore(snapshot);
                 Then::RaiseNew(make_context_exhausted_error(reason.tag()))
             }
-            CompactionPlan::Rewrite(records) => {
+            Ok(CompactionPlan::Rewrite(records)) => {
                 self.list.set_records(records);
                 match check(&self.list, &snapshot, Some(reason)) {
                     Ok(()) => self.chat(Some(snapshot)),
@@ -1022,7 +1067,7 @@ impl<V: Clone> Machine<V> {
                     }
                 }
             }
-            CompactionPlan::Summarize(plan) => {
+            Ok(CompactionPlan::Summarize(plan)) => {
                 let prompt = plan.prompt.clone();
                 self.phase = Phase::Compacting {
                     reason,

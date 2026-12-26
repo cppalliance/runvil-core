@@ -13,7 +13,7 @@ use crate::walk_budget::DEPTH_LIMIT;
 const MAX_RECORD_META_BYTES: usize = 8 * 1024;
 
 /// One content part of a multimodal message: visible text or an image URL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum ContentPart {
     /// Visible text.
     Text(String),
@@ -23,7 +23,7 @@ pub enum ContentPart {
 
 /// A message record's content: plain visible text, or a content-parts
 /// array.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum MessageContent {
     /// Plain visible text.
     Text(String),
@@ -32,7 +32,7 @@ pub enum MessageContent {
 }
 
 /// One client call as exposed to the loop and Lua.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ToolCallRecord {
     /// The call identifier tool results correlate against.
     pub id: String,
@@ -83,7 +83,7 @@ pub enum CompactHint {
 
 /// One validated message record: the plain-message contract every later
 /// component (projection, `models.loop`, the message builders) consumes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MessageRecord {
     /// The message role.
     pub role: MessageRole,

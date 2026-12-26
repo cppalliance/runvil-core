@@ -302,6 +302,7 @@ impl SectionContext {
             section.name(),
         )?
         .with_catalog(ctx.model_catalog());
+        vm.set_model_checks(ctx.model_checks());
         vm.set_cancel(ctx.cancel().clone());
         vm.seed_random(ctx.lua_random().entry_seed(&section_id))?;
         vm.apply_lua_limits(ctx.limits().lua_memory_bytes.get())?;
@@ -641,11 +642,10 @@ fn install_first_call_state(
     let counts = vm.install_tool_call_counts(ids)?;
     let resolved_model = vm.current_model()?;
     if let Some(binding) = resolved_model.as_ref() {
-        let model_name = binding.id().name();
-        let mut enriched_json = sys.to_json();
-        enriched_json["model"] = serde_json::Value::from(model_name);
-        vm.re_seal_sys(&enriched_json)?;
-        sys.model = Some(model_name.to_owned());
+        sys.model = binding.deployment().map(|id| id.name().to_owned());
+        let mut enriched = sys.to_json();
+        enriched["model"] = serde_json::Value::from(sys.model.clone());
+        vm.re_seal_sys(&enriched)?;
     }
     Ok(counts)
 }

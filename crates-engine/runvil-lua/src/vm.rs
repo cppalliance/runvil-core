@@ -9,6 +9,7 @@ use mlua::thread::ThreadStatus;
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value};
 use runvil_engine_types::emitter::Emitter;
 use runvil_engine_types::event_lifecycle;
+use runvil_engine_types::model_checks::ModelChecks;
 use runvil_engine_types::untrusted::GuardNonce;
 use runvil_types::{
     Error, ErrorCode, ModelBinding, ModelBindings, ModelCatalog, PackId, ToolDescriptor, ToolId,
@@ -197,6 +198,11 @@ impl SectionVm<Uninjected> {
     pub fn with_catalog(mut self, catalog: &Arc<ModelCatalog>) -> Self {
         self.model_catalog = Arc::clone(catalog);
         self
+    }
+
+    /// Shares the task's ordered model checks with selection and compaction.
+    pub fn set_model_checks(&self, checks: ModelChecks) {
+        self.lua.set_app_data(checks);
     }
 
     /// Records `file`, the name of the prompt this VM's chain runs, as the

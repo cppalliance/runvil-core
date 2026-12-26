@@ -166,6 +166,20 @@ impl Emitter {
         &self.task
     }
 
+    /// Sequence number of the next event or effect for this task. Local
+    /// checks use this position even when earlier events are still buffered.
+    #[must_use]
+    pub fn next_seq(&self) -> u32 {
+        self.sink
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .seqs
+            .get(&self.task)
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// Whether the run captures model-turn debug events.
     #[must_use]
     pub fn captures_debug(&self) -> bool {

@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::inference::options::{resolve, setting_error};
 use crate::{
-    Error, InferenceOptions, ModelDescriptor, ModelId, SamplingTemperature, ThinkingEffort,
+    Error, ErrorCode, ErrorFact, InferenceOptions, ModelDescriptor, ModelId, ModelRole,
+    SamplingTemperature, ThinkingEffort, is_active_effort_name,
 };
 
 #[cfg(test)]
@@ -34,7 +35,8 @@ pub fn is_alias(name: &str) -> bool {
 /// off, requesting an effort level fails. To restore the initial requirement
 /// or server default, call `binding.configure(changes, true)` with all three
 /// reasoning fields set to `None`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelBindingOptions {
     /// The sampling temperature, when the binding's builder or a `models.use`
     /// option set one.
@@ -115,8 +117,10 @@ pub struct ModelBinding {
     alias: String,
     description: String,
     id: ModelId,
+    anonymous: bool,
     invocation: ModelBindingOptions,
     required_thinking: Option<bool>,
+    minimum_context: Option<NonZeroU32>,
     context: Option<NonZeroU32>,
     /// The maximum output tokens per completion, when set without a catalog
     /// record.
@@ -145,13 +149,82 @@ impl ModelBinding {
             alias: alias.into(),
             description: description.into(),
             id,
+            anonymous: false,
             required_thinking: invocation.thinking,
+            minimum_context: None,
             invocation,
             context: context.into(),
             max_output: None,
             provider: None,
             catalog: None,
         }
+    }
+
+    /// A logical role awaiting a deployment. Its identity is local to the
+    /// role and cannot be used for inference. Call [`Self::rebind`] first.
+    ///
+    /// # Panics
+    /// Only if a built-in role name violates the [`ModelId`] grammar.
+    #[must_use]
+    pub fn anonymous(role: ModelRole, thinking: Option<bool>) -> Self {
+        #[expect(
+            clippy::expect_used,
+            reason = "all five role names are valid identifiers"
+        )]
+        let id = ModelId::new("role", role.as_str()).expect("valid model role");
+        let mut binding = Self::new(
+            role.as_str(),
+            "",
+            id,
+            ModelBindingOptions::new().with_thinking(thinking),
+            None,
+        );
+        binding.anonymous = true;
+        binding
+    }
+
+    /// The configured model's identity, when the role has been resolved.
+    #[must_use]
+    pub fn deployment(&self) -> Option<&ModelId> {
+        (!self.anonymous).then_some(&self.id)
+    }
+
+    /// Sets the minimum context required by the prompt, independently of
+    /// the current model's window or the reply reserve.
+    #[must_use]
+    pub fn with_minimum_context(mut self, minimum: Option<NonZeroU32>) -> Self {
+        self.minimum_context = minimum;
+        self
+    }
+
+    /// Returns the minimum context the role requires on any deployment.
+    #[must_use]
+    pub fn minimum_context(&self) -> Option<NonZeroU32> {
+        self.minimum_context
+    }
+
+    /// Moves the role and its requested settings to the current deployment.
+    /// Relative choices stay relative until the request is resolved.
+    ///
+    /// # Errors
+    /// Rejects an unknown or insufficient required window, unmet thinking
+    /// requirements and settings the current deployment cannot honor.
+    pub fn rebind(&self, info: ModelDescriptor) -> Result<Self, Error> {
+        let binding = Self::new(
+            self.alias(),
+            info.description(),
+            info.id().clone(),
+            ModelBindingOptions::new().with_thinking(self.required_thinking),
+            info.context(),
+        )
+        .with_minimum_context(self.minimum_context)
+        .with_catalog_info(info);
+        if self.required_thinking.is_some() && self.invocation != binding.invocation {
+            binding.effective_options(false)?;
+        }
+        let binding = binding.with_invocation(self.invocation.clone());
+        binding.effective_options(false)?;
+        Ok(binding)
     }
 
     /// Sets the maximum output token limit for a binding built without
@@ -200,6 +273,7 @@ impl ModelBinding {
     /// Any thinking, effort or budget selection replaces that entire group.
     /// `reset_thinking` implements `thinking = "default"`: restore the role
     /// requirement or provider default while preserving unrelated settings.
+    /// For an anonymous role, deployment checks wait until [`Self::rebind`].
     ///
     /// # Errors
     /// Rejects a reset combined with a reasoning choice, role conflicts and
@@ -213,11 +287,12 @@ impl ModelBinding {
             || changes.effort.is_some()
             || changes.thinking_budget.is_some();
         if selected && reset_thinking {
-            return Err(setting_error(
-                self.id(),
-                "conflicting_settings",
-                "thinking = \"default\" must be the only reasoning selection",
-            ));
+            let message = "thinking = \"default\" must be the only reasoning selection";
+            return Err(if self.anonymous {
+                Error::setup("conflicting_settings", message)
+            } else {
+                setting_error(self.id(), "conflicting_settings", message)
+            });
         }
         let mut next = self.clone();
         let settings = &mut next.invocation;
@@ -228,8 +303,44 @@ impl ModelBinding {
             settings.effort = changes.effort;
             settings.thinking_budget = changes.thinking_budget;
         }
-        next.effective_options(false)?;
+        // Anonymous handles retain the prompt's request until the caller
+        // can check it against a deployment at live dispatch.
+        if next.anonymous {
+            next.check_pending()?;
+        } else {
+            next.effective_options(false)?;
+        }
         Ok(next)
+    }
+
+    fn check_pending(&self) -> Result<(), Error> {
+        let requested = &self.invocation;
+        if let Some(ThinkingEffort::Exact(level)) = &requested.effort
+            && !is_active_effort_name(level)
+        {
+            return Err(Error::setup(
+                "invalid_value",
+                "effort must name an active level, lowest or highest; use thinking to switch off",
+            ));
+        }
+        // Some deployments allow effort while thinking is off. A native
+        // thinking budget, unlike effort, always requires thinking on.
+        if self.required_thinking.is_some_and(|required| {
+            requested.thinking.is_some_and(|on| on != required)
+                || (!required && requested.thinking_budget.is_some())
+        }) {
+            return Err(Error::setup(
+                "requirement_conflict",
+                "reasoning selection conflicts with the role's thinking requirement",
+            ));
+        }
+        if requested.thinking == Some(false) && requested.thinking_budget.is_some() {
+            return Err(Error::setup(
+                "conflicting_settings",
+                "selected reasoning controls require thinking on",
+            ));
+        }
+        Ok(())
     }
 
     /// Resolves the requested settings against this handle's frozen catalog.
@@ -238,7 +349,30 @@ impl ModelBinding {
     /// # Errors
     /// Returns the same errors as [`InferenceOptions::resolve_for`], including
     /// `requirement_conflict` if an override breaks the original role contract.
+    /// An anonymous role needs a deployment first. An unknown or too-small
+    /// required window fails with [`ErrorCode::RequirementsUnmet`].
     pub fn effective_options(&self, has_tools: bool) -> Result<InferenceOptions, Error> {
+        if self.anonymous {
+            return Err(Error::phrased(ErrorCode::ModelRequired));
+        }
+        if let Some(minimum) = self.minimum_context
+            && self.context.is_none_or(|actual| actual < minimum)
+        {
+            let actual = self
+                .context
+                .map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+            let mut error = Error::from_text(
+                ErrorCode::RequirementsUnmet,
+                format!(
+                    "role '{}' requires a context of at least {minimum} tokens; the current window is {actual}",
+                    self.alias
+                ),
+            );
+            error
+                .facts
+                .insert(ErrorFact::Reason, "model_requirements".into());
+            return Err(error);
+        }
         let fallback;
         let info = if let Some(info) = self.catalog.as_deref() {
             info
@@ -273,7 +407,8 @@ impl ModelBinding {
         &self.description
     }
 
-    /// Returns the stable identity of the bound model.
+    /// Returns the binding's identity. For an anonymous role this is local
+    /// to the role. Use [`Self::deployment`] for a configured identity.
     #[must_use]
     pub fn id(&self) -> &ModelId {
         &self.id

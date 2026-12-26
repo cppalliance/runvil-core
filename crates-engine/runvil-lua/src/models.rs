@@ -1,8 +1,8 @@
 //! The Lua `models` Engine global: `use` / `get` / `current`.
 //!
-//! Each prompt of a run builds its own [`ModelBindings`], holding all five roles
-//! or, when the caller supplied no model, none, and the table selects among
-//! them by role name; a role read from the empty set fails saying so. `models.use`
+//! Each prompt of a run builds its own [`ModelBindings`]. Playback can
+//! select a logical role while only the caller's current deployments
+//! appear in `models.available`. `models.use`
 //! and `models.get` derive a new binding from a role name or handle and
 //! optional sampling and reasoning settings. Only `models.use` selects it.
 //! `models.current` returns the handle for the current model. A handle has
@@ -15,11 +15,13 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, Value};
+use runvil_engine_types::model_checks::ModelChecks;
 use runvil_types::{
     ContextWindowLayout, Error, InferenceOptions, ModelBinding, ModelBindingOptions, ModelBindings,
-    ModelCatalog, ModelDescriptor, ModelRole, ModelWorkload, SamplingTemperature, ThinkingRequest,
-    ThinkingSupport,
+    ModelCatalog, ModelDescriptor, ModelId, ModelRole, ModelWorkload, SamplingTemperature,
+    ThinkingEffort, ThinkingRequest, ThinkingSupport,
 };
+use serde_json::json;
 
 use crate::error::{self, Result};
 use crate::order::{FirstRefusal, whole_i64};
@@ -49,6 +51,9 @@ impl LuaModelHandle {
     }
 
     fn effective(&self) -> mlua::Result<InferenceOptions> {
+        if self.binding.deployment().is_none() {
+            return Ok(self.binding.invocation().into());
+        }
         self.binding
             .effective_options(false)
             .map_err(mlua::Error::external)
@@ -60,10 +65,16 @@ impl UserData for LuaModelHandle {
         fields.add_field_method_get("name", |lua, this| lua.create_string(this.binding.alias()));
         fields.add_field_method_get("label", |lua, this| lua.create_string(this.binding.alias()));
         fields.add_field_method_get("model_id", |lua, this| {
-            lua.create_string(this.binding.id().name())
+            this.binding
+                .deployment()
+                .map(|id| lua.create_string(id.name()))
+                .transpose()
         });
         fields.add_field_method_get("description", |lua, this| {
-            lua.create_string(this.binding.description())
+            this.binding
+                .deployment()
+                .map(|_| lua.create_string(this.binding.description()))
+                .transpose()
         });
         fields.add_field_method_get("context", |_, this| {
             Ok(this.binding.context().map(NonZeroU32::get))
@@ -146,7 +157,8 @@ impl UserData for LuaModelHandle {
             Ok(this
                 .effective()?
                 .thinking
-                .map(|mode| mode != ThinkingRequest::Disabled))
+                .map(|mode| mode != ThinkingRequest::Disabled)
+                .or(this.binding.required_thinking()))
         });
         fields.add_field_method_get("effort", |lua, this| {
             this.effective()?
@@ -306,6 +318,12 @@ impl Options {
     }
 }
 
+pub(crate) fn model_checks(lua: &Lua) -> ModelChecks {
+    lua.app_data_ref::<ModelChecks>()
+        .map(|checks| checks.clone())
+        .unwrap_or_default()
+}
+
 fn configure(
     lua: &Lua,
     function: &str,
@@ -365,9 +383,37 @@ fn configure(
             )));
         }
     }
-    binding
-        .configure(parsed.changes, parsed.reset_thinking)
-        .map_err(mlua::Error::external)
+    let checks = model_checks(lua);
+    let changes = &parsed.changes;
+    let invocation = checks
+        .decide(
+            function,
+            Some(&binding),
+            || {
+                // Even a refused spelling must match, including values the
+                // validated request serializer would reject.
+                Ok(json!({
+                    "reset_thinking": parsed.reset_thinking,
+                    "temperature": changes.temperature,
+                    "max_tokens": changes.max_tokens,
+                    "thinking": changes.thinking,
+                    "effort": changes.effort.as_ref().map(ThinkingEffort::as_str),
+                    "thinking_budget": changes.thinking_budget,
+                }))
+            },
+            || {
+                if checks.missing(&binding) {
+                    return Err(error::make_lua_runtime_error(format!(
+                        "the caller supplied no model for the {} role",
+                        binding.alias()
+                    )));
+                }
+                let selected = binding.configure(changes.clone(), parsed.reset_thinking)?;
+                Ok(selected.invocation().clone())
+            },
+        )
+        .map_err(mlua::Error::external)?;
+    Ok(binding.with_invocation(invocation))
 }
 
 /// Builds a catalog model handle from one [`ModelDescriptor`] entry.
@@ -438,7 +484,7 @@ pub(crate) fn install_models(
             })?;
             *selected = Some(binding.clone());
             if let Some(slot) = live.as_object_mut().and_then(|map| map.get_mut("model")) {
-                *slot = serde_json::Value::String(binding.id().name().to_owned());
+                *slot = serde_json::Value::from(binding.deployment().map(ModelId::name));
             }
             Ok(LuaModelHandle::from_binding(binding))
         })
@@ -455,11 +501,27 @@ pub(crate) fn install_models(
 
     let current = Arc::clone(selection);
     let current_fn = lua
-        .create_function(move |_, ()| -> mlua::Result<LuaModelHandle> {
+        .create_function(move |lua, ()| -> mlua::Result<LuaModelHandle> {
             let binding = current.lock().map_err(|_| selection_poisoned())?.clone();
-            binding
-                .map(LuaModelHandle::from_binding)
-                .ok_or_else(|| mlua::Error::external("the caller supplied no model"))
+            let binding =
+                binding.ok_or_else(|| mlua::Error::external("the caller supplied no model"))?;
+            let checks = model_checks(lua);
+            checks
+                .decide(
+                    "models.current",
+                    Some(&binding),
+                    || Ok(serde_json::Value::Null),
+                    || {
+                        if checks.missing(&binding) {
+                            return Err(error::make_lua_runtime_error(
+                                "the caller supplied no model",
+                            ));
+                        }
+                        Ok(())
+                    },
+                )
+                .map_err(mlua::Error::external)?;
+            Ok(LuaModelHandle::from_binding(binding))
         })
         .map_err(error::make_lua_error)?;
     models

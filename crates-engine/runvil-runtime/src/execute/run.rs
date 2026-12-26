@@ -571,8 +571,9 @@ impl Effect {
     /// Returns the effect's record: the same request with its live handles
     /// removed, as the JSON value that a run log stores and a replay
     /// compares. A Chat record keeps the requested settings at top level
-    /// and the resolved options under `effective`. Only a manually built
-    /// invalid effect can have a null `effective` value.
+    /// and the locally resolved options under `effective`. During playback
+    /// this can be null when the current deployment is unknown or would
+    /// reject the request.
     #[must_use]
     pub fn record(&self) -> Value {
         match self {

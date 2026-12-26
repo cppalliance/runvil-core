@@ -47,6 +47,7 @@ pub mod event;
 pub use crate::event as event_lifecycle;
 pub mod ids;
 pub mod metrics;
+pub mod model_checks;
 pub mod names;
 pub mod packs;
 pub mod seed;

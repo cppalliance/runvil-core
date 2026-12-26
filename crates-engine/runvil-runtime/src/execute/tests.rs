@@ -127,6 +127,7 @@ mod full_id_calls;
 mod happens_before;
 mod live_infer;
 mod model_and_reply;
+mod model_decisions;
 mod models_compact;
 mod models_loop;
 mod models_loop_compactors;

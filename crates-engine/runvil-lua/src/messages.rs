@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, MetaMethod, UserData, UserDataMethods, Value, Variadic,
 };
+use runvil_engine_types::model_checks::input_digest;
 use runvil_types::{Error, InferenceRoundId, Message, MessageRole, ModelDescriptor};
 use serde_json::{Map, Value as Json};
 
@@ -102,7 +103,7 @@ struct ListState {
     /// The records, in order, shared with the views read from them.
     records: Vec<Arc<MessageRecord>>,
     /// The last issued send: its round, model, and wire request.
-    last_send: Option<(InferenceRoundId, ModelDescriptor, Vec<Message>)>,
+    last_send: Option<(InferenceRoundId, Option<ModelDescriptor>, Vec<Message>)>,
     /// Attached at the first successful build and never detached.
     rendered: Option<Arc<RenderedTools>>,
     /// The section VM's flag set while `models.loop` or `models.compact` runs.
@@ -141,6 +142,16 @@ impl MessageList {
     #[must_use]
     pub(crate) fn records_shared(&self) -> Vec<Arc<MessageRecord>> {
         self.state().records.clone()
+    }
+
+    /// Identifies the actual records used for compaction, including metadata,
+    /// original assistant output, tool ids and error status lost in projection.
+    ///
+    /// # Errors
+    /// Returns a recorder failure if the records cannot be serialized.
+    pub fn input_digest(&self) -> Result<String> {
+        let state = self.state();
+        input_digest(&state.records.iter().map(Arc::as_ref).collect::<Vec<_>>())
     }
 
     /// Replaces the list's records wholesale; the last send and the frozen
@@ -357,10 +368,10 @@ impl MessageList {
     pub fn commit(
         &self,
         round: InferenceRoundId,
-        model: ModelDescriptor,
+        model: impl Into<Option<ModelDescriptor>>,
         sent: &[Message],
     ) -> Option<(InferenceRoundId, u64)> {
-        let latest = (round, model, sent.to_vec());
+        let latest = (round, model.into(), sent.to_vec());
         let previous = self.state().last_send.replace(latest);
         previous.map(|(after, _, earlier)| {
             let keep = earlier
@@ -372,13 +383,13 @@ impl MessageList {
         })
     }
 
-    /// Returns the model the last send went to; `None` before the first.
+    /// Returns the current deployment of the last send, when known.
     #[must_use]
     pub fn last_model(&self) -> Option<ModelDescriptor> {
         self.state()
             .last_send
             .as_ref()
-            .map(|(_, model, _)| model.clone())
+            .and_then(|(_, model, _)| model.clone())
     }
 
     /// The attached frozen sets, if they are attached.

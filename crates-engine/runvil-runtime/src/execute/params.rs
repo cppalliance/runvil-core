@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::{NonZero, NonZeroU32, NonZeroUsize};
+use std::sync::Arc;
 
 use runvil_engine_types::cancel::CancelHandle;
 use runvil_engine_types::packs::Prelude;
@@ -10,7 +11,7 @@ use runvil_engine_types::seed::RunSeed;
 use runvil_engine_types::tools::ToolCatalog;
 use runvil_lua::RosterEntry;
 use runvil_prompt::MAX_TOOL_ITERATIONS;
-use runvil_types::{ModelCatalog, ModelDescriptor, ModelRole, PackId, Timestamp};
+use runvil_types::{ModelCatalog, ModelDecisions, ModelDescriptor, ModelRole, PackId, Timestamp};
 use runvil_vfs::VfsRef;
 
 /// The inputs for one run of a prompt.
@@ -49,6 +50,7 @@ pub struct RunParams {
     /// The caller's role map, which fills the run's five roles; set by
     /// `with_models`.
     pub(super) models: BTreeMap<ModelRole, ModelDescriptor>,
+    pub(super) model_decisions: Option<Arc<dyn ModelDecisions>>,
     /// The caller's model catalog exposed to `models.available`; set by
     /// `with_catalog`.
     pub(super) catalog: ModelCatalog,
@@ -84,6 +86,7 @@ impl RunParams {
             limits: RunLimits::default(),
             vfs: VfsRef::default(),
             models: BTreeMap::new(),
+            model_decisions: None,
             catalog: ModelCatalog::empty(),
             tools: ToolCatalog::default(),
             packs: None,
@@ -230,19 +233,29 @@ impl RunParams {
     /// rounds that role makes in the sections of the prompt that declares
     /// it.
     ///
-    /// The run's first step checks the `min_context` and `thinking`
+    /// A fresh run's first step checks the `min_context` and `thinking`
     /// requirements of each role that the prompt, or a prompt it links,
     /// declares against the info of the model that fills the role, and
     /// fails the run naming each one that falls short, with the required
     /// and actual values.
     ///
-    /// An empty `models`, the default, means the caller has no model: the
-    /// roles stay empty, nothing is checked, and a model round at run time
-    /// fails. A non-empty `models` with no `default` entry leaves the roles
-    /// empty and fails the run's first step.
+    /// On a fresh run an empty `models` skips these checks and model rounds
+    /// fail at run time. A nonempty map must include `default`. During
+    /// playback, [`Self::with_model_decisions`] allows a partial or empty
+    /// map; an unresolved role keeps its requirements for live dispatch.
     #[must_use]
     pub fn with_models(mut self, models: BTreeMap<ModelRole, ModelDescriptor>) -> RunParams {
         self.models = models;
+        self
+    }
+
+    /// Records or replays each task's model-dependent checks before dispatch.
+    /// During playback the current catalog remains visible to Lua, but role
+    /// requirements are checked when the caller binds new work. The caller
+    /// must rebind resumed requests before sending them to a deployment.
+    #[must_use]
+    pub fn with_model_decisions(mut self, decisions: Arc<dyn ModelDecisions>) -> RunParams {
+        self.model_decisions = Some(decisions);
         self
     }
 
