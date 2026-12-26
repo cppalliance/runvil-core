@@ -136,11 +136,13 @@ The cap is 8 because that is more depth than the owner expects a prompt to need 
 
 ## 5. Determinism
 
-### The same seed, start time, and answers produce the same run
+### Replay matches decisions and answers in each task's order
 
 For a fresh run the Harness draws a seed and reads the clock. Replay restores the saved seed and logical start in `RunParams`. Given the same program and inputs, the Engine also needs answers, messages and tool file requests delivered in the same order at the same steps. With the cancel flag clear, these inputs determine which task `tasks.join_any` returns, whether a timed wait expires and where a message lands in a task's work.
 
-The [Harness](harness-and-host.md) matches requests by task and sequence number. Two tasks can issue the same request and receive different answers. Replay delivers each answer to its own task in recorded order, even when the second request finished first.
+The [Harness](harness-and-host.md) matches requests by task and sequence number. Two tasks can issue the same request and receive different answers. Replay delivers each answer to its own task in recorded order, even when the second request finished first. If the cutoff includes only one answer, only the unanswered arm needs a live model.
+
+Each task also replays its model choices, refusals and compaction checks before issuing the corresponding requests. An explicit `models.available()` read is a current input. If a changed catalog leads the task to issue a different request, replay stops before live work.
 
 Because of this rule, replay is a job for the Harness: the Engine is deterministic, so the Harness can match a recorded run exactly. The rule covers Lua's table walks too. The Engine's `pairs` and `next` walk a table in sorted order, and refuse a table with a key that only its memory address could place, where the order of stock Lua's walk depends on a hash seed and on such addresses.
 The length of a table with a gap in its list is outside the rule: `#t` of such a table can differ between two such runs, and so can what `table.insert`, `table.remove`, `table.concat`, `table.unpack`, and `table.sort` do with it ([The prompt language](prompt-language.md)).

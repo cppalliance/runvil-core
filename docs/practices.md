@@ -88,4 +88,6 @@ runvil digest.md --input-file input.json --stop-after Summarize
 runvil replay 1 --until-before Format
 ```
 
-The journal restores the saved catalog and roles on resume or when replaying a recorded prefix. Recorded rounds use their saved answers. Compare requested and effective settings in the round details to see how relative effort resolved. Live continuation needs a compatible deployment. Fork at record zero to pick up changed capabilities.
+The revised `Format` section can reuse the saved summaries offline. If you add a model call there, it uses the current assignment for its role. Check the new provider before continuing: a new request can send it earlier conversation content. Inspect the answer for the provider, requested model and any name the service reported.
+
+Replay checks the recorded choices and requests. Changing a worker's prompt or requested effort can stop replay before `Format`. An explicit `models.available()` check sees today's local list, which can be empty. Forking at record zero runs every action again, including writes.

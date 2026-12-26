@@ -1,5 +1,5 @@
 //! Capture the parsed program before the recorder opens a row. The Harness
-//! supplies the effective catalog and prepared Packs before the first step.
+//! supplies the prepared Packs before the first step.
 //! For a private memory volume, rebuild successful tool changes in isolation.
 //! The driver still supplies the recorded file receipts during replay.
 //! `config.vfs` identifies a fresh default (`memory`) or caller-owned files
@@ -12,17 +12,18 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{MutexGuard, PoisonError};
 
 use runvil::effect::{EffectAnswer, VfsReceipt};
-use runvil::harness::{RecordKind, RunId, RunModels, make_recorder_error};
+use runvil::harness::{RecordKind, RunId, make_recorder_error};
 use runvil::vfs::{Origin, VfsRef};
 use runvil::{Prompt, RunControl, RunSetup};
-use runvil_types::{Error, ModelId, ModelRole, Timestamp};
+use runvil_types::{Error, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Session, Shared};
 use crate::db::Stored;
 use crate::error::JournalError;
-use crate::history_codec::{self, decode_models, encode_models};
+use crate::history_codec;
+use crate::journal::valid_prepared_setup;
 use crate::vfs;
 
 impl Session {
@@ -47,16 +48,16 @@ impl Session {
         Ok(())
     }
 
-    /// Returns the saved role assignments and ordered catalog for preflight.
-    /// `Some` permits deferred setup, even before the first record.
-    /// A fresh run, a fork at record zero or a resume interrupted before
-    /// the snapshot was saved needs discovery with a ready broker.
+    /// Whether this session has a prepared setup for replay. A resume can
+    /// be ready even before the first record. A fresh run, a fork at zero
+    /// or a resume interrupted before Pack preparation starts unprepared.
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if the history needs a missing or invalid snapshot.
-    pub fn recorded_models(&self) -> Result<Option<RunModels>, Error> {
-        self.shared.saved_models()
+    /// Returns [`Error`] for an invalid setup or when records or stop notes
+    /// require a missing setup.
+    pub fn replay_ready(&self) -> Result<bool, Error> {
+        Ok(self.shared.prepared_manifest()?.is_some())
     }
 
     /// Number of records selected for replay, independent of driver progress.
@@ -75,7 +76,7 @@ impl Shared {
         self.replayed_prefix_len() != 0 || !self.stops.is_empty()
     }
 
-    pub(super) fn restores_config(&self) -> bool {
+    fn restores_config(&self) -> bool {
         // A resume can have saved settings even before its first record.
         // A fork at record zero starts with fresh choices.
         self.resume_stamp.is_some() || self.has_prefix()
@@ -122,20 +123,21 @@ impl Shared {
         let fork = self.is_fork();
         let copy_pending = fork && self.has_prefix();
         let mut raw = self.startup_manifest();
-        let restore = self.restores_config();
-        if restore {
-            let models = previous_models(&raw, self.has_prefix())?;
+        let prepared = if self.restores_config() {
+            let ready = previous_ready(&raw, self.has_prefix())?;
             if !fork && (raw["entry"] != prompt.file() || raw["sources"] != sources) {
                 return Err(make_recorder_error(
                     "resume requires the recorded prompt graph; fork to edit a prompt",
                 ));
             }
-            restore_config(setup, &raw["config"], models.as_ref())?;
-        }
+            restore_config(setup, &raw["config"])?;
+            ready
+        } else {
+            false
+        };
 
-        // A fork needs the parent's expected models and Packs for validation,
+        // A fork needs the parent's expected Packs for validation,
         // but becomes ready only after its own Packs pass preparation.
-        let prepared = restore && raw["ready"] == true;
         let mut next = json!({
             "version": 1,
             "entry": prompt.file(),
@@ -143,7 +145,6 @@ impl Shared {
             "copy_pending": copy_pending,
             "config": config(setup),
             "agent": null,
-            "models": null,
             "packs": null,
         });
         next["sources"] = sources;
@@ -156,62 +157,37 @@ impl Shared {
             }
         }
         if prepared {
-            next["models"] = raw["models"].take();
             next["packs"] = raw["packs"].take();
         }
         *raw = next;
         Ok(())
     }
 
-    pub(super) fn saved_packs(&self) -> Result<Option<Value>, Error> {
-        if self.saved_models()?.is_none() {
+    fn prepared_manifest(&self) -> Result<Option<MutexGuard<'_, Value>>, Error> {
+        let started = self.state().control.is_some();
+        if !started && !self.restores_config() {
             return Ok(None);
         }
         let raw = self.startup_manifest();
-        if !raw["packs"].is_object() {
-            return Err(incomplete());
+        // Only the active fork can use the parent's validated Packs while
+        // its own copy is pending. A saved incomplete copy is unusable.
+        if started && self.is_fork() && raw["copy_pending"] == true {
+            return Ok(Some(raw));
         }
-        Ok(Some(raw["packs"].clone()))
+        Ok(previous_ready(&raw, self.has_prefix())?.then_some(raw))
     }
 
-    pub(super) fn saved_models(&self) -> Result<Option<RunModels>, Error> {
-        let started = self.state().control.is_some();
-        let raw = self.startup_manifest();
-        if !started {
-            return if self.restores_config() {
-                previous_models(&raw, self.has_prefix())
-            } else {
-                Ok(None)
-            };
-        }
-        if raw["ready"] == true || (self.is_fork() && raw["copy_pending"] == true) {
-            return decode_models(&raw["models"]).map(Some);
-        }
-        if self.has_prefix() {
-            return Err(incomplete());
-        }
-        Ok(None)
+    pub(super) fn saved_packs(&self) -> Result<Option<Value>, Error> {
+        Ok(self.prepared_manifest()?.map(|raw| raw["packs"].clone()))
     }
 
-    pub(super) async fn prepare_program(
-        &self,
-        run: RunId,
-        models: &RunModels,
-        packs: Value,
-    ) -> Result<(), Error> {
-        let models = encode_models(models)?;
+    pub(super) async fn prepare_program(&self, run: RunId, packs: Value) -> Result<(), Error> {
         let mut raw = self.startup_manifest().clone();
-        if raw["ready"] == true || raw["copy_pending"] == true {
-            if raw["models"] != models {
-                return Err(make_recorder_error("recorded models or roles changed"));
-            }
-            if raw["packs"] != packs {
-                return Err(make_recorder_error(
-                    "prepared Plugins or Packs differ from the recorded run",
-                ));
-            }
+        if (raw["ready"] == true || raw["copy_pending"] == true) && raw["packs"] != packs {
+            return Err(make_recorder_error(
+                "prepared Plugins or Packs differ from the recorded run",
+            ));
         }
-        raw["models"] = models;
         raw["packs"] = packs;
         raw["ready"] = Value::Bool(true);
         self.db
@@ -307,32 +283,21 @@ fn incomplete() -> Error {
     make_recorder_error("incomplete or incompatible journal startup manifest")
 }
 
-fn previous_models(raw: &Value, required: bool) -> Result<Option<RunModels>, Error> {
+fn previous_ready(raw: &Value, required: bool) -> Result<bool, Error> {
     if raw["version"] != 1 || raw["copy_pending"] != false {
         return Err(incomplete());
     }
     match raw["ready"].as_bool() {
-        Some(true) if raw["packs"].is_object() => decode_models(&raw["models"]).map(Some),
-        Some(false) if !required => Ok(None),
+        Some(true) if valid_prepared_setup(raw) => Ok(true),
+        Some(false) if !required => Ok(false),
         _ => Err(incomplete()),
     }
 }
 
-fn identity(id: &ModelId) -> Value {
-    json!({"server": id.server(), "name": id.name()})
-}
-
 fn config(setup: &RunSetup) -> Value {
-    let roles: Value = setup
-        .role_models
-        .iter()
-        .map(|(role, id)| (role.as_str().to_owned(), identity(id)))
-        .collect();
     let limits = setup.limits;
     json!({
         "journal_version": env!("CARGO_PKG_VERSION"),
-        "selected_model": setup.selected_model.as_ref().map(identity),
-        "role_models": roles,
         "limits": {
             "max_tool_iterations": limits.max_tool_iterations,
             "tool_iterations_ceiling": limits.tool_iterations_ceiling,
@@ -363,30 +328,8 @@ struct Settings {
     has_user: bool,
 }
 
-fn restore_config(
-    setup: &mut RunSetup,
-    config: &Value,
-    models: Option<&RunModels>,
-) -> Result<(), Error> {
+fn restore_config(setup: &mut RunSetup, config: &Value) -> Result<(), Error> {
     let saved = Settings::deserialize(config).map_err(|_| incomplete())?;
-    let selection = history_codec::decode_selection(config)?;
-    let effective = history_codec::checked_roles(&selection, models).ok_or_else(|| {
-        make_recorder_error("recorded role assignments disagree with the startup configuration")
-    })?;
-    if setup.selected_model.as_ref().is_some_and(|id| {
-        Some(id) != selection.selected_model.as_ref()
-            && Some(id) != effective.get(&ModelRole::Default)
-    }) || setup
-        .role_models
-        .iter()
-        .any(|(role, id)| effective.get(role) != Some(id))
-    {
-        return Err(make_recorder_error(
-            "model or role override conflicts with the recorded run",
-        ));
-    }
-    setup.selected_model = selection.selected_model;
-    setup.role_models = selection.role_models;
     setup.limits.max_tool_iterations = saved.limits.max_tool_iterations;
     setup.limits.tool_iterations_ceiling = saved.limits.tool_iterations_ceiling;
     setup.limits.max_concurrency = saved.limits.max_concurrency;
@@ -412,8 +355,7 @@ mod tests {
     use runvil::vfs::{VfsError, VfsOp, VfsOutcome};
     use runvil::{Harness, Host, RunSeed};
     use runvil_types::{
-        BoxFuture, ModelCatalog, ModelDescriptor, OfflineBroker, PackId, ToolDescriptor, ToolId,
-        ToolOutput,
+        BoxFuture, ModelId, ModelRole, OfflineBroker, PackId, ToolDescriptor, ToolId, ToolOutput,
     };
 
     use super::*;
@@ -668,55 +610,34 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
     }
 
     #[test]
-    fn restores_limits_and_checks_roles_against_the_ordered_catalog() {
-        let model =
-            |server| ModelDescriptor::new(ModelId::new(server, "same").unwrap(), "", None, None);
-        let first = model("a");
-        let other = model("b");
-        let models = (
-            BTreeMap::from([
-                (ModelRole::Default, first.clone()),
-                (ModelRole::Strong, other.clone()),
-            ]),
-            ModelCatalog::new([first.clone(), other.clone()]).unwrap(),
-        );
+    fn restores_limits_and_user_access_but_keeps_current_model_choices() {
+        let old = ModelId::new("old", "shared").unwrap();
         let mut original = setup()
             .has_user(true)
             .max_tool_calls_in_flight(NonZeroUsize::MIN)
-            .role_models(BTreeMap::from([(ModelRole::Strong, other.id.clone())]));
+            .selected_model(old.clone())
+            .role_models(BTreeMap::from([(ModelRole::Strong, old)]));
         original.limits.max_concurrency = NonZeroUsize::MIN;
         original.limits.tool_iterations_ceiling = NonZeroU32::MIN;
-        let mut saved = config(&original);
-        let mut restored = setup().selected_model(first.id.clone());
-        restore_config(&mut restored, &saved, Some(&models)).unwrap();
+        let saved = config(&original);
+        assert!(saved.get("selected_model").is_none());
+        assert!(saved.get("role_models").is_none());
+
+        let mut legacy = saved.clone();
+        legacy["selected_model"] = json!({"server": "old", "name": "shared"});
+        legacy["role_models"] = json!({"strong": {"server": "old", "name": ""}});
+        let current = ModelId::new("current", "shared").unwrap();
+        let roles = BTreeMap::from([(ModelRole::Strong, current.clone())]);
+        let mut restored = setup()
+            .selected_model(current.clone())
+            .role_models(roles.clone());
+        restore_config(&mut restored, &legacy).unwrap();
         assert_eq!(config(&restored), saved);
+        assert_eq!(restored.selected_model, Some(current));
+        assert_eq!(restored.role_models, roles);
 
-        let mut conflicting = setup().selected_model(other.id);
-        assert!(restore_config(&mut conflicting, &saved, Some(&models)).is_err());
-        let mut wrong_role = setup().role_models(BTreeMap::from([(ModelRole::Strong, first.id)]));
-        assert!(restore_config(&mut wrong_role, &saved, Some(&models)).is_err());
-        let reordered = (
-            models.0.clone(),
-            ModelCatalog::new([model("b"), model("a")]).unwrap(),
-        );
-        assert!(restore_config(&mut setup(), &saved, Some(&reordered)).is_err());
-        saved["limits"]["lua_memory_bytes"] = json!(0);
-        assert!(restore_config(&mut setup(), &saved, Some(&models)).is_err());
-    }
-
-    #[test]
-    fn invalid_selection_preserves_the_model_identity_error() {
-        let invalid = json!({"server": "local", "name": ""});
-        for (selected, roles) in [
-            (invalid.clone(), json!({})),
-            (Value::Null, json!({"strong": invalid})),
-        ] {
-            let mut saved = config(&setup());
-            saved["selected_model"] = selected;
-            saved["role_models"] = roles;
-            let error = restore_config(&mut setup(), &saved, None).unwrap_err();
-            assert!(error.message.contains("invalid model id: name"), "{error}");
-        }
+        legacy["limits"]["lua_memory_bytes"] = json!(0);
+        assert!(restore_config(&mut setup(), &legacy).is_err());
     }
 
     const ENTRY: &str = "\u{feff}---\r\nname: main\r\ndescription: Main\r\nrunvil: 0\r\nprompts: [leaf]\r\n---\r\n\r\n## Only\r\n\r\nDone.  \r\n";
@@ -740,6 +661,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             model: None,
         };
         let session = journal.start(launch.clone());
+        assert!(!session.replay_ready().unwrap());
         let (host, prompt) = program(LEAF);
         let control = Harness::new(Arc::clone(&host), Arc::clone(&prompt), setup()).control();
         let shared = &session.shared;
@@ -751,6 +673,7 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         );
         let initial = shared.startup_manifest().clone();
         assert_eq!(initial["ready"], false);
+        assert!(initial.get("models").is_none());
         let start = Timestamp::from_unix_millis(42);
         let seed = RunSeed::from_bytes([7; 32]);
         let id = shared
@@ -761,16 +684,22 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             .unwrap();
         let run = RunId::from_raw(id);
         shared.begin(run).unwrap();
-        let empty = (BTreeMap::new(), ModelCatalog::empty());
+        let interrupted = journal.resume(run).await.unwrap();
+        assert!(!interrupted.replay_ready().unwrap());
+        assert!(interrupted.shared.saved_packs().unwrap().is_none());
         let packs = json!({"plugins": [], "preludes": [], "tools": [], "roster": []});
-        shared
-            .prepare_program(run, &empty, packs.clone())
-            .await
-            .unwrap();
-        let prepared = journal.manifest(run).await.unwrap().unwrap();
+        shared.prepare_program(run, packs.clone()).await.unwrap();
+        let mut prepared = journal.manifest(run).await.unwrap().unwrap();
         assert_eq!(prepared["ready"], true);
+        assert!(prepared.get("models").is_none());
+        prepared["models"] = json!({"catalog": "obsolete"});
+        prepared["config"]["role_models"] = json!(false);
+        prepared["config"]["selected_model"] = json!({"name": ""});
+        shared.db.lock().await.set_manifest(id, &prepared).unwrap();
 
         let resume = journal.resume(run).await.unwrap();
+        assert!(resume.replay_ready().unwrap());
+        assert_eq!(resume.shared.saved_packs().unwrap().as_ref(), Some(&packs));
         let (edited_host, edited) = program(&format!("{LEAF}\n"));
         let control = Harness::new(edited_host, Arc::clone(&edited), setup()).control();
         assert!(
@@ -789,22 +718,20 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
             .unwrap();
         assert_eq!(restored, Some(start));
         assert_eq!(options.seed, Some(seed));
+        let captured = resume.shared.startup_manifest().clone();
+        assert!(captured.get("models").is_none());
+        assert!(captured["config"].get("role_models").is_none());
+        assert!(captured["config"].get("selected_model").is_none());
         resume.shared.begin(run).unwrap();
         let mut changed = packs;
         changed["tools"] = json!([{"name":"extra"}]);
-        assert!(
-            resume
-                .shared
-                .prepare_program(run, &empty, changed)
-                .await
-                .is_err()
-        );
+        assert!(resume.shared.prepare_program(run, changed).await.is_err());
         assert!(!resume.shared.progress.borrow().armed);
         assert_eq!(journal.manifest(run).await.unwrap().unwrap(), prepared);
     }
 
     #[tokio::test]
-    async fn edited_forks_capture_their_own_sources_and_zero_cuts_can_reselect() {
+    async fn edited_forks_capture_their_own_sources_and_only_prefixes_reuse_packs() {
         let journal = Journal::open(Path::new(":memory:")).await.unwrap();
         let launch = Launch {
             prompt: "display.md".to_owned(),
@@ -840,16 +767,15 @@ return tools.call('files/check', { save = false }) .. ':' .. store.read('saved')
         let (host, prompt) = program(&edited);
         let zero = journal.fork(run, ForkPoint::Record(0), None).await.unwrap();
         assert_eq!(zero.replayed_prefix_len(), 0);
-        assert!(zero.recorded_models().unwrap().is_none());
+        assert!(!zero.replay_ready().unwrap());
+        assert!(zero.shared.saved_packs().unwrap().is_none());
         let child = journal
             .fork(run, ForkPoint::PauseOrEnd, None)
             .await
             .unwrap();
         assert!(child.replayed_prefix_len() > 0);
-        assert_eq!(
-            child.recorded_models().unwrap(),
-            Some((BTreeMap::new(), ModelCatalog::empty()))
-        );
+        assert!(child.replay_ready().unwrap());
+        assert_eq!(child.shared.saved_packs().unwrap().unwrap(), raw["packs"]);
         let options = child.setup(Arc::new(OfflineBroker), Arc::new(Clock));
         let replay = Harness::new(host, prompt, options).run().await.unwrap();
         replay.result.unwrap();

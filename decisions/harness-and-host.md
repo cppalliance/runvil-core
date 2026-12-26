@@ -106,17 +106,21 @@ The Harness calls `prepare_render` before each live render with only the Packs o
 
 The default of `args` is `{}`, which is what a caller sends when it leaves every argument out. A Host that leaves the field alone therefore starts a valid run of every prompt whose arguments are all optional.
 
-A Host that runs prompts without a model passes `Arc::new(OfflineBroker)`. When history supplies the catalog and roles, `RunSetup::restored` accepts either a ready broker or deferred services. The timer remains available because a run can reach live work after replay.
+A Host that runs prompts without a model passes `Arc::new(OfflineBroker)`. For a run with history, `RunSetup::restored` takes either a ready broker or deferred services. Deferring requires a prepared startup. The timer remains available because a run can reach live work after replay.
 
 ### A journal session uses the ordinary Harness
 
-Pass the same broker and timer handles to `session.setup(broker.clone(), timer)` and give the returned setup to `Harness::new` with the Host and parsed prompt. The session supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use.
+With a ready broker the Host uses the same calls to start, resume or fork:
 
-A fresh run or a fork at record zero takes the broker's choices. Use `RunSetup::selected_model` for an explicit model ID. `Launch.model` is a display label. The journal saves the exact model identities and role bindings separately for replay.
+```rust
+let setup = session.setup(broker.clone(), timer);
+let report = Harness::new(host, prompt, setup).run().await?;
+let text = report.result?;
+```
 
-On resume or a fork with a recorded prefix, `Session::setup` skips `model_selection()` and leaves both selection fields empty so the journal can distinguish the Host's explicit overrides from the current broker's defaults. At startup the journal rejects conflicting overrides and restores the saved choices. A resume uses the saved configuration even when the only recorded action was a stop before the first step.
+The session supplies the recorder, history, arguments, seed and stop notes for this execution. `Harness::run` binds control to the history before recording starts. The application takes `harness.control()` only for its own use. The current broker supplies the model choices for new work, subject to `RunSetup::selected_model` and `RunSetup::role_models`. `Launch.model` is a display label.
 
-`session.setup_deferred(services, timer)?` requires `session.recorded_models()?` to return `Some`. It restores the saved catalog and roles and postpones broker lookup until a model round runs live. The services also prepare tools and renders unless the Host overrides those hooks. The journal saves the catalog before the first record, so a resume at record zero can have a snapshot. When interrupted before that save, the run keeps its requested choices but needs a ready broker for discovery, as do fresh runs and forks at record zero.
+When `session.replay_ready()?` is true, the Host can use `session.setup_deferred(services, timer)?` instead. Readiness depends on saved startup settings and prepared Packs. A resume can be ready even if the only action was a stop before the first record. A fresh run, a fork at record zero or a resume interrupted before preparation needs a ready broker for discovery. Missing setup for recorded work or stops, or an incomplete prefix copy, fails replay.
 
 `Journal::open_read_only` lets a caller inspect a recording without executing the prompt or loading Plugins. For execution, the Host supplies the same trusted Plugins. Startup checks the prepared Packs and tool catalog, then the Engine runs the prompt with fresh Lua state. Plugin identities describe the installation. They neither authorize loading a library nor reconstruct a Pack's private state.
 
@@ -170,6 +174,8 @@ The run's first step checks the run's requirements. For a shortfall, such as a P
 
 The Harness records the typed request before dispatch and the answer before resuming the Engine. A journal matches the task and its sequence number, request kind and contents, and maps the recorded effect id to the current one. Identical calls can finish out of order. Each receives its own answer at the recorded position, including failures and `Dropped`.
 
+Before a request exists, the Engine can reject a model choice or decide to compact. The journal matches these decisions in each task's order and returns the saved outcomes. For a model request it checks the role when present, its requirements, requested options, messages and tools. A change from `highest` to `high` changes the request even if both select the same level. Deployment labels and locally resolved settings are informational. Tool arguments, including fields named `model` or `provider`, still have to match, as do the reply's ordered output, signatures and stop reason.
+
 Recorded model rounds, Pack renders, tool calls and timers skip their performers. For a tool that requested files, the Harness reports the recorded requests through `Run::request_file` while the tool is pending, answers each child with its recorded receipt, error or drop, then supplies the tool result. Lua store operations run again so later Lua sees their effects.
 
 The first mismatch stops replay. A resume stays open and a started fork fails. Only after the selected records and applicable stops match can the Harness dispatch new work, including a model request left unanswered at the cutoff.
@@ -190,7 +196,7 @@ A tool call asks through the files of its context ([Tools and Packs](tools-and-p
 
 With a recorder that answers at once, the loop goes from one file request to the next in one stretch, inside a single poll by the executor that polls the run. So after a bounded number of file requests it returns to that executor once, before it reports the next request. Which task the executor polls next is the executor's choice, so the return is one more chance for the Host's other tasks, one that stops or cancels the run among them, and the executor may still poll the run again first. An executor that takes its tasks in turn runs them then, so a tool call that keeps asking for files shares the thread with them. A file operation is one blocking call, so the loop returns only between operations, however long a backend takes.
 
-The loop performs the operation itself because file operations are synchronous by design, so the outcome is ready when the call returns. The owner's reason: "all file I/O synchronizes the, the harness, and that's in line with our design. Our whole design of Runvil is a single-threaded. It's cooperative asynchrony." A store is memory. The owner's rule: "Every prompt starts with a, a memory store that's completely empty. And that's the only type of store there is. And it doesn't map to any file system path in the virtual file system." With the store closed to the outside, a run's result depends only on its prompt, its arguments, and its answers.
+The loop performs the operation itself because file operations are synchronous by design, so the outcome is ready when the call returns. The owner's reason: "all file I/O synchronizes the, the harness, and that's in line with our design. Our whole design of Runvil is a single-threaded. It's cooperative asynchrony." A store is memory. The owner's rule: "Every prompt starts with a, a memory store that's completely empty. And that's the only type of store there is. And it doesn't map to any file system path in the virtual file system." Replay rebuilds that store by running the prompt's file operations again.
 
 ### The loop answers `Dropped` for a performer that panics
 
@@ -224,21 +230,23 @@ When the main chain, the run's root task, waits on its inbox of sent messages, `
 
 The Host chooses the endpoint, credentials and request limits when configuring the client. Sharing the client keeps its pacing across runs while each run uses its own callback and `RunControl`. [Model calls and conversations](models-and-conversations.md) covers the request a round sends.
 
-### The Harness resolves the run's role map and catalog once before starting
+### Fresh runs discover models before startup, and replay exposes the current local catalog
 
-When the journal has yet to save a catalog or the run starts fresh, the Harness awaits `models()` until the broker answers or the Host cancels. It resolves `RunSetup.role_models` by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
+For ordinary startup the Harness awaits `models()` until the broker answers or the Host cancels. It resolves `RunSetup.role_models` by exact `ModelId`. If the map omits `default`, the Harness uses `RunSetup.selected_model`, or the first listed model when the Host left the selection open. An ID that fails lookup ends the run with `RequirementsUnmet` and reason `model_absent`. The Engine receives both the role map and `ModelCatalog`.
 
-On restoration the Harness uses the saved catalog and role map instead of calling `models()`. It delivers recorded answers in order. Recorded rounds, stopped rounds and replay mismatches skip broker lookup and inference, so a fully recorded run can replay without model credentials.
+With prepared history the Harness supplies Lua with current information from `InferenceBroker::local_catalog()` and the setup's selections, or `LiveServices::local_models()` for deferred services. Both hooks read from memory and default to an empty catalog. A role can still replay without a deployment. A prompt that explicitly checks `models.available()` sees today's list, so an assertion about yesterday's list can fail.
 
-### A deferred broker resolves only for a live round
+### The first live render or model round resolves the current broker
 
-Once history permits live work and binds the round's exact `ModelId`, the Harness awaits `LiveServices::resolve_broker` for that ID. The Host checks the deployment, resolves credentials and returns the `Arc<dyn InferenceBroker>` that will answer this request. Concurrent rounds can share initialization without depending on which request runs first.
+After the prefix and its stops match, the Harness uses the ready broker or awaits `LiveServices::resolve_broker()` for the current `Arc<dyn InferenceBroker>`. Live renders and rounds share the lookup and the broker's `models()` result. Recorded and stopped rounds skip both lookup and inference, so a fully recorded run can replay offline.
 
-Lookup and inference belong to the same cancelable round. The Harness checks cancellation again when lookup returns. Even if the resolver cancels and returns a broker in the same poll, the Harness answers `Dropped` and skips inference. Otherwise a failed lookup answers the round with the error. A ready broker bypasses lookup.
+Each live request binds just the role it needs. If `fast` now selects a different model, that model answers the next `fast` request, including one left unanswered at the cutoff. A catalog handle keeps the exact ID Lua selected from today's list. The Harness checks the role's requirements and requested options against the current deployment. A loop request must fit its current input allowance as issued. A new request can send earlier conversation content to the current provider. The direct client rejects incompatible private or signed history before sending.
+
+Lookup and inference belong to the same cancelable round. The Harness checks cancellation again when lookup returns. Even if the resolver cancels and returns a broker in the same poll, the Harness answers `Dropped` and skips inference. Otherwise a failed lookup answers the round with the error.
 
 ### `OfflineBroker` is the stock broker of a Host that runs prompts without a model
 
-`runvil_types::OfflineBroker` returns an empty catalog from `models()` and fails every `infer` call with the code `Unavailable`. The Harness passes the Engine an empty role map by default. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). A run that selects any `ModelId` ends with `RequirementsUnmet`, because the list lacks the selection.
+`runvil_types::OfflineBroker` returns an empty catalog from `models()` and fails every `infer` call with the code `Unavailable`. On a fresh run the Harness passes the Engine an empty role map by default. A prompt that asks no model runs to its end. A `models.infer` or a `models.loop` raises an error of kind `model_required` before a round reaches the broker ([Model calls and conversations](models-and-conversations.md)). An explicit model ID fails fresh discovery with `RequirementsUnmet`. On replay the Harness can supply every recorded answer offline. Only new work that needs a deployment requires one.
 
 The Harness exports the broker because Hosts run prompts without a model: a tool that runs a prompt whose Lua does all the work, and a Host waiting for the user to configure a provider. Each would otherwise write the same broker and import the chat vocabulary of a round to do it. The Host still passes the broker to `RunSetup::new`, so a run without a model is a choice that the Host's code states.
 
@@ -315,6 +323,8 @@ The loop writes a step's events before it starts the step's effects, each effect
 
 The journal saves typed detail with each corresponding compact record. A `Chat` request keeps the binding, options and actual tool definitions alongside the message delta. A tool file answer keeps the observed result alongside the Engine's receipt, which may be only a byte count. The enclosing `ToolCall` has its own answer ([The Engine](engine.md)).
 
+For a dispatched model call, the answer's `attribution` gives the configured `provider` (or server ID), `requested_model`, optional `reported_model` and status `answered`, `failed` or `dropped`. A request alone identifies neither a dispatch nor a reply. A fork preserves the attribution of copied answers. If it copies only the request, the new answer identifies the actual attempt, which can use a different provider.
+
 The loop records a withdrawn effect because each `Chat` record names an earlier round by id, in its `after` field. With every effect recorded, the `Chat` records of one message list, in record order, are exactly its sends, and every `after` names a recorded round.
 
 ### Events are values that `Run::step` returns, and dropping them leaves the run unchanged
@@ -331,7 +341,7 @@ A second event kind for `models.infer` replies would duplicate the reply payload
 
 ### `RunMeta` identifies the logical start
 
-`begin_run` receives `seed` and `started_at` and returns a `RunId` for later records. Each journaled fork has its own wall times and the parent's logical start. The journal saves the actual parsed sources when the row opens and marks setup ready after validating the models and prepared Packs, before the first Engine step. This distinguishes an interrupted startup from an intentionally empty catalog.
+`begin_run` receives `seed` and `started_at` and returns a `RunId` for later records. Each journaled fork has its own wall times and the parent's logical start. The journal saves the actual parsed sources when the row opens and marks setup ready after Pack preparation, before the first Engine step. Replay restores limits and user access. The current setup determines model selection, role assignments and the catalog.
 
 ### Recorded JSON reads back as the identical value
 

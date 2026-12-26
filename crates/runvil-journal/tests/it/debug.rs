@@ -845,7 +845,7 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
         .unwrap();
     let out2 = report2.result.unwrap();
     assert_ne!(report2.run_id, report1.run_id);
-    assert_eq!(broker2.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(broker2.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(calls2.load(Ordering::SeqCst), 1);
     assert_eq!(out2, "reply-1:s1|reply-2:s2:reply-1:s1|reply-1:EDITED-s3");
 
@@ -870,7 +870,8 @@ return from_s1 .. '|' .. from_s2 .. '|' .. r3
         child_manifest["sources"],
         json!({"pipe.md": edited_pipeline})
     );
-    assert_eq!(child_manifest["models"], parent_manifest["models"]);
+    assert_eq!(child_manifest["packs"], parent_manifest["packs"]);
+    assert!(child_manifest.get("models").is_none());
     let run2_records = journal.records(report2.run_id).await.unwrap();
     let cut = session2.replayed_prefix_len();
     assert_eq!(run2_records[..cut], run1_records[..cut]);
@@ -928,19 +929,20 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
         manifest["sources"],
         json!({"parent.md": entry, "draft.md": draft, "unused.md": unused})
     );
-    assert_eq!(manifest["models"]["roles"]["default"]["name"], MODEL);
-    assert_eq!(manifest["models"]["roles"]["strong"]["name"], OTHER_MODEL);
+    assert!(manifest.get("models").is_none());
+    assert!(manifest["config"].get("role_models").is_none());
     let trace = journal.stored_records(id).await.unwrap();
     let bindings = trace
         .iter()
-        .filter_map(|r| {
-            r.answer
-                .as_ref()?
-                .pointer("/Chat/binding/id/name")?
-                .as_str()
+        .filter_map(|r| r.answer.as_ref()?.pointer("/Chat/binding"))
+        .map(|binding| {
+            (
+                binding["alias"].as_str().unwrap(),
+                binding["id"]["name"].as_str().unwrap(),
+            )
         })
         .collect::<Vec<_>>();
-    assert_eq!(bindings, [OTHER_MODEL, MODEL]);
+    assert_eq!(bindings, [("strong", OTHER_MODEL), ("default", MODEL)]);
     assert!(!session.checkpoint_pending());
     std::fs::copy(&path, &copy).unwrap();
     drop(session);
@@ -974,7 +976,7 @@ async fn a_standalone_copy_replays_linked_sources_and_a_pure_lua_edit_reaches_th
     let setup = fork.setup(broker.clone(), Arc::new(FixedTimer));
     let report = Harness::new(edited, prompt, setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "reply-1:publish:B:reply-1:draft");
-    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(copied.manifest(id).await.unwrap().unwrap(), manifest);
     assert_eq!(

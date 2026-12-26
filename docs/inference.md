@@ -30,6 +30,8 @@ async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
 
 `visible_text()` joins text and refusals in order. `reasoning_content()` reports reasoning separately. Read `stop_reason()` to distinguish a normal answer from a length limit and `usage()` for final token counts. Keep `output()` intact when saving the turn.
 
+`reply.model()` is the local label, normally the requested model name. `reply.reported_model.as_deref()` gives the nonblank name the service reported, if any. `with_model` changes only the label. The reported name is diagnostic and ordinary reply serialization omits it. The journal saves it separately with the answer.
+
 ## Choose reasoning for one request
 
 `Model::infer` validates and serializes the request synchronously before asynchronous I/O begins, and checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
@@ -74,7 +76,7 @@ fn preferred(client: &Model, text: &str) -> Result<InferenceRequest, Error> {
 }
 ```
 
-For an ongoing exchange use `request.clone().with_messages(history)?` to retain the frozen selection. Direct dispatch checks the identity, provider, workload, reasoning settings, limits, sampling, media and tool capabilities. A changed description or voice list is harmless. To target another deployment, start a new request or supply fresh options before changing the model. In a journaled run the catalog is frozen. Restore the original deployment or start a fresh run; selecting the role again reads the same saved catalog.
+For an ongoing exchange use `request.clone().with_messages(history)?` to retain the frozen selection. Direct dispatch checks the identity, provider, workload, reasoning settings, limits, sampling, media and tool capabilities. A changed description or voice list is harmless. To target another deployment, start a new request or supply fresh options before changing the model. This selection belongs to the direct request. A journaled run resolves the role again for live work.
 
 Tool compatibility depends on the API. For example, GPT-5.4 mini accepts `xhigh` for a text review, but OpenAI Chat Completions requires reasoning off when using function tools. Use `ThinkingRequest::Disabled` for that exchange if the task permits it. Runvil reports `conflicting_settings` before dispatch instead of silently changing the requested effort.
 
@@ -147,8 +149,25 @@ Runvil uses `tool_reply` for both the message block (`BlockContent::ToolReply`) 
 
 ## Restore a journaled run
 
-Use `session.recorded_models()?` to choose setup. `Some` means the journal can restore the catalog and roles, so `session.setup_deferred(services, timer)?` can wait to open a connection. `None` means discovery needs `session.setup(broker, timer)` with a ready broker. This includes fresh runs, forks at record zero and resumes interrupted before the journal saved the models.
+With a ready broker, use `session.setup(broker, timer)` for a start, resume or fork. For offline playback, `session.setup(Arc::new(OfflineBroker), timer)` can replay recorded model calls. The session supplies the recorder and history.
 
-The journal saves models before the first record. A resume at record zero can fall on either side of that save. `session.replayed().await` reports whether the recorded entries and stops matched. An empty prefix with no stops settles even before startup.
+To defer opening a broker, supply `services` as an `Arc<dyn runvil::harness::LiveServices>`. This example uses the same services for fresh discovery and for live tools and renders:
 
-Implement `runvil::harness::LiveServices::resolve_broker(&ModelId)` to check the saved deployment and return the actual `Arc<dyn InferenceBroker>` for that ID. The Harness waits for replay before resolving a live round. Recorded answers, stops and replay mismatches skip lookup. Failure or cancellation during lookup prevents inference. See [journal setup](../decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+```rust
+let setup = if session.replay_ready()? {
+    session.setup_deferred(services, timer)?
+} else {
+    let broker = services.resolve_broker().await?;
+    session.setup(broker, timer).live_services(services)
+};
+let report = runvil::Harness::new(host, prompt, setup).run().await?;
+let text = report.result?;
+```
+
+`replay_ready()` checks saved startup settings and prepared Packs. A resume can be ready before the first record, including a stop at that point. Fresh runs, forks at record zero and resumes interrupted before preparation need a ready broker. `session.replayed().await` answers a different question: whether the recorded entries and stops matched.
+
+During replay Lua sees the current local catalog from `LiveServices::local_models()` or `InferenceBroker::local_catalog()`. Both default to an empty catalog. Keep credential lookup and network discovery out of these reads. `models.available()` can change even when every answer is recorded.
+
+The Harness reuses recorded decisions and answers. Once the prefix and stops match, the first live render or model round uses the ready broker or awaits `services.resolve_broker()`. Live work shares that broker and its catalog. The Harness binds each role to its current model, including for an unanswered request at the cutoff. A catalog handle keeps the exact model Lua selected. The current model must support the role requirements, requested options and tools. A loop request must fit its current input allowance.
+
+New requests can send earlier conversation content to the current provider. The direct client checks signed blocks and private data against the current route before sending. To identify a live attempt, inspect the answer's `attribution` for `provider`, `requested_model`, optional `reported_model` and `status`. A copied request can predate the provider change. See [journal setup](../decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).

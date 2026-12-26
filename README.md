@@ -56,7 +56,7 @@ let text = report.result?;
 
 `run().await?` checks whether the recorder and history accepted the run. `report.result?` checks how the prompt ended, including model failures and cancellation.
 
-The direct client lists its configured model, so it becomes the default automatically. For multiple models and roles, pass a configured `Broker` in the same slot. For offline work, pass `Arc::new(runvil_types::OfflineBroker)`. All three implement `runvil_types::InferenceBroker`. For a journal session with saved models, `session.setup_deferred(services, timer)?` postpones broker lookup until a live round. See [client configuration](crates-client/harness-client/README.md) and [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
+The direct client lists its configured model, so it becomes the default automatically. For multiple models and roles, pass a configured `Broker` in the same slot. For offline work, pass `Arc::new(runvil_types::OfflineBroker)`. All three implement `runvil_types::InferenceBroker`. When `session.replay_ready()?` is true, `session.setup_deferred(services, timer)?` postpones broker lookup until live work needs a model. See [client configuration](crates-client/harness-client/README.md) and [journal replay](decisions/harness-and-host.md#a-journal-session-uses-the-ordinary-harness).
 
 The Harness loads library Plugins through the C contract in [runvil-plugin-api](https://github.com/cppalliance/runvil-plugin-api), which this workspace pins by commit as `runvil-plugin-sys`. That crate sets `links`, so Cargo refuses two commits of the contract in one build. A Host whose build also names `runvil-plugin-sdk`, or a Plugin built on it, pins that same commit.
 

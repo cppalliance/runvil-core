@@ -23,7 +23,7 @@ let recorded = session.setup(broker.clone(), timer);
 
 Pro answers by default even though Flash sorts first. `Broker` validates just the selected routes and lists them locally. Use `Client::fetch_models` for live discovery. For stored roles, `keys.resolve_for_run(true)?` also returns role selectors and invalid endpoint IDs. Check the selected IDs before binding those roles.
 
-The broker supplies each role's actual model profile. To describe a particular deployment, use `BrokerConfig::with_model_info(info)`, `with_context_window(id, limit)` or `with_max_output(id, limit)` before preparation. See [deployment facts](../../docs/inference.md#supply-deployment-facts) for local models. A prompt can derive a one-call handle with `models.get("strong", {effort = "highest"})`. The Harness uses the same resolved controls through the tool loop, and a journal saves both the requested and effective settings.
+The broker supplies each role's actual model profile. To describe a particular deployment, use `BrokerConfig::with_model_info(info)`, `with_context_window(id, limit)` or `with_max_output(id, limit)` before preparation. See [deployment facts](../../docs/inference.md#supply-deployment-facts) for local models. A prompt can derive a one-call handle with `models.get("strong", {effort = "highest"})`. A loop keeps the requested settings. The journal records the request and, when known, its locally resolved settings. A new live round can resolve `highest` to a different level after a model change.
 
 On a key or role change, `broker.reconfigured(config)?` prepares a replacement. Serialize the credential read through publication and release the lock before inference. Active runs keep the original broker. If validation fails, report it to the new run. Applications with request-local overrides can keep a `BrokerPool` from startup and use `pool.prepare(config, None)?` for an override or `pool.prepare(config, current.as_ref())?` to refresh their default. This shares connections and credential quotas even if an override runs first.
 
@@ -58,19 +58,13 @@ cargo nextest run --locked -p harness-client --test live --run-ignored only --no
 
 ## Restore a run before opening connections
 
-Use `session.setup(broker.clone(), timer)` when a broker is ready. A fresh run or a fork at record zero takes the broker's selection and discovers its catalog. Override the selection by passing an exact ID to `RunSetup::selected_model`.
+Use `session.setup(broker.clone(), timer)` for a start, resume or fork with a ready broker. To defer opening a broker, supply an `Arc` implementing `runvil::harness::LiveServices`. When `session.replay_ready()?` is true, use `session.setup_deferred(services, timer)?` instead. Readiness depends on prepared Packs and startup settings, even before the first record. Fresh runs, forks at record zero and resumes interrupted before preparation need a ready broker.
 
-On resume the journal restores the requested choices and skips `model_selection()`. If the run stopped before the journal saved the catalog, supply a ready broker so the Harness can call `models()` again. This can happen before the first record.
+For replay, `LiveServices::local_models()` supplies the current role descriptors and catalog from memory. Its default gives Lua an empty list for `models.available()`. `BrokerConfig::local_models()` can resolve current selectors to a `ModelSelection` and `ModelCatalog` without reading credentials, building clients or contacting a provider. With a ready broker the Harness uses its `local_catalog()` and the setup's selections.
 
-When `session.recorded_models()?` returns `Some`, both setup forms restore the catalog and roles and skip discovery. This includes forks with a recorded prefix and resumes after the snapshot was saved, even at record zero. To create the broker only when needed, give the session an `Arc` implementing `runvil::harness::LiveServices`:
+Recorded choices and answers replay offline. Once the prefix and stops match, the first live render or model round uses the ready broker or awaits `services.resolve_broker()` for the current broker. Live requests share its catalog. A role uses today's assignment even for an unanswered request at the cutoff. A catalog handle keeps the model Lua selected. New requests can send prior conversation content to the current provider. The client checks compatibility with private and signed history before sending.
 
-```rust
-let setup = session.setup_deferred(services, timer)?;
-let report = runvil::Harness::new(host, prompt, setup).run().await?;
-let text = report.result?;
-```
-
-`resolve_broker` receives the exact saved `ModelId` only after replay permits a live round. Check the deployment and return the configured broker itself. The Harness calls `infer` on that broker. The services also supply `prepare_tool` and `prepare_render`. With a ready broker, `RunSetup::live_services` installs just those hooks. Check `run().await?` for recording or history errors, then `report.result?` for the prompt's outcome.
+Deferred services also supply `prepare_tool` and `prepare_render`. With a ready broker, `RunSetup::live_services` installs just those hooks. See the [setup example](../../docs/inference.md#restore-a-journaled-run).
 
 ## Offer web search to Plugins
 

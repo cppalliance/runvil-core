@@ -435,7 +435,9 @@ A key that is not UTF-8 has no JSON form, so the read-back of `var` would fail o
 
 ### `sys` is a sealed table of facts about the run and the section entry
 
-`sys.when` is the run's start time, `sys.id` is the section entry's id, such as `0.0` for the first section that the main walk enters ([Tasks and fanout](tasks-and-fanout.md)), `sys.taskid` is the enclosing task, `sys.section_name` is the name of the running section, which is the empty string in the preamble, and `sys.section_count` is the number of top-level sections of the section's own prompt, the preamble included. `sys.index` exists in every section of a task chain when the spawn supplied an index, and `sys.model` exists after the entry's first tool call. A read of any other field raises an error that begins `unknown sys field`, and a write raises one that begins `sys is read-only`.
+`sys.when` is the run's start time, `sys.id` is the section entry's id, such as `0.0` for the first section that the main walk enters ([Tasks and fanout](tasks-and-fanout.md)), `sys.taskid` is the enclosing task, `sys.section_name` is the name of the running section, which is the empty string in the preamble, and `sys.section_count` is the number of top-level sections of the section's own prompt, the preamble included. `sys.index` exists in every section of a task chain when the spawn supplied an index. A read of an unknown field raises an error that begins `unknown sys field`, and a write raises one that begins `sys is read-only`.
+
+The entry's first tool call installs `sys.model` when the chain has a selection. It tracks `models.use` and names the chain's current local model. During replay a role awaiting a deployment reads as nil. The recorded answer identifies the model that answered that round.
 
 The table refuses writes because `sys` is runtime metadata: the Engine writes it, and an author only reads it. The Engine reads the start time from its caller ([The Engine](engine.md)).
 

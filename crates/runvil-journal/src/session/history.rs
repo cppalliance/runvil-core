@@ -2,14 +2,14 @@
 //! journal never needs to infer identity from tool arguments or durations.
 
 use std::future::pending;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use runvil::effect::{Effect, EffectAnswer};
-use runvil::harness::{Replay, RunHistory, RunId, RunModels, StopAt, make_recorder_error};
+use runvil::harness::{Replay, RunHistory, RunId, StopAt, make_recorder_error};
 use runvil::ids::Provenance;
 use runvil::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil::{Prompt, RunControl, RunSetup};
-use runvil_types::{BoxFuture, Error, Timestamp};
+use runvil_types::{BoxFuture, Error, InferenceRoundId, ModelBinding, ModelDecisions, Timestamp};
 use serde_json::Value;
 
 use super::Shared;
@@ -29,17 +29,16 @@ impl RunHistory for Shared {
         self.saved_packs()
     }
 
-    fn models(&self) -> Result<Option<RunModels>, Error> {
-        self.saved_models()
+    fn model_decisions(self: Arc<Self>) -> Option<Arc<dyn ModelDecisions>> {
+        Some(self)
     }
 
-    fn prepared<'a>(
-        &'a self,
-        run: RunId,
-        models: &'a RunModels,
-        packs: Value,
-    ) -> BoxFuture<'a, Result<(), Error>> {
-        Box::pin(self.prepare_program(run, models, packs))
+    fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(self.prepare_program(run, packs))
+    }
+
+    fn dispatched(&self, round: InferenceRoundId, binding: &ModelBinding) {
+        self.state().rounds.dispatched(round, binding);
     }
 
     fn effect(&self, effect: &Effect) -> Result<(), Error> {
@@ -66,7 +65,16 @@ impl RunHistory for Shared {
                 return Ok(());
             }
         }
-        let detail = history_codec::answer(answer, file)?;
+        let mut detail = history_codec::answer(answer, file)?;
+        if let EffectAnswer::Chat(Ok(reply)) = answer
+            && let Some(reported) = reply
+                .reported_model
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            && let Some(fields) = &mut detail
+        {
+            fields["attribution"] = serde_json::json!({"reported_model": reported});
+        }
         self.state().staged = detail;
         Ok(())
     }

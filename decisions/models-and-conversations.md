@@ -1,6 +1,6 @@
 # Model calls and conversations: design decisions
 
-Every prompt reachable through declared links uses the same role bindings in a run. Each role must satisfy the largest minimum context specified for it anywhere in that graph. The check happens before executing the first section.
+If `fast` changes models, replay still returns the saved `fast` replies offline. The next live `fast` request uses the current model. It must meet the largest minimum context specified for that role anywhere in the linked prompts, even on a branch the run never takes.
 
 This page covers how a prompt calls a model and what a conversation is: the `models` API, model roles, the model loop, replies, limits on a round, messages, compaction, and the client that sends a model request. A prompt names a model role, and the Host decides which model fills each role. Lua starts every model request: `models.infer` sends one prompt, `models.loop` runs rounds of model replies and tool calls over `messages`, the one conversation of a section entry, and `models.compact` compacts `messages` on demand. An adhoc tool declared with `stop = true` ends an active `models.loop` once its tool turn commits and returns its accepted scalar value. When `messages` exceeds the model's context window, the Engine compacts the conversation in Rust. The Engine asks for each round as an effect. The Harness supplies a recorded answer or calls the Host's broker for a live reply.
 
@@ -18,23 +18,29 @@ Under `models:` in the front matter, a prompt maps a role name to optional requi
 
 The key is optional so that a typical prompt leaves it out, and a prompt with a requirement can still state it. `thinking` is a requirement on a role's model. The owner's reason: thinking "is a property of a model not a model role".
 
-### The Engine's caller passes one map from role to model, and `default` fills each role that the map omits
+### The Engine's caller supplies role bindings separately from the catalog
 
-The caller passes a map from `ModelRole` to `ModelDescriptor` to `RunParams::with_models`. Before any Lua runs, the Engine builds a `ModelBinding`, one model with its request settings, for each role, and uses the `default` entry for a role that the map omits. An empty map tells the Engine that the Host lacks a model. Every role is then empty, and `models.infer` and `models.loop` raise an error of kind `model_required`.
+The caller passes a map from `ModelRole` to `ModelDescriptor` to `RunParams::with_models` and the catalog for `models.available()` to `RunParams::with_catalog`. The Engine builds a `ModelBinding` for each role, using the `default` entry for an omitted role. On a fresh run an empty map skips the model checks and `models.infer` and `models.loop` raise an error of kind `model_required`.
 
-### The run's first step checks each declared requirement against the model that fills the role
+During replay the map can be partial or empty. A role without a local deployment keeps its name, requirements and requested settings so the Engine can reproduce a recorded request. The caller binds the role to a current deployment before performing new work.
 
-A role's `min_context` requires a known deployment window at least that large. A reply reserve changes how much input fits, not the window that satisfies the requirement. Estimates cannot establish a minimum. `thinking: true` requires a working on mode, including any necessary default level or budget. `thinking: false` requires actual off. Unknown support fails either check. A failed check, or a map that has entries and lacks `default`, ends the run at its first step with the code `requirements_unmet`.
+### A fresh run checks requirements at the first step, a replay when binding new work
 
-The requirement belongs to the role even when several roles share one model. This lets a prompt require thinking for review while leaving routine calls on provider defaults.
+A role's `min_context` requires a known deployment window at least that large. A reply reserve changes how much input fits, not the window that satisfies the requirement. Estimates cannot establish a minimum. `thinking: true` requires a working on mode, including any necessary default level or budget. `thinking: false` requires actual off. Unknown support fails either check. On a fresh run a failed check, or a map that has entries and lacks `default`, ends the run at its first step with the code `requirements_unmet`.
 
-### The Harness resolves the role map once or restores it from history
+The minimum window applies across the prompt graph. Each prompt sets its own thinking requirement for the role, even when several roles share one model. This lets a prompt require thinking for review while leaving routine calls on provider defaults.
+
+### A recorded choice and a current catalog answer different questions
 
 For a fresh run or zero-record fork the [Harness](harness-and-host.md) asks `broker.models()` for the catalog. A `Model` lists its configured model under `ModelId::new(endpoint.id(), model)?`. A `Broker` lists the models selected for the run and its roles. The server is part of the ID, so two endpoints can serve the same model name.
 
-The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins. Otherwise the Harness uses `RunSetup::selected_model`, falling back to the first listed model only when the Host omitted both choices. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`. The Engine receives the resolved map and ordered `ModelCatalog`, so a prompt can route roles to distinct models and inspect `models.available()`.
+The Host binds specific roles with `RunSetup::role_models`. An explicit `default` wins. Otherwise the Harness uses `RunSetup::selected_model`, falling back to the first listed model only when the Host omitted both choices. An explicit ID that fails lookup gives `RequirementsUnmet` with reason `model_absent`.
 
-For a recorded prefix the Harness restores the saved catalog, including capabilities, limits and roles, in place of live discovery. A conflicting selection fails replay. Each saved round distinguishes what the prompt requested from the effective settings and records the advertised tools. The Harness returns recorded answers, including model errors, before asking the broker for live rounds. A direct request rejects a changed deployment or changed selection facts before inference. Otherwise a replayed `highest` could silently select a different level at the cutoff. A model error that ends the prompt appears in `RunReport.result`. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
+For replay the Harness supplies the current local catalog before Lua starts, empty when unavailable. A prompt that checks `models.available()` can take a different branch or fail an assertion. A catalog handle keeps the exact deployment Lua picked from that list for live work. A role instead follows the current assignment when the Harness binds a live render or round.
+
+`RunParams::with_model_decisions` lets the Engine record and replay the checks that determine which request comes next. The journal matches the operation, role when present, requirements and requested settings in each task's order. For example, if `pcall(models.use, "fast", { effort = "high" })` caught a refusal, replay raises the same error and leaves the previous selection in place even if today's model accepts `high`. A different attempt stops replay before live work. This matters because the next recorded answer can belong to the fallback model.
+
+Only after the prefix and its stops match can the Harness perform new work, including an unanswered request at the cutoff. It resolves relative choices such as `highest` against the current deployment. A model error that ends the prompt appears in `RunReport.result`. A history mismatch or recorder refusal returns `RecorderFailed` from `Harness::run` itself.
 
 ## 2. Choosing a model in Lua
 
@@ -60,15 +66,15 @@ The Engine copies at dispatch because a spawned task can wait in a queue before 
 
 Effort names are literal, including `max`. `lowest` and `highest` select the ends of the deployment's ordered active levels. A low level can still reason. A numeric budget asks for reasoning tokens on a deployment that supports that control. It neither predicts actual use nor sets a price. A conversion between effort and tokens would promise a relationship the provider may never honor.
 
-Effort and a budget normally request thinking on. A deployment can support both together or allow independent response effort while thinking is off. The Engine checks these combinations, any sampling restrictions and the output cap before returning a handle. It checks tool compatibility once the rendered tools are known. The loop freezes its selection at entry, including for retries and summaries, so a handler's switch can affect later work without changing the current exchange.
+Effort and a budget normally request thinking on. A deployment can support both together or allow independent response effort while thinking is off. For a new choice with a known deployment the Engine checks these combinations, sampling restrictions and the output cap before returning a handle. It checks tool compatibility once the rendered tools are known. A role awaiting a deployment defers deployment checks until binding. The loop keeps its selected role or catalog handle and requested options at entry, including for retries and summaries, so a handler's switch affects later work.
 
 An invalid option leaves the current handle untouched. Lua can catch `kind = "lua"`, `code = "invalid_value"` and distinguish `unsupported_setting`, `unknown_capability`, `conflicting_settings`, `requirement_conflict` and `invalid_value` by `reason`. Only `reason = "unsupported_setting"` with `name = "effort"` means the deployment offers active levels but lacks the requested literal level. Rust callers use `Error::is_unsupported_effort()` for the same check. This lets the caller choose an acceptable substitute without retrying when the deployment lacks thinking, named levels or another control.
 
 ### A model handle is a value with fields only, and a `models` function takes it as its first argument
 
-`models.current()` returns the chain's selection. `models.available()` lists the catalog's deployments independently of role settings. Each handle identifies its model and exposes read-only deployment facts. `thinking_mode`, `effort_levels`, `default_effort` and `budget_range` describe capabilities. `context`, `context_kind` and `max_output` describe limits.
+`models.current()` returns the chain's selection. `models.available()` lists the catalog's deployments independently of role settings. Each handle exposes read-only facts about its current deployment. `thinking_mode`, `effort_levels`, `default_effort` and `budget_range` describe capabilities. `context`, `context_kind` and `max_output` describe limits.
 
-`thinking`, `effort` and `thinking_budget` report effective choices. Leaving effort to the provider reads as nil even when the catalog advertises a default. `temperature` and `max_tokens` report the prompt's settings, so a required transport default remains distinct from a cap the prompt chose. A prompt runs the handle with `models.infer(model, prompt)`, `models.loop(model)` or `models.compact(model)`.
+`thinking`, `effort` and `thinking_budget` report effective choices for a known deployment. Leaving effort to the provider reads as nil even when the catalog advertises a default. For an unresolved role, `model_id`, `provider`, `description` and `context` read as nil and the handle retains requested settings such as `highest`. `temperature` and `max_tokens` report the prompt's settings, so a required transport default remains distinct from a cap the prompt chose. A prompt runs the handle with `models.infer(model, prompt)`, `models.loop(model)` or `models.compact(model)`.
 
 A handle has only its fields, so the `models` functions are the one way to run a model. The owner's reason: "Simpler implementation. Simpler mental model for authors. This is best for AI because only one way to do things."
 
@@ -200,7 +206,7 @@ The first check runs at the builder call so that a malformed record fails there,
 
 `meta` is any JSON value of at most 8192 bytes as compact JSON. JSON null counts as absent. Lua sets it as the last argument of a builder or as a field of an appended record, and reads it from a view. When `meta` is an object with a `compact` field, the list checks at the builder call that `meta.compact` is `"pin"` or `"discard"` (or `null`). The field stays local to Lua. Model replies retain their own replay data separately.
 
-The field exists so that a prompt can attach metadata and compaction hints (`meta.compact`) that survive in the list, while each read of a record returns a new view.
+The field exists so that a prompt can attach metadata and compaction hints (`meta.compact`) that survive in the list, while each read of a record returns a new view. Although the provider never sees `meta`, replay checks it because it can change which messages survive compaction.
 
 ### A Chat record logs the messages that are new since the list's previous send
 
@@ -217,6 +223,12 @@ A record of the whole list for every round would make the run log grow with the 
 Before each loop round the Engine compares estimated input with the known allowance. Above 85 percent and up to an exact fit, compactable history can trigger early compaction. Only an estimate above the allowance counts as a failed turn at this check. A request with nothing older to compact passes up to and including the limit. A `models.infer` request validates its settings but skips the conversation precheck. A provider rejection for excessive input then raises `model_failure`.
 
 The estimate includes reasoning and private replay data. Cached input still counts. Reusing a previous token count requires the same model and an exact prefix including the original output, because two replies with the same visible text can take different amounts of context. Tool schemas and image token costs fall outside the estimate.
+
+### Replay checks the exact input before reusing a compaction budget
+
+The journal records whether a loop round fit, needed early compaction or exceeded the allowance. It checks the original records and tool definitions before replaying that decision. For automatic and explicit compaction it matches the trigger and a digest of the full records, including metadata, tool ids, result status and private output. This checks the input without saving another copy of the conversation at every round.
+
+The Engine runs the same compactor with the saved input allowance. It can reproduce pruning alone or build the same summary prompt and splice in the saved summary reply, even when today's window would fit the whole conversation. A new round in the same loop uses current limits and ignores usage from replayed replies. A loop request already issued at the cutoff must fit the current deployment as issued. If it exceeds the known allowance, the Harness returns `context_exhausted` before sending it.
 
 ### The Engine runs deterministic pruning steps first and summarizes through `infer` only when needed
 
@@ -266,7 +278,7 @@ Responses sends the selected local history each round with provider storage disa
 
 The Gemini route removes `$defs` from tool schemas. It rejects a local reference into those definitions before sending the request because the provider would receive a reference without its target. A property name or example that looks like a reference remains data.
 
-The request's `ModelId` is the only selection. The options describe how to run it, so a second model name cannot override the binding. A direct client targets an endpoint and upstream model. A route that cannot replay it fails before contacting the provider.
+The request's `ModelId` is the only selection. The options describe how to run it, so a second model name cannot override the binding. A direct client targets an endpoint and upstream model. A new request can send earlier conversation content to the current provider. The client checks that the route can preserve the original signed blocks and private data before sending.
 
 Model names must contain a non-whitespace character and be free of control characters, so the reply can name the same model verbatim. An exact effort must name an active level. Serialization rejects an exact `highest` or `lowest` because decoding would turn it into a relative choice.
 
@@ -283,6 +295,8 @@ The Anthropic and Gemini stream readers charge a partial UTF-8 character to the 
 ### The original output is the conversation
 
 `InferenceResponse` keeps the ordered assistant messages. `visible_text()` joins text and refusals, `reasoning_content()` reports reasoning separately, and `pending_calls()` lists only work for the caller. Construction and decoding enforce the same rules: call ids and names must be nonblank, arguments must be objects and ids must be unique within the turn.
+
+`model()` is a local label, often the requested model. `reported_model` preserves a nonblank name supplied by the provider, even if `with_model` replaces the label. The journal records the configured provider, requested model and optional reported name with the answer for inspection. Replay checks the output and stop reason independently of those labels.
 
 `reply.exchange(results)` checks one result per pending call and returns the original output followed by the results in call order. The caller appends that exchange and sends the full history next time. Rebuilding a turn from its text and calls would lose their positions, provider work and signatures on otherwise empty blocks.
 
@@ -322,4 +336,3 @@ The Host can offer Brave Search to trusted Plugins through `provide_web_search` 
 - **A role for compaction.** A role beside the fixed set that names the model for compaction. Compaction runs its summary `infer` round on the loop's model or on the handle passed to `models.compact`, and the item waits for evidence of what compaction needs.
 - **Tool schemas and images in the precheck.** A token count for tool schemas and image parts. The estimate omits both, and the item waits until retries overflow at the provider or image summaries fail the shrink rule.
 - **Tool ids in records.** A record whose tool call names the tool by its id, such as `web/fetch`, as Lua does. The record has the wire name, such as `web_fetch`.
-- **A log entry for a compaction.** An entry in the run log for each compaction. The log omits compactions, and the item waits for a debugger.

@@ -119,7 +119,8 @@ impl Pack for Blobs {
 
 #[derive(Default)]
 struct Services {
-    dispatches: AtomicUsize,
+    lookups: AtomicUsize,
+    preparations: AtomicUsize,
     calls: AtomicUsize,
     renders: AtomicUsize,
     refuse_render: bool,
@@ -135,7 +136,7 @@ struct Broker {
 
 impl Services {
     fn setup(self: &Arc<Self>, session: &Session) -> RunSetup {
-        if session.recorded_models().unwrap().is_some() {
+        if session.replay_ready().unwrap() {
             session
                 .setup_deferred(self.clone(), Arc::new(FixedTimer))
                 .unwrap()
@@ -158,18 +159,14 @@ impl LiveServices for Services {
         Ok(())
     }
 
-    fn resolve_broker<'a>(
-        &'a self,
-        model: &'a ModelId,
-    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
-        self.dispatches.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(model.server(), "test");
+    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
         let broker: Arc<dyn InferenceBroker> = self.broker.clone();
         Box::pin(std::future::ready(Ok(broker)))
     }
 
     fn prepare_tool<'a>(&'a self, tool: &'a ToolId) -> BoxFuture<'a, Result<(), Error>> {
-        self.dispatches.fetch_add(1, Ordering::SeqCst);
+        self.preparations.fetch_add(1, Ordering::SeqCst);
         assert_eq!(tool.to_string(), "blobs/change");
         Box::pin(async { Ok(()) })
     }
@@ -199,6 +196,7 @@ async fn drive(session: &Session, files: VfsRef, calls: usize, operations: &[Op]
     let services = Arc::new(Services::default());
     let host = with_blobs(FindTextPrompt::new("archive.md", PROGRAM), &services);
     let prompt = host.parse("archive.md").unwrap();
+    let fresh = !session.replay_ready().unwrap();
     let setup = services.setup(session).vfs(services.files.mount(files));
     let report = timeout(
         Duration::from_secs(10),
@@ -209,11 +207,12 @@ async fn drive(session: &Session, files: VfsRef, calls: usize, operations: &[Op]
     .unwrap();
     assert_eq!(
         services.broker.catalogs.load(Ordering::SeqCst),
-        usize::from(session.replayed_prefix_len() == 0)
+        usize::from(fresh)
     );
     assert!(services.broker.models.lock().unwrap().is_empty());
     assert_eq!(services.renders.load(Ordering::SeqCst), 0);
-    assert_eq!(services.dispatches.load(Ordering::SeqCst), calls);
+    assert_eq!(services.lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(services.preparations.load(Ordering::SeqCst), calls);
     assert_eq!(services.calls.load(Ordering::SeqCst), calls);
     services.files.assert_operations(operations);
     report
@@ -373,6 +372,7 @@ impl InferenceBroker for Broker {
         request: InferenceRequest,
         _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        assert_eq!(request.model().server(), "test");
         let model = request.model().name().to_owned();
         self.models.lock().unwrap().push(model.clone());
         Box::pin(async move {
@@ -425,16 +425,14 @@ async fn run_signed(session: &Session, sources: &Value, expected_models: &[&str]
     let services = Arc::new(Services::default());
     let host = with_blobs(Arc::new(finder), &services);
     let prompt = host.parse("archive.md").unwrap();
-    let mut setup = services
+    let recording = !session.replay_ready().unwrap();
+    let setup = services
         .setup(session)
-        .vfs(services.files.mount(VfsRef::default()));
-    let recording = session.replayed_prefix_len() == 0;
-    if recording {
-        setup = setup.role_models(BTreeMap::from([(
+        .vfs(services.files.mount(VfsRef::default()))
+        .role_models(BTreeMap::from([(
             ModelRole::Strong,
             ModelId::new("test", OTHER_MODEL).unwrap(),
         )]));
-    }
     let report = timeout(
         Duration::from_secs(10),
         Harness::new(host, prompt, setup).run(),
@@ -445,13 +443,15 @@ async fn run_signed(session: &Session, sources: &Value, expected_models: &[&str]
     assert!(report.result.is_ok(), "{:?}", report.result);
     assert_eq!(*services.broker.models.lock().unwrap(), expected_models);
     let fresh = usize::from(recording);
-    assert_eq!(services.broker.catalogs.load(Ordering::SeqCst), fresh);
-    assert_eq!(services.renders.load(Ordering::SeqCst), fresh);
-    assert_eq!(services.calls.load(Ordering::SeqCst), fresh);
+    let lookups = usize::from(!recording && !expected_models.is_empty());
+    assert_eq!(services.lookups.load(Ordering::SeqCst), lookups);
     assert_eq!(
-        services.dispatches.load(Ordering::SeqCst),
-        if recording { 1 } else { expected_models.len() }
+        services.broker.catalogs.load(Ordering::SeqCst),
+        fresh + lookups
     );
+    assert_eq!(services.renders.load(Ordering::SeqCst), fresh);
+    assert_eq!(services.preparations.load(Ordering::SeqCst), fresh);
+    assert_eq!(services.calls.load(Ordering::SeqCst), fresh);
     services.files.assert_operations(if recording {
         &[Op::Read, Op::Write, Op::Append, Op::Read]
     } else {
@@ -485,8 +485,7 @@ async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_
     let archive = Journal::open_read_only(&copy).await.unwrap().unwrap();
     let saved = archive.manifest(id).await.unwrap().unwrap();
     assert_eq!(saved, manifest);
-    assert_eq!(saved["models"]["roles"]["strong"]["name"], OTHER_MODEL);
-    assert_eq!(saved["models"]["roles"]["default"]["name"], MODEL);
+    assert!(saved.get("models").is_none());
     let rows = archive.stored_records(id).await.unwrap();
     assert_eq!(rows, trace);
     let chats = rows
@@ -494,10 +493,13 @@ async fn three_steps_replay_a_signed_tool_round_and_edit_only_the_default_model_
         .filter_map(|r| r.answer.as_ref()?.get("Chat"))
         .collect::<Vec<_>>();
     assert_eq!(chats.len(), 3);
+    assert_eq!(chats[0]["binding"]["alias"], "strong");
+    assert_eq!(chats[1]["binding"]["alias"], "strong");
     assert_eq!(chats[0]["binding"]["id"]["name"], OTHER_MODEL);
     assert_eq!(chats[1]["binding"]["id"]["name"], OTHER_MODEL);
     assert_eq!(chats[0]["tools"][0]["wire_name"], "strong_change");
     assert_eq!(chats[1]["tools"], chats[0]["tools"]);
+    assert_eq!(chats[2]["binding"]["alias"], "default");
     assert_eq!(chats[2]["binding"]["id"]["name"], MODEL);
     assert!(rows.iter().any(|row| {
         row.answer
@@ -598,5 +600,9 @@ async fn replay_skips_the_render_guard_but_a_new_render_requires_private_state()
     );
     assert!(fork.replayed().await);
     assert_eq!(services.renders.load(Ordering::SeqCst), 0);
-    assert_eq!(services.dispatches.load(Ordering::SeqCst), 0);
+    assert_eq!(services.lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(services.broker.catalogs.load(Ordering::SeqCst), 0);
+    assert!(services.broker.models.lock().unwrap().is_empty());
+    assert_eq!(services.preparations.load(Ordering::SeqCst), 0);
+    assert_eq!(services.calls.load(Ordering::SeqCst), 0);
 }

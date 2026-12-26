@@ -25,6 +25,7 @@ mod replay;
 mod tests;
 
 pub(crate) use lineage::validate_parent;
+pub(crate) use replay::valid_prepared_setup;
 
 /// Cutoff point in a prior run where a forked replay switches to live execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,8 +65,7 @@ pub struct Launch {
     pub prompt: String,
     /// Prompt arguments string.
     pub args: String,
-    /// Optional display label supplied by the caller. The broker and
-    /// setup select the models. Replay restores the recorded identities.
+    /// Optional display label. The current setup selects models for live work.
     pub model: Option<String>,
 }
 
@@ -486,12 +486,10 @@ impl Journal {
             .into_iter()
             .filter(|stop| stop.after < prefix_limit)
             .collect::<Vec<_>>();
-        let launch = replay::fork_launch(row.launch, launch_override, prefix_len)?;
-
         Ok(Session::new(
             Arc::clone(&self.writer),
             self.lock.clone(),
-            launch,
+            launch_override.unwrap_or(row.launch),
             Some(Resumed {
                 run: None,
                 fork_parent: Some(row.id),

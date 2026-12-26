@@ -7,7 +7,6 @@ use runvil::harness::{Record, RecordKind, StopAt};
 use runvil_types::{Error, ErrorCode};
 use serde_json::Value;
 
-use super::Launch;
 use crate::db::{RunRow, Stored};
 use crate::debug::SafePause;
 use crate::error::JournalError;
@@ -81,40 +80,28 @@ pub(super) fn validate_setup(
             "run {run} did not finish setup"
         )));
     }
-    let config = &saved["config"];
-    if !valid_config(config)
-        || saved.get("agent").is_none()
-        || ["plugins", "roster", "preludes", "tools"]
-            .into_iter()
-            .any(|key| {
-                !saved["packs"][key]
-                    .as_array()
-                    .is_some_and(|entries| entries.iter().all(Value::is_object))
-            })
-    {
+    if !valid_prepared_setup(saved) {
         return Err(JournalError::Corrupt(format!(
             "run {run} has incomplete configuration or Pack metadata"
-        )));
-    }
-    let models = history_codec::decode_models(&saved["models"])
-        // lint-allow(flattened-error): an unreadable snapshot is a corrupt journal row
-        .map_err(|error| JournalError::Corrupt(format!("invalid models for run {run}: {error}")))?;
-    let selection = history_codec::decode_selection(config)
-        // lint-allow(flattened-error): keep the selection failure with the corrupt run's id
-        .map_err(|error| {
-            JournalError::Corrupt(format!("invalid model selection for run {run}: {error}"))
-        })?;
-    if history_codec::checked_roles(&selection, Some(&models)).is_none() {
-        return Err(JournalError::Corrupt(format!(
-            "recorded roles disagree with the configuration for run {run}"
         )));
     }
     source_graph(run, saved)?;
     Ok(())
 }
 
-// Check the persisted shape before returning a session. Applying these
-// values and checking a Host's actual overrides belongs to Harness startup.
+// A resume can also have a prepared setup before its first record or stop.
+pub(crate) fn valid_prepared_setup(saved: &Value) -> bool {
+    valid_config(&saved["config"])
+        && saved.get("agent").is_some()
+        && ["plugins", "roster", "preludes", "tools"]
+            .into_iter()
+            .all(|key| {
+                saved["packs"][key]
+                    .as_array()
+                    .is_some_and(|entries| entries.iter().all(Value::is_object))
+            })
+}
+
 fn valid_config(config: &Value) -> bool {
     let limits = &config["limits"];
     let positive = |value: &Value| {
@@ -143,25 +130,6 @@ fn valid_config(config: &Value) -> bool {
                     .as_u64()
                     .is_some_and(|n| n > 0 && u32::try_from(n).is_ok())
             })
-}
-
-pub(super) fn fork_launch(
-    parent: Launch,
-    replacement: Option<Launch>,
-    cut: usize,
-) -> Result<Launch, JournalError> {
-    let Some(mut launch) = replacement else {
-        return Ok(parent);
-    };
-    if cut != 0 {
-        if launch.model.is_some() && launch.model != parent.model {
-            return Err(JournalError::Corrupt(
-                "a fork with replayed records must use the parent's model".to_owned(),
-            ));
-        }
-        launch.model = parent.model;
-    }
-    Ok(launch)
 }
 
 /// Session indexes answers by task provenance and child files by effect id.

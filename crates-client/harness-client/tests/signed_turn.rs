@@ -168,6 +168,7 @@ impl Anthropic {
     fn check(&self) {
         let requests = self.0.lock().unwrap();
         assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["model"], MODEL);
         assert_eq!(requests[0]["messages"].as_array().unwrap().len(), 1);
         assert_eq!(requests[1], expected_second_request());
     }
@@ -248,13 +249,13 @@ impl RecordObserver for Deferred {
 }
 
 impl LiveServices for Deferred {
-    fn resolve_broker<'a>(
-        &'a self,
-        model: &'a ModelId,
-    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
+    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
         self.steps.lock().unwrap().push("resolve");
-        assert_eq!(model, &ModelId::new("anthropic", MODEL).unwrap());
-        Box::pin(async move { Ok(Arc::new(direct(&self.root)) as Arc<dyn InferenceBroker>) })
+        Box::pin(async move {
+            let client = direct(&self.root);
+            assert_eq!(client.model_id(), &ModelId::new("anthropic", MODEL)?);
+            Ok(Arc::new(client) as Arc<dyn InferenceBroker>)
+        })
     }
 }
 
@@ -305,6 +306,7 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
             .fork(parent, ForkPoint::PauseOrEnd, None)
             .await
             .unwrap();
+        assert!(fork.replay_ready().unwrap());
         fork.set_observer(services.clone());
         let setup = fork
             .setup_deferred(services.clone(), Arc::new(TokioTimer))
@@ -312,6 +314,22 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
         let child = finish(setup, true, &["Version 1.2.3."]).await;
         let usage = journal.usage_report(child, None, None).await.unwrap();
         assert_eq!((usage.replayed_calls, usage.live_calls), (1, 1));
+
+        let replay = journal
+            .fork(child, ForkPoint::PauseOrEnd, None)
+            .await
+            .unwrap();
+        replay.set_observer(services.clone());
+        let setup = replay
+            .setup_deferred(services.clone(), Arc::new(TokioTimer))
+            .unwrap();
+        let copy = finish(setup, true, &[]).await;
+        let usage = journal.usage_report(copy, None, None).await.unwrap();
+        assert_eq!((usage.replayed_calls, usage.live_calls), (2, 0));
+        assert_eq!(
+            journal.stored_records(copy).await.unwrap(),
+            journal.stored_records(child).await.unwrap()
+        );
     }
     std::fs::remove_dir_all(folder).unwrap();
     assert_eq!(
@@ -321,7 +339,10 @@ async fn reopened_fork_replays_the_first_answer_before_resolving_the_second_roun
             "replayed answer",
             "read",
             "resolve",
-            "live answer"
+            "live answer",
+            "replayed answer",
+            "read",
+            "replayed answer"
         ]
     );
     native.check();

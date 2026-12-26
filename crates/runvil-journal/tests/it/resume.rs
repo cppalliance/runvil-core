@@ -237,7 +237,7 @@ async fn resume_refuses_an_edited_source_before_recording_or_dispatch() {
 }
 
 #[tokio::test]
-async fn resume_uses_the_archived_catalog_and_render_without_live_services() {
+async fn resume_replays_the_render_and_answer_with_an_empty_local_catalog() {
     let path = journal_path("unlisted");
     let phase = Phase::journaled(&path, DESK, &[Reply::Text("Hello.")]).await;
     phase
@@ -257,8 +257,70 @@ async fn resume_uses_the_archived_catalog_and_render_without_live_services() {
         (replay.catalogs, replay.requests.len(), replay.renders),
         (0, 0, 0)
     );
-    assert_eq!(replay.records, original.records);
+    // The recorder sees this run's effects. An unbound role has no
+    // effective provider options, while the archive keeps the original.
+    let mut expected = original.records;
+    let effective = expected
+        .iter_mut()
+        .find_map(|(_, _, _, payload)| payload.pointer_mut("/Chat/effective"))
+        .unwrap();
+    assert_eq!(effective.take(), json!({}));
+    assert_eq!(replay.records, expected);
     assert_eq!(journal(&path).await, recorded);
+    remove(&path);
+}
+
+#[tokio::test]
+async fn resume_tolerates_changed_deployment_labels_but_rejects_changed_requested_options() {
+    let path = journal_path("request_detail");
+    let phase = Phase::journaled(&path, BARE, &[Reply::Text("Hello.")]).await;
+    phase
+        .play(&[Step::Wait(1), Step::Send("Hi."), Step::Wait(2)])
+        .await;
+    phase.cut().await;
+    let run = RunId::from_raw(1);
+    let rows = Journal::open(&path)
+        .await
+        .unwrap()
+        .stored_records(run)
+        .await
+        .unwrap();
+    let (seq, mut detail) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(seq, row)| {
+            let detail = row.answer.as_ref()?;
+            detail.pointer("/Chat/binding")?;
+            Some((i64::try_from(seq).unwrap(), detail.clone()))
+        })
+        .unwrap();
+    let change = |detail: &serde_json::Value| {
+        let count = connect(&path)
+            .execute(
+                "UPDATE records SET answer = ?1 WHERE run_id = 1 AND seq = ?2",
+                rusqlite::params![detail.to_string(), seq],
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    };
+    detail["Chat"]["binding"]["id"]["name"] = json!("renamed");
+    detail["Chat"]["binding"]["provider"] = json!("another-provider");
+    change(&detail);
+    let replay = Phase::unlisted(&path, BARE).await;
+    replay.replayed().await;
+    let outcome = replay.cut().await;
+    assert_eq!((outcome.catalogs, outcome.requests.len()), (0, 0));
+
+    detail["Chat"]["binding"]["requested_options"] = json!({"max_tokens": 64});
+    change(&detail);
+    let phase = Phase::journaled(&path, BARE, &[]).await;
+    assert!(!phase.caught_up().await);
+    let (report, outcome) = phase.ended().await;
+    let error = report.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(error.message.contains("replay diverged"), "{error}");
+    assert_eq!((outcome.catalogs, outcome.requests.len()), (0, 0));
+    assert_eq!(unfinished(&path).await, Some(run.get()));
     remove(&path);
 }
 
@@ -626,7 +688,7 @@ async fn a_resumed_run_keeps_tool_output_free_of_guard_tags() {
 }
 
 #[tokio::test]
-async fn resume_pins_the_original_model_even_when_the_live_catalog_changes() {
+async fn resume_uses_the_current_default_even_after_the_original_model_disappears() {
     let path = journal_path("model");
     let phase = Phase::journaled(&path, BARE, &[Reply::Text("Hello.")]).await;
     phase
@@ -637,10 +699,17 @@ async fn resume_pins_the_original_model_even_when_the_live_catalog_changes() {
 
     let phase = Phase::listing(&path, BARE, &[Reply::Text("Again.")], &[OTHER_MODEL, MODEL]).await;
     phase.replayed().await;
+    assert_eq!(phase.requests(), 0);
     phase.play(&[Step::Send("Once more."), Step::Wait(3)]).await;
     let after = phase.cut().await;
-    assert_eq!(after.bound, [MODEL]);
-    assert_eq!(after.catalogs, 0);
+    assert_eq!(after.bound, [OTHER_MODEL]);
+    assert_eq!(after.catalogs, 1);
+    assert!(after.records.starts_with(&before.records));
+    assert!(
+        after.requests[0]
+            .iter()
+            .any(|message| message.contains("Hello."))
+    );
 
     let recorded = journal(&path).await;
     let phase = Phase::listing(&path, BARE, &[Reply::Text("Still here.")], &[OTHER_MODEL]).await;
@@ -648,29 +717,37 @@ async fn resume_pins_the_original_model_even_when_the_live_catalog_changes() {
     assert_eq!(phase.requests(), 0);
     phase.play(&[Step::Send("Again?"), Step::Wait(4)]).await;
     let after = phase.cut().await;
-    assert_eq!(after.catalogs, 0);
-    assert_eq!(after.bound, [MODEL]);
+    assert_eq!(after.catalogs, 1);
+    assert_eq!(after.bound, [OTHER_MODEL]);
+    assert!(
+        after.requests[0]
+            .iter()
+            .any(|message| message.contains("Again."))
+    );
     assert_eq!(after.records[..recorded.len()], recorded);
     assert_eq!(journal(&path).await, after.records);
     remove(&path);
 }
 
 #[tokio::test]
-async fn a_run_cut_during_its_first_round_keeps_the_model_that_round_was_bound_to() {
+async fn an_unanswered_first_round_retries_the_same_messages_on_the_current_model() {
     let path = journal_path("model-first-round");
     let phase = Phase::journaled(&path, BARE, &[Reply::Stuck]).await;
     phase
         .play(&[Step::Wait(1), Step::Send("Hi."), Step::Started(1)])
         .await;
-    phase.cut().await;
+    let before = phase.cut().await;
+    assert_eq!(before.bound, [MODEL]);
 
-    let phase = Phase::listing(&path, BARE, &[Reply::Text("Hello.")], &[OTHER_MODEL, MODEL]).await;
+    let phase = Phase::listing(&path, BARE, &[Reply::Text("Hello.")], &[OTHER_MODEL]).await;
     phase.replayed().await;
     phase.play(&[Step::Wait(2)]).await;
     let after = phase.cut().await;
 
-    assert_eq!(after.bound, [MODEL]);
-    assert_eq!(after.catalogs, 0);
+    assert_eq!(after.bound, [OTHER_MODEL]);
+    assert_eq!(after.catalogs, 1);
+    assert_eq!(after.requests, before.requests);
+    assert!(after.records.starts_with(&before.records));
     remove(&path);
 }
 
@@ -929,7 +1006,7 @@ async fn a_round_that_panicked_is_dropped_again_on_replay_and_leaves_the_other_t
 
     assert_eq!(after.records[drop_at], before.records[drop_at]);
     assert_eq!(after.records[success_at], before.records[success_at]);
-    assert_eq!((after.catalogs, after.sleeps, after.reads), (0, 0, 0));
+    assert_eq!((after.catalogs, after.sleeps, after.reads), (1, 0, 0));
     assert_eq!(after.requests[..], whole.requests[2..]);
     assert_eq!(journal(&path).await, whole.records);
     remove(&path);
@@ -1413,8 +1490,8 @@ async fn a_resumed_session_holds_its_journal_from_its_runs_start_and_only_as_it_
 }
 
 #[tokio::test]
-async fn a_resumed_session_whose_runs_model_was_bound_since_it_read_it_is_refused() {
-    let path = journal_path("bound_since_read");
+async fn a_resumed_session_is_stale_if_the_launch_label_changed_after_it_read_the_row() {
+    let path = journal_path("label_since_read");
     let phase = Phase::journaled(&path, DESK, &[]).await;
     phase.play(&[Step::Wait(1)]).await;
     phase.cut().await;
@@ -1422,7 +1499,7 @@ async fn a_resumed_session_whose_runs_model_was_bound_since_it_read_it_is_refuse
     let (run, _) = journal_again.unfinished().await.unwrap().unwrap();
     let idle = journal_again.resume(run).await.unwrap();
     let connection = connect(&path);
-    let bound = connection
+    let changed = connection
         .execute(
             "UPDATE runs SET model = 'other-model' WHERE run_id = 1 AND model IS NULL",
             [],
@@ -1435,7 +1512,7 @@ async fn a_resumed_session_whose_runs_model_was_bound_since_it_read_it_is_refuse
         .map(drop)
         .map_err(|error| error.message);
     assert_eq!(
-        (bound, refused),
+        (changed, refused),
         (
             1,
             Err("the run could not be recorded: the run recorder failed: journal: run 1 changed after this session read it, so resume it again".to_owned())

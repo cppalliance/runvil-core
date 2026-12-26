@@ -1,7 +1,7 @@
 //! A Host shares one broker across ordinary and journaled runs.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use runvil::harness::{
-    LiveServices, MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder, StopAt,
-    make_recorder_error,
+    LiveServices, MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunModels, RunRecorder,
+    StopAt, make_recorder_error,
 };
 use runvil::{Harness, RunSetup};
 use runvil_journal::{ForkPoint, Journal, Launch};
@@ -20,10 +20,13 @@ use runvil_types::{
     ModelSelection, StreamEventSink, ThinkingSupport,
 };
 use serde_json::json;
-use tokio::sync::{Barrier, OnceCell};
+use tokio::sync::Barrier;
 use tokio::time::timeout;
 
 use super::{EchoFactory, FindTextPrompt, FixedTimer, Host, PackInfo, program};
+
+#[path = "selection-replay.rs"]
+mod replay;
 
 const FLASH: &str = "gemini-2.5-flash";
 const PRO: &str = "gemini-2.5-pro";
@@ -71,7 +74,8 @@ impl SharedBroker {
 
 struct Resolver {
     broker: Arc<SharedBroker>,
-    lookups: Mutex<Vec<ModelId>>,
+    local: RunModels,
+    lookups: AtomicUsize,
     refuse: bool,
 }
 
@@ -79,19 +83,23 @@ impl Resolver {
     fn new(broker: &Arc<SharedBroker>, refuse: bool) -> Arc<Self> {
         Arc::new(Self {
             broker: broker.clone(),
-            lookups: Mutex::default(),
+            local: RunModels::default(),
+            lookups: AtomicUsize::new(0),
             refuse,
         })
     }
 }
 
 impl LiveServices for Resolver {
-    fn resolve_broker<'a>(
-        &'a self,
-        model: &'a ModelId,
-    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
-        self.lookups.lock().unwrap().push(model.clone());
+    fn local_models(&self) -> RunModels {
+        self.local.clone()
+    }
+
+    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
+            // Let parallel rounds join the pending lookup.
+            tokio::task::yield_now().await;
             if self.refuse {
                 return Err(Error::unavailable());
             }
@@ -106,16 +114,19 @@ impl InferenceBroker for SharedBroker {
         self.selection.clone()
     }
 
-    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        self.catalogs.fetch_add(1, Ordering::SeqCst);
+    fn local_catalog(&self) -> ModelCatalog {
         let models = [
             id(FLASH),
             id(PRO),
             ModelId::new("test", "alternate").unwrap(),
         ];
-        Box::pin(std::future::ready(ModelCatalog::new(
-            models.map(|model| ModelDescriptor::new(model, "test", None, None)),
-        )))
+        ModelCatalog::new(models.map(|model| ModelDescriptor::new(model, "test", None, None)))
+            .unwrap()
+    }
+
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        self.catalogs.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(self.local_catalog())))
     }
 
     fn supports_streaming(&self) -> bool {
@@ -203,7 +214,7 @@ async fn a_launch_label_keeps_the_broker_selection_and_explicit_roles_take_prece
 }
 
 #[tokio::test]
-async fn live_and_replayed_defaults_prefer_the_role_then_selection_then_catalog_order() {
+async fn fresh_defaults_prefer_the_role_then_selection_then_catalog_order_and_replay_offline() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let broker = SharedBroker::new(PRO, FLASH);
     let alternate = ModelId::new("test", "alternate").unwrap();
@@ -226,23 +237,31 @@ async fn live_and_replayed_defaults_prefer_the_role_then_selection_then_catalog_
             .fork(report.run_id, ForkPoint::PauseOrEnd, None)
             .await
             .unwrap();
+        let offline = Resolver::new(&broker, true);
         let setup = fork
-            .setup(broker.clone(), Arc::new(FixedTimer))
-            .selected_model(expected);
+            .setup_deferred(offline.clone(), Arc::new(FixedTimer))
+            .unwrap();
         assert_eq!(roles(setup).run().await.unwrap().result.unwrap(), text);
+        assert_eq!(offline.lookups.load(Ordering::SeqCst), 0);
     }
+    assert_eq!(broker.selections.load(Ordering::SeqCst), 3);
     assert_eq!(broker.catalogs.load(Ordering::SeqCst), 3);
     assert_eq!(broker.calls.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]
-async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
+async fn a_prefix_replays_offline_and_only_the_suffix_uses_the_current_role() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let parent = journal.start(launch());
-    let setup = parent.setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer));
+    let setup = parent
+        .setup(SharedBroker::new(PRO, FLASH), Arc::new(FixedTimer))
+        .max_tool_calls_in_flight(NonZeroUsize::MIN);
     let report = roles(setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
     let saved = journal.manifest(report.run_id).await.unwrap().unwrap();
+    assert!(saved.get("models").is_none());
+    assert!(saved["config"].get("selected_model").is_none());
+    assert!(saved["config"].get("role_models").is_none());
     let live = SharedBroker::new(FLASH, PRO);
     let resolver = Resolver::new(&live, false);
     let fork = || {
@@ -261,25 +280,26 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
             .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
             .unwrap()
     };
-    for override_model in [true, false] {
-        let child = fork().await.unwrap();
-        let mut explicit = setup(&child);
-        if override_model {
-            explicit.selected_model = Some(id(FLASH));
-        } else {
-            explicit.role_models.insert(ModelRole::Fast, id(PRO));
-        }
-        let error = roles(explicit).run().await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::RecorderFailed);
-        assert!(error.message.contains("conflicts with the recorded run"));
-        assert!(child.run_id().is_none());
-    }
+    let mismatched = fork().await.unwrap();
+    let error = roles(setup(&mismatched).args(r#"{"changed":true}"#))
+        .run()
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RecorderFailed);
+    assert!(
+        error
+            .message
+            .contains("setup arguments differ from the launch")
+    );
+    assert!(mismatched.run_id().is_none());
 
     let full = journal
         .fork(report.run_id, ForkPoint::PauseOrEnd, None)
         .await
         .unwrap();
     let ready = full.setup(live.clone(), Arc::new(FixedTimer));
+    assert_eq!(ready.selected_model, Some(id(FLASH)));
+    assert_eq!(ready.role_models, live.selection.role_models);
     assert_eq!(
         roles(ready).run().await.unwrap().result.unwrap(),
         format!("{PRO}:{FLASH}")
@@ -292,16 +312,22 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
         roles(setup(&full)).run().await.unwrap().result.unwrap(),
         format!("{PRO}:{FLASH}")
     );
-    let divergent = fork().await.unwrap();
-    let edited = ROLES.replace("'draft'", "'changed'");
-    let error = program("roles.md", &edited, setup(&divergent))
-        .run()
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::RecorderFailed);
-    assert!(error.message.contains("replay diverged"), "{error}");
-    assert!(!divergent.replayed().await);
-    assert!(resolver.lookups.lock().unwrap().is_empty());
+    for edited in [
+        ROLES.replace("'draft'", "'changed'"),
+        ROLES.replace("infer('draft')", "infer(models.get('strong'), 'draft')"),
+    ] {
+        let divergent = fork().await.unwrap();
+        let error = program("roles.md", &edited, setup(&divergent))
+            .run()
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::RecorderFailed);
+        assert!(error.message.contains("replay diverged"), "{error}");
+        assert!(!divergent.replayed().await);
+    }
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(live.selections.load(Ordering::SeqCst), 1);
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);
     assert!(live.calls.lock().unwrap().is_empty());
 
     let refused = fork().await.unwrap();
@@ -311,7 +337,9 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
         .unwrap();
     let failed = roles(options).run().await.unwrap();
     assert!(failed.result.is_err());
-    assert_eq!(*refusal.lookups.lock().unwrap(), [id(FLASH)]);
+    assert_eq!(refusal.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(live.selections.load(Ordering::SeqCst), 1);
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);
     assert!(live.calls.lock().unwrap().is_empty());
     assert!(
         journal
@@ -324,31 +352,117 @@ async fn a_prefix_keeps_the_saved_selection_but_rejects_explicit_conflicts() {
     );
 
     let child = fork().await.unwrap();
-    let continued = roles(setup(&child)).run().await.unwrap();
-    assert_eq!(continued.result.unwrap(), format!("{PRO}:{FLASH}"));
+    let continued = roles(setup(&child).has_user(true)).run().await.unwrap();
+    assert_eq!(continued.result.unwrap(), format!("{PRO}:{PRO}"));
     let copy = journal.manifest(continued.run_id).await.unwrap().unwrap();
     assert_eq!(copy["config"], saved["config"]);
-    assert_eq!(copy["models"], saved["models"]);
-    assert_eq!(live.selections.load(Ordering::SeqCst), 0);
-    assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);
-    assert_eq!(*resolver.lookups.lock().unwrap(), [id(FLASH)]);
-    assert_eq!(*live.calls.lock().unwrap(), [id(FLASH)]);
+    assert!(copy.get("models").is_none());
+    assert_eq!(live.selections.load(Ordering::SeqCst), 2);
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(*live.calls.lock().unwrap(), [id(PRO)]);
+
+    let alternate = ModelId::new("test", "alternate").unwrap();
+    let child = fork().await.unwrap();
+    let selected = setup(&child).selected_model(alternate.clone());
+    let default_check = ROLES.replace("models.get('fast'), ", "");
+    let continued = program("roles.md", &default_check, selected)
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(continued.result.unwrap(), format!("{PRO}:alternate"));
+
+    let child = fork().await.unwrap();
+    let explicit = setup(&child).role_models(BTreeMap::from([
+        (ModelRole::Fast, alternate.clone()),
+        (ModelRole::Strong, id("missing")),
+    ]));
+    let continued = roles(explicit).run().await.unwrap();
+    assert_eq!(continued.result.unwrap(), format!("{PRO}:alternate"));
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 3);
+    assert_eq!(live.selections.load(Ordering::SeqCst), 4);
+    assert_eq!(live.catalogs.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        *live.calls.lock().unwrap(),
+        [id(PRO), alternate.clone(), alternate]
+    );
 
     let zero = journal
         .fork(report.run_id, ForkPoint::Record(0), None)
         .await
         .unwrap();
+    assert!(!zero.replay_ready().unwrap());
     assert!(
         zero.setup_deferred(resolver.clone(), Arc::new(FixedTimer))
             .is_err()
     );
-    let fresh = roles(zero.setup(live.clone(), Arc::new(FixedTimer)))
+    let fresh_broker = SharedBroker::new(FLASH, PRO);
+    let fresh = roles(zero.setup(fresh_broker.clone(), Arc::new(FixedTimer)))
         .run()
         .await
         .unwrap();
     assert_eq!(fresh.result.unwrap(), format!("{FLASH}:{PRO}"));
-    assert_eq!(live.selections.load(Ordering::SeqCst), 1);
-    assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(fresh_broker.selections.load(Ordering::SeqCst), 1);
+    assert_eq!(fresh_broker.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(*fresh_broker.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
+}
+
+#[tokio::test]
+async fn lua_reads_the_current_local_catalog_and_a_live_handle_keeps_its_identity() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let source = "---\nname: roles\ndescription: Use the first local model\nrunvil: 0\n---\n\n\
+        ## Draft\n\n```lua\n\
+        var.count = #models.available()\n\
+        var.draft = models.infer('draft')\n```\n\n\
+        ## Check\n\n```lua\n\
+        local prefix = var.draft .. ':' .. var.count\n\
+        if var.count == 0 then return prefix end\n\
+        return prefix .. ':' .. models.infer(models.available()[1], 'check')\n```\n";
+    let old = SharedBroker::new(PRO, FLASH);
+    let setup = journal
+        .start(launch())
+        .setup(old.clone(), Arc::new(FixedTimer));
+    let parent = program("roles.md", source, setup).run().await.unwrap();
+    assert_eq!(parent.result.unwrap(), format!("{PRO}:3:{FLASH}"));
+    assert_eq!(old.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(*old.calls.lock().unwrap(), [id(PRO), id(FLASH)]);
+
+    for available in [false, true] {
+        let child = journal
+            .fork(
+                parent.run_id,
+                ForkPoint::AfterSection {
+                    section: "Draft".into(),
+                    task_id: None,
+                    occurrence: 1,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let broker = SharedBroker::new(FLASH, PRO);
+        let mut services = Resolver::new(&broker, !available);
+        let alternate = ModelId::new("test", "alternate").unwrap();
+        if available {
+            let info = ModelDescriptor::new(alternate.clone(), "local", None, None);
+            Arc::get_mut(&mut services).unwrap().local.1 = ModelCatalog::new([info]).unwrap();
+        }
+        let setup = child
+            .setup_deferred(services.clone(), Arc::new(FixedTimer))
+            .unwrap();
+        let report = program("roles.md", source, setup).run().await.unwrap();
+        let count = usize::from(available);
+        assert_eq!(services.lookups.load(Ordering::SeqCst), count);
+        assert_eq!(broker.selections.load(Ordering::SeqCst), count);
+        assert_eq!(broker.catalogs.load(Ordering::SeqCst), count);
+        if available {
+            assert_eq!(report.result.unwrap(), format!("{PRO}:1:alternate"));
+            assert_eq!(*broker.calls.lock().unwrap(), [alternate]);
+        } else {
+            assert_eq!(report.result.unwrap(), format!("{PRO}:0"));
+            assert!(broker.calls.lock().unwrap().is_empty());
+        }
+    }
 }
 
 struct ProfileBroker {
@@ -379,9 +493,13 @@ impl ProfileBroker {
 }
 
 impl InferenceBroker for ProfileBroker {
+    fn local_catalog(&self) -> ModelCatalog {
+        ModelCatalog::new([self.info.clone()]).unwrap()
+    }
+
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(ModelCatalog::new([self.info.clone()])))
+        Box::pin(std::future::ready(Ok(self.local_catalog())))
     }
 
     fn supports_streaming(&self) -> bool {
@@ -393,8 +511,12 @@ impl InferenceBroker for ProfileBroker {
         request: InferenceRequest,
         _: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
+        self.dispatched.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            request.options().max_tokens,
+            self.info.controls.default_max_tokens
+        );
         let result = request.resolve_for(&self.info).and_then(|request| {
-            self.dispatched.fetch_add(1, Ordering::SeqCst);
             let options = request.options();
             let reply = match &options.effort {
                 Some(level) => level.as_str().to_owned(),
@@ -593,7 +715,8 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
         assert_eq!(error.code, ErrorCode::RecorderFailed);
         assert!(error.message.contains("replay diverged"), "{error}");
     }
-    assert!(resolver.lookups.lock().unwrap().is_empty());
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(resolver.broker.catalogs.load(Ordering::SeqCst), 0);
     assert!(resolver.broker.calls.lock().unwrap().is_empty());
 
     let changed = ProfileBroker::new(1024);
@@ -608,44 +731,40 @@ async fn replay_checks_the_request_even_when_a_literal_would_select_the_same_lev
         journal.stored_records(replayed.run_id).await.unwrap(),
         records
     );
+    assert_eq!(changed.catalogs.load(Ordering::SeqCst), 0);
+    assert_eq!(changed.dispatched.load(Ordering::SeqCst), 0);
     let child = prefix().await.unwrap();
     let setup = child.setup(changed.clone(), Arc::new(FixedTimer));
     let continued = program("roles.md", &source, setup).run().await.unwrap();
-    let failure = continued.result.unwrap_err();
-    assert_eq!(failure.facts[&ErrorFact::Reason], "requirement_conflict");
-    assert_eq!(changed.catalogs.load(Ordering::SeqCst), 0);
-    assert_eq!(changed.dispatched.load(Ordering::SeqCst), 0);
-}
+    assert_eq!(continued.result.unwrap(), "high:512");
+    assert_eq!(changed.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(changed.dispatched.load(Ordering::SeqCst), 1);
 
-struct ConcurrentResolver {
-    arrivals: Barrier,
-    broker: OnceCell<Arc<SharedBroker>>,
-    initializations: AtomicUsize,
-}
-
-impl LiveServices for ConcurrentResolver {
-    fn resolve_broker<'a>(
-        &'a self,
-        model: &'a ModelId,
-    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
-        Box::pin(async move {
-            assert_eq!(model, &id(PRO));
-            self.arrivals.wait().await;
-            let broker = self
-                .broker
-                .get_or_init(|| async {
-                    self.initializations.fetch_add(1, Ordering::SeqCst);
-                    tokio::task::yield_now().await;
-                    SharedBroker::new(FLASH, PRO)
-                })
-                .await;
-            Ok(broker.clone() as Arc<dyn InferenceBroker>)
+    // Leave the second request unanswered. Its thinking requirement must
+    // be checked against the current deployment before calling infer.
+    let cut = records
+        .iter()
+        .rposition(|row| {
+            row.record.kind == RecordKind::Answer && row.record.payload.get("Chat").is_some()
         })
-    }
+        .unwrap();
+    let pending = journal
+        .fork(parent.run_id, ForkPoint::Record(cut), None)
+        .await
+        .unwrap();
+    let mut incompatible = ProfileBroker::new(1024);
+    Arc::get_mut(&mut incompatible).unwrap().info.thinking = Some(ThinkingSupport::Never);
+    let setup = pending.setup(incompatible.clone(), Arc::new(FixedTimer));
+    let failed = program("roles.md", &source, setup).run().await.unwrap();
+    let failure = failed.result.unwrap_err();
+    assert_eq!(failure.facts[&ErrorFact::Reason], "requirement_conflict");
+    assert!(pending.replayed().await);
+    assert_eq!(incompatible.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(incompatible.dispatched.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn parallel_live_rounds_can_share_initialization_for_one_archived_model() {
+async fn parallel_live_rounds_share_one_lookup_of_the_current_default() {
     let journal = Journal::open(Path::new(":memory:")).await.unwrap();
     let source = "---\nname: roles\ndescription: Concurrent lookups\nrunvil: 0\n---\n\n\
         ## Draft\n\n```lua\nvar.draft = models.infer('draft')\n```\n\n\
@@ -668,11 +787,8 @@ async fn parallel_live_rounds_can_share_initialization_for_one_archived_model() 
         )
         .await
         .unwrap();
-    let resolver = Arc::new(ConcurrentResolver {
-        arrivals: Barrier::new(2),
-        broker: OnceCell::new(),
-        initializations: AtomicUsize::new(0),
-    });
+    let broker = SharedBroker::new(FLASH, PRO);
+    let resolver = Resolver::new(&broker, false);
     let setup = child
         .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
         .unwrap();
@@ -683,12 +799,11 @@ async fn parallel_live_rounds_can_share_initialization_for_one_archived_model() 
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(report.result.unwrap(), format!("{PRO}:{PRO}"));
-    assert_eq!(resolver.initializations.load(Ordering::SeqCst), 1);
-    let broker = resolver.broker.get().unwrap();
-    assert_eq!(*broker.calls.lock().unwrap(), [id(PRO), id(PRO)]);
-    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 0);
-    assert_eq!(broker.selections.load(Ordering::SeqCst), 0);
+    assert_eq!(report.result.unwrap(), format!("{FLASH}:{FLASH}"));
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(*broker.calls.lock().unwrap(), [id(FLASH), id(FLASH)]);
+    assert_eq!(broker.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(broker.selections.load(Ordering::SeqCst), 1);
 }
 
 // Interrupt just after opening the row or just before the first event.
@@ -739,7 +854,7 @@ async fn interruption_before_discovery_needs_a_ready_broker_even_with_an_empty_p
 
     let resume = journal.resume(first.run_id().unwrap()).await.unwrap();
     assert!(resume.replayed().await);
-    assert!(resume.recorded_models().unwrap().is_none());
+    assert!(!resume.replay_ready().unwrap());
     let live = SharedBroker::new(FLASH, PRO);
     assert!(
         resume
@@ -749,14 +864,15 @@ async fn interruption_before_discovery_needs_a_ready_broker_even_with_an_empty_p
     let ready = resume.setup(live.clone(), Arc::new(FixedTimer));
     assert_eq!(
         roles(ready).run().await.unwrap().result.unwrap(),
-        format!("{PRO}:{FLASH}")
+        format!("{FLASH}:{PRO}")
     );
-    assert_eq!(live.selections.load(Ordering::SeqCst), 0);
+    assert_eq!(live.selections.load(Ordering::SeqCst), 1);
     assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
+    assert_eq!(*live.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
 }
 
 #[tokio::test]
-async fn a_resume_before_record_zero_keeps_the_saved_selection_even_with_only_a_stop() {
+async fn a_prepared_resume_before_record_zero_uses_current_roles_even_with_a_stop() {
     for stop in [true, false] {
         let journal = Journal::open(Path::new(":memory:")).await.unwrap();
         let first = journal.start(launch());
@@ -781,7 +897,7 @@ async fn a_resume_before_record_zero_keeps_the_saved_selection_even_with_only_a_
         let resume = journal.resume(first.run_id().unwrap()).await.unwrap();
         assert_eq!(resume.replayed_prefix_len(), 0);
         assert_eq!(resume.replaying(), stop);
-        assert!(resume.recorded_models().unwrap().is_some());
+        assert!(resume.replay_ready().unwrap());
         if !stop {
             assert!(resume.replayed().await);
         }
@@ -791,13 +907,13 @@ async fn a_resume_before_record_zero_keeps_the_saved_selection_even_with_only_a_
             .setup_deferred(resolver.clone(), Arc::new(FixedTimer))
             .unwrap();
         assert_eq!(setup.stops.len(), usize::from(stop));
-        assert!(resolver.lookups.lock().unwrap().is_empty());
+        assert_eq!(resolver.lookups.load(Ordering::SeqCst), 0);
         let report = roles(setup).run().await.unwrap();
         assert!(resume.replayed().await);
-        assert_eq!(report.result.unwrap(), format!("{PRO}:{FLASH}"));
-        assert_eq!(live.selections.load(Ordering::SeqCst), 0);
-        assert_eq!(live.catalogs.load(Ordering::SeqCst), 0);
-        assert_eq!(*resolver.lookups.lock().unwrap(), [id(PRO), id(FLASH)]);
-        assert_eq!(*live.calls.lock().unwrap(), [id(PRO), id(FLASH)]);
+        assert_eq!(report.result.unwrap(), format!("{FLASH}:{PRO}"));
+        assert_eq!(live.selections.load(Ordering::SeqCst), 1);
+        assert_eq!(live.catalogs.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+        assert_eq!(*live.calls.lock().unwrap(), [id(FLASH), id(PRO)]);
     }
 }

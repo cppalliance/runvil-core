@@ -63,7 +63,12 @@ impl JournalRecorder {
     ) -> Result<(), Error> {
         self.check_run(run)?;
         match self.shared.observe(&record) {
-            Observed::Replayed { seq, stored_answer } => {
+            Observed::Replayed {
+                seq,
+                payload,
+                stored_answer,
+            } => {
+                let record = Record { payload, ..record };
                 if self.shared.is_fork() {
                     let mut db = self.shared.db.lock().await;
                     db.append(run.get(), seq, &record, stored_answer.as_ref())

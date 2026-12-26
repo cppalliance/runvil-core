@@ -96,7 +96,7 @@ struct StoredOutput {
 }
 
 #[derive(Serialize, Deserialize)]
-struct StoredError {
+pub(crate) struct StoredError {
     code: String,
     message: String,
     prose: String,
@@ -126,7 +126,7 @@ impl StoredOutput {
 }
 
 impl StoredError {
-    fn of(error: &Error) -> StoredError {
+    pub(crate) fn of(error: &Error) -> StoredError {
         StoredError {
             code: error.code.tag().to_owned(),
             message: error.message.clone(),
@@ -146,7 +146,7 @@ impl StoredError {
         }
     }
 
-    fn rebuild(self) -> Result<Error, Error> {
+    pub(crate) fn rebuild(self) -> Result<Error, Error> {
         let code = ErrorCode::from_tag(&self.code)
             .ok_or_else(|| make_recorder_error("unknown recorded error code"))?;
         let mut error = Error::new(code, self.message, self.prose);

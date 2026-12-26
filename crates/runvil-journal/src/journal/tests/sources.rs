@@ -193,7 +193,7 @@ async fn a_legacy_row_is_inspectable_and_can_restart_with_an_explicit_program() 
         .await
         .unwrap();
     assert_eq!(restart.replayed_prefix_len(), 0);
-    assert!(restart.recorded_models().unwrap().is_none());
+    assert!(!restart.replay_ready().unwrap());
     let setup = options(&restart);
     assert_eq!(setup.seed, Some(seed));
     assert!(setup.stops.is_empty());

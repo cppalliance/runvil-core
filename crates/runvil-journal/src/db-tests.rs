@@ -241,7 +241,7 @@ fn launch_and_indexed_graph_commit_together_and_setup_preserves_sources() {
             .is_none()
     );
     initial["ready"] = json!(true);
-    initial["prepared"] = json!({"tools":[], "roles":{"main":"model"}});
+    initial["packs"] = json!({"plugins": [], "roster": [], "preludes": [], "tools": []});
     db.set_manifest(run, &initial).unwrap();
     assert_eq!(db.manifest(run).unwrap().unwrap(), initial);
     let mut replacement = initial.clone();
@@ -442,11 +442,10 @@ async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
     setup["config"] = json!({
         "journal_version": "test", "has_user": false, "streaming": false,
         "resource_override": false, "max_tool_calls_in_flight": 4,
-        "selected_model": null, "role_models": {}, "vfs": "memory",
+        "vfs": "memory",
         "limits": {"max_tool_iterations": 10, "tool_iterations_ceiling": 1000,
             "max_concurrency": 10, "max_idle_tasks": 20, "lua_memory_bytes": 1024}
     });
-    setup["models"] = json!({"catalog": [], "roles": {}});
     setup["packs"] = json!({"plugins": [], "roster": [], "preludes": [], "tools": []});
     let run = start(&mut db, &setup, None).unwrap();
     write(&mut db, run, "0", "private", "saved");

@@ -36,13 +36,12 @@ fn setup() -> Value {
         "config": {
             "journal_version": "test", "has_user": false, "streaming": false,
             "resource_override": false, "max_tool_calls_in_flight": 4,
-            "selected_model": null, "role_models": {}, "vfs": "memory",
+            "vfs": "memory",
             "limits": {
                 "max_tool_iterations": 10, "tool_iterations_ceiling": 1000,
                 "max_concurrency": 10, "max_idle_tasks": 20, "lua_memory_bytes": 1024
             }
         },
-        "models": {"catalog": [], "roles": {}},
         "packs": {"plugins": [], "roster": [], "preludes": [], "tools": []}
     })
 }
@@ -297,38 +296,42 @@ async fn malformed_pairings_fail_before_creating_a_session() {
 }
 
 #[test]
-fn replay_rejects_malformed_choices_and_disagreement_with_the_snapshot() {
+fn replay_ignores_obsolete_catalogs_and_model_choices() {
     let mut saved = setup();
     let id = json!({"server": "test", "name": "one"});
-    for (selected, roles) in [
-        (json!(["test", "one"]), json!({})),
-        (Value::Null, Value::Null),
-        (id.clone(), json!({})),
-        (Value::Null, json!({"strong": id})),
+    for (models, selected, roles) in [
+        (
+            json!({"catalog": [], "roles": {}}),
+            id.clone(),
+            json!({"strong": id}),
+        ),
+        (
+            json!({"catalog": [null]}),
+            json!(["test", "one"]),
+            Value::Null,
+        ),
+        (Value::Null, Value::Null, json!(false)),
     ] {
+        saved["models"] = models;
         saved["config"]["selected_model"] = selected;
         saved["config"]["role_models"] = roles;
-        assert!(matches!(
-            replay::validate_setup(1, Some(&saved), true),
-            Err(JournalError::Corrupt(_))
-        ));
+        replay::validate_setup(1, Some(&saved), true).unwrap();
     }
-    saved["config"]["role_models"] = json!({});
-    saved["config"]
-        .as_object_mut()
-        .unwrap()
-        .remove("selected_model");
-    assert!(replay::validate_setup(1, Some(&saved), true).is_err());
 }
 
 #[test]
-fn a_nonempty_prefix_requires_a_complete_setup_and_the_original_model() {
+fn a_nonempty_prefix_requires_complete_configuration_and_packs() {
     let mut saved = setup();
     replay::validate_setup(1, Some(&saved), true).unwrap();
     assert!(replay::validate_setup(1, None, true).is_err());
-    for key in ["config", "models", "agent", "packs"] {
+    for key in ["config", "agent", "packs"] {
         let mut broken = saved.clone();
         broken.as_object_mut().unwrap().remove(key);
+        assert!(replay::validate_setup(1, Some(&broken), true).is_err());
+    }
+    for key in ["plugins", "roster", "preludes", "tools"] {
+        let mut broken = saved.clone();
+        broken["packs"][key] = json!([null]);
         assert!(replay::validate_setup(1, Some(&broken), true).is_err());
     }
     let mut corrupted = saved.clone();
@@ -345,13 +348,102 @@ fn a_nonempty_prefix_requires_a_complete_setup_and_the_original_model() {
     replay::validate_setup(1, Some(&saved), false).unwrap();
     saved["copy_pending"] = json!(true);
     assert!(replay::validate_setup(1, Some(&saved), false).is_err());
-    let mut edited = launch();
-    edited.model = Some("new".to_owned());
-    assert!(replay::fork_launch(launch(), Some(edited.clone()), 1).is_err());
-    assert_eq!(
-        replay::fork_launch(launch(), Some(edited.clone()), 0).unwrap(),
-        edited
-    );
+}
+
+#[tokio::test]
+async fn a_stop_before_the_first_record_requires_prepared_packs_on_resume() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let mut broken = setup();
+    broken["packs"]["roster"] = Value::Null;
+    let run = {
+        let mut db = journal.writer.lock().await;
+        let id = begin(&mut db);
+        db.set_manifest(id, &broken).unwrap();
+        RunId::from_raw(id)
+    };
+    assert!(journal.resume(run).await.unwrap().replay_ready().is_err());
+
+    let stop = StopAt {
+        after: 0,
+        check: 1,
+        at: StopCheck::BeforeStep,
+        reached: 0,
+    };
+    journal.writer.lock().await.stop(run.get(), stop).unwrap();
+    assert!(matches!(
+        journal.resume(run).await,
+        Err(JournalError::Corrupt(_))
+    ));
+
+    let mut saved = setup();
+    saved["ready"] = json!(false);
+    journal
+        .writer
+        .lock()
+        .await
+        .set_manifest(run.get(), &saved)
+        .unwrap();
+    assert!(matches!(
+        journal.resume(run).await,
+        Err(JournalError::Corrupt(_))
+    ));
+
+    saved["ready"] = json!(true);
+    journal
+        .writer
+        .lock()
+        .await
+        .set_manifest(run.get(), &saved)
+        .unwrap();
+    let resume = journal.resume(run).await.unwrap();
+    assert_eq!(resume.replayed_prefix_len(), 0);
+    assert!(resume.replay_ready().unwrap());
+    let options = resume.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
+    assert_eq!(options.stops, [stop]);
+    let restart = journal.fork(run, ForkPoint::Record(0), None).await.unwrap();
+    assert!(!restart.replay_ready().unwrap());
+}
+
+#[tokio::test]
+async fn a_fork_can_change_or_clear_the_display_label_at_any_cut() {
+    let journal = Journal::open(Path::new(":memory:")).await.unwrap();
+    let mut parent = launch();
+    parent.model = Some("original".to_owned());
+    let run = {
+        let mut db = journal.writer.lock().await;
+        let id = db
+            .begin_archive(
+                &parent,
+                RunSeed::from_bytes([1; 32]),
+                Timestamp::UNIX_EPOCH,
+                None,
+                0,
+                &setup(),
+            )
+            .unwrap();
+        append(&mut db, id, &[timer(1)]);
+        RunId::from_raw(id)
+    };
+    for count in [0, 1] {
+        let point = ForkPoint::Record(count);
+        let inherited = journal.fork(run, point.clone(), None).await.unwrap();
+        assert_eq!(inherited.launch(), &parent);
+        for model in [Some("new".to_owned()), None] {
+            let edited = Launch {
+                prompt: "edited.md".to_owned(),
+                args: r#"{"edited":true}"#.to_owned(),
+                model,
+            };
+            let fork = journal
+                .fork(run, point.clone(), Some(edited.clone()))
+                .await
+                .unwrap();
+            assert_eq!(fork.launch(), &edited);
+            assert_eq!(fork.replay_ready().unwrap(), count != 0);
+            let options = fork.setup(Arc::new(OfflineBroker), Arc::new(NoTimer));
+            assert_eq!(options.args, edited.args);
+        }
+    }
 }
 
 #[test]

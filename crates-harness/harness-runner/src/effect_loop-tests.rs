@@ -5,6 +5,7 @@
 //! every later send is refused.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -16,16 +17,18 @@ use runvil_engine::effect::{Effect, EffectAnswer, VfsReceipt};
 use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::{MemoryBackend, VfsError, VfsOp, VfsOutcome, VfsRef};
 use runvil_engine::{Prompt, Run, RunParams, RunSeed, Step};
-use runvil_plugin::{Pack, PackInfo, PackRegistry, ToolContext};
+use runvil_plugin::{Pack, PackInfo, PackRegistry, RenderContext, ToolContext};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, InferenceBroker, InferenceRequest, InferenceResponse,
-    ModelCatalog, ModelDescriptor, ModelId, ModelRole, PackId, StreamEventSink, Timestamp,
-    ToolDescriptor, ToolId, ToolOutput,
+    InferenceRoundId, ModelBinding, ModelCatalog, ModelControlSupport, ModelDescriptor, ModelId,
+    ModelRole, ModelSelection, PackId, StreamEventSink, Timestamp, ToolDescriptor, ToolId,
+    ToolOutput,
 };
 use serde_json::{Value, json};
 
 use super::{Dispatch, DriveError, RunControl, STALLED, drive};
 use crate::harness::{RunReport, RunSetup};
+use crate::models::LiveModels;
 use crate::packs::{HostAttachments, PackSet, RunPacks};
 use crate::performers::Timer;
 use crate::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
@@ -136,6 +139,7 @@ async fn a_run_left_with_nothing_to_await_ends_recorded_with_an_internal_error()
         lost_run(),
         &RunSetup::new(recorder.clone(), Arc::new(Unused), Arc::new(Unused)),
         RunPacks::default(),
+        LiveModels::Fresh(Arc::new(Unused)),
         run_id,
         &control,
     )
@@ -181,6 +185,7 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
         &RunSetup::new(recorder.clone(), Arc::new(Unused), Arc::new(Unused))
             .history(history.clone()),
         RunPacks::default(),
+        LiveModels::Fresh(Arc::new(Unused)),
         run_id,
         &control,
     )
@@ -208,7 +213,8 @@ async fn a_run_left_with_nothing_to_await_reports_the_message_it_never_delivered
 #[derive(Default)]
 struct History {
     recorder: MemoryRecorder,
-    saved: Option<RunModels>,
+    ready: bool,
+    dispatched: Mutex<Vec<(InferenceRoundId, ModelBinding)>>,
     diverged: bool,
     cancel: CancelHandle,
     cancel_at_receipt: bool,
@@ -267,17 +273,19 @@ impl RunHistory for History {
         Ok(None)
     }
 
-    fn models(&self) -> Result<Option<RunModels>, Error> {
-        Ok(self.saved.clone())
+    fn recorded_packs(&self) -> Result<Option<Value>, Error> {
+        Ok(self.ready.then(|| json!({})))
     }
 
-    fn prepared<'a>(
-        &'a self,
-        _: RunId,
-        _: &'a RunModels,
-        _: Value,
-    ) -> BoxFuture<'a, Result<(), Error>> {
+    fn prepared(&self, _: RunId, _: Value) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn dispatched(&self, round: InferenceRoundId, binding: &ModelBinding) {
+        self.dispatched
+            .lock()
+            .unwrap()
+            .push((round, binding.clone()));
     }
 
     fn effect(&self, effect: &Effect) -> Result<(), Error> {
@@ -336,7 +344,11 @@ fn file_ops() -> [VfsOp; 2] {
     ]
 }
 
-struct Probe(Arc<AtomicUsize>);
+#[derive(Default)]
+struct Probe {
+    calls: Arc<AtomicUsize>,
+    renders: Mutex<Vec<ModelId>>,
+}
 
 impl Pack for Probe {
     fn tools(&self) -> Vec<ToolDescriptor> {
@@ -351,7 +363,7 @@ impl Pack for Probe {
         cx: ToolContext<'a>,
         _: Value,
     ) -> BoxFuture<'a, Result<ToolOutput, Error>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             for op in file_ops() {
                 cx.files().request(op).await.map_err(|error| {
@@ -361,6 +373,15 @@ impl Pack for Probe {
             }
             Ok(ToolOutput::trusted("done"))
         })
+    }
+
+    fn render<'a>(
+        &'a self,
+        cx: RenderContext<'a>,
+        offered: Vec<ToolDescriptor>,
+    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, Error>> {
+        self.renders.lock().unwrap().push(cx.model.id().clone());
+        Box::pin(async move { Ok(offered) })
     }
 }
 
@@ -388,13 +409,14 @@ async fn run_probe_lua(
     );
     let prompt = Prompt::parse(&|_: &str| Ok(source.clone()), "prompt").unwrap();
     let mut registry = PackRegistry::new();
-    let probe = Arc::clone(&calls);
+    let probe = Arc::new(Probe {
+        calls: Arc::clone(&calls),
+        ..Probe::default()
+    });
     registry
         .insert(
             PackInfo::new("tests/probe"),
-            move |_: &PackId| -> Result<Arc<dyn Pack>, Error> {
-                Ok(Arc::new(Probe(Arc::clone(&probe))))
-            },
+            move |_: &PackId| -> Result<Arc<dyn Pack>, Error> { Ok(probe.clone()) },
         )
         .unwrap();
     let control = RunControl::new(history.cancel.clone());
@@ -433,7 +455,14 @@ async fn run_probe_lua(
         .live_services(history.clone());
     let report = tokio::time::timeout(
         Duration::from_secs(5),
-        drive(run, &setup, packs, id, &control),
+        drive(
+            run,
+            &setup,
+            packs,
+            LiveModels::Fresh(Arc::new(Unused)),
+            id,
+            &control,
+        ),
     )
     .await
     .expect("the tool and every file request settle")?;
@@ -596,18 +625,54 @@ async fn replay_rebuilds_stores_and_issues_file_children_without_calling_the_pac
     }
 }
 
-fn archived_model() -> ModelId {
-    ModelId::new("archived", "same-name").unwrap()
+fn model(server: &str) -> ModelId {
+    ModelId::new(server, "same-name").unwrap()
+}
+
+fn descriptor(server: &str) -> ModelDescriptor {
+    let window = if server == "live" { 1024 } else { 16_384 };
+    ModelDescriptor::new(model(server), server, NonZeroU32::new(window), None).with_provider(server)
 }
 
 #[derive(Default)]
 struct RoundBroker {
+    local_reads: AtomicUsize,
+    selections: AtomicUsize,
+    listings: AtomicUsize,
+    cancel_listing: OnceLock<RunControl>,
     calls: Mutex<Vec<ModelId>>,
 }
 
 impl InferenceBroker for RoundBroker {
+    fn model_selection(&self) -> ModelSelection {
+        self.selections.fetch_add(1, Ordering::SeqCst);
+        ModelSelection {
+            selected_model: Some(model("live")),
+            role_models: [(ModelRole::Fast, model("first"))].into(),
+        }
+    }
+
+    fn local_catalog(&self) -> ModelCatalog {
+        self.local_reads.fetch_add(1, Ordering::SeqCst);
+        ModelCatalog::new([descriptor("first"), descriptor("live")]).unwrap()
+    }
+
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
-        unreachable!("history supplies the catalog")
+        self.listings.fetch_add(1, Ordering::SeqCst);
+        let cancel = self.cancel_listing.get().cloned();
+        Box::pin(async move {
+            if let Some(control) = cancel {
+                control.cancel();
+            } else {
+                tokio::task::yield_now().await;
+            }
+            let mut first = descriptor("first");
+            first.controls.tools = ModelControlSupport::Unsupported;
+            ModelCatalog::new([
+                first,
+                descriptor("live").with_max_output(NonZeroU32::new(128)),
+            ])
+        })
     }
 
     fn supports_streaming(&self) -> bool {
@@ -620,7 +685,7 @@ impl InferenceBroker for RoundBroker {
         on_event: Option<StreamEventSink>,
     ) -> BoxFuture<'static, Result<InferenceResponse, Error>> {
         self.calls.lock().unwrap().push(request.model().clone());
-        assert!(on_event.is_none(), "nested inference uses the final reply");
+        assert!(on_event.is_none());
         Box::pin(async move { InferenceResponse::text(request.model().name(), "live reply") })
     }
 }
@@ -635,17 +700,22 @@ enum Lookup {
 struct Resolver {
     history: Arc<History>,
     broker: Arc<RoundBroker>,
-    lookups: Mutex<Vec<ModelId>>,
+    lookups: AtomicUsize,
     lookup: Lookup,
 }
 
 impl LiveServices for Resolver {
-    fn resolve_broker<'a>(
-        &'a self,
-        model: &'a ModelId,
-    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
-        self.lookups.lock().unwrap().push(model.clone());
-        assert_eq!(self.history.waits.lock().unwrap().last(), Some(&None));
+    fn local_models(&self) -> RunModels {
+        let local = descriptor("local");
+        (
+            [(ModelRole::Default, local.clone())].into(),
+            ModelCatalog::new([descriptor("first"), local]).unwrap(),
+        )
+    }
+
+    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        assert!(self.history.waits.lock().unwrap().contains(&None));
         Box::pin(async move {
             match &self.lookup {
                 Lookup::Return => Ok(self.broker.clone() as Arc<dyn InferenceBroker>),
@@ -665,19 +735,9 @@ impl LiveServices for Resolver {
 
 impl Resolver {
     fn new(replay: Replay, lookup: Lookup) -> Arc<Self> {
-        let saved = ModelDescriptor::new(archived_model(), "saved", None, None);
-        let first = ModelDescriptor::new(
-            ModelId::new("test", "same-name").unwrap(),
-            "first",
-            None,
-            None,
-        );
         Arc::new(Self {
             history: Arc::new(History {
-                saved: Some((
-                    [(ModelRole::Default, saved.clone())].into(),
-                    ModelCatalog::new([first, saved]).unwrap(),
-                )),
+                ready: true,
                 script: Mutex::new(VecDeque::from([Dispatch {
                     replay,
                     files: Vec::new(),
@@ -685,31 +745,45 @@ impl Resolver {
                 ..History::default()
             }),
             broker: Arc::default(),
-            lookups: Mutex::default(),
+            lookups: AtomicUsize::default(),
             lookup,
         })
     }
 
-    fn harness(self: &Arc<Self>) -> Harness {
-        let setup = RunSetup::restored(
+    fn setup(self: &Arc<Self>) -> RunSetup {
+        RunSetup::restored(
             self.history.clone(),
             BrokerSource::Deferred(self.clone()),
             Arc::new(Unused),
         )
         .history(self.history.clone())
-        .streaming(|_, _| unreachable!("models.infer does not stream"));
-        inference(setup)
+    }
+
+    fn harness(self: &Arc<Self>) -> Harness {
+        inference(
+            self.setup()
+                .streaming(|_, _| unreachable!("models.infer does not stream")),
+        )
     }
 
     fn assert_idle(&self) {
-        assert!(self.lookups.lock().unwrap().is_empty());
+        assert_eq!(self.lookups.load(Ordering::SeqCst), 0);
+        assert_eq!(self.broker.listings.load(Ordering::SeqCst), 0);
+        assert_eq!(self.broker.selections.load(Ordering::SeqCst), 0);
         assert!(self.broker.calls.lock().unwrap().is_empty());
+        assert!(self.history.dispatched.lock().unwrap().is_empty());
     }
 }
 
 fn inference(setup: RunSetup) -> Harness {
-    let source = "---\nname: test\ndescription: d\nrunvil: 0\n---\n\n\
-                  ## Only\n\n```lua\nreturn models.infer('hello')\n```\n";
+    with_lua(setup, "", "return models.infer('hello')")
+}
+
+fn with_lua(setup: RunSetup, front: &str, lua: &str) -> Harness {
+    let source = format!(
+        "---\nname: test\ndescription: d\nrunvil: 0\n{front}---\n\n\
+                  ## Only\n\n```lua\n{lua}\n```\n"
+    );
     let host = Host::builder(FindTextPrompt::new("test", source)).build();
     let prompt = host.parse("test").unwrap();
     Harness::new(host, prompt, setup)
@@ -755,7 +829,7 @@ async fn a_divergent_request_stops_before_resolution() {
 }
 
 #[tokio::test]
-async fn live_dispatch_waits_then_resolves_the_exact_archived_model() {
+async fn live_dispatch_waits_then_resolves_and_attributes_the_current_model() {
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
     let mut run = std::pin::pin!(resolver.harness().run());
     assert!(run.as_mut().now_or_never().is_none());
@@ -763,8 +837,13 @@ async fn live_dispatch_waits_then_resolves_the_exact_archived_model() {
     resolver.assert_idle();
     let report = run.await.unwrap();
     assert_eq!(report.result.unwrap(), "live reply");
-    assert_eq!(*resolver.lookups.lock().unwrap(), [archived_model()]);
-    assert_eq!(*resolver.broker.calls.lock().unwrap(), [archived_model()]);
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(*resolver.broker.calls.lock().unwrap(), [model("live")]);
+    let dispatched = resolver.history.dispatched.lock().unwrap();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].0, InferenceRoundId::new(0));
+    assert_eq!(dispatched[0].1.id(), &model("live"));
+    assert_eq!(dispatched[0].1.provider(), Some("live"));
 }
 
 #[tokio::test]
@@ -777,7 +856,8 @@ async fn resolution_failure_answers_the_round_before_inference() {
         resolver.history.details.lock().unwrap().last(),
         Some(&EffectAnswer::Chat(Err(error)).record())
     );
-    assert_eq!(*resolver.lookups.lock().unwrap(), [archived_model()]);
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert!(resolver.history.dispatched.lock().unwrap().is_empty());
     assert!(resolver.broker.calls.lock().unwrap().is_empty());
 }
 
@@ -791,7 +871,9 @@ async fn cancellation_in_the_poll_that_returns_the_broker_drops_the_round() {
     control.set(harness.control()).unwrap();
     let report = harness.run().await.unwrap();
     assert!(report.result.unwrap_err().is_canceled());
-    assert_eq!(*resolver.lookups.lock().unwrap(), [archived_model()]);
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 0);
+    assert!(resolver.history.dispatched.lock().unwrap().is_empty());
     assert!(resolver.broker.calls.lock().unwrap().is_empty());
     let records = resolver.history.recorder.records(report.run_id);
     let mut effects = records.iter().filter(|r| r.kind == RecordKind::Effect);
@@ -818,7 +900,7 @@ async fn cancellation_drops_the_round_while_waiting_for_history_or_a_broker() {
                 () = entered.notified() => {}
                 result = &mut run => panic!("lookup should still be pending: {result:?}"),
             }
-            assert_eq!(*resolver.lookups.lock().unwrap(), [archived_model()]);
+            assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
         } else {
             assert!(run.as_mut().now_or_never().is_none());
             assert_eq!(*resolver.history.waits.lock().unwrap(), [None]);
@@ -837,24 +919,24 @@ async fn cancellation_drops_the_round_while_waiting_for_history_or_a_broker() {
 }
 
 #[tokio::test]
-async fn a_ready_broker_bypasses_resolution_even_with_live_hooks() {
+async fn a_ready_broker_uses_setup_overrides_even_with_live_hooks() {
     let hooks = Resolver::new(Replay::Live, Lookup::Refuse);
     let broker = Arc::new(RoundBroker::default());
-    let setup = RunSetup::restored(
-        hooks.history.clone(),
-        BrokerSource::Ready(broker.clone()),
-        Arc::new(Unused),
-    )
-    .history(hooks.history.clone())
-    .live_services(hooks.clone());
+    let setup = RunSetup::new(hooks.history.clone(), broker.clone(), Arc::new(Unused))
+        .selected_model(model("first"))
+        .history(hooks.history.clone())
+        .live_services(hooks.clone());
     let report = inference(setup).run().await.unwrap();
     assert_eq!(report.result.unwrap(), "live reply");
-    assert_eq!(*broker.calls.lock().unwrap(), [archived_model()]);
-    assert!(hooks.lookups.lock().unwrap().is_empty());
+    assert_eq!(*broker.calls.lock().unwrap(), [model("first")]);
+    assert_eq!(broker.local_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(broker.selections.load(Ordering::SeqCst), 1);
+    assert_eq!(broker.listings.load(Ordering::SeqCst), 1);
+    assert_eq!(hooks.lookups.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn deferred_setup_requires_saved_models_before_the_first_step() {
+async fn deferred_setup_requires_prepared_packs_before_the_first_step() {
     let resolver = Resolver::new(Replay::Live, Lookup::Return);
     let setup = RunSetup::restored(
         Arc::new(MemoryRecorder::new()),
@@ -867,4 +949,206 @@ async fn deferred_setup_requires_saved_models_before_the_first_step() {
         ErrorCode::RequirementsUnmet
     );
     resolver.assert_idle();
+}
+
+#[tokio::test]
+async fn fresh_rounds_reuse_startup_selection_and_discovery() {
+    let broker = Arc::new(RoundBroker::default());
+    let history = Arc::new(History::default());
+    let setup =
+        RunSetup::new(history.clone(), broker.clone(), Arc::new(Unused)).history(history.clone());
+    let result = with_lua(setup, "", "models.infer('one')\nreturn models.infer('two')")
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(result.result.unwrap(), "live reply");
+    assert_eq!(broker.local_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(broker.selections.load(Ordering::SeqCst), 1);
+    assert_eq!(broker.listings.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *broker.calls.lock().unwrap(),
+        [model("live"), model("live")]
+    );
+    assert_eq!(history.dispatched.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn current_catalog_reads_and_recorded_replies_skip_live_discovery() {
+    let resolver = Resolver::new(
+        Replay::Recorded {
+            at: 1,
+            answer: EffectAnswer::Chat(InferenceResponse::text("yesterday", "saved").map(Box::new)),
+        },
+        Lookup::Refuse,
+    );
+    let report = with_lua(
+        resolver.setup(),
+        "",
+        "local choices = models.available()\n\
+         assert(#choices == 2 and choices[2].description == 'local')\n\
+         return models.infer('hello')",
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(report.result.unwrap(), "saved");
+    resolver.assert_idle();
+}
+
+#[tokio::test]
+async fn a_missing_selection_leaves_the_ready_brokers_local_catalog_visible() {
+    let broker = Arc::new(RoundBroker::default());
+    let history = Arc::new(History {
+        ready: true,
+        ..History::default()
+    });
+    let setup = RunSetup::new(history.clone(), broker.clone(), Arc::new(Unused))
+        .history(history)
+        .selected_model(model("missing"));
+    let report = with_lua(setup, "", "return models.available()[2].description")
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(report.result.unwrap(), "live");
+    assert_eq!(broker.local_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(broker.listings.load(Ordering::SeqCst), 0);
+    assert!(broker.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_the_unanswered_arm_of_a_parallel_call_is_dispatched() {
+    let resolver = Resolver::new(
+        Replay::Recorded {
+            at: 7,
+            answer: EffectAnswer::Chat(InferenceResponse::text("old", "saved").map(Box::new)),
+        },
+        Lookup::Return,
+    );
+    let report = with_lua(
+        resolver.setup(),
+        "",
+        "local replies = tasks.fanout('Worker', {'one', 'two'})\n\
+         return replies[1].text .. '/' .. replies[2].text\n```\n\n\
+         ### Worker\n\n```lua\nreturn models.infer(item)",
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(report.result.unwrap(), "saved/live reply");
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(*resolver.broker.calls.lock().unwrap(), [model("live")]);
+    let dispatched = resolver.history.dispatched.lock().unwrap();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].0, InferenceRoundId::new(1));
+}
+
+#[tokio::test]
+async fn parallel_roles_share_one_lookup_and_catalog_handles_keep_their_identity() {
+    let resolver = Resolver::new(Replay::Live, Lookup::Return);
+    let report = with_lua(
+        resolver.setup(),
+        "",
+        "local replies = tasks.fanout('Worker', {'strong', 'fast'})\n\
+         assert(replies[1].text == 'live reply' and replies[2].text == 'live reply')\n\
+         return models.infer(models.available()[1], 'direct')\n```\n\n\
+         ### Worker\n\n```lua\n\
+         return models.infer(models.get(item, {max_tokens=64}), 'hello')",
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(report.result.unwrap(), "live reply");
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver.broker.selections.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
+    let calls = resolver.broker.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[..2].contains(&model("live")));
+    assert!(calls[..2].contains(&model("first")));
+    assert_eq!(calls[2], model("first"));
+    let dispatches = resolver.history.dispatched.lock().unwrap();
+    for (_, binding) in &dispatches[..2] {
+        assert_eq!(binding.invocation().max_tokens, NonZeroU32::new(64));
+    }
+}
+
+#[tokio::test]
+async fn an_unavailable_handle_or_incompatible_live_binding_fails_before_dispatch() {
+    for (front, lua) in [
+        ("", "return models.infer(models.available()[2], 'gone')"),
+        (
+            "",
+            "models.use('default', {max_tokens=256})\nreturn models.infer('cap')",
+        ),
+        (
+            "models: { strong: { min_context: 8192 } }\n",
+            "return models.infer(models.get('strong'), 'minimum')",
+        ),
+        ("", "messages:user(string.rep('x', 5000))\nmodels.loop()"),
+    ] {
+        let resolver = Resolver::new(Replay::Live, Lookup::Return);
+        let report = with_lua(resolver.setup(), front, lua).run().await.unwrap();
+        assert!(report.result.is_err(), "{lua}");
+        assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1, "{lua}");
+        assert!(resolver.broker.calls.lock().unwrap().is_empty(), "{lua}");
+        assert!(
+            resolver.history.dispatched.lock().unwrap().is_empty(),
+            "{lua}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn render_and_chat_share_the_live_model_and_check_its_tool_support() {
+    for (role, server, supports_tools) in [("default", "live", true), ("fast", "first", false)] {
+        let resolver = Resolver::new(Replay::Live, Lookup::Return);
+        let source = format!(
+            "---\nname: test\ndescription: d\nrunvil: 0\nuses: [tests/probe]\n---\n\n\
+            ## Only\n\n```lua\ntools.offer('probe/read')\nmessages:user('hello')\n\
+            models.loop(models.get('{role}'))\nreturn 'done'\n```\n"
+        );
+        let probe = Arc::new(Probe::default());
+        let pack = Arc::clone(&probe);
+        let host = Host::builder(FindTextPrompt::new("test", source))
+            .with_rust_plugin(move |packs| {
+                packs.insert(
+                    PackInfo::new("tests/probe"),
+                    move |_: &PackId| -> Result<Arc<dyn Pack>, Error> { Ok(pack.clone()) },
+                )
+            })
+            .build();
+        let prompt = host.parse("test").unwrap();
+        let report = Harness::new(host, prompt, resolver.setup())
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(report.result.is_ok(), supports_tools);
+        assert_eq!(*probe.renders.lock().unwrap(), [model(server)]);
+        assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            resolver.broker.calls.lock().unwrap().len(),
+            usize::from(supports_tools)
+        );
+        assert_eq!(
+            resolver.history.dispatched.lock().unwrap().len(),
+            usize::from(supports_tools)
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancellation_in_the_poll_returning_the_catalog_prevents_dispatch() {
+    let resolver = Resolver::new(Replay::Live, Lookup::Return);
+    let harness = resolver.harness();
+    resolver
+        .broker
+        .cancel_listing
+        .set(harness.control())
+        .unwrap();
+    let report = harness.run().await.unwrap();
+    assert!(report.result.unwrap_err().is_canceled());
+    assert_eq!(resolver.broker.listings.load(Ordering::SeqCst), 1);
+    assert!(resolver.history.dispatched.lock().unwrap().is_empty());
+    assert!(resolver.broker.calls.lock().unwrap().is_empty());
 }

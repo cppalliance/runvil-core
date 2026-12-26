@@ -17,11 +17,13 @@ use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};
 use runvil_types::{
     Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRound, ModelCatalog, ModelDescriptor,
-    ModelId, ModelRole, StreamDelta,
+    ModelId, ModelRole, ModelSelection, StreamDelta,
 };
+use serde_json::Value;
 
 use crate::effect_loop::{DriveError, RunControl, SendQueue, drive, finish_run, unreached};
 use crate::host::Host;
+use crate::models::LiveModels;
 use crate::packs::RunPacks;
 use crate::performers::{Timer, panic_message};
 use crate::recorder::{RunId, RunMeta, RunRecorder, StopAt};
@@ -62,7 +64,7 @@ pub type HostSink = Arc<dyn Fn(InferenceRound, StreamDelta) + Send + Sync>;
 pub enum BrokerSource {
     /// A configured broker, also used to discover models on fresh runs.
     Ready(Arc<dyn InferenceBroker>),
-    /// Resolve the exact model from the saved catalog at live dispatch.
+    /// Resolve the current broker when replay reaches live model work.
     /// These services also prepare live tools and renders by default.
     Deferred(Arc<dyn LiveServices>),
 }
@@ -73,15 +75,6 @@ impl fmt::Debug for BrokerSource {
             Self::Ready(_) => "Ready",
             Self::Deferred(_) => "Deferred",
         })
-    }
-}
-
-impl BrokerSource {
-    pub(crate) async fn resolve(self, model: &ModelId) -> Result<Arc<dyn InferenceBroker>, Error> {
-        match self {
-            Self::Ready(broker) => Ok(broker),
-            Self::Deferred(services) => services.resolve_broker(model).await,
-        }
     }
 }
 
@@ -166,22 +159,22 @@ impl RunSetup {
         broker: Arc<dyn InferenceBroker>,
         timer: Arc<dyn Timer>,
     ) -> RunSetup {
-        let selection = broker.model_selection();
-        let mut setup = Self::restored(recorder, BrokerSource::Ready(broker), timer);
-        setup.selected_model = selection.selected_model;
-        setup.role_models = selection.role_models;
-        setup
+        Self::restored(recorder, BrokerSource::Ready(broker), timer)
     }
 
-    /// A setup whose [`RunSetup::history`] restores the model selection.
-    /// Both selection fields start empty so only explicit overrides reach
-    /// history. A deferred source requires a saved catalog and role map.
+    /// A setup for a run with history. A ready broker supplies the same
+    /// choices as in [`Self::new`]. A deferred source requires prepared
+    /// Packs and supplies its live choices on demand.
     #[must_use]
     pub fn restored(
         recorder: Arc<dyn RunRecorder>,
         broker: BrokerSource,
         timer: Arc<dyn Timer>,
     ) -> RunSetup {
+        let selection = match &broker {
+            BrokerSource::Ready(broker) => broker.model_selection(),
+            BrokerSource::Deferred(_) => ModelSelection::default(),
+        };
         RunSetup {
             recorder,
             history: None,
@@ -190,8 +183,8 @@ impl RunSetup {
             timer,
             vfs: VfsRef::default(),
             resources: None,
-            selected_model: None,
-            role_models: BTreeMap::new(),
+            selected_model: selection.selected_model,
+            role_models: selection.role_models,
             args: "{}".to_owned(),
             limits: RunLimits::default(),
             max_tool_calls_in_flight: DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT,
@@ -223,6 +216,29 @@ impl RunSetup {
             BrokerSource::Ready(_) => None,
             BrokerSource::Deferred(services) => Some(services),
         })
+    }
+
+    fn local_models(&self) -> RunModels {
+        match &self.broker {
+            BrokerSource::Deferred(services) => services.local_models(),
+            BrokerSource::Ready(broker) => {
+                let catalog = broker.local_catalog();
+                // A remote broker can supply selection IDs but have no local
+                // descriptors. Discover and validate them only for live work.
+                let roles = match resolve_roles(
+                    self.selected_model.as_ref(),
+                    &self.role_models,
+                    &catalog,
+                ) {
+                    Ok(roles) => roles,
+                    Err(error) => {
+                        tracing::debug!(code = ?error.code, "role selection requires live discovery");
+                        BTreeMap::new()
+                    }
+                };
+                (roles, catalog)
+            }
+        }
     }
 
     /// Replaces the Host's resources for this execution, even when empty.
@@ -429,7 +445,7 @@ impl Harness {
     /// runs a prompt again clones the handle and parses nothing.
     ///
     /// The run is recorded through `setup.recorder`. A history can restore
-    /// its start, models and answers. Live rounds obtain their broker
+    /// its start, decisions and answers. Live rounds obtain their broker
     /// from `setup.broker`. The run uses `setup.timer` for time and
     /// `setup.limits`. It makes its own instance of each Pack of
     /// `host` that the prompt picks, and its tool calls go to those
@@ -523,17 +539,20 @@ impl Harness {
         if control.cancel.is_canceled() {
             return finish(Error::canceled()).await;
         }
-        let restored = match &setup.history {
-            Some(history) => history.models().map_err(refused)?,
+        let saved = match &setup.history {
+            Some(history) => history.recorded_packs().map_err(refused)?,
             None => None,
         };
-        let models = if let Some(models) = restored {
-            models
+        let ((roles, catalog), live) = if saved.is_some() {
+            (
+                setup.local_models(),
+                LiveModels::resumed(&setup, control.cancel.clone()),
+            )
         } else {
             let BrokerSource::Ready(broker) = &setup.broker else {
                 return finish(Error::from_text(
                     ErrorCode::RequirementsUnmet,
-                    "model discovery requires a ready broker; deferred setup requires a saved catalog",
+                    "model discovery requires a ready broker; deferred setup requires recorded Packs",
                 ))
                 .await;
             };
@@ -545,7 +564,7 @@ impl Harness {
             match select(control.cancel.canceled(), resolving).await {
                 Either::Left(((), _)) => return finish(Error::canceled()).await,
                 Either::Right((Err(error), _)) => return finish(error).await,
-                Either::Right((Ok(models), _)) => models,
+                Either::Right((Ok(models), _)) => (models, LiveModels::Fresh(Arc::clone(broker))),
             }
         };
 
@@ -553,9 +572,9 @@ impl Harness {
             &host,
             prompt,
             &setup,
-            params,
+            params.with_models(roles).with_catalog(catalog),
             run_id,
-            models,
+            saved,
             &control.cancel,
         )
         .await
@@ -564,7 +583,7 @@ impl Harness {
             return finish(Error::canceled()).await;
         };
 
-        drive(run, &setup, packs, run_id, &control)
+        drive(run, &setup, packs, live, run_id, &control)
             .await
             .map_err(recorded)
     }
@@ -580,12 +599,12 @@ impl Drop for EndOnDrop {
     }
 }
 
-fn lookup_catalog_model(
-    catalog: &ModelCatalog,
+pub(crate) fn lookup_catalog_model<'a>(
+    catalog: &'a ModelCatalog,
     id: &ModelId,
     role: Option<ModelRole>,
-) -> Result<ModelDescriptor, Error> {
-    catalog.get(id).cloned().ok_or_else(|| {
+) -> Result<&'a ModelDescriptor, Error> {
+    catalog.get(id).ok_or_else(|| {
         let label = format!("{}/{}", id.server(), id.name());
         let code = ErrorCode::RequirementsUnmet;
         let msg = match role {
@@ -607,43 +626,55 @@ async fn resolve_run_models(
     role_models: &BTreeMap<ModelRole, ModelId>,
     broker: &dyn InferenceBroker,
 ) -> Result<RunModels, Error> {
+    let catalog = list_models(broker).await?;
+    let resolved = resolve_roles(selected, role_models, &catalog)?;
+    Ok((resolved, catalog))
+}
+
+pub(crate) async fn list_models(broker: &dyn InferenceBroker) -> Result<ModelCatalog, Error> {
     let listed = AssertUnwindSafe(async { broker.models().await })
         .catch_unwind()
         .await;
-    let catalog = match listed {
+    match listed {
         Ok(result) => result.map_err(|mut error| {
             error.message = format!("the model catalog could not be fetched: {}", error.message);
             error
-        })?,
+        }),
         Err(panic) => {
             tracing::error!(
                 panic = panic_message(&*panic),
                 "inference broker panicked while listing models"
             );
-            return Err(Error::new(
+            Err(Error::new(
                 ErrorCode::Internal,
                 "the model catalog could not be fetched: the inference broker panicked",
                 ErrorCode::Internal.prose(),
-            ));
+            ))
         }
-    };
+    }
+}
 
+fn resolve_roles(
+    selected: Option<&ModelId>,
+    role_models: &BTreeMap<ModelRole, ModelId>,
+    catalog: &ModelCatalog,
+) -> Result<BTreeMap<ModelRole, ModelDescriptor>, Error> {
     let mut resolved = BTreeMap::new();
     for (&role, id) in role_models {
-        resolved.insert(role, lookup_catalog_model(&catalog, id, Some(role))?);
+        resolved.insert(role, lookup_catalog_model(catalog, id, Some(role))?.clone());
     }
 
     if let std::collections::btree_map::Entry::Vacant(slot) = resolved.entry(ModelRole::Default) {
         let default_info = match selected {
-            Some(sel) => Some(lookup_catalog_model(&catalog, sel, None)?),
-            None => catalog.models().first().cloned(),
+            Some(sel) => Some(lookup_catalog_model(catalog, sel, None)?),
+            None => catalog.models().first(),
         };
         if let Some(info) = default_info {
-            slot.insert(info);
+            slot.insert(info.clone());
         }
     }
 
-    Ok((resolved, catalog))
+    Ok(resolved)
 }
 
 /// Makes the run's Packs from the Host's set and snapshots them once each
@@ -655,17 +686,11 @@ async fn prepare(
     host: &Host,
     prompt: Arc<Prompt>,
     setup: &RunSetup,
-    params: RunParams,
+    mut params: RunParams,
     run_id: RunId,
-    models: RunModels,
+    saved: Option<Value>,
     cancel: &CancelHandle,
 ) -> Result<Option<(Run, RunPacks)>, Error> {
-    let saved = setup
-        .history
-        .as_ref()
-        .map(|h| h.recorded_packs())
-        .transpose()?
-        .flatten();
     let Some(mut packs) = host
         .plugins
         .packs
@@ -683,12 +708,14 @@ async fn prepare(
     };
     if let Some(history) = &setup.history {
         let manifest = packs.manifest(&host.plugins)?;
-        history.prepared(run_id, &models, manifest).await?;
+        history.prepared(run_id, manifest).await?;
         if cancel.is_canceled() {
             return Ok(None);
         }
+        if let Some(decisions) = Arc::clone(history).model_decisions() {
+            params = params.with_model_decisions(decisions);
+        }
     }
-    let (models, catalog) = models;
     let params = params
         .with_cancel(cancel.clone())
         .with_limits(setup.limits)
@@ -696,9 +723,7 @@ async fn prepare(
         // Share the immutable catalog with the driver for replay subscriptions.
         .with_tools(packs.catalog.clone())
         .with_packs(std::mem::take(&mut packs.roster))
-        .with_preludes(std::mem::take(&mut packs.preludes))
-        .with_models(models)
-        .with_catalog(catalog);
+        .with_preludes(std::mem::take(&mut packs.preludes));
 
     let run = Run::new(prompt, &setup.args, params);
     Ok(Some((run, packs)))
@@ -766,27 +791,16 @@ mod startup_tests {
             Ok(Some(Timestamp::UNIX_EPOCH))
         }
 
-        fn models(&self) -> Result<Option<RunModels>, Error> {
-            let model = ModelDescriptor::new(ModelId::new("saved", "model")?, "saved", None, None);
-            Ok(Some((
-                BTreeMap::from([(ModelRole::Default, model.clone())]),
-                ModelCatalog::new([model])?,
-            )))
+        fn recorded_packs(&self) -> Result<Option<Value>, Error> {
+            Ok(Some(serde_json::json!({})))
         }
 
-        fn prepared<'a>(
-            &'a self,
-            run: RunId,
-            models: &'a RunModels,
-            packs: Value,
-        ) -> BoxFuture<'a, Result<(), Error>> {
+        fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>> {
             Box::pin(async move {
                 let meta = self.recorder.meta(run).unwrap();
                 assert_eq!(meta.seed, SEED);
                 assert_eq!(meta.started_at, Timestamp::UNIX_EPOCH);
                 assert!(self.recorder.records(run).is_empty());
-                assert_eq!(models.0[&ModelRole::Default], models.1.models()[0]);
-                assert_eq!(models.1.models()[0].id().server(), "saved");
                 self.prepared.set(packs).unwrap();
                 if matches!(self.reject, Some(RefuseAt::Prepared)) {
                     return Err(Error::from_text(ErrorCode::RecorderFailed, "Pack mismatch"));
@@ -837,7 +851,7 @@ mod startup_tests {
             );
             assert!(setup.history.is_none() && setup.live_services.is_none());
             let setup = setup
-                .selected_model(ModelId::new("saved", "model").unwrap())
+                .selected_model(ModelId::new("unavailable", "model").unwrap())
                 .history(startup.clone());
             let result = Harness::new(host.clone(), prompt.clone(), setup)
                 .run()

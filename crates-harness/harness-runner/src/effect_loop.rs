@@ -151,6 +151,7 @@ use tracing::Instrument as _;
 
 use crate::harness::{RunReport, RunSetup};
 use crate::history::Replay;
+use crate::models::{LiveModels, check_context};
 use crate::packs::RunPacks;
 use crate::performers::panic_message;
 use crate::recorder::{
@@ -430,13 +431,15 @@ pub(crate) async fn drive(
     run: Run,
     setup: &RunSetup,
     packs: RunPacks,
+    models: LiveModels,
     run_id: RunId,
     control: &RunControl,
 ) -> Result<RunReport, DriveError> {
     let mut driver = Driver {
         run,
         setup,
-        packs,
+        packs: Arc::new(packs),
+        models,
         run_id,
         control,
         flights: Flights::new(setup.max_tool_calls_in_flight),
@@ -486,7 +489,8 @@ struct Observation {
 struct Driver<'a> {
     run: Run,
     setup: &'a RunSetup,
-    packs: RunPacks,
+    packs: Arc<RunPacks>,
+    models: LiveModels,
     run_id: RunId,
     control: &'a RunControl,
     /// The chat, render, tool-call, and timer effects in flight and the
@@ -1054,7 +1058,8 @@ impl Driver<'_> {
                 round,
                 ..
             } => {
-                let source = self.setup.broker.clone();
+                let models = self.models.clone();
+                let history = self.setup.history.clone();
                 let cancel = self.control.cancel.clone();
                 // An Infer round uses only the finished reply, so it gets None.
                 let on_event: Option<StreamEventSink> = match (&self.setup.streaming, round.origin)
@@ -1070,22 +1075,34 @@ impl Driver<'_> {
                     _ => None,
                 };
                 // Dispatch polls this only after history releases the round.
-                let round = async move {
+                let chat = async move {
+                    let recheck = matches!(models, LiveModels::Resumed(_))
+                        && round.origin == InferenceRoundOrigin::Chat;
+                    let resolved = models.bind(binding).await;
+                    // Lookup or discovery can cancel in the same poll that returns a result.
+                    if cancel.is_canceled() {
+                        return EffectAnswer::Dropped;
+                    }
+                    let (broker, binding) = match resolved {
+                        Ok(resolved) => resolved,
+                        Err(error) => return EffectAnswer::Chat(Err(error)),
+                    };
                     let request = match InferenceRequest::from_binding(&binding, messages, &tools) {
                         Ok(request) => request,
                         Err(error) => return EffectAnswer::Chat(Err(error)),
                     };
-                    let broker = source.resolve(request.model()).await;
-                    // The resolver can cancel in the same poll that returns the broker.
+                    if recheck && let Err(error) = check_context(&binding, &request) {
+                        return EffectAnswer::Chat(Err(error));
+                    }
                     if cancel.is_canceled() {
                         return EffectAnswer::Dropped;
                     }
-                    EffectAnswer::Chat(match broker {
-                        Ok(broker) => broker.infer(request, on_event).await.map(Box::new),
-                        Err(error) => Err(error),
-                    })
+                    if let Some(history) = history {
+                        history.dispatched(round.id, &binding);
+                    }
+                    EffectAnswer::Chat(broker.infer(request, on_event).await.map(Box::new))
                 };
-                (Target::Chat, Box::pin(round))
+                (Target::Chat, Box::pin(chat))
             }
             Effect::Render {
                 entry,
@@ -1104,10 +1121,21 @@ impl Driver<'_> {
                         .prepare_render(&packs)
                         .map_err(|error| DriveError::Recorder(refused(self.run_id, error)))?;
                 }
-                let model = binding.render_info();
-                let render = self.packs.render(entry, model, offered);
+                let models = self.models.clone();
+                let cancel = self.control.cancel.clone();
+                let packs = Arc::clone(&self.packs);
                 let render = async move {
-                    match render.await {
+                    let resolved = models.bind(binding).await;
+                    if cancel.is_canceled() {
+                        return EffectAnswer::Dropped;
+                    }
+                    let result = match resolved {
+                        Ok((_, binding)) => {
+                            packs.render(entry, binding.render_info(), offered).await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    match result {
                         Ok(rendered) => EffectAnswer::Render(rendered),
                         Err(error) => {
                             tracing::error!(

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -9,14 +9,14 @@ use runvil::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
 use runvil_types::{
     ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceMetrics,
     InferenceRequest, InferenceResponse, InferenceRound, InferenceRoundId, InferenceRoundOrigin,
-    Message, ModelBinding, ModelBindingOptions, ModelCatalog, ModelControlSupport, ModelControls,
+    Message, ModelBinding, ModelBindingOptions, ModelControlSupport, ModelControls,
     ModelDescriptor, ModelId, ModelRole, ModelWorkload, PackId, RawProviderExchange,
     SamplingTemperature, SourceSpan, ThinkingActivation, ThinkingSupport, TokenUsage, ToolCaller,
     ToolDescriptor, ToolId, ToolOutput, ToolReply,
 };
 use serde_json::{Value, json};
 
-use super::{answer, decode_models, encode_models, request, restore};
+use super::{answer, matches_detail, matches_payload, request, restore, semantic_detail};
 use crate::inspect::StoredRecord;
 
 fn stored(result: &EffectAnswer, file: Option<&Result<VfsOutcome, VfsError>>) -> StoredRecord {
@@ -66,64 +66,6 @@ fn model() -> ModelDescriptor {
     .with_voices(vec!["bob".into(), "alice".into()])
 }
 
-#[test]
-fn ordered_catalog_with_unknowns_and_same_name_on_two_servers() {
-    let other = ModelDescriptor::new(ModelId::new("first", "shared").unwrap(), "", None, None);
-    let models = (
-        BTreeMap::from([
-            (ModelRole::Strong, other.clone()),
-            (ModelRole::Default, model()),
-        ]),
-        ModelCatalog::new([model(), other]).unwrap(),
-    );
-    let saved = encode_models(&models).unwrap();
-    assert_eq!(decode_models(&saved).unwrap(), models);
-    let empty = (BTreeMap::new(), ModelCatalog::empty());
-    assert_eq!(
-        decode_models(&encode_models(&empty).unwrap()).unwrap(),
-        empty
-    );
-    assert!(decode_models(&json!({})).is_err());
-    for (path, key) in [
-        ("/catalog/1", "thinking"),
-        ("/catalog/0", "controls"),
-        ("/catalog/1/controls", "max_input"),
-        ("/catalog/0/controls", "effort_with_budget"),
-        ("/catalog/0/controls", "verified_template_switch"),
-    ] {
-        let mut partial = saved.clone();
-        let fields = partial.pointer_mut(path).unwrap().as_object_mut().unwrap();
-        assert!(fields.remove(key).is_some());
-        assert_eq!(
-            decode_models(&partial).unwrap_err().code,
-            ErrorCode::RecorderFailed
-        );
-    }
-    let mut conflicting = models.clone();
-    conflicting.0.get_mut(&ModelRole::Strong).unwrap().context = NonZeroU32::new(400);
-    assert!(encode_models(&conflicting).is_err());
-    for (path, invalid) in [
-        ("/roles/strong/server", json!("unknown")),
-        ("/catalog/0/id/server", json!("")),
-        ("/catalog/1/id", saved["catalog"][0]["id"].clone()),
-        ("/catalog/0/context", json!(0)),
-        ("/catalog/0/default_temperature", json!(2.5)),
-        ("/catalog/0/thinking", json!("sometimes")),
-        ("/catalog/0/controls/context_kind", json!("unknown")),
-        ("/catalog/0/controls/max_input", json!(0)),
-        ("/catalog/0/controls/max_temperature", json!(-1)),
-        ("/catalog/0/controls/budget_range/start", json!(0)),
-        ("/catalog/0/controls/tools", json!("maybe")),
-    ] {
-        let mut corrupt = saved.clone();
-        *corrupt.pointer_mut(path).unwrap() = invalid;
-        assert_eq!(
-            decode_models(&corrupt).unwrap_err().code,
-            ErrorCode::RecorderFailed
-        );
-    }
-}
-
 fn binding() -> ModelBinding {
     ModelBinding::new(
         "alias",
@@ -147,13 +89,83 @@ fn tool() -> ToolDescriptor {
 }
 
 #[test]
-fn restored_role_keeps_relative_effort_and_checks_the_live_route() {
-    let models = (
-        BTreeMap::from([(ModelRole::Strong, model()), (ModelRole::Default, model())]),
-        ModelCatalog::new([model()]).unwrap(),
-    );
-    let (roles, _) = decode_models(&encode_models(&models).unwrap()).unwrap();
-    let info = &roles[&ModelRole::Strong];
+fn replay_matches_an_unbound_role_but_checks_its_requirements_and_requests() {
+    let logical = ModelBinding::anonymous(ModelRole::Fast, Some(true))
+        .with_minimum_context(NonZeroU32::new(4096))
+        .with_invocation(ModelBindingOptions::new().with_effort("highest"));
+    let deployed = logical.rebind(model()).unwrap();
+    let effects = |binding: ModelBinding| {
+        [
+            (
+                "Chat",
+                Effect::Chat {
+                    binding: binding.clone(),
+                    messages: vec![Message::user("review")],
+                    after: None,
+                    tools: vec![],
+                    round: InferenceRound::new(
+                        InferenceRoundId::new(1),
+                        InferenceRoundOrigin::Infer,
+                    ),
+                    frozen_tools: None,
+                },
+            ),
+            (
+                "Render",
+                Effect::Render {
+                    binding,
+                    entry: "review".into(),
+                    offered: vec![],
+                },
+            ),
+        ]
+    };
+    for ((name, old), (_, replay)) in effects(deployed).into_iter().zip(effects(logical)) {
+        let kind = RecordKind::Effect;
+        let saved = request(&old).unwrap();
+        let current = request(&replay).unwrap();
+        assert_eq!(saved[name]["binding"]["options"]["effort"], "high");
+        for key in ["id", "render_info", "options"] {
+            assert_eq!(current[name]["binding"].get(key), Some(&Value::Null));
+        }
+        assert_eq!(current[name]["binding"]["min_context"], 4096);
+        assert!(matches_detail(kind, Some(&current), Some(&saved)));
+        for (key, value) in [
+            ("required_thinking", json!(false)),
+            ("min_context", json!(2048)),
+            ("requested_options", json!({"effort":"high"})),
+            ("alias", json!("strong")),
+            ("alias", json!("server/name")),
+            ("unknown", Value::Null),
+        ] {
+            let mut changed = saved.clone();
+            changed[name]["binding"][key] = value;
+            assert!(
+                !matches_detail(kind, Some(&current), Some(&changed)),
+                "{name}.{key}"
+            );
+        }
+        let mut compact = old.record();
+        assert!(matches_payload(kind, &replay.record(), &compact));
+        compact[name]["alias"] = json!("strong");
+        assert!(!matches_payload(kind, &replay.record(), &compact));
+
+        let mut direct = current.clone();
+        let mut prior = saved.clone();
+        direct[name]["binding"]["alias"] = json!("new/b");
+        prior[name]["binding"]["alias"] = json!("old/a");
+        assert!(matches_detail(kind, Some(&direct), Some(&prior)));
+        let mut other = replay.record();
+        other[name]["alias"] = json!("new/b");
+        compact[name]["alias"] = json!("old/a");
+        assert!(matches_payload(kind, &other, &compact));
+        assert!(!matches_payload(kind, &replay.record(), &compact));
+    }
+}
+
+#[test]
+fn request_keeps_relative_effort_separate_from_the_live_route() {
+    let info = model();
     let role = ModelBinding::new(
         "strong",
         "review",
@@ -205,14 +217,14 @@ fn restored_role_keeps_relative_effort_and_checks_the_live_route() {
     assert_eq!(compact["Chat"]["effort"], "highest");
     assert_eq!(compact["Chat"]["effective"], saved["options"]);
 
-    let mut changed = info.clone();
+    let mut changed = info;
     changed.controls.max_input = NonZeroU32::new(4096);
     let refused = turn.resolve_for(&changed).unwrap_err();
     assert_eq!(refused.facts[&ErrorFact::Reason], "requirement_conflict");
 }
 
 #[test]
-fn tool_checks_use_actual_definitions_and_exchanges_in_the_kept_prefix() {
+fn option_diagnostics_use_actual_tools_and_exchanges_in_the_kept_prefix() {
     let mut info = model();
     info.controls.tools = ModelControlSupport::Unsupported;
     let binding = binding().with_catalog_info(info);
@@ -238,14 +250,18 @@ fn tool_checks_use_actual_definitions_and_exchanges_in_the_kept_prefix() {
             frozen_tools: None,
         })
     };
-    chat(vec![Message::user("hello")], vec![], None).unwrap();
-    assert!(chat(vec![], vec![Arc::new(tool())], None).is_err());
+    let plain = chat(vec![Message::user("hello")], vec![], None).unwrap();
+    assert!(plain["Chat"]["binding"]["options"].is_object());
+    let offered = chat(vec![], vec![Arc::new(tool())], None).unwrap();
+    assert!(offered["Chat"]["binding"]["options"].is_null());
     let reply = signed_turn();
     let exchange = reply
         .exchange(vec![ToolReply::error(reply.pending_calls()[0], "missing")])
         .unwrap();
     let keep = u64::try_from(exchange.len()).unwrap();
-    let error = chat(exchange, vec![], Some((InferenceRoundId::new(1), keep))).unwrap_err();
+    let kept = chat(exchange, vec![], Some((InferenceRoundId::new(1), keep))).unwrap();
+    assert!(kept["Chat"]["binding"]["options"].is_null());
+    let error = chat(vec![], vec![], Some((InferenceRoundId::new(1), keep))).unwrap_err();
     assert_eq!(error.code, ErrorCode::RecorderFailed);
 }
 
@@ -313,6 +329,41 @@ fn complete_model_and_tools_link_to_the_compact_message_delta() {
     assert_eq!(compact["Chat"]["after"], 3);
     assert_eq!(compact["Chat"]["keep"], 1);
     assert_eq!(compact["Chat"]["messages"], json!(delta));
+    for (path, value) in [
+        ("/Chat/round", json!(6)),
+        ("/Chat/after", json!(2)),
+        ("/Chat/keep", json!(0)),
+        ("/Chat/max_tokens", json!(61)),
+        ("/Chat/temperature", json!(0.5)),
+        ("/Chat/thinking", json!(true)),
+        ("/Chat/tools/0", json!("other")),
+        ("/Chat/messages/0/blocks/0/replay/provider", json!("other")),
+        (
+            "/Chat/messages/0/blocks/0/replay/payload/signature",
+            json!("changed"),
+        ),
+        ("/Chat/messages/0/blocks/2/arguments/path", json!("other")),
+    ] {
+        let mut changed = compact.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(
+            !matches_payload(RecordKind::Effect, &compact, &changed),
+            "{path}"
+        );
+    }
+    for (key, value) in [
+        ("round", json!(6)),
+        ("origin", json!("infer")),
+        ("tools", json!([])),
+        ("frozen_tools", Value::Null),
+    ] {
+        let mut changed = detail.clone();
+        changed["Chat"][key] = value;
+        assert!(
+            !matches_detail(RecordKind::Effect, Some(&detail), Some(&changed)),
+            "{key}"
+        );
+    }
 }
 
 #[test]
@@ -357,7 +408,7 @@ fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
     let tool = Effect::ToolCall {
         tool: ToolId::parse("demo/ask").unwrap(),
         alias: "alias".into(),
-        args: json!({"answer": 9}),
+        args: json!({"model":"user", "provider":"user", "attribution":1, "model_decisions":[]}),
         origin: ToolCallOrigin::new("Ask", ToolCaller::Model)
             .with_entry("begin")
             .with_model("shared")
@@ -370,6 +421,36 @@ fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
     assert_eq!(call["origin"]["entry"], "begin");
     assert_eq!(call["model"]["id"]["server"], "second");
     assert_eq!(call["survives_stop"], true);
+    let compact = tool.record();
+    for (original, typed) in [(&compact, false), (&detail, true)] {
+        let matches = |other: &Value| {
+            if typed {
+                matches_detail(RecordKind::Effect, Some(original), Some(other))
+            } else {
+                matches_payload(RecordKind::Effect, original, other)
+            }
+        };
+        let mut changed = original.clone();
+        changed["ToolCall"]["origin"]["model"] = json!("different");
+        if typed {
+            changed["ToolCall"]["model"] = Value::Null;
+        }
+        assert!(matches(&changed));
+        for path in [
+            "/ToolCall/alias",
+            "/ToolCall/origin/section",
+            "/ToolCall/origin/entry",
+            "/ToolCall/origin/caller",
+            "/ToolCall/args/model",
+            "/ToolCall/args/provider",
+            "/ToolCall/args/attribution",
+            "/ToolCall/args/model_decisions",
+        ] {
+            let mut mismatch = changed.clone();
+            *mismatch.pointer_mut(path).unwrap() = json!("changed");
+            assert!(!matches(&mismatch), "{path}");
+        }
+    }
     let timer = Effect::Timer {
         duration: Duration::new(u64::MAX, 17),
     };
@@ -377,6 +458,45 @@ fn tool_call_and_timer_details_preserve_caller_and_exact_duration() {
         request(&timer).unwrap()["Timer"],
         json!({"secs": u64::MAX, "nanos": 17})
     );
+}
+
+#[test]
+fn event_labels_are_scoped_to_the_model_turn() {
+    let matches = |a: &Value, b: &Value| matches_payload(RecordKind::Event, a, b);
+    for kind in ["assistant_reply", "assistant_tool_calls", "thinking"] {
+        let original = json!({"kind":kind, "round":7, "turn":3, "model":"a", "text":"reply",
+            "finish_reason":"stop", "origin":"chat", "calls":[{"arguments":{"model":"user"}}]});
+        let mut changed = original.clone();
+        changed["model"] = json!("b");
+        assert!(matches(&original, &changed));
+        for path in [
+            "/round",
+            "/turn",
+            "/text",
+            "/finish_reason",
+            "/origin",
+            "/calls/0/arguments/model",
+        ] {
+            let mut mismatch = changed.clone();
+            *mismatch.pointer_mut(path).unwrap() = Value::Null;
+            assert!(!matches(&original, &mismatch), "{kind}.{path}");
+        }
+    }
+    for kind in ["request", "response"] {
+        let original = json!({"kind":kind, "body":{"model":"a", "messages":[{"provider":"user"}]}});
+        let mut changed = original.clone();
+        changed["body"]["model"] = json!("b");
+        assert!(matches(&original, &changed));
+        changed["body"]["messages"][0]["provider"] = json!("different");
+        assert!(!matches(&original, &changed));
+    }
+    let task = json!({"kind":"task_started", "args":{"model":"a", "provider":"user"}});
+    let mut changed = task.clone();
+    changed["args"]["model"] = json!("b");
+    assert!(!matches(&task, &changed));
+    let mut extra = task.clone();
+    extra["attribution"] = json!("unexpected");
+    assert!(!matches(&task, &extra));
 }
 
 #[test]
@@ -417,12 +537,88 @@ fn signed_mixed_output_preserves_every_item_and_local_measurement() {
         .swap(0, 1);
     row.answer.as_mut().unwrap()["Ok"]["raw"] = saved["Ok"]["raw"].clone();
     assert!(restore(&row).is_err());
-    row.answer = Some(saved);
+    row.answer = Some(saved.clone());
     row.record.payload["Chat"]["Ok"]["model"] = json!("changed");
+    assert!(matches!(restore(&row), Ok(EffectAnswer::Chat(Ok(value))) if value == restored));
+    row.record.payload["Chat"]["Ok"]["reply"] = json!("changed");
     assert!(restore(&row).is_err());
     row.record.payload = EffectAnswer::Chat(Ok(restored)).record();
+    let mut detail = saved.clone();
+    detail["Ok"]["model"] = json!("another model");
+    let matches = |value: &Value| matches_detail(RecordKind::Answer, Some(&saved), Some(value));
+    assert!(matches(&detail));
+    for path in [
+        "/Ok/stop_reason",
+        "/Ok/output/0/blocks/0/replay/payload/signature",
+        "/Ok/output/0/blocks/2/id",
+        "/Ok/output/1/replay/provider",
+    ] {
+        let mut changed = detail.clone();
+        *changed.pointer_mut(path).unwrap() = json!("other");
+        assert!(!matches(&changed), "{path}");
+    }
+    detail["Ok"]["output"].as_array_mut().unwrap().swap(0, 1);
+    assert!(!matches(&detail));
     row.answer = None;
     assert!(restore(&row).is_err());
+}
+
+#[test]
+fn only_typed_detail_roots_accept_journal_annotations() {
+    let annotations = json!({"model_decisions":[1], "attribution":{"provider":"test"}});
+    for kind in [RecordKind::Answer, RecordKind::Effect, RecordKind::Event] {
+        assert!(matches_detail(kind, None, Some(&annotations)));
+        assert!(matches_detail(kind, Some(&annotations), None));
+        assert!(!matches_detail(kind, None, Some(&json!({}))));
+        let mut control = annotations.clone();
+        control["send_after"] = json!(3);
+        assert!(!matches_detail(kind, None, Some(&control)));
+        assert!(matches_detail(
+            kind,
+            Some(&json!({"send_after":3})),
+            Some(&control)
+        ));
+    }
+    let file = Ok(VfsOutcome::Text("contents".into()));
+    let error = Error::new(ErrorCode::Unavailable, "unavailable", "unavailable");
+    for mut row in [
+        stored(&EffectAnswer::Chat(Ok(Box::new(signed_turn()))), None),
+        stored(&EffectAnswer::Chat(Err(error)), None),
+        stored(
+            &EffectAnswer::ToolCall(Ok(ToolOutput::trusted("value"))),
+            None,
+        ),
+        stored(
+            &EffectAnswer::VfsReceipt(Ok(VfsReceipt::Bytes(8))),
+            Some(&file),
+        ),
+    ] {
+        let plain = row.answer.take().unwrap();
+        assert!(matches!(semantic_detail(&plain), Cow::Borrowed(_)));
+        let mut annotated = plain.clone();
+        annotated["model_decisions"] = annotations["model_decisions"].clone();
+        annotated["attribution"] = annotations["attribution"].clone();
+        assert_eq!(semantic_detail(&annotated).as_ref(), &plain);
+        assert!(matches_detail(
+            RecordKind::Answer,
+            Some(&plain),
+            Some(&annotated)
+        ));
+        row.answer = Some(annotated);
+        assert_eq!(restore(&row).unwrap().record(), row.record.payload);
+        let key = if plain.get("Ok").is_some() {
+            "Ok"
+        } else {
+            "Err"
+        };
+        row.answer.as_mut().unwrap()[key]["attribution"] = json!("nested");
+        assert!(!matches_detail(
+            RecordKind::Answer,
+            Some(&plain),
+            row.answer.as_ref()
+        ));
+        assert!(restore(&row).is_err());
+    }
 }
 
 #[test]
@@ -493,6 +689,8 @@ fn recorded_failure_is_distinct_from_a_codec_error() {
 fn control_answers_are_self_contained_and_lua_files_recompute() {
     for control in [EffectAnswer::Timer, EffectAnswer::Dropped] {
         let mut row = stored(&control, None);
+        assert_eq!(restore(&row).unwrap().record(), row.record.payload);
+        row.answer = Some(json!({"model_decisions": [], "attribution": {"provider": "test"}}));
         assert_eq!(restore(&row).unwrap().record(), row.record.payload);
         row.answer = Some(json!({"Ok": null}));
         assert!(restore(&row).is_err());

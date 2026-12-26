@@ -32,6 +32,8 @@ For a model reply, `content` joins visible text and refusals. `tool_calls` lists
 
 Above 85% of the allowance, the loop can prune or summarize older history even when the request fits. An exact fit passes the hard limit check. A signed exchange stays together. On overflow the loop tries compaction once, then raises `context_exhausted` if the conversation still cannot fit. Use `models.compact(handle)` before `models.loop(handle)` to compact early with the same settings. `models.infer` sends a separate prompt and skips this conversation check. See `engine/models`.
 
+Replay checks the exact records, including `meta`, tool results and private output, before reusing a saved compaction decision and input allowance. It reproduces pruning even when that took no model call, and reuses any saved summary reply. A new round in the same loop uses current limits. A loop request already issued at the cutoff must fit as written or it fails before sending.
+
 ## What the model sees
 
 The Engine combines leading system records, joins consecutive user texts with `"\n\n"` and combines adjacent assistant text you wrote in Lua. `meta` stays local. The next round sends model output in its original order, including signed empty blocks, followed by the matching tool results and their error status. These changes leave local indices intact.

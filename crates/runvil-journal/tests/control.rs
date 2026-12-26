@@ -24,15 +24,13 @@ struct Gate {
     release: Arc<Notify>,
     calls: AtomicUsize,
     lookups: AtomicUsize,
+    catalogs: AtomicUsize,
 }
 
 struct Resolver(Arc<Gate>);
 
 impl LiveServices for Resolver {
-    fn resolve_broker<'a>(
-        &'a self,
-        _: &'a ModelId,
-    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
+    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
         self.0.lookups.fetch_add(1, Ordering::SeqCst);
         let broker: Arc<dyn InferenceBroker> = self.0.clone();
         Box::pin(std::future::ready(Ok(broker)))
@@ -55,6 +53,7 @@ impl RecordObserver for Gate {
 
 impl InferenceBroker for Gate {
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        self.catalogs.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             ModelCatalog::new([ModelDescriptor::new(
                 ModelId::new("test", "stub")?,
@@ -100,7 +99,7 @@ fn harness(session: &Session, gate: &Arc<Gate>, script: &str) -> Result<Harness,
     let host = Host::builder(FindTextPrompt::new("input.md", source)).build();
     let prompt = host.parse("input.md")?;
     session.set_observer(gate.clone());
-    let setup = if session.recorded_models()?.is_some() {
+    let setup = if session.replay_ready()? {
         session.setup_deferred(Arc::new(Resolver(gate.clone())), gate.clone())?
     } else {
         session.setup(gate.clone(), gate.clone())
@@ -157,6 +156,7 @@ async fn replay_twice(
     script: &str,
 ) -> TestResult<()> {
     let calls = gate.calls.load(Ordering::SeqCst);
+    assert_eq!(gate.catalogs.load(Ordering::SeqCst), 1);
     let records = journal.stored_records(original.run_id).await?;
     let mut parent = original.run_id;
     for _ in 0..2 {
@@ -166,6 +166,7 @@ async fn replay_twice(
         assert_eq!(replay.unread, original.unread);
         assert_eq!(gate.calls.load(Ordering::SeqCst), calls);
         assert_eq!(gate.lookups.load(Ordering::SeqCst), 0);
+        assert_eq!(gate.catalogs.load(Ordering::SeqCst), 1);
         assert_eq!(journal.stored_records(replay.run_id).await?, records);
         parent = replay.run_id;
     }
@@ -224,6 +225,10 @@ async fn cancellation_replays_while_waiting_on_an_empty_inbox_or_a_model() -> Te
     for script in ["return tasks.receive()", CHAT] {
         let (journal, report, gate) = recorded(script, Input::Cancel).await?;
         assert!(report.result.as_ref().is_err_and(Error::is_canceled));
+        assert_eq!(
+            gate.calls.load(Ordering::SeqCst),
+            usize::from(script == CHAT)
+        );
         replay_twice(&journal, &report, &gate, script).await?;
     }
     Ok(())
@@ -234,6 +239,7 @@ async fn a_stop_drops_the_round_before_cancellation_ends_the_inbox_wait() -> Tes
     let script = "messages:user('hi')\nlocal ok = pcall(models.loop)\nassert(not ok)\nreturn tasks.receive()";
     let (journal, report, gate) = recorded(script, Input::StopThenCancel).await?;
     assert!(report.result.as_ref().is_err_and(Error::is_canceled));
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
     let records = journal.stored_records(report.run_id).await?;
     let drop = records
         .iter()

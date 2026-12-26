@@ -1,6 +1,6 @@
 # Runvil Prompt Language Reference
 
-Each prompt declares the siblings it may execute in `prompts:`. The Host supplies their names and sources. Every linked prompt inherits the run’s role bindings and contributes its context requirements before execution.
+Each prompt declares the siblings it may execute in `prompts:`. The Host supplies their names and sources. The entry prompt and all linked prompts share model roles. The largest `min_context` declared for each role applies across the whole graph.
 
 A Runvil prompt is a single Markdown file with YAML frontmatter (`---` ... `---`) followed by sections of prose and `lua` fenced blocks.
 
@@ -16,7 +16,7 @@ A Runvil prompt is a single Markdown file with YAML frontmatter (`---` ... `---`
 - `max_tool_iterations`: integer `1..=1000` (default `24`)
 - `title`, `annotations`: optional display title and MCP behavior hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
 
-Use `models:` for requirements. For example, `models: { strong: { min_context: 16384, thinking: true } }` requires a known window of at least 16384 tokens and thinking on for that role. An unmet requirement fails before Lua runs. Choose effort, thinking budgets and output caps in Lua with `models.get` or `models.use`. See `engine/models`.
+Use `models:` for requirements. For example, `models: { strong: { min_context: 16384, thinking: true } }` requires a known window of at least 16384 tokens and thinking on for that role. A fresh run checks configured models before Lua runs. Replay uses recorded choices and answers, then checks the current model for new work. Explicit reads of `models.available()` use today's local catalog, empty when unavailable. Choose effort, thinking budgets and output caps in Lua with `models.get` or `models.use`. See `engine/models`.
 
 ## Sections
 

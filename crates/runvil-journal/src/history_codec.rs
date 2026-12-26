@@ -20,42 +20,47 @@ use crate::inspect::StoredRecord;
 mod failure;
 mod file;
 mod models;
+mod projection;
 #[cfg(test)]
 mod tests;
 
 use models::{Identity, Model};
-pub(crate) use models::{checked_roles, decode_models, decode_selection, encode_models};
+pub(crate) use projection::{matches_detail, matches_payload, semantic_detail};
 
 #[derive(Serialize)]
 struct Binding<'a> {
-    id: Identity,
+    id: Option<Identity>,
     alias: &'a str,
     description: &'a str,
     context: Option<NonZeroU32>,
     max_output: Option<NonZeroU32>,
     provider: Option<&'a str>,
     required_thinking: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_context: Option<NonZeroU32>,
     requested_options: InferenceOptions,
-    options: InferenceOptions,
-    render_info: Model,
+    options: Option<InferenceOptions>,
+    render_info: Option<Model>,
 }
 
 impl<'a> Binding<'a> {
-    fn new(binding: &'a ModelBinding, has_tools: bool) -> Result<Self, Error> {
-        Ok(Self {
-            id: Identity::from(binding.id()),
+    fn new(binding: &'a ModelBinding, has_tools: bool) -> Self {
+        let deployment = binding.deployment();
+        Self {
+            id: deployment.map(Identity::from),
             alias: binding.alias(),
             description: binding.description(),
             context: binding.context(),
             max_output: binding.max_output(),
             provider: binding.provider(),
             required_thinking: binding.required_thinking(),
+            min_context: binding.minimum_context(),
             requested_options: binding.invocation().into(),
-            options: binding
-                .effective_options(has_tools)
-                .map_err(make_recorder_error)?,
-            render_info: Model::from(&binding.render_info()),
-        })
+            // A replayed role can lack a deployment. Live dispatch validates
+            // the settings against the model that will actually answer.
+            options: binding.effective_options(has_tools).ok(),
+            render_info: deployment.map(|_| Model::from(&binding.render_info())),
+        }
     }
 }
 
@@ -104,7 +109,7 @@ pub(crate) fn request(effect: &Effect) -> Result<Value, Error> {
                 return Err(make_recorder_error("invalid conversation prefix"));
             }
             Request::Chat {
-                binding: Binding::new(binding, chat_has_tools(messages, tools))?,
+                binding: Binding::new(binding, chat_has_tools(messages, tools)),
                 round: round.id,
                 origin: round.origin,
                 tools: tools.iter().map(AsRef::as_ref).collect(),
@@ -119,7 +124,7 @@ pub(crate) fn request(effect: &Effect) -> Result<Value, Error> {
             entry,
             // A Pack can remove offers. Only Chat knows which tools the
             // model will actually receive after rendering.
-            binding: Binding::new(binding, false)?,
+            binding: Binding::new(binding, false),
             offered,
         },
         Effect::ToolCall {
@@ -213,18 +218,19 @@ pub(crate) fn restore(stored: &StoredRecord) -> Result<EffectAnswer, Error> {
         stored
             .answer
             .as_ref()
+            .map(semantic_detail)
             .ok_or_else(|| make_recorder_error("missing answer detail"))
     };
     let payload = &record.payload;
     let mut observed = None;
     let restored = if payload.get("Chat").is_some() {
-        answer::chat(detail()?)?
+        answer::chat(detail()?.as_ref())?
     } else if payload.get("ToolCall").is_some() {
-        answer::tool(detail()?)?
+        answer::tool(detail()?.as_ref())?
     } else if let Some(raw) = payload.get("Render") {
         render(raw)?
     } else if payload.get("VfsReceipt").is_some() {
-        let file = file::decode(detail()?)?;
+        let file = file::decode(detail()?.as_ref())?;
         let receipt = receipt(&file);
         observed = Some(file);
         EffectAnswer::VfsReceipt(receipt)
@@ -236,9 +242,15 @@ pub(crate) fn restore(stored: &StoredRecord) -> Result<EffectAnswer, Error> {
         // Lua Vfs answers are recomputed against the new private store.
         return Err(make_recorder_error("expected a replayable effect answer"));
     };
-    // Require both projections to be exact. This also catches fields silently
-    // ignored by serde, conflicting variants and missing optional metadata.
-    if restored.record() != *payload || answer(&restored, observed.as_ref())? != stored.answer {
+    // Re-encode both projections to catch fields silently ignored by serde,
+    // conflicting variants and missing metadata. Model labels are for display.
+    if !matches_payload(record.kind, &restored.record(), payload)
+        || !matches_detail(
+            record.kind,
+            answer(&restored, observed.as_ref())?.as_ref(),
+            stored.answer.as_ref(),
+        )
+    {
         return Err(make_recorder_error(
             "inconsistent recorded answer and detail",
         ));

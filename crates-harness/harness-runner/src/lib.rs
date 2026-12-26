@@ -18,8 +18,9 @@
 //! receives each live piece of a section's own model rounds
 //! ([`RunSetup::streaming`]). A [`Harness`] over the Host, the parsed
 //! prompt, and the setup begins the run at the setup's recorder with the
-//! inputs the Engine refuses to draw itself, restores the run's models
-//! or lists them with a ready broker, prepares an Engine `Run` (making the run's
+//! inputs the Engine refuses to draw itself, reads current model information
+//! from memory for replay or lists models for a fresh run, prepares an
+//! Engine `Run` (making the run's
 //! instance of each of its Packs and taking the run's snapshot of them),
 //! steps it, performs each chat, render, tool-call, and timer effect
 //! through its performer and answers each Vfs effect inline, feeds the
@@ -109,6 +110,7 @@ mod harness;
 mod help;
 mod history;
 mod host;
+mod models;
 mod packs;
 pub mod performers;
 mod plugins;

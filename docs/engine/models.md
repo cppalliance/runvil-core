@@ -15,10 +15,10 @@ return messages[#messages].content
 
 - `models.get(role_or_handle [, options]) -> handle` returns an immutable handle.
 - `models.use(role_or_handle [, options]) -> handle` does the same checks, then makes the result current across sections. `call` and `tasks.spawn` copy the selection. `tasks.fanout(handle, worker, items)` selects it for the workers. `execute` starts on the child prompt's `default`.
-- `models.current() -> handle` returns the current selection. Reading an unbound role or current model raises.
-- `models.available([kind])` lists catalog handles in order, optionally filtered by `chat`, `embedding`, `classifier`, `speech`, `transcription`, `image` or `video`. A catalog handle starts from the deployment, independent of a prompt role.
+- `models.current() -> handle` returns the current selection. On a fresh run without a model, reading a role or the current selection raises.
+- `models.available([kind])` lists current catalog handles in order, optionally filtered by `chat`, `embedding`, `classifier`, `speech`, `transcription`, `image` or `video`. A catalog handle selects that deployment independently of a prompt role.
 
-A role name starts fresh from its binding. The chain starts on `default`. Unassigned roles (`strong`, `small`, `fast`, `creative`) use the same model as `default`, each with its own requirements. Frontmatter `models:` can require a known `min_context` in tokens and boolean `thinking` per role. The Engine checks these before Lua runs. They still apply when you derive a handle from that role.
+A role name starts fresh from its binding. The chain starts on `default`. Unassigned roles (`strong`, `small`, `fast`, `creative`) use the same model as `default`, each with its own requirements. Frontmatter `models:` can require a known `min_context` in tokens and boolean `thinking` per role. A fresh run checks configured models before Lua runs. The requirements still apply when you derive a handle from that role.
 
 A handle inherits its settings. Omission and `nil` keep them. Setting any of `thinking`, `effort` or `thinking_budget` replaces all three together. To reset this group to the role or provider defaults, use `thinking = "default"` as the only reasoning option. This keeps the output cap and temperature:
 
@@ -62,7 +62,7 @@ For option errors, branch on `err.reason` and display `err.message`:
 - `unsupported_setting`: the deployment lacks this setting or level. Only `err.name == "effort"` with this reason means the deployment offers active levels but lacks the literal level you requested. Changing levels cannot fix unsupported thinking, an empty level list or an unsupported temperature or tool setting.
 - `unknown_capability`: the needed thinking support or default is unknown.
 - `conflicting_settings`: the settings cannot work together.
-- `requirement_conflict`: the change would violate a role requirement or a frozen deployment changed. A resumed run uses the recorded catalog. Restore the deployment or start a fresh run.
+- `requirement_conflict`: the change would violate a role requirement, such as turning off required thinking.
 - `invalid_value`: a key, type, value or limit is invalid.
 
 ## Inspect a handle
@@ -74,11 +74,19 @@ Read these fields directly, for example `review.effort`. Inspection is optional.
 - `context` is the deployment's window in tokens. `context_kind` is `shared` with generation or `independent` of it. `max_output` is the generation ceiling. Unknown limits and defaults read as `nil`.
 - `name` and `label` identify the role or catalog entry. `model_id` is the model name without the server prefix. Other metadata: `description`, `provider`, `kind`, `images` and `voices`.
 
+## Replay a choice
+
+If `fast` changes models, replay still returns the saved replies offline. It also repeats the outcome of each recorded choice in task order. If `pcall(models.use, "fast", { effort = "high" })` caught a refusal, replay raises the same error and keeps the previous selection, even if the current model accepts `high`. Changing the role or requested options breaks the match.
+
+Explicit reads use current local information. `models.available()` returns an empty list when the catalog is unavailable, so an assertion about a previous list can fail. A replayed role can still have a name and requested settings such as `effort = "highest"` while `model_id`, `provider`, `description` and `context` read as `nil`.
+
+After the recorded work and stops match, the next live `fast` request uses today's assignment, even for a request left unanswered at the cutoff. A catalog handle keeps the exact model you selected from today's list. The current deployment must support the requirements, requested settings and tools. A new request can send earlier conversation content to the current provider. Incompatible signed history fails before sending.
+
 ## Inference and conversation
 
 `models.infer([handle,] prompt) -> string` sends one user message without tools and returns the visible answer, excluding reasoning. It checks settings but sends input as written. Only `models.loop` prechecks and compacts history. A request to run a local tool fails this round. The call leaves `messages` and tool offers alone and works inside `tools.adhoc` handlers.
 
-`models.loop([handle]) -> scalar | nil` runs the conversation in `messages` with the same settings for every round. The first round freezes both tool sets for this section entry. The Engine checks tool compatibility before sending the request. File-changing, adhoc and discovery calls run sequentially. Other calls can run in parallel.
+`models.loop([handle]) -> scalar | nil` runs the conversation in `messages` with the same role or catalog handle and requested settings for every round. The first round freezes both tool sets for this section entry. The Engine checks tool compatibility before sending the request. File-changing, adhoc and discovery calls run sequentially. Other calls can run in parallel.
 
 A turn can include text and tool calls together. The loop waits for the complete reply and checks all local calls against the frozen tools before running any. A truncated or filtered batch fails even if its arguments look complete. The loop stores the assistant turn and results together in call order, then continues. Calls that the provider already ran stay in the conversation and never run locally.
 

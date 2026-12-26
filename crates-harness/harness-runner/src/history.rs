@@ -9,8 +9,8 @@ use runvil_engine::effect::{Effect, EffectAnswer};
 use runvil_engine::ids::Provenance;
 use runvil_engine::vfs::{VfsError, VfsOp, VfsOutcome};
 use runvil_types::{
-    BoxFuture, Error, InferenceBroker, ModelCatalog, ModelDescriptor, ModelId, ModelRole, PackId,
-    Timestamp, ToolId,
+    BoxFuture, Error, InferenceBroker, InferenceRoundId, ModelBinding, ModelCatalog,
+    ModelDecisions, ModelDescriptor, ModelRole, PackId, Timestamp, ToolId,
 };
 use serde_json::Value;
 
@@ -33,20 +33,23 @@ pub enum Replay {
     Stopped,
 }
 
-/// Catalog in provider order and the actual role assignments for a run.
+/// Current role assignments and the catalog in provider order.
 pub type RunModels = (BTreeMap<ModelRole, ModelDescriptor>, ModelCatalog);
 
-/// Initializes application resources only when the driver needs a live
-/// model or tool. A recorded answer never invokes this service.
+/// Supplies local model information for replay and prepares live services
+/// when the driver needs a model or tool.
 pub trait LiveServices: Send + Sync {
-    /// Return the broker for the exact saved model after replay and binding.
-    /// Concurrent rounds may share initialization. Dropping the future
-    /// cancels this lookup. An error answers the round before inference.
+    /// Return current model choices for Lua from memory alone. Leave the
+    /// result empty when unavailable. Keep discovery and credentials in
+    /// [`Self::resolve_broker`].
+    fn local_models(&self) -> RunModels {
+        RunModels::default()
+    }
+
+    /// Return the current broker once replay permits live model work.
+    /// Rounds and renders share its selection and catalog for this run.
     /// Ready brokers bypass this hook, so tool-only services can omit it.
-    fn resolve_broker<'a>(
-        &'a self,
-        _model: &'a ModelId,
-    ) -> BoxFuture<'a, Result<Arc<dyn InferenceBroker>, Error>> {
+    fn resolve_broker(&self) -> BoxFuture<'_, Result<Arc<dyn InferenceBroker>, Error>> {
         Box::pin(async { Err(Error::unavailable()) })
     }
 
@@ -82,26 +85,26 @@ pub trait RunHistory: Send + Sync {
         setup: &mut RunSetup,
     ) -> Result<Option<Timestamp>, Error>;
 
-    /// Restore a saved catalog before contacting any broker.
+    /// Return the prepared Pack manifest when startup is ready for replay.
+    /// `None` requests ordinary startup, including live model discovery.
     ///
-    /// # Errors
-    /// Rejects incomplete configuration and invalid model identities.
-    fn models(&self) -> Result<Option<RunModels>, Error>;
-
-    /// Restore only the public Pack catalog of a nonempty recorded prefix.
     /// # Errors
     /// Rejects incomplete or invalid startup manifests.
     fn recorded_packs(&self) -> Result<Option<Value>, Error> {
         Ok(None)
     }
 
-    /// Save or check the effective startup data before the first Engine step.
-    fn prepared<'a>(
-        &'a self,
-        run: RunId,
-        models: &'a RunModels,
-        packs: Value,
-    ) -> BoxFuture<'a, Result<(), Error>>;
+    /// Save or check the prepared Packs before the first Engine step.
+    fn prepared(&self, run: RunId, packs: Value) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Record or replay decisions the Engine makes before issuing effects.
+    fn model_decisions(self: Arc<Self>) -> Option<Arc<dyn ModelDecisions>> {
+        None
+    }
+
+    /// Identify the actual target immediately before a live inference call.
+    /// A dispatch marks an attempt. The answer determines its outcome.
+    fn dispatched(&self, _round: InferenceRoundId, _binding: &ModelBinding) {}
 
     /// Capture request details for the immediately following effect append.
     ///

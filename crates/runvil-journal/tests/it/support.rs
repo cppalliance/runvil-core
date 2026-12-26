@@ -583,6 +583,10 @@ impl Script {
 }
 
 impl InferenceBroker for Script {
+    fn local_catalog(&self) -> ModelCatalog {
+        self.catalog.clone().unwrap_or_default()
+    }
+
     fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
         self.catalogs.fetch_add(1, Ordering::SeqCst);
         let catalog = self.catalog.clone();
@@ -648,8 +652,12 @@ impl InferenceBroker for Script {
                             MessageBlock::text(text),
                         ],
                     );
-                    InferenceResponse::new(MODEL, vec![output], InferenceStopReason::Stop)
-                        .map(|response| response.with_metrics(metrics))
+                    InferenceResponse::new(
+                        request.model().name(),
+                        vec![output],
+                        InferenceStopReason::Stop,
+                    )
+                    .map(|response| response.with_metrics(metrics))
                 }
                 Some(Reply::Read) => calls(&tool, &["call-1"]),
                 Some(Reply::ReadTwice) => calls(&tool, &["call-1", "call-2"]),

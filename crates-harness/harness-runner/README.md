@@ -12,9 +12,11 @@ Hosts use `runvil` for the Harness and import shared types such as `InferenceBro
 
 For a [journaled run](../../crates/runvil-journal/README.md), pass either setup to `Harness::new`. `Harness::run` binds control and checks the prepared Packs before the first Engine step.
 
-- `session.setup(broker, timer)` takes a ready broker. A fresh run or a fork at record zero uses its model selection and catalog.
-- `session.setup_deferred(services, timer)?` requires saved models. A resume, even before the first record, or a fork with a recorded prefix restores roles and catalog with either setup.
+- `session.setup(broker, timer)` takes a ready broker for any session. Fresh runs, forks at record zero and resumes interrupted before Pack preparation need this form for discovery.
+- `session.setup_deferred(services, timer)?` works when `session.replay_ready()?` is true. A resume can be ready before the first record if startup saved the prepared Packs.
 
-Replay delivers recorded answers in order. Only after history permits a live round and binds its exact model does the Harness await `LiveServices::resolve_broker` for a deferred source. It calls `infer` directly on the returned broker. A lookup failure answers the round with that error. Cancellation during lookup prevents dispatch. Recorded and stopped rounds skip both operations.
+Replay uses recorded decisions and answers in task order. Lua reads the current local catalog from `InferenceBroker::local_catalog()` or `LiveServices::local_models()`, empty when unavailable. Recorded model calls can replay offline.
+
+After the prefix and stops match, the first live render or model round uses the ready broker or awaits `LiveServices::resolve_broker()`. Live requests share that broker and catalog. The Harness resolves each requested role against current choices, including a round left unanswered at the cutoff. A catalog handle keeps the exact model Lua selected. Lookup failure or cancellation prevents inference.
 
 Deferred services also prepare live tools and renders. `RunSetup::live_services` overrides `prepare_tool` and `prepare_render` independently of the broker source. See [shared inference](../../docs/inference.md) for model calls, tool turns and replay.

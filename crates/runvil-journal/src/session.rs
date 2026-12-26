@@ -28,10 +28,13 @@ use tokio::time::{Instant, Sleep, sleep};
 use crate::db::{Db, Stored};
 use crate::debug::{BreakpointHit, RecordObserver, SafePause, StopCondition};
 use crate::error::JournalError;
+use crate::history_codec;
 use crate::journal::Launch;
 use crate::recorder::JournalRecorder;
 
+mod decisions;
 mod history;
+mod rounds;
 mod startup;
 
 /// Handle for recording or replaying a single run.
@@ -51,42 +54,31 @@ impl Session {
     ///
     /// Use this setup directly with [`Harness::new`]. The Harness binds
     /// control, records typed answers, and gates live work on this history.
-    /// A fresh run or a fork at record zero inherits the broker's model
-    /// selection and roles. Use [`RunSetup::selected_model`] to override
-    /// the selection. [`Launch::model`] is a display label.
-    ///
-    /// On resume or a fork with a prefix, setup skips the broker's selection
-    /// and leaves both fields empty. At startup the journal checks overrides against
-    /// the saved choices and restores the original selection and roles. If
-    /// interrupted before saving the catalog, the run lists models again.
+    /// The current broker supplies the selection and roles for new work.
+    /// Use [`RunSetup::selected_model`] to override the selection.
+    /// [`Launch::model`] is a display label.
     #[must_use]
     pub fn setup(&self, broker: Arc<dyn InferenceBroker>, timer: Arc<dyn Timer>) -> RunSetup {
         let recorder = Arc::new(JournalRecorder::new(Arc::clone(&self.shared)));
-        let setup = if self.shared.restores_config() {
-            RunSetup::restored(recorder, BrokerSource::Ready(broker), timer)
-        } else {
-            RunSetup::new(recorder, broker, timer)
-        };
-        self.configure(setup)
+        self.configure(RunSetup::new(recorder, broker, timer))
     }
 
-    /// Use when [`Self::recorded_models`] returns `Some`. Restore saved
-    /// models and resolve a broker only for live inference.
+    /// Use when [`Self::replay_ready`] returns true. Resolve the current
+    /// broker only when a new request needs a model.
     /// The same services prepare live tools and renders.
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if the saved catalog is missing or invalid. For
-    /// discovery, including a resume interrupted before the snapshot was
-    /// saved, use [`Self::setup`].
+    /// Returns [`Error`] if setup was interrupted or the session needs fresh
+    /// discovery. In that case use [`Self::setup`] with a ready broker.
     pub fn setup_deferred(
         &self,
         services: Arc<dyn LiveServices>,
         timer: Arc<dyn Timer>,
     ) -> Result<RunSetup, Error> {
-        if self.recorded_models()?.is_none() {
+        if !self.replay_ready()? {
             return Err(make_recorder_error(
-                "deferred setup requires saved models; use setup with a ready broker for model discovery",
+                "deferred setup requires completed startup; use setup with a ready broker for model discovery",
             ));
         }
         Ok(self.configure(RunSetup::restored(
@@ -244,6 +236,10 @@ impl Session {
             }));
         }
         let total = old.len();
+        let decisions = decisions::Decisions::new(
+            &old,
+            total != 0 || !stops.is_empty() || (run.is_some() && manifest["ready"] == true),
+        );
         let (progress, _) = watch::channel(Progress {
             cursor: 0,
             total,
@@ -279,6 +275,8 @@ impl Session {
                     answers,
                     files,
                     staged: None,
+                    decisions,
+                    rounds: rounds::Rounds::default(),
                     pending_cancel: None,
                     effect_ids: HashMap::new(),
                     safe: SafePause::default(),
@@ -406,6 +404,7 @@ pub(crate) type Key = (String, u32);
 pub(crate) enum Observed {
     Replayed {
         seq: u64,
+        payload: Value,
         stored_answer: Option<Value>,
     },
     Diverged(String),
@@ -721,6 +720,14 @@ impl Shared {
         if let Some(divergence) = &state.divergence {
             return Observed::Diverged(divergence.clone());
         }
+        if let Err(error) = state.finish_checks(record, &mut staged) {
+            let reason = format!("replay diverged at record {}: {error}", state.cursor);
+            state.divergence = Some(reason.clone());
+            self.progress
+                .send_modify(|progress| progress.diverged = true);
+            return Observed::Diverged(reason);
+        }
+        state.rounds.observe(record, &mut staged);
         if let Some(stop) = state
             .stops
             .first()
@@ -756,7 +763,8 @@ impl Shared {
                 render(&kept.record),
                 render(record)
             ))
-        } else if kept.answer != staged {
+        } else if !history_codec::matches_detail(record.kind, staged.as_ref(), kept.answer.as_ref())
+        {
             Some(format!(
                 "the typed detail differs for {} {}:{}",
                 record.kind.as_str(),
@@ -777,6 +785,14 @@ impl Shared {
                 .send_modify(|progress| progress.diverged = true);
             return Observed::Diverged(divergence);
         }
+        // Use the parent's evidence for the copied prefix, not today's
+        // selection. Nested file receipts refer to a run-local effect id.
+        let payload = if record.payload.pointer("/Vfs/call").is_some() {
+            record.payload.clone()
+        } else {
+            kept.record.payload.clone()
+        };
+        let stored_answer = kept.answer.clone();
         if let (Some(current), Some(saved)) = (record.effect_id, kept.record.effect_id) {
             match record.kind {
                 RecordKind::Effect => {
@@ -797,7 +813,8 @@ impl Shared {
             .send_modify(|progress| progress.cursor = state.cursor);
         Observed::Replayed {
             seq,
-            stored_answer: staged,
+            payload,
+            stored_answer,
         }
     }
 
@@ -1066,6 +1083,8 @@ struct State {
     answers: HashMap<Key, usize>,
     files: HashMap<Key, Vec<usize>>,
     staged: Option<Value>,
+    decisions: decisions::Decisions,
+    rounds: rounds::Rounds,
     pending_cancel: Option<StopAt>,
     effect_ids: HashMap<u64, u64>,
     safe: SafePause,
@@ -1117,7 +1136,7 @@ impl State {
             }
             _ => return false,
         }
-        current.payload == saved.payload
+        history_codec::matches_payload(current.kind, &current.payload, &saved.payload)
     }
 
     fn deliver(&mut self) {
