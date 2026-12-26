@@ -947,7 +947,7 @@ impl KeyStore {
         for (key, maybe_val) in header_map {
             let value = match maybe_val {
                 Some(val) => val,
-                None => saved_values.get(&key).cloned().ok_or_else(|| {
+                None => lookup_header_value(&saved_values, &key).ok_or_else(|| {
                     Error::setup(
                         "invalid_secret",
                         format!("no stored value found for header `{key}`; enter a value"),
@@ -1103,19 +1103,33 @@ impl KeyStore {
             return Err(err);
         }
         let account = mcp_secret_account(name);
+        let is_remote = matches!(target, McpTarget::Remote { .. });
         let existing_saved = if is_create {
             None
         } else {
-            self.load_mcp_secrets(name).ok().and_then(|(s, _)| s)
+            match self.load_mcp_secrets(name) {
+                Ok((saved, _)) => saved,
+                Err(err)
+                    if has_new_secrets
+                        && edited_map.values().all(Option::is_some)
+                        && reason_is(&err, "invalid_secret") =>
+                {
+                    None
+                }
+                Err(err) => return Err(err),
+            }
         };
         let same_target = match (&next_dest, &existing_saved) {
             (Ok(dest), Some(saved)) => dest.destination() == saved.destination,
             _ => false,
         };
         let secret_action = plan_mcp_secret_action(
-            is_create,
-            same_target,
-            has_new_secrets,
+            &McpSecretPlan {
+                is_create,
+                is_remote,
+                same_target,
+                has_new_secrets,
+            },
             &edited_map,
             existing_saved.as_ref(),
             next_dest.as_ref().ok().map(ResolvedDest::destination),
@@ -1884,15 +1898,33 @@ enum McpSecretAction {
     Write(SavedMcpSecrets),
 }
 
-fn plan_mcp_secret_action(
+fn lookup_header_value(values: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    values.get(key).cloned().or_else(|| {
+        values
+            .iter()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
+            .map(|(_, val)| val.clone())
+    })
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "internal secret planning flags grouped to avoid excessive bool parameters"
+)]
+struct McpSecretPlan {
     is_create: bool,
+    is_remote: bool,
     same_target: bool,
     has_new_secrets: bool,
+}
+
+fn plan_mcp_secret_action(
+    plan: &McpSecretPlan,
     edited: &BTreeMap<String, Option<String>>,
     existing: Option<&SavedMcpSecrets>,
     next_dest: Option<&str>,
 ) -> Result<McpSecretAction, Error> {
-    if is_create {
+    if plan.is_create {
         if edited.is_empty() {
             // Clear any orphaned secret account left behind by a prior settings reset.
             return Ok(McpSecretAction::Delete);
@@ -1925,18 +1957,25 @@ fn plan_mcp_secret_action(
             McpSecretAction::Leave
         });
     }
-    if !same_target {
-        if !has_new_secrets {
+    if !plan.same_target {
+        if !plan.has_new_secrets && existing.is_some() {
             // Keep existing secrets bound to their earlier destination so reads withhold them.
             return Ok(McpSecretAction::Leave);
         }
         let mut values = BTreeMap::new();
         for (key, maybe_val) in edited {
             let Some(val) = maybe_val else {
-                return Err(Error::setup(
-                    "mcp_destination_changed",
-                    format!("destination changed; enter a new value for `{key}` or remove it"),
-                ));
+                let message = if existing.is_some() {
+                    format!("destination changed; enter a new value for `{key}` or remove it")
+                } else {
+                    format!("enter a value for `{key}`")
+                };
+                let code = if existing.is_some() {
+                    "mcp_destination_changed"
+                } else {
+                    "invalid_secret"
+                };
+                return Err(Error::setup(code, message));
             };
             values.insert(key.clone(), val.clone());
         }
@@ -1959,14 +1998,20 @@ fn plan_mcp_secret_action(
     };
     let mut values = BTreeMap::new();
     for (key, maybe_val) in edited {
-        let val = match maybe_val {
-            Some(v) => v.clone(),
-            None => saved.values.get(key).cloned().ok_or_else(|| {
+        let val = if let Some(v) = maybe_val {
+            v.clone()
+        } else {
+            let found = if plan.is_remote {
+                lookup_header_value(&saved.values, key)
+            } else {
+                saved.values.get(key).cloned()
+            };
+            found.ok_or_else(|| {
                 Error::setup(
                     "invalid_secret",
                     format!("no stored value found for `{key}`; enter a value"),
                 )
-            })?,
+            })?
         };
         values.insert(key.clone(), val);
     }

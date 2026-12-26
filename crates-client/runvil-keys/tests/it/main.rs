@@ -1338,7 +1338,7 @@ fn mcp_config_usage_tracks_compressed_blob_and_ignores_secret_edits() -> Result<
     assert_eq!(store.config_usage()?.limit_bytes, 2560);
 
     let env = McpEnv::empty();
-    store.add_mcp_server_with(
+    let saved_add = store.add_mcp_server_with(
         "github",
         &McpServerInput {
             enabled: None,
@@ -1352,6 +1352,8 @@ fn mcp_config_usage_tracks_compressed_blob_and_ignores_secret_edits() -> Result<
         },
         &env,
     )?;
+    assert_eq!(saved_add.secrets_storage, Some(StorageKind::Custom));
+    assert!(!format!("{:?}", saved_add.status).contains("•"));
     let usage_after_add = store.config_usage()?;
     let raw_len = backend.get_bytes("config")?.unwrap().len();
     assert_eq!(usage_after_add.used_bytes, raw_len);
@@ -1439,6 +1441,7 @@ fn mcp_validation_rejects_bad_names_reserved_headers_duplicates_and_redacts_valu
     for bad_url in [
         "ftp://ok.test/mcp",
         "https://user:secret-marker@ok.test/mcp",
+        "https://user:secret-marker@${env:HOST}/mcp",
         "https://ok.test/mcp#secret-marker",
         "https://${env:BAD-NAME}/mcp",
     ] {
@@ -1535,14 +1538,14 @@ fn mcp_destination_binding_trailing_slash_and_env_changes_protect_secrets() -> R
         Some("api"),
         "https://a.example.test/mcp",
         &[McpKeyValue {
-            key: "Authorization".into(),
+            key: "authorization".into(),
             value: None,
         }],
         &env_a,
     )?;
     assert_eq!(ok_draft.url, "https://a.example.test/mcp");
     assert_eq!(
-        ok_draft.headers["Authorization"].expose_secret(),
+        ok_draft.headers["authorization"].expose_secret(),
         "Bearer alpha-token"
     );
     // Resetting settings and recreating the same name with no secrets never resurrects old secrets.
@@ -1569,6 +1572,13 @@ fn mcp_destination_binding_trailing_slash_and_env_changes_protect_secrets() -> R
             .status_with(&env_a)?
             .secret_hints
             .is_empty()
+    );
+    // Updating a server with no stored secrets cannot preserve a None header value.
+    assert!(
+        store
+            .mcp_server("api")?
+            .update_with(&input("https://a.example.test/mcp", None), &env_a)
+            .is_err()
     );
     Ok(())
 }

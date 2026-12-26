@@ -144,7 +144,7 @@ pub struct McpServerInput {
 }
 
 /// Display-safe MCP server status row with masked credential hints.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct McpServerStatus {
     /// Case-sensitive MCP namespace name.
     pub name: String,
@@ -162,6 +162,21 @@ pub struct McpServerStatus {
     /// Non-blocking warnings (such as non-loopback `http://` or missing local executable).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+impl fmt::Debug for McpServerStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let hint_keys: Vec<&str> = self.secret_hints.keys().map(String::as_str).collect();
+        f.debug_struct("McpServerStatus")
+            .field("name", &self.name)
+            .field("spec", &self.spec)
+            .field("secret_hint_keys", &hint_keys)
+            .field("source", &self.source)
+            .field("saved_for_other_target", &self.saved_for_other_target)
+            .field("target_error", &self.target_error)
+            .field("warnings", &self.warnings)
+            .finish()
+    }
 }
 
 /// Storage locations and status returned after creating or updating a server.
@@ -601,13 +616,26 @@ fn validate_url_template(raw: &str) -> Result<(), Error> {
         ));
     }
     validate_template_syntax(raw, "URL")?;
-    if !raw.contains("${") {
+    if raw.contains("${") {
+        if raw.contains('#') {
+            return Err(Error::setup(
+                "invalid_url",
+                "MCP URL must not include a fragment",
+            ));
+        }
+        if let Some((_, after_scheme)) = raw.split_once("://") {
+            let authority_end = after_scheme
+                .find(['/', '?', '#'])
+                .unwrap_or(after_scheme.len());
+            if after_scheme[..authority_end].contains('@') {
+                return Err(Error::setup(
+                    "invalid_url",
+                    "MCP URL must not embed credentials (user:pass@)",
+                ));
+            }
+        }
+    } else {
         let _ = parse_mcp_url(raw)?;
-    } else if raw.contains('#') {
-        return Err(Error::setup(
-            "invalid_url",
-            "MCP URL must not include a fragment",
-        ));
     }
     Ok(())
 }
