@@ -391,8 +391,21 @@ impl Resolved {
             match choice {
                 ModelChoice::Selector(selector) => {
                     let (endpoint, id) = resolve_endpoint_model(&config.endpoints, &selector)?;
+                    let base_info = Arc::new(match config.profiles.get(&id) {
+                        Some(profile) => verified_info(&endpoint, &id, profile.clone())?,
+                        None => local_info(&endpoint, id.clone()),
+                    });
+                    let limits = config.model_limits.get(&id).copied().unwrap_or_default();
+                    let info = if limits.is_empty() {
+                        Arc::clone(&base_info)
+                    } else {
+                        let mut capped = (*base_info).clone();
+                        limits.apply(&mut capped);
+                        Arc::new(capped)
+                    };
                     if let Some(previous) = targets.get(&id) {
                         if previous.endpoint != endpoint
+                            || previous.info != info
                             || previous.request_limits != default_request_limits
                         {
                             return Err(conflict(
@@ -400,18 +413,6 @@ impl Resolved {
                             ));
                         }
                     } else {
-                        let base_info = Arc::new(match config.profiles.remove(&id) {
-                            Some(profile) => verified_info(&endpoint, &id, profile)?,
-                            None => local_info(&endpoint, id.clone()),
-                        });
-                        let limits = config.model_limits.remove(&id).unwrap_or_default();
-                        let info = if limits.is_empty() {
-                            Arc::clone(&base_info)
-                        } else {
-                            let mut capped = (*base_info).clone();
-                            limits.apply(&mut capped);
-                            Arc::new(capped)
-                        };
                         targets.insert(
                             id.clone(),
                             Target {

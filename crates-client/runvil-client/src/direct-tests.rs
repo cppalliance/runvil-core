@@ -2173,7 +2173,9 @@ async fn client_discovers_selects_and_switches_models_independently() {
                             body.len()
                         )
                     };
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    sock.write_all(resp.as_bytes())
+                        .await
+                        .expect("write models response");
                     return;
                 }
                 let parsed: Value = serde_json::from_slice(req_body).unwrap();
@@ -2187,11 +2189,17 @@ async fn client_discovers_selects_and_switches_models_independently() {
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         part1.len() + part2.len()
                     );
-                    let _ = sock.write_all(headers.as_bytes()).await;
-                    let _ = sock.write_all(part1.as_bytes()).await;
+                    sock.write_all(headers.as_bytes())
+                        .await
+                        .expect("write headers");
+                    sock.write_all(part1.as_bytes())
+                        .await
+                        .expect("write part 1");
                     first_gate.wait().await;
                     release_gate.notified().await;
-                    let _ = sock.write_all(part2.as_bytes()).await;
+                    sock.write_all(part2.as_bytes())
+                        .await
+                        .expect("write part 2");
                     return;
                 }
                 let body = format!(
@@ -2201,7 +2209,9 @@ async fn client_discovers_selects_and_switches_models_independently() {
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                let _ = sock.write_all(resp.as_bytes()).await;
+                sock.write_all(resp.as_bytes())
+                    .await
+                    .expect("write response");
             });
         }
     });

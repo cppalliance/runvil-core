@@ -502,6 +502,20 @@ async fn broker_builder_combines_models_and_strings_and_reuses_effective_default
         NonZeroU32::new(32_768)
     );
 
+    // Mixing a configured Model and a selector string for the same ModelId is order-independent.
+    let model_first = Broker::builder()
+        .with_endpoints(vec![ep_a.clone()])
+        .with_model(pro.clone())
+        .with_role(ModelRole::Strong, "a/pro")
+        .build();
+    let selector_first = Broker::builder()
+        .with_endpoints(vec![ep_a.clone()])
+        .with_model("a/pro")
+        .with_role(ModelRole::Strong, pro.clone())
+        .build();
+    assert!(model_first.is_err());
+    assert!(selector_first.is_err());
+
     // Omitted limits reuse broker prepared with explicit 120s / 16 MiB defaults.
     let omitted = pool
         .prepare(
