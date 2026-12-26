@@ -82,9 +82,9 @@ For Gemini, inline tool parameter schemas that refer to local `$defs`. The encod
 
 ## Supply deployment facts
 
-`client.model_info()` and a configured broker's local catalog use reviewed profiles keyed by provider, API and exact upstream ID. `Client::fetch_models()` is explicit discovery. Install a matching verified snapshot with `Client::model_from_info`, `Model::with_model_info` or `BrokerConfig::with_model_info`. Provider listings can omit fields or describe models your account cannot call. Unknown models still accept plain requests.
+`client.model_info()` and a configured broker's local catalog use reviewed profiles keyed by provider, API and exact upstream ID. `Client::fetch_models()` and `Client::fetch_route_models()` are explicit discovery; they return a complete listing or fail with `MalformedResponse` on incomplete pagination, unsupported continuation hints, wrong-dialect envelopes, or duplicate model identities. Install a matching verified snapshot with `Client::model_from_info`, `Model::with_model_info` or `BrokerConfig::with_model_info`. Provider listings can omit fields or describe models your account cannot call. Unknown models still accept plain requests.
 
-`Endpoint::encode_request` uses the verified thinking mode and default for that deployment. For example, OpenAI Chat Completions omits `reasoning_effort` for a model that never thinks and sends `"none"` to switch a reasoning model off. The generic `encode_for_provider` uses the built-in profile.
+`Endpoint::encode_request` and `Endpoint::encode_parts` both validate history and tool offers before checking the profile and resolving reasoning settings. For example, OpenAI Chat Completions omits `reasoning_effort` for a model that never thinks and sends `"none"` to switch a reasoning model off. The generic `encode_for_provider` uses the built-in profile.
 
 Anthropic Messages requires `max_tokens`. If you omit it, the client uses the deployment default (4096 tokens unless configured otherwise), bounded by `max_output`. With a 1024-token output limit and the standard default, the client sends 1024. An explicit 1025 fails before dispatch.
 
@@ -102,7 +102,7 @@ For Responses, Anthropic and Gemini streams, the event size limit applies to the
 
 Wait for `infer` to succeed before acting, even if an argument fragment parses or a block has ended. An interrupted stream fails the turn. Discard the previews and keep the previous history. The clients can retry transient HTTP refusals before accepting a stream. They never resubmit a partial stream, even with `None`.
 
-A `RateLimited` error can reach you immediately if the provider asks you to wait longer than 65 seconds. A hard quota, including a zero limit, gives `QuotaExhausted` even when the provider also suggests a short retry delay.
+A `RateLimited` error can reach you immediately if the provider asks you to wait longer than 65 seconds. A hard quota, including a zero limit, gives `QuotaExhausted` even when the provider also suggests a short retry delay. Actual HTTP 401 and 403 responses from both model listing and inference fail immediately without reading the body and report the status through `Error::provider_rejection_status()` (synthetic errors inside an HTTP 200 stream leave it empty).
 
 Keep one `BrokerPool` across runs to share direct limits by service, port and credential, including across different models. A 429, 503 or 529 can delay sibling requests even if the rejection body exceeds the size cap, times out or you cancel the read. The clients apply the delay from the headers as soon as they arrive.
 
