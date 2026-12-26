@@ -242,3 +242,81 @@ fn foreign_misplaced_oversized_and_unrecognized_replay_fails_before_dispatch() {
         ErrorCode::MalformedResponse
     );
 }
+
+#[test]
+fn encode_parts_validates_history_and_tools_before_model_checks_and_matches_encode_request() {
+    use crate::{Endpoint, provider_by_name};
+    use runvil_types::{InferenceOptions, InferenceRequest, ModelDescriptor, ModelId, ToolOffer};
+
+    let endpoint = Endpoint::from_provider(provider_by_name("openai").unwrap(), None).unwrap();
+    let id = ModelId::new("openai", "gpt-5.4-mini").unwrap();
+    let info = ModelDescriptor::new(id.clone(), "GPT-5.4 mini", None, None);
+    let mut bad_info = info.clone();
+    bad_info.provider = Some("anthropic".into());
+    let options = InferenceOptions::default();
+
+    let ping = ToolOffer {
+        name: "ping".into(),
+        description: "Ping".into(),
+        input_schema: json!({"type": "object", "properties": {}}),
+    };
+    let bad_schema = ToolOffer {
+        name: "bad".into(),
+        description: "Bad schema".into(),
+        input_schema: json!("not-an-object"),
+    };
+    let orphan = vec![Message::tool("orphan", "x")];
+    let ok_messages = vec![Message::user("go")];
+    let dup_tools = [ping.clone(), ping.clone()];
+
+    assert_eq!(
+        endpoint
+            .encode_parts(&info, &id, &orphan, &[], &options)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidValue
+    );
+    assert_eq!(
+        endpoint
+            .encode_parts(&info, &id, &ok_messages, &dup_tools, &options)
+            .unwrap_err()
+            .code,
+        ErrorCode::ToolSchemaInvalid
+    );
+    assert_eq!(
+        endpoint
+            .encode_parts(&info, &id, &ok_messages, &[bad_schema], &options)
+            .unwrap_err()
+            .code,
+        ErrorCode::ToolSchemaInvalid
+    );
+
+    // History runs before tools, and both run before deployment validation.
+    assert_eq!(
+        endpoint
+            .encode_parts(&bad_info, &id, &orphan, &dup_tools, &options)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidValue
+    );
+    assert_eq!(
+        endpoint
+            .encode_parts(&bad_info, &id, &ok_messages, &dup_tools, &options)
+            .unwrap_err()
+            .code,
+        ErrorCode::ToolSchemaInvalid
+    );
+
+    let owned = InferenceRequest::new(
+        id.clone(),
+        ok_messages.clone(),
+        vec![ping.clone()],
+        options.clone(),
+    )
+    .unwrap();
+    let from_owned = endpoint.encode_request(&info, owned).unwrap();
+    let from_parts = endpoint
+        .encode_parts(&info, &id, &ok_messages, &[ping], &options)
+        .unwrap();
+    assert_eq!(from_parts, from_owned);
+}

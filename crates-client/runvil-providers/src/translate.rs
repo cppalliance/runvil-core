@@ -10,7 +10,7 @@ use runvil_types::{
     InferenceRequest, InferenceResponse, InferenceStopReason, Message, MessageBlock, MessageRole,
     ModelDescriptor, ModelId, StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent,
     ThinkingRequest, TokenUsage, ToolOffer, chat_has_tools, classify_http_failure, escape_controls,
-    is_active_effort_name, with_fact,
+    is_active_effort_name, validate_history, validate_tool_offers, with_fact,
 };
 use serde_json::Value;
 
@@ -101,15 +101,14 @@ impl Endpoint {
         )
     }
 
-    /// Resolves options and encodes borrowed request parts for this deployment
-    /// without constructing an owned [`InferenceRequest`].
-    ///
-    /// Callers validate `messages` and `tools` beforehand (for example with
-    /// [`runvil_types::validate_history`] and [`runvil_types::validate_tool_offers`]).
+    /// Validates `messages` and `tools`, resolves options, and encodes borrowed
+    /// request parts for this deployment without constructing an owned
+    /// [`InferenceRequest`].
     ///
     /// # Errors
-    /// Rejects inconsistent profiles, mismatched models, unsupported options,
-    /// and unrepresentable history or replay payloads.
+    /// Rejects invalid history or tool definitions, inconsistent profiles,
+    /// mismatched models, unsupported options, and unrepresentable replay
+    /// payloads.
     pub fn encode_parts(
         &self,
         info: &ModelDescriptor,
@@ -118,6 +117,8 @@ impl Endpoint {
         tools: &[ToolOffer],
         options: &InferenceOptions,
     ) -> Result<Value, Error> {
+        validate_history(messages)?;
+        validate_tool_offers(tools)?;
         self.validate_model_info(info)?;
         if model_id != info.id() {
             return Err(Error::setup(

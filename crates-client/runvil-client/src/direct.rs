@@ -23,7 +23,7 @@ use runvil_types::{
     InferenceOptions, InferenceRequest, InferenceResponse, Message, ModelCatalog, ModelDescriptor,
     ModelId, ModelWorkload, RawProviderExchange, SecretString, StreamBlockKind, StreamEvent,
     StreamEventSink, ThinkingActivation, ThinkingSupport, ToolOffer, classify_http_failure,
-    validate_history, validate_tool_offers, with_fact,
+    with_fact,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -974,8 +974,6 @@ impl Model {
         tools: &[ToolOffer],
         options: &InferenceOptions,
     ) -> Result<PreparedRequest, Error> {
-        validate_history(messages)?;
-        validate_tool_offers(tools)?;
         let request_body = self.client.endpoint.encode_parts(
             self.model_info(),
             self.model_id(),

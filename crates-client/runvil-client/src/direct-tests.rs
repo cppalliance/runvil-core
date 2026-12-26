@@ -2439,20 +2439,25 @@ async fn model_infer_matches_owned_broker_across_tool_rounds_and_checks_synchron
     }];
     let options = InferenceOptions::default().with_thinking(ThinkingRequest::Disabled);
 
-    // Invalid history and duplicate tools fail synchronously without hitting HTTP.
-    assert!(
-        model
-            .infer(vec![Message::tool("orphan", "x")])
-            .await
-            .is_err()
-    );
-    assert!(
-        model
-            .infer("hi")
-            .tools(&[tools[0].clone(), tools[0].clone()])
-            .await
-            .is_err()
-    );
+    // Invalid history and duplicate tools fail synchronously at into_future without hitting HTTP.
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let mut bad_history = model
+        .infer(vec![Message::tool("orphan", "x")])
+        .into_future();
+    let std::task::Poll::Ready(Err(history_err)) = bad_history.as_mut().poll(&mut cx) else {
+        panic!("expected immediate history error");
+    };
+    assert_eq!(history_err.code, ErrorCode::InvalidValue);
+
+    let dup_tools = [tools[0].clone(), tools[0].clone()];
+    let mut bad_tools = model.infer("hi").tools(&dup_tools).into_future();
+    let std::task::Poll::Ready(Err(tools_err)) = bad_tools.as_mut().poll(&mut cx) else {
+        panic!("expected immediate duplicate-tool error");
+    };
+    assert_eq!(tools_err.code, ErrorCode::ToolSchemaInvalid);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
     // Dropping an unpolled prepared future sends nothing.
     let pending = model.infer("unused").tools(&tools).into_future();
     drop(pending);
