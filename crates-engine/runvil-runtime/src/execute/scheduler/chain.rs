@@ -461,10 +461,10 @@ impl Chain {
     /// Takes back the messages an inbox answer holds for the chain's
     /// suspended block, which has not resumed with it.
     pub(super) fn take_unread_messages(&mut self) -> Vec<String> {
-        let Some(running) = self
-            .entered
-            .as_mut()
-            .and_then(|entered| entered.running.as_mut())
+        let Some(Entered {
+            running: Some(running),
+            ..
+        }) = &mut self.entered
         else {
             return Vec::new();
         };
@@ -486,10 +486,10 @@ impl Chain {
     /// when its block already holds an answer.
     #[track_caller]
     pub(super) fn deliver(&mut self, answer: Result<Answer>) -> Result<()> {
-        let Some(running) = self
-            .entered
-            .as_mut()
-            .and_then(|entered| entered.running.as_mut())
+        let Some(Entered {
+            running: Some(running),
+            ..
+        }) = &mut self.entered
         else {
             return Err(error::make_internal_error(
                 "a delivered answer implies a suspended block",
@@ -770,8 +770,7 @@ impl ChainArena {
     /// for a message that has not arrived, if one is.
     pub(in crate::execute::scheduler) fn inbox_reader(&self, task: &TaskId) -> Option<ChainIndex> {
         self.iter()
-            .find(|(_, chain)| &chain.task == task && chain.waits_on_inbox())
-            .map(|(id, _)| id)
+            .find_map(|(id, chain)| (&chain.task == task && chain.waits_on_inbox()).then_some(id))
     }
 
     /// Ends `owner`'s task wait if it contains `child`'s task, without

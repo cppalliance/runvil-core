@@ -275,4 +275,16 @@ theorem clear_resets (s : State) :
   ⟨⟨[], [], ∅⟩, rfl, rfl, rfl, rfl,
     fun _ => by simp [State.planned, plan, queue, scan]⟩
 
+theorem wake_free (s : State) (owners : Owners) (id : UInt32)
+    (ready : owners id = none ∨ ∃ h, owners id = some h ∧ h ∈ s.holding) :
+    s.wake id owners = ok (false, s) := by
+  rcases ready with exempt | ⟨h, owner, held⟩
+  · simp [State.wake, slotOwner, exempt, bind, Except.bind]
+  · exact (timer_keeps_slot s owners id h owner held).2
+
+theorem wake_queued (s : State) (owners : Owners) (id h : UInt32)
+    (owner : owners id = some h) (free : h ∉ s.holding) :
+    s.wake id owners = ok (true, { s with resuming := s.resuming ++ [(id, h)] }) := by
+  simp [State.wake, slotOwner, owner, holds, bind, Except.bind, free, enqueue]
+
 end Runvil.Admission

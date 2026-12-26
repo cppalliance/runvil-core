@@ -140,6 +140,8 @@ Effect and round counters must have room for the next increment. At
 The freshness theorem therefore has an explicit bound. A Harness that
 never answers can keep a run pending indefinitely.
 
+The startup proof combines the extracted role list and version checks with
+a model of the requirements gates. Source checks flag edits for review.
 The ready loop covers every finite execution with independent cancellation
 reads. It leaves individual chain execution, task settlement, shared
 emitter operations, scope closure and other callbacks as inputs. The teardown

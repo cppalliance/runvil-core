@@ -4,9 +4,9 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine façade and runtime | Public run operations, ready loop, effects, shutdown, task settlement, inbox storage, navigation | Admission planner and wake-up logic |
-| Engine types | Stamp closure, child cancellation and poll costs | Task identity, waiter registration and wakeups |
-| Prompt and Markdown | Linked names, signed selection, section label costs | Parsing, linking, arguments and section resolution |
+| Engine façade and runtime | Public run operations, ready loop, effects, shutdown, task settlement, inbox wake, startup gates | Delivery routing, admission planner and chain execution |
+| Engine types | Stamps, cancellation polls, task paths and costs | Waiter registration, wakeups and event construction |
+| Prompt and Markdown | Linked names, selection, fence checks and label costs | Parsing, linking, arguments and section resolution |
 | Lua and Plugin | Compaction, walk budgets and Pack IDs | VM boundary, tool offers and copy costs |
 | VFS | Byte ranges, permissions, conflicts, copy and rename claims, exact file clone cost | Path validation, live access and backend behavior |
 

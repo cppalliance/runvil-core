@@ -1,4 +1,5 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Resume
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Answers
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.Awaited
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Slots
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Inbox
@@ -39,6 +40,23 @@ private def clearSlots (s : Admission.State) : M Admission.State :=
 private def joinAll (_ : State A I E) : M Unit := ok ()
 private def takeUnread (c : Chain A) : M (Messages × Chain A) :=
   ok (c.entered.getD [], { c with entered := c.entered.map fun _ => [] })
+/-- The projection retains only text that teardown can actually reclaim.
+    The task identity and access handle stay outside the suspended block. -/
+def projectFrame {B : Type} (task : Inbox.TaskId) (access : Option A)
+    (c : Suspended.Chain B E) : Chain A :=
+  ⟨task, c.entered.map fun e =>
+    (Suspended.batch (e.running.bind (·.answer))).getD [], access⟩
+
+/-- Every extracted answer variant agrees with the operation used by
+    teardown, including non-message answers which must remain untouched. -/
+theorem unread_refines {B : Type} (task : Inbox.TaskId) (access : Option A)
+    (c : Suspended.Chain B E) :
+    ∃ texts next, c.take_unread_messages = ok (texts, next) ∧
+      takeUnread (projectFrame task access c) = ok (texts, projectFrame task access next) := by
+  rcases c with ⟨_ | ⟨_ | ⟨thread, _ | (_ | a)⟩, frame⟩, parked, rest⟩
+  all_goals try exact ⟨_, _, rfl, rfl⟩
+  all_goals cases a <;> exact ⟨_, _, rfl, rfl⟩
+
 private def clearEnded (c : Chain A) : M (Chain A) := ok c
 private def iterMut (xs : Chains A) : M (Chains A × (Chains A → Chains A)) := ok (xs, id)
 private def nextChain (xs : Chains A) :

@@ -52,6 +52,12 @@ import Runvil.«crates-engine».«runvil-prompt».src.Location
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Parents
 import Runvil.«crates-engine».«runvil-engine-types».src.cancel.Propagation
 import Runvil.«crates-engine».«runvil-lua».src.WalkBudget
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Wake
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Answers
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Reader
+import Runvil.«crates-engine».«runvil-engine-types».src.ids.TaskPaths
+import Runvil.«crates-engine».«runvil-prompt».src.fence.Violation
+import Runvil.«crates-engine».«runvil-runtime».src.execute.context.Requirements
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -60,6 +66,18 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Requirements.minimum_iff,
+      ``Requirements.accepts_iff, ``Requirements.startup_iff,
+      ``Fence.lua_like_iff, ``Fence.violation_iff, ``Fence.violation_in_bounds,
+      ``TaskPaths.root_task, ``TaskPaths.child_exact, ``TaskPaths.same_key_iff,
+      ``TaskPaths.ancestor_first, ``TaskPaths.sibling_order, ``TaskPaths.nested_cost,
+      ``Teardown.unread_refines,
+      ``Suspended.inspect_exact, ``Suspended.no_reader, ``Suspended.first_reader,
+      ``Suspended.waiting_for_input,
+      ``Suspended.wait_exact, ``Suspended.end_wait_once, ``Suspended.accepts_once,
+      ``Suspended.reject_preserves, ``Suspended.take_exact,
+      ``Suspended.wake_refused, ``Suspended.wake_exact,
+      ``Admission.wake_free, ``Admission.wake_queued,
       ``Walk.initial, ``Walk.nodes_exact, ``Walk.bytes_exact, ``Walk.record_exact,
       ``Walk.text_exact, ``Walk.walk_exact, ``Walk.vm_acceptance,
       ``Cancel.poll_exact, ``Cancel.poll_cost, ``Cancel.observed_iff,
