@@ -467,11 +467,11 @@ impl VfsAccess for MemoryAccess {
                 path: from.to_string(),
             });
         };
+        tree.check_file_destination(to.as_str())?;
         if from == to {
-            return tree.check_file_destination(to.as_str());
+            return Ok(());
         }
         let bytes = bytes.clone();
-        tree.check_file_destination(to.as_str())?;
         tree.create_ancestors(to.as_str());
         tree.files.insert(to.to_string(), bytes);
         Ok(())

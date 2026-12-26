@@ -1,5 +1,16 @@
 # Engine verification findings
 
+## Fixed — file cloned before destination validation
+
+[The memory backend](../crates-engine/runvil-vfs/src/memory.rs) cloned a
+source file before discovering a directory or file ancestor at the destination.
+[The copy proof](Runvil/crates-engine/runvil-vfs/src/Memory.lean) now requires exactly one payload clone
+on successful distinct copies and none on refusals or self-copies. In a
+Windows debug run, four rejected copies of a 64 MiB file raised the peak
+working set above its seeded level by about 64 MiB before the fix and
+12 KiB afterward. This measurement illustrates one workload. The proof
+counts explicit payload clones and excludes path strings and allocator costs.
+
 ## Fixed — second message buffer during shutdown
 
 When a run ended without a main queue, [inbox handling](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs)

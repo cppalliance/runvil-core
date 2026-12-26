@@ -20,7 +20,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [parallel_tool_calls-withdrawn.rs](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls-withdrawn.rs) | Extends a cancellation regression test. Answers two of three IDs out of order, checks for an empty pending step, then answers the last and checks the result. |
 | [selector.rs](../crates-engine/runvil-markdown/src/selector.rs) | Converts a signed match number to a zero-based position. The proof concerns index arithmetic and bounds. |
 | [traits.rs](../crates-engine/runvil-vfs/src/traits.rs) | Defines `copy_range`, used by the default range reader. The proof covers byte selection after data is available. |
-| [memory.rs](../crates-engine/runvil-vfs/src/memory.rs) | The memory backend also calls `copy_range`. Its lookup and access checks remain outside the proof. |
+| [memory.rs](../crates-engine/runvil-vfs/src/memory.rs) | The memory backend calls `copy_range`. The extracted copy path checks the destination before cloning. Validation and map internals remain assumptions. |
+| [memory-tests.rs](../crates-engine/runvil-vfs/src/memory-tests.rs) | Checks source-error precedence, directory and file-ancestor refusals, self-copy and unchanged contents. |
 | [inbox.rs](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) | Stores per-task messages. Queue proofs cover consumption, restoration, teardown and reuse of the staged buffer when creating a main queue. Event delivery, batch application and receive dispatch are checked through their callback handoffs. Wake-up logic and the `deliver_to` implementation remain open. |
 | [emitter.rs](../crates-engine/runvil-engine-types/src/emitter.rs) | Assigns a per-task sequence to each event and effect. The extracted guard closes the shared sink at exhaustion. A Rust test drains the failure and checks old and new handles remain closed. |
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. The emitter extraction includes the path clones and provenance constructor. |
@@ -182,6 +183,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Memory.lean](Runvil/crates-engine/runvil-vfs/src/Memory.lean) | **Extracted.** A rejected copy or a self-copy clones zero payloads. A successful distinct copy clones exactly the source length once and inserts those bytes. |
+| [extract_memory_copy.py](Runvil/crates-engine/runvil-vfs/src/extract_memory_copy.py) | **Adapter.** Records validation, byte-vector clones, ancestor creation and insertion in call order under the tree lock. Models canonical paths and successful allocation. |
 | [Handle.lean](Runvil/crates-engine/runvil-vfs/src/Handle.lean) | **Extracted.** A refused read stops before a destination check. An allowed read passes its updated policy state into the write check, which determines the result. Does not cover path resolution or backend I/O. |
 | [extract_handle.py](Runvil/crates-engine/runvil-vfs/src/extract_handle.py) | **Adapter.** Extracts `gate_parts` and its callbacks, records each permission check and leaves policy and error conversion to the caller. |
 | [Claims.lean](Runvil/crates-engine/runvil-vfs/src/handle/Claims.lean) | **Extracted.** For fixed conflict decisions the search accepts exactly when no candidate conflicts. The reported conflict is genuine and deterministic under reordering or repetition. |

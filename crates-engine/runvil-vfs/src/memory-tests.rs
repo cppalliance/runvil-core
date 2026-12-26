@@ -292,6 +292,29 @@ fn copy_rejects_directories_and_a_failed_copy_changes_nothing() -> Result<(), Vf
 }
 
 #[test]
+fn copy_checks_the_source_then_the_destination_without_changing_either() -> Result<(), VfsError> {
+    let mut access = seeded_session(&[("/src", "payload"), ("/dir/file", "old")])?;
+    let source = path("/src")?;
+    let directory = path("/dir")?;
+    assert!(matches!(
+        access.copy(&path("/missing")?, &directory),
+        Err(VfsError::NotFound { path }) if path == "/missing"
+    ));
+    assert!(matches!(
+        access.copy(&source, &directory),
+        Err(VfsError::IsADirectory { path }) if path == "/dir"
+    ));
+    assert!(matches!(
+        access.copy(&source, &path("/dir/file/child")?),
+        Err(VfsError::NotADirectory { path }) if path == "/dir/file"
+    ));
+    access.copy(&source, &source)?;
+    assert_eq!(access.read(&source)?, b"payload");
+    assert_eq!(access.read(&path("/dir/file")?)?, b"old");
+    Ok(())
+}
+
+#[test]
 fn acquire_and_release_accept_attribution_as_a_no_op() -> Result<(), VfsError> {
     let mut backend = MemoryBackend::new();
     let mut first = backend.acquire(&context())?;

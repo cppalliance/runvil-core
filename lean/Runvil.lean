@@ -41,6 +41,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Teardow
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Shutdown
 import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Transactions
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Staged
+import Runvil.«crates-engine».«runvil-vfs».src.Memory
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -49,6 +50,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Memory.source_error, ``Memory.rejected_destination, ``Memory.self_copy,
+      ``Memory.distinct_copy, ``Memory.cloned_iff,
       ``Inbox.Staged.transfer_cost, ``Inbox.Staged.keep_fifo,
       ``Inbox.Staged.unread_after_teardown,
       ``Transactions.copy_transaction, ``Transactions.rename_transaction,
