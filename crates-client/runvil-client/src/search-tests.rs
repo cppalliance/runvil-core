@@ -2,6 +2,7 @@
 //! [`WebSearchResource`], [`SearchRequest`], and [`RateLimit`].
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -173,10 +174,60 @@ fn search_request_validates_fields_and_omits_unset_options() {
         json!({ "query": "ok", "count": 21 }),
         json!({ "query": "ok", "unknown": true }),
         json!({ "query": "ok", "include_domains": ["bad/path"] }),
+        json!({ "query": "ok", "country": "USA" }),
+        json!({ "query": "ok", "search_lang": "english" }),
+        json!({ "query": "ok", "include_domains": ["localhost"] }),
+        json!({ "query": "ok", "exclude_domains": ["-bad.example"] }),
     ] {
         let err = SearchRequest::from_args(bad.clone()).expect_err("must reject");
         assert_eq!(err.code, ErrorCode::ToolInvalidArguments, "{bad}");
     }
+    let mut mutated = SearchRequest::new("ok");
+    mutated.country = Some("USA".to_owned());
+    let err = mutated.validate().expect_err("mutated country must fail");
+    assert_eq!(err.code, ErrorCode::ToolInvalidArguments);
+    assert_eq!(err.message, "web_search: country must be two ASCII letters");
+}
+
+#[tokio::test]
+async fn invalid_mutated_search_fails_before_send_and_leaves_pacing_untouched() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_cb = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/res/v1/web/search",
+        get(move || {
+            let hits_cb = Arc::clone(&hits_cb);
+            async move {
+                hits_cb.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"web":{"results":[]}}))
+            }
+        }),
+    );
+    let base = spawn_mock(app).await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&format!("{base}/res/v1"))
+        .expect("brave backend");
+    let client = WebSearchClient::try_new()
+        .expect("client")
+        .with_rate_limit(RateLimit::every(Duration::from_secs(5)).expect("rate limit"));
+
+    let mut mutated = SearchRequest::new("ok");
+    mutated.country = Some("USA".to_owned());
+    let err = client
+        .search(&backend, &mutated)
+        .await
+        .expect_err("mutated invalid request must fail before send");
+    assert_eq!(err.code, ErrorCode::ToolInvalidArguments);
+    assert_eq!(err.message, "web_search: country must be two ASCII letters");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    let start = Instant::now();
+    client
+        .search(&backend, &SearchRequest::new("valid"))
+        .await
+        .expect("valid request must not wait behind rejected request");
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

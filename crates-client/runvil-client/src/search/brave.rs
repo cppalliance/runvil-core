@@ -105,7 +105,7 @@ pub(super) struct ValidatedBraveQuery {
 pub(super) fn validate_brave_request(
     request: &SearchRequest,
 ) -> Result<ValidatedBraveQuery, Error> {
-    request.validate()?;
+    request.validate_bounds()?;
     let country = match &request.country {
         None => None,
         Some(code) => {

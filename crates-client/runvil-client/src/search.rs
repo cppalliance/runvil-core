@@ -235,12 +235,16 @@ impl SearchRequest {
         Ok(request)
     }
 
-    /// Validates query length, result count, country/language lengths, and
-    /// domain filter lists.
+    /// Validates query length, result count, country and language codes, and
+    /// domain filter hostnames using the same rules applied before sending.
     ///
     /// # Errors
-    /// Returns [`ErrorCode::ToolInvalidArguments`] naming the violated bound.
+    /// Returns [`ErrorCode::ToolInvalidArguments`] naming the violated rule.
     pub fn validate(&self) -> Result<(), Error> {
+        brave::validate_brave_request(self).map(|_| ())
+    }
+
+    pub(super) fn validate_bounds(&self) -> Result<(), Error> {
         let invalid = |msg: String| tool_error(ErrorCode::ToolInvalidArguments, msg);
         if self.query.trim().is_empty() {
             return Err(invalid("web_search: query must not be empty".to_owned()));
