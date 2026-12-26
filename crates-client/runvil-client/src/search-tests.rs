@@ -960,3 +960,66 @@ fn clean_web_url_and_canonicalize_web_url_strip_trackers_ports_and_fragments() {
     assert_eq!(crate::canonicalize_web_url("ftp://example.com/file"), None);
     assert_eq!(crate::canonicalize_web_url("not a url"), None);
 }
+
+#[tokio::test]
+async fn brave_distinguishes_valid_empty_results_from_malformed_containers() {
+    let app = Router::new().route(
+        "/res/v1/web/search",
+        get(|Query(q): Query<HashMap<String, String>>| async move {
+            let body = match q.get("q").map(String::as_str) {
+                Some("empty-root") => "{}".to_owned(),
+                Some("empty-web") => r#"{"web":{}}"#.to_owned(),
+                Some("empty-array") => r#"{"web":{"results":[]}}"#.to_owned(),
+                Some("web-null") => r#"{"web":null}"#.to_owned(),
+                Some("web-str") => r#"{"web":"bad"}"#.to_owned(),
+                Some("web-array") => r#"{"web":[]}"#.to_owned(),
+                Some("results-null") => r#"{"web":{"results":null}}"#.to_owned(),
+                Some("results-str") => r#"{"web":{"results":"bad"}}"#.to_owned(),
+                Some("results-obj") => r#"{"web":{"results":{}}}"#.to_owned(),
+                Some("mixed") => r#"{"web":{"results":[123,{"title":"no-url"},{"url":"https://example.com/ok","title":"Good"}]}}"#.to_owned(),
+                other => panic!("unexpected query {other:?}"),
+            };
+            ([("content-type", "application/json")], body)
+        }),
+    );
+    let base = spawn_mock(app).await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&format!("{base}/res/v1"))
+        .expect("brave backend");
+    let client = WebSearchClient::try_new()
+        .expect("client")
+        .without_rate_limit();
+
+    for query in ["empty-root", "empty-web", "empty-array"] {
+        let res = client
+            .search(&backend, &SearchRequest::new(query))
+            .await
+            .expect(query);
+        assert!(res.results.is_empty(), "query={query}");
+    }
+    for query in [
+        "web-null",
+        "web-str",
+        "web-array",
+        "results-null",
+        "results-str",
+        "results-obj",
+    ] {
+        let err = client
+            .search(&backend, &SearchRequest::new(query))
+            .await
+            .expect_err(query);
+        assert_eq!(err.code, ErrorCode::ToolBackend, "query={query}");
+        assert_eq!(
+            err.message, "web_search: malformed search response",
+            "query={query}"
+        );
+    }
+    let mixed = client
+        .search(&backend, &SearchRequest::new("mixed"))
+        .await
+        .expect("mixed");
+    assert_eq!(mixed.results.len(), 1);
+    assert_eq!(mixed.results[0].url, "https://example.com/ok");
+    assert_eq!(mixed.results[0].title, "Good");
+}

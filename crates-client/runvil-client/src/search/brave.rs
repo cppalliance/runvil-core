@@ -352,19 +352,29 @@ struct RawHit {
 }
 
 fn parse_brave_results(body: &[u8]) -> Result<Vec<RawHit>, Error> {
-    let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(body) else {
-        return Err(tool_error(
+    let malformed = || {
+        tool_error(
             ErrorCode::ToolBackend,
             "web_search: malformed search response",
-        ));
+        )
     };
-    let items = root
-        .get("web")
-        .and_then(|web| web.get("results"))
-        .and_then(Value::as_array);
+    let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(body) else {
+        return Err(malformed());
+    };
+    let Some(web_value) = root.get("web") else {
+        return Ok(Vec::new());
+    };
+    let Value::Object(web) = web_value else {
+        return Err(malformed());
+    };
+    let Some(results_value) = web.get("results") else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = results_value else {
+        return Err(malformed());
+    };
     Ok(items
-        .into_iter()
-        .flatten()
+        .iter()
         .filter_map(Value::as_object)
         .filter_map(parse_one_hit)
         .collect())
