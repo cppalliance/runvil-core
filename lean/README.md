@@ -1,5 +1,7 @@
 # Checking Runvil with Lean
 
+[Progress and next steps](Progress.md)
+
 Suppose a run withdraws three effects during cancellation. The Harness can
 answer them in any order with `EffectAnswer::Dropped`. After two answers,
 `run.step()` can still return `Step::Pending` with empty output queues.

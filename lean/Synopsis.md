@@ -176,6 +176,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Progress.md](Progress.md) | Tracks current coverage and the next proof targets across the Engine. |
 | [README.md](README.md) | Walks through cancellation, running checks, interpreting results and adding another crate. |
 | [Synopsis.md](Synopsis.md) | Maps files to guarantees, assumptions and unverified responsibilities. |
 | [AGENTS.md](AGENTS.md) | Sets the standard for correctness, ownership and memory cost proofs. |
