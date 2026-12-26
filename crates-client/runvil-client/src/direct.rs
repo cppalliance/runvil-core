@@ -5,6 +5,7 @@
 //! discovery. [`Model`] binds one model identity and its deployment settings
 //! and implements [`InferenceBroker`].
 
+use std::collections::HashSet;
 use std::fmt;
 use std::future::IntoFuture;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -394,20 +395,34 @@ impl Client {
 
         let url = format!("{}/models", self.endpoint.base_url().url());
         let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+        let mut seen_ids = HashSet::new();
         let mut all_models = Vec::new();
+        let mut completed = false;
         for _ in 0..MAX_PAGES {
             let body = self.fetch_models_page(&url, cursor.as_deref()).await?;
-            let (mut page_models, next_cursor) = parse_direct_models_body(&self.endpoint, &body)?;
-            all_models.append(&mut page_models);
+            let (page_models, next_cursor) = parse_direct_models_body(&self.endpoint, &body)?;
+            push_unique_models(&mut all_models, &mut seen_ids, page_models)?;
             if let Some(route) = &sibling {
-                all_models.extend(parse_direct_models_body(route, &body)?.0);
+                let (sibling_models, _) = parse_direct_models_body(route, &body)?;
+                push_unique_models(&mut all_models, &mut seen_ids, sibling_models)?;
             }
-            match next_cursor {
-                Some(next) if !next.is_empty() && cursor.as_deref() != Some(next.as_str()) => {
-                    cursor = Some(next);
+            if let Some(next) = next_cursor {
+                if !seen_cursors.insert(next.clone()) {
+                    return Err(Error::malformed(
+                        "model list pagination repeated a continuation token",
+                    ));
                 }
-                _ => break,
+                cursor = Some(next);
+            } else {
+                completed = true;
+                break;
             }
+        }
+        if !completed {
+            return Err(Error::malformed(format!(
+                "model list exceeded {MAX_PAGES} pages with more results remaining"
+            )));
         }
         Ok(all_models)
     }
@@ -1230,6 +1245,16 @@ async fn read_native_stream(
 #[derive(Deserialize)]
 struct CompatiblePage {
     data: Vec<CompatibleModel>,
+    #[serde(default)]
+    has_more: Option<bool>,
+    #[serde(default)]
+    last_id: Option<String>,
+    #[serde(default)]
+    next_page_token: Option<String>,
+    #[serde(default)]
+    next_cursor: Option<String>,
+    #[serde(default)]
+    after_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1478,7 +1503,31 @@ struct GeminiModelsPage {
     #[serde(default)]
     models: Vec<GeminiModelWire>,
     #[serde(default)]
+    data: Option<Value>,
+    #[serde(default)]
     next_page_token: Option<String>,
+}
+
+fn push_unique_models(
+    all_models: &mut Vec<ModelDescriptor>,
+    seen_ids: &mut HashSet<ModelId>,
+    models: Vec<ModelDescriptor>,
+) -> Result<(), Error> {
+    for model in models {
+        if !seen_ids.insert(model.id().clone()) {
+            return Err(Error::malformed(format!(
+                "model list contained duplicate model `{}/{}`",
+                model.id().server(),
+                model.id().name()
+            )));
+        }
+        all_models.push(model);
+    }
+    Ok(())
+}
+
+fn has_nonempty_token(value: Option<&str>) -> bool {
+    value.is_some_and(|s| !s.trim().is_empty())
 }
 
 fn parse_direct_models_body(
@@ -1490,6 +1539,16 @@ fn parse_direct_models_body(
             let list: CompatiblePage = serde_json::from_slice(body).map_err(|error| {
                 Error::malformed("model list response was not valid JSON").with_cause(&error)
             })?;
+            let unsupported_cursor = list.has_more == Some(true)
+                || (list.has_more.is_none() && has_nonempty_token(list.last_id.as_deref()))
+                || has_nonempty_token(list.next_page_token.as_deref())
+                || has_nonempty_token(list.next_cursor.as_deref())
+                || has_nonempty_token(list.after_id.as_deref());
+            if unsupported_cursor {
+                return Err(Error::malformed(
+                    "model list response requested unsupported pagination",
+                ));
+            }
             let models = list
                 .data
                 .into_iter()
@@ -1502,7 +1561,12 @@ fn parse_direct_models_body(
                 Error::malformed("model list response was not valid JSON").with_cause(&error)
             })?;
             let next_cursor = if page.has_more {
-                page.last_id.filter(|s| !s.is_empty())
+                let Some(id) = page.last_id.filter(|s| !s.trim().is_empty()) else {
+                    return Err(Error::malformed(
+                        "model list response set has_more without a continuation token",
+                    ));
+                };
+                Some(id)
             } else {
                 None
             };
@@ -1517,6 +1581,11 @@ fn parse_direct_models_body(
             let page: GeminiModelsPage = serde_json::from_slice(body).map_err(|error| {
                 Error::malformed("model list response was not valid JSON").with_cause(&error)
             })?;
+            if page.data.is_some() {
+                return Err(Error::malformed(
+                    "model list response used an unexpected envelope",
+                ));
+            }
             let next_cursor = page.next_page_token.filter(|s| !s.is_empty());
             let mut models = Vec::with_capacity(page.models.len());
             for item in page.models {

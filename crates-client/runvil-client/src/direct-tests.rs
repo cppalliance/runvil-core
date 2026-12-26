@@ -2577,3 +2577,145 @@ async fn model_resolve_switches_between_anthropic_and_openrouter() {
 
     assert!(Model::resolve(&endpoints, "missing/model").is_err());
 }
+
+fn pagination_case_body(case: &str, token: Option<&str>) -> serde_json::Value {
+    match case {
+        "repeat" => serde_json::json!({
+            "models": [{"name": "models/m1", "supportedGenerationMethods": ["generateContent"]}],
+            "nextPageToken": "same"
+        }),
+        "cycle" => match token {
+            None => serde_json::json!({
+                "models": [{"name": "models/a", "supportedGenerationMethods": ["generateContent"]}],
+                "nextPageToken": "t1"
+            }),
+            Some("t1") => serde_json::json!({
+                "models": [{"name": "models/b", "supportedGenerationMethods": ["generateContent"]}],
+                "nextPageToken": "t2"
+            }),
+            Some(_) => serde_json::json!({
+                "models": [{"name": "models/c", "supportedGenerationMethods": ["generateContent"]}],
+                "nextPageToken": "t1"
+            }),
+        },
+        "anth-missing" => serde_json::json!({
+            "data": [{"id": "claude-a"}],
+            "has_more": true
+        }),
+        "anth-blank" => serde_json::json!({
+            "data": [{"id": "claude-a"}],
+            "has_more": true,
+            "last_id": "   "
+        }),
+        "openai-more" => serde_json::json!({
+            "data": [{"id": "gpt-a"}],
+            "has_more": true,
+            "last_id": "gpt-a"
+        }),
+        "openai-cursor" => serde_json::json!({
+            "data": [{"id": "gpt-a"}],
+            "next_page_token": "p2"
+        }),
+        "gem-data-envelope" => match token {
+            None => serde_json::json!({
+                "models": [{"name": "models/g1", "supportedGenerationMethods": ["generateContent"]}],
+                "nextPageToken": "p2"
+            }),
+            Some(_) => serde_json::json!({ "data": [{"id": "wrong-dialect"}] }),
+        },
+        "gem-dup" => match token {
+            None => serde_json::json!({
+                "models": [{"name": "models/m", "supportedGenerationMethods": ["generateContent"]}],
+                "nextPageToken": "p2"
+            }),
+            Some(_) => serde_json::json!({
+                "models": [{"name": "m", "supportedGenerationMethods": ["generateContent"]}]
+            }),
+        },
+        "page32-ok" | "page32-more" => {
+            let page: usize = token
+                .and_then(|s| s.strip_prefix('p'))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1);
+            let mut out = serde_json::json!({
+                "models": [{"name": format!("models/g{page}"), "supportedGenerationMethods": ["generateContent"]}]
+            });
+            if page < 32 || case == "page32-more" {
+                out["nextPageToken"] = serde_json::json!(format!("p{}", page + 1));
+            }
+            out
+        }
+        "healthy" => serde_json::json!({"data": [{"id": "gpt-ok"}]}),
+        other => panic!("unexpected case {other}"),
+    }
+}
+
+#[tokio::test]
+async fn fetch_models_rejects_incomplete_or_duplicate_pagination_while_healthy_provider_succeeds() {
+    use axum::extract::{Path, Query};
+    use std::collections::HashMap;
+
+    let app = Router::new().route(
+        "/{case}/models",
+        get(
+            |Path(case): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
+                axum::Json(pagination_case_body(
+                    &case,
+                    q.get("pageToken").map(String::as_str),
+                ))
+            },
+        ),
+    );
+    let root = spawn_mock(app).await;
+    let client = |id: &str, dialect: Dialect, case: &str| {
+        let ep = Endpoint::new(
+            id,
+            provider_by_name(match dialect {
+                Dialect::OpenAi => "openai",
+                Dialect::Anthropic => "anthropic",
+                Dialect::Gemini => "gemini",
+                Dialect::OpenAiResponses => "openai-responses",
+            })
+            .unwrap(),
+            BaseUrl::new(&format!("{root}/{case}")).unwrap(),
+            Some(SecretString::new("test-key").unwrap()),
+        )
+        .unwrap();
+        Client::new(ep).unwrap()
+    };
+
+    for (id, dialect, case) in [
+        ("gemini", Dialect::Gemini, "repeat"),
+        ("gemini", Dialect::Gemini, "cycle"),
+        ("anthropic", Dialect::Anthropic, "anth-missing"),
+        ("anthropic", Dialect::Anthropic, "anth-blank"),
+        ("openai", Dialect::OpenAi, "openai-more"),
+        ("openai", Dialect::OpenAi, "openai-cursor"),
+        ("gemini", Dialect::Gemini, "gem-data-envelope"),
+        ("gemini", Dialect::Gemini, "gem-dup"),
+        ("gemini", Dialect::Gemini, "page32-more"),
+    ] {
+        let err = client(id, dialect, case).fetch_models().await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::MalformedResponse, "case={case}");
+    }
+
+    let ok_32 = client("gemini", Dialect::Gemini, "page32-ok")
+        .fetch_models()
+        .await
+        .unwrap();
+    assert_eq!(ok_32.len(), 32);
+
+    let route_err = client("openai", Dialect::OpenAi, "openai-more")
+        .fetch_route_models()
+        .await
+        .unwrap_err();
+    assert_eq!(route_err.code, ErrorCode::MalformedResponse);
+
+    let healthy = client("openai", Dialect::OpenAi, "healthy")
+        .fetch_route_models()
+        .await
+        .unwrap();
+    assert_eq!(healthy.len(), 2);
+    assert_eq!(healthy[0].id().server(), "openai");
+    assert_eq!(healthy[1].id().server(), "openai-responses");
+}
