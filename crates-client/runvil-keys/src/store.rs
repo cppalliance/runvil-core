@@ -1129,10 +1129,13 @@ impl KeyStore {
             }
         }
         let read_env = |name: &str| read_env(name).filter(|value| !value.is_empty());
-        let mut url = read_env(&entry.url_env);
-        if !is_custom && url.is_none() {
-            url = cfg.urls.get(&entry.id).cloned();
-        }
+        let url = read_env(&entry.url_env).or_else(|| {
+            if is_custom {
+                Some(saved_url(&cfg, entry, true))
+            } else {
+                cfg.urls.get(&entry.id).cloned()
+            }
+        });
         let provider = entry.model_provider()?;
         let base_url = match &url {
             Some(url) => parse_base_url(url)?,
@@ -1953,6 +1956,16 @@ mod tests {
             custom.set_base_url(Some("https://edited.test/v1"))?;
             assert_eq!(
                 custom.status()?.effective_base_url,
+                "https://edited.test/v1"
+            );
+            assert_eq!(
+                store
+                    .resolver()
+                    .with_environment(|_| None)
+                    .model_endpoint(&custom)?
+                    .unwrap()
+                    .base_url()
+                    .url(),
                 "https://edited.test/v1"
             );
             assert_eq!(

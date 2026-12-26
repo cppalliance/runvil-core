@@ -769,11 +769,18 @@ impl KeyBackend for PausedReadBackend {
             self.config_reads.fetch_add(1, Ordering::SeqCst);
             if self.pause_first_config_read.swap(false, Ordering::SeqCst) {
                 let _ = self.first_read_entered.send(());
-                let _ = self
+                if self
                     .release_first_read
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .recv_timeout(std::time::Duration::from_secs(5));
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .is_err()
+                {
+                    return Err(Error::setup(
+                        "test_sync",
+                        "timed out waiting to release paused config read",
+                    ));
+                }
             }
         }
         self.inner.get_bytes(account)
