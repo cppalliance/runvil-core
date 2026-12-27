@@ -89,6 +89,9 @@ lake test
 ```
 
 The build checks the theorems and [audits their dependencies](Runvil.lean).
+It also checks that every public theorem with a source declaration in the
+imported Runvil modules appears in the audit. Structure projections and
+generated equations without source declarations are excluded.
 It rejects unexpected axioms, including `sorryAx`, and treats warnings as
 errors. Only `propext`, `Classical.choice` and `Quot.sound` are allowed.
 The test replays the shared effect trace. To replay the proof dependencies

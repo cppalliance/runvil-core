@@ -751,7 +751,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [Synopsis.md](Synopsis.md) | Maps files to guarantees, assumptions and unverified responsibilities. |
 | [AGENTS.md](AGENTS.md) | Sets the standard for correctness, ownership and memory cost proofs. |
 | [Findings.md](Findings.md) | Lists counter limits, their evidence and what remains unknown about practical impact. |
-| [Runvil.lean](Runvil.lean) | Imports proof modules and checks each listed guarantee’s transitive dependencies against the three allowed Lean axioms. |
+| [Runvil.lean](Runvil.lean) | Checks that imported public theorems with source declarations are listed, then checks each guarantee’s transitive dependencies against the three allowed Lean axioms. |
 | [Trace.lean](Trace.lean) | Parses the shared operations, executes the handwritten effect model and fails on unexpected IDs, classifications, reports or completion flags. |
 | [extract.py](extract.py) | Finds adapters under the mirrored crate tree, runs hax or its pinned Charon translator against the corresponding Rust crate in a temporary directory and compares or refreshes generated definitions. Direct adapters can use Charon defaults for dynamic callbacks. |
 | [check-extraction.sh](check-extraction.sh) | Installs the pinned Rust nightly and components, downloads and checks cargo-hax, then invokes the adapter runner on Linux. |

@@ -253,7 +253,8 @@ open Runvil Runvil.Table Runvil.Extracted
 
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
-  for claim in [
+  let claims : List Lean.Name := [
+      ``Markdown.Block.payload_entry, ``Admission.Ordered.append, ``StoreDispatch.refused,
       ``RoundGuard.at_most_one, ``RoundGuard.interrupted, ``RoundGuard.accounting,
       ``RoundGuard.room,
       ``Vfs.Perform.roundtrip, ``Vfs.Perform.injective, ``Vfs.Perform.answer,
@@ -799,7 +800,18 @@ run_cmd do
       ``Admission.plan_order, ``Admission.plan_bound, ``Admission.skipped_blocked,
       ``Tasks.live_iff, ``Tasks.internal_iff, ``Tasks.idle_iff, ``Tasks.ready_iff,
       ``Tasks.phase_spec, ``Tasks.delivery, ``Selector.arithmetic_safe, ``Selector.position_iff,
-      ``Traits.copy_range_exact, ``Traits.copy_range_length] do
+      ``Traits.copy_range_exact, ``Traits.copy_range_length]
+  -- Explicit names catch removals. The environment catches additions,
+  -- including declarations with attributes. Exclude structure projections
+  -- and compiler-generated equations without a source declaration.
+  let listed := Lean.NameSet.ofList claims
+  let env ← Lean.getEnv
+  for (name, info) in env.constants.toList do
+    if name.getRoot == `Runvil && info.isTheorem && !name.isInternal &&
+        !listed.contains name && !(← Lean.isProjectionFn name) &&
+        (← Lean.findDeclarationRanges? name).isSome then
+      throwError "Add {name} to the axiom audit"
+  for claim in claims do
     for dep in ← Lean.collectAxioms claim do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains dep do
         throwError "{claim} depends on unexpected axiom {dep}"
