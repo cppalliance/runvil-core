@@ -1,6 +1,9 @@
 import Runvil.«crates-engine».«runvil-runtime».src.subst.Replacement
+import Runvil.«crates-engine».«runvil-prompt».src.placeholder.Syntax
 
-/-! Split and trim are trusted. The trace counts Lua global requests and
+/-! Split and Unicode whitespace classification are trusted. Resolve models
+    the shared syntax check followed by lookup on the raw segments.
+    The trace counts Lua global requests and
     temporary segment vector entries, excluding Lua and diagnostic work.
     A Node exposes its compact rendering and serde_json's string-key get. -/
 namespace Runvil.Lookup
@@ -26,11 +29,8 @@ structure Env where
   var : Node
   sys : Node
   item : Option Node
-  trim : String → String
+  white : Char → Bool
   lookup : List String → Global
-
-def Env.valid (env : Env) (s : String) : Bool :=
-  !s.isEmpty && env.trim s == s
 
 abbrev Result := Except String Item
 
@@ -54,10 +54,6 @@ def walk (root : Node) : List String → Except String Node
     | none => .error "missing_key"
     | some n => walk n ks
 
-def required (n : Node) (keys : List String) : Trace :=
-  if keys.isEmpty then localResult (.error "bad_path")
-  else localResult (check (walk n keys))
-
 def globalResult : Global → Result
   | .found n => check (.ok n)
   | .missing => .error "unknown_namespace"
@@ -65,9 +61,9 @@ def globalResult : Global → Result
   | .failure => .error "serialize"
 
 def resolve (env : Env) (root : String) (keys : List String) : Trace :=
-  if !(root :: keys).all env.valid then localResult (.error "empty_segment")
-  else if root == "var" then required env.var keys
-  else if root == "sys" then required env.sys keys
+  if let some reason := Placeholder.checkPath env.white root keys then localResult (.error reason)
+  else if root == "var" then localResult (check (walk env.var keys))
+  else if root == "sys" then localResult (check (walk env.sys keys))
   else if root == "args" then localResult (check (walk env.args keys))
   else if root == "item" then
     match env.item with
@@ -103,21 +99,17 @@ theorem exact_leaf (n : Node) (keys : List String) (leaf : Node) :
     | here => rfl
     | child edge _ ih => simp [walk, edge, ih]
 
-theorem invalid_first (env : Env) (r : String) (ks : List String)
-    (bad : ∃ k ∈ r :: ks, k.isEmpty = true ∨ env.trim k ≠ k) :
-    resolve env r ks = localResult (.error "empty_segment") := by
-  obtain ⟨k, mem, bad⟩ := bad
-  have reject : (r :: ks).all env.valid ≠ true := by
-    intro passes
-    have := List.all_eq_true.mp passes k mem
-    simp only [Env.valid, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at this
-    rcases bad with empty | padded
-    · exact Bool.noConfusion (empty.symm.trans this.1)
-    · exact padded this.2
-  unfold resolve
-  cases h : (r :: ks).all env.valid with
-  | true => contradiction
-  | false => rfl
+/-- The reason from the parser wins before a namespace lookup, Lua
+    request or allocation of a vector of segments. -/
+theorem invalid_first (env : Env) (r : String) (ks : List String) (reason : String)
+    (bad : Placeholder.checkPath env.white r ks = some reason) :
+    resolve env r ks = localResult (.error reason) := by
+  simp [resolve, bad]
+
+theorem no_whitespace_lookup (env : Env) (r : String) (ks : List String)
+    (bad : ∃ s ∈ r :: ks, ∃ c ∈ s.toList, env.white c = true) :
+    resolve env r ks = localResult (.error "whitespace") :=
+  invalid_first _ _ _ _ (Placeholder.whitespace_first _ _ _ bad)
 
 def builtin (r : String) := r = "var" ∨ r = "sys" ∨ r = "args" ∨ r = "item"
 
@@ -125,16 +117,16 @@ theorem isolated (env : Env) (r : String) (ks : List String)
     (localName : builtin r) :
     (resolve env r ks).requests = [] ∧ (resolve env r ks).slots = 0 := by
   rcases localName with h | h | h | h <;> subst r <;>
-    simp [resolve, required, localResult] <;> (repeat' split) <;> simp
+    simp [resolve, localResult] <;> (repeat' split) <;> simp
 
-theorem bare_item (env : Env) (valid : env.valid "item" = true) :
+theorem bare_item (env : Env) (valid : Placeholder.checkPath env.white "item" [] = none) :
     resolve env "item" [] = localResult (match env.item with
       | none => .error "nil_item"
       | some n => .ok n.value) := by
   cases h : env.item <;> simp [resolve, valid, h]
 
 theorem global_once (env : Env) (r : String) (ks : List String)
-    (valid : (r :: ks).all env.valid = true) (external : ¬ builtin r) :
+    (valid : Placeholder.checkPath env.white r ks = none) (external : ¬ builtin r) :
     resolve env r ks = ⟨globalResult (env.lookup (r :: ks)), [r :: ks],
       if ks.isEmpty then 0 else (r :: ks).length⟩ := by
   simp only [builtin, not_or] at external
@@ -153,7 +145,8 @@ theorem missing_iff (n : Node) (keys : List String) :
     | some v => simpa only [← exact_leaf] using ih v
 
 theorem local_path (env : Env) (k : String) (ks : List String)
-    (valid : ∀ r ∈ ["args", "var", "sys", "item"], (r :: k :: ks).all env.valid = true) :
+    (valid : ∀ r ∈ ["args", "var", "sys", "item"],
+      Placeholder.checkPath env.white r (k :: ks) = none) :
     resolve env "args" (k :: ks) = localResult (check (walk env.args (k :: ks))) ∧
     resolve env "var" (k :: ks) = localResult (check (walk env.var (k :: ks))) ∧
     resolve env "sys" (k :: ks) = localResult (check (walk env.sys (k :: ks))) ∧
@@ -162,6 +155,6 @@ theorem local_path (env : Env) (k : String) (ks : List String)
       | some n => check (walk n (k :: ks))) := by
   cases e : env.item <;>
     simp only [resolve, valid "args" (by simp), valid "var" (by simp),
-      valid "sys" (by simp), valid "item" (by simp)] <;> simp [required, e]
+      valid "sys" (by simp), valid "item" (by simp)] <;> simp [e]
 
 end Runvil.Lookup

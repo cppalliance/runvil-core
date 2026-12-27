@@ -1,9 +1,11 @@
 import Runvil.«crates-engine».«runvil-runtime».src.subst.Replacement
+import Runvil.«crates-engine».«runvil-prompt».src.placeholder.Syntax
 
 /-! Decoded view of the Rust byte loop. Relies on UTF-8 scalar iteration
     and ASCII delimiter search by str::find. The model records raw source
-    spans before trim and takes a resolver for each raw path. A successful
-    trace can be inspected independently of the writer. -/
+    spans and uses the parser's shared path validator. The split function
+    supplies the root and remaining dot-separated segments of the raw path.
+    A successful trace can be inspected independently of the writer. -/
 namespace Runvil.ProseScan
 open ItemText Substitution
 
@@ -39,6 +41,19 @@ def step (c : Char) (cs : List Char) : Option (Token × List Char) :=
       (close ds).map fun (path, rest) => (.hole path, rest)
     else some (.plain c, d :: ds)
 -- END generated
+
+/-- The independently extracted parser tests give exactly the same steps
+    as substitution, including escaped delimiters and the first close. -/
+def parserStep (c : Char) (cs : List Char) : Option (Token × List Char) :=
+  match cs with
+  | [] => some (.plain c, [])
+  | d :: ds =>
+    if Placeholder.escaped c d then some (.escaped d, ds)
+    else if Placeholder.opening c d then (close ds).map fun (path, rest) => (.hole path, rest)
+    else some (.plain c, d :: ds)
+
+theorem same_step (c : Char) (cs : List Char) : parserStep c cs = step c cs := by
+  cases cs <;> rfl
 
 theorem escapes (c : Char) (cs : List Char) :
     step '\\' (c :: cs) =
@@ -155,6 +170,52 @@ theorem single_pass (xs : List Char) :
       obtain ⟨rfl,rfl⟩ := (by simpa using he : t = t₁ ∧ r = r₁)
       simp only [List.flatMap_cons, List.append_assoc, List.length_cons]
       exact ⟨by rw [ih.1, src], Nat.succ_le_succ (Nat.le_trans ih.2.1 len), ih.2.2⟩
+
+variable (white : Char → Bool) (segments : List Char → String × List String)
+
+def syntaxError : Token → Option String
+  | .hole raw => Placeholder.checkPath white (segments raw).1 (segments raw).2
+  | _ => none
+
+/-- The parse pass stops at the first failure and never resolves names. -/
+def validate : List Char → Option String
+  | [] => none
+  | c :: cs =>
+    match _h : parserStep c cs with
+    | none => some "unclosed"
+    | some (t, rest) =>
+      match syntaxError white segments t with
+      | some reason => some reason
+      | none => validate rest
+termination_by xs => xs.length
+decreasing_by
+  rw [same_step] at _h
+  exact Nat.lt_succ_of_le (partition_step _h).2
+
+/-- Accepted prose has no unclosed runtime suffix. Every runtime hole
+    passes the shared syntax check. Its value may still be missing. -/
+theorem parse_runtime_agreement (xs : List Char) :
+    validate white segments xs = none ↔ (scan xs).2 = [] ∧
+      ∀ t ∈ (scan xs).1, syntaxError white segments t = none := by
+  induction xs using scan.induct with
+  | case1 => simp [validate, scan]
+  | case2 c cs h =>
+    rw [validate, scan]
+    split <;> split <;> simp_all [same_step]
+  | case3 c cs t r h ih =>
+    have scanned : scan (c :: cs) = (t :: (scan r).1, (scan r).2) := by
+      rw [scan]
+      split
+      · rename_i bad; simp [h] at bad
+      next tok rest eq =>
+        obtain ⟨rfl, rfl⟩ := (by simpa [h] using eq : t = tok ∧ r = rest)
+        rfl
+    rw [validate, scanned]
+    split
+    · rename_i bad; simp [same_step, h] at bad
+    next tok rest eq =>
+      obtain ⟨rfl, rfl⟩ := (by simpa [same_step, h] using eq : t = tok ∧ r = rest)
+      cases err : syntaxError white segments t <;> simp [ih, err]
 
 /-- Even an item containing another placeholder is just data. -/
 def read (lookup : List Char → Resolution) : Token → Resolution

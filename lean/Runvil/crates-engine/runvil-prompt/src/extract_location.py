@@ -32,9 +32,11 @@ COMPILER = """pub(crate) fn compile_section_blocks<L: AsRef<str>>(
     let mut lines = LineCursor::new(content, content_abs_line);
     if openings.is_empty() {
         let pending = pending_prose(content, sec_start, 0..content.len(), &body.rules).trim();
+        let line = lines.line_of(pending)?;
+        placeholder::validate_prose_placeholders(pending, line)?;
         return Ok(vec![Block::Prose {
             text: body.body_text(pending)?,
-            line: lines.line_of(pending)?,
+            line,
         }]);
     }
     let location = location();

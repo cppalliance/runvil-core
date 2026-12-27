@@ -26,7 +26,8 @@ def check_source():
         raise ValueError("review cursor range, checked addition and subslices")
     # Fail on resets, extra cursor queries or a return to scanning full prefixes.
     calls = [s.strip() for s in (sections + fence).splitlines()
-             if re.search(r"\b(?:LineCursor::new|lines\b[. ]|heading\.at|heading\.line|newlines_before)", s)
+             if re.search(r"\b(?:LineCursor::new|lines\b[. ]|heading\.at|heading\.line|newlines_before|"
+                          r"placeholder::validate_prose_placeholders)", s)
              and not s.strip().startswith("//")]
     if calls != [
         "let mut lines = LineCursor::new(body, 1);",
@@ -38,12 +39,15 @@ def check_source():
         "markdown_line: LineCursor::new(content, content_abs_line).line_of(markdown)?,",
         "markdown_line: LineCursor::new(h.content, content_abs_line).line_of(markdown)?,",
         "let mut lines = LineCursor::new(content, content_abs_line);",
-        "line: lines.line_of(pending)?,",
+        "let line = lines.line_of(pending)?;",
+        "placeholder::validate_prose_placeholders(pending, line)?;",
         "let next = lines.at(opening);",
-        "line: lines.line_of(pending)?,",
+        "let line = lines.line_of(pending)?;",
+        "placeholder::validate_prose_placeholders(pending, line)?;",
         "lines = next?;",
         "let abs_line = line_add(lines.line(), 1)?;",
-        "line: lines.line_of(trailing)?,",
+        "let line = lines.line_of(trailing)?;",
+        "placeholder::validate_prose_placeholders(trailing, line)?;",
     ]:
         raise ValueError(f"review section and fence cursor usage: {calls}")
 

@@ -46,7 +46,8 @@ def specialize(folder: Path) -> str:
             calls.append(WRITER["name"](fs[target]))
     if " ".join(calls) != (
         "len with_capacity as_bytes len index len index push index len index index find "
-        "ok_or_else branch from_residual index trim resolve map_err branch from_residual "
+        "ok_or_else branch from_residual index check_placeholder_path map_err branch from_residual "
+        "resolve map_err branch from_residual "
         "index chars next push len_utf8"
     ):
         raise ValueError("review lookup and cursor advancement")
