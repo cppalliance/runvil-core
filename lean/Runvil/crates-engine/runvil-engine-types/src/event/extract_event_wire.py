@@ -16,8 +16,8 @@ def name(f):
     return f["item_meta"]["name"][-1].get("Ident", [""])[0]
 
 
-def graph(folder: Path, type_name: str):
-    constants, traits = {}, {}
+def graph(folder: Path, type_name: str, crate_name="runvil_engine_types"):
+    constants, traits, types = {}, {}, {}
 
     def index(node):
         v = node.get("Value")
@@ -27,19 +27,28 @@ def graph(folder: Path, type_name: str):
                 constants[key] = value[0]
             if isinstance(value, dict) and "trait_decl_ref" in value:
                 traits[key] = value["trait_decl_ref"]["id"]
+            if isinstance(value, dict) and "Adt" in value:
+                types[key] = value["Adt"]["id"]
         return node
 
-    data = json.loads((folder / "runvil_engine_types.llbc").read_bytes(), object_hook=index)
+    data = json.loads((folder / f"{crate_name}.llbc").read_bytes(), object_hook=index)
     if data["has_errors"]:
         raise ValueError("incomplete event extraction")
     crate = data["translated"]
     fs = crate["fun_decls"]
     event, = [f for f in crate["type_decls"] if f and name(f) == type_name]
-    ser, = [f for f in fs if f and isinstance(f["body"], dict) and name(f) == "serialize"]
-    blocks = ser["body"]["Unstructured"]["body"]
 
     def resolve(c, table):
         return table[c["Deduplicated"] if "Deduplicated" in c else c["Value"][0]]
+
+    def receiver(f):
+        impl = f["item_meta"]["name"][-2]["Impl"]["Trait"]
+        ty = crate["trait_impls"][impl]["impl_trait"]["generics"]["types"][0]
+        return resolve(ty, types)
+
+    ser, = [f for f in fs if f and isinstance(f["body"], dict)
+            and name(f) == "serialize" and receiver(f) == event["def_id"]]
+    blocks = ser["body"]["Unstructured"]["body"]
 
     def method(fn):
         kind = fn["Regular"]["kind"]
@@ -57,6 +66,7 @@ def graph(folder: Path, type_name: str):
         refs = {1: "self"}
         sent, skipped = [], []
         block = start
+        discriminants = set()
 
         def source(place):
             k = place["kind"]
@@ -79,6 +89,8 @@ def graph(folder: Path, type_name: str):
                     dst, rhs = s["kind"]["Assign"]
                     key = dst["kind"]["Local"]
                     refs[key] = source(rhs["Ref"]["place"]) if "Ref" in rhs else None
+                    if "Discriminant" in rhs:
+                        discriminants.add(key)
             term = row["terminator"]["kind"]
             if "Call" in term:
                 c = term["Call"]
@@ -99,7 +111,7 @@ def graph(folder: Path, type_name: str):
                     if field not in absent:
                         raise ValueError("review optional payload")
                     test = c["dest"]["kind"]["Local"]
-                elif op != "branch":
+                elif op != "branch" and not (crate_name == "runvil_types" and op == "add_with_overflow"):
                     raise ValueError(f"unexpected serializer call {op}")
                 block = c["target"]
             elif "Switch" in term:
@@ -113,6 +125,11 @@ def graph(folder: Path, type_name: str):
                         ty, tag = resolve(val, constants)["Discriminant"]
                         if name(crate["type_decls"][ty["id"]]) != "ControlFlow" or tag != expected:
                             raise ValueError("review result branch")
+                elif crate_name == "runvil_types" and scr["Value"]["Move"]["kind"].get("Local") in discriminants:
+                    # Charon defaults keep the raw ControlFlow discriminant.
+                    (con, i), (brk, _) = d["branches"]
+                    if [resolve(v, constants)["Integer"]["Signed"][1] for v in (con, brk)] != ["0", "1"]:
+                        raise ValueError("review successful serializer branch")
                 else:
                     if scr["Value"]["Move"]["kind"]["Local"] != test:
                         raise ValueError("unexpected field switch")
@@ -121,7 +138,9 @@ def graph(folder: Path, type_name: str):
                 block = sw["branches"][i]
             else:
                 (jump,) = term.keys()
-                if jump not in ("Goto", "Drop"):
+                # Charon defaults retain the length additions and their
+                # overflow assertions. This projection follows success only.
+                if jump not in ("Goto", "Drop") and not (crate_name == "runvil_types" and jump == "Assert"):
                     raise ValueError("review serializer successor")
                 block = term[jump]["target"]
         raise ValueError("cycle in serializer")

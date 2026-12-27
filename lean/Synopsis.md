@@ -788,6 +788,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Metrics.lean](Runvil/crates/runvil-types/src/inference/Metrics.lean) | **Compiled projection.** Checks field routing and absence policies for all five inference metric records, including missing legacy draft counters. Assumes finite floats, normal Serde behavior and successful nested round trips. |
+| [extract_inference_metrics.py](Runvil/crates/runvil-types/src/inference/extract_inference_metrics.py) | **Adapter.** Checks 25 fields across 344 presence masks in serializer and reverse order, duplicate keys and missing-field policies. Reuses the event codec interpreters. |
 | [Exchange.lean](Runvil/crates/runvil-types/src/inference/Exchange.lean) | **Mixed.** The borrowed iterator yields exactly the previous client-call sequence. An existence check stops at the first client block or exhausts the output once. |
 | [extract_exchange.py](Runvil/crates/runvil-types/src/inference/extract_exchange.py) | **Adapter.** Extracts the message iterator and executor variants. Checks borrowed predicates, collection and consumers against source. Counts inspected blocks, excluding allocator and timing claims. |
 
