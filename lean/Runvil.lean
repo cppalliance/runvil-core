@@ -240,6 +240,9 @@ import Runvil.«crates-engine».«runvil-lua».src.protocol.record.Validation
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Discard
 import Runvil.«crates-engine».«runvil-lua».src.error.Rendering
 import Runvil.«crates-engine».«runvil-vfs».src.handle.PlainLines
+import Runvil.«crates-engine».«runvil-vfs».src.stat.Metadata
+import Runvil.«crates-engine».«runvil-lua».src.coro.Failure
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.EffectSources
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -248,6 +251,15 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``EffectSources.closed, ``EffectSources.ordinary, ``EffectSources.writer_bound,
+      ``EffectSources.ceiling, ``EffectSources.allocate, ``EffectSources.next_ids,
+      ``EffectSources.poll_count,
+      ``CoroFailure.no_trace, ``CoroFailure.consume_once, ``CoroFailure.read_table,
+      ``CoroFailure.borrowed_iff, ``CoroFailure.author_frames, ``CoroFailure.keep_tail,
+      ``CoroFailure.fatal_wins, ``CoroFailure.table_priority,
+      ``CoroFailure.retrieval_failure, ``CoroFailure.same_location,
+      ``Vfs.Metadata.observed, ``Vfs.Metadata.missing_modified, ``Vfs.Metadata.listing,
+      ``Vfs.Metadata.bare,
       ``Vfs.PlainLines.full, ``Vfs.PlainLines.partial_range, ``Vfs.PlainLines.selection,
       ``Vfs.PlainLines.crlf,
       ``ErrorRendering.windows, ``ErrorRendering.unix, ``ErrorRendering.hidden,

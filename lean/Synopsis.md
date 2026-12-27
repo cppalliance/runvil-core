@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [stat.rs](../crates-engine/runvil-vfs/src/stat.rs) | Represents file metadata and optional listing descriptions. |
+| [coro.rs](../crates-engine/runvil-lua/src/coro.rs) | Installs Lua coroutine helpers and transfers stashed failure identities and tracebacks to Rust. |
 | [perform.rs](../crates-engine/runvil-vfs/src/handle/tests/perform.rs) | Checks full-file buffer identity, Unicode, CRLF, short excerpt retention and the distinction between bounded and unbounded reads. |
 | [error.rs](../crates-engine/runvil-lua/src/error.rs) | Constructs Lua diagnostics and normalizes address text and internal positions, preserving runtime labels and author text. |
 | [error-tests.rs](../crates-engine/runvil-lua/src/error-tests.rs) | Checks rendered buffer identity after removing a position and late address replacement following a long Unicode prefix. |
@@ -237,6 +239,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [EffectSources.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/EffectSources.lean) | **Composition.** The two table writers can spend at most (2³² − 1)² stamps across live arena slots. The next effect increment fits and the same bound limits responsive pending polls plus input allowance. |
+| [extract_effect_sources.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/extract_effect_sources.py) | **Adapter.** Checks both issue sites and their selected emitters. Requires stable per-slot identity, ordered matching of writes to grants, and separate round accounting. |
 | [HostProgress.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/HostProgress.lean) | **Composition.** A registered pending poll with no input wait exposes a real outstanding request. For a completed fresh run, pending polls are bounded by published requests plus input continuations. Eventual completion assumes returning polls, faithful effect transitions without wrapping, responsive answers and a finite input wait budget. |
 | [AllChains.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/AllChains.lean) | **Composition.** A resumed poll returns under finite per-chain work budgets, even if the ready queue grows. Remaining arena capacity pays for new chains. Requires reached operations to match cursor and credit transitions, bounded initial work per new chain and returning callbacks and cleanup. A poll can still report pending effects. |
 | [ChainProgress.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/ChainProgress.lean) | **Composition.** A straight sibling traversal takes at most blocks plus twice the sections plus one chain turn. General traversals charge each deferred dispatch or VM handoff and the target suffix on every jump. |
@@ -459,6 +463,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Failure.lean](Runvil/crates-engine/runvil-lua/src/coro/Failure.lean) | **Projection.** Signaled failures are consumed once and only matching table identities recover their retained error. Cancellation and quota failures win. Substituting an author traceback preserves its intended frames. |
+| [extract_coro_failure.py](Runvil/crates-engine/runvil-lua/src/coro/extract_coro_failure.py) | **Adapter.** Checks stash reads and clears, pointer equality, error precedence and frame choices. Assumes successful registry writes, mlua identity, string splitting, lookup and mapping. No rollback after a failed registry operation. |
 | [Rendering.lean](Runvil/crates-engine/runvil-lua/src/error/Rendering.lean) | **Projection.** Windows and Unix pointer text obey separate width and alphabet rules. Matching suffixes are omitted. The unchanged scan allocates no output. Replacements reserve one buffer sized for the complete UTF-8 output, including the runtime label. |
 | [extract_error_render.py](Runvil/crates-engine/runvil-lua/src/error/extract_error_render.py) | **Adapter.** Checks the Charon rendering, recognition and sizing paths. Assumes traceback splitting, last colon-space boundaries, platform width, label and position detection, standard strings and representable output sizes. Excludes mlua formatting. |
 | [Discard.lean](Runvil/crates-engine/runvil-lua/src/compactors/Discard.lean) | **Projection.** For any conversation grouped into maximal exchanges, discard preserves pinned batches, row order, regrouping of stray tools and the original change test. It takes one reference per survivor. A rewrite candidate takes one more per output position only with a known budget. |
@@ -639,6 +645,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Metadata.lean](Runvil/crates-engine/runvil-vfs/src/stat/Metadata.lean) | **Extracted.** Stat preserves optional timestamps and mode separately. Directory entries retain owned names and optional annotations without duplicating them on identity conversion. |
+| [extract_metadata.py](Runvil/crates-engine/runvil-vfs/src/stat/extract_metadata.py) | **Adapter.** Checks stat_of and stat and entry builders. File type decoding, timestamps and mode responses are inputs. |
 | [PlainLines.lean](Runvil/crates-engine/runvil-vfs/src/handle/PlainLines.lean) | **Projection.** A bounded plain read spanning the entire file reuses the input buffer and removes only the final line ending. Partial selections copy just the trimmed excerpt. |
 | [extract_plain_lines.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_plain_lines.py) | **Adapter.** Checks the Charon helper and integration with the plain branch. Assumes valid UTF-8 range boundaries and standard truncate and to_owned operations. Excludes the range scan and numbered output. |
 | [MountedError.lean](Runvil/crates-engine/runvil-vfs/src/router/MountedError.lean) | **Composition.** For operation errors, the path named by the backend acquires each mount prefix exactly once. If the backend blamed the stripped canonical request, the caller sees the original request. Both cache paths keep the session and the error tag. |
