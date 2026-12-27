@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks temporary file creation leaves the target absent even for a predicted process and counter name. |
 | [stdlib.rs](../crates-engine/runvil-lua/src/stdlib.rs) | Loads stock Lua definitions before caching replacements. Only replacement chunks strip debug information. |
 | [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
 | [tests-stats.rs](../crates-engine/runvil-lua/src/tools/tests-stats.rs) | Exercises Pack order independent of tool order, seeded zeros, visibility and live updates. |
@@ -25,7 +26,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [lines.rs](../crates-engine/runvil-lua/src/tests/json/lines.rs) | Checks invalid and cyclic suffixes, sparse inputs and no partial output. |
 | [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Locates body spans using character columns even when input offsets count UTF-8 bytes. |
 | [error-tests.rs](../crates-engine/runvil-prompt/src/error-tests.rs) | Exercises duplicate Unicode headings at EOF, invalid byte boundaries and coordinate overflow. |
-| [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Resolves existing ancestors and appends missing components under the canonical root. |
+| [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Resolves existing ancestors, appends missing components under the canonical root and chooses a distinct temporary sibling for replacement writes. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Streams type alternatives and revisits names only for a reported mismatch. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks ignored entries, later matches, rejection order and probe handling. |
 | [metrics.rs](../crates-engine/runvil-engine-types/src/metrics.rs) | Reports raw arguments alongside independently optional tool and vendor bindings. |
@@ -554,6 +555,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Staging.lean](Runvil/crates-engine/runvil-vfs/src/real/Staging.lean) | **Projection.** Staging and destination names differ even under ASCII case folding and trailing dot or space trimming. Only collisions retry, up to 256 exclusive attempts. |
+| [extract_staging.py](Runvil/crates-engine/runvil-vfs/src/real/extract_staging.py) | **Adapter.** Checks Charon writer and exclusive-create branches, prefixes and limit. Assumes stable parent and normal leaf names. Excludes host aliases and races. |
 | [RealRange.lean](Runvil/crates-engine/runvil-vfs/src/real/RealRange.lean) | **Compiled projection and composition.** Opens under the mount, seeks to offset and returns at most the requested available bytes in one fresh buffer. Failures stop before later stages and expose no partial output. |
 | [extract_real_range.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_range.py) | **Adapter.** Assumes stable regular files, normal seek, take and read semantics, 64-bit representability for agreement with slice reads, and successful allocation. Excludes races, read-ahead and spare capacity. |
 | [JoinVirtual.lean](Runvil/crates-engine/runvil-vfs/src/real/JoinVirtual.lean) | **Compiled projection and composition.** Each nonempty slash field must be a single ordinary component. Rejection prevents the resolver call. Copies the root once and pushes each valid name once. Both rooted outcomes remain under the mount. Distinguishes final dangling links as entries from their contents. |

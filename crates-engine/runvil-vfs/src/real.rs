@@ -648,13 +648,13 @@ fn atomic_write(dest: &Path, path: &VfsPath, contents: &[u8]) -> Result<(), VfsE
             message: format!("write destination of {path} has no parent directory"),
         });
     };
-    if dest.file_name().is_none() {
+    let Some(dest_name) = dest.file_name() else {
         return Err(VfsError::Backend {
             message: format!("write destination of {path} has no file name"),
         });
-    }
+    };
     let failed = |err: std::io::Error| map_io(path.as_str(), &err);
-    let (temp, mut file) = create_temp_file(parent, path, &failed)?;
+    let (temp, mut file) = create_temp_file(parent, dest_name, path, &failed)?;
     let outcome = (|| {
         platform::copy_permissions(dest, &file).map_err(failed)?;
         file.write_all(contents).map_err(failed)?;
@@ -671,16 +671,26 @@ fn atomic_write(dest: &Path, path: &VfsPath, contents: &[u8]) -> Result<(), VfsE
 
 fn create_temp_file(
     parent: &Path,
+    dest_name: &OsStr,
     path: &VfsPath,
     failed: &impl Fn(std::io::Error) -> VfsError,
 ) -> Result<(PathBuf, fs::File), VfsError> {
+    // A missing destination can itself have the next temp name. Give
+    // the sibling a different leading dot count, even after case folding
+    // or trimming trailing dots and spaces.
+    let dest = dest_name.as_encoded_bytes();
+    let prefix = if dest.starts_with(b".") && !dest.starts_with(b"..") {
+        "..vfs-tmp-"
+    } else {
+        ".vfs-tmp-"
+    };
     let pid = std::process::id();
     let mut name = String::with_capacity(32);
     let mut temp = parent.join(".vfs-tmp");
     for _ in 0..TEMP_ATTEMPTS {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         name.clear();
-        let _ = write!(name, ".vfs-tmp-{pid}-{seq}");
+        let _ = write!(name, "{prefix}{pid}-{seq}");
         temp.set_file_name(&name);
         match OpenOptions::new().write(true).create_new(true).open(&temp) {
             Ok(file) => return Ok((temp, file)),

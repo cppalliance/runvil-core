@@ -83,6 +83,40 @@ fn a_failed_rename_leaves_source_and_destination_unchanged() -> Result<(), VfsEr
 }
 
 #[test]
+fn a_new_destinations_temp_name_is_always_distinct() -> Result<(), VfsError> {
+    let temp = TempRoot::new("a_new_destinations_temp_name_is_always_distinct");
+    let pid = std::process::id();
+    for (target, expected) in [
+        (format!(".vfs-tmp-{pid}-0"), "..vfs-tmp-"),
+        (format!(".VFS-TMP-{pid}-1. "), "..vfs-tmp-"),
+        (format!("..vfs-tmp-{pid}-2"), ".vfs-tmp-"),
+        ("ordinary".to_owned(), ".vfs-tmp-"),
+    ] {
+        let virtual_path = path(&format!("/{target}"))?;
+        let dest = temp.path().join(&target);
+        let (staged, file) = super::super::create_temp_file(
+            temp.path(),
+            dest.file_name().expect("destination name"),
+            &virtual_path,
+            &|err| map_io(virtual_path.as_str(), &err),
+        )?;
+        // The counter is shared across tests. Compare the entire naming
+        // family, so no counter value or interleaving can hide a collision.
+        assert!(!dest.exists(), "staging created {target} before rename");
+        assert!(
+            staged
+                .file_name()
+                .expect("temp name")
+                .as_encoded_bytes()
+                .starts_with(expected.as_bytes())
+        );
+        drop(file);
+        fs::remove_file(&staged).map_err(|err| map_io(virtual_path.as_str(), &err))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn atomic_write_never_clobbers_a_preplanted_temp_entry_and_handles_long_names()
 -> Result<(), VfsError> {
     let temp = TempRoot::new("atomic_write_never_clobbers_a_preplanted_temp_entry");

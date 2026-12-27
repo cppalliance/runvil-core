@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — staging exposed the destination before rename
+
+[The real backend](../crates-engine/runvil-vfs/src/real.rs) could open the requested destination itself for staging if its missing leaf matched the next temporary name. A regression observed the file before rename. [Staging](Runvil/crates-engine/runvil-vfs/src/real/Staging.lean) now checks a different leading dot count for every suffix. Unusual filesystem aliases and concurrent replacement remain outside this proof.
+
 ## Fixed — rebuilding every statistics key for one lookup
 
 [Stats](../crates-engine/runvil-lua/src/tools.rs) copied the whole view per read and iterator step. Lookups now borrow keys and each hit in a walk owns only its result key. An isolated 10,000-counter Pack sum used 10,001 allocations before and zero after. [Proof](Runvil/crates-engine/runvil-lua/src/tools/Stats.lean) covers ordering and distinct result keys. Pack iteration may still scan all counters per step. Parsing, Lua and error messages are separate costs.
