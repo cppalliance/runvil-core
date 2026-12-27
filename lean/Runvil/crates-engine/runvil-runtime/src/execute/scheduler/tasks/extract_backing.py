@@ -133,7 +133,7 @@ def specialize(folder: Path) -> str:
           ("emitter", f"index.{field('ctx')}"), ("deref", "emitter"), ("emit", "deref", "target_of.0", "closure(4,3)")], [])], []),
         ("return", True)])
     orphan, children, abandon, awaited = leaf[0][0], tree[0][0], tree[4][0], tree[6][0]
-    recursive, withdraw = tree[3][2][0], tree[8][2][0]
+    recursive, withdraw, clear = tree[3][2][0], tree[8][2][0], tree[11][0]
     chain_arm, effect_arm = end[4][0], end[0][4][0][0]
     return f"""def {withdraw} (s : State A P E B) (id : UInt64) : M (State A P E B) := do
   let (_, table) ← s.table.{orphan} id
@@ -145,7 +145,8 @@ def {recursive} (h : Hooks B) (recur : State A P E B → TaskBacking → M (Stat
   let (owned, tasks) := h.{abandon} s.tasks id
   let s ← owned.foldlM recur {{ s with tasks }}
   let ids ← s.table.{awaited} id
-  ids.toList.foldlM {withdraw} s
+  let s ← ids.toList.foldlM {withdraw} s
+  pure {{ s with tasks := h.{clear} s.tasks id }}
 
 def end_backing (h : Hooks B) : Nat → State A P E B → TaskBacking → M (State A P E B)
   | 0, _, _ => .error ()

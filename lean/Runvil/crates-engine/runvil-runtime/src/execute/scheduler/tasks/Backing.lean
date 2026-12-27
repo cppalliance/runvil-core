@@ -7,7 +7,8 @@ An effect-table projection of task cancellation. The Charon adapter checks
 the three compiled methods including both loops, the orphan call and its
 read-only tool cleanup. The call-child snapshot and the backings stopped
 by the arena during abandonment are inputs in traversal order. Only the
-table and this auxiliary input state are tracked. Child calls use the
+table and auxiliary state are tracked. The clear_ended hook observes the
+slot after frame and access removal, before joining any external scope. Child calls use the
 chain arm, which ignores the other backing field. Fuel bounds recursion
 depth for a finite execution. Insufficient fuel yields no theorem about
 a partial state.
@@ -22,6 +23,7 @@ structure State (A P E B : Type) where
 structure Hooks (B : Type) where
   call_children : B → UInt32 → List UInt32
   abandon_owned_tasks : B → UInt32 → List TaskBacking × B
+  clear_ended : B → UInt32 → B
 
 variable {A P E B : Type}
 
@@ -36,7 +38,8 @@ def abort_subtree (h : Hooks B) (recur : State A P E B → TaskBacking → M (St
   let (owned, tasks) := h.abandon_owned_tasks s.tasks id
   let s ← owned.foldlM recur { s with tasks }
   let ids ← s.table.awaited_by id
-  ids.toList.foldlM abort_effect s
+  let s ← ids.toList.foldlM abort_effect s
+  pure { s with tasks := h.clear_ended s.tasks id }
 
 def end_backing (h : Hooks B) : Nat → State A P E B → TaskBacking → M (State A P E B)
   | 0, _, _ => .error ()
@@ -167,7 +170,9 @@ theorem ended (call : end_backing h fuel s backing = .ok t) :
       | mk items tasks =>
         rw [owned] at rest
         obtain ⟨b, abandoned, rest⟩ := unbind rest
-        obtain ⟨ids, query, withdrawals⟩ := unbind rest
+        obtain ⟨ids, query, rest⟩ := unbind rest
+        obtain ⟨out, withdrawals, close⟩ := unbind rest
+        cases close
         have pre := (each _ (fun i => .Chain i 0)
           (fun _ _ _ => ih) _ children).1
         have mid := (each _ id (fun _ _ _ => ih) items abandoned).1
@@ -228,6 +233,7 @@ variable {S : Type} (hooks : Settlement.Hooks Arena S)
     snapshot is a parameter because the chain store is outside this model. -/
 def arenaHooks : Hooks Arena where
   call_children := children
+  clear_ended tasks _ := tasks
   abandon_owned_tasks a i :=
     let (items, out) := hooks.abandon a i
     (items.map Settlement.Stopped.backing, out)
@@ -301,7 +307,9 @@ private theorem recursive_pass (linked : Linked hooks) {a b : State A P E Arena}
       | mk items tasks =>
         rw [owned] at rest current
         obtain ⟨v, second, rest⟩ := unbind rest
-        obtain ⟨ids, _, last⟩ := unbind rest
+        obtain ⟨ids, _, rest⟩ := unbind rest
+        obtain ⟨out, last, close⟩ := unbind rest
+        cases close
         have pre := across _ (fun _ _ _ => ih) _ first
         have mid := across _ (fun _ _ _ => ih) items second
         have post := across _ (fun _ _ _ => untouched) ids.toList last
