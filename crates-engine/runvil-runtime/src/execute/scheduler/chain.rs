@@ -1314,9 +1314,9 @@ mod tests {
         assert!(
             [two, other_two]
                 .iter()
-                .any(|i| std::ptr::eq(tasks[0], &arena[*i].task))
+                .any(|i| std::ptr::eq(tasks[0], &raw const arena[*i].task))
         );
-        assert!(std::ptr::eq(tasks[1], &arena[ten].task));
+        assert!(std::ptr::eq(tasks[1], &raw const arena[ten].task));
     }
 
     #[test]
