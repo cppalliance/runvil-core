@@ -329,6 +329,7 @@ import Runvil.«crates-engine».«runvil-prompt».src.error.YamlInput
 import Runvil.«crates-engine».«runvil-runtime».src.error.TaskFacts
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.InboxWaiters
 import Runvil.«crates-engine».«runvil-vfs».src.memory.AtomicReplace
+import Runvil.«crates-engine».«runvil-engine-types».src.tools.OriginCodec
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -337,6 +338,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``OriginCodec.caller_iff, ``OriginCodec.read_iff, ``OriginCodec.round_trip,
+      ``OriginCodec.order, ``OriginCodec.attribution, ``OriginCodec.script_refused,
+      ``OriginCodec.distinct, ``OriginCodec.sent_once,
       ``Memory.AtomicReplace.rejected, ``Memory.AtomicReplace.wrong_count,
       ``Memory.AtomicReplace.unique_match, ``Memory.AtomicReplace.splice,
       ``Memory.AtomicReplace.distinct_anchors, ``Memory.AtomicReplace.stale,
