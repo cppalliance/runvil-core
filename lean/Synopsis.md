@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [scenario.rs](../crates-engine/runvil-engine/tests/suite/support/scenario.rs) | Forwards typed file errors through the scenario driver. |
+| [host-tests.rs](../crates-harness/harness-runner/src/host-tests.rs) | Uses the repository’s fmt::Debug spelling in a tracing test. No Engine behavior changes. |
 | [run-tests-files.rs](../crates-engine/runvil-runtime/src/execute/run-tests-files.rs) | Checks that denied writes, renames and copies leave the tool call open for a read. |
 | [placeholder.rs](../crates-engine/runvil-prompt/src/placeholder.rs) | Shares path validation between prompt parsing and lazy substitution. Reports bad paths on the opening line. |
 | [chat_arm.rs](../crates-engine/runvil-runtime/src/execute/tests/chat_arm.rs) | Rejects a mixed batch with two unknown names. The event reports all four calls in order and the error identifies the first unresolved name. |
@@ -82,7 +84,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
 | [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks a locked source preserves the empty destination on Windows, a shortened path cannot recreate a missing mount or its parent, and temporary file creation leaves the target absent even for a predicted process and counter name. Exercises a concurrent directory listing and reuse of a staging name after publication. |
 | [stdlib.rs](../crates-engine/runvil-lua/src/stdlib.rs) | Loads stock Lua definitions before caching replacements. Only replacement chunks strip debug information. |
-| [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Consumes borrowed IDs for initial counts. Seeds offers with one reusable ID buffer and borrowed Pack membership, matches stats keys by full borrowed path, reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
+| [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Stages offer arguments in one Lua list and resolves one indexed entry at a time. Consumes borrowed IDs for initial counts. Seeds offers with one reusable ID buffer and borrowed Pack membership, matches stats keys by full borrowed path, reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
 | [tests-stats.rs](../crates-engine/runvil-lua/src/tools/tests-stats.rs) | Exercises mixed repeated offers, Pack order independent of tool order, seeded zeros, nested paths, aliases, malformed IDs and live updates. |
 | [program.rs](../crates-engine/runvil-lua/src/program.rs) | Selects a fresh wrapper identifier, checks both parse passes and translates chunk lines by subtracting one before addition. Compile and runtime tests exercise the last representable line. |
 | [block.rs](../crates-engine/runvil-markdown/src/block.rs) | Reads source, line and kind and assigns sliced content to all block variants. |
@@ -138,7 +140,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [exchange-tests-reply.rs](../crates/runvil-types/src/inference/exchange-tests-reply.rs) | Checks borrowed call identity and order across messages, including a provider-only response. |
 | [public-api.txt](../crates/runvil-types/public-api.txt) | Records the borrowed iterator in the shared types API. |
 | [answer.rs](../crates-engine/runvil-lua/src/protocol/answer.rs) | Names the reason for a task suspension and maps it to a Lua status tag. |
-| [request.rs](../crates-engine/runvil-lua/src/protocol/request.rs) | Defines the 21 yielded request variants. The dispatch adapter checks their compiled names and order. |
+| [request.rs](../crates-engine/runvil-lua/src/protocol/request.rs) | Defines the 22 yielded request variants, including separate cancellation of an internal timer. The dispatch adapter checks their compiled names and order. |
 | [globals.rs](../crates-engine/runvil-lua/src/globals.rs) | Shares the live `sys` object with lazy renders and installs arguments after checking their object shape. Diagnostic conversion can itself fail. |
 | [Cargo.toml](../crates-engine/runvil-lua/Cargo.toml) | Enables Serde’s rc feature for borrowed serialization of shared records. |
 | [messages.rs](../crates-engine/runvil-lua/src/messages.rs) | Feeds the existing shared record vector to replay serialization. |
@@ -521,6 +523,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Targets.lean](Runvil/crates-engine/runvil-lua/src/tools/Targets.lean) | **Compiled checks and model.** Only the consecutive valid prefix occupies Lua slots, bounded by the declared length and 100,000. Nested tables and extra keys take precedence over missing slots. Resolution preserves input order, indexes and first failure. |
+| [extract_targets.py](Runvil/crates-engine/runvil-lua/src/tools/extract_targets.py) | **Adapter.** Checks the Charon snapshot and target call operands, pins control flow and reads the compiled limit. Assumes supplied lookup results, key observations and successful raw operations. Excludes Lua allocator, target internals and metamethod costs. |
 | [Pairs.lean](Runvil/crates-engine/runvil-lua/src/iteration/Pairs.lean) | **Source-checked model.** Plain pairs visits the listed prefix then sorted hash suffix independently of source traversal. It skips deletions and reads live values. Exhaustion clears the snapshot. |
 | [extract_pairs.py](Runvil/crates-engine/runvil-lua/src/iteration/extract_pairs.py) | **Adapter.** Checks snapshot construction and pins the Lua iterator. Assumes supported distinct keys and raw operations. Excludes explicit __pairs overrides and garbage collection. |
 | [KeySort.lean](Runvil/crates-engine/runvil-lua/src/order/KeySort.lean) | **Compiled projection and model.** The stable merge orders source indexes and materializes the same key permutation via cycle moves. Two index vectors contain 2n logical slots. Assumes a total transitive order and successful reads and writes. |
