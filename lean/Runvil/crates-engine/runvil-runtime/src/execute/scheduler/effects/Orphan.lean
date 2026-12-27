@@ -6,7 +6,7 @@ variable {A I : Type}
 /-- Only an open tool call grants its own chain and file access. -/
 theorem asking_exact (t : EffectTable (Entries A) I) (i : UInt64) :
     t.asking i = .ok (match t.outstanding[i]? with
-      | some (some ⟨owner, .ToolCall tool⟩) => .Awaited owner tool.access
+      | some (some ⟨owner, .ToolCall tool⟩) => .Awaited owner tool.access tool.changes_files
       | some none => .Orphaned
       | _ => .NotACall) := by
   unfold EffectTable.asking Lib.get

@@ -10,6 +10,7 @@ impersonate the host by answering or collecting a batch.
 namespace Runvil.Registration
 
 open Extracted Router Finished
+open Vfs.Perform (VfsOp)
 open History (Runs Call Event)
 variable {A P E S Err R L F V W Op C T Q : Type}
 
@@ -140,14 +141,17 @@ theorem register (base : Registered posted s.effects) (e : FileRequest.Effect A 
 /-- Public request_file may interleave with replies between polls. An
     authorized request with a stamp and counter space extends the table
     without overwriting the tool call or changing the host's visible list. -/
-theorem request_file (base : Registered posted s.effects) (h : FileRequest.Hooks A P Op S Err)
-    (call : UInt64) (op : Op) (access : Access A) (active : s.phase ≠ .Done)
-    (openCall : s.effects.asking call = .ok (.Awaited c access))
+theorem request_file {s : FileRequest.State A P VfsOp S Err}
+    {posted : List (Issued P (FileRequest.Effect A VfsOp))}
+    (base : Registered posted s.effects) (h : FileRequest.Hooks A P VfsOp S Err)
+    (call : UInt64) (op : VfsOp) (access : Access A) (active : s.phase ≠ .Done)
+    {changes : Bool} (openCall : s.effects.asking call = .ok (.Awaited c access changes))
+    (allowed : FileRequest.Allowed changes op)
     (stamp : (s.rest.chains c).ctx = some p) (space : s.effects.next_effect.toNat + 1 < 2^64) :
-    ∃ next, Public.requestFile h ⟨s⟩ call op = .ok next ∧
+    ∃ next, Public.requestFile h ⟨s⟩ call op = .ok (.ok (), next) ∧
       Registered posted next.scheduler.effects ∧
       Added s.effects next.scheduler.effects c p (.Vfs (.Tool call) access op) .ToolVfs := by
-  rw [Public.requestFile, FileRequest.open_call h s call op c access active openCall p stamp space]
+  rw [Public.requestFile, FileRequest.open_call h s call op c access active openCall allowed p stamp space]
   exact ⟨_, rfl, install base c p _ .ToolVfs space⟩
 
 end File

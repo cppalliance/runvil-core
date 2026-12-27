@@ -94,6 +94,51 @@ fn assert_internal(error: &Error, phrase: &str) {
 }
 
 #[test]
+fn undeclared_mutations_leave_the_same_tool_call_open_for_reading() {
+    let mut run = Scenario::one("return tools.call('tools/echo', {})")
+        .tool(echo_catalog_tool())
+        .into_rig();
+    let (effects, ..) = run.stepped();
+    let (call, ..) = tool_call(&effects);
+    let source = "/δ.md";
+    for op in [
+        write(source, "x"),
+        VfsOp::Rename {
+            from: source.to_owned(),
+            to: "/other.md".to_owned(),
+        },
+        VfsOp::Copy {
+            from: source.to_owned(),
+            to: "/copy.md".to_owned(),
+        },
+    ] {
+        assert_eq!(
+            run.request_file(call, op),
+            Err(VfsError::PermissionDenied {
+                path: source.to_owned(),
+                reason: "tool does not declare changes_files".to_owned(),
+            })
+        );
+    }
+
+    let read = VfsOp::Exists {
+        path: source.to_owned(),
+    };
+    run.request_file(call, read.clone())
+        .expect("a read needs no changes_files declaration");
+    let (file, effect) = only_effect(run.step());
+    assert!(matches!(
+        effect,
+        Effect::Vfs { asker: VfsAsker::Tool { call: owner }, op, .. }
+            if owner == call && op == read
+    ));
+    run.resume(file, EffectAnswer::Dropped);
+    run.assert_still_waiting();
+    run.resume(call, echoed("ok"));
+    assert_eq!(run.finished().as_deref(), Ok("ok"));
+}
+
+#[test]
 fn a_file_request_is_issued_as_a_vfs_effect_that_names_the_call_and_the_call_stays_open()
 -> Result<(), VfsError> {
     let vfs = VfsRef::default();

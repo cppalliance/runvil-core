@@ -459,7 +459,7 @@ theorem wrong_kind (k : Continuation (Data A)) (a : Reply A) (wrong : compatible
       pure (.error (h.badKind msg), s) : M (Result A Unit × State A I S)) := by
   cases k with
   | ToolCall tool =>
-    rcases tool with ⟨⟨x, site⟩, access⟩
+    rcases tool with ⟨⟨x, site⟩, access, changes⟩
     cases done : h.close s c access.id with
     | error e =>
       simp [applyAnswer, Tool.exec, Lib.accessId, bind, Except.bind, done]
@@ -486,7 +486,7 @@ theorem dropped (k : Continuation (Data A)) :
       | _ => h.deliver s c (.error h.canceled) := by
   cases k with
   | ToolCall tool =>
-    rcases tool with ⟨⟨x, site⟩, access⟩
+    rcases tool with ⟨⟨x, site⟩, access, changes⟩
     cases site <;> cases done : h.close s c access.id <;>
       simp [applyAnswer, Tool.exec, Lib.accessId, bind, Except.bind, done]
   | _ => rfl
@@ -501,7 +501,7 @@ theorem tool_destination (tool : Tool (Data A)) (result : A) :
       match tool.metadata.site with
       | .Batch _ _ slot => h.fill next c slot value
       | _ => h.deliver next c value : M (Result A Unit × State A I S)) := by
-  rcases tool with ⟨⟨x, site⟩, access⟩
+  rcases tool with ⟨⟨x, site⟩, access, changes⟩
   cases site <;> cases done : h.close s c access.id <;>
     simp [applyAnswer, Tool.exec, Lib.accessId, bind, Except.bind, done, mapResult]
 

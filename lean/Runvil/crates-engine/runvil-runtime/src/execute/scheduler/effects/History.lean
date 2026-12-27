@@ -251,7 +251,7 @@ theorem access_after_issue {s u t : State A P E} {xs : List (Event P E)} {c p e 
     t.asking i = .ok (if xs.any (Event.pays i) then .NotACall else
       if xs.any (Event.cancels i) then .Orphaned else
       match r with
-      | .ToolCall tool => .Awaited c tool.access
+      | .ToolCall tool => .Awaited c tool.access tool.changes_files
       | _ => .NotACall) := by
   rw [asking_exact, entry_after_issue issue run]
   cases xs.any (Event.pays i) <;> cases xs.any (Event.cancels i) <;> cases r <;> rfl

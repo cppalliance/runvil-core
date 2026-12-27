@@ -24,10 +24,14 @@ ISSUE = """def execute.scheduler.Scheduler.issue
   RustM ((core.option.Option execute.run.EffectId) ×
     execute.scheduler.Scheduler)
   := do"""
+MUTATING = """def execute.scheduler.is_mutating
+  (op : runvil_vfs.vfs_op.VfsOp) : RustM Bool := do"""
+PATH = """def execute.scheduler.op_path (op : runvil_vfs.vfs_op.VfsOp) : RustM Str := do"""
 REQUEST = """def execute.scheduler.Scheduler.request_file
   (self : execute.scheduler.Scheduler) (call : execute.run.EffectId)
   (op : runvil_vfs.vfs_op.VfsOp) :
-  RustM execute.scheduler.Scheduler
+  RustM ((core.result.Result Unit runvil_vfs.error.VfsError) ×
+    execute.scheduler.Scheduler)
   := do"""
 
 
@@ -40,8 +44,10 @@ def specialize(folder: Path) -> str:
 
     result = """def issue (self : State A P Op S E) (id : UInt32) (effect : Effect A Op)
     (resume : Continuation A) : M (Option UInt64 × State A P Op S E) := do""" + body(ISSUE)
-    result += """\n\ndef request (hooks : Hooks A P Op S E) (self : State A P Op S E)
-    (call : UInt64) (op : Op) : M (State A P Op S E) := do""" + body(REQUEST)
+    result += "\n\ndef is_mutating (op : VfsOp) : M Bool := do" + body(MUTATING)
+    result += "\n\ndef op_path (op : VfsOp) : M String := do" + body(PATH)
+    result += """\n\ndef request (hooks : Hooks A P VfsOp S E) (self : State A P VfsOp S E)
+    (call : UInt64) (op : VfsOp) : M (Except VfsError Unit × State A P VfsOp S E) := do""" + body(REQUEST)
     for old, new in {
         "execute.scheduler.chain.ChainArena.Insts.CoreOpsIndexIndexChainIndexChain.index": "lookup",
         "self.chains": "self.rest.chains",
@@ -65,6 +71,13 @@ def specialize(folder: Path) -> str:
         "core.option.Option.Some": "some",
         "core.option.Option.is_none": "missing",
         "error.make_stamp_limit_error": "ok hooks.stampLimit",
+        "runvil_vfs.vfs_op.VfsOp.": "VfsOp.",
+        "runvil_vfs.error.VfsError.PermissionDenied": "VfsError.PermissionDenied",
+        "execute.scheduler.is_mutating": "is_mutating",
+        "execute.scheduler.op_path": "op_path",
+        "alloc.string.String.Insts.CoreOpsDerefDerefStr.deref": "asStr",
+        "alloc.Str.Insts.AllocBorrowToOwnedString.to_owned": "owned",
+        "core.result.Result.Ok": "Except.ok",
         "core.result.Result.Err": "Except.error",
         """runvil_lua.error.make_internal_error (core.convert.Into.Blanket
           alloc.borrow.CowAStrString.Insts.CoreConvertFromSharedAStr) (toStr""":
@@ -73,4 +86,4 @@ def specialize(folder: Path) -> str:
         if old not in result:
             raise ValueError(f"review changed use of {old}")
         result = result.replace(old, new)
-    return result + "\n"
+    return result.replace("owned (toStr", "owned (") + "\n"

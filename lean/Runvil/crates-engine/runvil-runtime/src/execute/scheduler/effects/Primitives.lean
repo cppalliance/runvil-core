@@ -21,6 +21,7 @@ structure Access (A : Type) where
 structure Tool (A : Type) where
   metadata : A
   access : Access A
+  changes_files : Bool
 
 inductive Continuation (A : Type) where
   | Infer (round : UInt64) (debug : Option A)
@@ -36,7 +37,7 @@ structure Waiting (A : Type) where
   resume : Continuation A
 
 inductive Asking (A : Type) where
-  | Awaited (chain : UInt32) (access : Access A)
+  | Awaited (chain : UInt32) (access : Access A) (changes_files : Bool)
   | Orphaned
   | NotACall
 

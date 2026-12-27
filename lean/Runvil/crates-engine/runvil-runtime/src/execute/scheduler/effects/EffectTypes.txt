@@ -14,6 +14,7 @@ structure execute.scheduler.effects.ToolCallContinuation where
   report : runvil_lua.dispatch.ScriptReport
   site : execute.scheduler.effects.CallSite
   access : alloc.rcs.arc.Arc runvil_vfs.handle.Access
+  changes_files : Bool
 
 @[discriminant isize]
 inductive execute.scheduler.effects.Continuation where
@@ -56,6 +57,7 @@ inductive execute.scheduler.effects.Asking where
 | Awaited :
   execute.scheduler.chain.ChainIndex →
   alloc.rcs.arc.Arc runvil_vfs.handle.Access →
+  Bool →
   execute.scheduler.effects.Asking
 | Orphaned : execute.scheduler.effects.Asking
 | NotACall : execute.scheduler.effects.Asking

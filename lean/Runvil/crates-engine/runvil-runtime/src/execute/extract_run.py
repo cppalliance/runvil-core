@@ -32,11 +32,12 @@ METHODS = {
                 "inbox.Scheduler.queue_message", "queue"),
     "request_file": ("""  (self : execute.run.Run) (call : execute.run.EffectId)
   (op : runvil_vfs.vfs_op.VfsOp) :
-  RustM execute.run.Run
+  RustM ((core.result.Result Unit runvil_vfs.error.VfsError) ×
+    execute.run.Run)
   := do""",
-                     """def requestFile (h : FileRequest.Hooks A P Op S E)
-    (self : Run (FileRequest.State A P Op S E)) (call : UInt64) (op : Op) :
-    M (Run (FileRequest.State A P Op S E)) := do""",
+                     """def requestFile (h : FileRequest.Hooks A P VfsOp S E)
+    (self : Run (FileRequest.State A P VfsOp S E)) (call : UInt64) (op : VfsOp) :
+    M (Except VfsError Unit × Run (FileRequest.State A P VfsOp S E)) := do""",
                      "Scheduler.request_file", "FileRequest.request h"),
 }
 

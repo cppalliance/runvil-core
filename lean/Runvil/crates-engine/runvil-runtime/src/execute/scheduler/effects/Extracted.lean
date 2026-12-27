@@ -66,7 +66,8 @@ def EffectTable.asking (self : EffectTable (Entries A) I)
         ok Asking.NotACall
       | Continuation.ToolCall held =>
         let a ← ok held.access
-        ok (Asking.Awaited p.chain a)
+        ok (Asking.Awaited p.chain a
+          held.changes_files)
       | Continuation.Vfs _ =>
         ok Asking.NotACall
       | Continuation.ToolVfs =>
