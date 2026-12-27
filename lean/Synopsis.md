@@ -225,6 +225,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ReplayKey.lean](Runvil/crates-engine/runvil-engine-types/src/ids/ReplayKey.lean) | **Compiled projection.** Nonempty paths and sequence numbers round-trip without collision in either field order. Empty, nondigit or overflowing components fail. Depth d takes 2d−1 to 11d−1 bytes. Encoding borrows the path and decoding requests one owned string. |
+| [extract_replay_key.py](Runvil/crates-engine/runvil-engine-types/src/ids/extract_replay_key.py) | **Adapter.** Checks generated Serde field dispatch, path operations and separator. Assumes decimal parsing and display, successful UTF-8 and u32 handoff. Excludes unknown fields, raw JSON and allocator costs. |
 | [ToolDecode.lean](Runvil/crates-engine/runvil-engine-types/src/metrics/ToolDecode.lean) | **Compiled projection.** Tool-call metrics preserve field tokens for every accepted key order. ID, name and arguments are required, tool and vendor optional. First duplicates fail before missing-field checks. |
 | [extract_tool_decode.py](Runvil/crates-engine/runvil-engine-types/src/metrics/extract_tool_decode.py) | **Adapter.** Shares the Event ULLBC map visitor interpreter. Checks 326 distinct prefixes and 1,305 first-duplicate edges. Assumes successful nested values, optional defaults and ordinary Serde map iteration. Excludes raw JSON and unknown keys. |
 | [Decode.lean](Runvil/crates-engine/runvil-engine-types/src/event/Decode.lean) | **Compiled projection.** All 52 event tags route to the serialized variant and field positions, including section, provenance and the optional vendor default. Unknown string tags are rejected. |
