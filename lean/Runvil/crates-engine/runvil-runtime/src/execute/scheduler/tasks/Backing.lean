@@ -209,13 +209,13 @@ theorem late_reply (call : end_backing h fuel s backing = .ok t)
     walk, with the arena snapshots actually observed at recursive calls. -/
 theorem stop_rule {X T : Type} (tasks : Settlement.Hooks X T)
     (table : T → History.State A P E) (h : Hooks B)
-    (linked : ∀ a b id, ∃ initial fuel final,
-      end_backing h fuel ⟨table a.chains, initial⟩ b =
-        .ok ⟨table (tasks.stop a b id (id, .RunTerminated)).chains, final⟩) :
-    ∀ a b id, Internal (table a.chains)
-      (table (tasks.stop a b id (id, .RunTerminated)).chains) := by
-  intro a b id
-  obtain ⟨_, _, _, call⟩ := linked a b id
+    (linked : ∀ a (p : Settlement.Stopped), ∃ initial fuel final,
+      end_backing h fuel ⟨table a.chains, initial⟩ p.backing =
+        .ok ⟨table (Settlement.cleanup tasks a .RunTerminated p).chains, final⟩) :
+    ∀ a p, Internal (table a.chains)
+      (table (Settlement.cleanup tasks a .RunTerminated p).chains) := by
+  intro a p
+  obtain ⟨_, _, _, call⟩ := linked a p
   exact (ended call).1.internal
 
 end Runvil.Registration.Backing

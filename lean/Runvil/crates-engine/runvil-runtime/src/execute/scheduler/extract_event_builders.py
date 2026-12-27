@@ -25,7 +25,7 @@ ARGS = " ".join([
     *(f"--start-from {S}::Scheduler::{m} --include {S}::{area}::_::{m}"
       for area, methods in SITES.items() for m in methods),
     *(f"--start-from {E}::Emitter::{m} --include {E}::_::{m}" for m in REPORTS),
-    f"--include {E}::_::record --include runvil_engine_types::event::Event --include {S}::tasks::TaskBacking",
+    f"--include {E}::_::record --include runvil_engine_types::event::Event --include {S}::tasks::TaskBacking --include {S}::tasks::Abandoned",
 ])
 
 

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — abandoning an internal timer cloned its task path
+
+[TaskArena](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) used to copy every stopped task ID into the cleanup list, even though a timer abort only needs the effect ID. [Abandon](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Abandon.lean) checks the explicit copies and ordered cleanup. The mixed-task Rust test covers a timer between two author tasks, another owner and a repeated cleanup.
+
 ## Fixed — linked finder error documentation omitted two cases
 
 [Prompt::parse](../crates-engine/runvil-prompt/src/prompt.rs) now documents that internal errors pass through and that an empty span filename takes the listing prompt’s name without changing coordinates. [LinkFailure](Runvil/crates-engine/runvil-prompt/src/prompt/LinkFailure.lean) and [regressions](../crates-engine/runvil-prompt/src/tests/linked.rs) check existing behavior. Only the documentation changed in production.

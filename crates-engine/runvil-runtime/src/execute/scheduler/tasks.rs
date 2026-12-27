@@ -186,6 +186,17 @@ pub(super) enum Stop {
     Abandoned,
 }
 
+/// Cleanup to run after releasing the mutable borrow of the task arena.
+/// Only author tasks need a path for reporting or a leak diagnostic.
+enum Abandoned {
+    Task {
+        task: TaskId,
+        idle: bool,
+        backing: TaskBacking,
+    },
+    Timer(EffectId),
+}
+
 /// The task arena: one entry per task the run has started, keyed by the
 /// task's id.
 #[derive(Default)]
@@ -271,17 +282,22 @@ impl TaskArena {
             .collect()
     }
 
-    /// Stops every live task `owner` owns as `Abandoned` in spawn order,
-    /// returning `(task, idle, backing)` for each stopped entry.
-    pub(super) fn abandon_live(&mut self, owner: ChainIndex) -> Vec<(TaskId, bool, TaskBacking)> {
+    /// Stops every live task `owner` owns and returns cleanup in spawn order.
+    fn abandon_live(&mut self, owner: ChainIndex) -> Vec<Abandoned> {
         let mut stopped = Vec::new();
         for (task, entry) in &mut self.entries {
             if entry.owner == owner && entry.state.is_live() {
-                let idle = entry.is_idle();
+                stopped.push(match entry.backing {
+                    TaskBacking::Chain { .. } => Abandoned::Task {
+                        task: task.clone(),
+                        idle: entry.is_idle(),
+                        backing: entry.backing,
+                    },
+                    TaskBacking::Effect(effect) => Abandoned::Timer(effect),
+                });
                 entry.state = EntryState::Abandoned;
                 entry.outcome = Outcome::Unpublished;
                 entry.reply_clock = None;
-                stopped.push((task.clone(), idle, entry.backing));
             }
         }
         stopped
@@ -982,16 +998,26 @@ impl Scheduler {
         collect_leaks: bool,
     ) -> Vec<TaskId> {
         let mut leaked = Vec::new();
-        for (task, idle, backing) in self.tasks.abandon_live(owner) {
-            let chain_backed =
-                self.end_backing(backing, &task, |section, provenance| Event::TaskAbandoned {
-                    section,
-                    provenance,
-                    task: task.clone(),
-                    reason,
-                });
-            if collect_leaks && chain_backed && !idle {
-                leaked.push(task);
+        for stopped in self.tasks.abandon_live(owner) {
+            match stopped {
+                Abandoned::Timer(effect) => self.abort_effect(effect),
+                Abandoned::Task {
+                    task,
+                    idle,
+                    backing,
+                } => {
+                    let chain_backed = self.end_backing(backing, &task, |section, provenance| {
+                        Event::TaskAbandoned {
+                            section,
+                            provenance,
+                            task: task.clone(),
+                            reason,
+                        }
+                    });
+                    if collect_leaks && chain_backed && !idle {
+                        leaked.push(task);
+                    }
+                }
             }
         }
         leaked
@@ -1087,6 +1113,28 @@ mod tests {
         let backing = TaskBacking::Effect(EffectId(u64::from(index)));
         arena.insert(task(index), backing, owner, "timer".to_owned(), None);
         task(index)
+    }
+
+    #[test]
+    fn abandonment_keeps_timer_cleanup_in_order_without_a_task_path() {
+        let mut arena = TaskArena::default();
+        let (a, _) = spawn(&mut arena, chain(0), 0);
+        let clock = timer(&mut arena, chain(0), 1);
+        let (b, _) = spawn(&mut arena, chain(0), 2);
+        let other = timer(&mut arena, chain(3), 3);
+        arena.idle(&b);
+        let stopped = arena.abandon_live(chain(0));
+        assert!(matches!(
+            stopped.as_slice(),
+            [
+                super::Abandoned::Task { task: first, idle: false, .. },
+                super::Abandoned::Timer(EffectId(1)),
+                super::Abandoned::Task { task: last, idle: true, .. }
+            ] if *first == a && *last == b
+        ));
+        assert_eq!(arena.state_of(&clock), Some(TaskState::Abandoned));
+        assert_eq!(arena.state_of(&other), Some(TaskState::Running));
+        assert!(arena.abandon_live(chain(0)).is_empty());
     }
 
     #[test]

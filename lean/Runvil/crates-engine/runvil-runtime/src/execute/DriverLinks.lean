@@ -110,8 +110,8 @@ open Runvil.Settlement
 /-- Settlement can only affect the table by stopping individual backings.
     The owner's task-arena update precedes the first such callback. -/
 theorem settled_internal (h : Settlement.Hooks B T) (table : T → History.State A P E)
-    (stops : ∀ s b i, Internal (table s.chains)
-      (table (h.stop s b i (i, .RunTerminated)).chains))
+    (stops : ∀ s p, Internal (table s.chains)
+      (table (Settlement.cleanup h s .RunTerminated p).chains))
     {s t : Settlement.State B T} {n m}
     (call : settle_all_tasks h s .RunTerminated n = .ok (t, m)) :
     Internal (table s.chains) (table t.chains) := by
@@ -123,8 +123,8 @@ theorem settled_internal (h : Settlement.Hooks B T) (table : T → History.State
   cases h.abandon a.tasks owner with
   | mk xs tasks =>
     apply Internal.fold (fun a : Settlement.State B T => table a.chains)
-      (fun t p => h.stop t p.2.2 p.1 (p.1, .RunTerminated)) xs { a with tasks }
-    exact fun t p => stops t _ _
+      (fun t p => Settlement.cleanup h t .RunTerminated p) xs { a with tasks }
+    exact fun t p => stops t p
 
 end Settlement
 
@@ -270,8 +270,8 @@ structure Views (d : Handoff.Host A P E S L F V W) (T B : Type) where
     five immediate callbacks is then needed. -/
 theorem callbacks (v : Views d T B) (jobs : Workers v.queue)
     (one : ∀ s text, Internal (v.table s.rest) (v.table (v.messages.deliver s [0] text).2.rest))
-    (stop : ∀ s b i, Internal (v.table s.chains)
-      (v.table (v.tasks.stop s b i (i, .RunTerminated)).chains)) : Callbacks d := by
+    (stop : ∀ s p, Internal (v.table s.chains)
+      (v.table (Settlement.cleanup v.tasks s .RunTerminated p).chains)) : Callbacks d := by
   have shutdown : ∀ a b, d.life.terminateTasks a = .ok b → Internal a.effects b.effects := by
     intro a b call
     rw [← v.ownersTable a, ← v.ownersTable b]

@@ -12,7 +12,7 @@ OPAQUE = [
     f"{S}::inbox::Inboxes", f"{S}::admission::Admission", f"{S}::effects::Pending",
     f"{S}::chain::ChainArena", f"{S}::chain::_::index", f"{S}::chain::Anchor",
     f"{S}::chain::Frame", f"{S}::chain::Entered", "runvil_runtime::execute::context::_::prompt",
-    f"{T}::TaskArena", f"{T}::_::abandon_live", f"{T}::_::end_backing", f"{T}::_::live_owners",
+    f"{S}::chain::_::abort_effect", f"{T}::TaskArena", f"{T}::_::abandon_live", f"{T}::_::end_backing", f"{T}::_::live_owners",
     f"{T}::_::spawn_line_of", "runvil_runtime::error::make_tasks_live_error",
     "runvil_runtime::error::place",
 ]
@@ -22,7 +22,7 @@ ARGS = " ".join([f"--start-from {S}::Scheduler::{m}" for m in METHODS]
 PREFIX = "execute.scheduler.tasks.Scheduler."
 TASK = "runvil_engine_types.ids.TaskId"
 ITER = "alloc.vec.into_iter.IntoIter"
-ITEM = f"({TASK} × Bool × execute.scheduler.tasks.TaskBacking)"
+ITEM = "execute.scheduler.tasks.Abandoned"
 CHAIN = "execute.scheduler.chain.ChainIndex"
 EVENT = PREFIX + "finish_owned_tasks.closure.Insts.CoreOpsFunctionFnOncePairStringProvenanceEvent"
 LINE = PREFIX + "settle_owned_tasks.closure.Insts.CoreOpsFunctionFnOnceTupleShared1TaskIdOptionNonZeroU32NonZeroU32Inner"
@@ -42,12 +42,14 @@ def specialize(folder: Path) -> str:
         parts.append("def " + name + "\n" + method.split("\n\n")[0])
     body = "\n\n".join(parts)
     for old, new in {
+        "execute.scheduler.chain.Scheduler.abort_effect": "abortEffect h",
         PREFIX + "end_backing " + EVENT: "endBacking h",
         f"core.option.Option.and_then ({LINE} T)": "spawnLine h",
         "execute.scheduler.tasks.TaskArena.abandon_live": "abandonLive h",
         "execute.scheduler.tasks.TaskArena.live_owners": "liveOwners h",
         f"{ITER}.Insts.CoreIterTraitsIteratorIterator.next": "nextItem",
         f"{ITER} {ITEM}": "List Stopped",
+        ITEM + ".": "Stopped.",
         f"{ITER} {CHAIN}": "List ChainIndex",
         CHAIN: "ChainIndex",
         "alloc.vec.Vec.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter": "ok",
