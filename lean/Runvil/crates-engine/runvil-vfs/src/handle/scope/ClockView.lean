@@ -37,6 +37,26 @@ def merge (o c : View) (shared : Bool) : View :=
           if c.seen k > next then c.seen k else next }
 
 def mapDetachSites := 1
+
+abbrev Table := Nat → Option View
+
+structure Update where
+  table : Table
+  mutableMaps : Nat
+  edgeVisits : Nat
+  scanChildMap : Bool
+
+def join (live shared : Bool) (m : Table) (owner child : Nat) : Update :=
+  let skip : Update := ⟨m, 0, 0, false⟩
+  if !live || owner == child then skip else
+    match m owner, m child with
+    | some o, some c =>
+      let updated := fun k =>
+        if k == owner then some (merge o c shared)
+        else if k == child then some { c with own := c.own + 1 }
+        else m k
+      ⟨updated, mapDetachSites, c.edges.length, !shared⟩
+    | _, _ => skip
 -- END generated
 
 private theorem extend (k v w : Nat) (es : List (Nat × Nat)) :
@@ -104,5 +124,46 @@ theorem sharing (v : View) :
     captureRefs v ≤ 2 ∧ mapDetachSites = 1 := by
   simp [captureRefs, mapDetachSites]
   split <;> decide
+
+/-- A dead handle, self-join or missing identity advances neither
+    clock and never requests a mutable map. -/
+theorem skipped (live shared : Bool) (m : Table) (i j : Nat)
+    (skip : live = false ∨ i = j ∨ m i = none ∨ m j = none) :
+    join live shared m i j = ⟨m, 0, 0, false⟩ := by
+  rcases skip with off | rfl | missing | missing
+  · simp [join, off]
+  · simp [join]
+  · simp [join, missing]
+  · cases h : m i <;> simp [join, missing, h]
+
+/-- When both identities are present, the owner learns the child's
+    pre-increment clock. The child's subsequent work is still separate.
+    A shared map skips the child scan but may require one detachment. -/
+theorem live_join (m : Table) (o c : View) (shared : Bool)
+    (owner : m o.id = some o) (child : m c.id = some c) (diff : o.id ≠ c.id)
+    (same : shared → o.seen = c.seen) (valid : sound c) :
+    let action := join true shared m o.id c.id
+    action.mutableMaps = 1 ∧ action.edgeVisits = c.edges.length ∧
+    action.scanChildMap = !shared ∧
+    (∀ k, k ≠ o.id → k ≠ c.id → action.table k = m k) ∧
+    ∃ o' c', action.table o.id = some o' ∧ action.table c.id = some c' ∧
+      read o' o.id = o.own ∧ read c' c.id = c.own + 1 ∧
+      (∀ k, k ≠ o.id → read o' k = max (read o k) (read c k)) ∧
+      (∀ k, k ≠ c.id → read c' k = read c k) ∧
+      (read o c.id ≤ c.own → read o' c.id < read c' c.id) := by
+  simp only [join, Bool.not_true, Bool.false_or, beq_iff_eq, diff, ite_false, owner, child]
+  refine ⟨rfl, trivial, trivial, ?_, merge o c shared, { c with own := c.own + 1 },
+    ?_, ?_, owner_unchanged o c shared, ?_, joined o c shared same valid diff, ?_, ?_⟩
+  · intro k ko kc
+    simp [ko, kc]
+  · simp
+  · simp [Ne.symm diff]
+  · simp [read]
+  · intro k ne
+    simp [read, ne]
+  · intro prior
+    rw [joined o c shared same valid diff _ (Ne.symm diff)]
+    rw [show read c c.id = c.own by simp [read], Nat.max_eq_right prior]
+    simp [read]
 
 end Runvil.ClockView

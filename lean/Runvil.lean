@@ -323,6 +323,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``ClockView.skipped, ``ClockView.live_join,
       ``Teardown.Joins.exact_calls, ``Teardown.Joins.linear_joins,
       ``Teardown.Joins.scan_bound, ``Teardown.Joins.multiplicity,
       ``Teardown.Joins.after_teardown,
