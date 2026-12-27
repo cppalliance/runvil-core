@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — retaining every converted JSON line
+
+[The encoder](../crates-engine/runvil-lua/src/json.rs) kept every JSON
+tree while writing a second representation. The
+[proof](Runvil/crates-engine/runvil-lua/src/json/EncodeLines.lean)
+bounds complete rows held by the visitor and checks failure precedence.
+An isolated optimized probe with 10,000 four-field rows and stubbed error
+wrappers reduced peak additional Rust allocation from 7,729,070 to
+1,688,592 bytes. Sorting keys still sets the peak for integer rows.
+
 ## Fixed — prompt body errors used byte columns
 
 [Body locations](../crates-engine/runvil-prompt/src/error.rs) reported

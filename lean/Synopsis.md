@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [json.rs](../crates-engine/runvil-lua/src/json.rs) | Emits one converted row at a time into a private output and preserves conversion error priority. |
+| [lines.rs](../crates-engine/runvil-lua/src/tests/json/lines.rs) | Checks invalid and cyclic suffixes, sparse inputs and no partial output. |
 | [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Locates body spans using character columns even when input offsets count UTF-8 bytes. |
 | [error-tests.rs](../crates-engine/runvil-prompt/src/error-tests.rs) | Exercises duplicate Unicode headings at EOF, invalid byte boundaries and coordinate overflow. |
 | [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Resolves existing ancestors and appends missing components under the canonical root. |
@@ -411,6 +413,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [EncodeLines.lean](Runvil/crates-engine/runvil-lua/src/json/EncodeLines.lean) | **Compiled projection and model.** Ordered JSON lines and the first conversion failure match eager encoding, even with an earlier writer failure. The line visitor keeps at most one complete converted row. |
+| [extract_encode_lines.py](Runvil/crates-engine/runvil-lua/src/json/extract_encode_lines.py) | **Adapter.** Assumes ordered conversions after shape and option checks, and a returning pure writer. Excludes keys and sorting, conversion internals, the output buffer and allocator behavior. |
 | [RequestText.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/RequestText.lean) | **Compiled projection.** Borrows task IDs and store operation names. Checks validation, all eight store routes, ordered payload fields, and one copy for retained strings. |
 | [extract_request_text.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_request_text.py) | **Adapter.** Checks switches, literals and field readers. Assumes Lua reads, UTF-8, TaskId parsing and diagnostic construction. Excludes payload conversion, lifetime and allocator behavior. |
 | [CallArgs.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/CallArgs.lean) | **Compiled projection and composition.** Call, execute and spawn validate the target first. Distinguishes malformed reads from catchable argument refusals, preserves nil, text and objects and counts text copies. |

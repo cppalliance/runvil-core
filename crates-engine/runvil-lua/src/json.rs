@@ -451,13 +451,21 @@ fn encode_lines(lua: &Lua, (list, options): (Value, Value)) -> mlua::Result<LuaS
             list.type_name()
         )));
     };
-    let mut bytes = Vec::new();
-    for item in Encoder::new(lua, FUNCTION, debug).items(&list)? {
-        serde_json::to_writer(&mut bytes, &item)
-            // lint-allow(flattened-error): author_refusal structures the serialization failure for Lua pcall
-            .map_err(|error| author_refusal(format!("{FUNCTION}: {error}")))?;
-        bytes.push(b'\n');
-    }
+    // Drop each converted row before reading the next. Keep the first
+    // writer failure pending: a later conversion error takes precedence.
+    let mut output = Ok(Vec::new());
+    Encoder::new(lua, FUNCTION, debug).each_item(&list, |item| {
+        let Ok(bytes) = &mut output else {
+            return;
+        };
+        match serde_json::to_writer(&mut *bytes, &item) {
+            Ok(()) => bytes.push(b'\n'),
+            Err(error) => output = Err(error),
+        }
+    })?;
+    let bytes = output
+        // lint-allow(flattened-error): author_refusal structures the serialization failure for Lua pcall
+        .map_err(|error| author_refusal(format!("{FUNCTION}: {error}")))?;
     lua.create_string(&bytes)
 }
 
@@ -684,15 +692,26 @@ impl<'a> Encoder<'a> {
 
     fn list(&mut self, data: &Table, keys: &TableKeys, level: usize) -> mlua::Result<Vec<Json>> {
         let mut items = Vec::with_capacity(keys.len);
+        self.visit_list(data, keys, level, |item| items.push(item))?;
+        Ok(items)
+    }
+
+    fn visit_list(
+        &mut self,
+        data: &Table,
+        keys: &TableKeys,
+        level: usize,
+        mut emit: impl FnMut(Json),
+    ) -> mlua::Result<()> {
         for index in 1..=keys.len {
             let key: Value = keys.list.raw_get(index)?;
             let value: Value = data.raw_get(&key)?;
             self.path.push(key);
             let item = self.value(&value, level + 1);
             self.path.pop();
-            items.push(item?);
+            emit(item?);
         }
-        Ok(items)
+        Ok(())
     }
 
     /// Encodes an object whose keys are all strings, checking every key's
@@ -749,7 +768,7 @@ impl<'a> Encoder<'a> {
         Ok(Json::Object(object))
     }
 
-    fn items(&mut self, list: &Table) -> mlua::Result<Vec<Json>> {
+    fn each_item(&mut self, list: &Table, emit: impl FnMut(Json)) -> mlua::Result<()> {
         let data = match unseal(self.lua, list)? {
             Unsealed::Data(data) => data,
             Unsealed::Unreadable(label) => return Err(self.error(&unreadable(&label))),
@@ -775,9 +794,9 @@ impl<'a> Encoder<'a> {
             return Err(self.error(&rule.text()));
         }
         self.tables.push(data.to_pointer());
-        let items = self.list(&data, &keys, 0);
+        let result = self.visit_list(&data, &keys, 0, emit);
         self.tables.pop();
-        items
+        result
     }
 }
 

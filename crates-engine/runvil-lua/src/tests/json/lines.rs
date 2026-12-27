@@ -185,6 +185,31 @@ fn encode_lines_names_a_failing_item_under_the_list_path() {
 }
 
 #[test]
+fn encode_lines_never_publishes_a_prefix_on_failure() {
+    let vm = json_vm();
+    let (bad, cycle, output): (String, String, String) = vm.eval(
+        r#"
+        local rows = { { n = 1 }, { n = 2 }, { n = function() end } }
+        local output = "unchanged"
+        local function encode() output = json.encode_lines(rows) end
+        local ok, bad = pcall(encode)
+        assert(not ok)
+        rows[3] = rows
+        local ok2, cycle = pcall(encode)
+        assert(not ok2)
+        return bad.message, cycle.message, output
+        "#,
+    );
+    assert!(bad.starts_with("json.encode_lines: value[3].n must be JSON data, got function"));
+    assert!(cycle.starts_with("json.encode_lines: value[3] contains itself"));
+    assert_eq!(output, "unchanged");
+    vm.assert_raises(&[(
+        "json.encode_lines({ [1] = function() end, [3] = 'later' })",
+        "json.encode_lines: value is missing list item [2]",
+    )]);
+}
+
+#[test]
 fn encode_lines_in_debug_mode_writes_placeholders_inside_items() {
     let vm = json_vm();
     assert_eq!(
