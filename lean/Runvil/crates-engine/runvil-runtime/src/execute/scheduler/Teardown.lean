@@ -1,3 +1,4 @@
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.ClearEnded
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Resume
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Answers
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.Awaited
@@ -7,7 +8,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.I
 /-! Scheduler teardown, projected onto queues, chain handles and the effect
     table. The chain iterator visits each chain in arena order. We assume
     successful allocation. The read-only join helper can change external
-    scopes, and clear_ended releases fields outside this projection. -/
+    scopes. Each returning selection lock is observed without concurrent writes. -/
 namespace Runvil.Teardown
 open Extracted Except
 open Inbox (Inboxes Messages ControlFlow)
@@ -19,6 +20,7 @@ structure Chain (A : Type) where
   task : Inbox.TaskId
   entered : Option Messages
   access : Option A
+  payload : ClearEnded.Payload
 
 abbrev Chains (A : Type) := List (Chain A)
 
@@ -43,21 +45,22 @@ private def takeUnread (c : Chain A) : M (Messages × Chain A) :=
 /-- The projection retains only text that teardown can actually reclaim.
     The task identity and access handle stay outside the suspended block. -/
 def projectFrame {B : Type} (task : Inbox.TaskId) (access : Option A)
-    (c : Suspended.Chain B E) : Chain A :=
+    (payload : ClearEnded.Payload) (c : Suspended.Chain B E) : Chain A :=
   ⟨task, c.entered.map fun e =>
-    (Suspended.batch (e.running.bind (·.answer))).getD [], access⟩
+    (Suspended.batch (e.running.bind (·.answer))).getD [], access, payload⟩
 
 /-- Every extracted answer variant agrees with the operation used by
     teardown, including non-message answers which must remain untouched. -/
 theorem unread_refines {B : Type} (task : Inbox.TaskId) (access : Option A)
-    (c : Suspended.Chain B E) :
+    (payload : ClearEnded.Payload) (c : Suspended.Chain B E) :
     ∃ texts next, c.take_unread_messages = ok (texts, next) ∧
-      takeUnread (projectFrame task access c) = ok (texts, projectFrame task access next) := by
+      takeUnread (projectFrame task access payload c) = ok (texts, projectFrame task access payload next) := by
   rcases c with ⟨_ | ⟨_ | ⟨thread, _ | (_ | a)⟩, frame⟩, parked, rest⟩
   all_goals try exact ⟨_, _, rfl, rfl⟩
   all_goals cases a <;> exact ⟨_, _, rfl, rfl⟩
 
-private def clearEnded (c : Chain A) : M (Chain A) := ok c
+private def clearEnded (c : Chain A) : M (Chain A) :=
+  ok { c with payload := ClearEnded.clear c.payload }
 private def iterMut (xs : Chains A) : M (Chains A × (Chains A → Chains A)) := ok (xs, id)
 private def nextChain (xs : Chains A) :
     M (Option (Chain A) × Chains A × (Chains A → Option (Chain A) → Chains A)) :=
@@ -144,7 +147,8 @@ def teardown
       rest := { chains := ca, ready := vd, inboxes := i, admission := a } }
 -- END generated
 
-def Chain.closed (c : Chain A) : Chain A := { c with entered := none, access := none }
+def Chain.closed (c : Chain A) : Chain A :=
+  { c with entered := none, access := none, payload := ClearEnded.clear c.payload }
 
 /-- A later chain's unread batch goes in front of an earlier chain's
     batch for the same task. Each batch retains its own message order. -/
@@ -214,5 +218,29 @@ theorem teardown_effects {s final : State A I E} (call : teardown s = ok final) 
   rw [orphan_all_spec] at orphanedAll
   rw [← Except.ok.inj orphanedAll]
   exact ⟨rfl, rfl, orphaned_lookup _⟩
+
+
+/-- Retained slots keep their exact task and reporting identities. None
+    keeps its frame, access handle or cleared payload. Running cleanup
+    again leaves every retained slot unchanged. -/
+theorem payloads {s final : State A I E} (call : teardown s = ok final) :
+    (final.rest.chains.map fun c => (c.task, c.payload.1.ctx.emitter)) =
+        (s.rest.chains.map fun c => (c.task, c.payload.1.ctx.emitter)) ∧
+    ∀ c ∈ final.rest.chains, c.entered = none ∧ c.access = none ∧
+      ClearEnded.Released c.payload ∧ c.closed = c := by
+  obtain ⟨out, result, _, _, _, _, closed, _⟩ := teardown_spec s
+  rw [call] at result
+  cases result
+  rw [closed]
+  constructor
+  · rw [List.map_map]
+    apply List.map_congr_left
+    intro c _
+    exact congrArg (Prod.mk c.task) (ClearEnded.cleared c.payload).2.1
+  · intro c mem
+    obtain ⟨old, _, rfl⟩ := List.mem_map.mp mem
+    refine ⟨rfl, rfl, (ClearEnded.cleared old.payload).1, ?_⟩
+    simp [Chain.closed, ClearEnded.idempotent]
+
 
 end Runvil.Teardown
