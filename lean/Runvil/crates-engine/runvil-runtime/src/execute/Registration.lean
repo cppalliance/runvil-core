@@ -61,8 +61,8 @@ theorem Registered.internal (base : Registered seen t) (calls : Internal t u) :
   induction calls with
   | same => exact base
   | next _ call localOnly ih =>
-    rename_i _ _ _ ev
-    cases ev <;> try contradiction
+    rename_i _ _ ev _
+    cases ev <;> simp only [PrivateCall] at localOnly
     all_goals
       simpa only [Event.returned, List.append_nil] using append ih call (by simp)
 
@@ -107,7 +107,7 @@ def Added (t u : History.State A P E) (c : UInt32) (p : P) (e : E) (r : Continua
   u.outstanding[t.next_effect]? = some (some ⟨c, r⟩) ∧
   ∀ i, i ∈ t.outstanding → u.outstanding[i]? = t.outstanding[i]?
 
-private theorem install (base : Registered seen t) (c : UInt32) (p : P) (e : E)
+theorem install (base : Registered seen t) (c : UInt32) (p : P) (e : E)
     (r : Continuation A) (space : t.next_effect.toNat + 1 < 2^64) :
     let next := { t with
       next_effect := t.next_effect + 1

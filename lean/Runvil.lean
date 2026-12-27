@@ -158,6 +158,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.EventBu
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Admit
 import Runvil.«crates-engine».«runvil-runtime».src.execute.Registration
 import Runvil.«crates-engine».«runvil-engine-types».src.seed.Wire
+import Runvil.«crates-engine».«runvil-runtime».src.execute.DriverCalls
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -166,6 +167,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Registration.install,
+      ``Registration.Internal.trans, ``Registration.cleanup,
+      ``Registration.finish_internal, ``Registration.advancement,
+      ``Registration.stall_check, ``Registration.cycle_internal,
       ``SeedWire.first_bad, ``SeedWire.admits, ``SeedWire.roundtrip,
       ``Registration.startup, ``Registration.Registered.internal, ``Registration.ordered,
       ``Registration.unique, ``Registration.fresh, ``Registration.register,

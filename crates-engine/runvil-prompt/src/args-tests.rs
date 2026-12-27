@@ -15,7 +15,11 @@ fn both_enum_sizes_keep_order_and_stop_at_the_first_error() {
         let error = string_choices(listed.clone()).unwrap_err();
         assert_eq!(error, format!("`enum` lists {:?} twice", names[1]));
         listed.swap(2, 3);
-        assert!(string_choices(listed).unwrap_err().contains("lists strings"));
+        assert!(
+            string_choices(listed)
+                .unwrap_err()
+                .contains("lists strings")
+        );
     }
 }
 

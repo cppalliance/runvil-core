@@ -166,8 +166,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [DriverCalls.lean](Runvil/crates-engine/runvil-runtime/src/execute/DriverCalls.lean) | **Composition.** Proves the internal-operation condition on advancement, stall checks and completion. Cleanup preserves the registration history. Requires caller-supplied links for delivery, root start, draining, termination and teardown. |
 | [Registration.lean](Runvil/crates-engine/runvil-runtime/src/execute/Registration.lean) | **Composition and extraction.** From an empty run, successful requests register fresh IDs. Replies preserve publication history and completed polls expose every issue exactly once. |
-| [extract_registration.py](Runvil/crates-engine/runvil-runtime/src/execute/extract_registration.py) | **Adapter.** Extracts the ID accessor. Assumes a finite cycle, answers to published IDs, internal table operations and registration capacity. |
+| [extract_registration.py](Runvil/crates-engine/runvil-runtime/src/execute/extract_registration.py) | **Adapter.** Extracts the ID accessor. Requires finite cycles, answers to published IDs and registration capacity. Internal operations exclude even withdrawal-only polls. |
 | [Admit.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Admit.lean) | **Compiled projection.** Appends admitted IDs in plan order up to any missing owner or target. Preserves deferred requests. A successful nonempty plan makes the uncancelled tick continue. |
 | [extract_admit.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_admit.py) | **Adapter.** Tracks queued messages and parked and blocked variants. Assumes a supplied plan, valid indices, queue behavior and normal emitter returns. |
 | [EventBuilders.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/EventBuilders.lean) | **Compiled projection.** In lock order, emitted events plus effects account for all stamp grants exactly once. At most one publication per attempt, including exhaustion. |
