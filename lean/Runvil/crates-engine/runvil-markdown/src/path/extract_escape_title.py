@@ -35,7 +35,8 @@ def specialize(folder: Path) -> str:
     # Guard the branch predicates, captured offsets and slice bindings.
     for method, digest in (
         ("escape_title", "c3c3a6725c557727ae61c2fcc81cb4b4243fde84e8b6aac90698f90fbf32a1f9"),
-        ("step", "5661275d5b171ef667a3baf826c526eac358f6923b4806d8e9a533e260b13afd"),
+        ("step", "9b10a8f8dd7b3ea7fad65de5257668ef6a6e6937be7c3aef1ac5601877e8cdc6"),
+        ("finish_title", "b2b24bb00e109458565fb11a716adb14e0ca96e610fee43996981f6c5fee5131"),
         ("index", "0904ee92449cf8c6d075cbca5259e02e2794cde3df79cef5bd3f6c57e95d5fbd"),
         ("is_integer", "d1cf2f3c53f5a73aa0f021e9c3e7fe36eb4e1c78208c4d7afdb4a7991debf517"),
     ):
@@ -59,7 +60,8 @@ def specialize(folder: Path) -> str:
     if (slash_escape, separator, bracket) != ("\\", "/", "["):
         raise ValueError("review escaped punctuation")
     reader = calls(methods["step"])
-    if (reader[:9] != ["new", "char_indices", "next", "index", "branch", "deref", "trim", "is_empty", "to_owned"]
+    if (reader[:6] != ["new", "char_indices", "next", "index", "branch", "finish_title"]
+            or calls(methods["finish_title"])[:4] != ["deref", "trim_end", "trim_start", "is_empty"]
             or reader[-4:] != ["len", "push", "len", "push"]
             or calls(methods["index"])[:6] != ["deref", "trim_end", "get", "and_then", "filter", "parse"]
             or calls(methods["is_integer"]) != ["strip_prefix", "unwrap_or", "is_empty", "bytes", "all"]):

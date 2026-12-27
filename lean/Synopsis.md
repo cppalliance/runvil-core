@@ -12,7 +12,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | File | What it does and what the evidence covers |
 | --- | --- |
 | [glob.rs](../crates-engine/runvil-vfs/src/glob.rs) | Checks pattern length and grammar before matching. |
-| [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Escapes literal path steps, including separators and ambiguous index-like suffixes. Tests Unicode and out-of-range endings. |
+| [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Escapes literal path steps, including separators and ambiguous index-like suffixes. Tests Unicode, out-of-range endings and decoded title buffer reuse. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Validates the supported JSON Schema keywords and orders extra-key diagnostics. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks zero extra-key vector capacity for permissive rules and sorted keys for restrictive rules. |
 | [observe.rs](../crates-engine/runvil-vfs/src/observe.rs) | Exposes borrowed paths, operations and origins for observer callbacks. |
@@ -352,6 +352,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [FinishTitle.lean](Runvil/crates-engine/runvil-markdown/src/path/FinishTitle.lean) | **Extracted.** Rejects empty titles. Reuses the decoded buffer when capacity is at most the larger of eight bytes and twice the trimmed length. Copies plus shifts at most the final title size. |
+| [extract_finish_title.py](Runvil/crates-engine/runvil-markdown/src/path/extract_finish_title.py) | **Adapter.** Checks finishing after index removal. Assumes aligned slice bounds, String truncation, drain and exact requested capacity on a fresh copy. Excludes initial decoding and allocator internals. |
 | [EscapeTitle.lean](Runvil/crates-engine/runvil-markdown/src/path/EscapeTitle.lean) | **Compiled projection.** A nonempty trimmed title survives escaping and decoding, including integer suffixes. Exactly the emitted UTF-8 length is requested for one result. |
 | [extract_escape_title.py](Runvil/crates-engine/runvil-markdown/src/path/extract_escape_title.py) | **Adapter.** Checks escape, step, index and integer parsing. Assumes ASCII boundaries, the last bracket projection and String operations. Excludes delimiter and parent rules and allocator behavior. |
 | [Assembly.lean](Runvil/crates-engine/runvil-markdown/src/parse/Assembly.lean) | **Extracted.** The heading stack gives the nearest shallower parent and strict nesting. Preorder preserves file order and normalized body bytes. |

@@ -102,16 +102,32 @@ fn step<'a>(given: &str, deep: bool, text: &'a str) -> Result<(Step, Option<&'a 
         }
     }
     let index = index(given, &mut title, bracket)?;
-    let title = title.trim();
-    if title.is_empty() {
+    let Some(title) = finish_title(title) else {
         return Err(format!("path \"{given}\" has an empty step"));
-    }
-    let step = Step {
-        deep,
-        title: title.to_owned(),
-        index,
     };
+    let step = Step { deep, title, index };
     Ok((step, after))
+}
+
+/// Trim the decoded title in place, unless a long index or whitespace
+/// would leave it holding more than twice its size. Allow a small buffer
+/// even for one-letter titles.
+fn finish_title(mut title: String) -> Option<String> {
+    let right_trimmed = title.trim_end();
+    let trimmed = right_trimmed.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if title.capacity() > trimmed.len().saturating_mul(2).max(8) {
+        return Some(trimmed.to_owned());
+    }
+    let end = right_trimmed.len();
+    let start = end - trimmed.len();
+    title.truncate(end);
+    if start != 0 {
+        title.drain(..start);
+    }
+    Some(title)
 }
 
 /// Takes the index off the end of a step's text, when it has one: a
@@ -336,6 +352,26 @@ mod tests {
         assert_relative(" .. / Review ", &[step(".."), step("Review")]);
         assert_from_top("\t/ Guide /  Set up \n", &[step("Guide"), step("Set up")]);
         assert_from_top("/Log/ Entry [2] ", &[step("Log"), indexed("Entry", 2)]);
+    }
+
+    #[test]
+    fn trimming_reuses_the_decoded_buffer_and_preserves_unicode_boundaries() {
+        for raw in ["Guide", "\u{2003}東京\u{3000}", "🍵\t"] {
+            let decoded = raw.to_owned();
+            let buffer = decoded.as_ptr();
+            let title = super::finish_title(decoded).unwrap();
+            assert_eq!(title, raw.trim());
+            assert_eq!(title.as_ptr(), buffer);
+        }
+    }
+
+    #[test]
+    fn short_titles_do_not_retain_long_indices_or_whitespace() {
+        let padding = " ".repeat(8192);
+        let path = format!("/a[{}]/{padding}β{padding}/c", "9".repeat(8192));
+        let parsed = split(&path).unwrap();
+        assert_eq!(parsed.steps, [indexed("a", i64::MAX), step("β"), step("c")]);
+        assert!(parsed.steps.iter().all(|s| s.title.capacity() <= 8));
     }
 
     #[test]

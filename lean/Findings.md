@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — duplicating decoded path steps
+
+[Step construction](../crates-engine/runvil-markdown/src/path.rs)
+copied an already decoded title. For a 5,000-byte name, release allocation
+counts fell from three to two. Reuse retained 8,192 bytes instead of
+5,000. [Lean](Runvil/crates-engine/runvil-markdown/src/path/FinishTitle.lean)
+bounds retained capacity in the String model. A one-byte title followed
+by a 5,000-digit index retained just one byte in the probe.
+
 ## Fixed — intermediate escaped title
 
 [Path spelling](../crates-engine/runvil-markdown/src/path.rs) chained
