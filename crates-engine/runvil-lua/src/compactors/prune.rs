@@ -223,45 +223,30 @@ pub(crate) fn elide_completed_tool_args(
                 }
                 let mut new_batch = Vec::with_capacity(batch.len());
                 for (position, record) in batch.iter().enumerate() {
-                    if position == 0 && !record.tool_calls.is_empty() {
-                        let mut calls = Vec::with_capacity(record.tool_calls.len());
-                        let mut record_changed = false;
-                        for call in &record.tool_calls {
-                            let (args, call_changed) = elide_json_value(&call.arguments, None);
-                            if call_changed {
-                                record_changed = true;
-                                changed = true;
-                            }
-                            calls.push(ToolCallRecord {
-                                id: call.id.clone(),
-                                name: call.name.clone(),
-                                arguments: args,
-                            });
-                        }
-                        if record_changed {
-                            let mut updated = MessageRecord::clone(record);
-                            let originals = updated
-                                .output
-                                .iter_mut()
-                                .flat_map(|message| &mut message.blocks)
-                                .filter_map(|block| match &mut block.kind {
-                                    BlockContent::ToolCall(call)
-                                        if call.executor == ToolExecutor::Client =>
-                                    {
-                                        Some(call)
-                                    }
-                                    _ => None,
-                                });
-                            for (original, view) in originals.zip(&calls) {
-                                if let Value::Object(args) = &view.arguments {
-                                    original.arguments.clone_from(args);
+                    if position == 0
+                        && let Some(calls) = elided_calls(&record.tool_calls)
+                    {
+                        changed = true;
+                        let mut updated = MessageRecord::clone(record);
+                        let originals = updated
+                            .output
+                            .iter_mut()
+                            .flat_map(|message| &mut message.blocks)
+                            .filter_map(|block| match &mut block.kind {
+                                BlockContent::ToolCall(call)
+                                    if call.executor == ToolExecutor::Client =>
+                                {
+                                    Some(call)
                                 }
+                                _ => None,
+                            });
+                        for (original, view) in originals.zip(&calls) {
+                            if let Value::Object(args) = &view.arguments {
+                                original.arguments.clone_from(args);
                             }
-                            updated.tool_calls = calls;
-                            new_batch.push(Arc::new(updated));
-                        } else {
-                            new_batch.push(Arc::clone(record));
                         }
+                        updated.tool_calls = calls;
+                        new_batch.push(Arc::new(updated));
                     } else {
                         new_batch.push(Arc::clone(record));
                     }
@@ -274,42 +259,54 @@ pub(crate) fn elide_completed_tool_args(
     (out, changed)
 }
 
-/// Recursively replaces string leaves of at least [`ELIDE_ARG_MIN_BYTES`]
-/// bytes unless `key` is in [`PRESERVED_ARG_KEYS`].
-fn elide_json_value(value: &Value, key: Option<&str>) -> (Value, bool) {
-    if key.is_some_and(|name| PRESERVED_ARG_KEYS.contains(&name)) {
-        return (value.clone(), false);
+/// Borrow the whole batch until one call actually needs a replacement.
+fn elided_calls(calls: &[ToolCallRecord]) -> Option<Vec<ToolCallRecord>> {
+    if !calls.iter().any(|call| needs_elision(&call.arguments)) {
+        return None;
     }
+    Some(
+        calls
+            .iter()
+            .map(|call| ToolCallRecord {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: elide_json_value(&call.arguments),
+            })
+            .collect(),
+    )
+}
+
+fn needs_elision(value: &Value) -> bool {
     match value {
-        Value::String(text) if text.len() >= ELIDE_ARG_MIN_BYTES => (
-            Value::String(format!("[elided {} bytes]", text.len())),
-            true,
-        ),
+        Value::String(text) => text.len() >= ELIDE_ARG_MIN_BYTES,
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, item)| !PRESERVED_ARG_KEYS.contains(&key.as_str()) && needs_elision(item)),
+        Value::Array(items) => items.iter().any(needs_elision),
+        _ => false,
+    }
+}
+
+/// Recursively replaces long strings except under preserved keys.
+fn elide_json_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) if text.len() >= ELIDE_ARG_MIN_BYTES => {
+            Value::String(format!("[elided {} bytes]", text.len()))
+        }
         Value::Object(map) => {
-            let mut changed = false;
             let mut out = Map::with_capacity(map.len());
-            for (k, v) in map {
-                let (next, item_changed) = elide_json_value(v, Some(k.as_str()));
-                if item_changed {
-                    changed = true;
-                }
-                out.insert(k.clone(), next);
+            for (key, item) in map {
+                let next = if PRESERVED_ARG_KEYS.contains(&key.as_str()) {
+                    item.clone()
+                } else {
+                    elide_json_value(item)
+                };
+                out.insert(key.clone(), next);
             }
-            (Value::Object(out), changed)
+            Value::Object(out)
         }
-        Value::Array(items) => {
-            let mut changed = false;
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                let (next, item_changed) = elide_json_value(item, None);
-                if item_changed {
-                    changed = true;
-                }
-                out.push(next);
-            }
-            (Value::Array(out), changed)
-        }
-        other => (other.clone(), false),
+        Value::Array(items) => Value::Array(items.iter().map(elide_json_value).collect()),
+        other => other.clone(),
     }
 }
 

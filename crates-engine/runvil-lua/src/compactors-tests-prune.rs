@@ -123,6 +123,30 @@ fn elide_completed_tool_args_replaces_large_leaves_and_preserves_path_keys_and_r
 }
 
 #[test]
+fn elision_keeps_protected_subtrees_and_checks_nested_values_by_byte_length() {
+    let large = "é".repeat(ELIDE_ARG_MIN_BYTES / 2);
+    let short = &large[2..];
+    let kept = json!({ "path": [{"payload": large}], "nested": [short] });
+    let records = tool_batch("a", "read", kept.clone(), "done");
+    let (same, changed) = elide_completed_tool_args(&group_units(&records), 0);
+    assert!(!changed);
+    assert!(Arc::ptr_eq(&flatten_units(same)[0], &records[0]));
+
+    let args = json!({ "kept": kept, "other": [0, { "blob": large }] });
+    let records = tool_batch("b", "read", args.clone(), "done");
+    let (edited, changed) = elide_completed_tool_args(&group_units(&records), 0);
+    assert!(changed);
+    let flat = flatten_units(edited);
+    let actual = &flat[0].tool_calls[0].arguments;
+    assert_eq!(actual["kept"], kept);
+    assert_eq!(
+        actual["other"],
+        json!([0, { "blob": "[elided 1024 bytes]" }])
+    );
+    assert_eq!(records[0].tool_calls[0].arguments, args);
+}
+
+#[test]
 fn signed_output_and_its_results_compact_as_one_unit() {
     use runvil_types::{InferenceResponse, Message, MessageBlock, MessageRole, ToolCall};
     let turn: InferenceResponse = serde_json::from_str(include_str!(

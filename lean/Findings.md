@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — speculative tool argument copies on unchanged batches
+
+[Elision](../crates-engine/runvil-lua/src/compactors/prune.rs) rebuilt every eligible JSON argument before deciding to keep the original. A protected 3 MB string took 3,000,754 allocated bytes before and 32 after in the release probe. [The proof](Runvil/crates-engine/runvil-lua/src/compactors/Elision.lean) checks exact agreement of the scan and builder, including nested protected keys. This covers unchanged calls.
+
 ## Fixed — native field operations and callable objects received nil
 
 [The Lua Host](../crates-engine/runvil-lua/src/prelude/native.rs) evaluated helper chunks before supplying arguments. Userdata reads and writes and calls to tables and userdata failed in a release reproduction. Direct mlua operations now receive the resolved target and arguments. [NativeDispatch](Runvil/crates-engine/runvil-lua/src/prelude/native/NativeDispatch.lean) checks the handoff and return count.

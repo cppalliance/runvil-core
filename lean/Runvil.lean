@@ -202,6 +202,7 @@ import Runvil.«crates-engine».«runvil-lua».src.compactors.Clip
 import Runvil.«crates-engine».«runvil-lua».src.prelude.native.NativeDispatch
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealWrite
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.Absolute
+import Runvil.«crates-engine».«runvil-lua».src.compactors.Elision
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -210,6 +211,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Elision.exact_scan, ``Elision.reuse_iff, ``Elision.publish_iff, ``Elision.stable,
+      ``Elision.no_second_build, ``Elision.preserved_key,
       ``Absolute.require_iff, ``Absolute.ancestor_cost, ``Absolute.six_titles,
       ``RealWrite.write_steps, ``RealWrite.copy_steps, ``RealWrite.rooted_write,
       ``RealWrite.rooted_copy,

@@ -12,7 +12,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | File | What it does and what the evidence covers |
 | --- | --- |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
-| [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
+| [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Scans tool arguments before rebuilding them. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
 | [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
 | [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
@@ -431,6 +431,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Elision.lean](Runvil/crates-engine/runvil-lua/src/compactors/Elision.lean) | **Model.** A borrowed scan requests a new argument vector exactly when an edit changes a tree. Protected subtrees stay intact. A second pass skips the builder. |
+| [extract_elision.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_elision.py) | **Adapter.** Checks Charon early return and calls, reads the byte limit and preserved keys. Models arrays and objects as keyed edges, and short replacement markers by original length. |
 | [NativeDispatch.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/NativeDispatch.lean) | **Projection.** Fields reach the given receiver. Checks errors, callability, argument order, 255-value limits and exact padding or truncation on successful pushes. |
 | [extract_native_dispatch.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_native_dispatch.py) | **Adapter.** Checks Charon receiver and argument forwarding, absence of helper chunks and result loops. Assumes mlua operations and handle lookup. Excludes callback execution. |
 | [Clip.lean](Runvil/crates-engine/runvil-lua/src/compactors/Clip.lean) | **Projection.** Tool text up to 1,600 bytes stays intact. Eligible larger text keeps 1,194–1,200 excerpt bytes, reports the omitted count exactly and fits 1,246 bytes with the marker. No deep copy of discarded content. |
