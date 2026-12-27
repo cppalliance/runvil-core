@@ -32,7 +32,7 @@ def specialize(folder: Path) -> str:
                        (src / "prelude.rs").read_text("utf8"))
     parts += re.findall(r"(?ms)^pub fn reserved_name\(.*?^}", (src / "globals.rs").read_text("utf8"))
     if len(parts) != 4 or hashlib.sha256(" ".join(" ".join(parts).split()).encode()).hexdigest() != (
-            "8269b6ca1860ac959868a35ee187928469e64c21b86631b8f5d70998eab93ad8"):
+            "04b0ffaedbd7629c8ac9555c890a71955325bcb558f054a5782495076d5365fd"):
         raise ValueError("review prelude environment, checks and callbacks")
     strings = {}
 
@@ -141,9 +141,10 @@ def specialize(folder: Path) -> str:
         "prelude.install_preludes": "catch_lua_panic return",
         "prelude.install_preludes.call_once": install,
         "prelude.defined_globals": (
-            "new default pairs into_iter loop(next None0,Some1[into_result map_err ? return|] map_err ? "
-            "String0[to_str Ok0[to_string insert next0|]|] String0[to_owned|type_name new_display new "
-            "format must_use] refuse next0) return"),
+            "new default pairs into_iter loop(next None0,Some1[into_key Some0[|return] "
+            "String0[to_owned|type_name new_display new format must_use] new_display new_display new "
+            "format must_use make_lua_runtime_error break0|] map_err ? "
+            "String0[to_str Ok0[to_string insert next0|]|] refuse next0) return"),
         "globals.reserved_name": "as_slice iter find map return",
         "globals.reserved_name.call_mut": "eq return",
     }.items():

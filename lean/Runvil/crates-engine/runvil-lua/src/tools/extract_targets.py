@@ -79,7 +79,7 @@ def specialize(folder: Path) -> str:
                 calls.append((fn, args))
         return calls
 
-    scan = inspect("array", "d873b7f86f09303f8d2c1e5bf6e6cd458aefa99e5228128e7df65b050470df4c")
+    scan = inspect("array", "9ec0691f04bd72d644e35e98a01f8c85e70dd3b1ba4c90310bad1e6e26fb1e21")
     load = inspect("targets", "6aae5b467a2786212657338d47d3f552831e97411b39edcc0330d143800026c2")
     # Charon expands several branches of the scan. Each copy must move
     # the observed entry to the same indexed slot on the fresh table.

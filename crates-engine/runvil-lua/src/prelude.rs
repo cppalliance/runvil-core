@@ -229,19 +229,18 @@ fn defined_globals(pack: &PackId, env: &Table) -> Result<BTreeSet<String>> {
             defined.insert(name.to_string());
             continue;
         }
-        let message = match &key {
+        refused.refuse(key, ());
+    }
+    if let Some(key) = refused.into_key() {
+        let shown = match &key {
             Value::String(_) => "a string key that is not valid UTF-8".to_owned(),
             other => format!("a key of type {}", other.type_name()),
         };
-        refused.refuse(key, message);
-    }
-    // lint-allow(flattened-error): FirstRefusal::into_result returns a String key description
-    refused.into_result().map_err(|key| {
-        make_lua_runtime_error(format!(
-            "Pack `{pack}`: its prelude defines a global under {key}; a global's \
+        return Err(make_lua_runtime_error(format!(
+            "Pack `{pack}`: its prelude defines a global under {shown}; a global's \
              name must be a UTF-8 string"
-        ))
-    })?;
+        )));
+    }
     Ok(defined)
 }
 

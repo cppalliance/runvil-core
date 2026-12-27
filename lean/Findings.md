@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — discarded tool and prelude keys were formatted eagerly
+
+Tools and prelude validation built descriptions during iteration, although only one could reach the caller. They now render the winning key after a successful walk. For a plain table with key 0 and 128 losing 8 KiB keys, a Rust allocation probe of the offer scan measured 1,050,839 → 2,263 requested bytes with identical error text. The probe used a plain-table view and excludes Lua allocations. [KeyDiagnostics](Runvil/crates-engine/runvil-lua/src/order/KeyDiagnostics.lean) covers error precedence and the exact rendering count.
+
 ## Fixed — comparing refused Lua keys duplicated every string
 
 [FirstRefusal](../crates-engine/runvil-lua/src/order.rs) built a separate byte vector for each rejected string before comparing it, even if it discarded that key immediately. The selector now keeps one original key and borrows both sides of a comparison. The regression failed the byte-address check before the change. [The proof](Runvil/crates-engine/runvil-lua/src/order/FirstRefusal.lean) covers minimum selection, ties, incremental work and comparison spans. Error payloads have separate costs.

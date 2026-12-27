@@ -238,6 +238,16 @@ fn each_refusal_names_its_verb_and_a_refused_call_records_nothing() {
 }
 
 #[test]
+fn offer_reports_the_least_outside_key_even_with_large_invalid_text_keys() {
+    for_each_vm_seed(4, |vm| {
+        vm.assert_raises(&[(
+            "local t = { [0] = true }; for i = 1, 16 do t[string.rep('z', 8192) .. i] = true end; tools.offer(t)",
+            "tools.offer takes an array, got a table with the key 0",
+        )]);
+    });
+}
+
+#[test]
 fn an_array_with_several_keys_outside_it_is_refused_for_the_same_one_in_every_vm() {
     // Each VM walks the table under its own hash seed. The refusal names
     // the first key in the shared order, where a number comes before a

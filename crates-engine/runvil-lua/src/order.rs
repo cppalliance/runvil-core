@@ -391,6 +391,13 @@ impl<E> Default for FirstRefusal<E> {
     }
 }
 
+impl FirstRefusal<()> {
+    /// When the key alone explains the refusal, render only the winner.
+    pub(crate) fn into_key(self) -> Option<Value> {
+        self.least.map(|(key, ())| key)
+    }
+}
+
 impl<E> FirstRefusal<E> {
     /// Records that the check refuses the entry under `key` with `refusal`.
     pub(crate) fn refuse(&mut self, key: Value, refusal: E) {

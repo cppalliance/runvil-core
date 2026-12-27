@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [tests-offering.rs](../crates-engine/runvil-lua/src/tools/tests-offering.rs) | Checks the selected outside key with many large competing strings across Lua hash seeds. |
 | [error-tests.rs](../crates-engine/runvil-runtime/src/error-tests.rs) | Checks task facts and messages for a single waiter and ordered nested paths, including the largest component. |
 | [run-tests-reply.rs](../crates-engine/runvil-runtime/src/execute/run-tests-reply.rs) | Checks that a failed owner reports both idle and running tasks under their own IDs while keeping the original failure. |
 | [frontmatter.rs](../crates-engine/runvil-prompt/src/tests/frontmatter.rs) | Checks body borrowing, mixed endings and the shared source line counter at its limit. |
@@ -62,7 +63,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [models-tests.rs](../crates-engine/runvil-lua/src/models-tests.rs) | Tests model changes inside a render, stable old snapshots and pointer sharing on absent and unchanged model fields. |
 | [hardening.rs](../crates-engine/runvil-lua/src/hardening.rs) | Publishes the same cancellation slot to the main hook and native callbacks at VM setup. |
 | [cancellation.rs](../crates-engine/runvil-lua/src/tests/cancellation.rs) | Tests native callback status and final error with either the first or second handle canceled. |
-| [prelude.rs](../crates-engine/runvil-lua/src/prelude.rs) | Runs each declared Pack prelude in a restricted environment and checks names for collisions before injecting its globals. |
+| [prelude.rs](../crates-engine/runvil-lua/src/prelude.rs) | Runs each declared Pack prelude in a restricted environment and checks names for collisions before injecting its globals. Formats only the selected invalid global. |
 | [iteration.rs](../crates-engine/runvil-lua/src/iteration.rs) | Deterministic `next` compares borrowed keys and retains one live candidate. `pairs` keeps a separately sorted snapshot. |
 | [vfs_op.rs](../crates-engine/runvil-vfs/src/vfs_op.rs) | Defines the file requests and results that cross the access boundary. |
 | [require.rs](../crates-engine/runvil-lua/src/require.rs) | Builds the library tables before publishing an active load and arms the Lua guard before returning. |
@@ -77,7 +78,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [files-and-the-vfs.md](../decisions/files-and-the-vfs.md) | Records mounted error attribution and the concurrency boundary of a real backend. |
 | [store.rs](../crates-engine/runvil-vfs/src/handle/tests/store.rs) | Checks allocation identity, path spelling and detail replacement for errors returned by store operations. |
 | [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Selects mutable path fields and defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
-| [order.rs](../crates-engine/runvil-lua/src/order.rs) | Keeps the least refused key by move and borrows fanout key text through validation. Orders borrowed keys with an indirect stable merge and cycle moves. Tests ties and prefixes against stable sorting. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
+| [order.rs](../crates-engine/runvil-lua/src/order.rs) | Defers key-only diagnostics until selection, keeps the least refused key by move and borrows fanout key text through validation. Orders borrowed keys with an indirect stable merge and cycle moves. Tests ties and prefixes against stable sorting. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
 | [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model and obtains mutable `sys` access only when an existing model field changes. An outstanding snapshot then requires copy-on-write. |
 | [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
 | [detail.rs](../crates-engine/runvil-vfs/src/detail.rs) | Captures a reply epoch and joins that snapshot into an owner without importing later work. |
@@ -95,7 +96,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
 | [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks a locked source preserves the empty destination on Windows, a shortened path cannot recreate a missing mount or its parent, and temporary file creation leaves the target absent even for a predicted process and counter name. Exercises a concurrent directory listing and reuse of a staging name after publication. |
 | [stdlib.rs](../crates-engine/runvil-lua/src/stdlib.rs) | Loads stock Lua definitions before caching replacements. Only replacement chunks strip debug information. |
-| [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Stages offer arguments in one Lua list and resolves one indexed entry at a time. Consumes borrowed IDs for initial counts. Seeds offers with one reusable ID buffer and borrowed Pack membership, matches stats keys by full borrowed path, reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
+| [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Selects the first invalid attribute or array key before rendering. Stages offer arguments in one Lua list and resolves one indexed entry at a time. Consumes borrowed IDs for initial counts. Seeds offers with one reusable ID buffer and borrowed Pack membership, matches stats keys by full borrowed path, reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
 | [tests-stats.rs](../crates-engine/runvil-lua/src/tools/tests-stats.rs) | Exercises mixed repeated offers, Pack order independent of tool order, seeded zeros, nested paths, aliases, malformed IDs and live updates. |
 | [program.rs](../crates-engine/runvil-lua/src/program.rs) | Selects a fresh wrapper identifier, checks both parse passes and translates chunk lines by subtracting one before addition. Compile and runtime tests exercise the last representable line. |
 | [block.rs](../crates-engine/runvil-markdown/src/block.rs) | Reads source, line and kind and assigns sliced content to all block variants. |
@@ -555,6 +556,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [KeyDiagnostics.lean](Runvil/crates-engine/runvil-lua/src/order/KeyDiagnostics.lean) | **Compiled projection and composition.** Tool arrays, ad hoc options and Pack globals render the first least invalid key once. An iteration fault bypasses all key rendering, even with earlier candidates. Arbitrary per-label costs are charged only to the winner. |
+| [extract_key_diagnostics.py](Runvil/crates-engine/runvil-lua/src/order/extract_key_diagnostics.py) | **Adapter.** Checks compiled selection, iteration error and formatting paths for all three callers. Assumes the supplied entry classifications, shared key order and key formatting. Counts requests for a label, excluding the separate cost of formatting a selected key. |
 | [NumberWriter.lean](Runvil/crates-engine/runvil-lua/src/json/NumberWriter.lean) | **Compiled projection and composition.** Initialized numeric slices fit the 20-byte integer and 24-byte float buffers. Numeric characters cannot inject a row break. The container writer accepts those bytes directly and charges one node. |
 | [extract_number_writer.py](Runvil/crates-engine/runvil-lua/src/json/extract_number_writer.py) | **Adapter.** Checks Serde variant routing, formatter dispatch, specialized itoa array lengths and the zmij buffer. Trusts the external unsafe writers to return nonempty in-buffer slices with numeric characters. Excludes decimal accuracy and IEEE round trips. |
 | [CompactWriter.lean](Runvil/crates-engine/runvil-lua/src/json/CompactWriter.lean) | **Compiled projection and composition.** Successful strict nested output satisfies the wire layout bounds, including empty containers. The streamed output contains exactly one LF per row and no CR, even for escaped object keys. |

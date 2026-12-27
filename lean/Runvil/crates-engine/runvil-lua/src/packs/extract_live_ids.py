@@ -57,7 +57,7 @@ def specialize(folder: Path) -> str:
     # spelling is parsed into the id and carried into the descriptor.
     info, = [f for f in fs if f and name(f) == "adhoc_info"]
     src = info["item_meta"]["source_text"].replace("\r\n", "\n")
-    if hashlib.sha256(src.encode()).hexdigest() != "455ba209bec420f977fa00c868214909a47fddcf7e9bc8632d058b7d2f201cbc":
+    if hashlib.sha256(src.encode()).hexdigest() != "1c47b9d8b1cbfc126093b0b51d5e1337515b4289f1390bffd32991cb0676ec70":
         raise ValueError("review canonical adhoc id construction")
     ops = list(walk(info["body"]["Structured"]["body"]))
     if not (ops.index("is_alias") < ops.index("to_ascii_lowercase") <

@@ -193,19 +193,18 @@ fn adhoc_info(
         let known = matches!(&key, Value::String(text)
             if text == "name" || text == "description" || text == "parameters" || text == "stop");
         if !known {
-            let shown = match &key {
-                Value::String(text) => quoted(&text.as_bytes()),
-                other => key_text(other),
-            };
-            unknown.refuse(key, shown);
+            unknown.refuse(key, ());
         }
     }
-    // lint-allow(flattened-error): FirstRefusal::into_result returns a String key description
-    unknown.into_result().map_err(|key| {
-        mlua::Error::external(format!(
-            "tools.adhoc: unknown key {key:?}; accepted keys are name, description, parameters, stop"
-        ))
-    })?;
+    if let Some(key) = unknown.into_key() {
+        let shown = match &key {
+            Value::String(text) => quoted(&text.as_bytes()),
+            other => key_text(other),
+        };
+        return Err(mlua::Error::external(format!(
+            "tools.adhoc: unknown key {shown:?}; accepted keys are name, description, parameters, stop"
+        )));
+    }
     let attr_text = |key: &str| -> mlua::Result<LuaString> {
         match attrs.raw_get::<Value>(key)? {
             Value::String(text) => Ok(text),
@@ -782,16 +781,15 @@ fn array(lua: &Lua, verb: &str, table: &Table) -> mlua::Result<(Table, usize)> {
             _ => false,
         };
         if !inside {
-            let shown = key_text(&key);
-            outside.refuse(key, shown);
+            outside.refuse(key, ());
         }
     }
-    // lint-allow(flattened-error): FirstRefusal::into_result returns a String key description
-    outside.into_result().map_err(|key| {
-        mlua::Error::external(format!(
-            "{verb} takes an array, got a table with the key {key}"
-        ))
-    })?;
+    if let Some(key) = outside.into_key() {
+        return Err(mlua::Error::external(format!(
+            "{verb} takes an array, got a table with the key {}",
+            key_text(&key)
+        )));
+    }
     if end < count {
         return Err(make_wrong_type_error(verb, &Value::Nil, Some(end + 1)));
     }
