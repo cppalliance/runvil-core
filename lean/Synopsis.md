@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [iteration.rs](../crates-engine/runvil-lua/src/iteration.rs) | Deterministic `next` compares borrowed keys and retains one live candidate. `pairs` keeps a separately sorted snapshot. |
 | [vfs_op.rs](../crates-engine/runvil-vfs/src/vfs_op.rs) | Defines the file requests and results that cross the access boundary. |
 | [require.rs](../crates-engine/runvil-lua/src/require.rs) | Builds the library tables before publishing an active load and arms the Lua guard before returning. |
 | [__impl_require.lua](../crates-engine/runvil-lua/src/__impl_require.lua) | Caches completed loads by identity, handles cycles and removes incomplete entries through a close guard. |
@@ -24,7 +25,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [files-and-the-vfs.md](../decisions/files-and-the-vfs.md) | Records which namespace callers see on mounted operation failures. |
 | [store.rs](../crates-engine/runvil-vfs/src/handle/tests/store.rs) | Checks allocation identity, path spelling and detail replacement for errors returned by store operations. |
 | [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Selects mutable path fields and defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
-| [order.rs](../crates-engine/runvil-lua/src/order.rs) | Shares ordering between owned positions and borrowed keys. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
+| [order.rs](../crates-engine/runvil-lua/src/order.rs) | Shares ordering between owned positions and borrowed JSON and live walk keys. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
 | [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model, looks up a configured binding and lists models visible to the script. |
 | [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
 | [detail.rs](../crates-engine/runvil-vfs/src/detail.rs) | Captures a reply epoch and joins that snapshot into an owner without importing later work. |
@@ -469,6 +470,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Next.lean](Runvil/crates-engine/runvil-lua/src/iteration/Next.lean) | **Source-checked model.** A live scan yields the least eligible entry independent of hash order. A fixed table takes one call per entry and a final stop. Borrowing removes repeated key buffers. |
+| [extract_next_key.py](Runvil/crates-engine/runvil-lua/src/iteration/extract_next_key.py) | **Adapter.** Pins Charon scan and comparator calls and checks the identity callback. Assumes successful reads, supported keys and unique ranks faithful to the normalized walk order. Excludes mlua storage and error paths. |
 | [Load.lean](Runvil/crates-engine/runvil-lua/src/require/Load.lean) | **Projection.** For each resolved cache miss, all three tables and every function, template and line transfer precede the depth increment. Refusal preserves the caller’s active stack. Closing a begun entry restores its enclosing depth, retains only success and reports one outcome. |
 | [extract_require_load.py](Runvil/crates-engine/runvil-lua/src/require/extract_require_load.py) | **Adapter.** Checks the Rust callbacks, per-transfer error branches and commit order via Charon. The Lua close protocol is source checked. Requires representable depth, working close and end lock, ordinary VM behavior and no panics. Events count emission attempts. |
 | [Failure.lean](Runvil/crates-engine/runvil-lua/src/coro/Failure.lean) | **Projection.** Signaled failures are consumed once and only matching table identities recover their retained error. Cancellation and quota failures win. Substituting an author traceback preserves its intended frames. |

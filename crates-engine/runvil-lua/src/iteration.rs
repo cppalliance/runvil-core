@@ -30,7 +30,8 @@
 //! So a loop of `next` that clears keys as it goes meets every key left
 //! once.
 //! One step of `next` reads every key of the table, so a loop of `next`
-//! over `n` keys costs `n * n` reads, where `pairs` sorts once.
+//! over a fixed table of `n` keys costs `n * (n + 1)` reads including the
+//! final step. It borrows string bytes on every scan.
 //!
 //! Rust holds no Lua reference for a walk between two steps, and a fixed
 //! number within one. `mlua` gives every Lua value a Rust value holds a
@@ -86,6 +87,10 @@ pub(crate) fn install_deterministic_iteration(lua: &Lua) -> Result<()> {
     let next_fn = lua
         .create_function(|lua, (table, previous): (Table, Value)| {
             let data = view_data(lua, &table)?;
+            let previous = match previous {
+                Value::Number(n) => order::f64_to_i64(n).map_or(Value::Number(n), Value::Integer),
+                other => other,
+            };
             // The table is refused before the key is, so the key's refusal waits
             // for the read below, which then takes no candidate.
             let after = match &previous {
@@ -94,13 +99,7 @@ pub(crate) fn install_deterministic_iteration(lua: &Lua) -> Result<()> {
                     "'next' got NaN as the key to go on from: no table holds a NaN key",
                 )),
                 key => {
-                    let place = match key {
-                        Value::Number(number) => match order::f64_to_i64(*number) {
-                            Some(integer) => WalkPlace::of(&Value::Integer(integer)),
-                            None => WalkPlace::of(key),
-                        },
-                        other => WalkPlace::of(other),
-                    };
+                    let place = WalkPlace::borrowed(key);
                     // lint-allow(flattened-error): place returns &'static str type name with no source chain
                     place.map(Some).map_err(|type_name| {
                         mlua::Error::runtime(format!(
@@ -110,48 +109,39 @@ pub(crate) fn install_deterministic_iteration(lua: &Lua) -> Result<()> {
                     })
                 }
             };
-            let mut least: Option<(WalkPlace, Value, Value)> = None;
+            let mut least: Option<(Value, Value)> = None;
             let mut unplaced = FirstRefusal::default();
             for pair in data.pairs::<Value, Value>() {
                 let (key, value) = pair?;
                 if value.is_nil() {
                     continue;
                 }
-                let later = match match &after {
-                    Ok(Some(after)) => after
-                        .compare_value(&key)
-                        .map(|order| order == Ordering::Less),
-                    Ok(None) => order::check_walk_key(&key).map(|()| true),
-                    Err(_) => order::check_walk_key(&key).map(|()| false),
-                } {
-                    Ok(later) => later,
+                let place = match WalkPlace::borrowed(&key) {
+                    Ok(place) => place,
                     Err(type_name) => {
                         unplaced.refuse(&key, type_name);
                         continue;
                     }
                 };
-                if !later {
-                    continue;
-                }
-                let earlier = match &least {
-                    Some((least, ..)) => match least.compare_value(&key) {
-                        Ok(order) => order == Ordering::Greater,
-                        Err(type_name) => {
-                            unplaced.refuse(&key, type_name);
-                            continue;
-                        }
-                    },
-                    None => true,
+                let later = match &after {
+                    Ok(Some(after)) => place.compare(after) == Ordering::Greater,
+                    Ok(None) => true,
+                    Err(_) => false,
                 };
-                if earlier && let Ok(place) = WalkPlace::of(&key) {
-                    least = Some((place, key, value));
+                if later
+                    && least.as_ref().is_none_or(|(best, _)| {
+                        WalkPlace::borrowed(best)
+                            .is_ok_and(|best| place.compare(&best) == Ordering::Less)
+                    })
+                {
+                    least = Some((key, value));
                 }
             }
             unplaced
                 .into_result()
                 .map_err(|type_name| refused("next", type_name))?;
             after?;
-            Ok(least.map_or((Value::Nil, Value::Nil), |(_, key, value)| (key, value)))
+            Ok(least.unwrap_or((Value::Nil, Value::Nil)))
         })
         .map_err(error::make_lua_error)?;
     globals

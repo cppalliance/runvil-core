@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — live Lua walks copied string keys on every scan
+
+[Iteration](../crates-engine/runvil-lua/src/iteration.rs) copied every key into a position on every `next` call, plus each non-nil cursor. [LiveNext](Runvil/crates-engine/runvil-lua/src/iteration/Next.lean) counts `(n + 2) × total key bytes` for a fixed table and zero position bytes after borrowing. A warmed release allocator probe over 128 held 4 KiB keys measured 16,640 allocations requesting 65 MiB versus zero for classification and comparisons. The walk still scans the table on every call.
+
 ## Fixed — failed Lua library transfer stranded an active load
 
 The [loader](../crates-engine/runvil-lua/src/require.rs) incremented depth before mlua converted the returned vectors. A memory error could skip the Lua guard, leave a started load without an outcome and block later jumps. The [regression](../crates-engine/runvil-lua/src/tests/require/reports.rs) exposed an unmatched start with 34,816 bytes of headroom. Rust now builds the three Lua tables directly and arms the [guard](../crates-engine/runvil-lua/src/__impl_require.lua) before returning. [Lean](Runvil/crates-engine/runvil-lua/src/require/Load.lean) checks the activation boundary and restoration under successful Lua cleanup. Retry and a later jump pass.

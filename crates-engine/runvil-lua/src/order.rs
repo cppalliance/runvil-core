@@ -227,23 +227,11 @@ pub(crate) fn compare_places<T: Ord>(
 /// `pairs`, `next`, and the members of a `tasks.fanout` collection go in
 /// this order, so one table walks one way. The place is the key's own: it
 /// does not follow where the list of its table ends.
-pub(crate) enum WalkPlace {
+pub(crate) enum WalkPlace<T = Vec<u8>> {
     /// An integer key from 1 up.
     Index(i64),
     /// Any other key: never an integer from 1 up.
-    Scalar(SortKey),
-}
-
-/// Checks whether `key` has a place in the walk order without copying
-/// string bytes.
-///
-/// # Errors
-/// Returns `key`'s type name when the walk order has no place for it.
-pub(crate) fn check_walk_key(key: &Value) -> Result<(), &'static str> {
-    match key {
-        Value::Boolean(_) | Value::Integer(_) | Value::Number(_) | Value::String(_) => Ok(()),
-        other => Err(other.type_name()),
-    }
+    Scalar(SortKey<T>),
 }
 
 impl WalkPlace {
@@ -253,8 +241,15 @@ impl WalkPlace {
         position(key).map(Self::from)
     }
 
+    /// A live scan already holds the key, so its string needs no byte buffer.
+    pub(crate) fn borrowed(key: &Value) -> Result<WalkPlace<&mlua::LuaString>, &'static str> {
+        position_with(key, std::convert::identity).map(WalkPlace::from)
+    }
+}
+
+impl<T: Ord> WalkPlace<T> {
     /// Orders two places.
-    pub(crate) fn compare(&self, other: &WalkPlace) -> Ordering {
+    pub(crate) fn compare(&self, other: &Self) -> Ordering {
         match (self, other) {
             (WalkPlace::Index(left), WalkPlace::Index(right)) => left.cmp(right),
             (WalkPlace::Index(_), WalkPlace::Scalar(_)) => Ordering::Less,
@@ -262,45 +257,10 @@ impl WalkPlace {
             (WalkPlace::Scalar(left), WalkPlace::Scalar(right)) => left.compare(right),
         }
     }
-
-    /// Orders `self` against a raw Lua key without allocating for string
-    /// keys.
-    ///
-    /// # Errors
-    /// Returns `key`'s type name when the walk order has no place for it.
-    pub(crate) fn compare_value(&self, key: &Value) -> Result<Ordering, &'static str> {
-        match (self, key) {
-            (WalkPlace::Index(left), Value::Integer(right)) if *right >= 1 => Ok(left.cmp(right)),
-            (
-                WalkPlace::Index(_),
-                Value::Boolean(_) | Value::Integer(_) | Value::Number(_) | Value::String(_),
-            ) => Ok(Ordering::Less),
-            (WalkPlace::Scalar(_), Value::Integer(right)) if *right >= 1 => Ok(Ordering::Greater),
-            (WalkPlace::Scalar(left), Value::Boolean(right)) => match left {
-                SortKey::Bool(left) => Ok(left.cmp(right)),
-                _ => Ok(left.rank().cmp(&0)),
-            },
-            (WalkPlace::Scalar(left), Value::Integer(right)) => match left {
-                SortKey::Integer(left) => Ok(left.cmp(right)),
-                SortKey::Float(left) => Ok(compare_integer_float(*right, *left).reverse()),
-                _ => Ok(left.rank().cmp(&1)),
-            },
-            (WalkPlace::Scalar(left), Value::Number(right)) => match left {
-                SortKey::Integer(left) => Ok(compare_integer_float(*left, *right)),
-                SortKey::Float(left) => Ok(left.total_cmp(right)),
-                _ => Ok(left.rank().cmp(&1)),
-            },
-            (WalkPlace::Scalar(left), Value::String(right)) => match left {
-                SortKey::Text(left) => Ok(left.as_slice().cmp(&right.as_bytes())),
-                _ => Ok(left.rank().cmp(&2)),
-            },
-            (_, other) => Err(other.type_name()),
-        }
-    }
 }
 
-impl From<SortKey> for WalkPlace {
-    fn from(place: SortKey) -> Self {
+impl<T> From<SortKey<T>> for WalkPlace<T> {
+    fn from(place: SortKey<T>) -> Self {
         match place {
             SortKey::Integer(index) if index >= 1 => WalkPlace::Index(index),
             place => WalkPlace::Scalar(place),
@@ -475,6 +435,19 @@ mod tests {
     use super::{KeyError, SortKey, compare_integer_float, sort_key};
 
     #[test]
+    fn live_walk_borrows_the_lua_string_even_for_long_binary_keys() {
+        let lua = Lua::new();
+        let key = Value::String(lua.create_string(vec![0xff; 65536]).expect("binary key"));
+        let Value::String(original) = &key else {
+            unreachable!()
+        };
+        assert!(matches!(
+            super::WalkPlace::borrowed(&key),
+            Ok(super::WalkPlace::Scalar(SortKey::Text(text))) if std::ptr::eq(original, text)
+        ));
+    }
+
+    #[test]
     fn borrowed_key_order_matches_owned_positions_including_non_utf8_names() {
         let lua = Lua::new();
         let keys = [
@@ -496,6 +469,11 @@ mod tests {
                     super::compare_keys(left, right),
                     super::compare_places(&super::position(left), &super::position(right))
                 );
+                let live = super::WalkPlace::borrowed(left)
+                    .and_then(|a| super::WalkPlace::borrowed(right).map(|b| a.compare(&b)));
+                let owned = super::WalkPlace::of(left)
+                    .and_then(|a| super::WalkPlace::of(right).map(|b| a.compare(&b)));
+                assert_eq!(live, owned);
             }
         }
     }

@@ -246,6 +246,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects
 import Runvil.«crates-engine».«runvil-lua».src.require.Load
 import Runvil.«crates-engine».«runvil-vfs».src.vfs_op.Perform
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.RoundGuard
+import Runvil.«crates-engine».«runvil-lua».src.iteration.Next
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -254,6 +255,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Runvil.LiveNext.least_live_successor, ``Runvil.LiveNext.stops_iff,
+      ``Runvil.LiveNext.order_independent, ``Runvil.LiveNext.complete_walk,
+      ``Runvil.LiveNext.no_position_buffers, ``Runvil.LiveNext.owned_cost,
       ``Markdown.Block.payload_entry, ``Admission.Ordered.append, ``StoreDispatch.refused,
       ``RoundGuard.at_most_one, ``RoundGuard.interrupted, ``RoundGuard.accounting,
       ``RoundGuard.room,
