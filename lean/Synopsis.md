@@ -1,5 +1,7 @@
 # File-by-file synopsis
 
+[LEAN.md](../LEAN.md) records the verified revision, resume commands and CI plan.
+
 Start with the [caller example and check commands](README.md). The Engine
 publishes the API in `runvil-engine`. Proofs cover selected guarantees in
 all seven supporting crates. Each section below follows the corresponding source
