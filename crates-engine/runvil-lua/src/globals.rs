@@ -263,10 +263,8 @@ pub(crate) fn seal_sys(lua: &Lua, sys_live: &LiveSys) -> Result<Table> {
     .map_err(error::make_lua_error)
 }
 
-/// Installs `log`. The closure captures owned strings and an emitter clone,
-/// so it outlives any single chunk.
-pub(crate) fn install_log(lua: &Lua, emitter: &Emitter, section: &str) -> Result<()> {
-    let section = section.to_owned();
+/// Installs `log`. The closure shares the frame label across chunks.
+pub(crate) fn install_log(lua: &Lua, emitter: &Emitter, section: Arc<str>) -> Result<()> {
     let emitter = emitter.clone();
     let log = lua
         .create_function(move |_, arguments: MultiValue| {

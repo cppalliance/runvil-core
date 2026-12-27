@@ -54,7 +54,7 @@ def specialize(folder):
         bind = {local(d): r for d, r in values(b, "Assign") if "Local" in d["kind"]}
         return calls, bind, b
 
-    calls, bind, _ = inspect("new", "eb640fd3c95ca8e6daf2c5b3b4203fc229ece38b51621b76e5c115c8e574e785")
+    calls, bind, _ = inspect("new", "2f9524d257941113455ffcb9292b74ba57d78063d535f1dfd93126a98815a117")
 
     def call(op):
         row, = [(dest, args) for n, dest, args in calls if n == op]
@@ -77,6 +77,10 @@ def specialize(folder):
     rendered, src = call("to_string")
     published, obj = call("into_json")
     _, setup = call("setup_section_vm")
+    label, name_arg = call("from")
+    if (local(name_arg) not in [i for n, i, _ in calls if n == "name"]
+            or frame["section_name"] != label or root(local(setup[7])) != label):
+        raise ValueError("teardown must share the frame name used for VM setup")
     ids = [root(local(a[0])) for n, _, a in calls if n == "deref"]
     if (root(local(src)) != 5 or fields["taskid"] != rendered or 4 not in ids
             or fields["id"] not in [i for n, i, a in calls if n == "deref" and root(local(a)) == 4]

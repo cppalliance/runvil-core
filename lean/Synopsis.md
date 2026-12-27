@@ -69,7 +69,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [prelude.rs](../crates-engine/runvil-lua/src/prelude.rs) | Runs each declared Pack prelude in a restricted environment and checks names for collisions before injecting its globals. Formats only the selected invalid global. |
 | [iteration.rs](../crates-engine/runvil-lua/src/iteration.rs) | Deterministic `next` compares borrowed keys and retains one live candidate. `pairs` keeps a separately sorted snapshot. |
 | [vfs_op.rs](../crates-engine/runvil-vfs/src/vfs_op.rs) | Defines the file requests and results that cross the access boundary. |
-| [require.rs](../crates-engine/runvil-lua/src/require.rs) | Builds the library tables before publishing an active load and arms the Lua guard before returning. |
+| [require.rs](../crates-engine/runvil-lua/src/require.rs) | Shares one frame label across the start and end callbacks. Builds the library tables before publishing an active load and arms the Lua guard before returning. |
 | [__impl_require.lua](../crates-engine/runvil-lua/src/__impl_require.lua) | Caches completed loads by identity, handles cycles and removes incomplete entries through a close guard. |
 | [reports.rs](../crates-engine/runvil-lua/src/tests/require/reports.rs) | Forces memory failures while preparing libraries and checks balanced reports, retry and a later jump. |
 | [stat.rs](../crates-engine/runvil-vfs/src/stat.rs) | Represents file metadata and optional listing descriptions. |
@@ -165,7 +165,9 @@ trusted translation. Tests supply evidence for the examples they run.
 | [test_support.rs](../crates-engine/runvil-lua/src/test_support.rs) | **Fixture.** Preserves the borrowed sys helper by copying into an owned VM input. |
 | [test_vm.rs](../crates-engine/runvil-lua/src/test_vm.rs) | **Fixture.** Supplies an owned copy of the test seed or an empty object. |
 | [section_vm.rs](../crates-engine/runvil-lua/src/tests/section_vm.rs) | **Test.** Invalid var returns the refused VM for teardown after sys moves. |
-| [lua_vm.rs](../crates-engine/runvil-runtime/src/execute/tests/lua_vm.rs) | **Fixture.** Moves its generated sys through runtime setup. |
+| [lua_vm.rs](../crates-engine/runvil-runtime/src/execute/tests/lua_vm.rs) | **Test and fixture.** Moves its generated sys through runtime setup. Counts shared section label handles before and after teardown. |
+| [CallbackLabels.lean](Runvil/crates-engine/runvil-lua/src/vm/CallbackLabels.lean) | **Compiled captures and cost model.** Every prefix of logging and library callback installation holds the frame label without copying its bytes. Assumes Arc sharing and identity conversion. |
+| [extract_callback_labels.py](Runvil/crates-engine/runvil-lua/src/vm/extract_callback_labels.py) | **Adapter.** Follows both VM installers to the log, begin and end captures. Distinguishes a shared handle, a move and a string copy. |
 | [params.rs](../crates-engine/runvil-runtime/src/execute/params.rs) | Documents roster and catalog consistency and collects the caller’s Pack roster once for the run. |
 | [context-tests.rs](../crates-engine/runvil-runtime/src/execute/context-tests.rs) | Checks string buffer identity in chain arguments. Checks that even a Pack neither prompt declares retains one roster identity across linked prompts. |
 | [section_context.rs](../crates-engine/runvil-runtime/src/execute/section_context.rs) | Formats the borrowed task ID once, moves the text into JSON and retains only the entry ID and name for the walk and teardown. Installs the environment, seeds counters and remembers frozen seeding. Forwards the optional deployment name on the first bound tool call without rebuilding section JSON. |

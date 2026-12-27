@@ -30,7 +30,7 @@ def check_sources():
     bodies += re.findall(r"^    pub fn (?:inject_values|teardown)\(.*?^    }", lua, re.M | re.S)
     bodies += re.findall(r"^pub\(crate\) fn install_args.*?^}", args, re.M | re.S)
     if [hashlib.sha256(" ".join(b.split()).encode()).hexdigest() for b in bodies] != [
-        "d8df6955af2028fa58a1a4c3181fa38a0b04bd3d1c58fefb485dc4191e6f3cc8",
+        "8cbdbbc0bfdfd224fb2429a4f367b59c994f42e0391eb427eda704a48c976f47",
         "eff24adc7fc0156bbf6bc101d6b067cb7c7150870b796327a8b8ff358e50281e",
         "6b28f5cae0a03d1c300bc6b830cffb652566e49906bddb75b73264f927d2c0e0",
         "3effd41c6285c5258446e1692af212b011e742c28a2e08a6c3658242a921a9c6",
@@ -69,6 +69,27 @@ def handoff(functions, types, setup, inject):
     args, = [a for p, _, a in calls if p == inject]
     if moved(bind[moved(args[2])]["Use"][0]) != 3:
         raise ValueError("setup must forward its sys argument by move")
+    callback, = [a for p, _, a in calls if p[-1] == "call_once"]
+    captured = bind[moved(callback[0])]["Aggregate"][1]
+    label, = [i for i, field in enumerate(captured) if moved(field) in bind
+              and "Ref" in bind[moved(field)]
+              and list(walk(bind[moved(field)]["Ref"], "Local")) == [8]]
+    installer, = [f["body"] for f in functions if f and path(f) == setup + (None, "call_once")
+                  and isinstance(f["body"], dict) and any(path(functions[c["call"]["func"]["Regular"]
+                  ["kind"]["Fun"]])[-1] == "install_require" for c in walk(f["body"], "Call"))]
+    refs = {d["kind"]["Local"]: r for d, r in walk(installer, "Assign") if "Local" in d["kind"]}
+    handles = set()
+    for c in walk(installer, "Call"):
+        op = path(functions[c["call"]["func"]["Regular"]["kind"]["Fun"]])
+        inputs = c["call"]["args"]
+        if op[-1] == "clone":
+            ref = refs[moved(inputs[0])]["Ref"]
+            if (op != ("alloc", "rcs", "arc", None, "clone") or list(walk(ref, "Local")) != [1]
+                    or list(walk(ref, "Field")) != [[None, label]]):
+                raise ValueError("expected an Arc clone of the captured frame name")
+            handles.add(c["dest"]["kind"]["Local"])
+        if op[-1] in {"install_engine_globals", "install_require"} and moved(inputs[-1]) not in handles:
+            raise ValueError("installer did not receive a shared name")
 
     calls, bind = inspect(inject)
     arc = ("alloc", "rcs", "arc", None)
@@ -208,6 +229,10 @@ def specialize(folder: Path) -> str:
     injection, = graphs[inject]
     catch, install = sorted(graphs[setup + (None, "call_once")], key=len)
     bridge, = graphs[inject + (None, "call")]
+    for route in install:
+        clones = [route[i + 1] for i, n in enumerate(route) if n == "clone"]
+        if clones != [n for n in route if n in {"install_engine_globals", "install_require"}]:
+            raise ValueError("review sharing of the frame name with Lua callbacks")
     args, = graphs[("runvil_lua", "globals", "install_args")]
     if sorted(" ".join(t) for t in args) != [
         "is_object False to_value map_err branch Break from_residual",
@@ -219,12 +244,12 @@ def specialize(folder: Path) -> str:
     refused, teardown = sorted(graphs[inject[:-1] + ("teardown",)], key=lambda g: len(g[0]))
     if (sorted(" ".join(t) for t in wrapper) != [
         "set_prompt_file inject_values map_err branch Break from_residual",
-        "set_prompt_file inject_values map_err branch Continue call_once Err teardown returnErr",
+        "set_prompt_file inject_values map_err branch Continue call_once Err deref teardown returnErr",
         "set_prompt_file inject_values map_err branch Continue call_once Ok returnOk",
     ] or sorted(" ".join(t) for t in injection) != [
         "new new new call Err new new returnErr",
         "new new new call Ok clone returnOk",
-    ] or catch != [("teardown",)] or refused != [("teardown",)]):
+    ] or catch != [("deref", "teardown")] or refused != [("teardown",)]):
         raise ValueError("review VM error handling")
     lifecycle, = teardown
     events = {"LUA_TEARDOWN_STARTED": "started", "drop": "dropVm", "LUA_TEARDOWN_SUCCEEDED": "finished"}
@@ -243,7 +268,10 @@ def specialize(folder: Path) -> str:
         for trace in traces:
             if item is not None and ("None" if item else "Some") in trace:
                 continue
-            route = [c for c in trace if c not in {"globals", "lua", "map_err", "Some", "None"}]
+            skip = {"globals", "lua", "map_err", "Some", "None"}
+            if item is not None:
+                skip.add("clone")
+            route = [c for c in trace if c not in skip]
             calls = []
             while route:
                 op = route.pop(0)

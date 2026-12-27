@@ -79,6 +79,30 @@ struct VmBinds<'a> {
 
 #[track_caller]
 fn set_up_vm(binds: &VmBinds<'_>) -> SectionVm {
+    set_up_named_vm(binds, &Arc::from(binds.section))
+}
+
+#[test]
+fn log_and_library_callbacks_share_the_frame_label_until_teardown() {
+    let name: Arc<str> = Arc::from("Draft");
+    let vm = set_up_named_vm(
+        &VmBinds {
+            section: &name,
+            tools: &ToolSet::default(),
+            models: &ModelBindings::default(),
+            var: None,
+            item: None,
+        },
+        &name,
+    );
+    // The frame, log, begin_load and end_load each own a handle.
+    assert_eq!(Arc::strong_count(&name), 4);
+    vm.teardown(&null_emitter(), &name);
+    assert_eq!(Arc::strong_count(&name), 1);
+}
+
+#[track_caller]
+fn set_up_named_vm(binds: &VmBinds<'_>, name: &Arc<str>) -> SectionVm {
     let emitter = null_emitter();
     let vm = SectionVm::new_for_section(
         &GuardNonce::from_seed(&TEST_SEED),
@@ -116,7 +140,7 @@ fn set_up_vm(binds: &VmBinds<'_>) -> SectionVm {
         binds.item,
         &selection,
         &emitter,
-        binds.section,
+        name,
         TEST_FILE,
         24,
         &[],

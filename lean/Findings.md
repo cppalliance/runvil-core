@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — three Lua callbacks kept separate copies of the frame label
+
+The [log](../crates-engine/runvil-lua/src/globals.rs) and two [library](../crates-engine/runvil-lua/src/require.rs) callbacks copied the same name for each section. The frame now shares one immutable string with all three. A runtime test observed one handle before the fix, four after installation and one after teardown. [CallbackLabels](Runvil/crates-engine/runvil-lua/src/vm/CallbackLabels.lean) checks every setup prefix. A private copy in the first library callback breaks the proof. This excludes the scheduler's last label, JSON and emitted records.
+
 ## Fixed — VM injection cloned the entire section metadata object
 
 [VM injection](../crates-engine/runvil-lua/src/vm.rs) copied the freshly built JSON into the live cell before checking arguments. Its caller discarded the original. Production setup now transfers ownership, including on error. The entry-ID pointer regression failed before the fix and passes now. [SetupVm](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SetupVm.lean) counts two Arc owners and zero JSON bytes copied during handoff. Adding a deep copy to the projection breaks the proof. Installer internals and borrowed test fixtures are outside that bound.

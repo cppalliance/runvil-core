@@ -136,7 +136,7 @@ pub(crate) fn install<R, L, E, P>(
     loader: L,
     render: P,
     emitter: &Emitter,
-    section: &str,
+    section: Arc<str>,
     depth: &Arc<AtomicU32>,
     sys_live: &crate::globals::LiveSys,
     programs: &Arc<Mutex<Vec<LuaProgram>>>,
@@ -168,7 +168,7 @@ where
     let begin_depth = Arc::clone(depth);
     let begin_programs = Arc::clone(programs);
     let begin_emitter = emitter.clone();
-    let begin_section = section.to_owned();
+    let begin_section = Arc::clone(&section);
     let begin_load = lua
         .create_function(move |lua, (identity, entry): (String, Table)| {
             let key = LibraryKey::new(identity);
@@ -203,7 +203,7 @@ where
     let end_loading = Arc::clone(&loading);
     let end_depth = Arc::clone(depth);
     let end_emitter = emitter.clone();
-    let end_section = section.to_owned();
+    let end_section = section;
     let end_load = lua
         .create_function(move |_, finished: bool| {
             let Some(path) = lock(&end_loading, "library-load state")?.pop() else {

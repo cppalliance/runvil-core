@@ -398,8 +398,12 @@ impl SectionVm {
     ///
     /// # Errors
     /// Returns a `LuaRuntime` failure if the globals cannot be installed.
-    pub fn install_engine_globals(&self, emitter: &Emitter, section: &str) -> Result<()> {
-        install_log(&self.lua, emitter, section)?;
+    pub fn install_engine_globals(
+        &self,
+        emitter: &Emitter,
+        section: impl Into<Arc<str>>,
+    ) -> Result<()> {
+        install_log(&self.lua, emitter, section.into())?;
         crate::json::install(&self.lua)?;
         crate::markdown::install(&self.lua)
     }
@@ -479,7 +483,7 @@ impl SectionVm {
         loader: L,
         render: P,
         emitter: &Emitter,
-        section: &str,
+        section: impl Into<Arc<str>>,
     ) -> Result<()>
     where
         R: Fn(String) -> std::result::Result<(LibraryKey, String), E> + Send + Sync + 'static,
@@ -496,7 +500,7 @@ impl SectionVm {
             loader,
             render,
             emitter,
-            section,
+            section.into(),
             &self.library_load_depth,
             &self.state.sys_live,
             &self.library_programs,

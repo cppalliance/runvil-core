@@ -227,7 +227,7 @@ pub(super) struct SectionContext {
     completed: bool,
     /// The scheduler borrows the entry ID, and teardown reports the section name.
     section_id: String,
-    section_name: String,
+    section_name: Arc<str>,
     /// A spawned task chain's `item` seed (a fanout arm's collection member)
     /// for `{{ item }}` substitution across the chain's sections; `None` on
     /// every other chain. Shared across every section entry and lazy `prose`
@@ -322,6 +322,7 @@ impl SectionContext {
             section_path::read_section(&path, &prompt_for_read, &pos_for_read, from.as_ref())
         };
         let sys_json = sys.into_json();
+        let section_name = Arc::from(section.name());
         let vm = setup_section_vm(
             vm,
             ctx.args(),
@@ -330,7 +331,7 @@ impl SectionContext {
             item.as_deref(),
             selection,
             ctx.emitter(),
-            section.name(),
+            &section_name,
             ctx.prompt().file(),
             ctx.max_tool_iterations(),
             ctx.preludes(),
@@ -345,7 +346,7 @@ impl SectionContext {
             vm: Some(vm),
             completed: false,
             section_id,
-            section_name: section.name().to_owned(),
+            section_name,
             item,
             counts: None,
             frozen_seeded: false,
@@ -532,7 +533,7 @@ pub(crate) fn setup_section_vm<R, K, L, P>(
     item: Option<&serde_json::Value>,
     selection: &Arc<Mutex<Option<ModelBinding>>>,
     emitter: &Emitter,
-    section_name: &str,
+    section_name: &Arc<str>,
     file: &str,
     max_tool_iterations: usize,
     preludes: &[Prelude],
@@ -556,14 +557,14 @@ where
         .inject_values(args, sys, var, selection)
         .map_err(|failure| failure.teardown(emitter, section_name))?;
     let installed: Result<()> = (|| {
-        vm.install_engine_globals(emitter, section_name)?;
+        vm.install_engine_globals(emitter, Arc::clone(section_name))?;
         if let Some(item) = item {
             vm.install_item(item)?;
         }
         vm.install_control_globals(read)?;
         vm.install_coro_shims(max_tool_iterations)?;
         install_preludes(vm.lua(), preludes)?;
-        vm.install_require(resolve, load, render, emitter, section_name)?;
+        vm.install_require(resolve, load, render, emitter, Arc::clone(section_name))?;
         #[cfg(test)]
         if raw_shims {
             runvil_lua::test_support::install_model_tool_call_shim(vm.lua())?;
