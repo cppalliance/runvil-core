@@ -350,6 +350,7 @@ import Runvil.«crates-engine».«runvil-markdown».src.selector.AtLines
 import Runvil.«crates-engine».«runvil-lua».src.json.JsonPublication
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Growth
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Reservations
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.FreshPaths
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -358,6 +359,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Reservations.FreshPaths.invariant, ``Reservations.FreshPaths.unique,
+      ``Reservations.FreshPaths.spawn, ``Reservations.FreshPaths.initial,
+      ``Reservations.FreshPaths.installed,
       ``Reservations.child_full, ``Reservations.entry_full, ``Reservations.child,
       ``Reservations.entry,
       ``Admission.Growth.invariant, ``Admission.Growth.members,
