@@ -101,6 +101,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.Path
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Record
 import Runvil.«crates-engine».«runvil-prompt».src.args.Traversal
 import Runvil.«crates-engine».«runvil-runtime».src.execute.context.Roster
+import Runvil.«crates-engine».«runvil-engine-types».src.packs.Prelude
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -109,6 +110,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``EngineTypes.Prelude.owned_input, ``EngineTypes.Prelude.clone_shares,
+      ``EngineTypes.Prelude.install_order, ``EngineTypes.Prelude.installed_iff,
+      ``EngineTypes.Prelude.prompt_budget,
       ``Roster.shared, ``Roster.absent,
       ``Capacity.handoff,
       ``Traversal.first_issue, ``Traversal.all_valid, ``Traversal.stop_at_first,

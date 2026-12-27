@@ -121,21 +121,24 @@ impl serde::de::Visitor<'_> for PackRefVisitor {
 /// `local pack = ...` lets it call `tools.call(pack .. "/ask")` without
 /// spelling the id out.
 pub struct Prelude {
-    /// The Pack that contributed the prelude.
-    pack: PackId,
-    /// The Lua source, compiled from text in every section VM that
-    /// installs it; empty when the Pack contributes only a native prelude.
-    source: String,
+    /// Every prompt declaring the Pack shares its id and Lua source.
+    code: Arc<PreludeCode>,
     /// Optional Engine-internal native prelude opener (`runvil_lua::NativePrelude`),
     /// erased so `runvil-engine-types` depends on no Lua crate.
     native: Option<AssertUnwindSafe<Arc<dyn Any + Send + Sync>>>,
 }
 
+#[derive(PartialEq, Eq)]
+struct PreludeCode {
+    pack: PackId,
+    /// Compiled from text in each section VM. Empty for native-only Packs.
+    source: String,
+}
+
 impl Clone for Prelude {
     fn clone(&self) -> Self {
         Prelude {
-            pack: self.pack.clone(),
-            source: self.source.clone(),
+            code: Arc::clone(&self.code),
             native: self
                 .native
                 .as_ref()
@@ -147,8 +150,8 @@ impl Clone for Prelude {
 impl fmt::Debug for Prelude {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Prelude")
-            .field("pack", &self.pack)
-            .field("source", &self.source)
+            .field("pack", &self.code.pack)
+            .field("source", &self.code.source)
             .field("native", &self.native.is_some())
             .finish()
     }
@@ -156,8 +159,7 @@ impl fmt::Debug for Prelude {
 
 impl PartialEq for Prelude {
     fn eq(&self, other: &Self) -> bool {
-        self.pack == other.pack
-            && self.source == other.source
+        self.code == other.code
             && match (&self.native, &other.native) {
                 (None, None) => true,
                 (Some(AssertUnwindSafe(a)), Some(AssertUnwindSafe(b))) => Arc::ptr_eq(a, b),
@@ -173,8 +175,10 @@ impl Prelude {
     #[must_use]
     pub fn new(pack: PackId, source: impl Into<String>) -> Prelude {
         Prelude {
-            pack,
-            source: source.into(),
+            code: Arc::new(PreludeCode {
+                pack,
+                source: source.into(),
+            }),
             native: None,
         }
     }
@@ -182,13 +186,13 @@ impl Prelude {
     /// Returns the id of the Pack that contributed this prelude.
     #[must_use]
     pub fn pack(&self) -> &PackId {
-        &self.pack
+        &self.code.pack
     }
 
     /// Returns the prelude's Lua source.
     #[must_use]
     pub fn source(&self) -> &str {
-        &self.source
+        &self.code.source
     }
 }
 
@@ -218,9 +222,39 @@ pub mod detail {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use runvil_types::{PackId, ToolId};
 
-    use super::{PackRef, RESERVED_PACK_IDS, is_reserved};
+    use super::{PackRef, Prelude, RESERVED_PACK_IDS, detail, is_reserved};
+
+    #[test]
+    fn prompt_copies_share_the_original_prelude_buffers() {
+        let pack = PackId::parse("web").unwrap();
+        let source = String::from("helper = {}");
+        let id_ptr = pack.as_str().as_ptr();
+        let source_ptr = source.as_ptr();
+        let prelude = Prelude::new(pack, source);
+        let copies = vec![prelude.clone(); 32];
+        for copy in &copies {
+            assert_eq!(copy.pack().as_str().as_ptr(), id_ptr);
+            assert_eq!(copy.source().as_ptr(), source_ptr);
+            assert_eq!(copy, &prelude);
+        }
+    }
+
+    #[test]
+    fn native_attachment_is_local_and_equality_uses_opener_identity() {
+        let web = || Prelude::new(PackId::parse("web").unwrap(), "");
+        let original = web();
+        assert_eq!(original, web());
+        let opener = Arc::new(42_u8);
+        let native = detail::with_native(original.clone(), opener.clone());
+        assert!(detail::native(&original).is_none());
+        assert_eq!(native, detail::with_native(web(), opener));
+        assert_ne!(native, detail::with_native(web(), Arc::new(42_u8)));
+        assert_eq!(native, native.clone());
+    }
 
     #[test]
     fn pack_references_accept_only_a_bare_id_or_vendor_and_id() {

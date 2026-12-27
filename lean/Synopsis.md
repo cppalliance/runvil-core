@@ -57,7 +57,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Also defers the origin copy until view acquisition succeeds. |
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. Candidate discovery and the clock test are inputs. |
-| [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs and their membership check. |
+| [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs. Shares prelude code and tests source and ID identity, equality and native attachments. |
 | [ids.rs](../crates/runvil-types/src/tool/definition/ids.rs) | Supplies Pack ID validation, including the byte alphabet and single-segment requirement. |
 | [registry.rs](../crates-engine/runvil-plugin/src/registry.rs) | Registers Packs and reserves their IDs even if setup fails. The proof covers insertion and conflict handling. |
 | [walk_budget.rs](../crates-engine/runvil-lua/src/walk_budget.rs) | Limits node count and bytes during conversion of Lua values. The proof covers the supplied charges. |
@@ -109,6 +109,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [library_alloc.rs](Runvil/crates-engine/runvil-engine-types/src/emitter/library_alloc.rs) | **Standalone Rust regression.** Counts path-sized allocator requests in a debug build. Checks the accepted, first refused and closed cases. |
 | [Record.lean](Runvil/crates-engine/runvil-engine-types/src/emitter/Record.lean) | **Extracted.** Proves exactly when a publisher runs, which key reaches the scheduler, and that the terminal failure enters the queue before explicit release and cancellation. Closed sinks do no publisher work. |
 | [extract_record.py](Runvil/crates-engine/runvil-engine-types/src/emitter/extract_record.py) | **Adapter.** Uses the actual grant, identity callback and explicit drop. Observes actions under normal mutex and callback semantics. Implicit drops and the implementation of cancellation are outside the trace. |
+| [Prelude.lean](Runvil/crates-engine/runvil-engine-types/src/packs/Prelude.lean) | **Compiled projection and model.** Construction moves owned input to one code block. Every selected prelude retains it, preserving declaration and input order without copying Pack ID or Lua bytes. |
+| [extract_prelude.py](Runvil/crates-engine/runvil-engine-types/src/packs/extract_prelude.py) | **Adapter.** Checks the compiled constructor, getters and clone. Source-checks the modeled selection loop. Assumes Arc semantics. Excludes borrowed conversions, collection storage and Lua compilation. |
 | [Limit.lean](Runvil/crates-engine/runvil-engine-types/src/emitter/Limit.lean) | **Extracted with a model link.** Proves `Stamps::grant` implements the exact limit for all finite task orders. The complete trace has unique keys, one root failure at exhaustion and no subsequent output, including attempts from other tasks. |
 | [extract_emitter.py](Runvil/crates-engine/runvil-engine-types/src/extract_emitter.py) | **Adapter.** Extracts `Stamps::grant`, `next_provenance`, the provenance constructor and task path clones, with standard map operations and saturating addition. |
 

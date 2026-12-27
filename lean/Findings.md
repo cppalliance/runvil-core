@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — Pack prelude text copied into every declaring prompt
+
+[Prelude](../crates-engine/runvil-engine-types/src/packs.rs) now keeps the
+Pack ID and Lua text together in one shared allocation. A Windows x64 debug
+probe with 32 clones of 1 MiB and a three-byte ID went from 64 allocations to
+zero during cloning. Creation added one 56-byte allocation in this build
+and retains the original string capacity. [Lean](Runvil/crates-engine/runvil-engine-types/src/packs/Prelude.lean)
+tracks ordering and copied payload, excluding Lua compilation.
+
 ## Fixed — Pack roster cloned for every linked prompt
 
 [Startup](../crates-engine/runvil-runtime/src/execute/context.rs) duplicated
