@@ -205,4 +205,101 @@ theorem no_duplicate_stamps (b : EventBuffer Event) (ts : List TaskId) :
   rw [implements_limit]
   exact unique_keys b ts
 
+/-- Run the extracted grant on every request, including cleanup attempts
+    after closure. Only the proof keeps a log of the copied paths. -/
+def copies (s : Stamps Event) : List TaskId → List TaskId → List TaskId
+  | [], prior => prior
+  | t :: ts, prior =>
+    let ((_, next), log) := s.grantWork t [0] prior
+    copies next ts log
+
+private def records (i : TaskId) : Grant → Prop
+  | .Closed => False
+  | .Issued p | .Limit p => p.task = i
+
+private theorem registered {s u : Stamps Event} {t : TaskId} {d : Grant}
+    (call : s.grant t [0] = (d, u)) (i : TaskId) :
+    i ∈ u.buffer.seqs ↔ i ∈ s.buffer.seqs ∨ records i d := by
+  cases s with
+  | mk b closed =>
+    cases closed
+    · simp only [Stamps.grant, bind, pure, Bool.false_eq_true, ↓reduceIte, allocation] at call
+      split at call
+      · rename_i full
+        have seen : t ∈ b.seqs := by
+          rw [Std.HashMap.mem_iff_isSome_getElem?]
+          unfold counter at full
+          cases h : b.seqs[t]? with
+          | none => rw [h] at full; contradiction
+          | some => rfl
+        cases call
+        simp [records, Std.HashMap.mem_insert]
+        grind
+      · cases call
+        simp [records, Std.HashMap.mem_insert, or_comm]
+    · cases call
+      simp [records]
+
+private theorem count_step (b c : EventBuffer Event) (log rest : List TaskId)
+    (p : Provenance) (i : TaskId) (mem : i ∈ c.seqs ↔ i ∈ b.seqs ∨ p.task = i) :
+    (log ++ ((if b.seqs[p.task]?.isSome then [] else [p.task]) ++ [p.task])).count i +
+      rest.count i + (if i ∈ c.seqs ∨ i ∉ rest then 0 else 1) =
+    log.count i + (p.task :: rest).count i +
+      (if i ∈ b.seqs ∨ i ∉ p.task :: rest then 0 else 1) := by
+  by_cases eq : p.task = i
+  · subst i
+    by_cases seen : p.task ∈ b.seqs <;>
+      simp [List.count_append, mem, seen] <;> omega
+  · split <;> simp [List.count_append, mem, eq, Ne.symm eq]
+
+/-- In any interleaving, each published key costs one copy of its own
+    path. A task absent from the initial map costs one extra copy exactly
+    when its first key appears, even for a terminal root stamp. -/
+theorem path_copies (s : Stamps Event) (ts prior : List TaskId) (i : TaskId) :
+    let output := (emitted s ts).keys.map Provenance.task
+    (copies s ts prior).count i = prior.count i + output.count i +
+      (if i ∈ s.buffer.seqs ∨ i ∉ output then 0 else 1) := by
+  induction ts generalizing s prior with
+  | nil => simp [copies, emitted]
+  | cons t ts ih =>
+    rw [copies, grant_work, emitted]
+    cases call : s.grant t [0] with
+    | mk d u =>
+      dsimp only
+      rw [ih]
+      have mem := registered call i
+      cases d with
+      | Closed => simp [charge, records, mem]
+      | Issued p => exact count_step s.buffer u.buffer prior _ p i mem
+      | Limit p => exact count_step s.buffer u.buffer prior _ p i mem
+
+private theorem once (ids : List TaskId) (i : TaskId) :
+    ids.eraseDups.count i = if i ∈ ids then 1 else 0 := by
+  cases ids with
+  | nil => simp
+  | cons a rest =>
+    rw [List.eraseDups_cons, List.count_cons, once]
+    by_cases eq : a = i
+    · subst a; simp
+    · simp [eq, Ne.symm eq]
+termination_by ids.length
+decreasing_by exact Nat.lt_succ_of_le (List.length_filter_le ..)
+
+/-- Path components copied for stamps and counter keys, excluding map
+    overhead. Only distinct, previously unregistered paths pay twice on
+    first use. The proof log itself does not exist at runtime. -/
+theorem copied_words (s : Stamps Event) (ts : List TaskId) :
+    let output := (emitted s ts).keys.map Provenance.task
+    let newKeys := (output.filter (fun i => !(s.buffer.seqs.contains i))).eraseDups
+    ((copies s ts []).map List.length).sum =
+      (output.map List.length).sum + (newKeys.map List.length).sum := by
+  intro output newKeys
+  have perm : (copies s ts []).Perm (output ++ newKeys) := by
+    apply List.perm_iff_count.mpr
+    intro i
+    rw [path_copies, List.count_append, once]
+    by_cases seen : i ∈ s.buffer.seqs <;> by_cases present : i ∈ output <;>
+      simp [seen, present, ← show output = (emitted s ts).keys.map Provenance.task from rfl]
+  rw [(perm.map List.length).sum_nat, List.map_append, List.sum_append]
+
 end Runvil.Emitter.Limit
