@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [perform.rs](../crates-engine/runvil-vfs/src/handle/tests/perform.rs) | Checks full-file buffer identity, Unicode, CRLF, short excerpt retention and the distinction between bounded and unbounded reads. |
 | [error.rs](../crates-engine/runvil-lua/src/error.rs) | Constructs Lua diagnostics and normalizes address text and internal positions, preserving runtime labels and author text. |
 | [error-tests.rs](../crates-engine/runvil-lua/src/error-tests.rs) | Checks rendered buffer identity after removing a position and late address replacement following a long Unicode prefix. |
 | [record.rs](../crates-engine/runvil-lua/src/protocol/record.rs) | Checks individual message fields and enforces normalized payload budgets before dispatch. |
@@ -155,7 +156,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Splits borrowed input on either separator. Tests check mixed separators, Unicode and exact diagnostics on traversal. |
 | [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure, paths through nested mounts and a single release. |
 | [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes paths to the longest serving mount and translates path prefixes at the backend boundary. |
-| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Defers the view origin copy until success and converts relative glob results and store error paths in place. |
+| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Defers the view origin copy until success and converts relative glob results and store error paths in place. Reuses the file buffer for full plain line selections. |
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. The glob and subtree proofs supply candidate discovery under a fixed clock snapshot. |
 | [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs. Shares prelude code and tests source and ID identity, equality and native attachments. |
@@ -638,6 +639,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [PlainLines.lean](Runvil/crates-engine/runvil-vfs/src/handle/PlainLines.lean) | **Projection.** A bounded plain read spanning the entire file reuses the input buffer and removes only the final line ending. Partial selections copy just the trimmed excerpt. |
+| [extract_plain_lines.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_plain_lines.py) | **Adapter.** Checks the Charon helper and integration with the plain branch. Assumes valid UTF-8 range boundaries and standard truncate and to_owned operations. Excludes the range scan and numbered output. |
 | [MountedError.lean](Runvil/crates-engine/runvil-vfs/src/router/MountedError.lean) | **Composition.** For operation errors, the path named by the backend acquires each mount prefix exactly once. If the backend blamed the stripped canonical request, the caller sees the original request. Both cache paths keep the session and the error tag. |
 | [extract_mounted_error.py](Runvil/crates-engine/runvil-vfs/src/router/extract_mounted_error.py) | **Adapter.** Checks the map_err site, selected prefix and in-place root replacement or insertion in Charon. Assumes backend paths use the mounted namespace. Leaves explanations and acquisition and close errors unchanged. |
 | [RelativeError.lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeError.lean) | **Projection.** Across all VFS errors, removing one root slash preserves the error kind and its other fields, reuses the path buffer and rewrites only the six designated detail or reason fields. Already-relative paths require no changes. |

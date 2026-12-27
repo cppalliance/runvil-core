@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — a bounded read of every line duplicated the file
+
+[Line selection](../crates-engine/runvil-vfs/src/handle.rs) copied a trimmed slice even when it owned the entire selected file. A bounded plain read spanning the file now truncates in place. A partial read still owns only the excerpt. The [regression](../crates-engine/runvil-vfs/src/handle/tests/perform.rs) checks buffer identity and CRLF. [Lean](Runvil/crates-engine/runvil-vfs/src/handle/PlainLines.lean) checks the selected text and explicit payload copies given valid range boundaries.
+
 ## Fixed — unchanged Lua failures copied all their text before returning it
 
 [Address normalization](../crates-engine/runvil-lua/src/error.rs) built an output even when returning the original. Runtime labels could trigger another copy. The same borrowed iterator now sizes the result first and writes only on a change. [Lean](Runvil/crates-engine/runvil-lua/src/error/Rendering.lean) rejects both an unchanged-path allocation and omitting the label from the reservation. With 1 MB of unchanged text the isolated release scan requested zero bytes, down from 1 MB. With 50,000 address-bearing parts it requested 1,550,004 bytes once, down from 4,194,280 over 18 allocations. Changed text is scanned twice.

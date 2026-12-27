@@ -239,6 +239,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.HostPro
 import Runvil.«crates-engine».«runvil-lua».src.protocol.record.Validation
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Discard
 import Runvil.«crates-engine».«runvil-lua».src.error.Rendering
+import Runvil.«crates-engine».«runvil-vfs».src.handle.PlainLines
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -247,6 +248,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Vfs.PlainLines.full, ``Vfs.PlainLines.partial_range, ``Vfs.PlainLines.selection,
+      ``Vfs.PlainLines.crlf,
       ``ErrorRendering.windows, ``ErrorRendering.unix, ``ErrorRendering.hidden,
       ``ErrorRendering.unchanged, ``ErrorRendering.exact_size,
       ``Discard.pinned, ``Discard.equivalent, ``Discard.changed_iff, ``Discard.rewrite,

@@ -907,6 +907,18 @@ fn strip_line_ending(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+/// Keep the input allocation for a full selection. A short excerpt
+/// should not keep the whole file alive.
+fn plain_lines(mut contents: String, start_byte: usize, end_byte: usize) -> String {
+    let text = strip_line_ending(&contents[start_byte..end_byte]);
+    if start_byte == 0 && end_byte == contents.len() {
+        contents.truncate(text.len());
+        contents
+    } else {
+        text.to_owned()
+    }
+}
+
 const START_REQUIRED: &str = "start is required when end is given";
 const START_TOO_LOW: &str = "start must be at least 1";
 const END_BEFORE_START: &str = "end must not be before start";
@@ -971,10 +983,10 @@ fn read_lines(
             reason: END_BEFORE_START,
         });
     }
-    let slice = &contents[start_byte..end_byte];
     match numbers {
-        LineNumbers::Omitted => Ok(strip_line_ending(slice).to_owned()),
+        LineNumbers::Omitted => Ok(plain_lines(contents, start_byte, end_byte)),
         LineNumbers::Prefixed => {
+            let slice = &contents[start_byte..end_byte];
             if slice.is_empty() {
                 return Ok(String::new());
             }

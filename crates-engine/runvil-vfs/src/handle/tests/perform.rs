@@ -204,6 +204,51 @@ fn remove_takes_a_directory_that_holds_entries_only_on_request() -> Result<(), V
 }
 
 #[test]
+fn plain_lines_reuse_the_buffer_only_for_the_whole_file() {
+    use super::super::plain_lines;
+
+    for (raw, expected) in [
+        ("文\r\nç\r\n", "文\r\nç"),
+        ("文\n\n", "文\n"),
+        ("文\r", "文\r"),
+        ("\n", ""),
+        ("text", "text"),
+    ] {
+        let file = raw.to_owned();
+        let buffer = file.as_ptr();
+        let result = plain_lines(file, 0, raw.len());
+        assert_eq!(result, expected);
+        assert_eq!(result.as_ptr(), buffer);
+    }
+
+    let middle = "more text\n".repeat(1024);
+    let raw = format!("文\n{middle}ç\r\n");
+    for (start, end, expected) in [
+        (0, "文\n".len(), "文"),
+        (raw.len() - "ç\r\n".len(), raw.len(), "ç"),
+    ] {
+        let file = raw.clone();
+        let buffer = file.as_ptr();
+        let result = plain_lines(file, start, end);
+        assert_eq!(result, expected);
+        assert_ne!(result.as_ptr(), buffer);
+        assert!(result.capacity() < raw.len());
+    }
+}
+
+#[test]
+fn plain_reads_covering_all_lines_strip_only_the_last_ending() -> Result<(), VfsError> {
+    let access = access(&VfsRef::default())?;
+    let raw = "文\r\nç\r\n";
+    access.write(FILE, raw.as_bytes())?;
+    for end in [None, Some(2), Some(i64::MAX)] {
+        assert_eq!(text_of(&access, &read(FILE, Some(1), end))?, "文\r\nç");
+    }
+    assert_eq!(text_of(&access, &read(FILE, None, None))?, raw);
+    Ok(())
+}
+
+#[test]
 fn a_read_takes_a_one_based_inclusive_range_of_lines() -> Result<(), VfsError> {
     let access = access(&VfsRef::default())?;
     access.write("/f.txt", b"a\nb\nc\nd\n")?;
