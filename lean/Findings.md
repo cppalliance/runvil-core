@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — fanout allocated a diagnostic label for each accepted key
+
+[Key classification](../crates-engine/runvil-lua/src/order.rs) formatted every scalar and duplicated text before member validation. The borrowed label now renders only on refusal. A Rust allocation probe using the actual classifiers measured 32,768 → 16,384 requested bytes for a 16 KiB string and zero after the change for the tested numeric and boolean keys. The address regression failed before the fix. [FanoutKey](Runvil/crates-engine/runvil-lua/src/collection/FanoutKey.lean) checks key precedence, exact index selection and the byte bound before least-error selection.
+
 ## Fixed — stalled runs copied all waiting task paths
 
 [ChainArena](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) cloned every waiting chain’s numeric task path before sorting it, even for duplicates. The arena lives through error construction. The list now holds one reference per waiting chain. The regression failed the address check before the fix. [InboxWaiters](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/InboxWaiters.lean) checks the resulting order, membership, bounds and stall branch.

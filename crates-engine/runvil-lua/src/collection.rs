@@ -100,11 +100,10 @@ pub(crate) fn collection_members(lua: &Lua, collection: &Value) -> Result<Table>
 /// The place of `key` among the keyed members of a collection, when the
 /// key and its `member` can be an arm's item.
 ///
-/// The shared classifier yields each scalar key's sort position and its
-/// diagnostic label; the failure is mapped to fanout's own message here, so
-/// a non-scalar key is rejected before any later code path.
+/// Validate the key first. A bad member needs a label, while a valid one
+/// needs an owned position for sorting. Only build the one we use.
 fn keyed_member(key: &Value, member: &Value) -> Result<WalkPlace> {
-    let (position, key_label) = sort_key(key).map_err(|error| match error {
+    let position = sort_key(key).map_err(|error| match error {
         KeyError::NotFinite => {
             make_lua_runtime_error("fanout collection key is not a finite number".to_owned())
         }
@@ -113,8 +112,8 @@ fn keyed_member(key: &Value, member: &Value) -> Result<WalkPlace> {
             "fanout collection key must be a string, number, or boolean, got {type_name}"
         )),
     })?;
-    check_member(member, &key_label)?;
-    Ok(WalkPlace::from(position))
+    check_member(member, &position)?;
+    Ok(WalkPlace::from(position.into_owned()))
 }
 
 /// Rejects a member that cannot cross into an arm.

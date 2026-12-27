@@ -77,7 +77,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [files-and-the-vfs.md](../decisions/files-and-the-vfs.md) | Records mounted error attribution and the concurrency boundary of a real backend. |
 | [store.rs](../crates-engine/runvil-vfs/src/handle/tests/store.rs) | Checks allocation identity, path spelling and detail replacement for errors returned by store operations. |
 | [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Selects mutable path fields and defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
-| [order.rs](../crates-engine/runvil-lua/src/order.rs) | Orders borrowed keys with an indirect stable merge and cycle moves. Tests ties and prefixes against stable sorting. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
+| [order.rs](../crates-engine/runvil-lua/src/order.rs) | Borrows fanout key text through validation. Orders borrowed keys with an indirect stable merge and cycle moves. Tests ties and prefixes against stable sorting. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
 | [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model and obtains mutable `sys` access only when an existing model field changes. An outstanding snapshot then requires copy-on-write. |
 | [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
 | [detail.rs](../crates-engine/runvil-vfs/src/detail.rs) | Captures a reply epoch and joins that snapshot into an owner without importing later work. |
@@ -137,7 +137,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Appends escaped steps directly to an existing path, including separators and ambiguous index-like suffixes. Tests Unicode, out-of-range endings and decoded title buffer reuse. |
 | [observe.rs](../crates-engine/runvil-vfs/src/observe.rs) | Exposes borrowed paths, operations and origins for observer callbacks. |
 | [sink.rs](../crates-engine/runvil-vfs/src/handle/tests/sink.rs) | Exercises VFS observer ordering and omission. |
-| [collection.rs](../crates-engine/runvil-lua/src/collection.rs) | Renders an item into an existing buffer or into an owned string. |
+| [collection.rs](../crates-engine/runvil-lua/src/collection.rs) | Validates fanout members before storing their sort positions. Renders an item into an existing buffer or into an owned string. |
 | [lib.rs](../crates-engine/runvil-lua/src/lib.rs) | Exports the item writer to the runtime. |
 | [subst.rs](../crates-engine/runvil-runtime/src/subst.rs) | Scans prose, resolves each path and writes its value into the output. |
 | [subst-tests.rs](../crates-engine/runvil-runtime/src/subst-tests.rs) | Checks replacement spelling, seeded null and unchanged buffer contents on refusal. |
@@ -555,6 +555,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [FanoutKey.lean](Runvil/crates-engine/runvil-lua/src/collection/FanoutKey.lean) | **Compiled projection.** Key errors precede member errors and positive integers keep their exact index. Across keyed checks, labels render only for bad members and copied bytes equal retained text positions. |
+| [extract_fanout_key.py](Runvil/crates-engine/runvil-lua/src/collection/extract_fanout_key.py) | **Adapter.** Checks Charon control flow, tags, borrowing, formatting and conversion to an owned position. Assumes finite and UTF-8 predicates, Lua tags and standard formatting. Excludes least-refusal selection, error message storage and the Lua pair table. |
 | [StringWriter.lean](Runvil/crates-engine/runvil-lua/src/json/StringWriter.lean) | **Compiled projection and composition.** Checks all escape widths, fragment flushes and quotes. Each strict or lossy debug string record contributes one LF and no CR. Successful output fits six times the byte debit plus three times the node debit. |
 | [extract_string_writer.py](Runvil/crates-engine/runvil-lua/src/json/extract_string_writer.py) | **Adapter.** Reads the compiled serde_json escape table, hex digits, quote and escape writes and dispatch. Assumes standard UTF-8 slicing, trait semantics, successful writes and the lossy decode contract. Excludes other JSON values, buffer capacity and Lua publication. |
 | [Wire.lean](Runvil/crates-engine/runvil-lua/src/json/Wire.lean) | **Model and composition.** A quoted string uses at most six bytes per charged source byte plus two quotes, including lossy debug decoding. String rows add one newline each on the extracted streaming path. The strict container model bounds payload by six times charged bytes plus 28 per visited value, assuming compact punctuation, matching tree charges and numeric tokens up to 24 bytes. Excludes allocation capacity. |

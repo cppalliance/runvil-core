@@ -17,7 +17,8 @@ def name(f):
     return [s["Ident"][0] for s in f["item_meta"]["name"] if "Ident" in s]
 
 
-def project(crate):
+def project(crate, modules=("json", "order")):
+    prefixes = [["runvil_lua", module] for module in modules]
     functions = crate["fun_decls"]
     tags = {}
 
@@ -91,7 +92,7 @@ def project(crate):
         return ops
 
     return [(tuple(name(f)[2:]), walk(f["body"]["Structured"]["body"])) for f in functions
-            if f and name(f)[:2] in (["runvil_lua", "json"], ["runvil_lua", "order"])
+            if f and name(f)[:2] in prefixes
             and "Structured" in f["body"]]
 
 

@@ -16,8 +16,9 @@
 //! before the keys.
 
 use std::cmp::Ordering;
+use std::fmt;
 
-use mlua::{Table, Value};
+use mlua::{BorrowedStr, Table, Value};
 
 /// A hash key's sort position: booleans first (`false` before `true`), then
 /// numbers by value, then strings bytewise. The ranks keep mixed-type keys
@@ -142,29 +143,44 @@ pub(crate) enum KeyError {
     Unsortable(&'static str),
 }
 
-/// Classifies a Lua value as a sortable hash key: its sort position plus the
-/// label naming it (a string's text, any other scalar's rendering).
+impl fmt::Display for SortKey<BorrowedStr> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(s) => f.write_str(s),
+            Self::Integer(i) => i.fmt(f),
+            Self::Float(n) => n.fmt(f),
+            Self::Bool(b) => b.fmt(f),
+        }
+    }
+}
+
+impl SortKey<BorrowedStr> {
+    /// Keep only the bytes the walk needs after Lua releases this pair.
+    pub(crate) fn into_owned(self) -> SortKey {
+        match self {
+            Self::Text(s) => SortKey::Text(s.as_bytes().to_vec()),
+            Self::Integer(i) => SortKey::Integer(i),
+            Self::Float(n) => SortKey::Float(n),
+            Self::Bool(b) => SortKey::Bool(b),
+        }
+    }
+}
+
+/// Classifies a scalar key and borrows its text until the member passes
+/// validation. Only a diagnostic needs to render the key.
 ///
 /// # Errors
 /// Returns [`KeyError`] when the value is not a string, number, or boolean,
 /// when a string's bytes are not valid UTF-8 (it has no label), or when a
 /// number is not finite. Each caller maps the failure onto its own
 /// diagnostic, so this helper names no feature.
-pub(crate) fn sort_key(key: &Value) -> Result<(SortKey, String), KeyError> {
+pub(crate) fn sort_key(key: &Value) -> Result<SortKey<BorrowedStr>, KeyError> {
     match key {
-        Value::String(s) => {
-            let label = s.to_str().map_err(|_| KeyError::NotUtf8)?.to_owned();
-            Ok((SortKey::Text(s.as_bytes().to_vec()), label))
-        }
-        Value::Integer(i) => Ok((SortKey::Integer(*i), i.to_string())),
-        Value::Number(n) => {
-            if n.is_finite() {
-                Ok((SortKey::Float(*n), n.to_string()))
-            } else {
-                Err(KeyError::NotFinite)
-            }
-        }
-        Value::Boolean(b) => Ok((SortKey::Bool(*b), b.to_string())),
+        Value::String(s) => Ok(SortKey::Text(s.to_str().map_err(|_| KeyError::NotUtf8)?)),
+        Value::Integer(i) => Ok(SortKey::Integer(*i)),
+        Value::Number(n) if n.is_finite() => Ok(SortKey::Float(*n)),
+        Value::Number(_) => Err(KeyError::NotFinite),
+        Value::Boolean(b) => Ok(SortKey::Bool(*b)),
         other => Err(KeyError::Unsortable(other.type_name())),
     }
 }
@@ -534,27 +550,41 @@ mod tests {
     }
 
     #[test]
+    fn fanout_borrows_the_lua_text_for_a_possible_diagnostic() {
+        let lua = Lua::new();
+        let text = lua
+            .create_string("é".repeat(8192))
+            .expect("a string creates");
+        let source = text.as_bytes();
+        let SortKey::Text(label) = sort_key(&Value::String(text)).expect("a string classifies")
+        else {
+            panic!("a string has a text label");
+        };
+        assert_eq!(label.as_ptr(), source.as_ptr());
+    }
+
+    #[test]
     fn sort_key_classifies_scalars_and_rejects_unsortable_keys() {
         let lua = Lua::new();
 
-        let (key, label) = sort_key(&Value::Boolean(false)).expect("a boolean classifies");
+        let key = sort_key(&Value::Boolean(false)).expect("a boolean classifies");
         assert!(matches!(key, SortKey::Bool(false)));
-        assert_eq!(label, "false");
+        assert_eq!(key.to_string(), "false");
 
         // An integer stays an integer: a float classification would tie two
         // distinct integers past 2^53 and hand their order back to `pairs`.
-        let (key, label) = sort_key(&Value::Integer(i64::MAX)).expect("an integer classifies");
+        let key = sort_key(&Value::Integer(i64::MAX)).expect("an integer classifies");
         assert!(matches!(key, SortKey::Integer(i64::MAX)));
-        assert_eq!(label, i64::MAX.to_string());
+        assert_eq!(key.to_string(), i64::MAX.to_string());
 
-        let (key, label) = sort_key(&Value::Number(2.5)).expect("a float classifies");
+        let key = sort_key(&Value::Number(2.5)).expect("a float classifies");
         assert!(matches!(key, SortKey::Float(value) if value.total_cmp(&2.5).is_eq()));
-        assert_eq!(label, "2.5");
+        assert_eq!(key.to_string(), "2.5");
 
         let text = lua.create_string("alpha").expect("a string creates");
-        let (key, label) = sort_key(&Value::String(text)).expect("a string classifies");
-        assert!(matches!(key, SortKey::Text(bytes) if bytes == b"alpha"));
-        assert_eq!(label, "alpha");
+        let key = sort_key(&Value::String(text)).expect("a string classifies");
+        assert_eq!(key.to_string(), "alpha");
+        assert!(matches!(key.into_owned(), SortKey::Text(bytes) if bytes == b"alpha"));
 
         // A non-finite number is refused, and each caller decides its own
         // diagnostic.
