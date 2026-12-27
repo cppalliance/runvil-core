@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — linked finder error documentation omitted two cases
+
+[Prompt::parse](../crates-engine/runvil-prompt/src/prompt.rs) now documents that internal errors pass through and that an empty span filename takes the listing prompt’s name without changing coordinates. [LinkFailure](Runvil/crates-engine/runvil-prompt/src/prompt/LinkFailure.lean) and [regressions](../crates-engine/runvil-prompt/src/tests/linked.rs) check existing behavior. Only the documentation changed in production.
+
 ## Fixed — copy and rename computed unused destination keys
 
 A destination on a case-insensitive mount could allocate a lowercase suffix even when no claim ran. [ClaimKeys](Runvil/crates-engine/runvil-vfs/src/handle/ClaimKeys.lean) checks that both key lookups now wait for admission without changing its result. [The Windows probe](Runvil/crates-engine/runvil-vfs/src/handle/claim_key_alloc.rs) measured one 65,537-byte request before and zero after for cross-mount copy, rename and closed copy.

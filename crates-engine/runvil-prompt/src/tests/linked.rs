@@ -353,6 +353,35 @@ fn a_finder_failure_for_a_listed_prompt_keeps_the_location_it_has() {
 }
 
 #[test]
+fn a_listed_finder_span_with_no_filename_keeps_its_own_line() {
+    let line = std::num::NonZeroU32::new(3).expect("3 is non-zero");
+    let mut refusal = missing("b.md");
+    refusal.at = Some(runvil_types::SourceSpan::line("", line));
+    let finder = |name: &str| match name {
+        "a.md" => Ok(listing("a", &["b.md"])),
+        _ => Err(refusal.clone()),
+    };
+    let error = Prompt::parse(&finder, "a.md").expect_err("b.md is not found");
+    refusal.at = Some(runvil_types::SourceSpan::line("a.md", line));
+    assert_eq!(error, refusal);
+}
+
+#[test]
+fn a_listed_internal_finder_error_does_not_blame_the_listing_prompt() {
+    let refusal = Error::new(
+        ErrorCode::Internal,
+        "finder failed",
+        ErrorCode::Internal.prose(),
+    );
+    let finder = |name: &str| match name {
+        "a.md" => Ok(listing("a", &["b.md"])),
+        _ => Err(refusal.clone()),
+    };
+    let error = Prompt::parse(&finder, "a.md").expect_err("the finder failed");
+    assert_eq!(error, refusal);
+}
+
+#[test]
 fn a_finder_failure_for_a_list_that_no_line_declares_has_no_location() {
     // A flow mapping declares `prompts` on no line of its own.
     let main = "---\n{ name: a, description: d, prompts: [b.md] }\n---\n\n## Only\n\ntext\n";

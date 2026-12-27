@@ -349,10 +349,12 @@ impl Prompt {
     /// prompts may list each other.
     ///
     /// # Errors
-    /// Returns the error `finder` returned for `name`, unchanged. The
-    /// error it returned for a listed prompt comes back as given, except
-    /// that one with no location is placed on the `prompts:` line of the
-    /// prompt whose list named it, when one line declares that key. A
+    /// Returns the finder's error for `name` unchanged. For a listed
+    /// prompt, internal errors also pass through unchanged. For other
+    /// finder errors, an existing location keeps its coordinates and
+    /// takes the listing prompt's filename if its own is empty. An error
+    /// without a location points to the listing prompt's `prompts:`
+    /// line when one line declares that key. A
     /// listed prompt that fails to parse fails the parse with its own
     /// failure, located in the listed prompt. Otherwise returns an
     /// [`Error`] whose code is:

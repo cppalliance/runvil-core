@@ -313,6 +313,7 @@ import Runvil.«crates-engine».«runvil-engine-types».src.metrics.NestedDecode
 import Runvil.«crates-engine».«runvil-lua».src.data.PlainCopy
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.ParkInbox
 import Runvil.«crates-engine».«runvil-vfs».src.handle.ClaimKeys
+import Runvil.«crates-engine».«runvil-prompt».src.prompt.LinkFailure
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -321,6 +322,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``LinkFailure.root_error, ``LinkFailure.finder_location, ``LinkFailure.last_line,
+      ``LinkFailure.traversal, ``LinkFailure.halted, ``LinkFailure.lookup_failure,
+      ``LinkFailure.parse_failure, ``LinkFailure.agrees, ``LinkFailure.complete,
       ``Vfs.ClaimKeys.longest, ``Vfs.ClaimKeys.suffix, ``Vfs.ClaimKeys.same_decision,
       ``Vfs.ClaimKeys.unused, ``Vfs.ClaimKeys.checked_pair, ``Vfs.ClaimKeys.suffix_saved,
       ``Tasks.IdleCap.within, ``Tasks.IdleCap.costs,

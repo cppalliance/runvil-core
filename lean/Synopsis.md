@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [linked.rs](../crates-engine/runvil-prompt/src/tests/linked.rs) | Covers listed finder failures including unchanged internal errors and empty filenames that acquire a filename while preserving coordinates. |
 | [data-tests.rs](../crates-engine/runvil-lua/src/data-tests.rs) | Exercises visible and hidden nested views under a constrained heap. Checks pass counts, serialized data and refusal when hidden values exceed the walk budget. |
 | [__impl_fanout.lua](../crates-engine/runvil-lua/src/__impl_fanout.lua) | Waits in spawn order and removes one completed arm in place, retaining tie order for the next wait and cleanup. |
 | [__impl_tasks.lua](../crates-engine/runvil-lua/src/__impl_tasks.lua) | Keeps the first spelling for Engine validation and matches all result slots by canonical task ID. |
@@ -95,7 +96,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [block.rs](../crates-engine/runvil-markdown/src/block.rs) | Reads source, line and kind and assigns sliced content to all block variants. |
 | [events.rs](../crates-engine/runvil-markdown/src/parse/events.rs) | Tracks nesting and extracts heading levels and inline titles. |
 | [detail.rs](../crates-engine/runvil-prompt/src/detail.rs) | Forwards runtime failures with the parsed prompt name and file. |
-| [prompt.rs](../crates-engine/runvil-prompt/src/prompt.rs) | Attaches context at the header and body boundaries. Constructs the root prompt and traverses links with a finder and FIFO queue. |
+| [prompt.rs](../crates-engine/runvil-prompt/src/prompt.rs) | Attaches context at the header and body boundaries. Constructs the root prompt, follows links in FIFO order and documents which finder errors acquire locations. |
 | [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Fills unresolved span filenames, attaches names and preserves internal Rust locations. Locates body spans using character columns even when input offsets count UTF-8 bytes. |
 | [json.rs](../crates-engine/runvil-lua/src/json.rs) | Stores keys in a Lua list and borrows two per merge comparison. Emits one converted row at a time into a private output and preserves conversion error priority. |
 | [lines.rs](../crates-engine/runvil-lua/src/tests/json/lines.rs) | Checks invalid and cyclic suffixes, sparse inputs and no partial output. |
@@ -746,6 +747,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [LinkFailure.lean](Runvil/crates-engine/runvil-prompt/src/prompt/LinkFailure.lean) | **Compiled projection.** Traversal stops at the first failure. Root errors pass through. Linked finder errors preserve internal failures and existing coordinates, filling empty filenames. Lookup names do not repeat. Each installed dependency costs one key clone and a failure costs at most one filename write. |
+| [extract_link_failure.py](Runvil/crates-engine/runvil-prompt/src/prompt/extract_link_failure.py) | **Adapter.** Checks the Charon traversal and location branches with source guards for operands. Assumes nonzero u32 listing lines where known, ordinary collections and returned finder and parser outcomes. Excludes parser internals, destructors and allocator capacity. |
 | [Syntax.lean](Runvil/crates-engine/runvil-prompt/src/placeholder/Syntax.lean) | **Compiled projection.** Checks whitespace before empty segments, bare var/sys and recursive prose. The cursor plus intervening line feeds gives the diagnostic line. |
 | [extract_placeholder_syntax.py](Runvil/crates-engine/runvil-prompt/src/placeholder/extract_placeholder_syntax.py) | **Adapter.** Checks parser guards and line accounting. Assumes the Rust whitespace classifier, UTF-8 and dotted splitting. |
 | [Help.lean](Runvil/crates-engine/runvil-prompt/src/Help.lean) | **Compiled projection.** Static help covers exactly the Engine globals in Lua’s reserved-name table and all Engine Markdown pages, in strictly increasing order. Exact lookup returns the page with the same name. |
