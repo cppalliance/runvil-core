@@ -188,6 +188,10 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.RealRange
 import Runvil.«crates-engine».«runvil-prompt».src.error.PromptContext
 import Runvil.«crates-engine».«runvil-lua».src.json.TableShape
 import Runvil.«crates-engine».«runvil-lua».src.bindings.Counts
+import Runvil.«crates-engine».«runvil-markdown».src.Block
+import Runvil.«crates-engine».«runvil-markdown».src.parse.Events
+import Runvil.«crates-engine».«runvil-markdown».src.parse.Roundtrip
+import Runvil.«crates-engine».«runvil-lua».src.json.JsonDecode
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -196,6 +200,17 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``JsonDecode.admission, ``JsonDecode.rejected, ``JsonDecode.publish_iff,
+      ``JsonDecode.complete, ``JsonDecode.first_error, ``JsonDecode.literal_key,
+      ``JsonDecode.key_copies,
+      ``Markdown.Roundtrip.boundaries, ``Markdown.Roundtrip.maximal,
+      ``Markdown.Roundtrip.roundtrip, ``Markdown.Roundtrip.blank_body,
+      ``Markdown.Roundtrip.with_header,
+      ``Markdown.Events.valid, ``Markdown.Events.nonempty,
+      ``Markdown.Events.body_partition, ``Markdown.Events.nested,
+      ``Markdown.Events.top_level, ``Markdown.Events.inline_exact,
+      ``Markdown.Events.parse_body,
+      ``Markdown.Block.access, ``Markdown.Block.partition,
       ``Counts.poison, ``Counts.seeded, ``Counts.first_use, ``Counts.independent,
       ``TableShape.dense, ``TableShape.first_missing, ``TableShape.counter_fits,
       ``TableShape.empty, ``TableShape.integer_keys, ``TableShape.list_iff,

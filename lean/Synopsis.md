@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [block.rs](../crates-engine/runvil-markdown/src/block.rs) | Reads source, line and kind and assigns sliced content to all block variants. |
+| [events.rs](../crates-engine/runvil-markdown/src/parse/events.rs) | Tracks nesting and extracts heading levels and inline titles. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Borrows the ID on seeded counter updates. Only new counters store an owned key. Tests interleaved updates, seeding and key retention. |
 | [detail.rs](../crates-engine/runvil-prompt/src/detail.rs) | Forwards runtime failures with the parsed prompt name and file. |
 | [prompt.rs](../crates-engine/runvil-prompt/src/prompt.rs) | Attaches context at the header and body boundaries. |
@@ -417,6 +419,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [JsonDecode.lean](Runvil/crates-engine/runvil-lua/src/json/JsonDecode.lean) | **Compiled projection.** Admits at most 8 MiB before parsing, publishes successful streams in order, and stops on the first parse failure. Preserves literal map keys, uses the last duplicate and copies only borrowed names. |
+| [extract_json_decode.py](Runvil/crates-engine/runvil-lua/src/json/extract_json_decode.py) | **Adapter.** Assumes Lua byte access, Serde document and key outcomes, replacement and collection. Stops before conversion back to Lua. Excludes number round trips and total memory. |
 | [Counts.lean](Runvil/crates-engine/runvil-lua/src/bindings/Counts.lean) | **Compiled projection and induction.** Seeding never resets a counter. For any sequence of successful updates, one owned key suffices on first use and existing keys need no new string. Other counters keep their values. A poisoned lock prevents the update. |
 | [extract_counts.py](Runvil/crates-engine/runvil-lua/src/bindings/extract_counts.py) | **Adapter.** Checks borrowed lookup, addition, writer and owned insertion. Assumes linearized locks, ordinary maps and representable u64 sums. Does not specify overflow, tree storage or total counts. |
 | [TableShape.lean](Runvil/crates-engine/runvil-lua/src/json/TableShape.lean) | **Compiled projection.** Only dense 1-based integer keys form lists, with the explicit marker resolving empty tables. Reports the first missing index. Unsupported keys precede mixed-key refusal. |
@@ -458,6 +462,11 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Roundtrip.lean](Runvil/crates-engine/runvil-markdown/src/parse/Roundtrip.lean) | **Composition.** Derives the boundary and maximal-prose conditions for rendering. Nonblank normalized documents round trip with two content writes per byte including source assignment. States the blank-body exception. Assumes valid parser ranges, blank line tails, YAML splitting and successful allocation. |
+| [Events.lean](Runvil/crates-engine/runvil-markdown/src/parse/Events.lean) | **Compiled projection.** A balanced Markdown stream emits only top-level headings with their levels and trimmed inline titles. Nonblank bodies partition into block sources. |
+| [extract_events.py](Runvil/crates-engine/runvil-markdown/src/parse/extract_events.py) | **Adapter.** Checks event dispatch and flattening. Assumes the external event stream, UTF-8 ranges, list-end projection and Unicode trimming. |
+| [Block.lean](Runvil/crates-engine/runvil-markdown/src/Block.lean) | **Extracted.** Block accessors and cut assignments preserve section titles and levels and partition the supplied body. |
+| [extract_block.py](Runvil/crates-engine/runvil-markdown/src/extract_block.py) | **Adapter.** Checks all six variants and writebacks. Assumes valid slice boundaries and at least one assigned row. |
 | [Shifted.lean](Runvil/crates-engine/runvil-markdown/src/render/Shifted.lean) | **Compiled projection.** Shifting a heading preserves joined text and escape order. One effective part writes its content once, multiple parts twice including the join. |
 | [extract_shifted.py](Runvil/crates-engine/runvil-markdown/src/render/extract_shifted.py) | **Adapter.** Assumes heading lines, trimming and Cow semantics. Excludes line indexing, allocation growth, markers and escape bytes. |
 | [Render.lean](Runvil/crates-engine/runvil-markdown/src/Render.lean) | **Compiled projection and model.** Headings precede children. Rendering copies each source once and adds at most two separator bytes per block. Normalized body and header round trips fill the reservation exactly. |
