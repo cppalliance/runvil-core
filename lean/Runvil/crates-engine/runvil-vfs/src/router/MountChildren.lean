@@ -1,3 +1,4 @@
+import Runvil.«crates-engine».«runvil-vfs».src.router.MountPaths
 import Runvil.«crates-engine».«runvil-vfs».src.Router
 
 /-! Mount prefixes are borrowed UTF-8 byte strings. Project the BTreeSet
@@ -226,5 +227,69 @@ theorem error_priority (p : Bytes) (ms : List Bytes) (dir : T) (e : E) :
     stat p ms dir (.error e) = (.error e, 0) ∧
     listing p ms dir (.error e) = (.error e, []) := by
   exact ⟨rfl, rfl, rfl⟩
+
+open MountPaths (Canonical)
+
+/-- Apply the same component boundary used by routing in reverse.
+    Only proper ancestors of a canonical mount gain a child. -/
+theorem ancestor (p m : Bytes) (rooted : root <+: p) (ok : Canonical m) :
+    (∃ key, child p m = some key) ↔ Serves p m ∧ p ≠ m := by
+  constructor
+  · rintro ⟨key, hit⟩
+    obtain ⟨rest, eq, segmentName, nonempty⟩ := (segment p m key).mp hit
+    by_cases top : p = root
+    · simp only [top, ite_true, List.nil_append] at eq
+      refine ⟨Or.inl top, ?_⟩
+      intro same
+      have empty : rest = [] := by
+        have e : 47 :: rest = root := eq.symm.trans (same.symm.trans top)
+        exact (List.cons.inj e).2
+      simp [empty] at segmentName
+      exact nonempty segmentName
+    · simp only [top, ↓reduceIte] at eq
+      refine ⟨Or.inr (Or.inr ⟨rest, eq⟩), ?_⟩
+      intro same
+      have length := congrArg List.length (same.trans eq)
+      simp at length
+  · rintro ⟨servesPath, different⟩
+    have nonRoot : m ≠ root := by
+      intro eq
+      have size : root.length ≤ p.length := rooted.length_le
+      rcases servesPath with same | same | ⟨rest, joined⟩
+      · exact different (same.trans eq.symm)
+      · exact different same.symm
+      · have n := congrArg List.length joined
+        rw [eq, List.length_append, List.length_cons] at n
+        omega
+    have parts := ok.2.2.resolve_left nonRoot
+    by_cases top : p = root
+    · obtain ⟨tail, eq⟩ := ok.1
+      have form : m = [] ++ 47 :: tail := eq.symm
+      refine ⟨_, (segment p m _).mpr ⟨tail, by simpa [top] using form, rfl, ?_⟩⟩
+      exact (parts [] tail form).1
+    · rcases servesPath with eq | eq | ⟨tail, eq⟩
+      · contradiction
+      · exact (different eq.symm).elim
+      · refine ⟨_, (segment p m _).mpr ⟨tail, by simpa [top] using eq, rfl, ?_⟩⟩
+        exact (parts p tail eq).1
+
+/-- An absent backend path is visible to the caller exactly when a
+    mount sits strictly below it. This permits arbitrary table order. -/
+theorem visible_iff (p : Bytes) (ms : List Bytes) (rooted : root <+: p)
+    (ok : ∀ m ∈ ms, Canonical m) :
+    (existsAt (E := E) p ms .absent).1 = .ok true ↔
+      ∃ m ∈ ms, Serves p m ∧ p ≠ m := by
+  have test : (probe p ms).1 = true ↔ ∃ m ∈ ms, Serves p m ∧ p ≠ m := by
+    induction ms with
+    | nil => simp [probe]
+    | cons m ms ih =>
+      have head := ancestor p m rooted (ok m (by simp))
+      have tail := ih (fun x mem => ok x (by simp [mem]))
+      simp only [List.mem_cons, or_and_right, exists_or, exists_eq_left]
+      rw [← head, ← tail]
+      cases h : child p m <;> simp [probe, h]
+  rw [← test]
+  cases h : probe p ms with
+  | mk seen visits => cases seen <;> simp [existsAt, h]
 
 end Runvil.Vfs.MountChildren

@@ -333,6 +333,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Vfs.MountChildren.ancestor, ``Vfs.MountChildren.visible_iff,
       ``Vfs.MountChildren.segment, ``Vfs.MountChildren.first_match,
       ``Vfs.MountChildren.no_match, ``Vfs.MountChildren.copied,
       ``Vfs.MountChildren.preserves, ``Vfs.MountChildren.ordered,
