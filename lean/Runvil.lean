@@ -167,6 +167,9 @@ import Runvil.«crates-engine».«runvil-markdown».src.Render
 import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.YieldRouting
 import Runvil.«crates-engine».«runvil-markdown».src.render.Shifted
 import Runvil.«crates-engine».«runvil-engine-types».src.names.GlobalName
+import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.ToolInputs
+import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.CallArgs
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Backing
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -175,6 +178,14 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Registration.Backing.ended, ``Registration.Backing.Preserves.unpaid,
+      ``Registration.Backing.late_reply, ``Registration.Backing.stop_rule,
+      ``CallArgs.target_first, ``CallArgs.refusal, ``CallArgs.accepted,
+      ``CallArgs.later_failure, ``CallArgs.text_bytes,
+      ``ToolInputs.model_iff, ``ToolInputs.script_iff, ``ToolInputs.incomplete_metadata,
+      ``ToolInputs.decoder_failure, ``ToolInputs.element_iff, ``ToolInputs.success,
+      ``ToolInputs.copied_once, ``ToolInputs.first_failure, ``ToolInputs.invalid_header,
+      ``ToolInputs.batch_iff,
       ``Registry.valid_iff,
       ``Names.first_error, ``Names.global_roundtrip, ``Names.pack_iff, ``Names.owned_only,
       ``Shifted.extraction, ``Shifted.short_borrowed, ``Shifted.emitted,

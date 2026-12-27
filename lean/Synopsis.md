@@ -182,6 +182,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Backing.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Backing.lean) | **Compiled projection and composition.** Cancellation preserves all unpaid IDs and unpublished requests. A targeted late reply discharges its debt without invoking the handler. |
+| [extract_backing.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/extract_backing.py) | **Adapter.** Assumes finite traversal, accurate task and child snapshots and read-only scope and tool callbacks. |
 | [DriverLinks.lean](Runvil/crates-engine/runvil-runtime/src/execute/DriverLinks.lean) | **Composition.** Links driver callbacks to root startup, finite queue draining, delivery and settlement. Assumes shared fields agree and workers and task backings respect the remaining contracts. |
 | [RootWalk.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/RootWalk.lean) | **Compiled projection.** Root startup retains an acquired scope on late refusal. Only success installs and enqueues one chain at the prior arena length. All branches preserve effects. |
 | [extract_root_walk.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_root_walk.py) | **Adapter.** Checks the compiled startup path through arena insertion. Scope acquisition, allocation and VM values are parameters. |
@@ -382,6 +384,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [CallArgs.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/CallArgs.lean) | **Compiled projection and composition.** Call, execute and spawn validate the target first. Distinguishes malformed reads from catchable argument refusals, preserves nil, text and objects and counts text copies. |
+| [extract_call_args.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_call_args.py) | **Adapter.** Checks branches and payload moves. Assumes raw field, UTF-8, JSON and later validation outcomes. |
+| [ToolInputs.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/ToolInputs.lean) | **Compiled projection.** Requires paired metadata, decodes model and script calls, preserves batch order and turn, copies each ID once on success and stops at the first bad row. |
+| [extract_tool_inputs.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_tool_inputs.py) | **Adapter.** Checks switches and ownership sites, assuming raw reads, turn and alias decoders, Result collection and string moves. No rollback claim for Lua userdata. |
 | [YieldRouting.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/YieldRouting.lean) | **Compiled projection.** Checks all 21 operation tags, malformed input, three requests without payload, ad-hoc completion and 17 decoder outcomes. Dispatch uses at most 21 tag comparisons. |
 | [extract_yield_routing.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_yield_routing.py) | **Adapter.** Extracts branches, literals, decoders and error tags. Assumes Lua field reads and the result of each decoder. |
 | [ScalarReturn.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/ScalarReturn.lean) | **Compiled projection.** Reply and ordinary ad-hoc success parse the single value without building a vector. A block return still uses the first value. Nil gives empty text and failures retain the operation-specific error. |
