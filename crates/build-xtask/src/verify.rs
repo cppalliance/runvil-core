@@ -1,11 +1,38 @@
 //! Run workspace tests and check the Lean project from its pinned toolchain directory.
 
+use std::error::Error;
+use std::fmt;
+use std::io;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, ExitStatus};
 
 const HELP: &str = "usage: cargo xtask verify [--full]
   Run workspace tests, build Lean proofs and test shared traces.
   --full  Also compare Rust extractions (Linux x86-64 or WSL) and replay proofs in a fresh kernel.";
+
+#[derive(Debug)]
+enum VerifyError {
+    Spawn { command: String, source: io::Error },
+    Failed { command: String, status: ExitStatus },
+}
+
+impl fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Spawn { command, source } => write!(f, "{command}: {source}"),
+            Self::Failed { command, status } => write!(f, "{command}: {status}"),
+        }
+    }
+}
+
+impl Error for VerifyError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Spawn { source, .. } => Some(source),
+            Self::Failed { .. } => None,
+        }
+    }
+}
 
 pub(super) fn run(root: &Path, args: &[String]) -> ExitCode {
     let full = match args {
@@ -29,11 +56,11 @@ pub(super) fn run(root: &Path, args: &[String]) -> ExitCode {
     }
 }
 
-fn verify(
+fn verify<E>(
     root: &Path,
     full: bool,
-    mut run: impl FnMut(&mut Command) -> Result<(), String>,
-) -> Result<(), String> {
+    mut run: impl FnMut(&mut Command) -> Result<(), E>,
+) -> Result<(), E> {
     let lean = root.join("lean");
     run(Command::new("cargo").current_dir(root).args([
         "nextest",
@@ -75,13 +102,19 @@ fn extraction() -> Command {
     }
 }
 
-fn execute(cmd: &mut Command) -> Result<(), String> {
+fn execute(cmd: &mut Command) -> Result<(), VerifyError> {
     eprintln!("verify: {cmd:?}");
-    let status = cmd.status().map_err(|error| format!("{cmd:?}: {error}"))?;
+    let status = cmd.status().map_err(|source| VerifyError::Spawn {
+        command: format!("{cmd:?}"),
+        source,
+    })?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("{cmd:?}: {status}"))
+        Err(VerifyError::Failed {
+            command: format!("{cmd:?}"),
+            status,
+        })
     }
 }
 
