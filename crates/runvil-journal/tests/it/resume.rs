@@ -942,7 +942,8 @@ async fn find_event_scans_only_matching_events_and_stops_at_the_first_pick() {
 }
 
 #[tokio::test]
-async fn a_round_that_panicked_is_dropped_again_on_replay_and_leaves_the_other_task_running() {
+async fn a_round_that_panicked_fails_as_internal_again_on_replay_and_leaves_the_other_task_running()
+{
     let path = journal_path("panicked");
     let first = [
         Step::Wait(1),
@@ -995,7 +996,17 @@ async fn a_round_that_panicked_is_dropped_again_on_replay_and_leaves_the_other_t
     let drop_at = answered_at(panicked);
     let success_at = answered_at(slow);
     assert!(drop_at < success_at);
-    assert_eq!(records[drop_at].payload, "Dropped");
+    assert_eq!(
+        records[drop_at].payload,
+        serde_json::json!({
+            "Chat": {
+                "Err": {
+                    "kind": "internal",
+                    "message": "the model round panicked",
+                }
+            }
+        })
+    );
     assert!(records[success_at].payload.pointer("/Chat/Ok").is_some());
 
     let phase = Phase::journaled(&path, TASKS, &replies[2..]).await;
@@ -1108,7 +1119,7 @@ async fn a_stop_seen_before_a_step_after_an_inline_store_answer_drops_the_same_r
 }
 
 #[tokio::test]
-async fn a_surviving_call_that_panics_right_after_a_stop_replays_its_drop_after_the_note() {
+async fn a_surviving_call_that_panics_right_after_a_stop_replays_its_failure_after_the_note() {
     let path = journal_path("burst");
     let phase = Phase::journaled(&path, BURSTS, &[]).await;
     phase
@@ -1118,17 +1129,27 @@ async fn a_surviving_call_that_panics_right_after_a_stop_replays_its_drop_after_
         ])
         .await;
     phase.cut().await;
-    let dropped = journal(&path)
+    let failed = journal(&path)
         .await
         .iter()
         .position(|(task, _, kind, payload)| {
-            task == "0.0" && *kind == "answer" && payload == "Dropped"
+            task == "0.0"
+                && *kind == "answer"
+                && *payload
+                    == json!({
+                        "ToolCall": {
+                            "Err": {
+                                "kind": "internal",
+                                "message": "the tool call panicked",
+                            }
+                        }
+                    })
         })
         .unwrap();
 
     assert_eq!(
         (stops(&path), resume_failure(&path, BURSTS).await),
-        (Vec::from([(i64::try_from(dropped).unwrap(), 0)]), None)
+        (Vec::from([(i64::try_from(failed).unwrap(), 0)]), None)
     );
     remove(&path);
 }
