@@ -1,4 +1,4 @@
-"""Extract the timer cancellation gate up to the abort_effect handoff."""
+"""Extract task and timer cancellation through their cleanup handoffs."""
 from pathlib import Path
 import re
 
@@ -11,21 +11,19 @@ OPAQUE = [
     "runvil_types::error::Error",
 ] + [f"{S}::{op}" for op in (
     "chain::ChainArena", "inbox::Inboxes", "admission::Admission", "effects::Pending",
-    "tasks::_::owned_timer", "tasks::_::stop", "chain::_::abort_effect",
+    "tasks::_::owned", "tasks::_::owned_timer", "tasks::_::end_backing", "tasks::_::stop", "chain::_::abort_effect",
 )]
-ARGS = f"--start-from {S}::Scheduler::cancel_timer " + " ".join("--opaque " + n for n in OPAQUE)
+ARGS = f"--start-from {S}::Scheduler::cancel_timer --start-from {S}::Scheduler::cancel_task " + " ".join("--opaque " + n for n in OPAQUE)
 
 
-def specialize(folder: Path) -> str:
-    text = (folder / "Funs.lean").read_text(encoding="utf-8")
-    _, tail = text.split("def execute.scheduler.tasks.Scheduler.cancel_timer\n")
+def project(text, method, signature, specific):
+    _, tail = text.split(f"def execute.scheduler.tasks.Scheduler.{method}\n")
     _, body = tail.split("\n\n")[0].split(":= do\n")
     body = body.replace("execute.scheduler.tasks.", "")
     for old, new in {
-        "TaskArena.owned_timer": "checkTimer snapshot",
+        **specific,
         "TaskArena.stop": "Timers.stop",
         "Stop.Canceled": "Timers.Stop.Canceled",
-        "execute.scheduler.chain.Scheduler.abort_effect": "recordAbort",
         "core.option.Option.Some": "some",
         "core.option.Option.None": "none",
         "core.result.Result.Insts.CoreOpsTry_traitTry.branch": "pure",
@@ -40,6 +38,23 @@ def specialize(folder: Path) -> str:
         body, count = re.subn(r"\s+".join(map(re.escape, old.split())), new, body)
         if not count:
             raise ValueError(f"review cancellation operation {old}")
-    return ("def cancel (snapshot : Arena E → Visibility.TaskArena) (self : State E)\n"
+    return (signature + " (self : State E)\n"
             "    (caller : ChainIndex) (task : TaskId) : Work (Except Visibility.Refusal Unit × State E) := do\n"
             + body + "\n")
+
+
+def specialize(folder: Path) -> str:
+    text = (folder / "Funs.lean").read_text(encoding="utf-8")
+    timer = project(text, "cancel_timer", "def cancel (snapshot : Arena E → Visibility.TaskArena)", {
+        "TaskArena.owned_timer": "checkTimer snapshot",
+        "execute.scheduler.chain.Scheduler.abort_effect": "recordAbort",
+    })
+    # Keep both task operands: the cleanup target and the event capture.
+    # The callback's event fields are checked by extract_event_builders.py.
+    task = project(text, "cancel_task",
+                   "def cancelTask (snapshot : Arena E → Visibility.TaskArena) (finish : Finish E)", {
+        "TaskArena.owned": "checkTask snapshot",
+        "Scheduler.end_backing Scheduler.cancel_task.closure.Insts."
+        "CoreOpsFunctionFnOncePairStringProvenanceEvent": "finish",
+    })
+    return timer + "\n" + task
