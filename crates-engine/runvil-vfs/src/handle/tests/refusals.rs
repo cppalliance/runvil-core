@@ -18,6 +18,33 @@ fn refusal() -> VfsError {
 }
 
 #[test]
+fn a_view_copies_its_origin_only_after_scope_and_backend_accept() -> Result<(), VfsError> {
+    let (caller, scope) = VfsRef::default().acquire_scope(Origin::at("tool", "prompt", 7))?;
+    let cx = AcquireContext::new(caller.id, Arc::clone(&caller.scope));
+    let mut copies = 0;
+    let mut copy_origin = || {
+        copies += 1;
+        caller.origin.clone()
+    };
+    let rejecting = VfsRef::new(TestFs::default().on_acquire(|_| Err(refusal())));
+    assert!(matches!(
+        rejecting.acquire_access(&cx, &mut copy_origin, true),
+        Err(VfsError::Backend { .. })
+    ));
+    let store = Store::new();
+    let view = store.0.acquire_access(&cx, &mut copy_origin, true)?;
+    assert_eq!(view.origin, caller.origin);
+    assert_eq!(store.view(&caller)?.origin, caller.origin);
+    scope.end();
+    assert!(matches!(
+        store.0.acquire_access(&cx, copy_origin, true),
+        Err(VfsError::ScopeEnded { .. })
+    ));
+    assert_eq!(copies, 1);
+    Ok(())
+}
+
+#[test]
 fn a_backend_refusal_fails_acquire_with_an_error_instead_of_panicking() {
     let vfs = VfsRef::new(TestFs::default().on_acquire(|_| Err(refusal())));
     match access(&vfs) {

@@ -50,7 +50,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [emitter.rs](../crates-engine/runvil-engine-types/src/emitter.rs) | Assigns a per-task sequence to each event and effect. Library reports defer the path copy until publication. Thinking reports accept owned or borrowed strings. Rust tests check reasoning, tool batch and nested JSON buffer identity. The extracted guard closes the shared sink at exhaustion. A Rust test drains the failure and checks old and new handles remain closed. |
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. Checks creation, ordering and the number of parent components copied along a task path. |
 | [scope.rs](../crates-engine/runvil-vfs/src/handle/scope.rs) | Ends access and checks the lifetime of retained scope identities. |
-| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. The proof covers the inner two-path check. |
+| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Also defers the origin copy until view acquisition succeeds. |
+| [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. Candidate discovery and the clock test are inputs. |
 | [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs and their membership check. |
 | [ids.rs](../crates/runvil-types/src/tool/definition/ids.rs) | Supplies Pack ID validation, including the byte alphabet and single-segment requirement. |
@@ -315,6 +316,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [EndAccess.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/EndAccess.lean) | **Compiled trace.** Ending a retained child clears saved reads. Under serialized access its registered identity refuses view, attach and fork. No explicit clone in the two end frames. |
 | [extract_scope_end.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_scope_end.py) | **Adapter.** Tracks scope identity, access release, lock and merge order. Excludes concurrent reuse, in-flight operations and copying inside merge. |
+| [StoreView.lean](Runvil/crates-engine/runvil-vfs/src/handle/StoreView.lean) | **Compiled trace.** A refused view copies no origin. Success preserves the origin and copies its label and file bytes exactly once. Checks release after backend refusal. |
+| [extract_store_view.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_store_view.py) | **Adapter.** Tracks the view closure, acquisition and derived clone in Charon. Assumes scope and backend results, excludes Arc traffic and allocations inside those helpers. |
 | [NoFollow.lean](Runvil/crates-engine/runvil-vfs/src/real/NoFollow.lean) | **Extracted.** Resolves only the parent and retains the mount prefix by component. Tracks path copies and diagnostics. |
 | [extract_no_follow.py](Runvil/crates-engine/runvil-vfs/src/real/extract_no_follow.py) | **Adapter.** Translates containment on normalized components with a common OS root. Parent resolution is an input. No filesystem race claim. |
 | [Remove.lean](Runvil/crates-engine/runvil-vfs/src/real/Remove.lean) | **Extracted.** Read-only and mount-root refusals precede I/O. A resolution or metadata failure cannot delete. Checks deletion kind and target. |

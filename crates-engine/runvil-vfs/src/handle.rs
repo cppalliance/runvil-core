@@ -249,13 +249,13 @@ impl VfsRef {
         cx: &AcquireContext,
         origin: Option<Origin>,
     ) -> Result<Access, VfsError> {
-        self.acquire_access(cx, origin, false)
+        self.acquire_access(cx, || origin, false)
     }
 
     fn acquire_access(
         &self,
         cx: &AcquireContext,
-        origin: Option<Origin>,
+        origin: impl FnOnce() -> Option<Origin>,
         store_view: bool,
     ) -> Result<Access, VfsError> {
         if self.volume.fresh_default.load(Ordering::Relaxed) {
@@ -271,7 +271,7 @@ impl VfsRef {
         };
         Ok(Access {
             id: cx.id(),
-            origin,
+            origin: origin(),
             store_view,
             volume: Arc::clone(&self.volume),
             policy: Arc::clone(&self.policy),
@@ -1200,6 +1200,6 @@ impl Store {
     /// Returns [`VfsError::ScopeEnded`] when `access`'s scope or tool call has ended.
     pub fn view(&self, access: &Access) -> Result<Access, VfsError> {
         let cx = AcquireContext::new(access.id, Arc::clone(&access.scope));
-        self.0.acquire_access(&cx, access.origin.clone(), true)
+        self.0.acquire_access(&cx, || access.origin.clone(), true)
     }
 }

@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — copying an origin for a rejected store view
+
+[`Store::view`](../crates-engine/runvil-vfs/src/handle.rs) copied the caller's
+label and file before scope and backend approval. It now defers the copy until
+both accept. The [proof](Runvil/crates-engine/runvil-vfs/src/handle/StoreView.lean)
+counts the UTF-8 payload bytes on each path. The [regression](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs)
+checks both refusals and successful origin transfer.
+
 ## Fixed — collecting every pending call for an existence check
 
 [Chat and inference](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) used to collect all pending references
