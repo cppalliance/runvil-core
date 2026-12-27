@@ -1,5 +1,16 @@
 # Engine verification findings
 
+## Fixed — undeclared keys broke diagnostic limits
+
+[Schema errors](../crates-engine/runvil-runtime/src/schema.rs) repeated
+arbitrary undeclared keys, including line breaks, in ad-hoc tool replies.
+A key with controls and 4,096 Unicode letters reproduced it. Both rejecting
+and recursively validating additional properties now use an escaped preview
+of 40 source characters. [Lean](Runvil/crates-engine/runvil-runtime/src/schema/ExtraField.lean)
+bounds the key contribution assuming Rust debug escapes, checked by
+[exhaustive test](../crates-engine/runvil-runtime/src/schema-tests.rs).
+The full key is still used to validate the value.
+
 ## Fixed — duplicating decoded path steps
 
 [Step construction](../crates-engine/runvil-markdown/src/path.rs)

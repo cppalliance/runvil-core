@@ -5,6 +5,28 @@ use serde_json::{Value, json};
 use super::{additional_keys, validate_arguments};
 
 #[test]
+fn debug_escapes_fit_the_extra_key_preview_bound() {
+    for c in char::MIN..=char::MAX {
+        let mut escape = c.escape_debug();
+        assert!(escape.len() <= 10);
+        assert!(!escape.any(char::is_control));
+    }
+}
+
+#[test]
+fn untrusted_extra_key_has_a_bounded_single_line_diagnostic() {
+    let name = format!("α\n\r\t{}END", "界".repeat(4096));
+    let args = json!({ (name): false });
+    for rule in [json!(false), json!({"type": "number"})] {
+        let schema = json!({"additionalProperties": rule});
+        let error = validate_arguments(&schema, &args).unwrap_err();
+        assert!(!error.chars().any(char::is_control));
+        assert!(error.starts_with(&format!("field 'α\\n\\r\\t{}...': ", "界".repeat(36))));
+        assert!(!error.contains("END"));
+    }
+}
+
+#[test]
 fn primitive_types_and_union_types_match_and_reject_cleanly() {
     let schema = json!({
         "type": "object",

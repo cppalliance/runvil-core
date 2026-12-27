@@ -14,7 +14,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [glob.rs](../crates-engine/runvil-vfs/src/glob.rs) | Checks pattern length and grammar before matching. |
 | [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Escapes literal path steps, including separators and ambiguous index-like suffixes. Tests Unicode, out-of-range endings and decoded title buffer reuse. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Validates the supported JSON Schema keywords and orders extra-key diagnostics. |
-| [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks zero extra-key vector capacity for permissive rules and sorted keys for restrictive rules. |
+| [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks zero extra-key vector capacity for permissive rules and sorted keys for restrictive rules. Exercises long undeclared names and the escape bound for every Unicode scalar. |
 | [observe.rs](../crates-engine/runvil-vfs/src/observe.rs) | Exposes borrowed paths, operations and origins for observer callbacks. |
 | [sink.rs](../crates-engine/runvil-vfs/src/handle/tests/sink.rs) | Exercises VFS observer ordering and omission. |
 | [collection.rs](../crates-engine/runvil-lua/src/collection.rs) | Renders an item into an existing buffer or into an owned string. |
@@ -150,6 +150,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ExtraField.lean](Runvil/crates-engine/runvil-runtime/src/schema/ExtraField.lean) | **Compiled projection.** An undeclared key displays at most its first 40 scalars with a truncation marker as needed. At most 403 displayed scalars per key, preserving control-free paths. |
+| [extract_extra_field.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_extra_field.py) | **Adapter.** Checks both restrictive branches, original-key lookup and preview iteration. Assumes character escape properties tested across Unicode. No total diagnostic byte bound. |
 | [Lookup.lean](Runvil/crates-engine/runvil-runtime/src/subst/Lookup.lean) | **Compiled projection.** Exact key reachability. Invalid paths stop before lookup. Built-in roots never consult Lua. Global names use one lookup, with temporary vector slots only for dotted paths. |
 | [extract_lookup.py](Runvil/crates-engine/runvil-runtime/src/subst/extract_lookup.py) | **Adapter.** Checks namespace literals and resolution calls against the writer. Assumes splitting, Unicode trim, JSON access and Lua lookup outcomes. Counts segment slots, excluding Lua internals. |
 | [AdhocGate.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/AdhocGate.lean) | **Compiled projection.** A rejected ad-hoc tool request cannot stage a call. Script errors and model replies follow distinct paths. Successful staging requires both the counter and schema gates. |

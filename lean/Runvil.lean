@@ -139,6 +139,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.schema.Validation
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_call.AdhocGate
 import Runvil.«crates-engine».«runvil-runtime».src.subst.Lookup
 import Runvil.«crates-engine».«runvil-markdown».src.path.FinishTitle
+import Runvil.«crates-engine».«runvil-runtime».src.schema.ExtraField
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -147,6 +148,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``ExtraField.segment_bound, ``ExtraField.safe_path, ``ExtraField.no_suffix_leak,
       ``FinishTitle.finish_spec, ``FinishTitle.retention_and_work,
       ``Lookup.exact_leaf, ``Lookup.invalid_first, ``Lookup.isolated, ``Lookup.bare_item,
       ``Lookup.global_once, ``Lookup.missing_iff, ``Lookup.local_path,

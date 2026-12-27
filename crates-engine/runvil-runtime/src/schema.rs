@@ -25,8 +25,7 @@ const MAX_ERRORS: usize = 16;
 /// Maximum number of `enum` choices rendered in a single error message.
 const MAX_ENUM_SHOWN: usize = 16;
 
-/// Maximum number of characters rendered for a schema string in `const` or
-/// `enum` error text.
+/// Maximum source characters shown for a string choice or an undeclared key.
 const MAX_STRING_SHOWN: usize = 40;
 
 /// Compiled NFA and DFA size ceiling for Engine-compiled regexes (schema
@@ -266,7 +265,7 @@ fn check_object(
                     if errors.is_full() {
                         return;
                     }
-                    let child_path = join_field(path, key);
+                    let child_path = extra_field(path, key);
                     errors.push(&child_path, "additional property is not allowed");
                 }
             }
@@ -275,7 +274,7 @@ fn check_object(
                     if errors.is_full() {
                         return;
                     }
-                    let child_path = join_field(path, key);
+                    let child_path = extra_field(path, key);
                     validate_node(additional, &map[key], &child_path, depth + 1, errors);
                 }
             }
@@ -545,6 +544,24 @@ fn cmp_i128_f64(int: i128, float: f64) -> Ordering {
             }
         }
     }
+}
+
+/// An undeclared key comes from the arguments. Preview only its first
+/// characters and keep controls out of the diagnostic.
+fn extra_field(path: &str, key: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 1 + key.len().min(MAX_STRING_SHOWN));
+    if !path.is_empty() {
+        out.push_str(path);
+        out.push('.');
+    }
+    let mut chars = key.chars();
+    for c in chars.by_ref().take(MAX_STRING_SHOWN) {
+        out.extend(c.escape_debug());
+    }
+    if chars.next().is_some() {
+        out.push_str("...");
+    }
+    out
 }
 
 /// Joins `field` onto `path` with `.` when `path` is non-empty.
