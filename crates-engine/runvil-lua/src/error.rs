@@ -376,7 +376,7 @@ pub(crate) fn raised_text(text: &str) -> Cow<'_, str> {
 /// `userdata: (nil)` and `userdata: 0` are such a value too, and no other
 /// text that ends in `: (nil)` or in `: 0` is.
 fn without_address(text: &str) -> Cow<'_, str> {
-    reworded(text, cfg!(windows)).map_or(Cow::Borrowed(text), Cow::Owned)
+    reworded("", text, cfg!(windows)).map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 /// Records `file` as the file the prompt this VM runs came from, which
@@ -494,15 +494,25 @@ const RUNTIME_LABEL: &str = "runtime error: ";
 /// Engine's own in front of that goes first.
 fn rendered(error: &mlua::Error, msvc: bool) -> String {
     let text = error.to_string();
-    let (label, raised) = match text.strip_prefix(RUNTIME_LABEL) {
-        Some(raised) if leads_with_label(error) => (RUNTIME_LABEL, raised),
-        _ => return reworded(&text, msvc).unwrap_or(text),
+    let labeled = text.starts_with(RUNTIME_LABEL) && leads_with_label(error);
+    render_text(text, labeled, msvc)
+}
+
+/// Reuse the rendered string when no address changes. A position between
+/// the runtime label and the raised text can be removed in place.
+fn render_text(mut text: String, labeled: bool, msvc: bool) -> String {
+    let Some(raised) = text.strip_prefix(RUNTIME_LABEL).filter(|_| labeled) else {
+        return reworded("", &text, msvc).unwrap_or(text);
     };
     let raised = without_engine_position(raised);
-    match reworded(raised, msvc) {
-        Some(reworded) => format!("{label}{reworded}"),
-        None => format!("{label}{raised}"),
+    if let Some(out) = reworded(RUNTIME_LABEL, raised, msvc) {
+        return out;
     }
+    let end = text.len() - raised.len();
+    if end > RUNTIME_LABEL.len() {
+        text.replace_range(RUNTIME_LABEL.len()..end, "");
+    }
+    text
 }
 
 /// Whether the text `mlua` renders `error` as starts with the
@@ -533,42 +543,49 @@ const NULL_TYPE: &str = "userdata";
 /// each is the text of a raised `json.null`.
 const NULL_ADDRESSES: [&str; 2] = ["(nil)", "0"];
 
-/// `text` with each address [`without_address`] finds taken out, in the
-/// shape `msvc` selects, or `None` when it finds none.
-fn reworded(text: &str, msvc: bool) -> Option<String> {
-    let mut out = String::new();
-    let mut changed = false;
+/// Size the replacement before writing it. Unchanged text needs no
+/// buffer. A changed failure owns one buffer including the runtime label.
+fn reworded(label: &str, text: &str, msvc: bool) -> Option<String> {
     let mut start = 0;
-    let ends = text
+    let chunks = text
         .match_indices(TRACEBACK_HEADING)
         .map(|(at, _)| at)
-        .chain([text.len()]);
-    for end in ends {
-        let part = &text[start..end];
-        match part.rsplit_once(": ").filter(|(front, address)| {
-            is_address(address, msvc)
-                || (!msvc && *front == NULL_TYPE && NULL_ADDRESSES.contains(address))
-        }) {
-            Some((front, _)) => {
-                changed = true;
-                // A part behind the first starts with the line break of
-                // a heading, so the name of a value is in the first.
-                let plain = !front.is_empty() && !front.contains(": ") && !front.contains('\n');
-                if plain {
-                    out.push_str("error object is a ");
-                    out.push_str(front);
-                    out.push_str(" value");
-                } else {
-                    out.push_str(front);
-                    out.push_str(": ");
-                    out.push_str(ADDRESS_STAND_IN);
-                }
+        .chain([text.len()])
+        .map(move |end| {
+            let part = &text[start..end];
+            start = end;
+            let Some((front, _)) = part.rsplit_once(": ").filter(|(front, address)| {
+                is_address(address, msvc)
+                    || (!msvc && *front == NULL_TYPE && NULL_ADDRESSES.contains(address))
+            }) else {
+                return (false, [part, "", ""]);
+            };
+            // Every later part starts with the heading's line break.
+            if !front.is_empty() && !front.contains(": ") && !front.contains('\n') {
+                (true, ["error object is a ", front, " value"])
+            } else {
+                (true, [front, ": ", ADDRESS_STAND_IN])
             }
-            None => out.push_str(part),
+        });
+    let mut size = label.len();
+    let mut changed = false;
+    for (replaced, pieces) in chunks.clone() {
+        changed |= replaced;
+        for piece in pieces {
+            size += piece.len();
         }
-        start = end;
     }
-    changed.then_some(out)
+    if !changed {
+        return None;
+    }
+    let mut out = String::with_capacity(size);
+    out.push_str(label);
+    for (_, pieces) in chunks {
+        for piece in pieces {
+            out.push_str(piece);
+        }
+    }
+    Some(out)
 }
 
 /// Whether `text` is an address as C's `%p` prints it, which Lua leaves to

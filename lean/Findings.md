@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — unchanged Lua failures copied all their text before returning it
+
+[Address normalization](../crates-engine/runvil-lua/src/error.rs) built an output even when returning the original. Runtime labels could trigger another copy. The same borrowed iterator now sizes the result first and writes only on a change. [Lean](Runvil/crates-engine/runvil-lua/src/error/Rendering.lean) rejects both an unchanged-path allocation and omitting the label from the reservation. With 1 MB of unchanged text the isolated release scan requested zero bytes, down from 1 MB. With 50,000 address-bearing parts it requested 1,550,004 bytes once, down from 4,194,280 over 18 allocations. Changed text is scanned twice.
+
 ## Fixed — compaction grouped the same conversation three times
 
 The [planner](../crates-engine/runvil-lua/src/compactors.rs) grouped records to discard, grouped the survivors, then grouped the input again to check whether anything changed. It also cloned entire batches to build rewrite candidates. [Discard](../crates-engine/runvil-lua/src/compactors/prune.rs) now takes one reference per survivor from borrowed slices. The [proof](Runvil/crates-engine/runvil-lua/src/compactors/Discard.lean) checks the ordered result, including newly adjacent stray tools. Extra references and lost results break the proof. For 10,000 two-record exchanges, a release probe of grouping requested 946,336 bytes over 10,013 allocations instead of 2,444,256 over 30,017 with everything kept. With everything discarded it requested zero bytes instead of 1,280,000. These counts exclude estimation and later passes.

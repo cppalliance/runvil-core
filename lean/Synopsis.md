@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [error.rs](../crates-engine/runvil-lua/src/error.rs) | Constructs Lua diagnostics and normalizes address text and internal positions, preserving runtime labels and author text. |
+| [error-tests.rs](../crates-engine/runvil-lua/src/error-tests.rs) | Checks rendered buffer identity after removing a position and late address replacement following a long Unicode prefix. |
 | [record.rs](../crates-engine/runvil-lua/src/protocol/record.rs) | Checks individual message fields and enforces normalized payload budgets before dispatch. |
 | [files-and-the-vfs.md](../decisions/files-and-the-vfs.md) | Records which namespace callers see on mounted operation failures. |
 | [store.rs](../crates-engine/runvil-vfs/src/handle/tests/store.rs) | Checks allocation identity, path spelling and detail replacement for errors returned by store operations. |
@@ -456,6 +458,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Rendering.lean](Runvil/crates-engine/runvil-lua/src/error/Rendering.lean) | **Projection.** Windows and Unix pointer text obey separate width and alphabet rules. Matching suffixes are omitted. The unchanged scan allocates no output. Replacements reserve one buffer sized for the complete UTF-8 output, including the runtime label. |
+| [extract_error_render.py](Runvil/crates-engine/runvil-lua/src/error/extract_error_render.py) | **Adapter.** Checks the Charon rendering, recognition and sizing paths. Assumes traceback splitting, last colon-space boundaries, platform width, label and position detection, standard strings and representable output sizes. Excludes mlua formatting. |
 | [Discard.lean](Runvil/crates-engine/runvil-lua/src/compactors/Discard.lean) | **Projection.** For any conversation grouped into maximal exchanges, discard preserves pinned batches, row order, regrouping of stray tools and the original change test. It takes one reference per survivor. A rewrite candidate takes one more per output position only with a known budget. |
 | [extract_discard.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_discard.py) | **Adapter.** Checks Charon borrowed slices, hint policy, clone sites, regrouping, budget gate and planner order. Assumes maximal slices from the checked splitter, representable sizes, standard collection behavior and an abstract acceptance test. Excludes payload estimates and vector growth. |
 | [Validation.lean](Runvil/crates-engine/runvil-lua/src/protocol/record/Validation.lean) | **Projection.** A decoded Lua record is accepted exactly under the role, ID, calls, compact hint, 8 KiB metadata and normalized size rules. Private replay and failure flags cannot be injected. Depth, value and byte failures keep their priority. |

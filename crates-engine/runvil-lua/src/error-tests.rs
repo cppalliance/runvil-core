@@ -267,11 +267,34 @@ fn every_address_that_ends_a_text_or_stands_before_a_traceback_is_taken_out() {
         ("0x1f", false, None),
     ] {
         assert_eq!(
-            reworded(text, msvc).as_deref(),
+            reworded("", text, msvc).as_deref(),
             expected,
             "{text} with msvc {msvc}"
         );
     }
+}
+
+#[test]
+fn unchanged_failures_keep_the_rendered_buffer_and_late_edits_keep_the_prefix() {
+    let body = "δ".repeat(64 * 1024);
+    for position in ["", "?:?: ", "crates-engine/runvil-lua/src/x.lua:9: "] {
+        let input = format!("runtime error: {position}{body}\nstack traceback:\n\tend");
+        let buffer = input.as_ptr();
+        let output = super::render_text(input, true, false);
+        assert_eq!(output.as_ptr(), buffer);
+        assert_eq!(
+            output,
+            format!("runtime error: {body}\nstack traceback:\n\tend")
+        );
+    }
+    let text =
+        format!("runtime error: {body}\nstack traceback: value: 0x1a\nstack traceback:\n\tend");
+    assert_eq!(
+        super::render_text(text, true, false),
+        format!(
+            "runtime error: {body}\nstack traceback: value: (address)\nstack traceback:\n\tend"
+        )
+    );
 }
 
 #[test]
