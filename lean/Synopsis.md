@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [frontmatter.rs](../crates-engine/runvil-markdown/src/parse/frontmatter.rs) | Charges decoded nodes and bytes and checks container nesting. |
 | [semantics.rs](../crates-engine/runvil-vfs/src/handle/tests/semantics.rs) | Checks the spelling and backing buffers of relative and absolute glob results. |
 | [scope.rs](../crates-engine/runvil-runtime/src/execute/scope.rs) | Groups catalog offers by Pack and set for render requests and validation. |
 | [scope-tests-render.rs](../crates-engine/runvil-runtime/src/execute/scope-tests-render.rs) | Checks descriptor identity during validation and owned request contents. |
@@ -327,6 +328,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Sources.lean](Runvil/crates-engine/runvil-markdown/src/parse/cut/Sources.lean) | **Extracted.** A nonempty block stream with valid starts partitions the normalized body once. Header bytes precede it and the first body line accounts for the header. |
+| [extract_sources.py](Runvil/crates-engine/runvil-markdown/src/parse/cut/extract_sources.py) | **Adapter.** Checks cut, flatten handoff and header separation. Assumes valid UTF-8 boundaries and no unclaimed body when the block list is empty. Excludes tree assembly. |
+| [Budget.lean](Runvil/crates-engine/runvil-markdown/src/parse/frontmatter/Budget.lean) | **Compiled projection.** On decoded visits, admission requires at most 65,536 nodes, 4,194,304 key and value bytes and container depth below 127. A suffix cannot fix an excess. Borrowed payload copies fit the byte charge. |
+| [extract_yaml_budget.py](Runvil/crates-engine/runvil-markdown/src/parse/frontmatter/extract_yaml_budget.py) | **Adapter.** Checks counters and visitor paths. Assumes decoder events, lengths and depth. Excludes parsing and generation of alias visits. |
 | [BodyLines.lean](Runvil/crates-engine/runvil-markdown/src/parse/BodyLines.lean) | **Compiled projection.** For an ordered scan the line at each position is the first line plus preceding line breaks, capped at usize::MAX. Counts each gap once. |
 | [extract_body_lines.py](Runvil/crates-engine/runvil-markdown/src/parse/extract_body_lines.py) | **Adapter.** Checks Lines construction and advancement. Assumes ordered in-range UTF-8 boundaries and a 64-bit target. Excludes parser event ordering. |
 | [Pick.lean](Runvil/crates-engine/runvil-markdown/src/Pick.lean) | **Extracted.** Proves signed selection from either end. Only an unindexed choice among multiple matches is ambiguous. Success skips formatting. Failure formats once. |

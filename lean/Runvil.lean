@@ -125,6 +125,8 @@ import Runvil.«crates-engine».«runvil-markdown».src.parse.BodyLines
 import Runvil.«crates-engine».«runvil-vfs».src.router.RootGlob
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scope.Grouping
 import Runvil.«crates-engine».«runvil-vfs».src.handle.RelativeGlob
+import Runvil.«crates-engine».«runvil-markdown».src.parse.frontmatter.Budget
+import Runvil.«crates-engine».«runvil-markdown».src.parse.cut.Sources
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -133,6 +135,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Sources.body_exact, ``Sources.with_header, ``Sources.without_header,
+      ``YamlBudget.admitted_iff, ``YamlBudget.refuse_prefix, ``YamlBudget.copy_bound,
       ``Vfs.RelativeGlob.same_text, ``Vfs.RelativeGlob.utf8, ``Vfs.RelativeGlob.relative,
       ``Vfs.RelativeGlob.absolute, ``Vfs.RelativeGlob.refusal,
       ``Grouping.same_groups, ``Grouping.validation_no_copies, ``Grouping.request_copies,
