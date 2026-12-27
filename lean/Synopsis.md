@@ -479,6 +479,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Restore.lean](Runvil/crates-engine/runvil-lua/src/prose/Restore.lean) | **Composition.** A library sees fresh templates in block order. A raise skips the suffix and restores the caller’s saved prose slot, cache state and jump guard. A retry can run and a memoized caller skips rendering. |
+| [extract_prose_restore.py](Runvil/crates-engine/runvil-lua/src/prose/extract_prose_restore.py) | **Adapter.** Checks Charon slot operations. The Rust bridge and Lua shims are pinned and manually modeled. Assumes successful restoration, normal unwinding and terminating callbacks. No rollback of `sys` or `var`. |
 | [Memo.lean](Runvil/crates-engine/runvil-lua/src/prose/Memo.lean) | **Compiled projection.** The first render retains one shared `sys` snapshot and releases its guard before the callback. A failed read leaves the memo retryable. A successful read publishes once, even with recursive lookups. |
 | [extract_prose_memo.py](Runvil/crates-engine/runvil-lua/src/prose/extract_prose_memo.py) | **Adapter.** Checks Charon guard drop, callback, error paths and string publication. Assumes mlua mutable callback exclusion, Arc and drop semantics. Excludes arbitrary callback termination and Lua string storage. |
 | [Cancellation.lean](Runvil/crates-engine/runvil-lua/src/hardening/Cancellation.lean) | **Compiled projection.** First handle controls main, native and coroutine polls. At equal observations they agree on ancestor cancellation, with at most one read per level. Native classification gives cancellation priority over memory failure. |

@@ -252,6 +252,7 @@ import Runvil.«crates-engine».«runvil-lua».src.hardening.Cancellation
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.LibraryKey
 import Runvil.«crates-engine».«runvil-lua».src.prose.Memo
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.Miss
+import Runvil.«crates-engine».«runvil-lua».src.prose.Restore
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -260,6 +261,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Runvil.ProseRestore.block_order, ``Runvil.ProseRestore.raised,
+      ``Runvil.ProseRestore.restored, ``Runvil.ProseRestore.retry,
+      ``Runvil.ProseRestore.caller_hit,
       ``Runvil.SectionMiss.ordered, ``Runvil.SectionMiss.actionable,
       ``Runvil.SectionMiss.agrees, ``Runvil.SectionMiss.first_missing,
       ``Runvil.ModelSelection.live_update,
