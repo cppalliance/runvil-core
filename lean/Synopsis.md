@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [__impl_fanout.lua](../crates-engine/runvil-lua/src/__impl_fanout.lua) | Waits in spawn order and removes one completed arm in place, retaining tie order for the next wait and cleanup. |
 | [__impl_tasks.lua](../crates-engine/runvil-lua/src/__impl_tasks.lua) | Keeps the first spelling for Engine validation and matches all result slots by canonical task ID. |
 | [waits.rs](../crates-engine/runvil-runtime/src/execute/tests/waits.rs) | Checks padded aliases with and without a timer, distinct result records, and original text in overflow diagnostics. |
 | [policy.rs](../crates-engine/runvil-vfs/src/handle/tests/policy.rs) | Checks malformed descendant names, error kinds and valid Unicode and dotted names. |
@@ -61,7 +62,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [__impl_require.lua](../crates-engine/runvil-lua/src/__impl_require.lua) | Caches completed loads by identity, handles cycles and removes incomplete entries through a close guard. |
 | [reports.rs](../crates-engine/runvil-lua/src/tests/require/reports.rs) | Forces memory failures while preparing libraries and checks balanced reports, retry and a later jump. |
 | [stat.rs](../crates-engine/runvil-vfs/src/stat.rs) | Represents file metadata and optional listing descriptions. |
-| [coro.rs](../crates-engine/runvil-lua/src/coro.rs) | Installs Lua coroutine helpers and transfers stashed failure identities and tracebacks to Rust. |
+| [coro.rs](../crates-engine/runvil-lua/src/coro.rs) | Checks that fanout retains one live array through out-of-order deliveries and transfers stashed failure identities and tracebacks to Rust. |
 | [perform.rs](../crates-engine/runvil-vfs/src/handle/tests/perform.rs) | Checks full-file buffer identity, Unicode, CRLF, short excerpt retention and the distinction between bounded and unbounded reads. |
 | [error.rs](../crates-engine/runvil-lua/src/error.rs) | Constructs Lua diagnostics and normalizes address text and internal positions, preserving runtime labels and author text. |
 | [error-tests.rs](../crates-engine/runvil-lua/src/error-tests.rs) | Checks rendered buffer identity after removing a position and late address replacement following a long Unicode prefix. |
@@ -526,6 +527,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [WaitList.lean](Runvil/crates-engine/runvil-lua/src/coro/WaitList.lean) | **Source-checked model.** In-place removal preserves the relative order of all unfinished arms after any completion prefix. With distinct arms, a full drain costs n(n+1)/2 comparisons plus shifts combined. |
+| [extract_wait_list.py](Runvil/crates-engine/runvil-lua/src/coro/extract_wait_list.py) | **Adapter.** Checks the wait loop in the Lua text embedded in Charon. Assumes standard Lua table removal, unique dense IDs and a synchronous read of each wait list. Excludes the scheduler, result tables, allocator and final nil writes. |
 | [JoinKeys.lean](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinKeys.lean) | **Source-checked composition.** Padded decimal IDs match canonical deliveries. Invalid spellings cannot mask valid ones. The first spelling is waited on once, all aliases are withdrawn together, and ordinary IDs need no substitution. |
 | [extract_join_keys.py](Runvil/crates-engine/runvil-lua/src/__impl_tasks/extract_join_keys.py) | **Adapter.** Checks the Lua matching rules and compiled task parsing and delivery. Assumes captured Lua patterns, maps, decimal conversion and nonempty delivered paths. |
 | [WaitRequests.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/WaitRequests.lean) | **Compiled projection.** Joins retain a nonempty, ordered sequence including duplicates and the separate optional timer. A bad member wins over a timer error. Internal cancellation decodes as CancelTimer. |

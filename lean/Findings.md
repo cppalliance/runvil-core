@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — fanout rebuilt its wait list per delivery
+
+Each of n successful joins constructed a replacement Lua table, copying n(n−1)/2 survivor references in total. [The regression](../crates-engine/runvil-lua/src/coro.rs) failed on the second yield and now checks stable table identity and spawn order. [WaitList](Runvil/crates-engine/runvil-lua/src/coro/WaitList.lean) proves ordered removal. In-place deletion still shifts a suffix, so total work remains quadratic.
+
 ## Fixed — join could consume a padded task ID twice
 
 The Engine parsed `0.00` as `0.0`, but Lua compared the original spelling to the delivered ID and waited again. [The regression](../crates-engine/runvil-runtime/src/execute/tests/waits.rs) reproduced `TaskConsumed`. [JoinKeys](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinKeys.lean) checks the matching rule, including duplicate positions and malformed names. The first raw spelling is retained for validation.

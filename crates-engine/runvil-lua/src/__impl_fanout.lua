@@ -29,7 +29,7 @@ local raise, fail = helpers.raise, helpers.fail
 -- The base functions the shim uses, captured at install so its behavior does
 -- not move when author code rebinds the base globals.
 local setmetatable, type, select = setmetatable, type, select
-local error, ipairs = error, ipairs
+local error, ipairs, remove = error, ipairs, table.remove
 
 -- One fanout arm's result: a frozen, methodless object whose fields
 -- are `text`, `ok`, `item`, and `exhausted`, with `tostring` giving the
@@ -195,11 +195,14 @@ local function fanout_impl(from, ...)
     end
     local index = slot_of[task]
     slot_of[task] = nil
-    local rest = {}
-    for _, id in ipairs(live) do
-      if id ~= task then rest[#rest + 1] = id end
+    -- Keep the remaining arms in spawn order for ties and error cleanup.
+    -- The scheduler has already read this round's private wait list.
+    for position, id in ipairs(live) do
+      if id == task then
+        remove(live, position)
+        break
+      end
     end
-    live = rest
     local item = members[index]
     if arm_ok then
       results[index] = fanout_result(item, result, true, false)

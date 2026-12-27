@@ -505,6 +505,38 @@ mod tests {
     }
 
     #[test]
+    fn fanout_reuses_the_wait_list_without_changing_tie_order() -> mlua::Result<()> {
+        let lua = mlua::Lua::new();
+        let install = lua.load(FANOUT_SOURCE).into_function()?;
+        lua.load(
+            r#"
+            local install = ...
+            local orders = { "1234", "124", "24", "2" }
+            local wins = { "3", "1", "4", "2" }
+            local live, round = nil, 0
+            local function exchange(request)
+              if request.op == "spawn" then return true, tostring(request.index) end
+              if request.op == "cancel" then return true end
+              assert(request.op == "join_any")
+              round = round + 1
+              live = live or request.tasks
+              assert(table.concat(request.tasks) == orders[round])
+              assert(rawequal(live, request.tasks), "rebuilt the live array")
+              return true, wins[round], true, "done " .. wins[round]
+            end
+            local function noop() end
+            local run = install(exchange, noop, {}, function(xs) return xs end,
+                                noop, noop, noop, noop, noop)
+            table.remove = function() error("rebound remove") end
+            local results = run("worker", { "a", "b", "c", "d" })
+            assert(round == 4 and #live == 0 and #results == 4)
+            for i, result in ipairs(results) do assert(result.text == "done " .. i) end
+            "#,
+        )
+        .call::<()>(install)
+    }
+
+    #[test]
     fn the_yield_chunk_name_is_that_of_an_engine_chunk() {
         assert_engine_chunk_name("YIELD_CHUNK_NAME", YIELD_CHUNK_NAME);
     }
