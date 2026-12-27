@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — ambiguity diagnostics allocated a string for every line
+
+[Selectors](../crates-engine/runvil-markdown/src/selector.rs) and paths built a list of decimal strings before they knew whether all matches had a line number. [AtLines](Runvil/crates-engine/runvil-markdown/src/selector/AtLines.lean) checks that one missing line suppresses the entire list and that known lines keep their punctuation. For each caller the [Windows probe](Runvil/crates-engine/runvil-markdown/src/selector/line_alloc.rs) saw fresh allocations fall from 8,196 to one on 8,192 known lines, and from 8,194 to one with a trailing unknown line. The final buffer grew nine times and zero times respectively.
+
 ## Fixed — child string arguments were copied into a one-field object
 
 [Call and spawn](../crates-engine/runvil-runtime/src/execute/context.rs) and [execute](../crates-engine/runvil-runtime/src/execute/scheduler.rs) serialized an owned string again to build its text field. The Rust regression saw a different buffer before the change and the same buffer afterward. [ChainArgs](Runvil/crates-engine/runvil-runtime/src/execute/context/ChainArgs.lean) checks transfer through the shared converter. Only the four-byte field name needs an explicit string copy.

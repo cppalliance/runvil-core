@@ -1,6 +1,8 @@
 //! Selectors: the word that names a kind of block, or `*` for every
 //! block, and how an index counts (1 is the first and -1 is the last).
 
+use std::fmt;
+
 use crate::{Block, Kind};
 
 /// Returns the position, from 0, of the `n`th of `len` matches, counting
@@ -23,19 +25,31 @@ pub fn nth<T>(list: &[T], n: i64) -> Option<&T> {
 /// index: `, at lines 20, 24, and 30`. Each of `lines` is the line of one
 /// match, or `None` for a match that records none. The text is empty when
 /// any line is unknown, so a message never names a line it cannot.
-pub(crate) fn at_lines(lines: &[Option<i64>]) -> String {
-    let Some(lines) = lines
-        .iter()
-        .map(|line| line.map(|line| line.to_string()))
-        .collect::<Option<Vec<String>>>()
-    else {
-        return String::new();
-    };
-    match lines.as_slice() {
-        [] => String::new(),
-        [one] => format!(", at line {one}"),
-        [first, second] => format!(", at lines {first} and {second}"),
-        [rest @ .., last] => format!(", at lines {}, and {last}", rest.join(", ")),
+pub(crate) fn at_lines(lines: &[Option<i64>]) -> AtLines<'_> {
+    AtLines(lines)
+}
+
+/// Writes the line list directly into the diagnostic that requested it.
+pub(crate) struct AtLines<'a>(&'a [Option<i64>]);
+
+impl fmt::Display for AtLines<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lines = self.0;
+        if lines.contains(&None) {
+            return Ok(());
+        }
+        for (index, line) in lines.iter().flatten().enumerate() {
+            let separator = match (index, lines.len()) {
+                (0, 1) => ", at line ",
+                (0, _) => ", at lines ",
+                (1, 2) => " and ",
+                (i, n) if i + 1 == n => ", and ",
+                _ => ", ",
+            };
+            f.write_str(separator)?;
+            line.fmt(f)?;
+        }
+        Ok(())
     }
 }
 
@@ -180,15 +194,23 @@ mod tests {
 
     #[test]
     fn the_lines_of_several_matches_read_as_a_sentence_lists_them() {
-        assert_eq!(at_lines(&[Some(3), Some(7)]), ", at lines 3 and 7");
         assert_eq!(
-            at_lines(&[Some(20), Some(24), Some(30)]),
+            at_lines(&[Some(3), Some(7)]).to_string(),
+            ", at lines 3 and 7"
+        );
+        assert_eq!(
+            at_lines(&[Some(20), Some(24), Some(30)]).to_string(),
             ", at lines 20, 24, and 30"
         );
-        assert_eq!(at_lines(&[Some(5)]), ", at line 5");
+        assert_eq!(at_lines(&[Some(5)]).to_string(), ", at line 5");
+        assert_eq!(
+            at_lines(&[Some(i64::MIN), Some(0), Some(0), Some(i64::MAX)]).to_string(),
+            ", at lines -9223372036854775808, 0, 0, and 9223372036854775807"
+        );
         // One unknown line leaves the lines out altogether.
-        assert_eq!(at_lines(&[Some(3), None]), "");
-        assert_eq!(at_lines(&[]), "");
+        assert_eq!(at_lines(&[Some(3), None]).to_string(), "");
+        assert_eq!(at_lines(&[Some(1), None, Some(2)]).to_string(), "");
+        assert_eq!(at_lines(&[]).to_string(), "");
     }
 
     #[test]
