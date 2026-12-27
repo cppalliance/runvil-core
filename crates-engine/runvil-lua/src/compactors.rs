@@ -557,9 +557,7 @@ pub(crate) fn plan_compaction_with_budget(
     }
 
     let keep_batches = budget.keep_recent_batches();
-    let (elided_units, args_elided) = elide_completed_tool_args(&units, keep_batches);
-    if args_elided {
-        units = elided_units;
+    if elide_completed_tool_args(&mut units, keep_batches) {
         let flat = flatten_units(units.clone());
         let candidate = combine_records(&leading_system, &flat);
         if rewrite_suffices(&candidate, before_tokens, budget) {
@@ -567,9 +565,7 @@ pub(crate) fn plan_compaction_with_budget(
         }
     }
 
-    let (clipped_units, outputs_clipped) = clip_old_tool_outputs(&units, keep_batches);
-    if outputs_clipped {
-        units = clipped_units;
+    if clip_old_tool_outputs(&mut units, keep_batches) {
         let flat = flatten_units(units.clone());
         let candidate = combine_records(&leading_system, &flat);
         if rewrite_suffices(&candidate, before_tokens, budget) {

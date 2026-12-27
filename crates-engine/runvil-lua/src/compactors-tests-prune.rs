@@ -99,8 +99,8 @@ fn elide_completed_tool_args_replaces_large_leaves_and_preserves_path_keys_and_r
         "written",
     ));
 
-    let units = group_units(&records);
-    let (elided, changed) = elide_completed_tool_args(&units, 2);
+    let mut elided = group_units(&records);
+    let changed = elide_completed_tool_args(&mut elided, 2);
     assert!(
         changed,
         "the oldest batch beyond keep_recent_batches = 2 is elided"
@@ -128,13 +128,15 @@ fn elision_keeps_protected_subtrees_and_checks_nested_values_by_byte_length() {
     let short = &large[2..];
     let kept = json!({ "path": [{"payload": large}], "nested": [short] });
     let records = tool_batch("a", "read", kept.clone(), "done");
-    let (same, changed) = elide_completed_tool_args(&group_units(&records), 0);
+    let mut same = group_units(&records);
+    let changed = elide_completed_tool_args(&mut same, 0);
     assert!(!changed);
     assert!(Arc::ptr_eq(&flatten_units(same)[0], &records[0]));
 
     let args = json!({ "kept": kept, "other": [0, { "blob": large }] });
     let records = tool_batch("b", "read", args.clone(), "done");
-    let (edited, changed) = elide_completed_tool_args(&group_units(&records), 0);
+    let mut edited = group_units(&records);
+    let changed = elide_completed_tool_args(&mut edited, 0);
     assert!(changed);
     let flat = flatten_units(edited);
     let actual = &flat[0].tool_calls[0].arguments;
@@ -169,7 +171,8 @@ fn elided_calls_update_client_blocks_across_messages_without_changing_provider_c
     let source = Arc::make_mut(&mut records[0]);
     source.tool_calls.push((&second).into());
     source.output = messages.clone();
-    let (edited, changed) = elide_completed_tool_args(&group_units(&records), 0);
+    let mut edited = group_units(&records);
+    let changed = elide_completed_tool_args(&mut edited, 0);
     assert!(changed);
     let flat = flatten_units(edited);
     assert_eq!(records[0].output, messages);
@@ -189,6 +192,33 @@ fn elided_calls_update_client_blocks_across_messages_without_changing_provider_c
 }
 
 #[test]
+fn trimming_reuses_the_batch_slices_and_applies_all_changes_before_the_recent_tail() {
+    let long = "z".repeat(CLIP_OUTPUT_MIN_BYTES + 1);
+    let mut records = Vec::new();
+    for id in ["a", "b", "c"] {
+        records.extend(tool_batch(id, "read", json!({"blob": long}), &long));
+    }
+    let mut units = group_units(&records);
+    let storage = units
+        .iter()
+        .map(|u| u.records().as_ptr())
+        .collect::<Vec<_>>();
+    assert!(elide_completed_tool_args(&mut units, 1));
+    assert!(clip_old_tool_outputs(&mut units, 1));
+    for (index, unit) in units.iter().enumerate() {
+        assert_eq!(unit.records().as_ptr(), storage[index]);
+        for (offset, record) in unit.records().iter().enumerate() {
+            assert_eq!(
+                Arc::ptr_eq(record, &records[2 * index + offset]),
+                index == 2
+            );
+        }
+    }
+    assert!(!elide_completed_tool_args(&mut units, 1));
+    assert!(!clip_old_tool_outputs(&mut units, 1));
+}
+
+#[test]
 fn signed_output_and_its_results_compact_as_one_unit() {
     use runvil_types::{InferenceResponse, Message, MessageBlock, MessageRole, ToolCall};
     let turn: InferenceResponse = serde_json::from_str(include_str!(
@@ -204,12 +234,12 @@ fn signed_output_and_its_results_compact_as_one_unit() {
     let assistant = Arc::make_mut(&mut records[0]);
     assistant.output = vec![signed.clone(), Message::assistant("also")];
     assistant.content = MessageContent::Text("I'll check VERSION.also".into());
-    let units = group_units(&records);
-    let (elided, changed) = elide_completed_tool_args(&units, 0);
+    let mut elided = group_units(&records);
+    let changed = elide_completed_tool_args(&mut elided, 0);
     assert!(!changed);
-    let (clipped, changed) = clip_old_tool_outputs(&elided, 0);
+    let changed = clip_old_tool_outputs(&mut elided, 0);
     assert!(!changed);
-    let kept = project_messages(&flatten_units(clipped)).expect("whole exchange");
+    let kept = project_messages(&flatten_units(elided)).expect("whole exchange");
     assert_eq!(
         kept,
         [
@@ -236,7 +266,8 @@ fn clipping_preserves_the_result_envelope_and_counts_whole_utf8_bytes() {
         "€".repeat(266),
         "€".repeat(133)
     ));
-    let (clipped, changed) = clip_old_tool_outputs(&group_units(&records), 0);
+    let mut clipped = group_units(&records);
+    let changed = clip_old_tool_outputs(&mut clipped, 0);
     assert!(changed);
     let flat = flatten_units(clipped);
     assert!(Arc::ptr_eq(&flat[0], &records[0]));
@@ -254,8 +285,8 @@ fn clip_old_tool_outputs_clips_on_utf8_boundaries_and_respects_pin_hints() {
     records.extend(pinned);
     records.extend(tool_batch("c3", "read", json!({}), &multibyte));
 
-    let units = group_units(&records);
-    let (clipped, changed) = clip_old_tool_outputs(&units, 1);
+    let mut clipped = group_units(&records);
+    let changed = clip_old_tool_outputs(&mut clipped, 1);
     assert!(changed);
     let flat = flatten_units(clipped);
     let MessageContent::Text(first_out) = &flat[1].content else {

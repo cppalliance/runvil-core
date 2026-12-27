@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — rebuilding both vectors for each pruning pass
+
+[The pruning passes](../crates-engine/runvil-lua/src/compactors/prune.rs) cloned the unit vector and every nested batch even with no changes. In two passes over 10,000 short exchanges the release probe saw 20,002 allocations and 800,000 bytes before and zero after. [TrimBatches](Runvil/crates-engine/runvil-lua/src/compactors/TrimBatches.lean) checks the exact visits and change signal. Changed records still need separate ownership from the source.
+
 ## Fixed — serializing whole messages into temporary strings for short excerpts
 
 [The summary encoder](../crates-engine/runvil-lua/src/compactors/prompt.rs) copied unmodified text and built a full JSON string before truncating. [Encoding](Runvil/crates-engine/runvil-lua/src/compactors/Encoding.lean) checks the retained prefix bound across arbitrary writes. The encoder still finishes serialization so a later error keeps the previous fallback behavior.

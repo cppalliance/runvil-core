@@ -16,8 +16,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Streams bounded JSON excerpts, maintains per-unit rendered costs and strips nested reasoning blocks before publishing a summary. |
 | [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements, exact transcript budget boundaries and nested reasoning blocks. |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Issues opaque checked tokens across frames and forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
-| [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Scans tool arguments before rebuilding them and synchronizes client blocks from shortened arguments. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
-| [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
+| [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Reuses planner batch slots, scans tool arguments before rebuilding them and synchronizes client blocks from shortened arguments. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
+| [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks batch storage reuse, pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
 | [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
 | [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks a shortened path cannot recreate a missing mount or its parent, and temporary file creation leaves the target absent even for a predicted process and counter name. |
@@ -435,6 +435,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [TrimBatches.lean](Runvil/crates-engine/runvil-lua/src/compactors/TrimBatches.lean) | **Projection.** The two in-place pruning passes visit eligible old batches in order. Pinned, replay-bearing and opaque batches are always skipped and still count when reserving recent batches. |
+| [extract_trim_batches.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_trim_batches.py) | **Adapter.** Checks Charon dispatch, eligibility, both caller loops and absence of batch collection. The visit trace abstracts record edits and is not an allocated Rust vector. |
 | [Encoding.lean](Runvil/crates-engine/runvil-lua/src/compactors/Encoding.lean) | **Projection.** A streaming transcript excerpt retains the first 1,500 bytes or 400 for reduced assistant calls, rounds down to UTF-8 and still handles a late serialization failure. |
 | [extract_encoding.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_encoding.py) | **Adapter.** Checks Charon writer limits and shrink-level selection. Assumes Serde output and UTF-8 operations. Excludes capacity, descriptor vectors, content parts and serialization time. |
 | [Conversation.lean](Runvil/crates-engine/runvil-lua/src/projection/Conversation.lean) | **Composition.** Across arbitrary consecutive batches, validation requires globally unique call IDs and a permutation of each batch’s IDs in its adjacent results. Assumes parsed roles and legal system placement. |

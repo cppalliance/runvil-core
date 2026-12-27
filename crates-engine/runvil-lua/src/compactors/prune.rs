@@ -198,46 +198,48 @@ pub(crate) fn prune_discard(records: &[Arc<MessageRecord>]) -> Vec<Arc<MessageRe
 /// batches, preserving path and identifier keys and any pinned unit.
 #[must_use]
 pub(crate) fn elide_completed_tool_args(
-    units: &[RecordUnit],
+    units: &mut [RecordUnit],
     keep_recent_batches: usize,
-) -> (Vec<RecordUnit>, bool) {
-    let total_batches = units
+) -> bool {
+    trim_old_batches(units, keep_recent_batches, |batch| {
+        let Some(record) = batch.first_mut() else {
+            return false;
+        };
+        let Some(calls) = elided_calls(&record.tool_calls) else {
+            return false;
+        };
+        *record = Arc::new(with_elided_calls(record, calls));
+        true
+    })
+}
+
+/// Edit only the planner's slots. The source conversation keeps its own
+/// references. Count protected batches too when reserving the recent tail.
+fn trim_old_batches(
+    units: &mut [RecordUnit],
+    keep: usize,
+    mut edit: impl FnMut(&mut [Arc<MessageRecord>]) -> bool,
+) -> bool {
+    let mut older = units
         .iter()
-        .filter(|unit| matches!(unit, RecordUnit::ToolBatch(_)))
-        .count();
-    let elide_limit = total_batches.saturating_sub(keep_recent_batches);
-    if elide_limit == 0 {
-        return (units.to_vec(), false);
-    }
+        .filter(|unit| unit.is_tool_batch())
+        .count()
+        .saturating_sub(keep);
     let mut changed = false;
-    let mut seen_batches = 0;
-    let mut out = Vec::with_capacity(units.len());
     for unit in units {
-        match unit {
-            RecordUnit::ToolBatch(batch) => {
-                let older = seen_batches < elide_limit;
-                seen_batches += 1;
-                if !older || !unit.can_trim() {
-                    out.push(RecordUnit::ToolBatch(batch.clone()));
-                    continue;
-                }
-                let mut new_batch = Vec::with_capacity(batch.len());
-                for (position, record) in batch.iter().enumerate() {
-                    if position == 0
-                        && let Some(calls) = elided_calls(&record.tool_calls)
-                    {
-                        changed = true;
-                        new_batch.push(Arc::new(with_elided_calls(record, calls)));
-                    } else {
-                        new_batch.push(Arc::clone(record));
-                    }
-                }
-                out.push(RecordUnit::ToolBatch(new_batch));
+        if older == 0 {
+            break;
+        }
+        if unit.is_tool_batch() {
+            older -= 1;
+            if unit.can_trim()
+                && let RecordUnit::ToolBatch(batch) = unit
+            {
+                changed |= edit(batch);
             }
-            RecordUnit::Single(record) => out.push(RecordUnit::Single(Arc::clone(record))),
         }
     }
-    (out, changed)
+    changed
 }
 
 /// The client calls in the original messages and the Lua view must agree.
@@ -339,68 +341,42 @@ fn elide_json_value(value: &Value) -> Value {
 /// batches, preserving head and tail excerpts on UTF-8 boundaries and
 /// leaving pinned units untouched.
 #[must_use]
-pub(crate) fn clip_old_tool_outputs(
-    units: &[RecordUnit],
-    keep_recent_batches: usize,
-) -> (Vec<RecordUnit>, bool) {
-    let total_batches = units
-        .iter()
-        .filter(|unit| matches!(unit, RecordUnit::ToolBatch(_)))
-        .count();
-    let clip_limit = total_batches.saturating_sub(keep_recent_batches);
-    if clip_limit == 0 {
-        return (units.to_vec(), false);
-    }
+pub(crate) fn clip_old_tool_outputs(units: &mut [RecordUnit], keep_recent_batches: usize) -> bool {
+    trim_old_batches(units, keep_recent_batches, clip_batch)
+}
+
+fn clip_batch(batch: &mut [Arc<MessageRecord>]) -> bool {
     let mut changed = false;
-    let mut seen_batches = 0;
-    let mut out = Vec::with_capacity(units.len());
-    for unit in units {
-        match unit {
-            RecordUnit::ToolBatch(batch) => {
-                let older = seen_batches < clip_limit;
-                seen_batches += 1;
-                if !older || !unit.can_trim() {
-                    out.push(RecordUnit::ToolBatch(batch.clone()));
-                    continue;
+    for record in batch {
+        if record.role == MessageRole::Tool
+            && let MessageContent::Text(text) = &record.content
+            && text.len() > CLIP_OUTPUT_MIN_BYTES
+        {
+            let head_end = text.floor_char_boundary(CLIP_OUTPUT_HEAD_BYTES);
+            let tail_target = text.len().saturating_sub(CLIP_OUTPUT_TAIL_BYTES);
+            let tail_start = text.ceil_char_boundary(tail_target);
+            if tail_start > head_end {
+                let omitted = tail_start - head_end;
+                let clipped = format!(
+                    "{}\n...[truncated {omitted} bytes]...\n{}",
+                    &text[..head_end],
+                    &text[tail_start..]
+                );
+                if clipped.len() < text.len() {
+                    changed = true;
+                    // Cloning the whole record would copy the discarded text too.
+                    *record = Arc::new(MessageRecord {
+                        role: record.role,
+                        content: MessageContent::Text(clipped),
+                        tool_calls: record.tool_calls.clone(),
+                        tool_call_id: record.tool_call_id.clone(),
+                        meta: record.meta.clone(),
+                        output: record.output.clone(),
+                        is_error: record.is_error,
+                    });
                 }
-                let mut new_batch = Vec::with_capacity(batch.len());
-                for record in batch {
-                    if record.role == MessageRole::Tool
-                        && let MessageContent::Text(text) = &record.content
-                        && text.len() > CLIP_OUTPUT_MIN_BYTES
-                    {
-                        let head_end = text.floor_char_boundary(CLIP_OUTPUT_HEAD_BYTES);
-                        let tail_target = text.len().saturating_sub(CLIP_OUTPUT_TAIL_BYTES);
-                        let tail_start = text.ceil_char_boundary(tail_target);
-                        if tail_start > head_end {
-                            let omitted = tail_start - head_end;
-                            let clipped = format!(
-                                "{}\n...[truncated {omitted} bytes]...\n{}",
-                                &text[..head_end],
-                                &text[tail_start..]
-                            );
-                            if clipped.len() < text.len() {
-                                changed = true;
-                                // Cloning the whole record would copy the discarded text too.
-                                new_batch.push(Arc::new(MessageRecord {
-                                    role: record.role,
-                                    content: MessageContent::Text(clipped),
-                                    tool_calls: record.tool_calls.clone(),
-                                    tool_call_id: record.tool_call_id.clone(),
-                                    meta: record.meta.clone(),
-                                    output: record.output.clone(),
-                                    is_error: record.is_error,
-                                }));
-                                continue;
-                            }
-                        }
-                    }
-                    new_batch.push(Arc::clone(record));
-                }
-                out.push(RecordUnit::ToolBatch(new_batch));
             }
-            RecordUnit::Single(record) => out.push(RecordUnit::Single(Arc::clone(record))),
         }
     }
-    (out, changed)
+    changed
 }
