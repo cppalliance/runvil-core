@@ -12,6 +12,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use regex::RegexBuilder;
 use serde_json::{Map, Number, Value};
@@ -341,13 +342,19 @@ fn check_array(
     }
     if let Some(item_schema) = schema.get("items")
         && matches!(item_schema, Value::Object(_) | Value::Bool(_))
+        && !items.is_empty()
+        && !errors.is_full()
     {
+        // Reserve the prefix, brackets and enough digits for every index.
+        let mut elem_path = String::with_capacity(path.len() + 3 + items.len().ilog10() as usize);
+        elem_path.push_str(path);
         for (index, item) in items.iter().enumerate() {
+            elem_path.truncate(path.len());
+            let _ = write!(elem_path, "[{index}]");
+            validate_node(item_schema, item, &elem_path, depth + 1, errors);
             if errors.is_full() {
                 return;
             }
-            let elem_path = format!("{path}[{index}]");
-            validate_node(item_schema, item, &elem_path, depth + 1, errors);
         }
     }
 }

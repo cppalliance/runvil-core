@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — a diagnostic path allocation per array element
+
+[Schema validation](../crates-engine/runvil-runtime/src/schema.rs) built
+a new path even for valid items. The
+[proof](Runvil/crates-engine/runvil-runtime/src/schema/ArrayPaths.lean)
+checks reuse against fresh formatting. An optimized probe of 10,000 valid
+integers dropped from 10,000 allocations requesting 80,000 bytes to one
+request for seven bytes. This excludes construction of the JSON input.
+
 ## Fixed — redundant ordered glob readers
 
 [Claim pruning](../crates-engine/runvil-vfs/src/handle/claims.rs) skipped

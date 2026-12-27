@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Reserves the maximum indexed path length once and reuses the buffer across array entries. |
+| [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks nested Unicode names, decimal index transitions and the error limit. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Keeps one ordered glob reader per scope and pattern with the original priority and clock. |
 | [happens_before.rs](../crates-engine/runvil-vfs/src/handle/tests/happens_before.rs) | Checks the pruning threshold, unseen siblings and competing read and write diagnostics. |
 | [event.rs](../crates-engine/runvil-engine-types/src/event.rs) | Declares the tagged report vocabulary and coordinates for every serialized event. |
@@ -190,6 +192,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ArrayPaths.lean](Runvil/crates-engine/runvil-runtime/src/schema/ArrayPaths.lean) | **Compiled projection and model.** Preserves indexed UTF-8 paths, order, early stopping and collector contents. One reserved path buffer per visited nonempty array suffices when errors have room. |
+| [extract_array_paths.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_array_paths.py) | **Adapter.** Assumes standard String operations, representable lengths, decimal formatting, integer log and returning child validators. Excludes nested allocations, allocator rounding and diagnostic storage. |
 | [Workers.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Workers.lean) | **Compiled audit and model.** A queued chain surviving removals reaches the front within the number of continuing turns initially ahead. A live drain cannot stop while it is waiting. |
 | [extract_workers.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_workers.py) | **Adapter.** Checks reachable writes from admit, step and fail. Assumes accurate mutation traces, returning callbacks and no hidden writes through shared borrows. Excludes admission delay, VM time and overall termination. |
 | [Backing.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Backing.lean) | **Compiled projection and composition.** Cancellation preserves all unpaid IDs and unpublished requests. A targeted late reply discharges its debt without invoking the handler. |

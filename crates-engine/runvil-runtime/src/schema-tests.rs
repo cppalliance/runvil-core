@@ -353,6 +353,33 @@ fn string_bounds_count_unicode_scalars_and_handle_patterns_safely() {
 }
 
 #[test]
+fn array_paths_keep_the_parent_and_only_the_current_index() {
+    let schema = json!({
+        "properties": { "値": { "items": { "items": { "type": "integer" } } } }
+    });
+    let mut rows = vec![json!([]); 11];
+    rows[9] = json!([0, false]);
+    rows[10] = json!(["bad"]);
+    assert_eq!(
+        validate_arguments(&schema, &json!({"値": rows})),
+        Err(
+            "値[9][1]: expected integer, got boolean; 値[10][0]: expected integer, got string"
+                .to_owned()
+        )
+    );
+
+    let many = vec![false; 17];
+    let expected = (0..16)
+        .map(|i| format!("[{i}]: value is not allowed"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert_eq!(
+        validate_arguments(&json!({"items": false}), &json!(many)),
+        Err(expected)
+    );
+}
+
+#[test]
 fn array_bounds_and_nested_item_paths_format_clearly() {
     let schema = json!({
         "type": "object",

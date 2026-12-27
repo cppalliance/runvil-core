@@ -175,6 +175,7 @@ import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.RequestText
 import Runvil.«crates-engine».«runvil-engine-types».src.event.Wire
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Workers
 import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.PatternReaders
+import Runvil.«crates-engine».«runvil-runtime».src.schema.ArrayPaths
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -183,6 +184,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``ArrayPaths.preserved, ``ArrayPaths.fits,
       ``Claims.Retention.pattern_subset,
       ``Claims.PatternReaders.representative, ``Claims.PatternReaders.slots,
       ``Claims.PatternReaders.diagnostic,
