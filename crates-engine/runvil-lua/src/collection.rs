@@ -139,14 +139,20 @@ fn check_member(member: &Value, index: impl fmt::Display) -> Result<()> {
 /// arrays, objects, and null as compact JSON.
 #[must_use]
 pub fn render_item(item: &serde_json::Value) -> String {
-    match item {
-        serde_json::Value::String(value) => value.clone(),
-        serde_json::Value::Bool(value) => value.to_string(),
-        serde_json::Value::Number(value) => value.to_string(),
-        // Serializing a `Value` cannot fail; the default is unreachable.
-        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            serde_json::to_string(item).unwrap_or_default()
-        }
+    let mut out = String::new();
+    append_item(&mut out, item);
+    out
+}
+
+/// Appends the same text as [`render_item`] directly to an existing buffer.
+pub fn append_item(out: &mut String, item: &serde_json::Value) {
+    use std::fmt::Write as _;
+
+    if let serde_json::Value::String(text) = item {
+        out.push_str(text);
+    } else {
+        // Value displays compact JSON. Formatting into a String is infallible.
+        let _ = write!(out, "{item}");
     }
 }
 

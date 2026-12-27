@@ -11,6 +11,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [collection.rs](../crates-engine/runvil-lua/src/collection.rs) | Renders an item into an existing buffer or into an owned string. |
+| [lib.rs](../crates-engine/runvil-lua/src/lib.rs) | Exports the item writer to the runtime. |
+| [subst.rs](../crates-engine/runvil-runtime/src/subst.rs) | Scans prose, resolves each path and writes its value into the output. |
+| [subst-tests.rs](../crates-engine/runvil-runtime/src/subst-tests.rs) | Checks replacement spelling, seeded null and unchanged buffer contents on refusal. |
 | [frontmatter.rs](../crates-engine/runvil-markdown/src/parse/frontmatter.rs) | Charges decoded nodes and bytes and checks container nesting. |
 | [semantics.rs](../crates-engine/runvil-vfs/src/handle/tests/semantics.rs) | Checks the spelling and backing buffers of relative and absolute glob results. |
 | [scope.rs](../crates-engine/runvil-runtime/src/execute/scope.rs) | Groups catalog offers by Pack and set for render requests and validation. |
@@ -140,6 +144,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Replacement.lean](Runvil/crates-engine/runvil-runtime/src/subst/Replacement.lean) | **Compiled projection and trace model.** Resolved values append verbatim in order with zero explicit temporary payload bytes. Path null fails before writing. A bare null item emits null. |
+| [extract_replacement.py](Runvil/crates-engine/runvil-runtime/src/subst/extract_replacement.py) | **Adapter.** Checks the prose destination through both resolver exits and pins branch placement. Takes lookup outcomes as input. Excludes lookup and diagnostic costs. |
 | [Grouping.lean](Runvil/crates-engine/runvil-runtime/src/execute/scope/Grouping.lean) | **Compiled projection.** Render requests own one descriptor per matching catalog offer. Validation borrows the same ordered groups, including repeats, with zero descriptor clones. |
 | [extract_grouping.py](Runvil/crates-engine/runvil-runtime/src/execute/scope/extract_grouping.py) | **Adapter.** Tracks the grouping loop and both wrappers through merge. Trusts Pack identity, Vec, Arc and descriptor clone semantics. Excludes Pack ID allocations and subsequent checks. |
 | [Roster.lean](Runvil/crates-engine/runvil-runtime/src/execute/context/Roster.lean) | **Compiled projection.** The main and linked prompts check the caller’s map and each take one reference to the same allocation. An absent roster acquires no references and stays distinct from a supplied empty one. |
@@ -307,6 +313,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Append.lean](Runvil/crates-engine/runvil-lua/src/collection/Append.lean) | **Compiled projection.** Appending writes raw string bytes or compact JSON directly. The owned renderer produces the same bytes. |
+| [extract_append_item.py](Runvil/crates-engine/runvil-lua/src/collection/extract_append_item.py) | **Adapter.** Checks the match and formatting calls. Assumes JSON Display and String writes. Excludes capacity changes and formatter internals. |
 | [Coroutine.lean](Runvil/crates-engine/runvil-lua/src/vm/Coroutine.lean) | **Extracted.** A suspended thread gets the answer envelope. Proves when it suspends again, when a jump wins over an error or return and when the error mapper runs. |
 | [extract_coroutine.py](Runvil/crates-engine/runvil-lua/src/vm/extract_coroutine.py) | **Adapter.** Keeps coroutine identity, values, jump and error flow. Assumes normal returns through the panic wrapper. Lua and request parsing remain separate. |
 | [Replay.lean](Runvil/crates-engine/runvil-lua/src/messages/Replay.lean) | **Compiled projection and model.** Replay presents the same sequence, including repeated shared entries and failures, without a reference array for any conversation length. |

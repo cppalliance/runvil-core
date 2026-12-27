@@ -33,7 +33,7 @@
 
 use std::num::NonZeroU32;
 
-use runvil_lua::{GlobalLookup, render_item};
+use runvil_lua::{GlobalLookup, append_item};
 use runvil_prompt::detail::{
     check_placeholder_path, make_substitution_error as make_failure_error, path_preview,
     placeholder_line,
@@ -96,7 +96,7 @@ pub(crate) fn substitute(
             })?;
             let path = &after[..end];
             check_placeholder_path(path, start).map_err(placed)?;
-            out.push_str(&resolve(path, start, args, item, var, sys, globals).map_err(placed)?);
+            resolve(&mut out, path, start, args, item, var, sys, globals).map_err(placed)?;
             i += 2 + end + 2;
             continue;
         }
@@ -148,8 +148,9 @@ fn bare_global(
     }
 }
 
-/// Resolves a single syntax-checked `{{path}}` to its rendered string.
+/// Appends one replacement after the whole path resolves successfully.
 fn resolve(
+    out: &mut String,
     path: &str,
     offset: usize,
     args: &Value,
@@ -157,7 +158,7 @@ fn resolve(
     var: &Value,
     sys: &Value,
     globals: &dyn Fn(&[&str]) -> Result<GlobalLookup>,
-) -> SubstResult<String> {
+) -> SubstResult<()> {
     let (namespace, keys) = match path.split_once('.') {
         Some((namespace, keys)) => (namespace, Some(keys)),
         None => (path, None),
@@ -179,7 +180,8 @@ fn resolve(
                 ));
             };
             if keys.is_none() {
-                return Ok(render_item(item));
+                append_item(out, item);
+                return Ok(());
             }
             item
         }
@@ -190,7 +192,7 @@ fn resolve(
                 let segments: Vec<&str> = path.split('.').collect();
                 bare_global(&segments, path, offset, globals)?
             };
-            return render(&value, path, offset);
+            return render(out, &value, path, offset);
         }
     };
 
@@ -206,12 +208,12 @@ fn resolve(
             })?;
         }
     }
-    render(current, path, offset)
+    render(out, current, path, offset)
 }
 
 /// Renders a resolved JSON value as its substituted string, per
-/// [`render_item`]; a null is an error.
-fn render(value: &Value, path: &str, offset: usize) -> SubstResult<String> {
+/// [`append_item`]. A null reached through a path is an error.
+fn render(out: &mut String, value: &Value, path: &str, offset: usize) -> SubstResult<()> {
     if value.is_null() {
         return Err(make_failure_error(
             "null_value",
@@ -219,7 +221,8 @@ fn render(value: &Value, path: &str, offset: usize) -> SubstResult<String> {
             format!("{{{{{}}}}} resolves to JSON null", path_preview(path)),
         ));
     }
-    Ok(render_item(value))
+    append_item(out, value);
+    Ok(())
 }
 
 #[cfg(test)]

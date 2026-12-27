@@ -136,7 +136,7 @@ pub use crate::bindings::{
     AdhocTools, DiscoveryTool, OfferMode, OfferedTool, RenderedTools, RosterEntry, ToolBinding,
     ToolCallCounts, ToolOutputKind, ToolSet,
 };
-pub use crate::collection::render_item;
+pub use crate::collection::{append_item, render_item};
 pub use crate::compactors::{
     ContextAdmission, OverflowReason, UsageAnchor, binding_output_reserve, context_admission,
     estimate_tokens, near_limit, output_reserve, precheck,

@@ -78,6 +78,42 @@ fn reason(error: &Error) -> Option<&str> {
 }
 
 #[test]
+fn replacement_writes_once_to_the_existing_prose_and_errors_leave_it_alone() {
+    let mut out = String::with_capacity(256);
+    out.push_str("prefix ");
+    let buffer = out.as_ptr();
+    let null = Value::Null;
+    let var = json!({ "text": "{{ args.name }}", "object": { "key": "é" } });
+    for path in ["var.text", "var.object", "item"] {
+        resolve(
+            &mut out,
+            path,
+            0,
+            &STOCK_ARGS,
+            Some(&null),
+            &var,
+            &null,
+            &no_globals,
+        )
+        .expect("replacement");
+    }
+    let err = resolve(
+        &mut out,
+        "args.none",
+        0,
+        &STOCK_ARGS,
+        Some(&null),
+        &var,
+        &null,
+        &no_globals,
+    )
+    .expect_err("only a bare item permits null");
+    assert_eq!(reason(&err), Some("null_value"));
+    assert_eq!(out, r#"prefix {{ args.name }}{"key":"é"}null"#);
+    assert_eq!(out.as_ptr(), buffer);
+}
+
+#[test]
 fn substitution_diagnostics_escape_and_bound_the_placeholder() {
     let hostile = format!("var.{}", "x".repeat(500));
     let preview = path_preview(&hostile);

@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — intermediate strings per substitution
+
+[Prose substitution](../crates-engine/runvil-runtime/src/subst.rs)
+rendered each value into a new string and copied it again. The
+[adapter](Runvil/crates-engine/runvil-runtime/src/subst/extract_replacement.py)
+rejects the former Rust body. The new [writer](Runvil/crates-engine/runvil-lua/src/collection/Append.lean)
+writes into the destination. [Lean](Runvil/crates-engine/runvil-runtime/src/subst/Replacement.lean)
+checks the bytes and explicit scratch cost across arbitrary successful lookups.
+
 ## Fixed — reallocation for relative glob names
 
 [Handle](../crates-engine/runvil-vfs/src/handle.rs) copied a rooted result
