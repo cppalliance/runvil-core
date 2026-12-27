@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use super::{Mounts, Router};
+use super::{Mounts, Router, RoutingAccess};
 use crate::error::VfsError;
 use crate::handle::VfsRef;
 use crate::memory::MemoryBackend;
@@ -299,6 +299,26 @@ fn a_path_that_climbs_out_of_its_mount_is_not_served_by_that_mount() -> Result<(
         "the backend never sees a traversal: {:?}",
         storage.calls()
     );
+    Ok(())
+}
+
+#[test]
+fn a_root_glob_returns_the_backends_path_buffers() -> Result<(), VfsError> {
+    let mut mounts = Mounts::new();
+    mounts.insert(
+        path("/")?.to_buf(),
+        Arc::new(Mutex::new(Box::new(MemoryBackend::new()))),
+    );
+    let router = RoutingAccess {
+        cx: context(),
+        mounts: Arc::new(mounts),
+        acquired: std::cell::RefCell::default(),
+    };
+    let paths = vec!["/a".to_owned(), "/目录/file".to_owned()];
+    let buffers = [paths[0].as_ptr(), paths[1].as_ptr()];
+    let matches = router.glob_through("/**", |_, _| Ok(paths))?;
+    assert_eq!(matches, ["/a", "/目录/file"]);
+    assert_eq!([matches[0].as_ptr(), matches[1].as_ptr()], buffers);
     Ok(())
 }
 

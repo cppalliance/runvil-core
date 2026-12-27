@@ -257,8 +257,10 @@ impl RoutingAccess {
         let (prefix, backend) = self.mount_for(&canonical)?;
         let scoped = strip_mount(prefix.as_str(), canonical.as_str());
         let mut matches = self.with_resolved(prefix, backend, |session| glob(session, scoped))?;
-        for path in &mut matches {
-            *path = rejoin(prefix.as_str(), path);
+        if prefix.as_str() != "/" {
+            for path in &mut matches {
+                *path = rejoin(prefix.as_str(), path);
+            }
         }
         Ok(matches)
     }

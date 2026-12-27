@@ -9,6 +9,13 @@ bounds the per-key copy cost until close. The [Rust probe](Runvil/crates-engine/
 observed one 65,537-byte request on each of refusal, retry and hit before
 the fix. Only the successful retry made one afterward.
 
+## Fixed — rebuilding root mount glob results
+
+[Routing](../crates-engine/runvil-vfs/src/router.rs) rejoined the root
+prefix even though the paths were already correct. [Lean](Runvil/crates-engine/runvil-vfs/src/router/RootGlob.lean)
+checks unchanged paths and buffer identity. The [regression](../crates-engine/runvil-vfs/src/router-tests.rs)
+failed on both result pointers before the fix. Nested mounts still need prefix translation.
+
 ## Fixed — Markdown line overflow at a caller-supplied starting line
 
 [`parse_body`](../crates-engine/runvil-markdown/src/parse.rs) could panic
