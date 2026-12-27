@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [projection.rs](../crates-engine/runvil-lua/src/projection.rs) | Keeps an unanswered flag per borrowed call ID, validates results immediately and checks the original declaration slice at batch boundaries. |
+| [projection-tests.rs](../crates-engine/runvil-lua/src/projection-tests.rs) | Exercises out-of-order answers, missing ID priority, duplicate declarations and replies across batch boundaries. |
 | [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Maintains per-unit rendered costs while progressively shrinking a summary transcript. |
 | [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements and exact transcript budget boundaries. |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Issues opaque checked tokens across frames and forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
@@ -433,6 +435,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Pairing.lean](Runvil/crates-engine/runvil-lua/src/projection/Pairing.lean) | **Projection.** IDs stay unique across batches. Exactly one answer per call in any order, first missing in authored order and at most one map lookup per reply plus one final batch scan. |
+| [extract_pairing.py](Runvil/crates-engine/runvil-lua/src/projection/extract_pairing.py) | **Adapter.** Checks Charon calls, refusal sites and lookup counts. Assumes legal system placement, parsed roles and BTreeMap semantics. Excludes comparisons within lookups. |
 | [ArenaTokens.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/ArenaTokens.lean) | **Projection.** Increasing checked tokens, exhaustion, handle and mark separation, refusal without truncation for stale or foreign prefixes and restoration of valid prefixes. |
 | [extract_arena_tokens.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_arena_tokens.py) | **Adapter.** Checks Charon allocation, tagging and release. Assumes atomic linearization within one Engine image, ordered searches and successful Lua table writes. |
 | [Shrink.lean](Runvil/crates-engine/runvil-lua/src/compactors/Shrink.lean) | **Projection.** Incremental measurement agrees with full recomputation. Progressive planning measures at most 4n − 1 units for n positive. Checks the fitting suffix of formatted lines. |

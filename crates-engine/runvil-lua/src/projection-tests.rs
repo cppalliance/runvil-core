@@ -175,6 +175,30 @@ fn streaming_fragments_coalesce_into_one_assistant_result() {
 }
 
 #[test]
+fn result_order_is_free_but_missing_calls_use_declaration_order() {
+    let mut records = vec![
+        assistant_calls(
+            "",
+            vec![call("z", "read"), call("a", "read"), call("m", "read")],
+        ),
+        tool("m", "third"),
+    ];
+    assert_eq!(
+        projection_error(&records),
+        r#"messages[1] tool call "z" has no tool result"#
+    );
+    records.push(tool("a", "second"));
+    records.push(tool("z", "first"));
+    records.push(user("next"));
+    assert!(project_messages(&records).is_ok());
+    records.push(tool("z", "late"));
+    assert!(projection_error(&records).contains("messages[6] is an orphan"));
+    records.pop();
+    records.push(assistant_calls("", vec![call("a", "again")]));
+    assert!(projection_error(&records).contains(r#"messages[6] tool call id "a" duplicates"#));
+}
+
+#[test]
 fn a_complete_tool_exchange_projects_verbatim() {
     let records = vec![
         user("call the tools"),

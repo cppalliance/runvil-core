@@ -210,6 +210,7 @@ import Runvil.«crates-engine».«runvil-lua».src.compactors.ClientBlocks
 import Runvil.«crates-engine».«runvil-vfs».src.real.Parents
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Shrink
 import Runvil.«crates-engine».«runvil-lua».src.prelude.native.ArenaTokens
+import Runvil.«crates-engine».«runvil-lua».src.projection.Pairing
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -218,6 +219,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Pairing.valid_declaration, ``Pairing.index_keys, ``Pairing.missing_order,
+      ``Pairing.probe_bound, ``Pairing.exactly_once,
       ``ArenaTokens.ordered, ``ArenaTokens.exhaustion, ``ArenaTokens.token_range,
       ``ArenaTokens.untagged, ``ArenaTokens.wrong_prefix, ``ArenaTokens.separate,
       ``ArenaTokens.stale, ``ArenaTokens.restore,

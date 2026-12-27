@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — quadratic removal of answered tool IDs
+
+[Projection](../crates-engine/runvil-lua/src/projection.rs) searched and retained a shrinking vector for each tool result. Reversing 10,000 replies in a release probe took 313–417 ms before and 4–5 ms after, with 502,720 and 356,048 bytes allocated respectively. [Pairing](Runvil/crates-engine/runvil-lua/src/projection/Pairing.lean) checks reply order independence and a linear bound on map probes. Each unique borrowed key now carries a flag.
+
 ## Fixed — a stale Lua mark could release another call’s handles
 
 [Native frames](../crates-engine/runvil-lua/src/prelude/native.rs) reused generations. A prior call’s mark released a later string. [ArenaTokens](Runvil/crates-engine/runvil-lua/src/prelude/native/ArenaTokens.lean) checks ordered IDs, mark separation, prefix validity and refusal. The regression now gets ErrMisuse and can still read the current string. Tokens are opaque and vary with issuance order. One loaded Engine image has 2⁶³ − 1 tokens and refuses further issuance on exhaustion.

@@ -24,7 +24,7 @@
 //!   in the list. The provider translator owns its wire format.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use runvil_types::{
     BlockContent, ImageSource, Message, MessageBlock, MessageRole, ToolCall, ToolExecutor,
@@ -32,7 +32,7 @@ use runvil_types::{
 };
 
 use crate::error::{Result, make_lua_runtime_error};
-use crate::protocol::{ContentPart, MessageContent, MessageRecord, NonEmpty};
+use crate::protocol::{ContentPart, MessageContent, MessageRecord, NonEmpty, ToolCallRecord};
 
 /// Validates and projects one author-built message list into the wire
 /// messages for one model dispatch.
@@ -216,8 +216,10 @@ pub(crate) fn validate<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<()> {
             }
         }
     }
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let mut pending: Option<(usize, Vec<&str>)> = None;
+    // Keep answered ids for global uniqueness. Borrow the original batch
+    // for diagnostics so the first missing id stays in declaration order.
+    let mut unanswered = BTreeMap::<&str, bool>::new();
+    let mut pending = None;
     for (position, item) in messages.iter().enumerate() {
         let record = item.as_ref();
         let index = position + 1;
@@ -228,9 +230,9 @@ pub(crate) fn validate<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<()> {
                 )));
             }
             MessageRole::Assistant if !record.tool_calls.is_empty() => {
-                reject_unanswered(pending.as_ref())?;
+                reject_unanswered(pending.take(), &unanswered)?;
                 for call in &record.tool_calls {
-                    if !seen.insert(call.id.as_str()) {
+                    if unanswered.insert(&call.id, true).is_some() {
                         return Err(make_lua_runtime_error(format!(
                             "messages[{index}] tool call id {:?} duplicates an earlier \
                              tool call",
@@ -238,45 +240,36 @@ pub(crate) fn validate<R: AsRef<MessageRecord>>(messages: &[R]) -> Result<()> {
                         )));
                     }
                 }
-                pending = Some((
-                    index,
-                    record
-                        .tool_calls
-                        .iter()
-                        .map(|call| call.id.as_str())
-                        .collect(),
-                ));
+                pending = Some((index, record.tool_calls.as_slice()));
             }
             MessageRole::Tool => {
                 let id = record.tool_call_id.as_deref().unwrap_or_default();
-                match &mut pending {
-                    Some((_, unanswered)) if unanswered.contains(&id) => {
-                        unanswered.retain(|open| *open != id);
-                        if unanswered.is_empty() {
-                            pending = None;
-                        }
-                    }
-                    Some(_) | None => {
-                        return Err(make_lua_runtime_error(format!(
-                            "messages[{index}] is an orphan tool record: no pending \
-                             assistant tool call with id {id:?}"
-                        )));
-                    }
+                if !unanswered.get_mut(id).is_some_and(std::mem::take) {
+                    return Err(make_lua_runtime_error(format!(
+                        "messages[{index}] is an orphan tool record: no pending \
+                         assistant tool call with id {id:?}"
+                    )));
                 }
             }
             _ => {
-                reject_unanswered(pending.as_ref())?;
+                reject_unanswered(pending.take(), &unanswered)?;
             }
         }
     }
-    reject_unanswered(pending.as_ref())
+    reject_unanswered(pending, &unanswered)
 }
 
 /// The incomplete-pairing failure for the open batch, if one is open.
-fn reject_unanswered(pending: Option<&(usize, Vec<&str>)>) -> Result<()> {
-    if let Some((index, unanswered)) = pending
-        && let Some(id) = unanswered.first()
+fn reject_unanswered(
+    pending: Option<(usize, &[ToolCallRecord])>,
+    unanswered: &BTreeMap<&str, bool>,
+) -> Result<()> {
+    if let Some((index, batch)) = pending
+        && let Some(call) = batch
+            .iter()
+            .find(|call| unanswered.get(call.id.as_str()) == Some(&true))
     {
+        let id = &call.id;
         return Err(make_lua_runtime_error(format!(
             "messages[{index}] tool call {id:?} has no tool result"
         )));
