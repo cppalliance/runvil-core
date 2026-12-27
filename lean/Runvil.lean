@@ -314,6 +314,7 @@ import Runvil.«crates-engine».«runvil-lua».src.data.PlainCopy
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.ParkInbox
 import Runvil.«crates-engine».«runvil-vfs».src.handle.ClaimKeys
 import Runvil.«crates-engine».«runvil-prompt».src.prompt.LinkFailure
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.TeardownJoins
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -322,6 +323,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Teardown.Joins.exact_calls, ``Teardown.Joins.linear_joins,
+      ``Teardown.Joins.scan_bound, ``Teardown.Joins.multiplicity,
+      ``Teardown.Joins.after_teardown,
       ``LinkFailure.root_error, ``LinkFailure.finder_location, ``LinkFailure.last_line,
       ``LinkFailure.traversal, ``LinkFailure.halted, ``LinkFailure.lookup_failure,
       ``LinkFailure.parse_failure, ``LinkFailure.agrees, ``LinkFailure.complete,

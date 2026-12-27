@@ -162,7 +162,9 @@ The ready loop covers every finite execution with independent cancellation
 reads. It leaves individual chain execution, task settlement, shared
 emitter operations, scope closure and other callbacks as inputs. The teardown
 proof projects chain state onto unread messages and access handles. Its
-external task joins remain open. For the Plugin registry, hax supplies the
+[join pass](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/TeardownJoins.lean)
+covers calls through the scope handle. Weak-handle upgrades and subsequent
+clock updates are separate. For the Plugin registry, hax supplies the
 built-in names. A separate adapter checks and translates the insertion body
 directly because Aeneas cannot handle the factory trait object. The Lua VM,
 external I/O and the remaining callback implementations still need coverage.
