@@ -175,7 +175,7 @@ fn store_value(lua: &Lua, outcome: VfsOutcome) -> mlua::Result<Value> {
 fn delivery_values(
     lua: &Lua,
     delivery: TaskDelivery,
-) -> mlua::Result<(Vec<Value>, Option<Retained>)> {
+) -> mlua::Result<([Value; 3], Option<Retained>)> {
     let id = Value::String(lua.create_string(delivery.task.to_string())?);
     let (ok, result, retained) = match delivery.outcome {
         Ok(text) => (true, Value::String(lua.create_string(&text)?), None),
@@ -189,7 +189,7 @@ fn delivery_values(
             )
         }
     };
-    Ok((vec![id, Value::Boolean(ok), result], retained))
+    Ok(([id, Value::Boolean(ok), result], retained))
 }
 
 /// Renders one answered request's resume values for the shim, with the

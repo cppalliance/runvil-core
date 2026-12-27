@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed - join-any allocated an intermediate result vector
+
+[Delivery rendering](../crates-engine/runvil-lua/src/protocol.rs) allocated three slots and immediately moved all three into the four-slot reply. The [proof](Runvil/crates-engine/runvil-lua/src/protocol/DeliveryEnvelope.lean) checks a single explicit vector and the original failure table after switching the three fields to an inline array. Lua conversion and allocator internals are outside this count.
+
 ## Fixed - numeric probes allocated discarded bound diagnostics
 
 [Numeric checks](../crates-engine/runvil-runtime/src/schema.rs) eagerly formatted every failed bound before the collector could discard it. [NumericBounds](Runvil/crates-engine/runvil-runtime/src/schema/NumericBounds.lean) now checks that the collector renders at most the remaining report slots and no speculative text. An isolated Windows release probe of four simultaneous failures inside `anyOf` followed by a successful alternative fell from four allocations requesting 84 bytes to zero.

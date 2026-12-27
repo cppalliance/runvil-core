@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [protocol.rs](../crates-engine/runvil-lua/src/protocol.rs) | Renders the three task delivery fields inline before adding the request flag. |
+| [answer.rs](../crates-engine/runvil-lua/src/protocol/tests/answer.rs) | Checks task and member flags and the identity of the retained error table. |
 | [lib.rs](../crates-engine/runvil-vfs/src/lib.rs) | Declares the editor mode policy and shared handle. Tests mode changes, mutation kinds, transfer permissions and replacement checks. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Passes borrowed numeric formatting arguments through the same bounded collector used for string checks. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks all four bound failures in order and a succeeding alternative with no retained probe messages. |
@@ -511,6 +513,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [DeliveryEnvelope.lean](Runvil/crates-engine/runvil-lua/src/protocol/DeliveryEnvelope.lean) | **Composition.** A join-any answer preserves the task id and both success flags. Member failure retains the authored error with the same table. Three inline values feed one four-slot vector. Checks identity and fatal-error precedence. |
+| [extract_delivery_envelope.py](Runvil/crates-engine/runvil-lua/src/protocol/extract_delivery_envelope.py) | **Adapter.** Checks the Charon delivery and envelope construction. Assumes successful conversions, injective task formatting, stable table identity and mlua vector reuse. |
 | [ToolEnvelope.lean](Runvil/crates-engine/runvil-lua/src/protocol/ToolEnvelope.lean) | **Composition.** All four tool result routes preserve the wire slots and make no direct Rust payload clone. Covers plain text, parsed JSON, adhoc stop status, model result shape, failure before continuation and a structured reply that suspends again. |
 | [extract_tool_envelope.py](Runvil/crates-engine/runvil-lua/src/protocol/extract_tool_envelope.py) | **Adapter.** Checks Charon dispatch and envelope construction. Assumes external conversion, argument order and VM linkage. Excludes Lua memory and JSON round trips. |
 | [NativeJson.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/NativeJson.lean) | **Composition.** Native JSON publication requires a valid label and successful resolution, conversion, serialization, Lua creation, token issue and table store. Store failure consumes a token without adding a slot. A valid release removes the cache. Shrinking spare capacity can move the payload once. |

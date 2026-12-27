@@ -147,6 +147,29 @@ fn a_join_any_delivery_of_a_failed_member_retains_the_members_typed_error() {
 }
 
 #[test]
+fn failed_delivery_retains_the_table_in_its_three_inline_slots() {
+    let lua = Lua::new();
+    let (quota, answered) = quota_and_answered();
+    let delivery = TaskDelivery {
+        task: "0.7.12".parse().expect("a task id parses"),
+        outcome: Err(quota),
+    };
+    let (values, retained) = delivery_values(&lua, delivery).expect("the member failure renders");
+    let [
+        Value::String(id),
+        Value::Boolean(false),
+        Value::Table(table),
+    ] = values
+    else {
+        panic!("expected the task id, failure flag and error table");
+    };
+    let retained = retained.expect("a failure retains its table");
+    assert_eq!(id.as_bytes(), b"0.7.12");
+    assert_eq!(table.to_pointer(), retained.table.to_pointer());
+    assert_eq!(retained.error, answered);
+}
+
+#[test]
 fn a_join_any_delivery_of_a_finished_member_retains_nothing() {
     let lua = Lua::new();
     let task: TaskId = "0.1".parse().expect("a task id parses");
