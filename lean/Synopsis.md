@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [lib.rs](../crates-engine/runvil-vfs/src/lib.rs) | Declares the editor mode policy and shared handle. Tests mode changes, mutation kinds, transfer permissions and replacement checks. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Passes borrowed numeric formatting arguments through the same bounded collector used for string checks. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks all four bound failures in order and a succeeding alternative with no retained probe messages. |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Moves serialized bytes into the handle cache. Tests exact-size pointer reuse, bytes, equality and invalidation after release. |
@@ -724,6 +725,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ModePolicy.lean](Runvil/crates-engine/runvil-vfs/src/lib/ModePolicy.lean) | **Composition.** Checks all 14 operation kinds and Ask, Agent and case-sensitive Plan rules. On valid canonical paths, both copy and rename stop before notifications or backend work on denial, including a mode switch before the final write check. |
+| [extract_mode_policy.py](Runvil/crates-engine/runvil-vfs/src/lib/extract_mode_policy.py) | **Adapter.** Reads Charon operation tags, suffix, policy verdicts and access error mapping. Checks lock paths and both transfer entry points. Assumes normal shared mutex and suffix semantics. Excludes path validation, store-view rewriting and diagnostic wording. |
 | [ExplicitClose.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/ExplicitClose.lean) | **Composition.** An acquisition that saw an open scope may finish after closure. A subsequent closed check blocks admission, spawning, store views and backend dispatch. Existing foreign claims stop conflicting. Backend spawn errors release the fork once. |
 | [extract_explicit_close.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_explicit_close.py) | **Adapter.** Checks closure publication, admission, spawning and refusal paths in Charon. Assumes coherent ordered loads, no reopening, valid IDs and counts, normal callbacks and standard smart-pointer behavior. Closure does not wait for in-flight callbacks. |
 | [References.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/References.lean) | **Compiled projection.** A final release prevents reattachment without losing the clock for late joins. Covers both mutex orders, live-count balance and rollback after backend refusal. Assumes valid IDs and counts, serialized updates, no concurrent scope close or same-key reentrancy during a combined attempt. |

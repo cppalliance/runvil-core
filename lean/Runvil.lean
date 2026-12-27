@@ -275,6 +275,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.ExplicitClose
 import Runvil.«crates-engine».«runvil-lua».src.prelude.native.NativeJson
 import Runvil.«crates-engine».«runvil-lua».src.protocol.ToolEnvelope
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.Provenance
+import Runvil.«crates-engine».«runvil-vfs».src.lib.ModePolicy
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -283,6 +284,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Vfs.ModePolicy.classify, ``Vfs.ModePolicy.read_allowed,
+      ``Vfs.ModePolicy.mutations, ``Vfs.ModePolicy.last_write, ``Vfs.ModePolicy.changing,
+      ``Vfs.ModePolicy.stable, ``Vfs.ModePolicy.last_minute_refusal,
       ``EffectSources.partition, ``EffectSources.boundary, ``EffectSources.exact_writers,
       ``EffectSources.serial_history, ``EffectSources.accounted,
       ``EffectSources.after_limit, ``EffectSources.both_ids,
