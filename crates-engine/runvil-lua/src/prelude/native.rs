@@ -982,6 +982,10 @@ impl<'lua> LuaHost<'lua> {
         self.check_fatal()?;
         let obj = self.resolve_value(object)?;
         let k = self.resolve_value(key)?;
+        self.get_resolved(obj, k)
+    }
+
+    fn get_resolved(&mut self, obj: Value, k: Value) -> Result<LuaValue, LuaStatus> {
         if matches!(k, Value::Nil) {
             return Ok(LuaValue::nil());
         }
@@ -1005,8 +1009,20 @@ impl<'lua> LuaHost<'lua> {
     /// Returns [`LuaStatus`] if `object` cannot be indexed or `__index`
     /// raises.
     pub fn get_field(&mut self, object: LuaValue, name: &str) -> Result<LuaValue, LuaStatus> {
-        let key = self.new_string(name.as_bytes())?;
-        self.get(object, key)
+        let (obj, key) = self.field(object, name)?;
+        self.get_resolved(obj, key)
+    }
+
+    fn field(&mut self, object: LuaValue, name: &str) -> Result<(Value, Value), LuaStatus> {
+        // Only the operation needs the key. No handle escapes to the Pack,
+        // so leave both the key and its byte cache out of the arena.
+        self.check_fatal()?;
+        let key = self
+            .lua
+            .create_string(name.as_bytes())
+            .map_err(|err| self.lua_error(err))?;
+        self.check_fatal()?;
+        Ok((self.resolve_value(object)?, Value::String(key)))
     }
 
     /// `RvLua::raw_get`: `table[key]` without metamethods. Read the same
@@ -1044,6 +1060,10 @@ impl<'lua> LuaHost<'lua> {
             Ok(v) => v,
             Err(s) => return s,
         };
+        self.set_resolved(obj, k, value)
+    }
+
+    fn set_resolved(&mut self, obj: Value, k: Value, value: LuaValue) -> LuaStatus {
         let val = match self.resolve_value(value) {
             Ok(v) => v,
             Err(s) => return s,
@@ -1074,11 +1094,10 @@ impl<'lua> LuaHost<'lua> {
 
     /// `RvLua::set_field`: `object[name] = value`, running `__newindex`.
     pub fn set_field(&mut self, object: LuaValue, name: &str, value: LuaValue) -> LuaStatus {
-        let key = match self.new_string(name.as_bytes()) {
-            Ok(k) => k,
-            Err(s) => return s,
-        };
-        self.set(object, key, value)
+        match self.field(object, name) {
+            Ok((obj, key)) => self.set_resolved(obj, key, value),
+            Err(s) => s,
+        }
     }
 
     /// `RvLua::raw_len`: a table's border length without `__len`, unsealing
@@ -1860,6 +1879,35 @@ mod tests {
             assert_eq!(cx.call(t, &[invalid], 1), Err(LuaStatus::ErrMisuse));
             assert_eq!(cx.call(t, &[a], 256), Err(LuaStatus::ErrMisuse));
             assert_eq!(cx.call(t, &[a], 0).unwrap(), []);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn named_access_keeps_only_returned_handles_until_release() {
+        let vm = TestVm::new().build();
+        let env: mlua::Table = vm.eval("return { label = 'kept' }");
+        LuaHost::run_open(vm.lua(), &env, |cx, env| {
+            let mark = cx.mark().unwrap();
+            let initial = cx.slots.len();
+            for i in 0..100 {
+                assert_eq!(cx.get_field(env, "missing"), Ok(LuaValue::nil()));
+                let score = LuaValue::integer(i);
+                assert_eq!(cx.set_field(env, "score", score), LuaStatus::Ok);
+                assert_eq!(cx.get_field(env, "score"), Ok(score));
+            }
+            let invalid = LuaValue { reserved: 1, ..env };
+            assert_eq!(cx.get_field(invalid, "bad"), Err(LuaStatus::ErrMisuse));
+            assert_eq!(cx.set_field(env, "bad", invalid), LuaStatus::ErrMisuse);
+            assert_eq!(cx.clear_error(), LuaStatus::Ok);
+            assert_eq!(cx.slots.len(), initial);
+            let label = cx.get_field(env, "label").unwrap();
+            assert_eq!(cx.slots.len(), initial + 1);
+            assert_eq!(cx.string_bytes(label).unwrap(), b"kept");
+            assert_eq!(cx.release_to(mark), LuaStatus::Ok);
+            assert_eq!(cx.string_bytes(label), Err(LuaStatus::ErrMisuse));
+            assert_eq!(cx.slots.len(), initial);
             Ok(())
         })
         .unwrap();

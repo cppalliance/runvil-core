@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — native field keys retained for an entire call
+
+[Named field operations](../crates-engine/runvil-lua/src/prelude/native.rs) pushed intermediate keys to the handle arena. In a release probe, 10,000 missing reads and 10,000 scalar writes grew one live slot to 20,001. The same operations now keep one slot. [FieldKeys](Runvil/crates-engine/runvil-lua/src/prelude/native/FieldKeys.lean) bounds retained results and their cached bytes.
+
 ## Fixed — speculative tool argument copies on unchanged batches
 
 [Elision](../crates-engine/runvil-lua/src/compactors/prune.rs) rebuilt every eligible JSON argument before deciding to keep the original. A protected 3 MB string took 3,000,754 allocated bytes before and 32 after in the release probe. [The proof](Runvil/crates-engine/runvil-lua/src/compactors/Elision.lean) checks exact agreement of the scan and builder, including nested protected keys. This covers unchanged calls.

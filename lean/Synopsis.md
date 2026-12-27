@@ -431,6 +431,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [FieldKeys.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/FieldKeys.lean) | **Projection.** Successful named field calls retain only result slots and their byte caches, with no retained key handles. |
+| [extract_field_keys.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_field_keys.py) | **Adapter.** Checks Charon forwarding through transient Lua strings. Excludes Lua-managed memory, nested callbacks and failed operations. |
 | [Elision.lean](Runvil/crates-engine/runvil-lua/src/compactors/Elision.lean) | **Model.** A borrowed scan requests a new argument vector exactly when an edit changes a tree. Protected subtrees stay intact. A second pass skips the builder. |
 | [extract_elision.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_elision.py) | **Adapter.** Checks Charon early return and calls, reads the byte limit and preserved keys. Models arrays and objects as keyed edges, and short replacement markers by original length. |
 | [NativeDispatch.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/NativeDispatch.lean) | **Projection.** Fields reach the given receiver. Checks errors, callability, argument order, 255-value limits and exact padding or truncation on successful pushes. |
