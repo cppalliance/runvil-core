@@ -22,7 +22,7 @@ def specialize(folder: Path) -> str:
     bodies = re.findall(r"(?ms)^    fn (?:prune|prune_dead_scopes|prune_ordered_epochs|for_each_region_mut)"
                         r"\(.*?^    }|^fn collapse_ordered\(.*?^}", src)
     if hashlib.sha256(" ".join(" ".join(bodies).split()).encode()).hexdigest() != (
-            "d3fdc0979226f6cac4e79a1c6c3e00b4555123f85b231df4e808e22b8b9d2978"):
+            "2319f31fa4fe043b3cd6d6de15f882000d295ca6e1e94eee231367f853b2be79"):
         raise ValueError("review claim retention and occupancy")
 
     pool = {}
@@ -129,12 +129,15 @@ def specialize(folder: Path) -> str:
                   ["deref ended Return", "filter retain retain Return"] + ["contains Not Return"] * 4)
     ordered, = check("prune_ordered_epochs", "new " + loop +
                      "upgrade Some0?(deref ended false1?(|deref lock deref iter filter map collect is_empty "
-                     "false1?(|insert) continue)|) continue) new for_each_region_mut% Return", [
+                     "false1?(|insert) continue)|) continue) new for_each_region_mut% values_mut " + loop +
+                     "PatternReader collapse_ordered continue) Return", [
                          "Gt0 false1?(|false Return) Not Return", "clone as_ref mapclone View Return",
-                         "get is_some_and Return", "Some0?(call false1?(|)|) collapse_ordered collapse_ordered Return",
+                         "get is_some_and Return", "Some0?(call false1?(|)|) Marker collapse_ordered Marker collapse_ordered Return",
                          "deref iter all Return", "seen_clock le Return"])
-    check("collapse_ordered", "is_empty false1?(|retain drain " + loop + "insert continue) Return) Return", [
-        "Epoch predicate false1?(|true Return) entry or_insert gt false1?(|eq false1?(Lt false1?(|)|)) false Return"])
+    check("collapse_ordered", "is_empty false1?(|retain drain " + loop +
+          "Marker0,PatternReader1?(|) insert continue) Return) Return", [
+        "Epoch predicate false1?(|true Return) entry or_insert Marker0,PatternReader1?("
+        "gt false1?(true|eq false1?(Lt|false))|lt) false1?(|) false Return"])
 
     return f"""def dead (p : Observed) (sid : ScopeId) :=
   (p.first sid).any (fun weak => weak.isNone || weak.any ended)
@@ -152,17 +155,25 @@ def ordered (p : Observed) (c : Candidate) : Bool :=
 
 def zero (c : Candidate) : Candidate := {{ c with clock := {zero} }}
 
-def keep (c : Candidate) : List Candidate → List Candidate
+def earlier (a b : Candidate) : Bool :=
+  decide (a.ordinal < b.ordinal) || (a.ordinal == b.ordinal && decide (a.clock < b.clock))
+
+def prefer (pattern : Bool) (c x : Candidate) : Bool :=
+  if pattern then earlier c x
+  else c.clock > x.clock || (c.clock == x.clock && c.ordinal < x.ordinal)
+
+def keep (pattern : Bool) (c : Candidate) : List Candidate → List Candidate
   | [] => [c]
   | x :: xs =>
     if x.scope == c.scope then
-      (if c.clock > x.clock || (c.clock == x.clock && c.ordinal < x.ordinal) then c else x) :: xs
-    else x :: keep c xs
+      (if prefer pattern c x then c else x) :: xs
+    else x :: keep pattern c xs
 
-def winners (xs : List Candidate) := xs.foldr keep []
+def winners (pattern : Bool) (xs : List Candidate) := xs.foldr (keep pattern) []
 
-def collapse (p : Observed) (xs : List Candidate) :=
-  xs.filter (fun c => !ordered p c) ++ (winners (xs.filter (ordered p))).map zero
+def collapse (p : Observed) (pattern : Bool) (xs : List Candidate) :=
+  xs.filter (fun c => !ordered p c) ++
+    (winners pattern (xs.filter (ordered p))).map (fun c => if pattern then c else zero c)
 
 def alive (p : Observed) (region : Region) (xs : List Candidate) :=
   if !region.pattern || {dead} then xs.filter (fun c => !dead p c.scope) else xs
@@ -173,8 +184,8 @@ def pruneOne (p : Observed) (r : Region) : Region :=
   let creates := alive p r r.creates
   if !r.pattern || {ordered} then
     {{ r with writes := writes.map (fun c => if ordered p c then zero c else c),
-             reads := collapse p reads, creates := collapse p creates }}
-  else {{ r with writes, reads, creates }}
+             reads := collapse p false reads, creates := collapse p false creates }}
+  else {{ r with writes, reads := collapse p true reads, creates }}
 
 def busy (r : Region) : Bool :=
   !r.writes.isEmpty || !r.reads.isEmpty || !r.creates.isEmpty

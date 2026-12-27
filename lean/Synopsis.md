@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Keeps one ordered glob reader per scope and pattern with the original priority and clock. |
+| [happens_before.rs](../crates-engine/runvil-vfs/src/handle/tests/happens_before.rs) | Checks the pruning threshold, unseen siblings and competing read and write diagnostics. |
 | [event.rs](../crates-engine/runvil-engine-types/src/event.rs) | Declares the tagged report vocabulary and coordinates for every serialized event. |
 | [parse.rs](../crates-engine/runvil-lua/src/protocol/parse.rs) | Borrows UTF-8 text for task and store selection, owning only retained payload strings. |
 | [parse.rs](../crates-engine/runvil-lua/src/protocol/tests/parse.rs) | Checks borrowed input, caller-visible outcomes and invalid tokens. |
@@ -498,7 +500,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
-| [Retention.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/Retention.lean) | **Compiled projection and model.** Pruning preserves admission if dead scopes stay dead and later claimants dominate a sampled view where one exists. Each non-pattern region keeps unordered readers and at most one ordered representative per scope. Live pattern readers survive. |
+| [PatternReaders.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/PatternReaders.lean) | **Composition.** Glob pruning keeps every unordered reader and the earliest competing ordered reader per scope. Under stable unique ordinals and fixed query snapshots, the diagnostic survives subsequent replacements and whole-scope removals. Bounds logical entries only. |
+| [Retention.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/Retention.lean) | **Compiled projection and model.** Pruning preserves admission if dead scopes stay dead and later claimants dominate a sampled view where one exists. Regions retain all unordered readers and at most one ordered representative per scope. Glob readers keep their original clock. |
 | [extract_retention.py](Runvil/crates-engine/runvil-vfs/src/handle/claims/extract_retention.py) | **Adapter.** Checks five methods and callbacks. Assumes finite maps, unique identities, complete iteration and representable counts. Excludes diagnostic selection, concurrent interleaving and allocated capacity. |
 | [Overlap.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/Overlap.lean) | **Compiled projection.** Every real matcher success intersects its ancestor subtrees. Checks the conflicting candidates in both arrival orders, clock decisions, fallback and frontier storage. |
 | [extract_overlap.py](Runvil/crates-engine/runvil-vfs/src/handle/claims/extract_overlap.py) | **Adapter.** Assumes canonical segments, classifier, clock, scope and ledger snapshot. Excludes retention and end-to-end serializability. |

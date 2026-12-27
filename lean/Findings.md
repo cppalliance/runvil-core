@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — redundant ordered glob readers
+
+[Claim pruning](../crates-engine/runvil-vfs/src/handle/claims.rs) skipped
+glob patterns. The regression reached the real pruning threshold and kept
+three readers where two sufficed. It now keeps unseen readers plus one
+ordered representative per scope and pattern. The
+[proof](Runvil/crates-engine/runvil-vfs/src/handle/claims/PatternReaders.lean)
+preserves conflict selection against competing writes. Spare map capacity
+is outside the bound.
+
 ## Fixed — temporary task and store selector strings
 
 [Request parsing](../crates-engine/runvil-lua/src/protocol/parse.rs)

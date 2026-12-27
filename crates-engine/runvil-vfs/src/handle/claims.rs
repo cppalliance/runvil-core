@@ -205,7 +205,7 @@ impl ClaimsTables {
                 live_views.insert(scope_id, views);
             }
         }
-        let ordered_before_everyone = |scope_id: ScopeId, epoch: Epoch| {
+        let ordered = |scope_id: ScopeId, epoch: Epoch| {
             live_views.get(&scope_id).is_some_and(|views| {
                 views
                     .iter()
@@ -215,20 +215,32 @@ impl ClaimsTables {
         let mut kept: HashMap<ScopeId, Epoch> = HashMap::new();
         self.for_each_region_mut(false, |region| {
             if let Some((scope_id, epoch)) = &mut region.write
-                && ordered_before_everyone(*scope_id, *epoch)
+                && ordered(*scope_id, *epoch)
             {
                 epoch.clock = Clock::ZERO;
             }
-            collapse_ordered(&mut region.reads, &ordered_before_everyone, &mut kept);
-            collapse_ordered(&mut region.created, &ordered_before_everyone, &mut kept);
+            collapse_ordered(&mut region.reads, &ordered, &mut kept, Keep::Marker);
+            collapse_ordered(&mut region.created, &ordered, &mut kept, Keep::Marker);
         });
+        for region in self.patterns.values_mut() {
+            collapse_ordered(&mut region.reads, &ordered, &mut kept, Keep::PatternReader);
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Keep {
+    Marker,
+    // A foreign writer can see both a pattern read and a competing
+    // write. Preserve the earliest ConflictPick, including its clock.
+    PatternReader,
 }
 
 fn collapse_ordered(
     epochs: &mut HashMap<ExecId, (ScopeId, u64, Clock)>,
     ordered: &impl Fn(ScopeId, Epoch) -> bool,
     kept: &mut HashMap<ScopeId, Epoch>,
+    keep: Keep,
 ) {
     if epochs.is_empty() {
         return;
@@ -238,16 +250,25 @@ fn collapse_ordered(
         if !ordered(scope_id, epoch) {
             return true;
         }
-        let latest = kept.entry(scope_id).or_insert(epoch);
-        if epoch.clock > latest.clock
-            || (epoch.clock == latest.clock && epoch.ordinal < latest.ordinal)
-        {
-            *latest = epoch;
+        let best = kept.entry(scope_id).or_insert(epoch);
+        let replace = match keep {
+            Keep::Marker => {
+                epoch.clock > best.clock
+                    || (epoch.clock == best.clock && epoch.ordinal < best.ordinal)
+            }
+            Keep::PatternReader => (epoch.ordinal, epoch.clock) < (best.ordinal, best.clock),
+        };
+        if replace {
+            *best = epoch;
         }
         false
     });
     for (scope_id, epoch) in kept.drain() {
-        epochs.insert(epoch.id, (scope_id, epoch.ordinal, Clock::ZERO));
+        let clock = match keep {
+            Keep::Marker => Clock::ZERO,
+            Keep::PatternReader => epoch.clock,
+        };
+        epochs.insert(epoch.id, (scope_id, epoch.ordinal, clock));
     }
 }
 

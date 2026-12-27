@@ -232,6 +232,64 @@ fn two_live_scopes_writing_one_path_conflict() -> Result<(), VfsError> {
 }
 
 #[test]
+fn a_prune_keeps_one_ordered_glob_reader_per_scope_and_the_conflict_pick() -> Result<(), VfsError> {
+    let vfs = handle(TestFs::default());
+    let owner = access(&vfs)?;
+    let other = access(&vfs)?;
+    let first = owner.spawn(test_origin())?;
+    first.glob("/*.md")?;
+    owner.scope.join(owner.id, first.id);
+    let first_id = first.id;
+    drop(first);
+    let writer = owner.spawn(test_origin())?;
+    writer.write("/a.md", b"x")?;
+    owner.scope.join(owner.id, writer.id);
+    drop(writer);
+    let later = owner.spawn(test_origin())?;
+    for _ in 2..PRUNE_AT {
+        later.glob("/*.md")?;
+    }
+    let before = conflict_message(other.write("/a.md", b"y"));
+    assert!(before.contains("read claim from another scope"), "{before}");
+    assert_eq!(vfs.volume.claims.tables().entries, PRUNE_AT);
+
+    // Each successful glob counts, even on an existing key. The next
+    // one triggers pruning while the first and latest readers are ordered.
+    owner.scope.join(owner.id, later.id);
+    drop(later);
+    let last = owner.spawn(test_origin())?;
+    last.glob("/*.md")?;
+    let tables = vfs.volume.claims.tables();
+    let readers = &tables.patterns["/*.md"].reads;
+    assert_eq!(readers.len(), 2, "one ordered and one newly unseen");
+    assert!(readers.contains_key(&first_id));
+    assert!(readers.contains_key(&last.id));
+    drop(tables);
+    assert_eq!(conflict_message(other.write("/a.md", b"y")), before);
+    assert!(conflict_message(owner.write("/a.md", b"z")).contains("identity #4"));
+    Ok(())
+}
+
+#[test]
+fn a_prune_does_not_zero_a_glob_reader_ahead_of_a_write() -> Result<(), VfsError> {
+    let vfs = handle(TestFs::default());
+    let owner = access(&vfs)?;
+    let other = access(&vfs)?;
+    owner.write("/a.md", b"x")?;
+    for _ in 1..PRUNE_AT {
+        owner.glob("/*.md")?;
+    }
+    let before = conflict_message(other.write("/a.md", b"y"));
+    assert!(
+        before.contains("write claim from another scope"),
+        "{before}"
+    );
+    owner.glob("/*.md")?;
+    assert_eq!(conflict_message(other.write("/a.md", b"y")), before);
+    Ok(())
+}
+
+#[test]
 fn a_prune_drops_emptied_regions_and_raises_its_threshold() -> Result<(), VfsError> {
     // A dead scope's claims go at the next prune, and so do the
     // regions they leave empty; the next threshold is measured from

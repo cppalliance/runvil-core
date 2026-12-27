@@ -51,17 +51,25 @@ def ordered (p : Observed) (c : Candidate) : Bool :=
 
 def zero (c : Candidate) : Candidate := { c with clock := 0 }
 
-def keep (c : Candidate) : List Candidate → List Candidate
+def earlier (a b : Candidate) : Bool :=
+  decide (a.ordinal < b.ordinal) || (a.ordinal == b.ordinal && decide (a.clock < b.clock))
+
+def prefer (pattern : Bool) (c x : Candidate) : Bool :=
+  if pattern then earlier c x
+  else c.clock > x.clock || (c.clock == x.clock && c.ordinal < x.ordinal)
+
+def keep (pattern : Bool) (c : Candidate) : List Candidate → List Candidate
   | [] => [c]
   | x :: xs =>
     if x.scope == c.scope then
-      (if c.clock > x.clock || (c.clock == x.clock && c.ordinal < x.ordinal) then c else x) :: xs
-    else x :: keep c xs
+      (if prefer pattern c x then c else x) :: xs
+    else x :: keep pattern c xs
 
-def winners (xs : List Candidate) := xs.foldr keep []
+def winners (pattern : Bool) (xs : List Candidate) := xs.foldr (keep pattern) []
 
-def collapse (p : Observed) (xs : List Candidate) :=
-  xs.filter (fun c => !ordered p c) ++ (winners (xs.filter (ordered p))).map zero
+def collapse (p : Observed) (pattern : Bool) (xs : List Candidate) :=
+  xs.filter (fun c => !ordered p c) ++
+    (winners pattern (xs.filter (ordered p))).map (fun c => if pattern then c else zero c)
 
 def alive (p : Observed) (region : Region) (xs : List Candidate) :=
   if !region.pattern || true then xs.filter (fun c => !dead p c.scope) else xs
@@ -72,8 +80,8 @@ def pruneOne (p : Observed) (r : Region) : Region :=
   let creates := alive p r r.creates
   if !r.pattern || false then
     { r with writes := writes.map (fun c => if ordered p c then zero c else c),
-             reads := collapse p reads, creates := collapse p creates }
-  else { r with writes, reads, creates }
+             reads := collapse p false reads, creates := collapse p false creates }
+  else { r with writes, reads := collapse p true reads, creates }
 
 def busy (r : Region) : Bool :=
   !r.writes.isEmpty || !r.reads.isEmpty || !r.creates.isEmpty
@@ -83,8 +91,10 @@ def prune (p : Observed) (rs : List Region) := (rs.map (pruneOne p)).filter busy
 def threshold (count : Nat) := max 4096 (2 * count)
 -- END generated
 
+variable (pattern : Bool)
+
 private theorem keep_scope (sid : ScopeId) (c : Candidate) (xs : List Candidate) :
-    sid ∈ (keep c xs).map Candidate.scope ↔ sid = c.scope ∨ sid ∈ xs.map Candidate.scope := by
+    sid ∈ (keep pattern c xs).map Candidate.scope ↔ sid = c.scope ∨ sid ∈ xs.map Candidate.scope := by
   induction xs with
   | nil => simp [keep]
   | cons x xs ih =>
@@ -96,7 +106,7 @@ private theorem keep_scope (sid : ScopeId) (c : Candidate) (xs : List Candidate)
     · simp [ih, or_left_comm]
 
 private theorem keep_unique (c : Candidate) (xs : List Candidate)
-    (unique : (xs.map Candidate.scope).Nodup) : ((keep c xs).map Candidate.scope).Nodup := by
+    (unique : (xs.map Candidate.scope).Nodup) : ((keep pattern c xs).map Candidate.scope).Nodup := by
   induction xs with
   | nil => simp [keep]
   | cons x xs ih =>
@@ -112,7 +122,7 @@ private theorem keep_unique (c : Candidate) (xs : List Candidate)
       exact ⟨not_or.mpr ⟨h, unique.1⟩, ih unique.2⟩
 
 private theorem keep_size (c : Candidate) (xs : List Candidate) :
-    (keep c xs).length ≤ xs.length + 1 := by
+    (keep pattern c xs).length ≤ xs.length + 1 := by
   induction xs with
   | nil => simp [keep]
   | cons x xs ih =>
@@ -122,19 +132,19 @@ private theorem keep_size (c : Candidate) (xs : List Candidate) :
 /-- The scratch map contains exactly one representative per scope
 which supplied at least one universally ordered epoch. -/
 theorem per_scope (xs : List Candidate) :
-    ((winners xs).map Candidate.scope).Nodup ∧ (winners xs).length ≤ xs.length ∧
-    ∀ sid, sid ∈ (winners xs).map Candidate.scope ↔ sid ∈ xs.map Candidate.scope := by
+    ((winners pattern xs).map Candidate.scope).Nodup ∧ (winners pattern xs).length ≤ xs.length ∧
+    ∀ sid, sid ∈ (winners pattern xs).map Candidate.scope ↔ sid ∈ xs.map Candidate.scope := by
   induction xs with
   | nil => simp [winners]
   | cons c xs ih =>
-    change ((keep c (winners xs)).map _).Nodup ∧ _ ∧ _
-    refine ⟨keep_unique _ _ ih.1, Nat.le_trans (keep_size _ _) (Nat.succ_le_succ ih.2.1), ?_⟩
+    change ((keep pattern c (winners pattern xs)).map _).Nodup ∧ _ ∧ _
+    refine ⟨keep_unique pattern _ _ ih.1, Nat.le_trans (keep_size pattern _ _) (Nat.succ_le_succ ih.2.1), ?_⟩
     intro sid
     simp only [winners, List.foldr_cons, keep_scope, List.map_cons, List.mem_cons]
     exact or_congr Iff.rfl (ih.2.2 sid)
 
 private theorem kept_member (c x : Candidate) (xs : List Candidate) :
-    x ∈ keep c xs → x = c ∨ x ∈ xs := by
+    x ∈ keep pattern c xs → x = c ∨ x ∈ xs := by
   induction xs with
   | nil => simp [keep]
   | cons y ys ih =>
@@ -144,23 +154,25 @@ private theorem kept_member (c x : Candidate) (xs : List Candidate) :
     · simp only [List.mem_cons]; grind
 
 private theorem original (xs : List Candidate) (c : Candidate)
-    (h : c ∈ winners xs) : c ∈ xs := by
+    (h : c ∈ winners pattern xs) : c ∈ xs := by
   induction xs with
   | nil => exact h
   | cons x xs ih =>
-    rcases kept_member x c (winners xs) h with e | mem
+    rcases kept_member pattern x c (winners pattern xs) h with e | mem
     · exact List.mem_cons.mpr (.inl e)
     · exact List.mem_cons.mpr (.inr (ih mem))
 
 /-- Every retained identity was already present. Only universally
 ordered candidates may have their clock replaced with zero. -/
 theorem no_invented (p : Observed) (xs : List Candidate) (c : Candidate)
-    (h : c ∈ collapse p xs) : c ∈ xs ∨ ∃ prior ∈ xs, ordered p prior = true ∧ c = zero prior := by
+    (h : c ∈ collapse p pattern xs) : c ∈ xs ∨ ∃ prior ∈ xs, ordered p prior = true ∧ c = zero prior := by
   rcases List.mem_append.mp h with raw | compressed
   · exact .inl (List.mem_filter.mp raw).1
   · obtain ⟨origin, selected, rfl⟩ := List.mem_map.mp compressed
-    obtain ⟨mem, yes⟩ := List.mem_filter.mp (original _ _ selected)
-    exact .inr ⟨_, mem, yes, rfl⟩
+    obtain ⟨mem, yes⟩ := List.mem_filter.mp (original pattern _ _ selected)
+    cases pattern
+    · exact .inr ⟨_, mem, yes, rfl⟩
+    · exact .inl mem
 
 private theorem partition_size (f : Candidate → Bool) (xs : List Candidate) :
     (xs.filter f).length + (xs.filter (fun c => !f c)).length = xs.length := by
@@ -171,10 +183,10 @@ private theorem partition_size (f : Candidate → Bool) (xs : List Candidate) :
 /-- The raw and compacted map have the same represented scopes.
 Unordered epochs are retained unchanged in addition to the representatives. -/
 theorem retained (p : Observed) (xs : List Candidate) :
-    (collapse p xs).length ≤ xs.length ∧
-    (∀ c ∈ xs, ordered p c = false → c ∈ collapse p xs) ∧
-    ∀ sid, sid ∈ (collapse p xs).map Candidate.scope ↔ sid ∈ xs.map Candidate.scope := by
-  obtain ⟨_, count, scopes⟩ := per_scope (xs.filter (ordered p))
+    (collapse p pattern xs).length ≤ xs.length ∧
+    (∀ c ∈ xs, ordered p c = false → c ∈ collapse p pattern xs) ∧
+    ∀ sid, sid ∈ (collapse p pattern xs).map Candidate.scope ↔ sid ∈ xs.map Candidate.scope := by
+  obtain ⟨_, count, scopes⟩ := per_scope pattern (xs.filter (ordered p))
   constructor
   · simp only [collapse, List.length_append, List.length_map]
     have sizes := partition_size (ordered p) xs
@@ -183,8 +195,8 @@ theorem retained (p : Observed) (xs : List Candidate) :
   · intro c mem h
     exact List.mem_append_left _ (List.mem_filter.mpr ⟨mem, by simp [h]⟩)
   intro sid
-  have same : ((winners (xs.filter (ordered p))).map zero).map Candidate.scope =
-      (winners (xs.filter (ordered p))).map Candidate.scope := by rw [List.map_map]; rfl
+  have same : ((winners pattern (xs.filter (ordered p))).map (fun c => if pattern then c else zero c)).map Candidate.scope =
+      (winners pattern (xs.filter (ordered p))).map Candidate.scope := by cases pattern <;> rw [List.map_map] <;> rfl
   rw [collapse, List.map_append, same, List.mem_append, scopes]
   simp only [List.mem_map, List.mem_filter]
   grind
@@ -224,8 +236,8 @@ private theorem foreign {xs : List Candidate} (ok : Safe w s xs) (c : Candidate)
   simpa [Compatible, eq, other] using ok x mem
 
 theorem collapse_iff (progress : Progress p w s) (xs : List Candidate) :
-    Safe w s (collapse p xs) ↔ Safe w s xs := by
-  obtain ⟨_, raw, scopes⟩ := retained p xs
+    Safe w s (collapse p pattern xs) ↔ Safe w s xs := by
+  obtain ⟨_, raw, scopes⟩ := retained pattern p xs
   constructor
   · intro ok c mem
     by_cases own : c.scope = s.id
@@ -237,9 +249,11 @@ theorem collapse_iff (progress : Progress p w s) (xs : List Candidate) :
     by_cases own : c.scope = s.id
     · rcases List.mem_append.mp mem with unaltered | changed
       · exact ok c (List.mem_filter.mp unaltered).1
-      · obtain ⟨x, _, rfl⟩ := List.mem_map.mp changed
-        change x.scope = s.id at own
-        simp [Compatible, zero, own, ← seen_iff]
+      · obtain ⟨x, hwin, rfl⟩ := List.mem_map.mp changed
+        cases pattern
+        · change x.scope = s.id at own
+          simp [Compatible, zero, own, ← seen_iff]
+        · exact ok x (List.mem_filter.mp (original true _ _ hwin)).1
     · exact foreign ok c own ((scopes c.scope).mp (List.mem_map.mpr ⟨c, mem, rfl⟩))
 
 private theorem alive_iff (progress : Progress p w s) (r : Region) (xs : List Candidate) :
@@ -290,7 +304,7 @@ private theorem one_region (progress : Progress p w s) (query : Nat → Select) 
   rw [all_buckets, all_buckets]
   unfold pruneOne
   dsimp only
-  split <;> simp only [write_iff progress, collapse_iff progress, alive_iff progress]
+  split <;> simp only [write_iff progress, collapse_iff _ progress, alive_iff progress]
 
 private theorem empty_region (r : Region) (query : Nat → Select) (empty : busy r = false) :
     inspect query r = [] := by
@@ -336,11 +350,19 @@ theorem ordered_iff (p : Observed) (c : Candidate) :
       ∀ v ∈ views p c.scope, Covered v c.identity c.clock := by
   simp [ordered, List.all_eq_true, seen_iff]
 
-/-- Distinct glob readers are deliberately excluded from the ordered
-collapse pass. Their keys survive in full unless the scope died. -/
-theorem pattern_retention (p : Observed) (r : Region) (pattern : r.pattern = true) :
-    (pruneOne p r).reads = r.reads.filter (fun c => !dead p c.scope) := by
-  simp [pruneOne, pattern, alive]
+/-- Pattern readers retain one actual ordered clock per scope and every
+unordered reader. The conflict diagnostic depends on that clock. -/
+theorem pattern_retention (p : Observed) (r : Region) (pat : r.pattern = true) :
+    (pruneOne p r).reads = collapse p true (r.reads.filter (fun c => !dead p c.scope)) := by
+  simp [pruneOne, pat, alive]
+
+theorem pattern_subset (p : Observed) (xs : List Candidate) :
+    ∀ x ∈ collapse p true xs, x ∈ xs := by
+  intro x mem
+  rcases List.mem_append.mp mem with raw | compact
+  · exact (List.mem_filter.mp raw).1
+  · obtain ⟨_, chosen, rfl⟩ := List.mem_map.mp compact
+    exact (List.mem_filter.mp (original true _ _ chosen)).1
 
 def slots (r : Region) := r.writes.length + r.reads.length + r.creates.length
 
@@ -349,13 +371,14 @@ theorem region_bound (p : Observed) (r : Region) :
   have bound (xs : List Candidate) : (alive p r xs).length ≤ xs.length := by
     simp only [alive, Bool.or_true, ↓reduceIte]
     exact List.length_filter_le ..
-  have limited (xs : List Candidate) : (collapse p (alive p r xs)).length ≤ xs.length :=
-    Nat.le_trans (retained _ _).1 (bound _)
+  have limited (pat : Bool) (xs : List Candidate) : (collapse p pat (alive p r xs)).length ≤ xs.length :=
+    Nat.le_trans (retained pat _ _).1 (bound _)
   have a := bound r.writes
   have b := bound r.reads
   have c := bound r.creates
-  have d := limited r.reads
-  have e := limited r.creates
+  have d := limited false r.reads
+  have e := limited false r.creates
+  have f := limited true r.reads
   unfold pruneOne
   dsimp only
   split <;> simp only [slots, List.length_map] <;> omega
