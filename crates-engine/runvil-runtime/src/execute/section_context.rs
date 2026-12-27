@@ -244,7 +244,7 @@ pub(super) struct SectionContext {
     counts: Option<ToolCallCounts>,
     /// Whether the section's frozen tool ids have already been seeded into
     /// `counts`, so later tool calls in this section skip re-reading
-    /// `vm.rendered_ids()`.
+    /// the rendered sets.
     frozen_seeded: bool,
     /// The adhoc tool calls whose handlers are running, innermost last: a
     /// handler that calls another adhoc tool opens a nested entry, and
@@ -444,9 +444,9 @@ impl SectionContext {
     /// # Errors
     /// Returns the failure of the first-call install or the
     /// id seeding.
-    pub(super) fn tool_call_counts(
+    pub(super) fn tool_call_counts<'a>(
         &mut self,
-        ids: &[ToolId],
+        ids: impl IntoIterator<Item = &'a ToolId>,
         frozen: bool,
     ) -> Result<&ToolCallCounts> {
         let Self {
@@ -459,13 +459,11 @@ impl SectionContext {
         let vm = live_vm(vm.as_ref());
         let counts = match counts {
             Some(counts) => {
-                if !ids.is_empty() {
-                    let mut key = String::new();
-                    for id in ids {
-                        key.clear();
-                        let _ = write!(&mut key, "{id}");
-                        counts.ensure(&key)?;
-                    }
+                let mut key = String::new();
+                for id in ids {
+                    key.clear();
+                    let _ = write!(&mut key, "{id}");
+                    counts.ensure(&key)?;
                 }
                 counts
             }
@@ -634,10 +632,10 @@ fn prose_renderer(
 /// # Errors
 /// Returns the failure of the counts install, the model resolution, or
 /// the `sys` re-seal.
-fn install_first_call_state(
+fn install_first_call_state<'a>(
     vm: &SectionVm,
     sys: &mut SectionSys,
-    ids: &[ToolId],
+    ids: impl IntoIterator<Item = &'a ToolId>,
 ) -> Result<ToolCallCounts> {
     let counts = vm.install_tool_call_counts(ids)?;
     let resolved_model = vm.current_model()?;

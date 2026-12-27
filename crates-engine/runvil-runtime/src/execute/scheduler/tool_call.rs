@@ -166,34 +166,32 @@ impl Chain {
     /// call installs.
     pub(super) fn section_call_counts(&mut self) -> Result<&ToolCallCounts> {
         let frame = self.frame()?;
-        let (ids, frozen) = if frame.frozen_counts().is_some() {
-            (Vec::new(), true)
-        } else {
-            let vm = frame.vm();
-            let tool_set = self.ctx.tool_set();
-            if let Some(frozen) = vm.rendered_ids() {
-                let mut ids = Vec::with_capacity(frozen.len());
-                for tool in frozen {
-                    let seeded = DiscoveryTool::of(&tool).is_some()
-                        || tool_set.catalog().get(&tool).is_some()
-                        || vm.adhoc_tools().by_id(&tool)?.is_some();
-                    if seeded {
-                        ids.push(tool);
-                    }
+        if frame.frozen_counts().is_some() {
+            return self.frame_mut()?.tool_call_counts([], true);
+        }
+        let vm = frame.vm();
+        if let Some(frozen) = vm.messages().rendered_tools() {
+            // Finish all fallible lookups before installing or updating counts.
+            let mut ids = Vec::with_capacity(frozen.static_set.len() + frozen.dynamic_set.len());
+            for binding in frozen.static_set.iter().chain(&frozen.dynamic_set) {
+                let id = binding.id();
+                if DiscoveryTool::of(id).is_some()
+                    || self.ctx.tool_set().catalog().get(id).is_some()
+                    || vm.adhoc_tools().contains_id(id)?
+                {
+                    ids.push(id);
                 }
-                (ids, true)
-            } else {
-                let static_tools = vm.current_static_set()?;
-                let dynamic_tools = vm.current_dynamic_set(&static_tools)?;
-                let ids = static_tools
-                    .iter()
-                    .chain(&dynamic_tools)
-                    .map(|tool| tool.id().clone())
-                    .collect();
-                (ids, false)
             }
-        };
-        self.frame_mut()?.tool_call_counts(&ids, frozen)
+            self.frame_mut()?.tool_call_counts(ids, true)
+        } else {
+            let static_tools = vm.current_static_set()?;
+            let dynamic_tools = vm.current_dynamic_set(&static_tools)?;
+            let ids = static_tools
+                .iter()
+                .chain(&dynamic_tools)
+                .map(runvil_lua::OfferedTool::id);
+            self.frame_mut()?.tool_call_counts(ids, false)
+        }
     }
 }
 

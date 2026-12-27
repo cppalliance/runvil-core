@@ -290,6 +290,29 @@ fn before_the_freeze_a_dynamically_offered_tool_counts_from_zero_and_packs_holds
 }
 
 #[test]
+fn freezing_a_live_count_map_preserves_calls_and_seeds_both_sets() {
+    let scripted = ScriptedChat::new(vec![
+        calls(&[("call_1", "echo", r#"{"value":"model"}"#)]),
+        text("done"),
+    ]);
+    let source = one_section(
+        "tools.offer('tools/echo')
+         tools.call('tools/echo', { value = 'before' })
+         tools.offer_dynamic(tools.adhoc({ name = 'grab', description = 'Grab' }, function() end))
+         messages:user('echo')
+         models.loop()
+         tools.call('tools/echo', { value = 'after' })
+         return tools.stats.tools['tools/echo'] .. '|' .. tools.stats.tools['adhoc/grab']
+           .. '|' .. tools.stats.total",
+    );
+    let trace = loop_scenario(source)
+        .offer("echo", echo_tool())
+        .chat(&scripted)
+        .run();
+    assert_eq!(trace.text(), "3|0|3");
+}
+
+#[test]
 fn a_model_call_a_script_call_and_an_adhoc_tool_each_count_under_the_id() {
     let scripted = ScriptedChat::new(vec![
         calls(&[

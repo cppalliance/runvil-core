@@ -966,13 +966,13 @@ fn pack_count(counts: &BTreeMap<String, u64>, key: &str) -> Option<u64> {
 /// Installs `tools.stats` over a fresh [`ToolCallCounts`] seeded with
 /// `ids`, telling the ids Lua can see by `tool_set`'s run catalog and
 /// `adhoc`, and returns the counts so the scheduler can increment them.
-pub(crate) fn install_tool_call_counts(
+pub(crate) fn install_tool_call_counts<'a>(
     lua: &Lua,
     tool_set: &Arc<ToolSet>,
     adhoc: &AdhocTools,
-    ids: &[ToolId],
+    ids: impl IntoIterator<Item = &'a ToolId>,
 ) -> Result<ToolCallCounts> {
-    let counts = ToolCallCounts::new(ids.iter().map(ToString::to_string));
+    let counts = ToolCallCounts::new(ids.into_iter().map(ToString::to_string));
     let stats = Stats {
         counts: counts.clone(),
         tool_set: Arc::clone(tool_set),

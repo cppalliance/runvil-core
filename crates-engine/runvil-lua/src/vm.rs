@@ -760,7 +760,10 @@ impl SectionVm {
     ///
     /// # Errors
     /// Returns a `LuaRuntime` failure when installing `tools.stats` fails.
-    pub fn install_tool_call_counts(&self, ids: &[ToolId]) -> Result<ToolCallCounts> {
+    pub fn install_tool_call_counts<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a ToolId>,
+    ) -> Result<ToolCallCounts> {
         install_tool_call_counts_impl(&self.lua, &self.tool_set, &self.adhoc_tools, ids)
     }
 
@@ -770,21 +773,6 @@ impl SectionVm {
     #[must_use]
     pub fn rendered_target(&self, wire_name: &str) -> Option<(ToolBinding, OfferMode)> {
         self.messages.rendered_target(wire_name)
-    }
-
-    /// Returns the ids of both frozen sets' tools, the Static Set's first,
-    /// or `None` when the section has not frozen its sets.
-    #[must_use]
-    pub fn rendered_ids(&self) -> Option<Vec<ToolId>> {
-        let rendered = self.messages.rendered_tools()?;
-        Some(
-            rendered
-                .static_set
-                .iter()
-                .chain(&rendered.dynamic_set)
-                .map(|binding| binding.id().clone())
-                .collect(),
-        )
     }
 
     /// Returns the section's current model.

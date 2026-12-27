@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — Counter seeding cloned live and frozen tool IDs
+
+[The scheduler](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) cloned every offered ID into temporary vectors and cloned matching adhoc bindings for membership tests. It now streams live references and gathers frozen references before updating counters, so a lookup failure cannot commit a partial selection. [CountSeeds](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/CountSeeds.lean) checks order, filtering, cache behavior and counter preservation.
+
+An isolated release probe with 4,096 eligible three-segment IDs measured 16,385 allocation requests dropping to zero for live staging and 16,386 dropping to one 32,768-byte reference vector for frozen staging. This excludes eligibility checks, offer expansion and final map construction.
+
 ## Fixed — Offer registration allocated a lookup string per tool
 
 [Offer registration](../crates-engine/runvil-lua/src/tools.rs) formatted each visited tool ID into a new string even when an earlier offer had already seeded it. [OfferKeys](Runvil/crates-engine/runvil-lua/src/tools/OfferKeys.lean) proves counter preservation, one retained key per new ID and a bound on rows that can require growth of a shared lookup buffer. It assumes normal String capacity behavior and canonical formatting.

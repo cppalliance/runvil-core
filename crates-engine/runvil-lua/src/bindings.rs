@@ -329,7 +329,10 @@ impl AdhocTools {
     }
 
     /// Returns whether an adhoc tool with `id` is registered.
-    pub(crate) fn contains_id(&self, id: &ToolId) -> Result<bool> {
+    ///
+    /// # Errors
+    /// Returns an `Internal` failure if the registry is poisoned.
+    pub fn contains_id(&self, id: &ToolId) -> Result<bool> {
         Ok(self.lock()?.iter().any(|binding| binding.id() == id))
     }
 
