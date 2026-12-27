@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — inbox event labels scanned older chains after the answer was known
+
+[The arena](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) used a forward filter and last match. With 4,096 stand-in chains the Rust method compared 4,096 IDs for the newest match. Reverse selection used one comparison for that case, six for the sixth newest and 4,096 for a miss. [Leaf](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Leaf.lean) proves the same section choice, both fallback rules and the exact comparison count.
+
 ## Fixed — ID decoding allocated a temporary copy of the path text
 
 [ChainId](../crates-engine/runvil-engine-types/src/ids.rs) requested an owned string from Serde before parsing. A deserializer refusing that request reproduced the failure. A release probe decoding a valid million-zero JSON path requested 1,000,016 bytes before the change and 16 afterward. [ReplayKey](Runvil/crates-engine/runvil-engine-types/src/ids/ReplayKey.lean) checks the slice handoff, one word per component and arbitrary zero padding. Scratch space inside Serde and error text are separate.

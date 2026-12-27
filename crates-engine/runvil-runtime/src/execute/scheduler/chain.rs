@@ -811,16 +811,17 @@ impl ChainArena {
     /// The chain that runs `task`'s work while the run waits between
     /// steps, when every live chain is parked.
     pub(in crate::execute::scheduler) fn leaf_of(&self, task: &TaskId) -> Option<ChainIndex> {
-        self.iter()
-            .filter(|(_, chain)| {
+        self.chains
+            .iter()
+            .rposition(|chain| {
                 &chain.task == task
                     && chain
                         .parked
                         .as_ref()
                         .is_some_and(|parked| !matches!(parked, Parked::Simple(Blocked::Call)))
             })
-            .map(|(id, _)| id)
-            .last()
+            .and_then(|index| u32::try_from(index).ok())
+            .map(ChainIndex)
     }
 
     /// Shrinks the chain-count bound so a test can drive the overflow path.
@@ -1032,7 +1033,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use runvil_engine_types::ids::ChainId;
-    use runvil_lua::UsageAnchor;
+    use runvil_lua::{Blocked, UsageAnchor};
     use runvil_types::{Message, ModelId, TokenUsage};
 
     use super::{Chain, ChainArena, ChainIndex, ChainKind, ChatAnchor, Parked, Walk};
@@ -1294,6 +1295,27 @@ mod tests {
         );
         assert_eq!(arena.len(), 1);
         assert_eq!(arena[first].lineage, ChainId::root());
+    }
+
+    #[test]
+    fn the_message_label_uses_the_latest_parked_chain_outside_a_call_wait() {
+        let mut arena = ChainArena::new();
+        let mut add = |id, parked| {
+            let mut c = chain(ChainId::root().child(id), ChainKind::Task);
+            c.parked = parked;
+            arena.push(c).expect("the arena has room")
+        };
+        let older = add(1, Some(Parked::Inbox { waiting: true }));
+        let latest = add(1, Some(Parked::Simple(Blocked::Chat)));
+        add(1, Some(Parked::Simple(Blocked::Call)));
+        add(1, None);
+        let other = add(2, Some(Parked::Inbox { waiting: true }));
+        assert_eq!(arena.leaf_of(&arena[older].task), Some(latest));
+        assert_eq!(arena.leaf_of(&arena[other].task), Some(other));
+        arena[latest].parked = None;
+        assert_eq!(arena.leaf_of(&arena[older].task), Some(older));
+        arena[older].parked = None;
+        assert_eq!(arena.leaf_of(&arena[older].task), None);
     }
 
     #[test]

@@ -338,6 +338,7 @@ import Runvil.«crates-engine».«runvil-lua».src.json.NumberWriter
 import Runvil.«crates-engine».«runvil-lua».src.order.KeyDiagnostics
 import Runvil.«crates-engine».«runvil-lua».src.proxy.KeyText
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.WaitForChain
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Leaf
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -346,6 +347,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Leaf.visits, ``Leaf.latest, ``Leaf.main_message, ``Leaf.send_event,
       ``ReplayKey.decode_space, ``ReplayKey.padded_path,
       ``DispatchReply.no_wait_cost, ``DispatchReply.owner_waits_cost,
       ``WaitForChain.inaccessible,
