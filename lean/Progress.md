@@ -4,11 +4,10 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine façade and runtime | Run, effect history, finite handoff, admission, effect IDs, internal polls, store refusal and cleanup, sharing, prose, ad-hoc dispatch and schema checks | Full driver progress, schema traversal and diagnostic costs |
-| Engine types | Stamps, unlock order, effect handoff, cancellation polls and wakes, task paths, catalog, origins, shared preludes and event coordinates and builder fidelity, seed text and model decisions | Name handling and serialized events |
-| Prompt and Markdown | Pack lists, links, defaults, argument traversal, nulls, scalars, schema checks and name reuse, sibling uniqueness, line mapping, saturation, YAML budgets, source partitioning and tree assembly, fences, label costs, title retention, enum parsing, duplicate costs and formatting | Section resolution and output lowering |
-| Lua and Plugin | VM setup, compaction, replay records, usage anchors, coroutines, walk budgets, dispatch ownership, scalar replies, offers, alias lookup and model attachment, descriptor sharing and registration costs | Protocol and remaining copy costs |
-| VFS | Byte ranges, permissions, conflicts, clone cost, parent containment, removal, scope end, observer ordering, view copy costs, mount routing, glob grammar, matcher, memory results and real glob transitions, subtree overlap, session reuse and release | Claim retention, real traversal and backend operations |
+| Engine and runtime | Effect history, admission, startup, finite queue draining, delivery, settlement, store and schema checks | Worker progress, task backings, schema traversal |
+| Engine types | Stamp exhaustion, cancellation, paths, catalog, shared preludes, event construction, seed and decisions | Name handling and event serialization |
+| Prompt and Markdown | Arguments, schema, enum costs, source partition, tree assembly, line bounds, titles, normalized rendering | Level shifts and section resolution |
+| Lua and Plugin | VM setup, replay, coroutines, budgets, yield routing, scalar replies and registration | Field decoding, call validation and copy costs |
+| VFS | Permissions, conflicts, mounts, ranges, glob matching, view sharing and cleanup | Claim retention and real backend operations |
 
-Resume with the first open entry. Replace rows as work lands. Use the [synopsis](Synopsis.md) for
-file coverage, the [findings](Findings.md) for defects and the [guide](README.md) for checks and trust limits.
+See the [file synopsis](Synopsis.md), [findings](Findings.md) and [checks and trust limits](README.md).

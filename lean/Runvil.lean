@@ -161,6 +161,10 @@ import Runvil.«crates-engine».«runvil-engine-types».src.seed.Wire
 import Runvil.«crates-engine».«runvil-runtime».src.execute.DriverCalls
 import Runvil.«crates-engine».«runvil-engine-types».src.model_checks.Decision
 import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.ScalarReturn
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.RootWalk
+import Runvil.«crates-engine».«runvil-runtime».src.execute.DriverLinks
+import Runvil.«crates-engine».«runvil-markdown».src.Render
+import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.YieldRouting
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -169,6 +173,17 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``YieldRouting.comparisons, ``YieldRouting.exact_route, ``YieldRouting.invalid,
+      ``YieldRouting.field_outcome, ``YieldRouting.tool_completion,
+      ``YieldRouting.payload_free,
+      ``Render.ordered, ``Render.reserved, ``Render.copy_bound, ``Render.cut_lines,
+      ``Render.section_exact, ``Render.body_roundtrip, ``Render.header_roundtrip,
+      ``Render.no_blocks, ``Render.prose_gap,
+      ``Registration.drained_internal, ``Registration.settled_internal,
+      ``Registration.route_frame, ``Registration.routed_internal,
+      ``Registration.deliveries_internal, ``Registration.main_route,
+      ``Registration.callbacks,
+      ``Registration.RootWalk.start_exact, ``Registration.RootWalk.root_internal,
       ``ScalarReturn.single_value, ``ScalarReturn.block_result,
       ``Decision.fresh_only, ``Decision.unrecorded, ``Decision.submitted,
       ``Decision.no_recopy, ``Decision.corrupt_iff, ``Decision.replay,

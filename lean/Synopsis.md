@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [render.rs](../crates-engine/runvil-markdown/src/render.rs) | Writes normalized Markdown in traversal order and separates adjacent prose. |
 | [parse.rs](../crates-engine/runvil-lua/src/protocol/parse.rs) | Routes single values from reply and ad-hoc completion to scalar conversion. |
 | [parse.rs](../crates-engine/runvil-lua/src/protocol/tests/parse.rs) | Checks nil, scalar and invalid return handling for both request types. |
 | [section.rs](../crates-engine/runvil-lua/src/section.rs) | Provides single-value conversion and preserves first-value selection for block returns. |
@@ -173,6 +174,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [DriverLinks.lean](Runvil/crates-engine/runvil-runtime/src/execute/DriverLinks.lean) | **Composition.** Links driver callbacks to root startup, finite queue draining, delivery and settlement. Assumes shared fields agree and workers and task backings respect the remaining contracts. |
+| [RootWalk.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/RootWalk.lean) | **Compiled projection.** Root startup retains an acquired scope on late refusal. Only success installs and enqueues one chain at the prior arena length. All branches preserve effects. |
+| [extract_root_walk.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_root_walk.py) | **Adapter.** Checks the compiled startup path through arena insertion. Scope acquisition, allocation and VM values are parameters. |
 | [DriverCalls.lean](Runvil/crates-engine/runvil-runtime/src/execute/DriverCalls.lean) | **Composition.** Proves the internal-operation condition on advancement, stall checks and completion. Cleanup preserves the registration history. Requires caller-supplied links for delivery, root start, draining, termination and teardown. |
 | [Registration.lean](Runvil/crates-engine/runvil-runtime/src/execute/Registration.lean) | **Composition and extraction.** From an empty run, successful requests register fresh IDs. Replies preserve publication history and completed polls expose every issue exactly once. |
 | [extract_registration.py](Runvil/crates-engine/runvil-runtime/src/execute/extract_registration.py) | **Adapter.** Extracts the ID accessor. Requires finite cycles, answers to published IDs and registration capacity. Internal operations exclude even withdrawal-only polls. |
@@ -370,6 +374,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [YieldRouting.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/YieldRouting.lean) | **Compiled projection.** Checks all 21 operation tags, malformed input, three requests without payload, ad-hoc completion and 17 decoder outcomes. Dispatch uses at most 21 tag comparisons. |
+| [extract_yield_routing.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_yield_routing.py) | **Adapter.** Extracts branches, literals, decoders and error tags. Assumes Lua field reads and the result of each decoder. |
 | [ScalarReturn.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/ScalarReturn.lean) | **Compiled projection.** Reply and ordinary ad-hoc success parse the single value without building a vector. A block return still uses the first value. Nil gives empty text and failures retain the operation-specific error. |
 | [extract_scalar_return.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_scalar_return.py) | **Adapter.** Checks calls, moves and result constructors with supplied fields, marker validation and scalar renderer. Excludes mlua and output or diagnostic allocations. |
 | [Dispatch.lean](Runvil/crates-engine/runvil-lua/src/Dispatch.lean) | **Compiled projection.** Tool dispatch moves the original text and preserves trust. Structured script failures skip results. Successful script reporting copies payload bytes only on grant. Model events are deferred. |
@@ -397,6 +403,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Render.lean](Runvil/crates-engine/runvil-markdown/src/Render.lean) | **Compiled projection and model.** Headings precede children. Rendering copies each source once and adds at most two separator bytes per block. Normalized body and header round trips fill the reservation exactly. |
+| [extract_render.py](Runvil/crates-engine/runvil-markdown/src/extract_render.py) | **Adapter.** Checks render order and separator handling. Assumes valid line boundaries, assigned sources, coalesced prose, header blank consumption and sufficient capacity. Excludes YAML, Markdown recognition and level shifts. |
 | [FinishTitle.lean](Runvil/crates-engine/runvil-markdown/src/path/FinishTitle.lean) | **Extracted.** Rejects empty titles. Reuses the decoded buffer when capacity is at most the larger of eight bytes and twice the trimmed length. Copies plus shifts at most the final title size. |
 | [extract_finish_title.py](Runvil/crates-engine/runvil-markdown/src/path/extract_finish_title.py) | **Adapter.** Checks finishing after index removal. Assumes aligned slice bounds, String truncation, drain and exact requested capacity on a fresh copy. Excludes initial decoding and allocator internals. |
 | [EscapeTitle.lean](Runvil/crates-engine/runvil-markdown/src/path/EscapeTitle.lean) | **Compiled projection.** A nonempty trimmed title survives escaping and decoding, including integer suffixes. Exactly the emitted UTF-8 length is requested for one result. |
