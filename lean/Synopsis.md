@@ -805,6 +805,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Interleaving.lean](Runvil/crates-engine/runvil-vfs/src/router/Interleaving.lean) | **Composition.** Each mount sees the same session, replies and cache actions as its own subsequence. A successful acquisition costs one key copy and one eventual release even if the operation fails. Assumes serialized point updates, matching ordered cache enumeration and fixed per-request backend outcomes. Excludes shared storage effects. |
 | [claim_key_alloc.rs](Runvil/crates-engine/runvil-vfs/src/handle/claim_key_alloc.rs) | **Rust measurement.** Checks destination-size requests in cross-mount copy, rename and closed copy with a positive control. |
 | [ClaimKeys.lean](Runvil/crates-engine/runvil-vfs/src/handle/ClaimKeys.lean) | **Compiled projection.** Copy and rename defer both claim keys on closed or unchecked admission. A checked pair computes source then destination, preserving the decision even on failure. Only the suffix below the longest serving mount is eligible for lowercase conversion. |
 | [extract_claim_keys.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_claim_keys.py) | **Adapter.** Checks the compiled key operations and admission paths. Assumes canonical input, consistent cached mount flags and pure lowercase conversion. Counts calls and input bytes, excluding allocation details and backend work. |
