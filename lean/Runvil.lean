@@ -224,6 +224,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.RealRename
 import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.ClockView
 import Runvil.«crates-engine».«runvil-lua».src.var.WriteGuard
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.SpawnOrder
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.ReplyClock
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -232,6 +233,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Join.deliver_captured,
+      ``Tasks.ReplyClock.handoff,
       ``Admission.SpawnOrder.dispatch_exact, ``Admission.SpawnOrder.invariant,
       ``Admission.SpawnOrder.membership,
       ``VarGuard.root_iff, ``VarGuard.field_iff, ``VarGuard.object, ``VarGuard.index_iff,

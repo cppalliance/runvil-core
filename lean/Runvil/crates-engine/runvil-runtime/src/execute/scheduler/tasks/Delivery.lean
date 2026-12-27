@@ -59,7 +59,7 @@ structure Entry (E : Type) where
   outcome : Stored E
   note : Option String
   spawn_line : Option UInt32
-  reply_clock : Option Unit
+  reply_clock : Option ClockView.View
 
 structure Arena (E : Type) where
   entries : Entries (Entry E)

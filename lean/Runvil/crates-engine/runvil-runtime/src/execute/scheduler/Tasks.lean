@@ -1,7 +1,9 @@
+import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.ClockView
+
 namespace Runvil.Tasks
 
 /- These five read-only queries use only pattern matching and Result::is_ok.
-   Unit erases error details, the clock and blocked payloads. The spawn line
+   Unit erases error details and blocked payloads. The spawn line
    ranges over all UInt32 values. None of these payloads are inspected. -/
 abbrev RustM := Except Empty
 open Except
@@ -52,7 +54,7 @@ structure TaskEntry where
   outcome : Outcome
   note : Option String
   spawn_line : Option UInt32
-  reply_clock : Option Unit
+  reply_clock : Option ClockView.View
 
 def EntryState.is_live
   (self : EntryState) : RustM Bool := do

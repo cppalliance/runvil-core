@@ -3,14 +3,14 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.J
 
 /-! Follow a task's replacement reply into the owner's wait. The scope
     provides the result of a single snapshot request at the given exec ID.
-    As in Delivery and Join, only its presence is observable here. -/
+    The frozen view flows unchanged into Delivery and Join. -/
 namespace Runvil.Tasks.Reply
 open Delivery Idle Except
 
-abbrev Scope := UInt64 → Option Unit
+abbrev Scope := UInt64 → Option ClockView.View
 variable {E : Type}
 
-private def snapshot (scope : Scope) (exec : UInt64) : M (Option Unit) := ok (scope exec)
+private def snapshot (scope : Scope) (exec : UInt64) : M (Option ClockView.View) := ok (scope exec)
 private def different (x y : EntryState) : M Bool := (equalState x y).map (!·)
 private def pair (x : Option α) (y : Option β) : M (Option (α × β)) :=
   ok (x.bind fun a => y.map (a, ·))
@@ -22,7 +22,7 @@ def capture
   (_ : Unit)
   (tupled_args : (Scope ×
   UInt64)) :
-  M (Option Unit)
+  M (Option ClockView.View)
   := do
   let (scope, exec) := tupled_args
   snapshot scope exec

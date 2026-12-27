@@ -39,7 +39,7 @@ def specialize(folder: Path) -> str:
         "core.option.Option.None": "none",
         "core.option.Option": "Option",
         "(core.num.nonzero.NonZero UInt32\n    core.num.niche_types.NonZeroU32Inner)": "UInt32",
-        "runvil_vfs.handle.scope.ClockSnapshot": "Unit",
+        "runvil_vfs.handle.scope.ClockSnapshot": "ClockView.View",
     }.items():
         result = result.replace(source, target)
     for method in METHODS:

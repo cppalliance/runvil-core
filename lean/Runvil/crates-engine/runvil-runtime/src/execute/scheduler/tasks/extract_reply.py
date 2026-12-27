@@ -34,7 +34,7 @@ def specialize(folder: Path) -> str:
         "core.option.Option.zip": "pair",
         "(c : TaskArena.reply.closure)": "(_ : Unit)",
         "runvil_vfs.handle.scope.ScopeHandle": "Scope",
-        "runvil_vfs.handle.scope.ClockSnapshot": "Unit",
+        "runvil_vfs.handle.scope.ClockSnapshot": "ClockView.View",
         "runvil_vfs.traits.ExecId": "UInt64",
         "runvil_vfs.detail.snapshot_scope": "snapshot",
         "TaskArena": "Arena E",

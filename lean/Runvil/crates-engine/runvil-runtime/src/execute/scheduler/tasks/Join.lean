@@ -3,7 +3,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.D
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Slots
 
 /-! Follow a join from the caller's list to the inline answer or the
-    parked state. Clock snapshots retain presence only. The proof ends
+    parked state. Clock snapshots carry a frozen VFS view. The proof ends
     at the handoff to answer_inline. -/
 namespace Runvil.Join
 open Tasks Tasks.Delivery
@@ -41,7 +41,7 @@ structure Hooks (E : Type) where
   snapshot : Arena E → Visibility.TaskArena
   owners : Tree E → Admission.Owners
   joinTask : State E → ChainIndex → TaskId → M Unit
-  joinSnapshot : State E → ChainIndex → Unit → M Unit
+  joinSnapshot : State E → ChainIndex → ClockView.View → M Unit
 
 variable {E : Type}
 
@@ -113,7 +113,7 @@ def canceledTimer (self : Arena E) (task : TaskId) : M Bool := do
   test timer
     o ()
 
-def takeClock (self : Arena E) (task : TaskId) : M (Option Unit × Arena E) := do
+def takeClock (self : Arena E) (task : TaskId) : M (Option ClockView.View × Arena E) := do
   let (o, get_mut_back) ←
     borrow self.entries task
   let (cf, branch_back) ←
@@ -129,7 +129,7 @@ def takeClock (self : Arena E) (task : TaskId) : M (Option Unit × Arena E) := d
   | none =>
     let o1 ←
       residualNone
-        Unit
+        ClockView.View
     let o2 := branch_back cf
     let bm := get_mut_back o2
     ok (o1, { self with entries := bm })
@@ -384,5 +384,31 @@ theorem pending (valid : ts.findSome? (Visibility.invalid (h.snapshot s.tasks) c
     unfold parked at eq
     simp only [eq, ite_true, Except.mapError]
     rfl
+
+/-- Keep the callback result observable. If a frozen clock is present,
+    delivery passes exactly that view to the owner after clearing the slot.
+    There is no assumption that either callback succeeds. -/
+theorem deliver_captured (task : TaskId) (e : Entry E) (reply : Except E String)
+    (frozen : ClockView.View) (found : s.tasks.entries task = some e)
+    (live : e.state ≠ .Canceled ∧ e.state ≠ .Abandoned)
+    (waiting : e.outcome = .Waiting reply) (saved : e.reply_clock = some frozen) :
+    let cleared := { e with reply_clock := none }
+    let a := s.tasks.put task cleared
+    deliver h s task =
+      (h.joinSnapshot { s with tasks := a } e.owner frozen).map fun _ =>
+        (⟨task, reply⟩, { s with tasks := a.put task (consumed cleared reply) }) := by
+  let cleared := { e with reply_clock := none }
+  let a := s.tasks.put task cleared
+  have clock : takeClock s.tasks task = ok (some frozen, a) := by
+    simp only [takeClock, borrow, found, bind, Except.bind, branchMut, take, saved]
+    rfl
+  have key : a.entries task = some cleared := by simp [a, Arena.put, write]
+  have who : ownerOf a task = ok (some e.owner) := by
+    simp [ownerOf, lookup, key, project, owner, cleared, bind, Except.bind, Except.map]
+  have moved := take_waiting h.errors a task cleared reply key live waiting
+  unfold deliver
+  rw [clock]
+  simp only [bind, Except.bind, who, consume, moved, Except.mapError, Except.map]
+  rfl
 
 end Runvil.Join
