@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Locates body spans using character columns even when input offsets count UTF-8 bytes. |
+| [error-tests.rs](../crates-engine/runvil-prompt/src/error-tests.rs) | Exercises duplicate Unicode headings at EOF, invalid byte boundaries and coordinate overflow. |
 | [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Resolves existing ancestors and appends missing components under the canonical root. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Streams type alternatives and revisits names only for a reported mismatch. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks ignored entries, later matches, rejection order and probe handling. |
@@ -484,6 +486,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [BodySpan.lean](Runvil/crates-engine/runvil-prompt/src/error/BodySpan.lean) | **Compiled projection.** Diagnostic ranges use byte offsets for slicing and 1-based scalar columns for reporting. Invalid UTF-8 boundaries, overflow and reversed ranges produce no location. |
+| [extract_body_span.py](Runvil/crates-engine/runvil-prompt/src/error/extract_body_span.py) | **Adapter.** Checks the shared LF delimiter, reverse scan, checked additions and range construction. Assumes UTF-8 and iterator semantics on normalized Markdown and the source-pinned SourceSpan ordering. |
 | [Choices.lean](Runvil/crates-engine/runvil-prompt/src/args/Choices.lean) | **Compiled projection.** Moves decoded string payloads without cloning. Valid distinct choices retain order. Checks first failure and empty lists. Bounds linear scans at 120 candidate slots, or at most one index insertion per input for large lists. |
 | [extract_choices.py](Runvil/crates-engine/runvil-prompt/src/args/extract_choices.py) | **Adapter.** Checks the owned handoff and conversion callbacks. Assumes the YAML projection for scalar type and range. Assumes IndexSet insertion order and membership. Excludes diagnostic allocation, decoder work and hash collision costs. |
 | [Links.lean](Runvil/crates-engine/runvil-prompt/src/Links.lean) | **Mixed.** Each linked name is looked up once. Successful traversal of a finite graph reaches exactly its reachable prompts excluding the root. |

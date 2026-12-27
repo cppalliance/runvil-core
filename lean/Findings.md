@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — prompt body errors used byte columns
+
+[Body locations](../crates-engine/runvil-prompt/src/error.rs) reported
+column 7 for the exclusive end of `## 猫` at EOF. The
+[public contract](../crates/runvil-types/src/error.rs) requires 5.
+[The proof](Runvil/crates-engine/runvil-prompt/src/error/BodySpan.lean)
+relates arbitrary UTF-8 boundary offsets to scalar counts and checks
+overflow. The regression reproduced the mismatch through `Prompt::parse`.
+
 ## Fixed — a temporary vector for each type-list check
 
 [Schema validation](../crates-engine/runvil-runtime/src/schema.rs) collected

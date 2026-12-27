@@ -29,7 +29,7 @@ pub(crate) fn on_line(error: Error, line: Option<NonZeroU32>) -> Error {
 /// to LF), which starts in the file after `frontmatter_lines` lines.
 ///
 /// The location runs from the span's start to its end, each a 1-based file
-/// line and byte column. It is `None` when either end is out of bounds or
+/// line and character column. It is `None` when either end is out of bounds or
 /// its arithmetic overflows - an invariant break that must not replace the
 /// original failure.
 pub(crate) fn make_failure_at_error(
@@ -176,8 +176,8 @@ fn span_location(body: &str, span: Range<usize>, frontmatter_lines: u32) -> Opti
     )
 }
 
-/// Returns the 1-based file line and byte column of `byte_offset` within
-/// `body`, offset past the frontmatter lines.
+/// Returns the 1-based file line and column at a byte boundary. Like
+/// [`SourceSpan`], count each Rust `char` as one column.
 fn body_line_column(
     body: &str,
     byte_offset: usize,
@@ -188,7 +188,7 @@ fn body_line_column(
         .ok()
         .and_then(|newlines| NonZeroU32::MIN.checked_add(newlines))
         .and_then(|line| line.checked_add(frontmatter_lines))?;
-    let column = u32::try_from(prefix.len() - prefix.rfind('\n').map_or(0, |index| index + 1))
+    let column = u32::try_from(prefix.chars().rev().take_while(|&c| c != '\n').count())
         .ok()
         .and_then(|offset| NonZeroU32::MIN.checked_add(offset))?;
     Some((line, column))

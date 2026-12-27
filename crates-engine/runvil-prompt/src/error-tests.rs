@@ -178,6 +178,23 @@ fn a_refused_uses_list_names_its_reason_and_the_pack_id() {
 }
 
 #[test]
+fn body_spans_count_unicode_scalars_at_both_endpoints() {
+    for title in ["猫", "🙂", "e\u{301}"] {
+        // End the repeated heading at EOF so its exclusive end stays on this line.
+        let src = format!("---\nname: x\ndescription: d\n---\n\n## {title}\n\na\n\n## {title}");
+        let error = failure_of(&src);
+        assert_eq!(error.code, ErrorCode::StructureInvalid);
+        let end = 4 + u32::try_from(title.chars().count()).expect("short title");
+        assert_eq!(location(&error), Some((FILE, 10, 1, 10, end)), "{title}");
+    }
+    let body = "a\n猫🙂e\u{301}";
+    let span = super::span_location(body, 5..body.len(), 4).expect("character boundaries");
+    assert_eq!((span.start_column.get(), span.end_column.get()), (2, 5));
+    assert!(super::span_location(body, 3..body.len(), 4).is_none());
+    assert!(super::span_location(body, 0..body.len(), u32::MAX - 1).is_none());
+}
+
+#[test]
 fn a_duplicate_sibling_is_structure_invalid_at_its_heading() {
     let error = failure_of(&in_section("a\n\n## S\n\nb\n"));
     let message = "duplicate sibling section name `S`: first declared at line 6, again at line \
