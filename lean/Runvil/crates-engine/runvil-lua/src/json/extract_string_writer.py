@@ -24,7 +24,7 @@ visitor = runpy.run_path(str(Path(__file__).with_name("extract_encode_lines.py")
 values, name = visitor["values"], visitor["name"]
 
 
-def specialize(folder: Path) -> str:
+def inspect_writer(folder: Path):
     data = json.loads((folder / "runvil_lua.llbc").read_bytes())
     if data["has_errors"]:
         raise ValueError("incomplete compact writer extraction")
@@ -97,6 +97,18 @@ def specialize(folder: Path) -> str:
     def cases(switch):
         return {literal(v): switch["branches"][i] for v, i in switch["data"]["branches"]}
 
+    def traits(path, expected):
+        t, = [t for t in crate["trait_decls"] if t and name(t) == path]
+        if any(t["methods"][i]["skip_binder"]["name"] != m for i, m in expected.items()):
+            raise ValueError("review writer trait dispatch")
+
+    return (fs, ts, gs, method, route, check, traits, types, key,
+            arrays, constants, literal, cases)
+
+
+def specialize(folder: Path) -> str:
+    (fs, ts, gs, method, route, check, traits, types, key,
+     arrays, constants, literal, cases) = inspect_writer(folder)
     ser = ("serde_json", "ser")
     formatter = (*ser, "Formatter")
     emit = method(("runvil_lua", "json", "encode_lines", None, "call_mut"))
@@ -105,11 +117,6 @@ def specialize(folder: Path) -> str:
     if (name(fs[write["kind"]["Fun"]]) != (*ser, "to_writer") or
             types[key(write["generics"]["types"][1])] != ("serde_json", "value", "Value")):
         raise ValueError("expected serde_json::to_writer for a JSON value")
-
-    def traits(path, expected):
-        t, = [t for t in crate["trait_decls"] if t and name(t) == path]
-        if any(t["methods"][i]["skip_binder"]["name"] != m for i, m in expected.items()):
-            raise ValueError("review writer trait dispatch")
 
     traits(("serde_core", "ser", "Serialize"), {0: "serialize"})
     traits(("serde_core", "ser", "Serializer"), {14: "serialize_str"})
