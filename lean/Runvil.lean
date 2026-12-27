@@ -311,6 +311,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.S
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealName
 import Runvil.«crates-engine».«runvil-engine-types».src.metrics.NestedDecode
 import Runvil.«crates-engine».«runvil-lua».src.data.PlainCopy
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.ParkInbox
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -319,6 +320,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Suspended.ParkInbox.releases, ``Suspended.ParkInbox.no_owner,
+      ``Suspended.ParkInbox.selected, ``Suspended.ParkInbox.readmission,
       ``PlainCopy.replay, ``PlainCopy.nested, ``PlainCopy.unread, ``PlainCopy.budget,
       ``PlainCopy.passes, ``PlainCopy.bounded,
       ``NestedDecode.key_error, ``NestedDecode.first_error, ``NestedDecode.duplicate,
