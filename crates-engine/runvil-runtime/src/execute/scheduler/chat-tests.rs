@@ -11,6 +11,29 @@ use serde_json::{Value, json};
 use super::*;
 use crate::test_support::scenario::ChatAnswerRecord;
 
+#[test]
+fn shared_tool_slices_preserve_replay_input_order_and_repeats() {
+    let grab = Arc::new(ToolDescriptor::new(
+        "grab",
+        "Read a value",
+        json!({ "type": "object" }),
+    ));
+    let edit = Arc::new(ToolDescriptor::new(
+        "edit",
+        "Edit a value",
+        json!({ "type": "object" }),
+    ));
+    let shared = [Arc::clone(&grab), Arc::clone(&edit), Arc::clone(&grab)];
+    let borrowed = [grab.as_ref(), edit.as_ref(), grab.as_ref()];
+    for len in 0..=shared.len() {
+        let expected = input_digest(&borrowed[..len].to_vec()).expect("borrowed tools serialize");
+        assert_eq!(
+            input_digest(&&shared[..len]).expect("shared tools serialize"),
+            expected
+        );
+    }
+}
+
 /// A text completion `hi` as a wire client hands it over: served by
 /// `model` and finished by `stop`, holding one diagnostic line per
 /// metadata section it degraded and `metrics` when it measured any, with

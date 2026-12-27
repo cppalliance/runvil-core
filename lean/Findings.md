@@ -9,6 +9,15 @@ bounds the per-key copy cost until close. The [Rust probe](Runvil/crates-engine/
 observed one 65,537-byte request on each of refusal, retry and hit before
 the fix. Only the successful retry made one afterward.
 
+## Fixed — temporary tool references on Chat replay
+
+[Chat admission](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs)
+collected a temporary tool-reference vector. It now serializes the offered
+slice in place. [Lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chat/ReplayInput.lean)
+checks sequence and failure behavior for both replay inputs, assuming
+standard Serde delegation. The [regression](../crates-engine/runvil-runtime/src/execute/scheduler/chat-tests.rs)
+includes empty and repeated offers.
+
 ## Fixed — temporary message references on replay
 
 [MessageList](../crates-engine/runvil-lua/src/messages.rs) built another

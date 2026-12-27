@@ -4,7 +4,7 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine façade and runtime | Run operations, effects, shutdown, task replies, inbox routing, construction, shared rosters, status, child calls, round accounting, local jumps, interruption and slot release | Full driver invariants, replay input costs |
+| Engine façade and runtime | Run operations, effects, shutdown, task replies, inbox routing, construction, shared rosters, status, child calls, round accounting, local jumps, interruption, slot release and replay input costs | Full driver invariants |
 | Engine types | Stamps, unlock order, effect handoff, cancellation polls and wakes, task paths, catalog, origins and shared preludes | Event construction, live key uniqueness and registration |
 | Prompt and Markdown | Finite links, defaults, argument traversal, nulls, scalars, schema checks, sibling uniqueness, line mapping, fences and label costs | Parsing, enum formatting and section resolution |
 | Lua and Plugin | VM setup, compaction, replay records, usage anchors, coroutines, walk budgets, Pack IDs and model attachment | Tool offers and remaining copy costs |

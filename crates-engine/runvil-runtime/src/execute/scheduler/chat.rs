@@ -239,7 +239,7 @@ impl Chain {
             || {
                 Ok(json!({
                     "records": list.input_digest()?,
-                    "tools": input_digest(&tools.iter().map(Arc::as_ref).collect::<Vec<_>>())?,
+                    "tools": input_digest(&tools)?,
                 }))
             },
             || {
