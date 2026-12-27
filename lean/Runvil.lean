@@ -266,6 +266,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admissi
 import Runvil.«crates-engine».«runvil-lua».src.section.BlockReturn
 import Runvil.«crates-engine».«runvil-runtime».src.schema.NumericBounds
 import Runvil.crates.«runvil-types».src.inference.Metrics
+import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.References
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -274,6 +275,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Vfs.References.attach_balance, ``Vfs.References.release_balance,
+      ``Vfs.References.acquire_balance, ``Vfs.References.last_reference_race,
+      ``Vfs.References.forwarded_refusal, ``Vfs.References.fresh_refusal,
       ``InferenceMetrics.aligned, ``InferenceMetrics.slot, ``InferenceMetrics.round_trip,
       ``InferenceMetrics.refusal, ``InferenceMetrics.required_keys,
       ``InferenceMetrics.legacy, ``InferenceMetrics.sections,

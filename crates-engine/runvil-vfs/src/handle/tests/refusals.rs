@@ -85,6 +85,38 @@ fn a_mounted_handle_whose_backend_refuses_releases_the_identity_it_joined() -> R
 }
 
 #[test]
+fn a_retained_context_cannot_reopen_a_released_identity() -> Result<(), VfsError> {
+    use crate::Vfs;
+
+    let saved = Arc::new(Mutex::new(None));
+    let latest = Arc::clone(&saved);
+    let vfs = handle(TestFs::default().on_acquire(move |cx| {
+        *latest.lock().unwrap() = Some(cx.clone());
+        Ok(())
+    }));
+    let (parent, scope) = vfs.acquire_scope(test_origin())?;
+    let child = scope.spawn(&parent, test_origin())?;
+    child.write("/child", b"done")?;
+    let cx = saved.lock().unwrap().take().unwrap();
+    assert_eq!(cx.id(), child.id());
+    child.close()?;
+
+    let backend = TestFs::default();
+    let mut wrapped = VfsRef::new(backend.clone());
+    let late = Vfs::acquire(&mut wrapped, &cx);
+    let refused = matches!(&late, Err(VfsError::ScopeEnded { path }) if path == "/");
+    drop(late);
+    assert!(!parent.scope.ended(), "the parent's session is still live");
+    assert!(refused);
+    assert!(backend.calls().is_empty());
+
+    // A late join still orders the child's last write before the parent's read.
+    scope.join(parent.id(), cx.id());
+    assert_eq!(parent.read("/child")?, b"done");
+    Ok(())
+}
+
+#[test]
 fn a_backend_refusal_fails_spawn_and_releases_the_refused_child() -> Result<(), VfsError> {
     // The backend refuses exactly its second acquisition: the spawn
     // is the second.

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed - stale VFS contexts corrupted the live count
+
+A backend could save a child's acquisition context, reopen it after the last reference closed, and then decrement the live count a second time. This prematurely ended a parent session in a [regression test](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs). [Release](../crates-engine/runvil-vfs/src/handle/scope.rs) now closes the identity under the attachment lock. A late join can still read the clock. [References](Runvil/crates-engine/runvil-vfs/src/handle/scope/References.lean) checks both lock orders and rollback.
+
 ## Fixed — estimating a conversation cloned its projected messages
 
 [Compaction](../crates-engine/runvil-lua/src/compactors.rs) built the entire outgoing history just to estimate its size. Both consumers now share [borrowed turns](../crates-engine/runvil-lua/src/projection.rs). [Estimate](Runvil/crates-engine/runvil-lua/src/compactors/Estimate.lean) checks equivalent totals and fallback under its codec assumptions. In isolated Linux allocation measurements four 1 MiB text records went from 15,729,760 bytes requested to zero, four replay items from 4,195,424 to zero, and a 1 MiB argument plus 1 MiB reply from 2,099,311 to 200. These totals exclude input setup and do not measure peak memory.

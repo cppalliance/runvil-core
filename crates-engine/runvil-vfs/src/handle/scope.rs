@@ -104,9 +104,8 @@ pub(super) struct Identity {
     /// The accesses holding the identity, however many volumes they
     /// touch through a mounted-handle forward.
     pub(super) refs: usize,
-    /// Set by [`Scope::end`]: the tool call that owned the identity has
-    /// ended, so its every later operation, spawn, and store view is
-    /// refused while the scope stays open.
+    /// Set when the tool call ends or the last access closes. A saved
+    /// acquisition context cannot reopen the identity after that point.
     pub(super) ended: bool,
 }
 
@@ -128,8 +127,8 @@ impl Identity {
         }
     }
 
-    /// Refuses an operation on `path` once the identity's tool call has
-    /// ended, before any claim or backend call.
+    /// Refuses an operation on `path` once the identity has ended, before
+    /// any claim or backend call.
     fn refuse_if_ended(&self, path: &VfsPath) -> Result<(), VfsError> {
         if self.ended {
             return Err(VfsError::ScopeEnded {
@@ -307,6 +306,9 @@ impl Scope {
         if let Some(identity) = inner.identities.get_mut(&id) {
             identity.refs -= 1;
             if identity.refs == 0 {
+                // A late join still needs the final clock. Keep the record
+                // but refuse new attachments under the same lock as attach.
+                identity.ended = true;
                 self.live.fetch_sub(1, Ordering::AcqRel);
             }
         }

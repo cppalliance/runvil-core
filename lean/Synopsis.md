@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [scope.rs](../crates-engine/runvil-vfs/src/handle/scope.rs) | Closes an identity on final release while retaining the final clock for joins. |
+| [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Retries a saved child context after closure and checks sibling liveness, refusal before backend work and late joining. |
 | [compactors-tests.rs](../crates-engine/runvil-lua/src/compactors-tests.rs) | Compares borrowed estimates against dispatch over all four rounding offsets, mixed parts, replay and escaped tool calls. Checks fallback for invalid calls and lists. |
 | [lib.rs](../crates-engine/runvil-markdown/src/lib.rs) | Exports `push_escaped_title` for appending to an existing path buffer. |
 | [packs.rs](../crates-engine/runvil-engine/tests/suite/packs.rs) | Checks refusal before effects when two catalog tools share an unavailable Pack. Existing declaration diagnostics and undeclared Packs without a roster entry remain valid. |
@@ -700,6 +702,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [References.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/References.lean) | **Compiled projection.** A final release prevents reattachment without losing the clock for late joins. Covers both mutex orders, live-count balance and rollback after backend refusal. Assumes valid IDs and counts, serialized updates, no concurrent scope close or same-key reentrancy during a combined attempt. |
+| [extract_scope_refs.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_scope_refs.py) | **Adapter.** Tracks reference changes, termination, live counter and rollback calls from Charon. Removing the final-release marker breaks the proof. |
 | [MountPaths.lean](Runvil/crates-engine/runvil-vfs/src/router/MountPaths.lean) | **Composition.** Routed canonical paths rejoin exactly. Root arguments borrow their payload and nested mounts own one shorter suffix per path. Copy and rename enforce their respective write checks before cross-mount refusal, without acquiring a session on refusal. |
 | [extract_mount_paths.py](Runvil/crates-engine/runvil-vfs/src/router/extract_mount_paths.py) | **Adapter.** Checks Charon argument construction, permissions and dispatch. Assumes canonical input and matching mount components. Counts path payloads only, excluding debug validation, session keys, errors and backend work. |
 | [Perform.lean](Runvil/crates-engine/runvil-vfs/src/vfs_op/Perform.lean) | **Projection.** All 15 operations preserve the request fields and call one matching access method. Errors propagate unchanged, delete and strict remove remain distinct, and stat preserves the observed fields. |
