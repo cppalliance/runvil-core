@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — cloned every decoded enum string
+
+[Argument declarations](../crates-engine/runvil-prompt/src/args.rs)
+borrowed the list only to clone each string and drop the originals.
+The [buffer regression](../crates-engine/runvil-prompt/src/args-tests.rs)
+now passes in declaration order. [Lean](Runvil/crates-engine/runvil-prompt/src/args/Choices.lean)
+checks the owned handoff and the first refusal, assuming typed scalar projection.
+
 ## Fixed — copied each required name during argument declaration
 
 [The required set](../crates-engine/runvil-prompt/src/args.rs) cloned

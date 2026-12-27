@@ -566,10 +566,10 @@ impl RawNode {
         }
         let kind = match kind {
             TypeWord::String => Kind::String {
-                choices: self.choices.as_deref().map(string_choices).transpose()?,
+                choices: self.choices.map(string_choices).transpose()?,
             },
             TypeWord::Integer => Kind::Integer {
-                choices: self.choices.as_deref().map(integer_choices).transpose()?,
+                choices: self.choices.map(integer_choices).transpose()?,
             },
             TypeWord::Boolean => Kind::Boolean,
             TypeWord::Number => Kind::Number,
@@ -655,8 +655,8 @@ fn object_node(
 
 /// Collects non-empty unique `enum` choices extracted by `extract`.
 fn collect_choices<T: PartialEq>(
-    listed: &[Yaml],
-    extract: impl Fn(&Yaml) -> Result<T, String>,
+    listed: Vec<Yaml>,
+    extract: impl Fn(Yaml) -> Result<T, String>,
     dup: impl Fn(&T) -> String,
 ) -> Result<Vec<T>, String> {
     let mut choices: Vec<T> = Vec::with_capacity(listed.len());
@@ -674,14 +674,14 @@ fn collect_choices<T: PartialEq>(
 }
 
 /// The strings a `string` node's `enum` lists: at least one, each once.
-fn string_choices(listed: &[Yaml]) -> Result<Vec<String>, String> {
+fn string_choices(listed: Vec<Yaml>) -> Result<Vec<String>, String> {
     collect_choices(
         listed,
         |value| match value {
-            Yaml::String(text) => Ok(text.clone()),
+            Yaml::String(text) => Ok(text),
             _ => Err(format!(
                 "the `enum` of a `string` node lists strings, and it lists {}",
-                yaml_kind(value)
+                yaml_kind(&value)
             )),
         },
         |text| format!("{text:?}"),
@@ -689,7 +689,7 @@ fn string_choices(listed: &[Yaml]) -> Result<Vec<String>, String> {
 }
 
 /// The integers an `integer` node's `enum` lists: at least one, each once.
-fn integer_choices(listed: &[Yaml]) -> Result<Vec<i64>, String> {
+fn integer_choices(listed: Vec<Yaml>) -> Result<Vec<i64>, String> {
     collect_choices(
         listed,
         |value| {
@@ -700,7 +700,7 @@ fn integer_choices(listed: &[Yaml]) -> Result<Vec<i64>, String> {
                 ),
                 None => format!(
                     "the `enum` of an `integer` node lists integers, and it lists {}",
-                    yaml_kind(value)
+                    yaml_kind(&value)
                 ),
             })
         },

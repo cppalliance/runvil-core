@@ -12,7 +12,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | File | What it does and what the evidence covers |
 | --- | --- |
 | [event.rs](../crates-engine/runvil-engine-types/src/event.rs) | Defines event payloads and accessors for section and provenance. |
-| [args-tests.rs](../crates-engine/runvil-prompt/src/args-tests.rs) | Checks the required-name set retains the decoded string allocation. |
+| [args-tests.rs](../crates-engine/runvil-prompt/src/args-tests.rs) | Checks that required names and enum choices retain their decoded string allocations. |
 | [execution.rs](../crates/runvil-types/src/tool/execution.rs) | Exposes consuming access to the result text. |
 | [untrusted.rs](../crates-engine/runvil-engine-types/src/untrusted.rs) | Applies the same disabled envelope policy to borrowed and owned tool text. |
 | [dispatch.rs](../crates-engine/runvil-lua/src/dispatch.rs) | Moves tool text into the result and reports script calls under their trust label. |
@@ -411,6 +411,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Choices.lean](Runvil/crates-engine/runvil-prompt/src/args/Choices.lean) | **Compiled projection.** Moves decoded string payloads without cloning. Valid distinct choices retain order. The first malformed or repeated choice decides refusal, and an empty list fails. |
+| [extract_choices.py](Runvil/crates-engine/runvil-prompt/src/args/extract_choices.py) | **Adapter.** Checks the owned handoff and conversion callbacks. Assumes the YAML projection for scalar type and range. Excludes diagnostic allocation and decoder work. |
 | [Links.lean](Runvil/crates-engine/runvil-prompt/src/Links.lean) | **Mixed.** Each linked name is looked up once. Successful traversal of a finite graph reaches exactly its reachable prompts excluding the root. |
 | [extract_links.py](Runvil/crates-engine/runvil-prompt/src/extract_links.py) | **Adapter.** Extracts successful file construction and projections. Checks source for traversal through the dynamic finder. Assumes successful lookup and parsing. |
 | [Defaults.lean](Runvil/crates-engine/runvil-prompt/src/args/Defaults.lean) | **Mixed.** Non-null defaults must validate. Omission uses one clone of the normalized default. Supplied values do not fall back. Required null is refused. |
