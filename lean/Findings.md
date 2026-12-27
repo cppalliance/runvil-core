@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — a missing mounted file could name an existing file elsewhere
+
+Reading `/m/sub/missing` through two mounts reported `/missing` even when the latter existed. The [router](../crates-engine/runvil-vfs/src/router.rs) now restores each prefix on the backend's absolute error path, including the mount root. It keeps the error kind, payload and free-form detail. The [regression](../crates-engine/runvil-vfs/src/router-tests.rs) failed before the change. [Lean](Runvil/crates-engine/runvil-vfs/src/router/MountedError.lean) checks operation errors through cached and new sessions, nested paths and canonical round trips. A missing prefix fails the proof.
+
 ## Fixed — returning a store error allocated another path
 
 [Store access](../crates-engine/runvil-vfs/src/handle.rs) owned the backend error but constructed a new path on all 19 path-bearing variants. Removing the leading slash in place reuses that allocation. The [regression](../crates-engine/runvil-vfs/src/handle/tests/store.rs) failed on the previous code. [Lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeError.lean) checks the existing error semantics, buffer identity and the six detail or reason cases. Rooted details can still allocate during replacement.

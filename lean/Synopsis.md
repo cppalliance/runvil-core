@@ -11,8 +11,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [files-and-the-vfs.md](../decisions/files-and-the-vfs.md) | Records which namespace callers see on mounted operation failures. |
 | [store.rs](../crates-engine/runvil-vfs/src/handle/tests/store.rs) | Checks allocation identity, path spelling and detail replacement for errors returned by store operations. |
-| [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
+| [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Selects mutable path fields and defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
 | [order.rs](../crates-engine/runvil-lua/src/order.rs) | Shares ordering between owned positions and borrowed keys. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
 | [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model, looks up a configured binding and lists models visible to the script. |
 | [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
@@ -149,7 +150,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. Checks creation, ordering and the number of parent components copied along a task path. |
 | [scope.rs](../crates-engine/runvil-vfs/src/handle/scope.rs) | Checks scope lifetimes, freezes reply views and merges child observations with the owner’s clock. |
 | [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Splits borrowed input on either separator. Tests check mixed separators, Unicode and exact diagnostics on traversal. |
-| [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure and a single release. |
+| [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure, paths through nested mounts and a single release. |
 | [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes paths to the longest serving mount and translates path prefixes at the backend boundary. |
 | [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Defers the view origin copy until success and converts relative glob results and store error paths in place. |
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
@@ -626,6 +627,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [MountedError.lean](Runvil/crates-engine/runvil-vfs/src/router/MountedError.lean) | **Composition.** For operation errors, the path named by the backend acquires each mount prefix exactly once. If the backend blamed the stripped canonical request, the caller sees the original request. Both cache paths keep the session and the error tag. |
+| [extract_mounted_error.py](Runvil/crates-engine/runvil-vfs/src/router/extract_mounted_error.py) | **Adapter.** Checks the map_err site, selected prefix and in-place root replacement or insertion in Charon. Assumes backend paths use the mounted namespace. Leaves explanations and acquisition and close errors unchanged. |
 | [RelativeError.lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeError.lean) | **Projection.** Across all VFS errors, removing one root slash preserves the error kind and its other fields, reuses the path buffer and rewrites only the six designated detail or reason fields. Already-relative paths require no changes. |
 | [extract_relative_error.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_relative_error.py) | **Adapter.** Checks mutable borrows, path shifts and replacement against Charon. Assumes standard UTF-8 removal and literal replacement. |
 | [ErrorMapping.lean](Runvil/crates-engine/runvil-vfs/src/error/ErrorMapping.lean) | **Extracted.** Tags distinguish every VFS error and path reason. Mapping an OS error preserves its code and display outside five structured kinds. A failed rename reports the target for directory mismatches and the source otherwise. |
@@ -678,8 +681,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_close.py](Runvil/crates-engine/runvil-vfs/src/router/extract_close.py) | **Adapter.** Checks public and routing cleanup, release and drop. Assumes registered unique keys and ordinary callback returns. Excludes panics. |
 | [RootGlob.lean](Runvil/crates-engine/runvil-vfs/src/router/RootGlob.lean) | **Compiled projection.** A root mount returns glob results in order with the original path buffers. A nested mount rejoins its prefix once per result. |
 | [extract_root_glob.py](Runvil/crates-engine/runvil-vfs/src/router/extract_root_glob.py) | **Adapter.** Checks the glob loop and path translation. Assumes the chosen mount and session results. Excludes outer relative conversion and allocator internals. |
-| [MountCache.lean](Runvil/crates-engine/runvil-vfs/src/router/MountCache.lean) | **Compiled projection.** For a given mount in one access, at most one key is copied. Acquisition refusal permits retry. Operation failure keeps an acquired session. Warm hits use one lookup. |
-| [extract_mount_cache.py](Runvil/crates-engine/runvil-vfs/src/router/extract_mount_cache.py) | **Adapter.** Tracks the borrowed lookup, acquire, clone, insert and operation. Assumes serialized access, successful allocation and standard map semantics. Excludes tree internals and backend costs. |
+| [MountCache.lean](Runvil/crates-engine/runvil-vfs/src/router/MountCache.lean) | **Compiled projection.** For a given mount in one access, at most one key is copied. Acquisition refusal permits retry. Operation failure keeps an acquired session and applies the error translator. Warm hits use one lookup. |
+| [extract_mount_cache.py](Runvil/crates-engine/runvil-vfs/src/router/extract_mount_cache.py) | **Adapter.** Tracks the borrowed lookup, acquire, clone, insert, operation and error mapping. Assumes serialized access, successful allocation and standard map semantics. Excludes tree internals and backend costs. |
 | [mount_alloc.rs](Runvil/crates-engine/runvil-vfs/src/router/mount_alloc.rs) | **Standalone Rust regression.** Counts prefix-sized allocation requests at refusal, retry and reuse via the public API. Commands are in the file. |
 | [Router.lean](Runvil/crates-engine/runvil-vfs/src/Router.lean) | **Compiled projection.** The longest component prefix wins regardless of iteration order. For canonical paths, joining the rooted backend suffix recovers the caller’s path. |
 | [extract_router.py](Runvil/crates-engine/runvil-vfs/src/extract_router.py) | **Adapter.** Checks matching, resolution, stripping and rejoining on mount keys. Trusts string and iterator operations. Excludes backend actions. |

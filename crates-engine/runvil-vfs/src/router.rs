@@ -84,6 +84,23 @@ pub(crate) fn rejoin(prefix: &str, path: &str) -> String {
     format!("{prefix}{path}")
 }
 
+/// Restore the backend's structured path, including a failing parent or
+/// destination. Keep opaque explanations and non-path values as supplied.
+fn mounted_error(prefix: &str, mut error: VfsError) -> VfsError {
+    if prefix != "/"
+        && let Some((path, _)) = error.path_fields()
+        && path.starts_with('/')
+    {
+        if path == "/" {
+            path.clear();
+            path.push_str(prefix);
+        } else {
+            path.insert_str(0, prefix);
+        }
+    }
+    error
+}
+
 /// The mount table. Backends install at prefixes; longest prefix wins.
 /// A Router is itself a [`Vfs`], so routers nest. Crate-private: the
 /// public concept is "a `VfsRef` with these mounts," expressed through
@@ -152,7 +169,7 @@ impl RoutingAccess {
             let session = lock(backend).acquire(&self.cx)?;
             acquired.entry(prefix.clone()).or_insert(session)
         };
-        op(session.as_mut())
+        op(session.as_mut()).map_err(|error| mounted_error(prefix.as_str(), error))
     }
 
     /// Resolves `path`'s mount once, strips the mount prefix, and runs `op`.

@@ -38,8 +38,10 @@ def specialize(folder: Path) -> str:
     root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
     source = (root / "crates-engine/runvil-vfs/src/handle.rs").read_text("utf8")
     body, = re.findall(r"(?ms)^fn relativize_error\(.*?^}", source)
-    if hashlib.sha256(" ".join(body.split()).encode()).hexdigest() != (
-            "09e4c729de435f7ba5819bab72bf4e898678e10dcbdec51d0587a2b1988ebe98"):
+    errors = (root / "crates-engine/runvil-vfs/src/error.rs").read_text("utf8")
+    helper, = re.findall(r"(?ms)^    pub\(crate\) fn path_fields\(.*?^    }", errors)
+    if hashlib.sha256(" ".join((body + " " + helper).split()).encode()).hexdigest() != (
+            "0fce280849d7fc91ca0f3d631b7158dfa56a54c3357986912a43fa68fdb0dc8b"):
         raise ValueError("review mutable error mapping")
     constants = {}
 
@@ -81,8 +83,27 @@ def specialize(folder: Path) -> str:
             raise ValueError("expected an empty None branch")
         return ops(sw["branches"][index])
 
-    start, fields, tail = cut(ops(method["body"]["Structured"]["body"]))
-    expect(start)
+    def option(value):
+        ty, idx, _ = value["Aggregate"][0]["Adt"]
+        enum = crate["type_decls"][ty["id"]]
+        if name(enum) != "Option":
+            raise ValueError("review selected field type")
+        return enum["kind"]["Enum"][idx]["name"]
+
+    start, selected, tail = cut(ops(method["body"]["Structured"]["body"]))
+    call, = expect(start, "path_fields")
+    helper = functions[call["func"]["Regular"]["kind"]["Fun"]]
+    (tag, index), = selected["data"]["branches"]
+    pathless = ops(selected["branches"][selected["data"]["fallback"]])
+    expect(pathless)
+    if (variant(tag, "Option")[1]["name"] != "Some" or ops(selected["branches"][index])
+            or pathless[-1] != "Return" or pathless[0]["Assign"][1]["Use"][0]["Move"]["kind"]["Local"] != 1):
+        raise ValueError("review unchanged pathless error")
+    setup, fields, finish = cut(ops(helper["body"]["Structured"]["body"]))
+    expect(setup)
+    expect(finish)
+    if option(finish[0]["Assign"][1]) != "Some" or finish[-1] != "Return":
+        raise ValueError("review returned fields")
     prefix, rooted, end = cut(tail)
     _, strip = expect(prefix, "deref strip_prefix")
     sep = literal(strip["args"][1]["Const"])["Char"]
@@ -102,7 +123,7 @@ def specialize(folder: Path) -> str:
         "    let text := detail.map (fun d => d.replace path rest)",
         '    ⟨rebuild rest (text.getD ""), id, ⟨0, rest.utf8ByteSize⟩, detail.isSome⟩',
         '  else ⟨rebuild path (detail.getD ""), id, zero, false⟩',
-        "", "def relative (id : Nat) : VfsError → Output",
+        "", "def path_fields : VfsError → Option Fields",
     ]
     if fields["data"]["fallback"] is not None:
         raise ValueError("unexpected unhandled error variants")
@@ -114,21 +135,38 @@ def specialize(folder: Path) -> str:
         args = [f["name"] for f in case["fields"]]
         lhs = "  | ." + case["name"] + " " + " ".join(args)
         if seq[-1] == "Return" and case["name"] == "Backend":
-            result.append(lhs + " => ⟨.Backend message, id, zero, false⟩")
+            if option(vals[0]) != "None":
+                raise ValueError("review pathless backend error")
+            result.append("  | .Backend _ => none")
             continue
         refs = [v["Ref"] for v in vals if "Ref" in v]
-        sel = [r["place"]["kind"]["Projection"][1]["Field"] for r in refs]
-        opt, mode, _ = vals[-2]["Aggregate"][0]["Adt"]
-        choice = crate["type_decls"][opt["id"]]["kind"]["Enum"][mode]["name"]
-        if sel not in ([[idx, 0]], [[idx, 0], [idx, 1]]) or any(r["kind"] != "Mut" for r in refs):
+        assignments = [op["Assign"] for op in seq if "Assign" in op]
+        sel = []
+        for i, ref in enumerate(refs):
+            base, field = ref["place"]["kind"]["Projection"]
+            if field == "Deref":
+                if base["kind"] != assignments[i - len(refs) // 2][0]["kind"]:
+                    raise ValueError("review field reborrow")
+            else:
+                sel.append(field["Field"])
+        choice = option(vals[-2])
+        if sel not in ([[idx, 0]], [[idx, 0], [idx, 1]]) or any(r["kind"] not in ("Mut", "TwoPhaseMut") for r in refs):
             raise ValueError("review error field borrows")
-        if choice != ("Some" if len(sel) == 2 else "None") or args[0] != "path":
+        if len(refs) != 2 * len(sel) or choice != ("Some" if len(sel) == 2 else "None") or args[0] != "path":
             raise ValueError("review selected detail")
+        path, detail = vals[-1]["Aggregate"][1]
+        if (path["Move"]["kind"] != assignments[len(sel)][0]["kind"]
+                or detail["Move"]["kind"] != assignments[-2][0]["kind"]
+                or choice == "Some" and vals[-2]["Aggregate"][1][0]["Move"]["kind"] != assignments[-3][0]["kind"]):
+            raise ValueError("review returned path and optional detail order")
         detail = f"(some {args[1]})" if len(sel) == 2 else "none"
         variables = "p d" if len(sel) == 2 else "p _"
         args[0] = "p"
         if len(sel) == 2:
             args[1] = "d"
         rhs = "." + case["name"] + " " + " ".join(args)
-        result.append(f"{lhs} => update id path {detail} (fun {variables} => {rhs})")
+        result.append(f"{lhs} => some ⟨path, {detail}, fun {variables} => {rhs}⟩")
+    result += ["", "def relative (id : Nat) (err : VfsError) : Output :=",
+               "  match path_fields err with", "  | none => ⟨err, id, zero, false⟩",
+               "  | some f => update id f.path f.detail f.rebuild"]
     return "\n".join(result) + "\n"

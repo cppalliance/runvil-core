@@ -70,6 +70,8 @@ With one canonical form, only `RealBackend` translates a path to the operating s
 
 A table fixed at construction makes routing immutable and a handle cheap to clone for each run.
 
+When a mounted operation fails, the router restores the mount prefix on the error's absolute path. A missing file under `/m` therefore reports `/m/missing` even if the backend saw `/missing`. A failure at the mount root reports `/m`. The backend's explanation stays as written.
+
 A mount at `/a/b` makes `/` and `/a` visible as directories to `exists`, `stat` and `list` even when the table starts with that one mount. This lets a caller walk down to the mount.
 
 ### The backend traits are synchronous and work on bytes

@@ -9,6 +9,33 @@ use crate::test_support::{Call, TestFs, access, context, handle, path};
 use crate::traits::{Op, Vfs};
 
 #[test]
+fn mounted_errors_name_the_failing_virtual_path() -> Result<(), VfsError> {
+    let inner = VfsRef::builder()
+        .mount("/sub", MemoryBackend::new())
+        .build();
+    let vfs = VfsRef::builder()
+        .mount("/", MemoryBackend::new())
+        .mount("/m", inner)
+        .build();
+    let access = access(&vfs)?;
+    access.write("/missing", b"exists here")?;
+    let missing = || VfsError::NotFound {
+        path: "/m/sub/missing".into(),
+    };
+    assert_eq!(access.read("/m/sub/./missing"), Err(missing()));
+    assert_eq!(access.read("/missing")?, b"exists here");
+    assert_eq!(access.copy("/m/sub/missing", "/m/sub/x"), Err(missing()));
+    assert_eq!(access.rename("/m/sub/missing", "/m/sub/x"), Err(missing()));
+    assert_eq!(
+        access.read("/m/sub"),
+        Err(VfsError::IsADirectory {
+            path: "/m/sub".into()
+        })
+    );
+    Ok(())
+}
+
+#[test]
 fn the_longest_prefix_mount_wins_and_acquires_lazily() -> Result<(), VfsError> {
     let outer = TestFs::default();
     let inner = TestFs::default();

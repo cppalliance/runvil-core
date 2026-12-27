@@ -174,6 +174,34 @@ pub enum VfsError {
 }
 
 impl VfsError {
+    /// The path in the current namespace and any free-form explanation
+    /// the store view needs to adapt. Other payloads stay untouched.
+    pub(crate) fn path_fields(&mut self) -> Option<(&mut String, Option<&mut String>)> {
+        Some(match self {
+            Self::NotFound { path }
+            | Self::AlreadyExists { path }
+            | Self::NotADirectory { path }
+            | Self::IsADirectory { path }
+            | Self::DirectoryNotEmpty { path }
+            | Self::NotUtf8 { path, .. }
+            | Self::InvalidPath { path, .. }
+            | Self::InvalidRange { path, .. }
+            | Self::Anchor { path, .. }
+            | Self::ScopeEnded { path }
+            | Self::ReadOnly { path }
+            | Self::RootProtected { path }
+            | Self::Io { path, .. } => (path, None),
+            Self::PermissionDenied { path, reason } | Self::ApprovalRequired { path, reason } => {
+                (path, Some(reason))
+            }
+            Self::OutsideRoot { path, detail }
+            | Self::CrossMount { path, detail }
+            | Self::Unsupported { path, detail }
+            | Self::Conflict { path, detail } => (path, Some(detail)),
+            Self::Backend { .. } => return None,
+        })
+    }
+
     /// Returns the stable tag for this variant, such as `not_found` or
     /// `read_only`.
     ///

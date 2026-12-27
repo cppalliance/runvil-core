@@ -1073,27 +1073,8 @@ fn is_numbered_device(name: &str, prefix: &str) -> bool {
 /// Remove one leading slash from the owned path in place. Details that
 /// mention the original path must be rewritten before moving its bytes.
 fn relativize_error(mut err: VfsError) -> VfsError {
-    let (path, detail) = match &mut err {
-        VfsError::NotFound { path }
-        | VfsError::AlreadyExists { path }
-        | VfsError::NotADirectory { path }
-        | VfsError::IsADirectory { path }
-        | VfsError::DirectoryNotEmpty { path }
-        | VfsError::NotUtf8 { path, .. }
-        | VfsError::InvalidPath { path, .. }
-        | VfsError::InvalidRange { path, .. }
-        | VfsError::Anchor { path, .. }
-        | VfsError::ScopeEnded { path }
-        | VfsError::ReadOnly { path }
-        | VfsError::RootProtected { path }
-        | VfsError::Io { path, .. } => (path, None),
-        VfsError::PermissionDenied { path, reason }
-        | VfsError::ApprovalRequired { path, reason } => (path, Some(reason)),
-        VfsError::OutsideRoot { path, detail }
-        | VfsError::CrossMount { path, detail }
-        | VfsError::Unsupported { path, detail }
-        | VfsError::Conflict { path, detail } => (path, Some(detail)),
-        VfsError::Backend { .. } => return err,
+    let Some((path, detail)) = err.path_fields() else {
+        return err;
     };
     if let Some(relative) = path.strip_prefix('/') {
         if let Some(detail) = detail {
