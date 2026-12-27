@@ -523,6 +523,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [RealRange.lean](Runvil/crates-engine/runvil-vfs/src/real/RealRange.lean) | **Compiled projection and composition.** Opens under the mount, seeks to offset and returns at most the requested available bytes in one fresh buffer. Failures stop before later stages and expose no partial output. |
+| [extract_real_range.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_range.py) | **Adapter.** Assumes stable regular files, normal seek, take and read semantics, 64-bit representability for agreement with slice reads, and successful allocation. Excludes races, read-ahead and spare capacity. |
 | [JoinVirtual.lean](Runvil/crates-engine/runvil-vfs/src/real/JoinVirtual.lean) | **Compiled projection and composition.** Each nonempty slash field must be a single ordinary component. Rejection prevents the resolver call. Copies the root once and pushes each valid name once. Both rooted outcomes remain under the mount. Distinguishes final dangling links as entries from their contents. |
 | [extract_join_virtual.py](Runvil/crates-engine/runvil-vfs/src/real/extract_join_virtual.py) | **Adapter.** Checks resolver selection and outside-root handling. Assumes host components and fixed observations, normal allocation and UTF-8 splitting. No race guarantee. |
 | [Contain.lean](Runvil/crates-engine/runvil-vfs/src/real/Contain.lean) | **Compiled projection.** Resolution uses the nearest observed existing ancestor, rejects dangling links, propagates canonicalization errors and rechecks containment. At most n + 1 probes and n borrowed names for n components. |
