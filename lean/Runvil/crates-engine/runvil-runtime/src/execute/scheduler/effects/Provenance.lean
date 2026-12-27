@@ -160,4 +160,61 @@ theorem both_ids {b : Buffer} {handle reads} (arena : Reachable a)
   rw [exact_writers run]
   exact List.Sublist.refl _
 
+
+private theorem extend (s : Sink) (ops more : List (Attempt a)) :
+    ∃ w r, writes s (ops ++ more) = writes s ops ++ w ∧
+      reserved s (ops ++ more) = reserved s ops ++ r := by
+  induction ops generalizing s with
+  | nil => exact ⟨_, _, rfl, rfl⟩
+  | cons op ops ih =>
+    obtain ⟨w, r, hw, hr⟩ := ih (s.grant (owner op) [0]).2
+    refine ⟨w, r, ?_, ?_⟩
+    · rw [List.cons_append, writes, writes, hw, List.append_assoc]
+    · rw [List.cons_append, reserved, reserved]
+      cases g : s.grant (owner op) [0] with
+      | mk decision next =>
+        rw [g] at hr
+        cases decision <;> cases op <;> simp only [hr, List.cons_append]
+
+/-- Start at an open sink and observe the first exhausted task in an
+    arbitrary prefix. No later attempt adds even a reporting key. -/
+theorem frozen_grants (b : Buffer) (ops more : List (Attempt a)) (task : TaskId)
+    (failed : (Limit.run b (ops.map owner)).exhausted = some task) :
+    writes ⟨b, false⟩ (ops ++ more) = writes ⟨b, false⟩ ops ∧
+    reserved ⟨b, false⟩ (ops ++ more) = reserved ⟨b, false⟩ ops := by
+  have orig := (partition ⟨b, false⟩ ops).length_eq
+  have full := (partition ⟨b, false⟩ (ops ++ more)).length_eq
+  obtain ⟨w, r, hw, hr⟩ := extend ⟨b, false⟩ ops more
+  rw [Limit.implements_limit, List.length_append] at orig
+  rw [Limit.implements_limit, List.map_append, Limit.failure_is_final _ _ _ _ failed,
+      hw, hr, List.length_append, List.length_append, List.length_append] at full
+  have emptyW : w = [] := List.length_eq_zero_iff.mp (by omega)
+  have emptyR : r = [] := List.length_eq_zero_iff.mp (by omega)
+  simp [hw, hr, emptyW, emptyR]
+
+/-- At any later boundary, the unpolled prefix is precisely the effects
+    returned since the failure followed by those still queued. The
+    extension can never create an effect or consume another effect ID.
+    Assumes completed serialized histories with this same prefix. -/
+theorem drain_from_failure {b : Buffer} {u : Table A E} {more : List (Attempt a)}
+    {later : Log E} {task : TaskId}
+    (before : Serial a ⟨b, false⟩ t ops xs u)
+    (whole : Serial a ⟨b, false⟩ t (ops ++ more) (xs ++ later) v)
+    (failed : (Limit.run b (ops.map owner)).exhausted = some task) :
+    later.flatMap History.Event.created = [] ∧
+    later.flatMap History.Event.returned ++ v.issued.toList = u.issued.toList ∧
+    v.next_effect = u.next_effect := by
+  have none := exact_writers whole
+  rw [(frozen_grants b ops more task failed).1, ← exact_writers before,
+    List.flatMap_append, List.map_append] at none
+  have empty : later.flatMap History.Event.created = [] := by simpa using none
+  have early := serial_history before
+  have late := serial_history whole
+  refine ⟨empty, ?_, UInt64.toNat_inj.mp ?_⟩
+  · have balance := issue_conservation late
+    rw [List.flatMap_append, List.flatMap_append, empty, List.append_nil,
+      ← issue_conservation early, List.append_assoc] at balance
+    exact List.append_cancel_left balance
+  · rw [(counters late).1, (counters early).1, List.flatMap_append, empty, List.append_nil]
+
 end Runvil.EffectSources

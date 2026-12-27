@@ -149,9 +149,12 @@ adapters may have written their files before a later failure.
 
 [Counter capacity](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Capacity.lean)
 uses extracted stamp and chain limits to discharge the table's arithmetic
-preconditions under explicit assumptions about task ownership, matching
-grants to effects, and how dispatches account for rounds. A Harness that
-never answers can keep a run pending indefinitely.
+preconditions. [Provenance](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Provenance.lean)
+matches grants to effects under serialized calls, stable chain ownership
+and the checked writer routes. After the first exhaustion, further polls
+can only drain the existing backlog in order. The round bound requires the
+same history at the ready loop. A Harness that never answers can keep a run
+pending indefinitely.
 
 The startup proof combines the extracted role list and version checks with
 a model of the requirements gates. Source checks flag edits for review.

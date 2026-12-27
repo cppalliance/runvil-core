@@ -309,6 +309,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``EffectSources.frozen_grants, ``EffectSources.drain_from_failure,
       ``Vfs.DescendantPath.accepted, ``Vfs.DescendantPath.literal_backslash,
       ``Vfs.DescendantPath.canonical_child, ``Vfs.DescendantPath.no_rebuild,
       ``OfferTargets.held_prefix, ``OfferTargets.budget, ``OfferTargets.exact_snapshot,
