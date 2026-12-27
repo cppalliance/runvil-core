@@ -519,6 +519,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [JoinVirtual.lean](Runvil/crates-engine/runvil-vfs/src/real/JoinVirtual.lean) | **Compiled projection and composition.** Each nonempty slash field must be a single ordinary component. Rejection prevents the resolver call. Copies the root once and pushes each valid name once. Both rooted outcomes remain under the mount. Distinguishes final dangling links as entries from their contents. |
+| [extract_join_virtual.py](Runvil/crates-engine/runvil-vfs/src/real/extract_join_virtual.py) | **Adapter.** Checks resolver selection and outside-root handling. Assumes host components and fixed observations, normal allocation and UTF-8 splitting. No race guarantee. |
 | [Contain.lean](Runvil/crates-engine/runvil-vfs/src/real/Contain.lean) | **Compiled projection.** Resolution uses the nearest observed existing ancestor, rejects dangling links, propagates canonicalization errors and rechecks containment. At most n + 1 probes and n borrowed names for n components. |
 | [extract_contain.py](Runvil/crates-engine/runvil-vfs/src/real/extract_contain.py) | **Adapter.** Checks both loops. Assumes normalized components and host observations. Excludes filesystem races, virtual joining, OS internals and capacity growth. |
 | [PatternReaders.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/PatternReaders.lean) | **Composition.** Glob pruning keeps every unordered reader and the earliest competing ordered reader per scope. Under stable unique ordinals and fixed query snapshots, the diagnostic survives subsequent replacements and whole-scope removals. Bounds logical entries only. |

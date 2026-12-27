@@ -182,6 +182,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.schema.SchemaWalk
 import Runvil.«crates-engine».«runvil-runtime».src.schema.TypeList
 import Runvil.«crates-engine».«runvil-vfs».src.real.Contain
 import Runvil.«crates-engine».«runvil-prompt».src.error.BodySpan
+import Runvil.«crates-engine».«runvil-vfs».src.real.JoinVirtual
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -190,6 +191,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``JoinVirtual.split_slash, ``JoinVirtual.one_plain, ``JoinVirtual.identity,
+      ``JoinVirtual.rejected, ``JoinVirtual.join_iff, ``JoinVirtual.accepted_route,
+      ``JoinVirtual.contained, ``JoinVirtual.routes, ``JoinVirtual.joined,
+      ``JoinVirtual.dangling_final,
       ``BodySpan.inside_scalar, ``BodySpan.coordinates, ``BodySpan.exact_range,
       ``BodySpan.duplicate_heading, ``BodySpan.beyond_end,
       ``Contain.contained, ``Contain.cost, ``Contain.dangling, ``Contain.nearest,
