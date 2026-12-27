@@ -40,7 +40,7 @@ The backslash, colon, suffix, and device-name rules refuse spellings that some b
 
 A store is built from the file system types because it keeps their claims rules. The owner's reason: "We need the claim system that the VFS has."
 
-The `vfs` module of each facade crate, `runvil-harness` and `runvil-engine`, exports the public items of `runvil-vfs` except the store type, so a Host can build the file system that its runs' tools work in and can add a backend of its own. `runvil-vfs` alone exports the store type, because holding a store is the whole authority over it.
+The `vfs` module of each facade crate, `runvil-host`, `runvil-harness`, and `runvil-engine`, exports the public items of `runvil-vfs` except the store type, so a Host can build the file system that its tools work in and can add a backend of its own. `runvil-vfs` alone exports the store type, because holding a store is the whole authority over it.
 
 ### A store call is one `Access` call on a view of the calling chain's store
 

@@ -293,7 +293,7 @@ The code names the party at fault, and a failure with the wrong one of these cod
 
 ### `runvil-engine` contains re-exports, and each item has one path
 
-The crate consists of `pub use` lines, at the root and in `pub mod` blocks, and private crates define every item. The code calls such a crate a facade. Each line re-exports one item by name from the crate that defines it. A structural check rejects a glob, a list, and an item definition, and `cargo xtask api` rejects a re-exported module. The `runvil-harness` crate, which a Host depends on, is a facade too ([The Harness and the Host API](harness-and-host.md)).
+The crate consists of `pub use` lines, at the root and in `pub mod` blocks, and private crates define every item. The code calls such a crate a facade. Each line re-exports one item by name from the crate that defines it. A structural check rejects a glob, a list, and an item definition, and `cargo xtask api` rejects a re-exported module. `runvil-harness` and `runvil-host` are facades too ([The Harness and the Host API](harness-and-host.md)).
 
 A caller finds the Engine's stepping API in one crate. The owner's reason: "I dont want types scattered around different crates. I have discovered it becomes hard to browse the cargo doc that way." Each line names a single item because a re-exported module or crate would expose everything that the module later gains, and a second path to an item would make the API ambiguous.
 
@@ -303,11 +303,11 @@ The facade re-exports an item from a private Engine crate when production code o
 
 The goal is a minimal surface in which every item is necessary. The owner's rule: "I want ZERO public API surface growth just for tests."
 
-### Both facades use shared items directly in signatures
+### All three facades use shared items directly in signatures
 
-Both facades name shared items such as `runvil_types::Error` and `runvil_types::Timestamp` by their public paths. Callers depend directly on `runvil-types` and import those same names. `cargo xtask api` rejects a facade that re-exports a shared item.
+`runvil-engine`, `runvil-harness`, and `runvil-host` name shared items such as `runvil_types::Error` and `runvil_types::Timestamp` by their public paths. Callers depend directly on `runvil-types` and import those same names. `cargo xtask api` rejects a facade that re-exports a shared item.
 
-The check reads rustdoc's JSON for the facade. A signature, field, or impl on the Engine surface may name facade items, `runvil_types` items, the standard library, and the serde crates (`serde`, `serde_core`, and `serde_json`). The Harness surface also accepts `runvil_plugin_sys` for the C contract.
+The check reads rustdoc's JSON for each facade. A signature, field, or impl on the Engine surface may name facade items, `runvil_types` items, the standard library, and the serde crates (`serde`, `serde_core`, and `serde_json`). The Harness surface also accepts `runvil_plugin_sys` for the C contract, and the Host surface accepts `runvil_plugin_sys` and `url`.
 
 The limit applies to the surface only: the internal crates may use many external crates, and the surface is restricted to basic ones.
 

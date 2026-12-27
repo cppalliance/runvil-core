@@ -260,7 +260,7 @@ After a compaction the loop sends the round again and leaves the round count as 
 
 For one model, the Host builds `Client::new(endpoint)?.model(model)?` or `Model::resolve(&endpoints, selector)?`. For multiple models or roles it builds a `Broker` with `Broker::builder()` from selector strings, configured `Model` handles, or both, and can retrieve a configured handle with `broker.model(&id)?`. The Host configures request limits before putting the client or broker in an `Arc` and passes a clone to each `RunSetup::new` or `Session::setup`.
 
-Import `InferenceBroker`, `OfflineBroker` and the shared request and reply types directly from `runvil_types`. `Model` and `Broker` implement the trait in `runvil-client`, and `harness-client` re-exports them for Hosts. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
+Import `InferenceBroker`, `OfflineBroker` and the shared request and reply types directly from `runvil_types`. `Model` and `Broker` implement the trait in `runvil_host::client`. A Host can implement the same trait once for custom routing across ordinary and journaled runs.
 
 ### A direct model's capabilities describe its deployment
 

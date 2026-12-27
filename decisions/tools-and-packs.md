@@ -519,7 +519,7 @@ The Pack wraps `rmcp`'s Streamable HTTP transport with a no-redirect `reqwest::C
 
 ### Help describes capabilities independently of the model
 
-Each `PluginSet::help` request shares one catalog per Pack across topic lookup, index estimates and the manual. For a C Plugin, `Plugin::catalog` and a standalone factory's `PackFactory::catalog` use one `RV_PACK_HELP` with an empty tool name for both Pack documentation and generic schemas. A named query supplies notes for that tool only. A refusal makes the catalog unavailable. Omitted notes leave the schemas usable.
+Each `runvil_harness::help` or `Host::help` request shares one catalog per Pack across topic lookup, index estimates and the manual. For a C Plugin, `Plugin::catalog` and a standalone factory's `PackFactory::catalog` use one `RV_PACK_HELP` with an empty tool name for both Pack documentation and generic schemas. A named query supplies notes for that tool only. A refusal makes the catalog unavailable. Omitted notes leave the schemas usable.
 
 Nonempty `PackInfo::help` takes precedence over catalog notes. Rust factories can also supply separate prose with `PackFactory::help` and named notes with `PackFactory::tool_help`. Help shows `tools.offer` for a tool marked `model_only_call` and `tools.call` for a tool Lua can invoke directly.
 

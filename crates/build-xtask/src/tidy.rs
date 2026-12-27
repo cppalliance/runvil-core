@@ -32,6 +32,7 @@ pub(crate) fn all_violations(root: &Path) -> Vec<String> {
     violations.extend(crate::harness_bans::harness_tokio_bans(
         &root.join(crate::doc_hidden::HARNESS_DIR),
     ));
+    violations.extend(crate::harness_bans::resolved_family_graph_bans(root));
     violations.extend(crate::engine_guards::engine_guard_violations(root));
     violations.extend(crate::facade_shape::facade_shape_violations(root));
     violations.extend(crate::doc_hidden::doc_hidden_violations(root));

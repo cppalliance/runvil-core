@@ -1,6 +1,6 @@
 # One model turn through a provider endpoint
 
-For model calls without the Harness, depend on `runvil-client` and `runvil-types`. Import the client and endpoint from `runvil_client` and shared items such as `Error`, `InferenceBroker` and `InferenceRequest` directly from `runvil_types`. The caller chooses a model, offers tools and authorizes local work. `infer` translates the request, handles streaming and returns a validated turn. The [Harness](../crates-client/harness-client/README.md) uses this same API to run prompts.
+For model calls without the Harness, depend on `runvil-host` and `runvil-types`. Import the client and endpoint from `runvil_host::client` and shared items such as `Error`, `InferenceBroker` and `InferenceRequest` directly from `runvil_types`. The caller chooses a model, offers tools and authorizes local work. `infer` translates the request, handles streaming and returns a validated turn. The [Harness](../decisions/harness-and-host.md) uses this same API to run prompts.
 
 ## Ask a question
 
@@ -20,7 +20,7 @@ Responses streams each request with `store: false`. Use `reply.exchange(results)
 Given a configured endpoint and its upstream model name, use the client's exact ID. `ModelId` rejects blank model names and control characters. It preserves spaces in a nonblank name. Options control sampling, output length and thinking. The request selects the model once.
 
 ```rust
-use runvil_client::{Endpoint, Model};
+use runvil_host::client::{Endpoint, Model};
 use runvil_types::Error;
 
 async fn ask(endpoint: Endpoint, name: &str) -> Result<String, Error> {
@@ -54,7 +54,7 @@ let reply = pending.await?;
 `Model::infer` checks options against its own model before sending. Use `resolve_for` if you want to inspect the exact selection first, or to pin it across a tool loop. This function prepares a request without contacting the provider:
 
 ```rust
-use runvil_client::Model;
+use runvil_host::client::Model;
 use runvil_types::{Error, InferenceOptions, InferenceRequest, ThinkingEffort};
 use std::num::NonZeroU32;
 
@@ -77,7 +77,7 @@ Use `with_thinking_budget(tokens)` for a positive native reasoning allowance. On
 If a task permits `high` instead of `xhigh`, retry only selection. `Error::is_unsupported_effort()` distinguishes a missing literal level from a model without named levels, unknown capabilities, conflicting controls or a different rejected setting.
 
 ```rust
-use runvil_client::Model;
+use runvil_host::client::Model;
 use runvil_types::{Error, InferenceOptions, InferenceRequest};
 
 fn preferred(client: &Model, text: &str) -> Result<InferenceRequest, Error> {
@@ -113,7 +113,7 @@ Only after verifying both values of `chat_template_kwargs.enable_thinking` for a
 
 ## Show progress and handle interruption
 
-Use `model.infer(prompt).on_event(sink).await?` or pass `Some(sink)` to `InferenceBroker::infer` to receive indexed `StreamEvent` previews. The [streaming example](../crates-client/runvil-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
+Use `model.infer(prompt).on_event(sink).await?` or pass `Some(sink)` to `InferenceBroker::infer` to receive indexed `StreamEvent` previews. The [streaming example](../crates-host/host-client/examples/chat.rs) uses `event.into_delta()` to show progress as text arrives and prints the validated answer once. Return promptly from the callback. Dropping the future ends callbacks.
 
 For Responses, Anthropic and Gemini streams, the event size limit applies to the current unfinished event. If a chunk ends partway through a UTF-8 character, its bytes count toward the event where the character starts, even when the same chunk finishes an earlier event.
 

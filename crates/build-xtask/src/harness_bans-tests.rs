@@ -120,3 +120,14 @@ fn harness_crates_declare_no_tokio_outside_dev_dependencies() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn resolved_host_and_harness_graphs_exclude_forbidden_dependencies_across_all_targets() {
+    let root = crate::product::test_support::workspace_root();
+    let violations = resolved_family_graph_bans(&root);
+    assert!(
+        violations.is_empty(),
+        "resolved Host/Harness graph violations:\n{}",
+        violations.join("\n")
+    );
+}

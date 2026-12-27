@@ -4,7 +4,13 @@ A Plugin set can receive one immutable JSON credential document before installat
 
 An application can share one `PluginSet` across Hosts. Each `Host` has its own Plugin attachments, default prompt finder and resource policy. For each execution the application supplies a `RunSetup` and creates one `Harness`. `Harness::run` steps the Engine, supplies live or recorded answers, records events, effects and answers, and returns a `RunReport`. A `RunControl` sends messages to the run, stops work in flight or cancels the run.
 
-## 1. The layers and the `runvil-harness` crate
+## 1. The layers, `runvil-host`, and `runvil-harness`
+
+### Applications use `runvil-host` directly or pair it with `runvil-harness` for prompts
+
+`runvil-host` aggregates everything an application needs to host models, credentials, virtual file systems, and Rust or C Plugins in its own Rust loop, without pulling in the Engine, the Lua VM, or the prompt Harness. At the crate root it exports `PluginSet`, `PluginSetBuilder`, `AttachedPlugins`, `PluginRun`, `PackCatalog`, `Plugin`, `PluginInfo`, `PluginReport`, `PluginSource`, `HostResources`, and `provide_web_search`. Its modules group `client`, `providers`, `keys`, `mcp_registry`, `plugins`, `plugin`, and `vfs`.
+
+An application calls `PluginSet::builder()...build()` once to load Plugins and freeze Pack registrations, calls `set.attach()`, `set.attach_with(...)`, or `set.attach_selected(&settings)` to create `AttachedPlugins` per workspace or Host configuration, and calls `attached.begin_run(resources)` to start a `PluginRun`. `run.pack(name).await` opens a Pack on that run, lazily starting at most one C Plugin run per Plugin and awaiting `Pack::ready`. Each application decides whether a `PluginRun` spans one job, one prompt execution, or a multi-turn conversation.
 
 ### The Engine emits effects, the Harness answers them, and the Host decides policy
 
@@ -16,15 +22,15 @@ The same loop drives recording, replay and live continuation. The journal owns s
 
 A prompt file names a model by a role, such as `strong`, and a set of tools by a Pack id under `uses:`. The Host binds the roles, its Plugins supply the Packs, and `RunSetup.vfs` is the file system that the run's tool calls work in.
 
-### A Host uses `runvil-harness` to drive a run
+### A Host uses `runvil-harness` to drive a prompt run
 
-`runvil-harness` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `RunReport` and `RunControl` at the crate root. `runvil_harness::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources` and the stock prompt finders. `runvil_harness::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
+`runvil-harness` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `help`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `RunReport`, and `RunControl` at the crate root. `runvil_harness::harness` includes `AttachedPlugins`, `PluginRun`, `PackCatalog`, the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources`, and the stock prompt finders. `runvil_harness::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack`, and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
 
-`PluginSet::builder()` accepts a Rust installer with `with_rust_plugin`, a linked C entry point with `with_plugin`, and libraries with `with_plugin_file` or `with_plugin_dir`. To reuse a load in another set, pass `with_loaded_plugin` a handle from `PluginSet::plugins()`, `load_plugin` or `load_plugin_file`. The new set checks the same Pack descriptors in its own installation order without reopening the library or repeating the load.
+`PluginSet::builder()` accepts a Rust installer with `with_rust_plugin`, a linked C entry point with `with_plugin`, and libraries with `with_plugin_file` or `with_plugin_dir`. To reuse a load in another set, pass `with_loaded_plugin` a handle from `PluginSet::plugins()`, `load_plugin`, or `load_plugin_file`. The new set checks the same Pack descriptors in its own installation order without reopening the library or repeating the load.
 
 For a standalone `PackRegistry`, `insert_plugin_dir` returns a `PluginReport` and leaves the accepted factories holding the loads. Each factory invocation gets its own attachment and Plugin run.
 
-The `runvil-harness` facade keeps the Harness API in one crate. A Host that names shared items such as `Error` or `ModelId` depends directly on `runvil-types` and imports them from `runvil_types`.
+The `runvil-harness` facade keeps the prompt Harness API in one crate and shares the exact same `PluginSet` and `HostResources` types with `runvil-host`. A Host that names shared items such as `Error`, `ToolCallOrigin`, or `ModelId` depends directly on `runvil-types` and imports them from `runvil_types`.
 
 ### `runvil-harness` leaves out the Engine's stepping API
 
@@ -46,9 +52,9 @@ Outbound MCP server definitions follow the same separation between recoverable s
 
 The Host can set startup and call timeouts, simultaneous calls, waiting slots and result size per MCP server. These settings govern execution, so changing them preserves the approved destination. The Host submits and reads them together under `limits`. An edit that omits `limits` keeps the saved choices, so clients that only edit the transport preserve them. An empty object restores the Plugin defaults. The resolved entry passes each override alongside the HTTP or stdio fields to the Plugin.
 
-### A Host can pass a configured client directly to the Harness
+### A Host can pass a configured client from `runvil-host` directly to the Harness
 
-`harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool`, `Client`, `InferCall`, `InferInput`, `Model` and `ModelChoice` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `Broker::builder()`. Pass `Arc::new(broker)` to each setup by cloning the `Arc`. A Host can also use `Model` for one model.
+`runvil_host::client` exports `Broker`, `BrokerConfig`, `BrokerPool`, `Client`, `InferCall`, `InferInput`, `Model`, and `ModelChoice`, while `runvil_host::provide_web_search` registers web search on `HostResources`. For direct inference, configure the endpoints, model, and roles once with `Broker::builder()`. Pass `Arc::new(broker)` to each setup by cloning the `Arc`. A Host can also use `Model` for one model.
 
 The direct broker resolves each selector to an exact endpoint and upstream model. It rejects two deployments with the same model identity because a round could not distinguish them. It lists the configured models locally. The Host requests live discovery separately; discovery either returns a complete, duplicate-free listing or fails with a malformed response. Actual HTTP authentication and authorization refusals from both listing and inference return immediately with the numeric status attached on the error, leaving synthetic in-stream errors unmarked. Search distinguishes valid empty results from malformed containers, validates every request entry point with the same rules, and tags final throttling responses with whether the failure is temporary or an exhausted quota.
 
@@ -60,7 +66,7 @@ Import `InferenceBroker`, `ModelSelection` and `OfflineBroker` from `runvil_type
 
 `harness-runner`, the crate with the effect loop, uses `futures-util` for its async work, and a structural check fails when `runvil-harness` or an internal Harness crate lists `tokio` under `[dependencies]`. A Host therefore awaits `Harness::run` on whichever executor it has.
 
-A Host that uses the HTTP clients or `TokioTimer` polls the run on Tokio.
+A Host that uses the HTTP clients in `runvil-host` polls the run on Tokio and passes `Arc::new(tokio::time::sleep)` as its timer.
 
 ## 2. `Host`, `RunSetup`, and one Harness per run
 
@@ -270,11 +276,9 @@ The callback returns at once and never calls into the Harness. It runs inside th
 
 The timer is a required argument of `RunSetup::new`, so a Host that leaves it out fails to compile. A timer that a Host could leave out would be missed only at a timed wait inside a run. It is part of the setup because a run is what uses it: the Harness reads the run's start from it and performs the run's sleeps through it, and a parse never waits. A Host that only parses prompts therefore supplies no timer, and two runs of one Host may each have a clock of their own.
 
-### `TokioTimer` is the stock timer of a Host that runs on tokio
+### `Timer` accepts any sleep function, such as `tokio::time::sleep`
 
-`harness-client` has a stock timer, `TokioTimer`. Its `sleep` returns one `tokio::time::sleep`, so the future needs a tokio runtime with its timer, and its `now` is the trait's default. A Host on tokio passes `Arc::new(TokioTimer)` to `RunSetup::new`.
-
-The timer is in `harness-client` because `runvil-harness` excludes tokio and `harness-client` already depends on it. Each Host on tokio would otherwise write that timer itself. A Host on another runtime implements `Timer` over that runtime's sleep.
+`Timer` is implemented for any thread-safe function `Fn(Duration) -> Fut` returning a `'static` `Send` future, using the default system-clock `now`. A Host on Tokio passes `Arc::new(tokio::time::sleep)` directly to `RunSetup::new`, while `runvil-harness` itself stays free of Tokio. A Host on another runtime passes that runtime's sleep function or implements `Timer` when it also needs a custom clock.
 
 ### The Host hands a Rust Plugin what its Packs need as the arguments of `install`
 
@@ -304,7 +308,7 @@ Relative paths resolve at build time. A directory step tries libraries in file-n
 
 ### A Host offers Brave Search to trusted Plugins
 
-`harness_client::provide_web_search(resources, current)` registers `runvil/web-search` once per `HostResources`. The Harness calls `current` as each tool call starts. It returns a `WebSearchResource` or `None` to omit the entry for that call. The [web Pack](tools-and-packs.md) makes its own HTTP request, so every Plugin receiving the entry can read the Brave key.
+`runvil_host::provide_web_search(resources, current)` registers `runvil/web-search` once per `HostResources`. The loader calls `current` as each tool call starts. It returns a `WebSearchResource` or `None` to omit the entry for that call. The [web Pack](tools-and-packs.md) makes its own HTTP request, so every Plugin receiving the entry can read the Brave key.
 
 When the Host supplies a nonempty startup settings object, the web Plugin uses that choice until unload, including a decision to omit search. Only an empty startup object lets the Host choose search settings per call. `WebSearchClient::try_new()` reports an initialization failure immediately so a retry keeps the system proxy policy.
 
@@ -423,9 +427,9 @@ Breakpoints match live records only. A match inside a tool call, a file operatio
 
 Each waiter on `CancelHandle::canceled()` registers separately on the handle and each ancestor before checking the flag. Canceling both a child and its parent can wake the same waiter twice before its next poll. The flag stays set.
 
-### `PluginSet::help` works before a Host attaches
+### `runvil_harness::help` works before a Host attaches, and `PluginSet` serves direct metadata queries
 
-`PluginSet::help` renders Markdown for `HelpScope::Index`, `All`, `Engine` or `Topic`. An empty request returns the index. `Host::help` delegates to the same set. Pack prose, generic tool schemas and per-tool notes come from the loaded Plugin or Rust factory. Help works even if execution would be refused because it skips attachment, run setup, Pack creation, model selection and rendering. [Tools and Packs](tools-and-packs.md) describes the metadata queries.
+`PluginSet` provides model-independent `pack_catalog`, `pack_help`, and `tool_help` queries without Engine dependencies. For prompt applications, `runvil_harness::help(&set, scopes)` renders Markdown for `HelpScope::Index`, `All`, `Engine`, or `Topic` before attachment, combining the Engine reference and built-in Packs with the installed set. An empty request returns the index. `Host::help` renders the same Markdown over the Host's selected view. Help works even if execution would be refused because it skips attachment, run setup, Pack creation, model selection, and rendering. [Tools and Packs](tools-and-packs.md) describes the metadata queries.
 
 When the Harness nests documentation under a help topic, it shifts the headings down to fit, up to level six. It writes underlined headings with leading hashes and escapes a literal trailing hash when Markdown would read it as the end of the heading. This keeps the hash in the displayed title.
 
