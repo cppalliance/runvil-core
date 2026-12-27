@@ -110,20 +110,23 @@ Mutex behavior, Lua interruption, scheduler teardown and the Harness
 are outside the proof. [Run tests](../crates-engine/runvil-runtime/src/execute/tests/provenance-exhaustion.rs)
 exercise the boundary with injected counters.
 
-## Effect and round IDs require space for the next increment
+## Effect and round ID limits
 
-**Proof precondition. No observed failure.** The two run-wide
-[`u64` counters](../crates-engine/runvil-runtime/src/execute/scheduler/effects.rs)
-use ordinary addition. At 18,446,744,073,709,551,615 a checked increment
-cannot succeed. Wrapping arithmetic would take the next counter to zero.
-[`counter_boundary`](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Issue.lean)
-checks both interpretations. This is a separate limit from replay keys.
-We have no evidence of a run exhausting either counter.
+**Conditional proof. No observed failure.** From zero, each successful
+effect issue spends a distinct ordinary stamp. With a stable emitter task
+per chain, the arena and stamp limits give at most (2³² − 1)² issues,
+even with shared tasks. Successful model requests pay for their own round.
+A refused Render continuation can use the earlier Render issue. Allow one
+unpaired direct dispatch as the run closes. Under this accounting,
+[`next_ids`](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Capacity.lean)
+proves both next increments fit in `u64`. Establishing these premises for
+every driver path is still open. The [isolated table](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Issue.lean)
+has no guard at `u64::MAX`.
 
 ## Cancellation waiter identity requires a fresh key
 
 [Waiter registration](../crates-engine/runvil-engine-types/src/cancel.rs)
-uses a 64-bit incrementing key. An outstanding registration spanning an
+uses a 64-bit incrementing key. An outstanding registration spanning a
 full cycle of 2^64 creations can lose its callback to a new waiter.
 [Waiters.lean](Runvil/crates-engine/runvil-engine-types/src/cancel/Waiters.lean) proves the exact period and
 models the displacement. No runtime collision was observed. The wake

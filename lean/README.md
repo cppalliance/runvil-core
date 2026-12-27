@@ -142,9 +142,10 @@ adapters may have written their files before a later failure.
   A line such as `step 0,1 1 false` expects issues 0 and 1, withdrawal 1
   and at least one answer pending. Use `-` for an empty queue.
 
-Effect and round counters must have room for the next increment. At
-`u64::MAX`, checked addition fails and wrapping addition produces zero.
-The freshness theorem therefore has an explicit bound. A Harness that
+[Counter capacity](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Capacity.lean)
+uses extracted stamp and chain limits to discharge the table's arithmetic
+preconditions under explicit assumptions about task ownership, matching
+grants to effects, and how dispatches account for rounds. A Harness that
 never answers can keep a run pending indefinitely.
 
 The startup proof combines the extracted role list and version checks with

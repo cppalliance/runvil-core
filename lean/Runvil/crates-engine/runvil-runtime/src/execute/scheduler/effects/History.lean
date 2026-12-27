@@ -70,14 +70,14 @@ private theorem arrived {s t : State A P E} {i a}
 
 private theorem withdrawn {s t : State A P E} {i release}
     (call : s.orphan i = .ok (release, t)) :
-    t.issued = s.issued ∧ t.next_effect = s.next_effect ∧
+    t.issued = s.issued ∧ t.next_effect = s.next_effect ∧ t.next_round = s.next_round ∧
     ∀ j, t.outstanding[j]? = if i = j then s.outstanding[j]?.map (fun _ => none)
       else s.outstanding[j]? := by
   cases h : s.outstanding[i]? with
   | none =>
     rw [orphan_missing s i h] at call
     cases call
-    refine ⟨rfl, rfl, fun j => ?_⟩
+    refine ⟨rfl, rfl, rfl, fun j => ?_⟩
     split <;> simp_all
   | some entry =>
     cases entry
@@ -85,17 +85,18 @@ private theorem withdrawn {s t : State A P E} {i release}
     case' some w => rw [orphan_open s i w h] at call
     all_goals
       cases call
-      refine ⟨rfl, rfl, fun j => ?_⟩
+      refine ⟨rfl, rfl, rfl, fun j => ?_⟩
       simp only [Std.HashMap.getElem?_insert, beq_iff_eq]
       split <;> simp_all
 
 private theorem numbered {s t : State A P E} {O : Type} {o : O} {r}
     (call : s.number_round o = .ok (r, t)) :
-    t = { s with next_round := s.next_round + 1 } := by
+    t = { s with next_round := s.next_round + 1 } ∧
+      t.next_round.toNat = s.next_round.toNat + 1 := by
   by_cases fits : s.next_round.toNat + 1 < 2^64
   · rw [(round_exact s o fits).1] at call
     cases call
-    rfl
+    exact ⟨rfl, (round_exact s o fits).2⟩
   · unfold EffectTable.number_round Lib.increment at call
     rw [ite_eq_right fits] at call
     contradiction
@@ -108,7 +109,7 @@ private theorem balance {s t : State A P E} {event : Event P E} (call : Call s e
   | withdraw h => rw [(withdrawn h).1]; simp [Event.returned, Event.created]
   | teardown h => rw [orphan_all_spec] at h; cases h; simp [Event.returned, Event.created]
   | poll h => rw [take_step_exact] at h; cases h; rfl
-  | round h => rw [numbered h]; simp [Event.returned, Event.created]
+  | round h => rw [(numbered h).1]; simp [Event.returned, Event.created]
 
 /-- Concatenating every poll's output and the undrained tail recovers
     the exact issued records, in order, even across teardown. -/
@@ -133,7 +134,30 @@ private theorem sequence_step {s t : State A P E} {event : Event P E} (call : Ca
   | withdraw h => rw [(withdrawn h).2.1]; exact ⟨rfl, rfl⟩
   | teardown h => rw [orphan_all_spec] at h; cases h; exact ⟨rfl, rfl⟩
   | poll h => rw [take_step_exact] at h; cases h; exact ⟨rfl, rfl⟩
-  | round h => rw [numbered h]; exact ⟨rfl, rfl⟩
+  | round h => rw [(numbered h).1]; exact ⟨rfl, rfl⟩
+
+def Event.rounds : Event P E → Nat
+  | .round => 1
+  | _ => 0
+
+private theorem round_step {s t : State A P E} {event : Event P E} (call : Call s event t) :
+    t.next_round.toNat = s.next_round.toNat + event.rounds := by
+  cases call with
+  | issue h => rw [(issued h).2.1]; rfl
+  | answer h => rw [arrived h]; rfl
+  | withdraw h => rw [(withdrawn h).2.2.1]; rfl
+  | teardown h => rw [orphan_all_spec] at h; cases h; rfl
+  | poll h => rw [take_step_exact] at h; cases h; rfl
+  | round h => exact (numbered h).2
+
+theorem counters {s t : State A P E} {xs : List (Event P E)} (run : Runs s xs t) :
+    t.next_effect.toNat = s.next_effect.toNat + (xs.flatMap Event.created).length ∧
+    t.next_round.toNat = s.next_round.toNat + (xs.map Event.rounds).sum := by
+  induction run with
+  | start => exact ⟨rfl, rfl⟩
+  | next _ h ih =>
+    rw [(sequence_step h).2, round_step h, ih.1, ih.2]
+    simp [Nat.add_assoc]
 
 /-- The caller sees consecutive IDs across polls, including effects
     withdrawn or answered before the next poll. -/
@@ -174,14 +198,14 @@ private theorem update {s t : State A P E} {event : Event P E} (call : Call s ev
   | answer h =>
     rw [arrived h]
     simp [Event.pays, Event.cancels, Std.HashMap.getElem?_erase]
-  | withdraw h => simp [(withdrawn h).2.2, Event.pays, Event.cancels]
+  | withdraw h => simp [(withdrawn h).2.2.2, Event.pays, Event.cancels]
   | teardown h =>
     rw [orphan_all_spec] at h
     cases h
     simp only [Event.pays, Event.cancels, orphaned_lookup, Std.HashMap.mem_iff_isSome_getElem?]
     cases s.outstanding[i]? <;> rfl
   | poll h => rw [take_step_exact] at h; cases h; rfl
-  | round h => rw [numbered h]; rfl
+  | round h => rw [(numbered h).1]; rfl
 
 private theorem lifetime {s t : State A P E} {xs : List (Event P E)}
     (run : Runs s xs t) (i : UInt64) (old : i.toNat < s.next_effect.toNat) :
@@ -285,7 +309,7 @@ theorem outstanding_exact {s t : State A P E} {xs : List (Event P E)}
       rw [arrived h]
       simp [Std.HashMap.mem_erase, and_comm]
     | withdraw h =>
-      simp only [Std.HashMap.mem_iff_isSome_getElem?, (withdrawn h).2.2]
+      simp only [Std.HashMap.mem_iff_isSome_getElem?, (withdrawn h).2.2.2]
       split <;> simp
     | teardown h =>
       rw [orphan_all_spec] at h
@@ -294,7 +318,7 @@ theorem outstanding_exact {s t : State A P E} {xs : List (Event P E)}
       simp only [orphaned_lookup]
       split <;> simp_all
     | poll h => rw [take_step_exact] at h; cases h; simp
-    | round h => rw [numbered h]; simp
+    | round h => rw [(numbered h).1]; simp
 
 /-- The scheduler's completion test succeeds exactly when every issue is
     followed by an answer. Withdrawals and empty polls pay no debt. -/
@@ -404,7 +428,7 @@ private theorem Sound.next {s t : State A P E} {event : Event P E} (valid : Soun
     rw [take_step_exact] at h
     cases h
     exact ⟨valid.allocated, by simp, by simp⟩
-  | round h => rw [numbered h]; exact ⟨valid.allocated, valid.unique, valid.retired⟩
+  | round h => rw [(numbered h).1]; exact ⟨valid.allocated, valid.unique, valid.retired⟩
 
 /-- A poll after arbitrary successful operations lists each withdrawal
     at most once in order. Every reported ID still needs a reply, and its

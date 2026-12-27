@@ -95,6 +95,8 @@ import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.EndAccess
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Children
 import Runvil.«crates-engine».«runvil-prompt».src.args.Accept
 import Runvil.«crates-engine».«runvil-vfs».src.handle.StoreView
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.Capacity
+import Runvil.«crates-engine».«runvil-runtime».src.execute.Construct
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -103,6 +105,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Construct.fresh, ``Construct.refused, ``Construct.premature_answer,
+      ``History.counters,
+      ``Capacity.grant_trace, ``Capacity.effect_bound, ``Capacity.round_accounting,
+      ``Capacity.round_bound, ``Capacity.next_ids,
       ``Vfs.StoreView.scope_refusal, ``Vfs.StoreView.backend_refusal,
       ``Vfs.StoreView.accepted,
       ``Accept.invalid_json, ``Accept.callers_agree, ``Accept.object_required,
