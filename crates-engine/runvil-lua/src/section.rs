@@ -40,7 +40,7 @@ pub(crate) fn block_result(returned: MultiValue) -> Result<LuaBlockResult> {
     if returned.iter().next().is_some_and(is_ran_off) {
         return Ok(LuaBlockResult::RanOff);
     }
-    scalar_return(returned).map(LuaBlockResult::Returned)
+    scalar_return(returned.into_iter().next()).map(LuaBlockResult::Returned)
 }
 
 /// Renders a returned Lua scalar as the section's result string. Tables and other
@@ -58,15 +58,13 @@ fn value_to_string(value: &Value) -> Result<String> {
     }
 }
 
-/// Converts only the first returned Lua value into an optional scalar string.
-///
-/// Later values are ignored. A missing or nil first value returns `None`.
+/// Converts one Lua result to text. A missing or nil value returns `None`.
 ///
 /// # Errors
 /// Returns a `LuaRuntime` failure when the first value is not a supported
 /// scalar.
-pub(crate) fn scalar_return(returned: MultiValue) -> Result<Option<String>> {
-    match returned.into_iter().next() {
+pub(crate) fn scalar_return(first: Option<Value>) -> Result<Option<String>> {
+    match first {
         None | Some(Value::Nil) => Ok(None),
         Some(value) => value_to_string(&value).map(Some),
     }

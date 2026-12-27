@@ -9,7 +9,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mlua::{Lua, MultiValue, Value};
+use mlua::{Lua, Value};
 use runvil_engine_types::ids::TaskId;
 use runvil_types::{Error, ModelBinding};
 use runvil_vfs::VfsOp;
@@ -558,7 +558,7 @@ fn parse_reply(table: &mlua::Table) -> std::result::Result<Request, FieldFailure
     let Ok(value) = table.raw_get::<Value>("value") else {
         return Err(FieldFailure::Malformed);
     };
-    match scalar_return(MultiValue::from_vec(vec![value])) {
+    match scalar_return(Some(value)) {
         Ok(text) => Ok(Request::Reply {
             text: text.unwrap_or_default(),
         }),
@@ -722,7 +722,7 @@ fn parse_adhoc_tool_done(table: &mlua::Table) -> Option<Request> {
                     ))),
                 }
             } else {
-                match scalar_return(MultiValue::from_vec(vec![value])) {
+                match scalar_return(Some(value)) {
                     Ok(text) => AdhocToolOutcome::Returned(text.unwrap_or_default()),
                     Err(error) => AdhocToolOutcome::BadReturn(error),
                 }

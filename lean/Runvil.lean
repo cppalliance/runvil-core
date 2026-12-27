@@ -160,6 +160,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.Registration
 import Runvil.«crates-engine».«runvil-engine-types».src.seed.Wire
 import Runvil.«crates-engine».«runvil-runtime».src.execute.DriverCalls
 import Runvil.«crates-engine».«runvil-engine-types».src.model_checks.Decision
+import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.ScalarReturn
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -168,6 +169,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``ScalarReturn.single_value, ``ScalarReturn.block_result,
       ``Decision.fresh_only, ``Decision.unrecorded, ``Decision.submitted,
       ``Decision.no_recopy, ``Decision.corrupt_iff, ``Decision.replay,
       ``Registration.install,

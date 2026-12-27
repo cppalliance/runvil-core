@@ -127,6 +127,50 @@ fn leaf_structural_and_adhoc_requests_parse_their_fields() {
 }
 
 #[test]
+fn single_value_yields_use_the_same_scalar_rules_as_block_returns() {
+    let lua = Lua::new();
+    for value in [
+        Value::Nil,
+        Value::Boolean(false),
+        Value::Integer(-42),
+        Value::String(lua.create_string(b"x\xff").unwrap()),
+        Value::Table(lua.create_table().unwrap()),
+    ] {
+        let block = crate::section::block_result(MultiValue::from_vec(vec![
+            value.clone(),
+            Value::Integer(999),
+        ]));
+        let parse = |op: &str| {
+            let table = lua.create_table().unwrap();
+            table.raw_set("op", op).unwrap();
+            table.raw_set("ok", true).unwrap();
+            table.raw_set("value", value.clone()).unwrap();
+            Request::from_yield(&lua, &Value::Table(table))
+        };
+        let reply = parse("reply");
+        let done = expect_request(parse("adhoc_tool_done"));
+        match block {
+            Ok(crate::LuaBlockResult::Returned(text)) => {
+                let expected = text.unwrap_or_default();
+                assert!(
+                    matches!(expect_request(reply), Request::Reply { text } if text == expected)
+                );
+                assert!(matches!(done, Request::AdhocToolDone {
+                    outcome: AdhocToolOutcome::Returned(text)
+                } if text == expected));
+            }
+            Err(error) => {
+                assert!(matches!(reply, YieldParse::Refused(e) if e == error));
+                assert!(matches!(done, Request::AdhocToolDone {
+                    outcome: AdhocToolOutcome::BadReturn(e)
+                } if e == error));
+            }
+            other => panic!("expected a scalar result or error, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn infer_with_a_handle_clones_its_frozen_binding() {
     let lua = Lua::new();
     let table = lua_table_with(

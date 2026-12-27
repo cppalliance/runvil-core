@@ -11,6 +11,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [parse.rs](../crates-engine/runvil-lua/src/protocol/parse.rs) | Routes single values from reply and ad-hoc completion to scalar conversion. |
+| [parse.rs](../crates-engine/runvil-lua/src/protocol/tests/parse.rs) | Checks nil, scalar and invalid return handling for both request types. |
+| [section.rs](../crates-engine/runvil-lua/src/section.rs) | Provides single-value conversion and preserves first-value selection for block returns. |
 | [model_checks.rs](../crates-engine/runvil-engine-types/src/model_checks.rs) | Constructs the task-local decision record from logical options and owned request details. |
 | [model_decisions.rs](../crates-engine/runvil-runtime/src/execute/tests/model_decisions.rs) | Checks recording and replay, including buffer ownership and bypass of live work on replay. |
 | [seed.rs](../crates-engine/runvil-engine-types/src/seed.rs) | Parses borrowed seed text or UTF-8 bytes. Tests malformed input, byte offsets and wire compatibility. |
@@ -367,6 +370,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ScalarReturn.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/ScalarReturn.lean) | **Compiled projection.** Reply and ordinary ad-hoc success parse the single value without building a vector. A block return still uses the first value. Nil gives empty text and failures retain the operation-specific error. |
+| [extract_scalar_return.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_scalar_return.py) | **Adapter.** Checks calls, moves and result constructors with supplied fields, marker validation and scalar renderer. Excludes mlua and output or diagnostic allocations. |
 | [Dispatch.lean](Runvil/crates-engine/runvil-lua/src/Dispatch.lean) | **Compiled projection.** Tool dispatch moves the original text and preserves trust. Structured script failures skip results. Successful script reporting copies payload bytes only on grant. Model events are deferred. |
 | [extract_dispatch.py](Runvil/crates-engine/runvil-lua/src/extract_dispatch.py) | **Adapter.** Checks successful output handling and report operands. Assumes parser and grant results. Excludes JSON conversion, metadata, allocation internals and subsequent model events. |
 | [Append.lean](Runvil/crates-engine/runvil-lua/src/collection/Append.lean) | **Compiled projection.** Appending writes raw string bytes or compact JSON directly. The owned renderer produces the same bytes. |

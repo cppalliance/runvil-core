@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — temporary vectors for single Lua values
+
+[Protocol parsing](../crates-engine/runvil-lua/src/protocol/parse.rs)
+wrapped one value in a vector only to take its first item. The
+[proof](Runvil/crates-engine/runvil-lua/src/protocol/parse/ScalarReturn.lean)
+preserves the distinction between argument and return failures. In a
+warmed release probe each operation dropped one 40-byte allocation for
+both nil and integer input.
+
 ## Fixed — deep copies while recording model decisions
 
 [Recording](../crates-engine/runvil-engine-types/src/model_checks.rs)
