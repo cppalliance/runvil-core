@@ -12,7 +12,11 @@ CHARON_DEFAULTS = True
 ARGS = ("--start-from runvil_prompt::frontmatter::parse_frontmatter"
         " --start-from runvil_prompt::frontmatter::split_frontmatter"
         " --start-from runvil_prompt::error::make_frontmatter_decode_error"
-        " --opaque runvil_prompt::error::on_line --opaque runvil_prompt::frontmatter::Frontmatter::checked"
+        " --start-from runvil_prompt::prompt::Prompt::parse_source"
+        " --start-from runvil_prompt::prompt::Prompt::parse_body"
+        " --opaque runvil_prompt::sections --opaque runvil_prompt::error::with_prompt_context"
+        " --opaque runvil_prompt::error::on_line --opaque runvil_prompt::frontmatter::_::checked"
+        " --opaque runvil_prompt::args --opaque runvil_lua"
         " --opaque runvil_prompt::frontmatter::declared_key --opaque serde_yaml_ng --opaque runvil_types")
 
 
@@ -52,8 +56,8 @@ def specialize(folder: Path) -> str:
             raise ValueError(f"review {label} and its ownership costs")
         return block, ops
 
-    check("parse_frontmatter", "f2cbf9124ae7c02189c7f03400c40f50d5765b293a7e3f5c4f1c8a7919797fbb",
-          "split_frontmatter branch deref from_str map_err branch checked branch "
+    check("parse_frontmatter", "fecf8bb8fc9c1184032d44655339d857055e580f00054c4946c4d36de86e7491",
+          "split_frontmatter branch normalize deref from_str map_err branch checked branch "
           "from_residual from_residual from_residual")
     check("make_frontmatter_decode_error", "a0b2b1196231dbb7aa773095cef080f4991a7a3da7398aacfaa995da7acf28cd",
           "location new_display new format must_use make_failure_error and_then")
@@ -62,15 +66,31 @@ def specialize(folder: Path) -> str:
     if not {"make_frontmatter_decode_error", "line try_from ok and_then branch from_residual "
             "column try_from ok and_then new line new new"} <= closures:
         raise ValueError("review decode failure mapping")
-    block, ops = check("split_frontmatter", "0f575df8a391b690727c21baf4b7e2c550ff76a394c0eefe4a5ce2f78fc3c183",
-        "strip_prefix unwrap_or contains len with_capacity find index push_str push add_with_overflow "
-        "index strip_prefix push_str deref split_inclusive next trim eq len new into_iter next len "
-        "add_with_overflow add_with_overflow strip_suffix unwrap_or trim_end eq declared_key entry "
-        "and_modify new or_insert into_iter filter_map collect deref index strip_suffix unwrap_or "
-        "from sub_with_overflow index truncate drain make_failure_error on_line make_failure_error "
-        "on_line make_failure_error on_line")
+    parser, _ = check("parse_source", "b1783b94d9df8b0865caf79e3fbe737ae38e60ce798dd04432a2dbf47c04888c",
+        "deref parse_frontmatter map_err branch parse_body map_err branch to_owned new new "
+        "from_residual from_residual")
+    branch, = [s["kind"]["Switch"] for s in parser["body"]["statements"] if "Switch" in s["kind"]]
+    if [[n for n, _ in walk(b) if n != "="] for b in branch["branches"]] != [
+            ["parse_body", "map_err", "branch", "to_owned", "new", "new", "from_residual"],
+            ["from_residual"], []]:
+        raise ValueError("review when the body is materialized")
+    check("parse_body", "02836c8e21b0bac8fe1ab37f743cb54683165f25ba2522050f870cbae2e37f17",
+          "shared_body scan branch deref iter map min unwrap_or deref new build_preamble branch "
+          "into_iter collect saturating_sub build_sections branch extend from_residual "
+          "from_residual from_residual")
+    check("shared_body", "27ea13e5ddd911d433e6581ace84596ff5d541531b74ed717f1afe93b0fe4d2f",
+          "normalize deref strip_suffix deref unwrap_or from")
+    check("normalize", "4e4a8b2b4460996e48037b57945be1b80d5af1e2cc3b079e6e68d362a46258ec",
+          "contains len with_capacity find index push_str push add_with_overflow index strip_prefix push_str")
+    check("first_line", "9b47af96e992c2b7448afe7795c6a448e91db21bf97828fddecfb440c7db36a4",
+          "find index starts_with add_with_overflow index")
+    block, ops = check("split_frontmatter", "01bf91428f6eb13c6d57d39f6daaf84d90dfd70a7f03513e20fbd73615278db2",
+        "strip_prefix unwrap_or first_line trim ne make_failure_error on_line len new len index "
+        "first_line len add_with_overflow add_with_overflow trim_end_matches trim_end eq declared_key "
+        "entry and_modify new or_insert into_iter filter_map collect sub_with_overflow index index "
+        "make_failure_error on_line")
 
-    # Follow the two ranges and truncate operand through compiler temporaries.
+    # Follow the two borrowed ranges through compiler temporaries.
     names = {q["index"]: q["name"] for q in block["locals"]["locals"] if q["name"]}
     rhs = {v["kind"]["Local"]: a for n, pair in ops if n == "="
            for v, a in [pair] if "Local" in v["kind"]}
@@ -84,18 +104,40 @@ def specialize(folder: Path) -> str:
             return tuple(map(origin, rhs[local]["Aggregate"][1]))
         return origin(rhs[local]["Use"][0])
 
-    def operand(label, index):
-        return origin([c for n, c in ops if n == label][-1]["call"]["args"][index])
+    def operand(label, index, which=-1):
+        return origin([c for n, c in ops if n == label][which]["call"]["args"][index])
 
     if (operand("sub_with_overflow", 0) != "yaml_start" or
-            operand("index", 1) != ("parser_start", "yaml_end") or
-            operand("truncate", 1) != "yaml_end" or operand("drain", 1) != ("parser_start",)):
+            operand("index", 1, -2) != ("parser_start", "yaml_end") or
+            operand("index", 1) != ("end",)):
         raise ValueError("YAML input bounds changed")
     # The one-byte subtraction, format literal and conversion policy are
     # specialized from the pinned source. Library operations remain trusted.
-    return """def parserBytes (owned : Bool) (file : List UInt8) (first stop : Nat) :=
+    return """def parserBytes (file : List UInt8) (first stop : Nat) :=
   let start := first - 1
-  if owned then (file.take stop).drop start else (file.drop start).take (stop - start)
+  (file.drop start).take (stop - start)
+
+def normalize : List UInt8 → List UInt8
+  | [] => []
+  | 13 :: 10 :: rest => 10 :: normalize rest
+  | 13 :: rest => 10 :: normalize rest
+  | b :: rest => b :: normalize rest
+
+def firstWidth (input : List UInt8) : Nat :=
+  let i := (input.takeWhile (fun b => b != 13 && b != 10)).length
+  match input.drop i with
+  | [] => input.length
+  | 13 :: 10 :: _ => i + 2
+  | _ => i + 1
+
+/-- Bytes reserved for normalization and bytes copied into the shared body.
+    Excludes metadata, headers, allocator rounding and downstream parsing. -/
+def bodyCost (accepted : Bool) (body : List UInt8) : Nat × Nat :=
+  if accepted then
+    let text := normalize body
+    (if 13 ∈ body then body.length else 0,
+     if text.getLast? = some 10 then text.length - 1 else text.length)
+  else (0, 0)
 
 def diagnostic (cause : String) := "invalid frontmatter: " ++ cause
 

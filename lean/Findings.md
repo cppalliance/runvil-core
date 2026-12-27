@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — rejected prompt headers copied the entire body
+
+[Frontmatter splitting](../crates-engine/runvil-prompt/src/frontmatter.rs) normalized the file and allocated shared section text before the header was accepted. [YamlInput](Runvil/crates-engine/runvil-prompt/src/error/YamlInput.lean) checks the borrowed ranges and deferred body cost. A Windows `Prompt::parse` probe moved a prebuilt 1 MiB body through the finder. For malformed YAML, allocation requests of at least 1 MiB totaled 1,048,592 bytes with LF and 2,097,194 with CRLF. Both fell to zero. Smaller allocations remain.
+
 ## Fixed — YAML diagnostics rewrote the wrong location
 
 [Decode errors](../crates-engine/runvil-prompt/src/error.rs) rewrote one apparent line number. A flow sequence on line 2 reported the problem on line 1, and a key named `bad at line 1 column 9` was renamed in the message. Both regressions failed before the fix. [YamlInput](Runvil/crates-engine/runvil-prompt/src/error/YamlInput.lean) checks file alignment by retaining the opening LF. Errors at the first YAML character can now include an explicit line 2, column 1.

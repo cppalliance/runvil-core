@@ -405,9 +405,9 @@ impl Frontmatter {
 #[derive(Debug)]
 pub(crate) struct SplitSource<'a> {
     /// The opening newline and YAML text, so line numbers match the file.
-    pub(crate) yaml: Cow<'a, str>,
+    yaml: &'a str,
     /// The markdown body after the closing `---` line.
-    pub(crate) body: Arc<str>,
+    pub(crate) body: &'a str,
     /// The number of lines consumed by the frontmatter block (both `---`
     /// delimiters and everything between them).
     pub(crate) frontmatter_lines: u32,
@@ -416,23 +416,31 @@ pub(crate) struct SplitSource<'a> {
     pub(crate) key_lines: BTreeMap<String, NonZeroU32>,
 }
 
-/// Splits a file into its YAML frontmatter and its markdown body, decodes
-/// [`Frontmatter`], and checks its `uses:` and `prompts:` lists.
-pub(crate) fn parse_frontmatter(input: &str) -> Result<(Frontmatter, SplitSource<'_>)> {
-    let split = split_frontmatter(input)?;
-    let raw = serde_yaml_ng::from_str(&split.yaml)
-        .map_err(|cause| error::make_frontmatter_decode_error(&cause))?;
-    let frontmatter = Frontmatter::checked(raw, |key| split.key_lines.get(key).copied())?;
-    Ok((frontmatter, split))
+impl SplitSource<'_> {
+    /// Materialize shared section text only after the header has passed validation.
+    pub(crate) fn shared_body(&self) -> Arc<str> {
+        let body = normalize(self.body);
+        Arc::from(body.strip_suffix('\n').unwrap_or(&body))
+    }
 }
 
-/// Splits a file into its YAML frontmatter and its markdown body, and finds
-/// the line of each top-level key.
-pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
-    let stripped = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let normalized: Cow<'_, str> = if stripped.contains('\r') {
-        let mut out = String::with_capacity(stripped.len());
-        let mut rest = stripped;
+/// Include the whole line ending, treating CRLF as a single break.
+fn first_line(input: &str) -> &str {
+    let Some(end) = input.find(['\r', '\n']) else {
+        return input;
+    };
+    let width = if input[end..].starts_with("\r\n") {
+        2
+    } else {
+        1
+    };
+    &input[..end + width]
+}
+
+fn normalize(input: &str) -> Cow<'_, str> {
+    if input.contains('\r') {
+        let mut out = String::with_capacity(input.len());
+        let mut rest = input;
         while let Some(cr) = rest.find('\r') {
             out.push_str(&rest[..cr]);
             out.push('\n');
@@ -444,32 +452,46 @@ pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
         out.push_str(rest);
         Cow::Owned(out)
     } else {
-        Cow::Borrowed(stripped)
-    };
-    let mut lines = normalized.split_inclusive('\n');
-    let first = match lines.next() {
-        Some(line) if line.trim() == "---" => line,
-        _ => {
-            return Err(error::on_line(
-                runvil_types::make_failure_error(
-                    ErrorCode::FrontmatterInvalid,
-                    "file must begin with a --- frontmatter delimiter",
-                ),
-                Some(NonZeroU32::MIN),
-            ));
-        }
-    };
+        Cow::Borrowed(input)
+    }
+}
+
+/// Splits a file into its YAML frontmatter and its markdown body, decodes
+/// [`Frontmatter`], and checks its `uses:` and `prompts:` lists.
+pub(crate) fn parse_frontmatter(input: &str) -> Result<(Frontmatter, SplitSource<'_>)> {
+    let split = split_frontmatter(input)?;
+    let raw = serde_yaml_ng::from_str(&normalize(split.yaml))
+        .map_err(|cause| error::make_frontmatter_decode_error(&cause))?;
+    let frontmatter = Frontmatter::checked(raw, |key| split.key_lines.get(key).copied())?;
+    Ok((frontmatter, split))
+}
+
+/// Splits a file into its YAML frontmatter and its markdown body, and finds
+/// the line of each top-level key.
+pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
+    let stripped = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let first = first_line(stripped);
+    if first.trim() != "---" {
+        return Err(error::on_line(
+            runvil_types::make_failure_error(
+                ErrorCode::FrontmatterInvalid,
+                "file must begin with a --- frontmatter delimiter",
+            ),
+            Some(NonZeroU32::MIN),
+        ));
+    }
     let yaml_start = first.len();
     let mut end = yaml_start;
     let mut yaml_end = yaml_start;
     let mut closed = false;
     let mut line_count: u32 = 1;
     let mut declared: BTreeMap<&str, Option<NonZeroU32>> = BTreeMap::new();
-    for raw_line in lines {
+    while end < stripped.len() {
+        let raw_line = first_line(&stripped[end..]);
         let line_start = end;
         end += raw_line.len();
         line_count += 1;
-        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+        let line = raw_line.trim_end_matches(['\r', '\n']);
         if line.trim_end() == "---" {
             yaml_end = line_start;
             closed = true;
@@ -495,19 +517,11 @@ pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
         .into_iter()
         .filter_map(|(key, line)| Some((key.to_owned(), line?)))
         .collect();
-    let raw_body = &normalized[end..];
-    let body: Arc<str> = Arc::from(raw_body.strip_suffix('\n').unwrap_or(raw_body));
-    // A closing delimiter means the opening line ended in LF. Keep that
-    // newline so both problem and context marks use file coordinates.
+    // Keep one byte of the opening line ending for YAML file coordinates.
+    // CRLF leaves its LF, and a lone CR becomes LF during normalization.
     let parser_start = yaml_start - 1;
-    let yaml = match normalized {
-        Cow::Borrowed(s) => Cow::Borrowed(&s[parser_start..yaml_end]),
-        Cow::Owned(mut s) => {
-            s.truncate(yaml_end);
-            s.drain(..parser_start);
-            Cow::Owned(s)
-        }
-    };
+    let yaml = &stripped[parser_start..yaml_end];
+    let body = &stripped[end..];
     Ok(SplitSource {
         yaml,
         body,

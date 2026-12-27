@@ -7,6 +7,31 @@ use std::num::NonZeroU32;
 use super::*;
 
 #[test]
+fn splitting_borrows_the_body_even_when_the_header_is_invalid() {
+    for end in ["\n", "\r", "\r\n"] {
+        let header = format!("---{end}uses: [a, b}}{end}---{end}");
+        let src = format!("{header}{}{end}tail", "x".repeat(1 << 20));
+        let split = crate::frontmatter::split_frontmatter(&src).expect("closed header");
+        let original = &src[header.len()..];
+        assert!(std::ptr::eq(split.body, original));
+    }
+}
+
+#[test]
+fn separate_header_and_body_normalization_preserves_mixed_endings() {
+    for open in ["\n", "\r", "\r\n"] {
+        for close in ["\n", "\r", "\r\n"] {
+            let src =
+                format!("\u{feff}---{open}name: x\rdescription: d\r\n---{close}α\rβ\r\nγ\n\n");
+            let (_, split) = crate::frontmatter::parse_frontmatter(&src).expect("valid header");
+            assert_eq!(split.frontmatter_lines, 4);
+            assert_eq!(split.key_lines["description"].get(), 3);
+            assert_eq!(&*split.shared_body(), "α\nβ\nγ\n");
+        }
+    }
+}
+
+#[test]
 fn name_and_description_are_sufficient_frontmatter_for_parsing() {
     let prompt = parse_ok("---\nname: x\ndescription: d\n---\n\n## S\n\np\n");
     assert_eq!(prompt.frontmatter.name(), "x");
@@ -23,8 +48,7 @@ fn a_name_in_the_tool_name_grammar_parses() {
 
 #[test]
 fn a_name_outside_the_tool_name_grammar_is_refused_on_its_line() {
-    // `name:` sits on file line 2; the YAML decode message shifts serde's
-    // relative line to match the file line.
+    // The opening newline puts the first YAML key on file line 2.
     let too_long = format!("a{}", "b".repeat(64));
     for (written, name) in [
         ("''", ""),

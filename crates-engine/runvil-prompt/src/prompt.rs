@@ -444,7 +444,8 @@ impl Prompt {
     }
 
     fn parse_body(split: &SplitSource<'_>, file: &str) -> crate::Result<Vec<Section>> {
-        let (body, headings) = PromptBody::scan(&split.body, split.frontmatter_lines, file)?;
+        let shared = split.shared_body();
+        let (body, headings) = PromptBody::scan(&shared, split.frontmatter_lines, file)?;
         let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
         let mut walker = SectionWalker::new(body, &headings);
         let mut sections: Vec<Section> = walker.build_preamble(top)?.into_iter().collect();

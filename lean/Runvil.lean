@@ -334,6 +334,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``YamlInput.normalized_input, ``YamlInput.normalize_bound,
+      ``YamlInput.rejected_body, ``YamlInput.accepted_bound, ``YamlInput.line_extent,
+      ``YamlInput.progress,
       ``YamlInput.exact_input, ``YamlInput.file_mark, ``YamlInput.mark_in_slice,
       ``YamlInput.message_intact, ``YamlInput.span_exact, ``YamlInput.no_wrap,
       ``YamlInput.line_only,
