@@ -599,11 +599,17 @@ impl<'a> Encoder<'a> {
         author_refusal(shown)
     }
 
-    fn fail(&self, failure: &str, placeholder: String) -> mlua::Result<Json> {
+    // A debug walk can visit many unsupported values. Build only the text
+    // the caller receives.
+    fn fail(
+        &self,
+        failure: impl FnOnce() -> mlua::Error,
+        placeholder: impl FnOnce() -> String,
+    ) -> mlua::Result<Json> {
         if self.debug {
-            Ok(Json::String(placeholder))
+            Ok(Json::String(placeholder()))
         } else {
-            Err(self.error(failure))
+            Err(failure())
         }
     }
 
@@ -630,11 +636,13 @@ impl<'a> Encoder<'a> {
             Value::Table(table) => self.table(table, level),
             other => {
                 let kind = other.type_name();
-                let placeholder = match other {
-                    Value::Function(_) | Value::Thread(_) => format!("[{kind}]"),
-                    _ => "[userdata]".to_owned(),
-                };
-                self.fail(&format!("must be JSON data, got {kind}"), placeholder)
+                self.fail(
+                    || self.error(&format!("must be JSON data, got {kind}")),
+                    || match other {
+                        Value::Function(_) | Value::Thread(_) => format!("[{kind}]"),
+                        _ => "[userdata]".to_owned(),
+                    },
+                )
             }
         }
     }
@@ -651,16 +659,18 @@ impl<'a> Encoder<'a> {
         let data = match unseal(self.lua, table)? {
             Unsealed::Data(data) => data,
             Unsealed::Unreadable(label) => {
-                let placeholder = format!("[cannot read: {label}]");
-                return self.fail(&unreadable(&label), placeholder);
+                return self.fail(
+                    || self.error(&unreadable(&label)),
+                    || format!("[cannot read: {label}]"),
+                );
             }
         };
         let pointer = data.to_pointer();
         if self.tables.contains(&pointer) {
-            return self.fail(CYCLE, "[cycle]".to_owned());
+            return self.fail(|| self.error(CYCLE), || "[cycle]".to_owned());
         }
         if level > DEPTH_LIMIT {
-            return self.fail(&too_deep(), "[too deep]".to_owned());
+            return self.fail(|| self.error(&too_deep()), || "[too deep]".to_owned());
         }
         let keys = self.keys_of(&data)?;
         let shape = shape(&keys, self.is_marked(&data))?;
@@ -814,5 +824,28 @@ const fn non_finite_text(number: f64) -> &'static str {
         "Infinity"
     } else {
         "-Infinity"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Encoder, Json, Lua};
+
+    #[test]
+    fn only_the_selected_json_failure_text_is_built() {
+        let lua = Lua::new();
+        let debug = Encoder::new(&lua, "json.encode", true);
+        let strict = Encoder::new(&lua, "json.encode", false);
+        let text = debug
+            .fail(|| panic!("unused refusal"), || "[cycle]".to_owned())
+            .unwrap();
+        assert_eq!(text, Json::String("[cycle]".to_owned()));
+        let error = strict
+            .fail(
+                || strict.error("contains itself"),
+                || panic!("unused placeholder"),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("contains itself"));
     }
 }

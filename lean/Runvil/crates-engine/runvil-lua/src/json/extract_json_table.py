@@ -22,16 +22,17 @@ def specialize(folder: Path) -> str:
         raise ValueError("incomplete JSON table extraction")
     shared = runpy.run_path(str(Path(__file__).with_name("extract_json_keys.py")))
     crate = data["translated"]
-    graph = dict(shared["project"](crate))
+    methods = shared["project"](crate)
+    graph = dict(methods)
     name = shared["name"]
     src = Path(__file__).resolve().parents[6] / "crates-engine/runvil-lua/src/json.rs"
     source = src.read_text("utf-8")
     body = ""
-    for key in ("table", "keys_of", "fail"):
+    for key in ("table", "keys_of", "fail", "value"):
         start = source.index("fn " + key + "(")
         body += source[start:source.index("\n    }", start) + 6]
     if hashlib.sha256(body.encode()).hexdigest() != (
-        "094f323829725cf5a6cebe729eeb8a5a12a8c1e164fe2899b8fa09e88ea26100"
+        "df1a5433399abc9ecb89abd6d0743bb5691a08f8d572ef36f99584687de6ffca"
     ):
         raise ValueError("review stack accounting, level check and fallback")
 
@@ -60,21 +61,37 @@ def specialize(folder: Path) -> str:
     check(("keys_of",), ["saturating_sub", "entries", "branch",
           {"0": [], "1": ["from_residual", ret], "_": ["UB"]}, "ok_or_else", ret])
     check(("keys_of", "call_once"), ["too_large", ret])
-    check(("fail",), [{"_": ["String", "Ok"], "False": ["error", "Err"]}, ret])
+    check(("fail",), [{"_": ["trait", "String", "Ok"], "False": ["trait", "Err"]}, ret])
+    if graph[("value",)][-3:] != ["type_name", "fail", ret]:
+        raise ValueError("review unsupported-value formatting")
+    # Nested closure paths repeat. Check each body in declaration order.
+    fmt = ["new_display", "new", "format", "must_use"]
+    closures = [ops for key, ops in methods if key in (("table", "call_once"), ("value", "call_once"))]
+    if closures != [
+        ["deref", "unreadable", "deref", "error", ret], [*fmt, ret],
+        ["error", ret], ["to_owned", ret],
+        ["too_deep", "deref", "error", ret], ["to_owned", ret],
+        [*fmt, "deref", "error", ret],
+        [{"7|8": [], "_": ["to_owned", ret]}, *fmt, ret],
+    ]:
+        raise ValueError("review JSON refusal and placeholder closures")
     broken = [{"_": ["fallback"], "False": ["text", "deref", "error", "Err"]}]
     shape = {"0": ["list", "map"], "1": ["object"], "2": broken, "_": ["UB"]}
     # Lua key reads during shape validation can fail before either stack changes.
     dispatch = ["is_marked", "shape", *attempt(["push", "add_with_overflow", "assert",
                 shape, "sub_with_overflow", "assert", "pop", ret])]
-    depth = ["Gt", {"_": ["too_deep", "deref", "to_owned", "fail"],
+    depth = ["Gt", {"_": ["fail"],
                     "False": ["keys_of", *attempt(dispatch)]}]
-    read = ["to_pointer", "deref", "contains", {"_": ["to_owned", "fail"], "False": depth}]
-    unreadable = ["new_display", "new", "format", "must_use", "deref", "unreadable", "deref", "fail"]
+    read = ["to_pointer", "deref", "contains", {"_": ["fail"], "False": depth}]
+    unreadable = ["fail"]
     check(("table",), ["unseal", *attempt([{"0": read, "1": unreadable, "_": ["UB"]}]), ret])
     return f"""def depthLimit : Nat := {const("DEPTH_LIMIT")}
 def heldLimit : Nat := {const("HELD_KEY_LIMIT")}
 
-def fail (debug : Bool) : Entry := if debug then .placeholder else .error
+def selectText (debug : Bool) (strict placeholder : S → S) (s : S) : Entry × S :=
+  if debug then (.placeholder, placeholder s) else (.error, strict s)
+
+def fail (debug : Bool) : Entry := (selectText debug id id ()).1
 
 def enter (sort : Sorter) (cmp : Compare) (debug : Bool) (s : Stack)
     (ptr : Option Nat) (level : Nat) (keys : List Key) (shape : Shape) : Entry :=

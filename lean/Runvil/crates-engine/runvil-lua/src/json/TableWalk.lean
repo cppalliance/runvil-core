@@ -27,7 +27,10 @@ inductive Entry where
 def depthLimit : Nat := 127
 def heldLimit : Nat := 100000
 
-def fail (debug : Bool) : Entry := if debug then .placeholder else .error
+def selectText (debug : Bool) (strict placeholder : S → S) (s : S) : Entry × S :=
+  if debug then (.placeholder, placeholder s) else (.error, strict s)
+
+def fail (debug : Bool) : Entry := (selectText debug id id ()).1
 
 def enter (sort : Sorter) (cmp : Compare) (debug : Bool) (s : Stack)
     (ptr : Option Nat) (level : Nat) (keys : List Key) (shape : Shape) : Entry :=
@@ -78,7 +81,7 @@ theorem balanced (sort : Sorter) (cmp : Compare) (debug : Bool) (s : Stack)
       next.held = s.held + charge ∧
       (∃ id, ptr = some id ∧ id ∉ s.ids ∧ next.ids = id :: s.ids) ∧
       leave next charge = s := by
-  have denied : fail debug ≠ .entered next charge route := by cases debug <;> simp [fail]
+  have denied : fail debug ≠ .entered next charge route := by cases debug <;> simp [fail, selectText]
   cases ptr with
   | none => exact False.elim (denied entered)
   | some id =>
@@ -113,5 +116,36 @@ theorem invariant (s : Stack) (reachable : Active s) :
     simp only [heldLimit] at room
     rw [ids, List.nodup_cons]
     exact ⟨⟨fresh, ih.1⟩, by omega⟩
+
+/-- A projection of the recoverable failures reached by a walk.
+    The two labels identify the complete formatting jobs for one
+    failure. Hard errors such as budget refusal are outside the list. -/
+structure Fault (α : Type) where
+  refusal : α
+  placeholder : α
+
+inductive Built (α : Type) where
+  | refusal (job : α)
+  | placeholder (job : α)
+
+def formatFaults (debug : Bool) : List (Fault α) → List (Built α) → List (Built α)
+  | [], log => log
+  | f :: fs, log =>
+    let (result, log) := selectText debug (· ++ [.refusal f.refusal])
+      (· ++ [.placeholder f.placeholder]) log
+    match result with
+    | .placeholder => formatFaults debug fs log
+    | _ => log
+
+/-- A debug walk builds just one placeholder per recoverable failure,
+    in traversal order. A strict walk builds only the first refusal. -/
+theorem formatting (faults : List (Fault α)) (log : List (Built α)) :
+    formatFaults true faults log = log ++ faults.map (fun f => .placeholder f.placeholder) ∧
+    formatFaults false faults log =
+      log ++ (faults.head?.map (fun f => Built.refusal f.refusal)).toList := by
+  induction faults generalizing log with
+  | nil => simp [formatFaults]
+  | cons f fs ih =>
+    simp [formatFaults, selectText, (ih _).1]
 
 end Runvil.JsonTable

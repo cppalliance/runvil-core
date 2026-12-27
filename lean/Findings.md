@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — JSON conversion built text for both modes
+
+[The encoder](../crates-engine/runvil-lua/src/json.rs) formatted discarded refusals for unsupported values, unreadable views and excessive depth in debug mode. Strict conversion built unused placeholders, including on cycles. [TableWalk](Runvil/crates-engine/runvil-lua/src/json/TableWalk.lean) checks formatter calls. The Rust test makes the unused closure panic if invoked.
+
 ## Fixed — JSON failures copied the entire path at each key
 
 [Encoder::error](../crates-engine/runvil-lua/src/json.rs) rebuilt every prefix and formatted the result again. [ErrorPath](Runvil/crates-engine/runvil-lua/src/json/ErrorPath.lean) checks the same text with one append per step. A Windows Rust probe using the method body with 127 stand-in 64-byte field names requested 1,600,461 bytes before and 29,707 after, including reallocations. Both produced 8,289 bytes. This excludes Lua and error conversion.
