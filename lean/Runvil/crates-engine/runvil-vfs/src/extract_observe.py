@@ -42,7 +42,7 @@ def specialize(folder: Path) -> str:
     source = (root / "crates-engine/runvil-vfs/src/handle.rs").read_text("utf-8")
     bodies = re.findall(r"(?ms)^    fn (?:gate_one|gate_two|fire)\b.*?^    }", source)
     if hashlib.sha256(" ".join(" ".join(bodies).split()).encode()).hexdigest() != (
-            "52900d7e289980e6f1852387b5212b0ae06c08b28b0e9d068ee12ecf1e5f924b"):
+            "6a6f6abb83dce9edacef5c11a5a5ca271f96edfba41bfe7b683a8814661f58b5"):
         raise ValueError("review event forwarding")
 
     data = json.loads((folder / "runvil_vfs.llbc").read_text("utf-8"))
@@ -149,5 +149,5 @@ def specialize(folder: Path) -> str:
          [("gate", "gate", "p"), ("admit", "admit", "_")], {"6": "p"})
     gate("gate_two", "(src dst : Except E P) (parts admit : Except E Unit)",
          [("gate", "src", "a"), ("gate", "dst", "b"), ("gate_parts", "parts", "_"),
-          ("claim_key admit", "admit", "_")], {"7": "a", "16": "b"})
+          ("admit", "admit", "_")], {"7": "a", "16": "b"})
     return "\n".join(out) + "\n"

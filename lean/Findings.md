@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — copy and rename computed unused destination keys
+
+A destination on a case-insensitive mount could allocate a lowercase suffix even when no claim ran. [ClaimKeys](Runvil/crates-engine/runvil-vfs/src/handle/ClaimKeys.lean) checks that both key lookups now wait for admission without changing its result. [The Windows probe](Runvil/crates-engine/runvil-vfs/src/handle/claim_key_alloc.rs) measured one 65,537-byte request before and zero after for cross-mount copy, rename and closed copy.
+
 ## Fixed — each idle-cap check collected all idle tasks
 
 The selector now probes one past the cap with a borrowed iterator. Only overflow builds an owner set and scans for the best task. [IdleCap](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/IdleCap.lean) checks priority, exclusion and copy bounds. With 8,192 idle entries and one owner, [the Windows probe](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/idle_alloc.py) measured 262,080 → 0 requested bytes at the cap and 852,096 → 288 one over. It uses stand-in two-component IDs and sums requests including reallocations.

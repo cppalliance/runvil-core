@@ -601,9 +601,8 @@ impl Access {
         let from = self.gate(op, from)?;
         let to = self.gate(op, to)?;
         self.gate_parts(&from, &to)?;
-        let to_key = self.claim_key(&to);
         self.admit(
-            |claims, scope, id, from_key| claim(claims, scope, id, from_key, &to_key),
+            |claims, scope, id, from_key| claim(claims, scope, id, from_key, &self.claim_key(&to)),
             &from,
         )?;
         self.fire(op, &from);
@@ -830,10 +829,9 @@ impl Access {
         let to = self.gate(Op::Rename, to)?;
         self.gate_parts(&from, &to)?;
         self.check_descendants(Op::Rename, &from)?;
-        let to_key = self.claim_key(&to);
         self.admit(
             |claims, scope, id, from_key| {
-                Claims::claim_rename(claims, scope, id, from_key, &to_key)
+                Claims::claim_rename(claims, scope, id, from_key, &self.claim_key(&to))
             },
             &from,
         )?;

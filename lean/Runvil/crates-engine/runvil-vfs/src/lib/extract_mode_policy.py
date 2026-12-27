@@ -19,7 +19,7 @@ ARGS += (" --start-from runvil_vfs::handle::Access::remove_present"
 PINS = {
     "gate": "c9870684c9eefe61fd0c4035a11d52e7fd862a3abd583557dc0cffd3903da0e4",
     "copy": "91aabb898596fe91e239eaefc39c7e25db0be31f5c14fe37e17d83d4346019d3",
-    "rename": "087967ace45fc9f415be48934caa029ccc73c95abb21839c7df9045662a54986",
+    "rename": "c701f6cdd6285b212a917ba69d81d790b9f3177c90b6a86544174b112abafacf",
     "remove_present": "7ba5d80adcdf47ceb9f36d0eb57574679168601fc3e86c9fd591aae7a25ee8a4",
     "check_descendants": "6c8ff0e75db151678a1268b2c33d5e101732902ea6fc0e9ea415f277ed760434",
     "collect_descendants": "6aa2135fe40c9387ee5267d9cbe4d5dd0fd057b91537fb60d40643c0b60bdbd4",
@@ -151,7 +151,7 @@ def specialize(folder: Path) -> str:
     directory = ["new", "clone", "new", "into_vec", "new", walk, ret]
     expect("collect_descendants", ["dynamic", [["eq", [directory, ["new"]]], [[["new"], []]]], ret])
 
-    admitted = ["claim_key", *success("admit", ["fire", "fire", "with_inner", ret])]
+    admitted = success("admit", ["fire", "fire", "with_inner", ret])
     descendants = success("check_descendants", admitted)
     expect("rename", [*success("gate", success("gate", success("gate_parts", descendants))), ret])
     remove = [[[], []], *success("admit", ["fire", "with_inner", ret])]
