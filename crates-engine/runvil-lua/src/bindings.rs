@@ -333,6 +333,14 @@ impl AdhocTools {
         Ok(self.lock()?.iter().any(|binding| binding.id() == id))
     }
 
+    /// The registered descriptor holds the Pack and the entire remaining ID path.
+    pub(crate) fn contains_name(&self, pack: &str, name: &str) -> Result<bool> {
+        Ok(self.lock()?.iter().any(|binding| {
+            let info = binding.info();
+            info.pack() == Some(pack) && info.name() == name
+        }))
+    }
+
     /// Returns the binding of the adhoc tool whose id is `id`.
     ///
     /// # Errors

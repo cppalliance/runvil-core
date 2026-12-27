@@ -285,6 +285,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.memory.AtomicIO
 import Runvil.«crates-engine».«runvil-engine-types».src.ids.ReplayKey
 import Runvil.«crates-engine».«runvil-prompt».src.Help
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Timers
+import Runvil.«crates-engine».«runvil-lua».src.tools.StatVisibility
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -293,6 +294,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``StatVisibility.matches_lookup, ``StatVisibility.invalid, ``StatVisibility.catalog_first,
+      ``StatVisibility.registry_failure,
       ``Timers.canceled_run, ``Timers.live_timer, ``Timers.terminal,
       ``Timers.between_rounds, ``Timers.drop_waiting, ``Timers.fire_waiting,
       ``Timers.not_resuming, ``Timers.next_round, ``Timers.unrelated_join,

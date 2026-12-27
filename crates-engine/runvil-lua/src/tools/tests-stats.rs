@@ -54,6 +54,32 @@ fn call(counts: &ToolCallCounts, id: &str, times: u32) {
 }
 
 #[test]
+fn visibility_uses_the_full_id_path_and_never_the_wire_alias() {
+    let vm = lua_over(catalog_set([
+        tool_at("a/group/run").with_wire_name("alias"),
+        tool_at("a-b/run"),
+    ]));
+    let counts = vm.install_tool_call_counts(&[]).expect("counts install");
+    vm.exec("tools.adhoc({ name = 'Grab', description = 'G' }, function() end)");
+    for id in [
+        "a/group/run",
+        "a-b/run",
+        "a/run",
+        "a-b/group/run",
+        "a/alias",
+        "a//run",
+        "no-pack",
+        "adhoc/grab",
+        "adhoc/Grab",
+        "adhoc/x/grab",
+    ] {
+        counts.increment(id).expect("count seeded");
+    }
+    let read: String = vm.eval(&format!("{WALK}return walk(tools.stats.tools)"));
+    assert_eq!(read, "a-b/run=1 a/group/run=1 adhoc/grab=1");
+}
+
+#[test]
 fn total_packs_and_tools_are_computed_from_the_one_map_at_each_read() {
     let (vm, counts) = seeded();
     let read = || -> (i64, String, String) {

@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — Reading tool statistics rebuilt every ID
+
+[Visibility checks](../crates-engine/runvil-lua/src/tools.rs) allocated a parsed ID for each row, including hidden rows. Matching borrowed Pack and full descriptor names keeps catalog precedence and avoids consulting a poisoned registry on invalid keys. [StatVisibility](Runvil/crates-engine/runvil-lua/src/tools/StatVisibility.lean) checks equivalence under canonical descriptor fields.
+
+A release probe scanning 1,024 three-segment catalog keys reported 4,096 allocations and 112,394 requested bytes before the change and zero after. Both selected 1,024 tools. This measures only the catalog predicate, excluding key generation, Lua and error messages.
+
 ## Fixed — Catalog construction duplicated every parsed ID
 
 [ToolCatalog::new](../crates-engine/runvil-engine-types/src/tools.rs) cloned each parsed ID and its segment strings into a temporary set while retaining another copy for output. One insertion-ordered map now owns the parsed keys through duplicate checking and moves them into the shared result. [Catalog](Runvil/crates-engine/runvil-engine-types/src/tools/Catalog.lean) proves transfer order and the exact suffix left unread on refusal. It assumes ordinary map, hashing and iterator semantics.

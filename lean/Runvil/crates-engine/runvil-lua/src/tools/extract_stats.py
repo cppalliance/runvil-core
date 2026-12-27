@@ -10,8 +10,7 @@ END = "-- END generated\n"
 CHARON_ONLY = True
 ARGS = ("--start-from runvil_lua::tools::Stats::next --start-from runvil_lua::tools::Stats::lookup"
         " --start-from runvil_lua::tools::Stats::unseeded --opaque runvil_lua::bindings"
-        " --opaque runvil_lua::tools::_::visible --opaque runvil_lua::tools::_::is_catalog"
-        " --opaque runvil_lua::tools::_::is_adhoc")
+        " --opaque runvil_lua::tools::_::visible --opaque runvil_lua::tools::_::source")
 
 
 def digest(s):
@@ -66,7 +65,7 @@ def specialize(folder: Path) -> str:
     proxy = src[src.index("fn view_proxy("):].split("\n}", 1)[0] + "\n}"
     visible = src[src.index("    fn visible(&self,"):src.index("    fn lookup(&self,")].strip()
     if (digest(proxy) != "34869e61cb1df2088929d3aa2a8f4ed26a74f48e2675fe4c577a6f37fc94acfe"
-            or digest(visible) != "bc5cbd16042d0ce2917732619678fe19bebe416cabc280124312d4e714e5f8fa"):
+            or digest(visible) != "fc10d7d5df9f76ed44337121c1aa9f3234713f595bef50ca6b5185040dda56c7"):
         raise ValueError("review Lua visibility and proxy")
     return """def total (k : Nat) (acc : Option Nat) : List Row → Option Nat
   | [] => acc

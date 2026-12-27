@@ -26,7 +26,9 @@ use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, LuaString, MultiValue, Table, UserData,
     UserDataFields, UserDataMethods, Value, Variadic,
 };
-use runvil_types::{PackId, ToolDescriptor, ToolId, is_alias, validate_tool_schema};
+use runvil_types::{
+    PackId, ToolDescriptor, ToolId, is_alias, validate_name_segment, validate_tool_schema,
+};
 use serde_json::{Value as Json, json};
 
 use crate::bindings::{
@@ -837,26 +839,41 @@ impl View {
     }
 }
 
-impl Stats {
-    fn is_catalog(&self, key: &str) -> bool {
-        ToolId::parse(key).is_ok_and(|id| self.tool_set.catalog().get(&id).is_some())
-    }
+enum ToolSource {
+    Catalog,
+    Adhoc,
+}
 
-    fn is_adhoc(&self, key: &str) -> Result<bool> {
-        match ToolId::parse(key) {
-            Ok(id) => self.adhoc.contains_id(&id),
-            Err(_) => Ok(false),
+impl Stats {
+    /// Counter keys are already text. Match the descriptor's two borrowed
+    /// fields without allocating an owned ToolId for every row of a walk.
+    fn source(&self, key: &str) -> Result<Option<ToolSource>> {
+        let Some((pack, name)) = key.split_once('/') else {
+            return Ok(None);
+        };
+        if key
+            .split('/')
+            .any(|part| validate_name_segment(part).is_err())
+        {
+            return Ok(None);
         }
+        if self
+            .tool_set
+            .catalog()
+            .tools()
+            .iter()
+            .any(|(_, info)| info.pack() == Some(pack) && info.name() == name)
+        {
+            return Ok(Some(ToolSource::Catalog));
+        }
+        Ok(self
+            .adhoc
+            .contains_name(pack, name)?
+            .then_some(ToolSource::Adhoc))
     }
 
     fn visible(&self, id: &str) -> Result<bool> {
-        let Ok(id) = ToolId::parse(id) else {
-            return Ok(false);
-        };
-        if self.tool_set.catalog().get(&id).is_some() {
-            return Ok(true);
-        }
-        self.adhoc.contains_id(&id)
+        Ok(self.source(id)?.is_some())
     }
 
     fn lookup(&self, counts: &BTreeMap<String, u64>, view: View, key: &str) -> Result<Option<u64>> {
@@ -905,15 +922,19 @@ impl Stats {
             names.sort_unstable();
             names.dedup();
         }
-        let tools = view == View::Tools;
-        let hint = if tools && self.is_catalog(key) {
-            " (a catalog tool that was neither offered in this section nor called with tools.call)"
-        } else if tools && self.is_adhoc(key)? {
-            " (an adhoc tool that was neither offered in this section nor called with tools.call)"
-        } else if names.is_empty() {
-            ""
-        } else {
-            " - check for typos or offer it with tools.offer"
+        let source = match view {
+            View::Tools => self.source(key)?,
+            View::Packs => None,
+        };
+        let hint = match source {
+            Some(ToolSource::Catalog) => {
+                " (a catalog tool that was neither offered in this section nor called with tools.call)"
+            }
+            Some(ToolSource::Adhoc) => {
+                " (an adhoc tool that was neither offered in this section nor called with tools.call)"
+            }
+            None if names.is_empty() => "",
+            None => " - check for typos or offer it with tools.offer",
         };
         Ok(format!(
             "{}: {key:?} has no seeded count; seeded names: {names:?}{hint}",
