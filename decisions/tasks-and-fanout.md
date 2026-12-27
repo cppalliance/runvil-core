@@ -46,6 +46,8 @@ If any task exhausts its replay positions, the root reports one run failure and 
 
 The scheduler emits `TaskStarted` at admission, the moment it starts the task's queued chain, under the section that spawned the task. The event's `args` field has the chain's own arguments as JSON, a string as an object with the one field `text`, and it is null for a chain that reads its spawner's `args`. One terminal event follows: `TaskSucceeded`, `TaskFailed`, `TaskCanceled`, or `TaskAbandoned` with an `AbandonReason`. The scheduler skips the start event and the terminal event for a task that ends while still queued.
 
+The recorded `TaskStarted` event omits `item` when the task has no item. An explicit `item = json.null` keeps the field with a JSON null value. A caller reading the event can therefore recover the original seed.
+
 When a run ends as a whole, by a cancel or a fatal answer, the scheduler first abandons every live task. The reason is `run_terminated`, or `owner_aborted` for a task nested under another. If the scheduler skipped this step, `TaskStarted` would be the last event of such a task, and its record would read `running` forever.
 
 ## 3. Fanout

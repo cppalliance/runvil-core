@@ -234,6 +234,22 @@ fn a_spawn_gives_its_chain_the_args_it_passes_and_task_started_reports_them() {
 }
 
 #[test]
+fn task_started_keeps_an_explicit_null_item_distinct_from_no_seed() {
+    for (opts, expected) in [("{}", None), ("{ item = json.null }", Some(Value::Null))] {
+        let trace = papers(spawning(opts)).run();
+        let start = trace
+            .events()
+            .iter()
+            .find(|event| matches!(event, Event::TaskStarted { .. }))
+            .expect("the child starts");
+        assert!(matches!(start, Event::TaskStarted { item, .. } if item == &expected));
+        let bytes = serde_json::to_vec(start).expect("the event serializes");
+        let decoded: Event = serde_json::from_slice(&bytes).expect("the event decodes");
+        assert_eq!(&decoded, start, "the recorded seed survives for {opts}");
+    }
+}
+
+#[test]
 fn a_spawn_that_passes_no_args_reads_the_spawners_and_task_started_reports_none() {
     for opts in ["nil", "{}", "{ item = 'member', index = 2 }"] {
         let trace = papers(spawning(opts)).run();

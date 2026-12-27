@@ -127,6 +127,25 @@ fn lifecycle_payload_samples() -> Vec<Event> {
     ]
 }
 
+#[test]
+fn task_started_distinguishes_an_absent_item_from_json_null() {
+    for item in [None, Some(json!(null)), Some(json!({ "child": null }))] {
+        let event = Event::TaskStarted {
+            section: "Gather".to_owned(),
+            provenance: provenance("0", 2),
+            task: task("0.0"),
+            target: "Worker".to_owned(),
+            args: None,
+            item: item.clone(),
+            index: Some(0),
+            var: json!({}),
+        };
+        let wire = serde_json::to_value(&event).expect("a task start serializes");
+        assert_eq!(wire.get("item"), item.as_ref());
+        round_trips(&event);
+    }
+}
+
 fn task_samples() -> Vec<Event> {
     vec![
         Event::TaskStarted {

@@ -182,12 +182,13 @@ def specialize(folder: Path) -> str:
         normal = [("kind", tag)] + [(k, i) for i, k in enumerate(fields)]
         if fields[:2] != ["section", "provenance"]:
             raise ValueError("review coordinates")
-        full = encode(*project(vid, indices[vid], {"vendor": False}))
-        missing = encode(*project(vid, indices[vid], {"vendor": True}))
+        optional = {"TaskStarted": "item", "ToolResult": "vendor"}.get(v["name"])
+        full = encode(*project(vid, indices[vid], {optional: False}))
+        missing = encode(*project(vid, indices[vid], {optional: True}))
         actual.append(pattern + (full if full == missing else f"if absent then {missing} else {full}"))
         spec = encode(normal, [])
-        if v["name"] == "ToolResult":
-            omit = encode([x for x in normal if x[0] != "vendor"], ["vendor"])
+        if optional:
+            omit = encode([x for x in normal if x[0] != optional], [optional])
             spec = f"if absent then {omit} else {spec}"
         expected.append(pattern + spec)
     return "\n".join(actual + [""] + expected + [""] + ordinal + ["", "def tags : List String := " + json.dumps(kinds), ""])

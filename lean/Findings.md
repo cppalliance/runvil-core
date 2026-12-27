@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — Task start lost an explicit null item
+
+A real `tasks.spawn` with `item = json.null` produced a [TaskStarted](../crates-engine/runvil-engine-types/src/event.rs) event whose item changed from `Some(Null)` to `None` after a JSON round trip. Both inputs previously wrote the same null field. The event now omits absent items and wraps every supplied value, including null. Old null fields are inherently ambiguous and now mean a supplied null.
+
+[Wire](Runvil/crates-engine/runvil-engine-types/src/event/Wire.lean) and [Decode](Runvil/crates-engine/runvil-engine-types/src/event/Decode.lean) check the two representations and recovery assuming faithful JSON value transport. The [end-to-end test](../crates-engine/runvil-runtime/src/execute/tests/suite/args_surface-chains.rs) reproduced the loss before the fix and now passes.
+
 ## Fixed — Reading tool statistics rebuilt every ID
 
 [Visibility checks](../crates-engine/runvil-lua/src/tools.rs) allocated a parsed ID for each row, including hidden rows. Matching borrowed Pack and full descriptor names keeps catalog precedence and avoids consulting a poisoned registry on invalid keys. [StatVisibility](Runvil/crates-engine/runvil-lua/src/tools/StatVisibility.lean) checks equivalence under canonical descriptor fields.

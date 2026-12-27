@@ -2,7 +2,8 @@ import Runvil.«crates-engine».«runvil-engine-types».src.event.Coordinates
 
 /- Successful calls to SerializeStruct, before nested value encoding.
    A position denotes a borrowed field of the original Event, starting
-   with section and provenance. Only ToolResult tests vendor absence. -/
+   with section and provenance. The absence flag refers to TaskStarted's
+   item or ToolResult's vendor. Each event can omit at most one field. -/
 namespace Runvil.EventWire
 open Coordinates
 
@@ -53,7 +54,7 @@ def serialize (absent : Bool) : Event → Layout
 | .VfsExistsSucceeded _ _ => ⟨"kind", "vfs_exists_succeeded", [("section", 0), ("provenance", 1)], []⟩
 | .VfsExistsFailed _ _ => ⟨"kind", "vfs_exists_failed", [("section", 0), ("provenance", 1)], []⟩
 | .Lua _ _ _ => ⟨"kind", "lua", [("section", 0), ("provenance", 1), ("message", 2)], []⟩
-| .TaskStarted _ _ _ _ _ _ _ _ => ⟨"kind", "task_started", [("section", 0), ("provenance", 1), ("task", 2), ("target", 3), ("args", 4), ("item", 5), ("index", 6), ("var", 7)], []⟩
+| .TaskStarted _ _ _ _ _ _ _ _ => if absent then ⟨"kind", "task_started", [("section", 0), ("provenance", 1), ("task", 2), ("target", 3), ("args", 4), ("index", 6), ("var", 7)], ["item"]⟩ else ⟨"kind", "task_started", [("section", 0), ("provenance", 1), ("task", 2), ("target", 3), ("args", 4), ("item", 5), ("index", 6), ("var", 7)], []⟩
 | .TaskSucceeded _ _ _ => ⟨"kind", "task_succeeded", [("section", 0), ("provenance", 1), ("task", 2)], []⟩
 | .TaskFailed _ _ _ => ⟨"kind", "task_failed", [("section", 0), ("provenance", 1), ("task", 2)], []⟩
 | .TaskCanceled _ _ _ => ⟨"kind", "task_canceled", [("section", 0), ("provenance", 1), ("task", 2)], []⟩
@@ -107,7 +108,7 @@ def contract (absent : Bool) : Event → Layout
 | .VfsExistsSucceeded _ _ => ⟨"kind", "vfs_exists_succeeded", [("section", 0), ("provenance", 1)], []⟩
 | .VfsExistsFailed _ _ => ⟨"kind", "vfs_exists_failed", [("section", 0), ("provenance", 1)], []⟩
 | .Lua _ _ _ => ⟨"kind", "lua", [("section", 0), ("provenance", 1), ("message", 2)], []⟩
-| .TaskStarted _ _ _ _ _ _ _ _ => ⟨"kind", "task_started", [("section", 0), ("provenance", 1), ("task", 2), ("target", 3), ("args", 4), ("item", 5), ("index", 6), ("var", 7)], []⟩
+| .TaskStarted _ _ _ _ _ _ _ _ => if absent then ⟨"kind", "task_started", [("section", 0), ("provenance", 1), ("task", 2), ("target", 3), ("args", 4), ("index", 6), ("var", 7)], ["item"]⟩ else ⟨"kind", "task_started", [("section", 0), ("provenance", 1), ("task", 2), ("target", 3), ("args", 4), ("item", 5), ("index", 6), ("var", 7)], []⟩
 | .TaskSucceeded _ _ _ => ⟨"kind", "task_succeeded", [("section", 0), ("provenance", 1), ("task", 2)], []⟩
 | .TaskFailed _ _ _ => ⟨"kind", "task_failed", [("section", 0), ("provenance", 1), ("task", 2)], []⟩
 | .TaskCanceled _ _ _ => ⟨"kind", "task_canceled", [("section", 0), ("provenance", 1), ("task", 2)], []⟩

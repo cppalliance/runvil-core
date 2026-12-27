@@ -48,6 +48,15 @@ use crate::metrics::ToolCallEvent;
 #[path = "event-tests.rs"]
 mod tests;
 
+/// A missing seed defaults to `None`. A present seed can be any JSON value,
+/// including null, so read the value before wrapping it in `Some`.
+fn present_item<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
 /// Declares the event enum with the two coordinates stamped on every
 /// variant ahead of its own fields, and the coordinate accessors over all
 /// of them. The macro exists so the coordinates are written once and can
@@ -255,7 +264,13 @@ events! {
             /// under `text`. A chain given none reads its spawner's.
             args: Option<serde_json::Value>,
             /// The `opts.item` seed installed as the chain's `item` global,
-            /// when given.
+            /// when given. An absent seed omits this field. An explicit
+            /// JSON null is preserved as `"item": null`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "present_item"
+            )]
             item: Option<serde_json::Value>,
             /// The `opts.index` seed reported as the chain's `sys.index`,
             /// when given.

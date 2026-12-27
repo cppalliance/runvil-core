@@ -165,6 +165,7 @@ fn spawn_items_preserve_json_null_and_read_through_views() {
     let data = json!({ "rows": [{ "n": 1 }, { "n": 2 }] });
     let vm = crate::test_vm::TestVm::new().var(&data).build();
     for (item, parsed) in [
+        ("json.null", json!(null)),
         ("{ a = json.null }", json!({ "a": null })),
         ("var.rows[1]", json!({ "n": 1 })),
         ("{ row = var.rows[2] }", json!({ "row": { "n": 2 } })),

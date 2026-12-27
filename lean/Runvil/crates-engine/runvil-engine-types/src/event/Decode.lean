@@ -3,11 +3,12 @@ import Runvil.«crates-engine».«runvil-engine-types».src.event.Wire
 /-! Decoder boundary for Event persisted as a JSON object with string keys.
     Charon's actual identifier tests feed the derived variant switch and map
     visitors. The adapter follows successful nested values as distinct tokens,
-    once in constructor order and once reversed, plus omitted vendor and
+    once in constructor order and once reversed, plus omitted item or vendor and
     each individual repeated-key pair. Assume Serde's tagged-content split,
     map iteration, string visitor dispatch, and Option::default semantics.
-    No statement about raw JSON parsing, other permutations, nested payload
-    codecs, missing required fields or unknown non-tag fields. -/
+    For TaskStarted we also follow the custom item wrapper, carrying the
+    JSON decoder's result as an input. Excludes raw JSON parsing, other
+    permutations, missing required fields and unknown non-tag fields. -/
 namespace Runvil.EventDecode
 open Coordinates EventWire
 
@@ -57,7 +58,7 @@ def routes : List (String × Schema) := [
   ("vfs_exists_succeeded", ⟨36, ["section", "provenance"], []⟩),
   ("vfs_exists_failed", ⟨37, ["section", "provenance"], []⟩),
   ("lua", ⟨38, ["section", "provenance", "message"], []⟩),
-  ("task_started", ⟨39, ["section", "provenance", "task", "target", "args", "item", "index", "var"], []⟩),
+  ("task_started", ⟨39, ["section", "provenance", "task", "target", "args", "item", "index", "var"], ["item"]⟩),
   ("task_succeeded", ⟨40, ["section", "provenance", "task"], []⟩),
   ("task_failed", ⟨41, ["section", "provenance", "task"], []⟩),
   ("task_canceled", ⟨42, ["section", "provenance", "task"], []⟩),
@@ -70,6 +71,9 @@ def routes : List (String × Schema) := [
   ("inbox_waiting", ⟨49, ["section", "provenance"], []⟩),
   ("request", ⟨50, ["section", "provenance", "turn", "body"], []⟩),
   ("response", ⟨51, ["section", "provenance", "turn", "body", "finish_reason", "reasoning_content"], []⟩)]
+
+def presentItem (value : Except ε α) : Except ε (Option α) :=
+  value.map some
 -- END generated
 
 def route (kind : String) := routes.lookup kind
@@ -81,7 +85,7 @@ theorem rejected (kind : String) : route kind = none ↔ kind ∉ tags := by
   simp only [List.mem_map, not_exists, not_and, bne_iff_ne]
   constructor <;> intro h row mem <;> exact Ne.symm (h row mem)
 
-/-- Field positions refer to the destination constructor. Omitted vendor
+/-- Field positions refer to the destination constructor. Omitted item or vendor
     leaves a gap and never shifts subsequent values into the wrong slots. -/
 def destinations (s : Schema) (absent : Bool) :=
   let skipped := if absent then s.defaults else []
@@ -106,5 +110,38 @@ theorem replay_key (e : Event) (absent : Bool) :
   have h := congrArg (Option.map (fun d : Nat × List (String × Nat) × List String =>
     (d.1, d.2.1.take 2))) (round_trip e absent)
   simpa only [Option.map_map, Function.comp_def, Option.map_some, (header absent e).2] using h
+
+/-- The opaque payload tokens label positions only. A serialized Option
+    uses its payload for Some and JSON null for None if its field is sent.
+    The outer Option distinguishes a missing field from present null. -/
+def sendItem (s : String) (p : Emitter.Provenance) (null : α) (seed : Option α) : Option α :=
+  let event := Event.TaskStarted s p 2 3 4 5 6 7
+  let fields := (serialize seed.isNone event).fields
+  if fields.lookup "item" = some 5 then some (seed.getD null) else none
+
+/-- An omitted field must have a default. For a present item the
+    wrapper receives the JSON result directly, including an explicit null. -/
+def readItem (input : Option (Except ε α)) : Option (Except ε (Option α)) := do
+  let schema ← route "task_started"
+  match input with
+  | none => if schema.defaults.contains "item" then some (.ok none) else none
+  | some x => some (presentItem x)
+
+theorem item_handoff (s : String) (p : Emitter.Provenance) (null : α) (seed : Option α) :
+    sendItem s p null seed = seed := by
+  cases seed <;> rfl
+
+theorem item_round_trip (s : String) (p : Emitter.Provenance) (null : α) (seed : Option α) :
+    readItem ((sendItem s p null seed).map (Except.ok (ε := ε))) = some (.ok seed) := by
+  rw [item_handoff]
+  cases seed <;> rfl
+
+theorem item_error (err : ε) (α : Type) :
+    readItem (α := α) (some (.error err)) = some (.error err) := by
+  rfl
+
+theorem item_distinct (s : String) (p : Emitter.Provenance) (null : α) :
+    sendItem s p null none ≠ sendItem s p null (some null) := by
+  simp [item_handoff]
 
 end Runvil.EventDecode

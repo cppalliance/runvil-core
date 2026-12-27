@@ -41,6 +41,9 @@ def map_visitors(folder, struct=None, crate_name="runvil_engine_types"):
     def name(f):
         return f["item_meta"]["name"][-1].get("Ident", [""])[0]
 
+    def path(f):
+        return tuple(p.get("Ident", [None])[0] for p in f["item_meta"]["name"])
+
     def method(ptr):
         kind = ptr["kind"]
         if "Fun" in kind:
@@ -74,6 +77,8 @@ def map_visitors(folder, struct=None, crate_name="runvil_engine_types"):
         def arg(a):
             if "Read" in a:
                 return get(a["Read"])
+            if "Const" in a:
+                return path(fs[resolve(a["Const"])["FnDef"]["kind"]["Fun"]])
             return get(a["Move"] if "Move" in a else a["Copy"][0])
 
         def val(rhs):
@@ -180,10 +185,15 @@ def map_visitors(folder, struct=None, crate_name="runvil_engine_types"):
             raise ValueError("unexpected field visitor")
         return identifiers[vs[1][0]]
 
+    wrappers = {}
     for decoder in body("deserialize"):
         if decoder is main:
             continue
         output = decoder["signature"]["output"]["Value"][1]["Adt"]["generics"]["types"][0]
+        ty = resolve(output, types)
+        if struct is None and name(d["type_decls"][ty]) == "__DeserializeWith":
+            wrappers[ty] = decoder
+            continue
         if run(decoder, identifier, ["key"]) != resolve(output, types):
             raise ValueError("review identifier forwarding")
     if struct is None:
@@ -192,6 +202,36 @@ def map_visitors(folder, struct=None, crate_name="runvil_engine_types"):
 
     def ok(x):
         return ("Result", 0, (x,))
+
+    # Follow the custom JSON decoder and Serde's generated field wrapper.
+    # A symbolic Value includes null. Decode errors bypass Result::map.
+    def present_item(ty, token):
+        def decode(value):
+            def call(op, vs, ptr):
+                target = path(fs[ptr["kind"]["Fun"]])
+                if target == ("serde_json", "value", "de", None, "deserialize") and vs == ["input"]:
+                    return value
+                if (target == ("core", "result", None, "map") and
+                        vs == [value, ("core", "option", "Option", "Some")]):
+                    return value if value[1] else ok(("some", token))
+                raise ValueError(f"review item decode operation {op}")
+            return run(helper, call, ["input"])
+
+        def step(op, vs, ptr):
+            if op == "present_item" and vs == ["input"] and fs[ptr["kind"]["Fun"]] is helper:
+                return decode(ok(token))
+            if op == "branch":
+                return vs[0]
+            raise ValueError(f"review item wrapper {op}")
+
+        helper, = [f for f in fs if f and path(f) == ("runvil_engine_types", "event", "present_item")]
+        error = ("Result", 1, ("error",))
+        if decode(error) != error:
+            raise ValueError("item decoder swallowed an error")
+        _, branch, (wrapper,) = run(wrappers[ty], step, ["input"])
+        if branch or wrapper[:2] != (ty, None) or wrapper[2][0] != ("some", token):
+            raise ValueError("unexpected item wrapper")
+        return ok(wrapper)
 
     # Serde's TaggedContentVisitor supplies the tag and the remaining map.
     # Follow their separation and the variant switch to its visitor type.
@@ -237,6 +277,8 @@ def map_visitors(folder, struct=None, crate_name="runvil_engine_types"):
             if op == "is_some":
                 return vs[0][1] == 1
             if op == "next_value" and vs == ["map"]:
+                if struct is None and labels[key] == "item":
+                    return present_item(resolve(ptr["generics"]["types"][0], types), labels[key])
                 return ok(labels[key])
             if op == "duplicate_field" and vs == [labels[key]]:
                 return ("duplicate", labels[key])
@@ -272,26 +314,32 @@ def project(folder):
         n = len(variants[i]["fields"])
         # Probe distinct field tokens in reverse order. A position comes
         # from the Event aggregate at the end of the successful path.
-        branch, (ty, tag, columns), keys = payload(visitor, reversed(range(n)))
+        branch, (ty, tag, actual), keys = payload(visitor, reversed(range(n)))
+        columns = actual
+        if label == "task_started":
+            if actual[5] != ("some", "item"):
+                raise ValueError("review TaskStarted item destination")
+            columns = (*actual[:5], "item", *actual[6:])
         if branch or ty != event or len(keys) != n or sorted(keys) != sorted(columns):
             raise ValueError(f"review aggregate for {label}")
         order = [keys.index(k) for k in columns]
         for sequence in (order, order[::-1]):
-            if payload(visitor, sequence) != (0, (ty, tag, columns), keys):
+            if payload(visitor, sequence) != (0, (ty, tag, actual), keys):
                 raise ValueError(f"review field forwarding for {label}")
         for j, key in enumerate(keys):
             err, refusal, _ = payload(visitor, [j, j])
             if err != 1 or refusal != ("duplicate", key):
                 raise ValueError(f"review duplicate {key}")
         defaults = []
-        if "vendor" in keys:
-            absent = keys.index("vendor")
-            sparse = tuple("default" if k == "vendor" else k for k in columns)
+        optional = {"task_started": "item", "tool_result": "vendor"}.get(label)
+        if optional:
+            absent = keys.index(optional)
+            sparse = tuple("default" if k == optional else k for k in columns)
             kept = [j for j in order if j != absent]
             for sequence in (kept, kept[::-1]):
                 if payload(visitor, sequence) != (0, (ty, tag, sparse), keys):
-                    raise ValueError("review absent vendor handling")
-            defaults = ["vendor"]
+                    raise ValueError(f"review absent {optional} handling")
+            defaults = [optional]
         rows.append((label, tag, columns, defaults))
     return rows
 
@@ -300,4 +348,8 @@ def specialize(folder: Path) -> str:
     lines = ["def routes : List (String × Schema) := ["]
     for label, tag, columns, defaults in project(folder):
         lines.append(f'  ("{label}", ⟨{tag}, {json.dumps(columns)}, {json.dumps(defaults)}⟩),')
-    return "\n".join(lines)[:-1] + "]\n"
+    return "\n".join(lines)[:-1] + """]
+
+def presentItem (value : Except ε α) : Except ε (Option α) :=
+  value.map some
+"""
