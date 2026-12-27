@@ -435,6 +435,40 @@ mod tests {
     use super::{KeyError, SortKey, compare_integer_float, sort_key};
 
     #[test]
+    fn sorting_lua_keys_is_stable_across_odd_even_and_empty_windows() {
+        let lua = Lua::new();
+        let first = Value::Table(lua.create_table().expect("first table key"));
+        let second = Value::Table(lua.create_table().expect("second table key"));
+        let mut keys = [
+            first,
+            Value::Integer(9_007_199_254_740_993),
+            Value::String(lua.create_string(b"\xff").expect("binary key")),
+            Value::Boolean(false),
+            second,
+            Value::Number(9_007_199_254_740_992.0),
+            Value::String(lua.create_string(b"a\0b").expect("embedded NUL")),
+        ];
+        // Rotate both table keys across the two halves of the merge.
+        for _ in 0..keys.len() {
+            for len in 0..=keys.len() {
+                let list = lua.create_table().expect("key list");
+                let input = &keys[..len];
+                for (slot, key) in input.iter().enumerate() {
+                    list.raw_set(slot + 1, key.clone()).expect("store key");
+                }
+                super::sort_keys(&list, len).expect("sort keys");
+                let mut expected = input.to_vec();
+                expected.sort_by(super::compare_keys);
+                for (slot, key) in expected.iter().enumerate() {
+                    let actual: Value = list.raw_get(slot + 1).expect("read key");
+                    assert_eq!(&actual, key);
+                }
+            }
+            keys.rotate_left(1);
+        }
+    }
+
+    #[test]
     fn live_walk_borrows_the_lua_string_even_for_long_binary_keys() {
         let lua = Lua::new();
         let key = Value::String(lua.create_string(vec![0xff; 65536]).expect("binary key"));

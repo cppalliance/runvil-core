@@ -2,7 +2,9 @@
     positions, abstracting Lua string order as raw-byte order. Count
     explicit key bytes copied into sort positions. Transient mlua
     references, sort scratch space and later JSON conversion are excluded.
-    Assume successful table iteration and representable key counts. -/
+    Assume successful table access and representable key counts. The list
+    models the keys kept in Lua, one slot per occurrence. KeySort applies
+    this collector to the indirect merge and cycle moves. -/
 namespace Runvil.JsonKeys
 
 inductive Key where

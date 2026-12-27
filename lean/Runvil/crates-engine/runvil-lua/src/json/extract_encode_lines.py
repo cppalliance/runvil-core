@@ -54,22 +54,24 @@ def specialize(folder: Path) -> str:
     entry = body(("encode_lines",), "3da4f923033d9d6cbe91afaab3a7cf57889a89797e812e74c5d7beb927b7767e")
     emit = body(("encode_lines", None, "call_mut"),
                 "9704688412dee85771f92e385c3cf80aaca5568b5cc75a8b2bd1e3f300b928d9")
-    each = body((None, "each_item"), "c2a98023964b5977c8e99351742f98908429cb3456b365122602b06eb46e4c21")
-    visit = body((None, "visit_list"), "6eba27985a9b13a6a332529fa93aa55364c21db9b799afbf567c4be62f4abe6f")
-    array = body((None, "list"), "4797192108b9483690a2b26dc332fb470f26f54c6e2ff40428cced2867e015be")
+    each = body((None, "each_item"), "875de94c13f42aa4b12941a935f7ec17b501e27ee92ddd0a9dcd08be212ff39c")
+    visit = body((None, "visit_list"), "52fb47a9694f40b5508537478f6c1d568a6fbbdf7d38deadbc44496da31ebf32")
+    array = body((None, "list"), "2be5ee282e2de5be2fb7659765d9f6235f05d3df489207e12039bcb7d96c8491")
     save = body((None, "list", None, "call_mut"),
                 "3af8839f4927d2f0809a6bb68976b9a70105c0dafb8ee1ef07cd5e14fa972672")
 
-    # Three accepted paths through the initial table checks, each sharing
-    # one encoder for every item and restoring the ancestor stack at exit.
+    # Charon duplicates the shape check across loop exits. Every success
+    # uses one encoder, restoring the ancestor stack even on a failed read.
     setup = list(calls(each))
-    if (setup[:8] != ["unseal", "branch", "keys_of", "branch", "is_marked", "deref", "iter", "any"]
+    if (setup[:8] != ["unseal", "branch", "keys_of", "branch", "is_marked", "new", "into_iter", "next"]
+            or setup.count("raw_get") != 3
             or [op for op in setup if op in ("shape", "push", "pop", "visit_list", "list")]
-            != ["shape", "push", "visit_list", "pop"] * 3):
+            != ["shape", "push", "visit_list", "pop"] * 6):
         raise ValueError("review shape validation, cycles or whole-list storage")
     loop, = values(visit, "Loop")
-    if (list(calls(visit)) != ["into_iter", *calls(loop)]
-            or list(calls(loop)) != ["next", "raw_get", "branch", "from_residual", "push",
+    read = ["raw_get", "branch", "from_residual"]
+    if (list(calls(visit)) != ["new", "into_iter", *calls(loop)]
+            or list(calls(loop)) != ["next", *read, *read, "push",
                                       "value", "pop", "branch", "from_residual", "callback"]):
         raise ValueError("review list conversion, path cleanup and row lifetime")
     # Confirm the callback receives the row by move in its argument tuple.
@@ -77,7 +79,7 @@ def specialize(folder: Path) -> str:
     arg = callback["call"]["args"][1]["Move"]
     payload, = [r["Aggregate"][1] for dest, r in values(loop, "Assign") if dest == arg]
     if (len(payload) != 1 or "Move" not in payload[0]
-            or list(calls(array)) != ["len", "with_capacity", "visit_list", "branch", "from_residual"]
+            or list(calls(array)) != ["with_capacity", "visit_list", "branch", "from_residual"]
             or list(calls(save)) != ["push"]):
         raise ValueError("review callback or ordinary JSON array storage")
 

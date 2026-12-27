@@ -31,7 +31,7 @@ def specialize(folder: Path) -> str:
         start = source.index("fn " + key + "(")
         body += source[start:source.index("\n    }", start) + 6]
     if hashlib.sha256(body.encode()).hexdigest() != (
-        "e61aae36044b41de0622a0d1558fc0e460164efb19421327ba53f9aa1ad1b8e7"
+        "094f323829725cf5a6cebe729eeb8a5a12a8c1e164fe2899b8fa09e88ea26100"
     ):
         raise ValueError("review stack accounting, level check and fallback")
 
@@ -63,8 +63,9 @@ def specialize(folder: Path) -> str:
     check(("fail",), [{"_": ["String", "Ok"], "False": ["error", "Err"]}, ret])
     broken = [{"_": ["fallback"], "False": ["text", "deref", "error", "Err"]}]
     shape = {"0": ["list", "map"], "1": ["object"], "2": broken, "_": ["UB"]}
-    dispatch = ["deref", "is_marked", "shape", "push", "add_with_overflow", "assert",
-                shape, "sub_with_overflow", "assert", "pop", ret]
+    # Lua key reads during shape validation can fail before either stack changes.
+    dispatch = ["is_marked", "shape", *attempt(["push", "add_with_overflow", "assert",
+                shape, "sub_with_overflow", "assert", "pop", ret])]
     depth = ["Gt", {"_": ["too_deep", "deref", "to_owned", "fail"],
                     "False": ["keys_of", *attempt(dispatch)]}]
     read = ["to_pointer", "deref", "contains", {"_": ["to_owned", "fail"], "False": depth}]

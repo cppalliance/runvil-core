@@ -2,7 +2,9 @@ import Std
 
 /-! The classifier used by JSON encoding after Lua keys are sorted.
     Assume the projected integer subsequence is ascending, the VM reports
-    key types correctly, and the number of keys fits strictly below i64::MAX.
+    key types correctly, Lua key-list reads succeed, and the number of
+    keys fits strictly below i64::MAX. The two searches model the first
+    non-item and unsupported key captured in one pass.
     String keys are classified before checking UTF-8 or charging their bytes. -/
 namespace Runvil.TableShape
 

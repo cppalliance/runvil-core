@@ -1,6 +1,8 @@
 /-! json.encode_lines after the options and whole-list checks. Inputs
-    describe the ordered results of reading and converting rows with one
-    shared encoder. Trust Lua reads, shape, budget, cycle and path checks.
+    describe the ordered results of reading a key from the Lua list,
+    reading its value and converting it with one shared encoder. Either
+    failed read stops before emission like a failed conversion. Trust Lua
+    reads, shape, budget, cycle and path checks.
     The writer may fail and otherwise supplies a compact JSON byte string.
     Count completed top-level JSON rows live in the visitor, excluding
     nested conversion, held keys, output storage and allocator overhead. -/

@@ -52,18 +52,22 @@ def specialize(folder: Path) -> str:
         return [tag(*k["Adt"][:2]) for k, _ in values(b, "Aggregate")
                 if "Adt" in k and k["Adt"][1] is not None]
 
-    shape = body("shape", "0485ee535da7d1d75af901d5619221feb69a62e8a09c52cedef3159589210a93")
-    scan = body("missing_item", "259e4c10e24c6931a1f8c3d89fbe03f56485d7be4994c393c2342686b2eb3b18")
-    if (calls(shape) != ["iter", "filter", "count", "iter", "find", "missing_item",
-                         "type_name", "iter", "find", "type_name", "len", "missing_item"]
-            or [op for op, _, _ in values(shape, "BinaryOp")] != ["Eq", "Lt"]
-            or calls(scan) != ["into_iter", "next", "cmp", "try_from", "unwrap_or", "then_some"]):
+    shape = body("shape", "c284c8dea8146d1b94efb2adfefcedeababd96af1bc8d40bfbb450697ee8cc18")
+    scan = body("missing_item", "2854cc9240537d82b795241e6b21d40ff1aa4d10994c78dc8b9c0b7b61ffd4e6")
+    # The single Lua-list pass counts integers and retains just the first
+    # non-item and first unsupported type. The integer scan re-reads keys.
+    if (calls(shape) != ["new", "into_iter", "next", "missing_item", "branch", "from_residual",
+                         "missing_item", "branch", "from_residual", "raw_get", "branch",
+                         "is_none", "type_name", "is_none", "type_name", "from_residual"]
+            or [op for op, _, _ in values(shape, "BinaryOp")] != ["Eq", "Lt", {"Add": "Panic"}]
+            or calls(scan) != ["new", "into_iter", "next", "raw_get", "branch", "from_residual",
+                               "cmp", "try_from", "unwrap_or", "then_some"]):
         raise ValueError("review item count and missing-key guard")
-    marked, plain = next(values(shape, "Switch"))["branches"]
-    success, gap, broken, invalid, failure = tags(marked)
-    bad, failure2, obj, ok, missing, failure3, mixed, failure4 = tags(plain)
-    if {failure, failure2, failure3, failure4, broken} != {"Broken"} or ok != success or gap != missing:
+    if tags(shape) != ["None", "None", "MarkedKey", "Broken", "Ok", "List", "Missing", "Broken",
+                       "Ok", "KeyType", "Broken", "Ok", "Object", "Ok", "Mixed", "Broken", "Ok",
+                       "List", "Missing", "Broken", "Ok", "Some", "Some"]:
         raise ValueError("review JSON shape outcomes")
+    invalid, success, gap, bad, obj, mixed = [tags(shape)[i] for i in (2, 5, 6, 9, 12, 14)]
 
     order = list(values(scan, "Switch"))[-1]
     arms = {tag(*k["Value"][1][0]["Discriminant"]): order["branches"][i]

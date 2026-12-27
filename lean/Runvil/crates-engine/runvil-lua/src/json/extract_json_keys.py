@@ -109,7 +109,7 @@ def specialize(folder: Path) -> str:
             + order[order.index("pub(crate) fn position("):
                     order.index("\n}", order.index("pub(crate) fn compare_places<")) + 2])
     if hashlib.sha256(body.encode()).hexdigest() != (
-        "a200f2e8d3361c783d5bffed94e9b877fc785a03d45afdd980ad78bc8c5c3cc2"
+        "c3c330c9243ccd92ed000a9c1f7210a5f5acd19d9d7dcecc740712f7420d0dde"
     ):
         raise ValueError("review key placement and borrower operands")
     ty, = [t for t in crate["type_decls"] if t and name(t) == ["mlua", "value", "Value"]]
@@ -129,12 +129,19 @@ def specialize(folder: Path) -> str:
         "4": ["Float", "Ok"], "5": ["trait", "Text", "Ok"], "_": ["type_name", "Err"]}, "return"])
     borrow = ["core::convert::identity", "position_with"]
     expect(("compare_keys",), [*borrow, *borrow, "compare_places", "return"])
-    success = ["deref_mut", "runvil_lua::order::compare_keys", "sort_by", "Some", "Ok", "return"]
-    next_key = ["next", {"0": success, "1": [], "_": ["UB"]}, "branch",
-                {"0": [], "1": ["from_residual", {"Break": 0}], "_": ["UB"]}]
-    gate = ["add_with_overflow", "assert", "Gt", {"_": ["None", "Ok", {"Break": 0}], "False": []}]
-    loop = [*next_key, {"5|6|7|8|9|11": [], "_": []}, {"_": gate, "False": []}, "push", {"Continue": 0}]
-    expect(("entries",), ["new", "pairs", "into_iter", loop, "return"])
+
+    def attempt(success):
+        return ["branch", {"0": success, "1": ["from_residual", {"Break": 0}], "_": ["UB"]}]
+
+    # Rust writes every accepted key into the next one-based Lua slot.
+    # Successful access is a premise of the projected collection theorem.
+    success = ["sort_keys", *attempt(["Some", "Ok", "return"])]
+    put = ["add_with_overflow", "assert", "raw_set", *attempt([{"Continue": 0}])]
+    gate = ["add_with_overflow", "assert", "Gt", {"_": ["None", "Ok", {"Break": 0}], "False": put}]
+    charge = [{"5|6|7|8|9|11": [], "_": []}, {"_": gate, "False": put}]
+    loop = ["next", {"0": success, "1": attempt(charge), "_": ["UB"]}]
+    expect(("entries",), ["create_table", "branch",
+           {"0": ["pairs", "into_iter", loop], "1": ["from_residual"], "_": ["UB"]}, "return"])
     return """def positionWith (bytes : List UInt8 → List UInt8 × Nat) : Key → Place × Nat
   | .boolean b => (.boolean b, 0)
   | .integer i => (.integer i, 0)
