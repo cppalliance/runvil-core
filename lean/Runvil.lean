@@ -341,6 +341,8 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.W
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Leaf
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.GrowingArena
 import Runvil.«crates-engine».«runvil-runtime».src.execute.context.ChainArgs
+import Runvil.«crates-engine».«runvil-engine-types».src.emitter.ForTask
+import Runvil.«crates-engine».«runvil-runtime».src.execute.context.ForkContext
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -349,6 +351,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``ForkContext.reporting, ``ForkContext.stopped, ``ForkContext.spawn_text,
+      ``ForkContext.release_counts,
+      ``ForTask.lineage, ``ForTask.inherits_closure,
       ``ChainArgs.text, ``ChainArgs.unchanged, ``ChainArgs.once,
       ``GrowingArena.snapshot, ``GrowingArena.closed_after_growth, ``GrowingArena.room,
       ``GrowingArena.unique, ``GrowingArena.poll_keys, ``GrowingArena.copy_budget,
