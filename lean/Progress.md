@@ -4,7 +4,7 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine and runtime | Effect and round bounds, admission, startup, roster and catalog consistency, VM return handoff, spawn priority, conditional FIFO, drain and responsive polling bounds, reply-clock handoff, settlement, cancellation debt, store, schema traversal, paths, type lists and numeric bounds | Remaining callback assumptions, leaf checks |
+| Engine and runtime | Effect and round bounds, admission, startup, roster and catalog consistency, VM return handoff, spawn priority, conditional FIFO, drain and responsive polling bounds, reply-clock handoff, settlement, cancellation debt, store, schema traversal, paths, JSON kinds, unions and numeric bounds | Remaining callback assumptions, leaf checks |
 | Engine types | Stamp exhaustion, cancellation, paths, catalog, shared preludes, event wire tags and decoder field positions, tool-call and inference metrics, seed, decisions and names | Remaining nested codecs |
 | Prompt and Markdown | Arguments, schema, enum costs, source partition, tree assembly, line bounds, Unicode columns, error context, titles, event-to-render round trips, absolute and library-relative paths, escaped address round trips, ordered search, first missing step, alternatives, signed indices and level shifts | Malformed paths and traversal costs |
 | Lua and Plugin | VM setup and cancellation, prelude and Pack identity, views and handles, lazy prose and library cleanup, coroutine errors, call routing, message grouping and compaction, JSON, store and files | Payload conversion and remaining copy costs |

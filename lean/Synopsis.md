@@ -260,6 +260,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [JsonKind.lean](Runvil/crates-engine/runvil-runtime/src/schema/JsonKind.lean) | **Composition.** Integer recognition uses exact signed range checks. A mismatch reports the actual JSON kind. Non-names are skipped and an unsupported name admits every type, including inside unions. At most seven string comparisons per entry. |
+| [extract_json_kind.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_json_kind.py) | **Adapter.** Executes the Charon JSON tag switches and literal comparisons. Assumes ordinary Serde representations, string equality and finite numbers. |
 | [NumericBounds.lean](Runvil/crates-engine/runvil-runtime/src/schema/NumericBounds.lean) | **Composition.** Finite JSON numeric constraints agree with exact comparisons. Boolean exclusivity tightens a bound and numeric exclusivity adds one. Probes and reports agree on acceptance, with at most four comparisons and ordered failures. |
 | [extract_numeric_bounds.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_numeric_bounds.py) | **Adapter.** Checks compiled keyword handling across 10,000 combinations, including comparison and display operands. Assumes ordinary map access and successful number formatting. |
 | [SpawnAdmission.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnAdmission.lean) | **Composition.** A queued spawn starts exactly when every ancestor has room after admitted resumptions, deeper spawns and earlier peers. Bounds ready turns after successful application to an empty queue under continued FIFO service. No bound across arbitrary passes. |
