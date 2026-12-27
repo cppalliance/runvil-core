@@ -148,7 +148,7 @@ private theorem allowed (b : EventBuffer Event) (t : TaskId)
     intro h
     rw [h] at room
     contradiction
-  simp [Stamps.grant, bind, allocation, ne]
+  simp [Stamps.grant, bind, pure, allocation, ne]
 
 private theorem exhausted (b : EventBuffer Event) (t : TaskId)
     (full : ¬ (counter b t).toNat < 2^32 - 1) :

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — stamp exhaustion cloned a discarded path
+
+[The grant](../crates-engine/runvil-engine-types/src/emitter.rs) constructed a key for the saturated requester and immediately discarded it. Only the root failure key is needed. [Emitter](Runvil/crates-engine/runvil-engine-types/src/Emitter.lean) checks each vector clone and the full next state against the replay model. A Rust test covers a saturated child and a root with sequence space remaining. The extra copy could occur only once per run.
+
 ## Fixed — terminal events recopied owned task IDs
 
 [Task cleanup](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) copied IDs again for abandonment and idle-cap events. [EventBuilders](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/EventBuilders.lean) checks the stamped handoff, including the borrowed IDs needed for explicit cancellation and leak diagnostics. With 4,096 stand-in IDs of 64 words each, the [Rust probe](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/terminal_copies.py) measured extra abandonment payload clones falling from 1 MiB to zero on shutdown and idle cleanup. A simultaneous leak report still needed 1 MiB. The probe excludes arena snapshots and provenance.

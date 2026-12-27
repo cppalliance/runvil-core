@@ -61,19 +61,17 @@ struct EventBuffer {
 }
 
 impl EventBuffer {
-    /// Allocates `task`'s next provenance: its current counter, advanced
-    /// by one. Only Stamps::grant may publish a key. It reserves the
-    /// saturated value for the root's final failure report.
-    fn next_provenance(&mut self, task: &TaskId) -> Provenance {
-        let seq = if let Some(seq) = self.seqs.get_mut(task) {
+    /// Return the current sequence and advance it up to saturation.
+    /// The grant decides which task needs an owned key.
+    fn next_sequence(&mut self, task: &TaskId) -> u32 {
+        if let Some(seq) = self.seqs.get_mut(task) {
             let current = *seq;
             *seq = current.saturating_add(1);
             current
         } else {
             self.seqs.insert(task.clone(), 1);
             0
-        };
-        Provenance::new(task.clone(), seq)
+        }
     }
 }
 
@@ -95,12 +93,13 @@ impl Stamps {
         if self.closed {
             return Grant::Closed;
         }
-        let key = self.buffer.next_provenance(task);
-        if key.seq == u32::MAX {
+        let seq = self.buffer.next_sequence(task);
+        if seq == u32::MAX {
             self.closed = true;
-            return Grant::Limit(self.buffer.next_provenance(root));
+            let root_seq = self.buffer.next_sequence(root);
+            return Grant::Limit(Provenance::new(root.clone(), root_seq));
         }
-        Grant::Issued(key)
+        Grant::Issued(Provenance::new(task.clone(), seq))
     }
 }
 
@@ -455,6 +454,31 @@ mod tests {
 
     fn root() -> TaskId {
         TaskId::from(ChainId::root())
+    }
+
+    #[test]
+    fn a_saturated_child_uses_the_next_root_sequence_for_the_only_failure() {
+        let sink = EventSink::default();
+        let main = Emitter::root(sink.clone(), false);
+        let child = main.for_task("0.1.2".parse().expect("child"));
+        sink.lock()
+            .buffer
+            .seqs
+            .insert(child.task().clone(), u32::MAX - 1);
+        assert_eq!(main.stamp_effect(), Some(Provenance::new(root(), 0)));
+        assert_eq!(
+            child.stamp_effect(),
+            Some(Provenance::new(child.task().clone(), u32::MAX - 1))
+        );
+        assert!(child.stamp_effect().is_none());
+        assert_eq!(child.next_seq(), u32::MAX);
+        assert_eq!(main.next_seq(), 2);
+        assert!(matches!(
+            sink.take().as_slice(), [Event::RunFailed { provenance, .. }]
+            if provenance == &Provenance::new(root(), 1)
+        ));
+        assert!(main.stamp_effect().is_none());
+        assert!(sink.take().is_empty());
     }
 
     #[test]

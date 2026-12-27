@@ -10,7 +10,7 @@ ARGS = ("--start-from runvil_engine_types::emitter::Stamps::grant"
         " --opaque runvil_engine_types::event::Event")
 
 METHODS = ("ids.Provenance.new", "ids.ChainId.Insts.CoreCloneClone.clone",
-           "ids.TaskId.Insts.CoreCloneClone.clone", "emitter.EventBuffer.next_provenance",
+           "ids.TaskId.Insts.CoreCloneClone.clone", "emitter.EventBuffer.next_sequence",
            "emitter.Stamps.grant")
 
 TRAITS = """ids.TaskId.Insts.CoreCmpEq ids.TaskId.Insts.CoreHashHash
@@ -40,17 +40,17 @@ def specialize(folder: Path) -> str:
     for source, target in {
         "std.collections.hash.map.HashMap ids.TaskId Std.U32\n    std.hash.random.RandomState alloc.alloc.Global":
             "Std.HashMap TaskId UInt32",
-        "alloc.vec.Vec.Insts.CoreCloneClone.clone core.U32.Insts.CoreCloneClone": "ok",
+        "alloc.vec.Vec.Insts.CoreCloneClone.clone core.U32.Insts.CoreCloneClone": "copyPath",
         ".Insts.CoreCloneClone.clone": ".clone",
         "@[discriminant isize]\n": "",
         "emitter.Grant": "Grant",
         "structure emitter.Stamps where": "structure Stamps (Event : Type) where",
-        "def emitter.Stamps.grant": "def Stamps.grant {Event : Type}",
+        "def emitter.Stamps.grant": "def Stamps.grantWork {Event : Type}",
         "emitter.Stamps": "Stamps Event",
         "core.num.U32.MAX": "(4294967295 : UInt32)",
         "structure emitter.EventBuffer where": "structure EventBuffer (Event : Type) where",
-        "def emitter.EventBuffer.next_provenance": "def EventBuffer.next_provenance {Event : Type}",
-        "emitter.EventBuffer.next_provenance": "EventBuffer.next_provenance",
+        "def emitter.EventBuffer.next_sequence": "def EventBuffer.next_sequence {Event : Type}",
+        "emitter.EventBuffer.next_sequence": "EventBuffer.next_sequence",
         "emitter.EventBuffer": "EventBuffer Event",
         "alloc.vec.Vec event.Event": "Array Event",
         "alloc.vec.Vec Std.U32": "List UInt32",
@@ -58,7 +58,8 @@ def specialize(folder: Path) -> str:
         "Std.U32": "UInt32",
         "core.option.Option.None": "none",
         "core.option.Option.Some": "some",
-        "core.num.U32.saturating_add": "saturatingAdd",
+        "core.num.U32.saturating_add": "advanceSeq",
+        "RustM": "Work",
         "0#u32": "(0 : UInt32)",
         "1#u32": "(1 : UInt32)",
     }.items():
