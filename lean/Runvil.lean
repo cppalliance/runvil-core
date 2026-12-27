@@ -149,6 +149,10 @@ import Runvil.«crates-engine».«runvil-plugin».src.IdScan
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Depth
 import Runvil.«crates-engine».«runvil-vfs».src.real.Reachable
 import Runvil.«crates-engine».«runvil-lua».src.Dispatch
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Handoff
+import Runvil.«crates-engine».«runvil-engine-types».src.event.Coordinates
+import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Overlap
+import Runvil.«crates-engine».«runvil-runtime».src.schema.Equality
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -157,6 +161,14 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Equality.run_iff, ``Equality.equality_iff, ``Equality.exhausted,
+      ``Claims.Overlap.dominates, ``Claims.Overlap.no_miss, ``Claims.Overlap.fallback,
+      ``Claims.Overlap.row_space, ``Claims.Overlap.glob_candidates,
+      ``Claims.Overlap.subtree_candidates, ``Claims.Overlap.both_orders,
+      ``Claims.Overlap.glob_admission, ``Claims.Overlap.subtree_admission,
+      ``Coordinates.read_back, ``Coordinates.preserves_payload, ``Coordinates.lifecycle,
+      ``Coordinates.unique_replay_keys,
+      ``Handoff.pending_handoff, ``Handoff.empty_pending, ``Handoff.done_no_loss,
       ``Schema.moves,
       ``Dispatch.original_buffer, ``Dispatch.invalid_script, ``Dispatch.script_result,
       ``Dispatch.model_result,

@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [event.rs](../crates-engine/runvil-engine-types/src/event.rs) | Defines event payloads and accessors for section and provenance. |
 | [args-tests.rs](../crates-engine/runvil-prompt/src/args-tests.rs) | Checks the required-name set retains the decoded string allocation. |
 | [execution.rs](../crates/runvil-types/src/tool/execution.rs) | Exposes consuming access to the result text. |
 | [untrusted.rs](../crates-engine/runvil-engine-types/src/untrusted.rs) | Applies the same disabled envelope policy to borrowed and owned tool text. |
@@ -90,7 +91,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes paths to the longest serving mount and translates path prefixes at the backend boundary. |
 | [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Defers the view origin copy until success and converts relative glob results in place. |
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
-| [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. Candidate discovery and the clock test are inputs. |
+| [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. The glob and subtree proofs supply candidate discovery under a fixed clock snapshot. |
 | [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs. Shares prelude code and tests source and ID identity, equality and native attachments. |
 | [ids.rs](../crates/runvil-types/src/tool/definition/ids.rs) | Supplies Pack ID validation, including the byte alphabet and single-segment requirement. |
 | [registry.rs](../crates-engine/runvil-plugin/src/registry.rs) | Registers Packs and reserves their IDs even if setup fails. The proof covers insertion and conflict handling. |
@@ -123,6 +124,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Coordinates.lean](Runvil/crates-engine/runvil-engine-types/src/event/Coordinates.lean) | **Extracted.** Accessors recover section and provenance across 52 variants. The 34 lifecycle constructors preserve both. An ordered subset of granted stamps stays unique. |
+| [extract_coordinates.py](Runvil/crates-engine/runvil-engine-types/src/event/extract_coordinates.py) | **Adapter.** Checks the lifecycle macro and event accessors. Assumes constructed grants with opaque payloads. Excludes arbitrary builders and serialization. |
 | [replay_limit.rs](Runvil/crates-engine/runvil-engine-types/src/replay_limit.rs) | **Optional Rust regression.** Checks every ordinary key from zero and verifies one failure at the reserved position followed by refusal. Keeps no growing event history. |
 | [TaskPaths.lean](Runvil/crates-engine/runvil-engine-types/src/ids/TaskPaths.lean) | **Extracted.** Proves root and child identity, sibling and ancestor ordering, and the exact triangular number of components copied by nested extensions, subject to size bounds. |
 | [extract_task_paths.py](Runvil/crates-engine/runvil-engine-types/src/ids/extract_task_paths.py) | **Adapter.** Extracts constructors and comparisons. Counts reserved slots, prefix copies and pushes. Assumes lexicographic comparison and successful allocation. |
@@ -157,6 +160,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Equality.lean](Runvil/crates-engine/runvil-runtime/src/schema/Equality.lean) | **Compiled projection.** JSON equality checks array positions, object key sets regardless of order and exact numeric values within the depth budget. Even equal inputs cannot match beyond depth 127. |
+| [extract_equality.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_equality.py) | **Adapter.** Checks all 36 tag pairs and three callbacks. Assumes decoded values, unique object keys and standard maps and iterators. |
+| [Handoff.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Handoff.lean) | **Composition.** With a finite drain and coherent history, empty Pending without input means an earlier published request remains unpaid. Done loses no unpublished issue if replies use published IDs. Excludes total driver termination. |
 | [Depth.lean](Runvil/crates-engine/runvil-runtime/src/schema/Depth.lean) | **Compiled projection.** At most 129 simultaneous schema checks through depth refusal. Equality can restart at zero, for at most 257 live invocations across both functions. |
 | [extract_depth.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_depth.py) | **Adapter.** Checks recursive calls through object, array, branch and equality helpers. Assumes other callees do not reenter. Excludes stack bytes and total work. |
 | [Branches.lean](Runvil/crates-engine/runvil-runtime/src/schema/Branches.lean) | **Compiled projection.** Speculative checks preserve anyOf decisions and oneOf counts, including repeated choices, when they encounter the same prefix of errors until stopping. |
@@ -434,6 +440,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Overlap.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/Overlap.lean) | **Compiled projection.** Every real matcher success intersects its ancestor subtrees. Checks the conflicting candidates in both arrival orders, clock decisions, fallback and frontier storage. |
+| [extract_overlap.py](Runvil/crates-engine/runvil-vfs/src/handle/claims/extract_overlap.py) | **Adapter.** Assumes canonical segments, classifier, clock, scope and ledger snapshot. Excludes retention and end-to-end serializability. |
 | [Reachable.lean](Runvil/crates-engine/runvil-vfs/src/real/Reachable.lean) | **Compiled projection.** Exact component transitions, including repeated trailing double stars. The byte and component matchers agree for /*/** over non-root paths with a slash-free first name. |
 | [extract_reachable.py](Runvil/crates-engine/runvil-vfs/src/real/extract_reachable.py) | **Adapter.** Checks propagation and consumption. Assumes prefix-row translation, compilation, allocation and slices. Excludes OS traversal, links and unrestricted equivalence. |
 | [MemoryGlob.lean](Runvil/crates-engine/runvil-vfs/src/glob/MemoryGlob.lean) | **Compiled projection.** Valid patterns compile once. Returns matching file and directory names except the root in global byte order. Clones exactly the output keys. Refusal retains the input spelling. |
