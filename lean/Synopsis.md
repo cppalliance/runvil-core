@@ -207,6 +207,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Decode.lean](Runvil/crates-engine/runvil-engine-types/src/event/Decode.lean) | **Compiled projection.** All 52 event tags route to the serialized variant and field positions, including section, provenance and the optional vendor default. Unknown string tags are rejected. |
+| [extract_event_decode.py](Runvil/crates-engine/runvil-engine-types/src/event/extract_event_decode.py) | **Adapter.** Interprets Charon ULLBC string visitors, variant dispatch and map assignments for declared and reverse orders. Checks 150 duplicate-key cases separately. Assumes Serde tagged-content handling, string keys and nested decoders. Excludes raw JSON, other permutations and missing required fields. |
 | [ToolEvent.lean](Runvil/crates-engine/runvil-engine-types/src/metrics/ToolEvent.lean) | **Compiled projection.** Tool and vendor bindings compose in either order. Rebinding preserves the original ID, name and arguments. Serde receives the borrowed arguments once and exactly the present optional fields. |
 | [extract_tool_event.py](Runvil/crates-engine/runvil-engine-types/src/metrics/extract_tool_event.py) | **Adapter.** Checks the constructor, setters and four wire layouts. Assumes ordinary string conversion and returning serializers. Excludes nested JSON encoding and allocator behavior. |
 | [Wire.lean](Runvil/crates-engine/runvil-engine-types/src/event/Wire.lean) | **Compiled projection.** On successful serialization all 52 tags recover their variant. Names and borrowed field positions match the declared schema, coordinates lead, and only an absent ToolResult vendor is skipped. No duplicate key or repeated field handoff. |
