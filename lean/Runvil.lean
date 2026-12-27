@@ -258,6 +258,7 @@ import Runvil.«crates-engine».«runvil-lua».src.packs.Objects
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.Canonical
 import Runvil.«crates-engine».«runvil-engine-types».src.event.Decode
 import Runvil.«crates-engine».«runvil-vfs».src.router.MountPaths
+import Runvil.«crates-engine».«runvil-markdown».src.path.Index
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -266,6 +267,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Runvil.PathIndex.literal_iff, ``Runvil.PathIndex.reject_iff,
+      ``Runvil.PathIndex.exact_pick,
       ``Runvil.Vfs.MountPaths.path_contract, ``Runvil.Vfs.MountPaths.single_iff,
       ``Runvil.Vfs.MountPaths.pair_iff, ``Runvil.Vfs.MountPaths.dispatched,
       ``Runvil.Vfs.MountPaths.cross_mount, ``Runvil.Vfs.MountPaths.invokes_iff,

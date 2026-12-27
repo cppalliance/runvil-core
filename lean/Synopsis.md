@@ -605,6 +605,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Index.lean](Runvil/crates-engine/runvil-markdown/src/path/Index.lean) | **Composition.** Escaped or nonnumeric suffixes remain literal. Numeric zero is rejected. Clamping either sign of an overflowing index cannot select an unrelated match. |
+| [extract_path_index.py](Runvil/crates-engine/runvil-markdown/src/path/extract_path_index.py) | **Adapter.** Checks Charon integer tests and both clamp constants. Starts at the last bracket after trimming. Assumes signed Rust decimal parsing and fewer than `i64::MAX` matches. |
 | [Roundtrip.lean](Runvil/crates-engine/runvil-markdown/src/parse/Roundtrip.lean) | **Composition.** Derives the boundary and maximal-prose conditions for rendering. Nonblank normalized documents round trip with two content writes per byte including source assignment. States the blank-body exception. Assumes valid parser ranges, blank line tails, YAML splitting and successful allocation. |
 | [Events.lean](Runvil/crates-engine/runvil-markdown/src/parse/Events.lean) | **Compiled projection.** A balanced Markdown stream emits only top-level headings with their levels and trimmed inline titles. Nonblank bodies partition into block sources. |
 | [extract_events.py](Runvil/crates-engine/runvil-markdown/src/parse/extract_events.py) | **Adapter.** Checks event dispatch and flattening. Assumes the external event stream, UTF-8 ranges, list-end projection and Unicode trimming. |
