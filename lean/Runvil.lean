@@ -292,6 +292,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_ca
 import Runvil.«crates-engine».«runvil-lua».src.tools.OfferKeys
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_call.CountSeeds
 import Runvil.«crates-engine».«runvil-engine-types».src.cancel.Release
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.BatchReport
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -300,6 +301,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``BatchReport.reporting, ``BatchReport.closed,
       ``Cancel.Release.exact_release, ``Cancel.Release.termination,
       ``Cancel.Release.depth,
       ``CountSeeds.selection, ``CountSeeds.borrowed, ``CountSeeds.through_freeze,

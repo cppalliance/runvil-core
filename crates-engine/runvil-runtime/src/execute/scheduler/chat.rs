@@ -545,8 +545,8 @@ impl Scheduler {
                 &mut completion,
                 InferenceRoundOrigin::Chat,
             );
-            let calls = completion.pending_calls();
-            if !calls.is_empty() {
+            let mut calls = completion.iter_pending_calls().peekable();
+            if calls.peek().is_some() {
                 let vm = frame.vm();
                 let frozen = vm.messages().rendered_tools().ok_or_else(|| {
                     error::make_internal_error(
@@ -554,11 +554,15 @@ impl Scheduler {
                     )
                 })?;
                 let tool_set = chain.ctx.tool_set();
+                let mut rogue = None;
                 let events = || {
                     calls
-                        .iter()
+                        .by_ref()
                         .map(|call| {
                             let tool = frozen.binding(call.name()).map(|(binding, _)| binding.id());
+                            if tool.is_none() && rogue.is_none() {
+                                rogue = Some(call);
+                            }
                             let vendor = tool.and_then(|id| tool_set.vendor_for(id));
                             ToolCallEvent::new(
                                 call.id(),
@@ -577,9 +581,10 @@ impl Scheduler {
                     completion.model(),
                     events,
                 );
-                if let Some(rogue) = calls
-                    .iter()
-                    .find(|call| frozen.binding(call.name()).is_none())
+                // A closed sink skips the builder. Check any calls it did
+                // not consume so reporting never decides authorization.
+                if let Some(rogue) =
+                    rogue.or_else(|| calls.find(|call| frozen.binding(call.name()).is_none()))
                 {
                     reporting
                         .emitter

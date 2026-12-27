@@ -186,6 +186,40 @@ fn a_batch_names_the_tool_behind_each_wire_name_an_adhoc_one_included() {
 }
 
 #[test]
+fn a_rejected_batch_reports_every_call_and_names_the_first_unknown_tool() {
+    let scripted = ScriptedChat::new(vec![calls(&[
+        ("c1", "echo", r#"{"value":"a"}"#),
+        ("c2", "missing_one", "{}"),
+        ("c3", "missing_two", "{}"),
+        ("c4", "echo", r#"{"value":"b"}"#),
+    ])]);
+    let source = one_section(
+        "tools.offer('tools/echo')
+         messages:user('several calls')
+         local ok, err = pcall(models.loop)
+         assert(not ok)
+         return err.name",
+    );
+    let trace = loop_scenario(source)
+        .offer("echo", echo_tool())
+        .chat(&scripted)
+        .run();
+    assert_eq!(trace.text(), "missing_one");
+    let events = trace.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::AssistantToolCalls { calls, .. }
+            if calls.iter().map(|call| call.name.as_str())
+                .eq(["echo", "missing_one", "missing_two", "echo"])
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::ToolResult { .. }))
+    );
+}
+
+#[test]
 fn an_out_of_scope_tool_name_fails_the_round_with_out_of_scope_tool() {
     // Readable at the call site as the `make_out_of_scope_tool_error` kind with the
     // loop's exact message, and typed when it escapes the section.

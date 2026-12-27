@@ -37,10 +37,11 @@ def specialize(folder: Path) -> str:
             .filter(|call| call.executor == ToolExecutor::Client)
     }""")
     check(exchange, "for call in self.iter_pending_calls() {")
-    # Keep the proof attached to the consumers. The chat dispatch site
-    # still needs a full batch and is deliberately outside these guards.
+    # BatchReport checks the lazy event builder and first unknown call.
     runtime = root / "crates-engine/runvil-runtime/src"
     chat = (runtime / "execute/scheduler/chat.rs").read_text(encoding="utf-8")
+    check(chat, """let mut calls = completion.iter_pending_calls().peekable();
+        if calls.peek().is_some() {""")
     check(chat, """if !text.is_empty() || completion.metrics().is_some()
         || completion.iter_pending_calls().next().is_none() {""")
     check(chat, """if completion.iter_pending_calls().next().is_none() {

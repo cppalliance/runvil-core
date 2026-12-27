@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [chat_arm.rs](../crates-engine/runvil-runtime/src/execute/tests/chat_arm.rs) | Rejects a mixed batch with two unknown names. The event reports all four calls in order and the error identifies the first unresolved name. |
 | [cancel-tests.rs](../crates-engine/runvil-engine-types/src/cancel-tests.rs) | Releases 100,000 nested handles on a small stack. Checks that the shared ancestor loses one reference and a sibling can still observe root cancellation. |
 | [debug_and_counts.rs](../crates-engine/runvil-runtime/src/execute/tests/debug_and_counts.rs) | Exercises live script calls, dynamic offers, freezing and subsequent model and script calls against the same counter map. |
 | [parallel_tool_calls.rs](../crates-engine/runvil-runtime/src/execute/tests/parallel_tool_calls.rs) | Steps a batch through a failure arriving before the first call returns. Checks that it waits for that call and commits no partial messages. |
@@ -197,7 +198,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [error.rs](../crates-engine/runvil-runtime/src/error.rs) | Builds error 706 with the per-task limit in its facts. |
 | [debug_and_counts-infer-rounds.rs](../crates-engine/runvil-runtime/src/execute/tests/debug_and_counts-infer-rounds.rs) | Checks debug capture and output events for explicit empty and nonempty reasoning blocks. |
 | [chat-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chat-tests.rs) | Checks replay input parity over every prefix of an offer list with repeated shared tools. |
-| [chat.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) | Borrows shared tools for replay and checks for a pending client call without materializing the list. Handles refused stamps before issuing outside work. Transfers assembled reasoning to the thinking event and defers debug metadata and tool-call event construction until emission. |
+| [chat.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) | Borrows shared tools for replay. Chat reports and validates pending client calls in one pass without storing a second list. Handles refused stamps before issuing outside work. Transfers assembled reasoning to the thinking event and defers debug metadata and tool-call event construction until emission. |
 | [provenance.rs](../crates-engine/runvil-runtime/src/execute/tests/provenance.rs) | Wires the exhaustion suite into the existing provenance tests. |
 | [provenance-exhaustion.rs](../crates-engine/runvil-runtime/src/execute/tests/provenance-exhaustion.rs) | Exercises the last usable key, store-view error precedence, a refused effect and delivery, unread text, outstanding withdrawals, a child log and failure instead of success. |
 | [effect_loop.rs](../crates-harness/harness-runner/src/effect_loop.rs) | Commits prior events without inventing an input record when a delivery lacks a stamp. |
@@ -264,6 +265,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [BatchReport.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chat/BatchReport.lean) | **Composition with a checked model.** Emission and refusal agree on the first unresolved client tool. The event retains the full ordered batch and visits each client binding once. Without emission, validation stops at the first unknown tool. |
+| [extract_batch_report.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chat/extract_batch_report.py) | **Adapter.** Checks the compiled iterator, builder, fallback and reviewed operands in accept_chat. Assumes frozen lookup and fused iteration. Counts binding lookups, excluding vendor and error detail work. |
 | [CountSeeds.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/CountSeeds.lean) | **Source-checked model.** Live visits seed both sets. Frozen visits short-circuit known tools, stage at most one ID reference per row and reach installation only after all required lookups succeed. After successful freezing the cache prevents further reads. Existing counts survive seeding. |
 | [extract_count_seeds.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/extract_count_seeds.py) | **Adapter.** Pins the runtime methods and checks Charon operations, reference copies and vector and iterator transfers. Checks the Lua callees by source. Assumes successful set acquisition and normal map and formatting behavior. Excludes installation failure, VM effects and allocation inside offer expansion. |
 | [BatchOrder.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/BatchOrder.lean) | **Composition.** Delivering every issued callback in any permutation reaches the same scheduler state and the same ordered result, even when dispatch ended in an error. Assumes the chain stays parked without cancellation and each callback supplies its own converted answer. |

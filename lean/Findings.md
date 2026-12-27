@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — Chat staged all call references and resolved each tool twice
+
+[Chat acceptance](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) collected a temporary vector, built the event and resolved the same names again. It now remembers the first unknown call during reporting and checks remaining calls if a refused stamp skips reporting. [BatchReport](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chat/BatchReport.lean) relates both paths to the ordered client calls.
+
+A release probe on 4,096 known client calls measured 8,192 binding queries falling to 4,096 and 11 allocator requests for 65,504 bytes falling to zero. This isolates iteration and a counted name predicate, excluding event construction, binding internals and the final reply.
+
 ## Fixed — Releasing a deep cancellation chain aborted the process
 
 [CancelHandle](../crates-engine/runvil-engine-types/src/cancel.rs) allows arbitrary nesting. A release build on Linux created and polled a 100,000-link chain on a 256 KiB thread stack, then aborted with stack overflow on dropping the leaf. The same program passed after making cleanup iterative.
