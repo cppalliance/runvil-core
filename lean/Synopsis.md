@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
 | [detail.rs](../crates-engine/runvil-vfs/src/detail.rs) | Captures a reply epoch and joins that snapshot into an owner without importing later work. |
 | [var.rs](../crates-engine/runvil-lua/src/var.rs) | Guards variable writes, preserves dense list indexes and mirrors accepted mutations into stored values. |
 | [windows.rs](../crates-engine/runvil-vfs/src/real/windows.rs) | Maps Windows paths and file types. Replacement now uses the shared host rename without removing an existing destination first. |
@@ -227,6 +228,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [SpawnOrder.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnOrder.lean) | **Composition.** New spawns append increasing arena IDs. Removal, abort and teardown preserve order. Binary membership agrees with the old full scan in every modeled history. |
+| [extract_spawn_order.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_spawn_order.py) | **Adapter.** Checks the production enqueue route through chain creation and dispatch. Assumes the standard sorted-search contract and successful allocation. |
 | [ResumeDelay.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/ResumeDelay.lean) | **Composition.** A resumption behind r others misses at most r initially eligible passes across all ancestors. Includes FIFO service after successful admission under continued turns. |
 | [extract_resume_delay.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_resume_delay.py) | **Adapter.** Checks Charon planner and queue data flow. Assumes legal occupancy, no overtaking, continued eligible passes and empty ready queue on application. No wall-clock bound. |
 | [Absolute.lean](Runvil/crates-engine/runvil-runtime/src/section_path/Absolute.lean) | **Composition.** On valid absolute titles without parent steps, successful resolution is equivalent to a complete chain. Counts ancestor indices copied on each prefix, at most ten for six titles. |
@@ -386,7 +389,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [Counters.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Counters.lean) | **Source-checked model.** Earlier parents keep counter accesses in range and distinct. Initial counts and every accepted increment fit under stated machine bounds. Recomputing usage gives the same decisions. Invalid admitted metadata exposes no partial plan. |
 | [SpawnQueue.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnQueue.lean) | **Mixed.** Enqueue preserves earlier records. The modeled plan selects each valid queue index at most once. Taking sections and removing indices in reverse leaves precisely the unselected records in order. |
-| [extract_spawn_queue.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_spawn_queue.py) | **Adapter.** Extracts enqueue and membership. Checks the source of the planner and slot counters for changes. The model assumes successful task checks and standard sort and move semantics. |
+| [extract_spawn_queue.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_spawn_queue.py) | **Adapter.** Extracts enqueue, the index key and sorted binary membership. Checks the source of the planner and slot counters for changes. The model assumes successful task checks and standard sort and move semantics. |
 | [Parents.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Parents.lean) | **Mixed.** For earlier parents, ancestry terminates and counts each ancestor once. Nested calls share their task’s slot, and the modeled planner blocks their wake under any full ancestor. |
 | [extract_parents.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_parents.py) | **Adapter.** Extracts chain kind, limit, call parent and enclosing chain. Checks the Rust loop and iterator bodies against the traversal model. Assumes valid arena lookups and task ownership. |
 | [Wake.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Wake.lean) | **Extracted.** Failed deliveries leave scheduling unchanged. Success appends to exactly one queue according to the current slot owner and holding. |

@@ -12,12 +12,10 @@ ARGS = (f"--start-from {S}::admission::Admission::enqueue_spawn"
         f" --opaque {S}::admission::SpawnRecord")
 
 STATE = "execute.scheduler.admission.Admission"
-PRED = STATE + ".is_queued.closure.Insts.CoreOpsFunctionFnMutTupleShared1PairChainIndexSpawnRecordBool"
-ANY = """core.iter.traits.iterator.Iterator.any.default
-      (alloc.collections.vec_deque.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT
-      (execute.scheduler.chain.ChainIndex ×
-      execute.scheduler.admission.SpawnRecord))
-      """ + PRED
+INDEX = "execute.scheduler.chain.ChainIndex"
+PRED = STATE + ".is_queued.closure.Insts.CoreOpsFunctionFnMutTupleShared1PairChainIndexSpawnRecordUsize"
+SEARCH = ("alloc.collections.vec_deque.VecDeque.binary_search_by_key\n"
+          f"      {PRED}\n      core.Usize.Insts.CoreCmpOrd")
 
 
 def check_planner():
@@ -42,20 +40,24 @@ def specialize(folder: Path) -> str:
     parts = []
     for old, name in (
         ("def " + STATE + ".enqueue_spawn", "State.enqueue_spawn"),
+        ("def " + INDEX + ".index", "chainKey"),
         ("def\n  " + PRED + ".call_mut", "queuedId"),
-        ("def " + STATE + ".is_queued", "State.is_queued"),
+        ("def " + STATE + ".is_queued", "State.is_queued (search : Search)"),
     ):
         _, rest = text.split(old + "\n")
         parts.append("def " + name + "\n" + rest.split("\n\n")[0])
     body = "\n\n".join(parts)
     for old, new in {
-        ANY: "anyId queuedId",
-        "execute.scheduler.chain.ChainIndex.Insts.CoreCmpPartialEqChainIndex.eq": "eqId",
-        STATE + ".is_queued.closure": "UInt32",
-        "execute.scheduler.chain.ChainIndex": "UInt32",
+        SEARCH: "binarySearch search queuedId",
+        "core.result.Result.is_ok r": "ok r.isOk",
+        "UScalar.cast .Usize self": "self.toNat",
+        "Std.Usize": "Nat",
+        "(c : " + STATE + ".is_queued.closure)": "(_c : Unit)",
+        STATE + ".is_queued.closure": "Unit",
+        INDEX + ".index": "chainKey",
+        INDEX: "UInt32",
         "execute.scheduler.admission.SpawnRecord": "SpawnRecord",
         "alloc.collections.vec_deque.VecDeque.push_back": "appendOne",
-        "alloc.collections.vec_deque.VecDeque.iter": "ok",
         STATE: "State",
     }.items():
         if old not in body:

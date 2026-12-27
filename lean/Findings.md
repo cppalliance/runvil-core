@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — repeated linear scans of the waiting spawn queue
+
+[Admission](../crates-engine/runvil-runtime/src/execute/scheduler/admission.rs) searched every queued spawn for each missing holder. [SpawnOrder](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnOrder.lean) checks the sortedness needed for binary search without an auxiliary index. In an isolated release probe, 10,000 absent queries against 10,000 queued IDs took 47.2 ms before and 0.225 ms afterward. This measures membership alone.
+
 ## Fixed — failed Windows rename changed an empty destination
 
 [The Windows backend](../crates-engine/runvil-vfs/src/real/windows.rs) removed the destination before renaming and attempted to recreate it on failure. With the source locked, the original modification time was lost. [RealAccess](../crates-engine/runvil-vfs/src/real.rs) now requests [one host rename](Runvil/crates-engine/runvil-vfs/src/real/RealRename.lean). Windows regression tests check unchanged metadata on refusal and replacement after unlocking. Host filesystem guarantees remain external.

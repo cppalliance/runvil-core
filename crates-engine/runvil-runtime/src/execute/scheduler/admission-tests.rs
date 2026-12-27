@@ -139,6 +139,35 @@ fn one_pass_counts_each_admission_against_the_next() {
 }
 
 #[test]
+fn spawn_membership_survives_priority_removal_abort_and_append() {
+    let mut tree = Tree::new();
+    let mut admission = Admission::default();
+    let root = tree.root(1);
+    let parent = spawn(&mut admission, &mut tree, root);
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(parent)]);
+    admission.park(parent, &tree.view(), true);
+
+    let first = spawn(&mut admission, &mut tree, root);
+    let gap = tree.call(root);
+    let deeper = spawn(&mut admission, &mut tree, parent);
+    let last = spawn(&mut admission, &mut tree, root);
+    assert!(admission.is_queued(deeper));
+    assert!(!admission.is_queued(gap));
+    assert_eq!(plan(&mut admission, &tree), [Admitted::Started(deeper)]);
+    assert!(admission.is_queued(first));
+    assert!(!admission.is_queued(deeper));
+    assert!(admission.is_queued(last));
+
+    admission.drop_aborted(first);
+    let appended = spawn(&mut admission, &mut tree, root);
+    assert!(!admission.is_queued(first));
+    assert!(admission.is_queued(last));
+    assert!(admission.is_queued(appended));
+    admission.clear();
+    assert!(!admission.is_queued(appended));
+}
+
+#[test]
 fn a_task_holds_a_slot_at_its_owner_and_every_ancestor() {
     let mut tree = Tree::new();
     let mut admission = Admission::default();

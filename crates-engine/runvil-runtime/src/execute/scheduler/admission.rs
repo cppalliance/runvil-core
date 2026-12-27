@@ -116,7 +116,11 @@ impl Admission {
 
     /// Whether `id` is a spawn waiting for its first admission.
     pub(super) fn is_queued(&self, id: ChainIndex) -> bool {
-        self.spawned.iter().any(|(queued, _)| *queued == id)
+        // Fresh chains have increasing arena indices. Admission and abort
+        // only remove entries and preserve the order of the survivors.
+        self.spawned
+            .binary_search_by_key(&id.index(), |(queued, _)| queued.index())
+            .is_ok()
     }
 
     /// Plans one admission pass over every queued chain that can take a
