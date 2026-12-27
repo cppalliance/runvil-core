@@ -1,4 +1,4 @@
-"""Recover descriptor policies and check their common grouping loop in Charon LLBC."""
+"""Check rendering, validation and layout membership calls against Charon LLBC."""
 import json
 from pathlib import Path
 
@@ -14,7 +14,9 @@ ARGS = (f"--start-from {SCOPE}merge_tool_sets --opaque runvil_runtime"
         f" --include {SCOPE}SectionOffers --include {SCOPE}set_mut --include {SETS}"
         f" --include {LUA}OfferMode --include {LUA}OfferedTool"
         f" --include {SCOPE}group_packs --include {SCOPE}validation_packs"
-        f" --start-from {SCOPE}offered_packs")
+        f" --start-from {SCOPE}offered_packs"
+        f" --start-from {SCOPE}lay_out --include {SCOPE}lay_out"
+        f" --include {SCOPE}checked_set_mut --include {SCOPE}Laid")
 CLONE = "runvil_types::tool::definition::descriptor::clone"
 
 
@@ -38,13 +40,35 @@ def specialize(folder: Path) -> str:
         return f
 
     for owner, fields in [(SCOPE + "SectionOffers", ["static_tools", "dynamic_tools", "packs"]),
-                          (SETS, ["pack", "static_set", "dynamic_set"])]:
+                          (SETS, ["pack", "static_set", "dynamic_set"]),
+                          (SCOPE + "Laid", ["binding", "adhoc"])]:
         t, = [t for t in types if t and path(t) == owner]
         check([x["name"] for x in t["kind"]["Struct"]], fields)
 
+    # The two loops share enum discriminants and bool constants in LLBC.
+    literals = {}
+
+    def collect(node):
+        if isinstance(node, dict):
+            p = node.get("Value")
+            if isinstance(p, list) and len(p) == 2 and isinstance(p[1], list) and p[1]:
+                value = p[1][0]
+                if isinstance(value, dict) and value.keys() & {"Bool", "Discriminant", "FnDef"}:
+                    literals[p[0]] = value
+            for child in node.values():
+                collect(child)
+        elif isinstance(node, list):
+            for child in node:
+                collect(child)
+
+    collect(data)
+
+    def literal(k):
+        return literals[k["Value"][0] if "Value" in k else k["Deduplicated"]]
+
     closures = {}
     for f in functions:
-        if f and path(f) == SCOPE + "group_packs::call_mut":
+        if f and path(f) in (SCOPE + "group_packs::call_mut", SCOPE + "lay_out::call_mut"):
             ty = f["signature"]["inputs"][0]["Value"][1]["Ref"][1]["Value"][1]["Adt"]
             closures[ty["id"]] = f
 
@@ -64,7 +88,10 @@ def specialize(folder: Path) -> str:
 
         def operand(op):
             if "Const" in op:
-                fn = op["Const"]["Value"][1][0]["FnDef"]["kind"]["Fun"]
+                value = literal(op["Const"])
+                if "Bool" in value:
+                    return str(value["Bool"]).lower()
+                fn = value["FnDef"]["kind"]["Fun"]
                 return path(functions[fn])
             return read(op["Move"] if "Move" in op else op["Copy"][0])
 
@@ -82,7 +109,11 @@ def specialize(folder: Path) -> str:
                     return types[ty["id"]]["kind"]["Enum"][variant]["name"]
                 if ty["id"] in closures:
                     tag = "predicate" if args else "initial"
+                    if path(f) == SCOPE + "lay_out":
+                        tag = "mapper" if operand(args[0]) == "catalog" else "lookup"
                     callbacks[tag] = closures[ty["id"]]
+                elif ty["builtin"] is None and path(types[ty["id"]]) == SCOPE + "Laid":
+                    tag = "Laid"
                 else:
                     check(ty["builtin"], "Tuple")
             else:
@@ -118,12 +149,12 @@ def specialize(folder: Path) -> str:
                     steps.append("match " + read(d["scrutinee"]["Discriminant"]))
                     arms = {}
                     for v, j in d["branches"]:
-                        ty, i = v["Value"][1][0]["Discriminant"]
+                        ty, i = literal(v)["Discriminant"]
                         arms[j] = types[ty["id"]]["kind"]["Enum"][i]["name"]
                     if d["fallback"] is not None:
                         arms[d["fallback"]] = "_"
                     for j, arm in enumerate(switch["branches"]):
-                        if path(f) != SCOPE + "set_mut" or arms[j] == inputs[1]:
+                        if path(f) not in (SCOPE + "set_mut", SCOPE + "checked_set_mut") or arms[j] == inputs[1]:
                             steps.append(arms[j])
                             block(arm)
                     steps.append("end")
@@ -153,16 +184,56 @@ def specialize(folder: Path) -> str:
         "set_mut($11.0,$6.0.0)", "deref($8.0.1)", "call(descriptor,($13))", "push($12,$14)",
         "_", "end", "Continue", "end", "Continue", "end", "return $4"])
     check(calls[-4:], [SCOPE + "set_mut", "alloc::rcs::arc::deref", "call", "alloc::vec::push"])
-    check(trace(callbacks["initial"], "env", "args")[0],
-          ["clone(args.0)", "new()", "new()", "new($1,$2,$3)", "return $4"])
-    check(trace(callbacks["predicate"], "env", "args")[0],
-          ["pack(env.0)", "eq(args.0.0,$1)", "return $2"])
+    initial, start = trace(callbacks["initial"], "env", "args")
+    check(initial, ["clone(args.0)", "new()", "new()", "new($1,$2,$3)", "return $4"])
+    ids = "runvil_types::tool::definition::ids::"
+    check(start[0], ids + "clone")
+    layout, calls = trace(find("lay_out"), "offers", "set", "rendered", "catalog")
+    check(layout, [
+        "len(offers)", "with_capacity($1)", "into_iter(offers)", "loop", "next($3)",
+        "match $4", "None", "Break", "Some", "end", "match $4.0", "Catalog",
+        "iter_mut(rendered)", "find($5,lookup($4.0.0))", "match $6", "Some",
+        "checked_set_mut($6.0,set)", "take($7)", "into_iter($8)", "map($9,mapper(catalog))",
+        "extend($2,$10)", "_", "end", "Adhoc", "clone($4.0.0)", "push($2,Laid($12,true))",
+        "end", "Continue", "end", "return $2"])
+    check(calls[6:8], [SCOPE + "checked_set_mut", "core::mem::take"])
+    check(trace(callbacks["mapper"], "env", "args")[0],
+          ["bind(args.0.0,args.0.1,env.0)", "return Laid($1,false)"])
+    for key in ("predicate", "lookup"):
+        check(trace(callbacks[key], "env", "args"),
+              (["contains(args.0.0,env.0)", "return $1"], [ids + "contains"]))
     for slot, mode in enumerate(("Static", "Dynamic"), 1):
-        check(trace(find("set_mut"), "slot", mode)[0],
-              ["match " + mode, mode, "end", f"return slot.{slot}"])
+        for accessor in ("set_mut", "checked_set_mut"):
+            check(trace(find(accessor), "slot", mode)[0],
+                  ["match " + mode, mode, "end", f"return slot.{slot}"])
 
     policies = {CLONE: "clone", "core::convert::identity": "borrow"}
-    definitions = []
+    definitions = [f"""def initialCopies : Nat := {start.count(ids + "clone")}
+
+def findPack (head : String) (tail : List String) : List String → Membership.Report (Option Nat)
+  | [] => ⟨none, 0, 0⟩
+  | candidate :: rest =>
+    let test := Membership.contains candidate (head :: tail)
+    if test.value then ⟨some 0, test.copies, test.bytes⟩
+    else
+      let next := findPack head tail rest
+      ⟨next.value.map (· + 1), test.copies + next.copies, test.bytes + next.bytes⟩
+
+def visit (packs : List String) (mode : Mode) (policy : Policy) : Offer α → Option (Push α)
+  | .adhoc => none
+  | .catalog head tail info =>
+    (findPack head tail packs).value.map fun i => ⟨i, mode, info, policy⟩
+
+def group_packs (policy : Policy) (offers : Offers α) :=
+  offers.staticTools.filterMap (visit offers.packs .Static policy) ++
+  offers.dynamicTools.filterMap (visit offers.packs .Dynamic policy)
+
+def drain (packs : List String) (blocks : Blocks α) (mode : Mode) (head : String)
+    (tail : List String) : List α × Blocks α :=
+  match (findPack head tail packs).value with
+  | none => ([], blocks)
+  | some i => (blocks i mode, fun j m => if j = i ∧ m = mode then [] else blocks j m)
+"""]
     for name in ("offered_packs", "validation_packs"):
         steps, calls = trace(find(name), "offers")
         check(calls, [SCOPE + "group_packs"])

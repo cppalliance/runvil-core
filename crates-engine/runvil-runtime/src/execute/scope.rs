@@ -77,7 +77,7 @@ impl SectionOffers {
         let mut packs: Vec<PackId> = Vec::new();
         for tool in static_tools.iter().chain(dynamic_tools) {
             if let OfferedTool::Catalog(id, _) = tool
-                && !packs.contains(&id.pack())
+                && !packs.iter().any(|pack| pack.contains(id))
             {
                 packs.push(id.pack());
             }
@@ -120,7 +120,7 @@ fn group_packs<'a, T>(
             let OfferedTool::Catalog(id, info) = tool else {
                 continue;
             };
-            if let Some(slot) = packs.iter_mut().find(|held| held.pack == id.pack()) {
+            if let Some(slot) = packs.iter_mut().find(|held| held.pack.contains(id)) {
                 set_mut(slot, set).push(descriptor(info));
             }
         }
@@ -424,8 +424,7 @@ fn lay_out(
                 adhoc: true,
             }),
             OfferedTool::Catalog(id, _) => {
-                let pack = id.pack();
-                if let Some(answer) = rendered.iter_mut().find(|answer| answer.pack == pack) {
+                if let Some(answer) = rendered.iter_mut().find(|answer| answer.pack.contains(id)) {
                     let block = std::mem::take(checked_set_mut(answer, set));
                     laid.extend(block.into_iter().map(|(id, tool)| Laid {
                         binding: bind(id, tool, catalog),

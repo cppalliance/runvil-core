@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — Pack scans copied names for comparisons
+
+[Offer expansion](../crates-engine/runvil-lua/src/vm.rs), [count seeding](../crates-engine/runvil-lua/src/tools.rs) and [render grouping and layout](../crates-engine/runvil-runtime/src/execute/scope.rs) constructed temporary Pack IDs. [Membership](Runvil/crates/runvil-types/src/tool/definition/ids/Membership.lean) proves borrowed comparison equivalent. [CatalogPacks](Runvil/crates-engine/runvil-lua/src/vm/CatalogPacks.lean) and [Grouping](Runvil/crates-engine/runvil-runtime/src/execute/scope/Grouping.lean) separate output ownership from probes.
+
+A release allocator probe over 4,096 tools cycling through 128 eight-byte Pack names counted 524,288 allocations (4,194,304 bytes) for full scans and 264,192 (2,113,536 bytes) for first-match scans. Borrowing reduced both to zero with identical match counts and position sums. These figures isolate comparisons and exclude setup and output storage.
+
 ## Fixed - canonical paths were built twice
 
 [Canonicalization](../crates-engine/runvil-vfs/src/path.rs) collected borrowed segments and staged a string even when the virtual path already had its final spelling. [Path](Runvil/crates-engine/runvil-vfs/src/Path.lean) proves direct Arc construction agrees with normalization, including refusal paths. An isolated Windows release probe of a canonical 4 KiB path went from 11 allocations requesting 40,913 bytes to one requesting 4,112. Old and new results agreed on all 390,625 eight-character paths over slash, backslash, dot, ASCII and a multibyte name character.

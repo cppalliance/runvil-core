@@ -31,7 +31,7 @@ use crate::hardening::{CancelHook, harden, install_cancel_hook, set_global_funct
 use crate::messages::{MessageList, install_messages};
 use crate::models::{SELECTION_POISONED, install_models};
 use crate::models_loop::LoopGeneration;
-use crate::packs::is_adhoc;
+use crate::packs::{ADHOC_ID, is_adhoc};
 use crate::program::{LuaProgram, ran_off_marker};
 use crate::prose::ProseState;
 use crate::protocol::{Answer, Request, Retained, YieldParse, render_envelope};
@@ -852,7 +852,7 @@ impl SectionVm {
         for (target, _) in offers.iter() {
             match target {
                 OfferTarget::Tool(id) => {
-                    if is_adhoc(&id.pack()) {
+                    if ADHOC_ID.contains(id) {
                         if !self.adhoc_tools.contains_id(id)? {
                             return Err(error::make_internal_error(format!(
                                 "offered tool {id} names no tool"
@@ -864,9 +864,8 @@ impl SectionVm {
                                 "offered tool {id} names no tool"
                             )));
                         }
-                        let pack = id.pack();
-                        if !packs.contains(&pack) {
-                            packs.push(pack);
+                        if !packs.iter().any(|pack| pack.contains(id)) {
+                            packs.push(id.pack());
                         }
                     }
                 }
@@ -879,7 +878,7 @@ impl SectionVm {
                         .catalog()
                         .tools()
                         .iter()
-                        .any(|(id, _)| id.pack() == *pack)
+                        .any(|(id, _)| pack.contains(id))
                         && !packs.contains(pack)
                     {
                         packs.push(pack.clone());
@@ -901,7 +900,7 @@ impl SectionVm {
         for (target, _) in held {
             match target {
                 OfferTarget::Tool(id) => {
-                    let tool = if is_adhoc(&id.pack()) {
+                    let tool = if ADHOC_ID.contains(id) {
                         self.adhoc_tools.by_id(id)?.map(OfferedTool::Adhoc)
                     } else {
                         self.tool_set
@@ -927,7 +926,7 @@ impl SectionVm {
                         .catalog()
                         .tools()
                         .iter()
-                        .filter(|(id, _)| id.pack() == *pack)
+                        .filter(|(id, _)| pack.contains(id))
                         .collect();
                     entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
                     tools.extend(

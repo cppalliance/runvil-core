@@ -12,6 +12,35 @@ fn pack(id: &str) -> PackId {
 }
 
 #[test]
+fn grouping_and_layout_distinguish_pack_prefixes_in_both_sets() {
+    let tools = catalog(["kit/read", "kitten/read", "kitten/list", "kit/list"].map(info));
+    let offers = SectionOffers::static_first(
+        &[listed("kit/read"), listed("kitten/read")],
+        &[listed("kitten/list"), listed("kit/list")],
+    );
+    let asked = offered_packs(&offers);
+    assert_eq!(
+        asked,
+        [
+            sets("kit", vec![info("kit/read")], vec![info("kit/list")]),
+            sets(
+                "kitten",
+                vec![info("kitten/read")],
+                vec![info("kitten/list")]
+            ),
+        ]
+    );
+    let frozen = merge_tool_sets(&offers, asked, &tools).expect("both Packs validate");
+    let mut expected = vec!["kit_read=kit/read", "kitten_read=kitten/read"];
+    expected.extend(DISCOVERY);
+    assert_eq!(sited(&frozen.static_set), expected);
+    assert_eq!(
+        sited(&frozen.dynamic_set),
+        ["kitten_list=kitten/list", "kit_list=kit/list"]
+    );
+}
+
+#[test]
 fn validation_borrows_the_offered_schemas_in_both_sets() {
     let offers = SectionOffers::static_first(
         &[listed("web/read"), adhoc("local")],

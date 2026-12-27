@@ -38,7 +38,8 @@ use crate::json::to_json;
 use crate::messages::MessageList;
 use crate::order::{FirstRefusal, listed};
 use crate::packs::{
-    ADHOC_PACK, LuaPackHandle, install_pack_list, install_pack_objects, is_adhoc, pack_object,
+    ADHOC_ID, ADHOC_PACK, LuaPackHandle, install_pack_list, install_pack_objects, is_adhoc,
+    pack_object,
 };
 use crate::proxy::{
     add_frozen_guard, key_text, quoted, read_only_walk, registry_object, view_data,
@@ -567,7 +568,7 @@ fn install_offer(
                         }
                         OfferTarget::Pack(pack) => {
                             for (id, _) in offering.set.catalog().tools() {
-                                if id.pack() == *pack {
+                                if pack.contains(id) {
                                     counts
                                         .ensure(&id.to_string())
                                         .map_err(mlua::Error::external)?;
@@ -639,7 +640,7 @@ impl Offering {
             Value::UserData(object) => {
                 if let Ok(tool) = object.borrow::<LuaToolHandle>() {
                     let id = tool.id();
-                    if is_adhoc(&id.pack()) {
+                    if ADHOC_ID.contains(id) {
                         if self
                             .adhoc
                             .by_id(id)
@@ -667,7 +668,7 @@ impl Offering {
     fn named(&self, lua: &Lua, verb: &str, name: &str) -> mlua::Result<OfferTarget> {
         if name.contains('/') {
             let known = match ToolId::parse(name) {
-                Ok(id) if is_adhoc(&id.pack()) => self
+                Ok(id) if ADHOC_ID.contains(&id) => self
                     .adhoc
                     .by_id(&id)
                     .map_err(mlua::Error::external)?

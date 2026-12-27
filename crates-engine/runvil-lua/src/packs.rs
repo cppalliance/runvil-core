@@ -34,10 +34,12 @@ pub(crate) const ADHOC_PACK: &str = "adhoc";
 /// The registry key of the VM's Pack-object table, keyed by name.
 const PACK_OBJECTS_REGISTRY: &str = "runvil.packs.objects";
 
+/// Shared for Pack equality and borrowed tool membership checks.
+pub(crate) static ADHOC_ID: LazyLock<PackId> =
+    LazyLock::new(|| PackId::parse(ADHOC_PACK).unwrap_or_else(|_| unreachable!()));
+
 /// Whether `pack` is the adhoc Pack.
 pub(crate) fn is_adhoc(pack: &PackId) -> bool {
-    static ADHOC_ID: LazyLock<PackId> =
-        LazyLock::new(|| PackId::parse(ADHOC_PACK).unwrap_or_else(|_| unreachable!()));
     pack == &*ADHOC_ID
 }
 

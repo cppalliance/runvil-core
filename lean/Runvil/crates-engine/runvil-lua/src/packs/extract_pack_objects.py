@@ -38,7 +38,7 @@ def specialize(folder: Path) -> str:
     ]:
         parts += re.findall(regex, (src / f"{filename}.rs").read_text("utf8"), re.M | re.S)
     digest = hashlib.sha256(" ".join(" ".join(parts).split()).encode()).hexdigest()
-    if len(parts) != 11 or digest != "a88ba51151ee7527e5b1d475e5aa60c2a13dfe1937a4c86e6a8c3ce7b7ac94d6":
+    if len(parts) != 11 or digest != "29598740f404049d16eef9e6575ccd55dad837a43437c5ad5a7fcd9dc68788b4":
         raise ValueError("review Pack registry operands, filters, captures and diagnostics")
 
     data = json.loads((folder / "runvil_lua.llbc").read_text("utf8"))
@@ -112,7 +112,7 @@ def specialize(folder: Path) -> str:
                 paths.setdefault(key, []).append(seq)
 
     fingerprint = json.dumps(sorted((k, sorted(v)) for k, v in paths.items())).encode()
-    if hashlib.sha256(fingerprint).hexdigest() != "6c5dfcb367981ad9b245db4293a2817b5c81852865dc4aeb31446005721902f9":
+    if hashlib.sha256(fingerprint).hexdigest() != "f9a1fcf8e5e1c49788454348f3c2c33d67d295b35ba1eb5dce77d9b3b8270f19":
         raise ValueError("review Pack installation, getter, array and named-offer control paths")
 
     # The filter and named refusal each branch on one RosterEntry case.

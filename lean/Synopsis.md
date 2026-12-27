@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [tests-render.rs](../crates-engine/runvil-lua/src/tools/tests-render.rs) | Checks exact Pack count seeding, nested tool expansion and first offer order across modes and overlapping names. |
 | [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Recognizes rooted canonical names before building segments. Regression tests cover Unicode, parents, aliases, empty names and root escape. |
 | [protocol.rs](../crates-engine/runvil-lua/src/protocol.rs) | Renders the three task delivery fields inline before adding the request flag. |
 | [answer.rs](../crates-engine/runvil-lua/src/protocol/tests/answer.rs) | Checks task and member flags and the identity of the retained error table. |
@@ -20,7 +21,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Moves serialized bytes into the handle cache. Tests exact-size pointer reuse, bytes, equality and invalidation after release. |
 | [scope_handle-tests.rs](../crates-engine/runvil-vfs/src/handle/scope_handle-tests.rs) | Closes the scope during a backend acquisition, then verifies the returned child's operations are refused. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Snapshots shared adhoc descriptors and releases the registry before sorting. |
-| [packs.rs](../crates-engine/runvil-lua/src/packs.rs) | Resolves the current adhoc tools using one key buffer and a fresh Lua array. |
+| [packs.rs](../crates-engine/runvil-lua/src/packs.rs) | Shares the adhoc Pack ID and resolves current tools using one key buffer and a fresh Lua array. |
 | [packs-tests.rs](../crates-engine/runvil-lua/src/packs-tests.rs) | Checks live additions, canonical order, the longest alias, array independence and stable userdata. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Defers string diagnostics until retained and skips regex compilation after a failed speculative check. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Counts deferred Display calls and checks Unicode length failure, pattern reporting and combinator acceptance. |
@@ -69,7 +70,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
 | [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks a locked source preserves the empty destination on Windows, a shortened path cannot recreate a missing mount or its parent, and temporary file creation leaves the target absent even for a predicted process and counter name. |
 | [stdlib.rs](../crates-engine/runvil-lua/src/stdlib.rs) | Loads stock Lua definitions before caching replacements. Only replacement chunks strip debug information. |
-| [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
+| [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Seeds offers via borrowed membership, reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
 | [tests-stats.rs](../crates-engine/runvil-lua/src/tools/tests-stats.rs) | Exercises Pack order independent of tool order, seeded zeros, visibility and live updates. |
 | [program.rs](../crates-engine/runvil-lua/src/program.rs) | Selects a fresh wrapper identifier, checks both parse passes and translates chunk lines by subtracting one before addition. Compile and runtime tests exercise the last representable line. |
 | [block.rs](../crates-engine/runvil-markdown/src/block.rs) | Reads source, line and kind and assigns sliced content to all block variants. |
@@ -130,8 +131,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [subst-tests.rs](../crates-engine/runvil-runtime/src/subst-tests.rs) | Checks replacement spelling, seeded null and unchanged buffer contents on refusal. |
 | [frontmatter.rs](../crates-engine/runvil-markdown/src/parse/frontmatter.rs) | Charges decoded nodes and bytes and checks container nesting. |
 | [semantics.rs](../crates-engine/runvil-vfs/src/handle/tests/semantics.rs) | Checks the spelling and backing buffers of relative and absolute glob results. |
-| [scope.rs](../crates-engine/runvil-runtime/src/execute/scope.rs) | Groups catalog offers by Pack and set for render requests and validation. |
-| [scope-tests-render.rs](../crates-engine/runvil-runtime/src/execute/scope-tests-render.rs) | Checks descriptor identity during validation and owned request contents. |
+| [scope.rs](../crates-engine/runvil-runtime/src/execute/scope.rs) | Groups catalog offers by Pack and set for render requests and validation. Compares borrowed Pack names in grouping and layout. |
+| [scope-tests-render.rs](../crates-engine/runvil-runtime/src/execute/scope-tests-render.rs) | Checks descriptor identity, request contents and layout for overlapping Pack names. |
 | [lib.rs](../crates-engine/runvil-engine/src/lib.rs) | Publishes the caller contract for effects, withdrawals and completion. Re-exports the run types from the runtime. |
 | [exchange.rs](../crates/runvil-types/src/inference/exchange.rs) | Provides both the existing vector and a borrowed client-call iterator. Result exchange uses the iterator. |
 | [message.rs](../crates/runvil-types/src/message.rs) | Projects tool calls from message blocks in order, ignoring other block kinds. |
@@ -143,7 +144,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [Cargo.toml](../crates-engine/runvil-lua/Cargo.toml) | Enables Serde’s rc feature for borrowed serialization of shared records. |
 | [messages.rs](../crates-engine/runvil-lua/src/messages.rs) | Feeds the existing shared record vector to replay serialization. |
 | [messages-tests.rs](../crates-engine/runvil-lua/src/messages-tests.rs) | Checks parity with borrowed records including a repeated shared entry. |
-| [vm.rs](../crates-engine/runvil-lua/src/vm.rs) | Installs the first cancellation handle in the shared hook, injects values, resumes a suspended thread and tears down a VM. Proofs track setup and cleanup calls, excluding Lua internals and panics. |
+| [vm.rs](../crates-engine/runvil-lua/src/vm.rs) | Collects catalog Packs in offer order and expands matching tools. Installs the first cancellation handle in the shared hook, injects values, resumes a suspended thread and tears down a VM. Proofs track setup and cleanup calls, excluding Lua internals and panics. |
 | [params.rs](../crates-engine/runvil-runtime/src/execute/params.rs) | Documents roster and catalog consistency and collects the caller’s Pack roster once for the run. |
 | [context-tests.rs](../crates-engine/runvil-runtime/src/execute/context-tests.rs) | Checks that even a Pack neither prompt declares retains one roster identity across linked prompts. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Lets the runtime share a Pack roster while preserving the caller’s owned-map constructor and empty lookups. |
@@ -192,7 +193,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. The glob and subtree proofs supply candidate discovery under a fixed clock snapshot. |
 | [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs. Shares prelude code and tests source and ID identity, equality and native attachments. |
-| [ids.rs](../crates/runvil-types/src/tool/definition/ids.rs) | Supplies Pack ID validation, including the byte alphabet and single-segment requirement. |
+| [ids.rs](../crates/runvil-types/src/tool/definition/ids.rs) | Validates Pack names, parses Tool IDs and exposes owned Pack IDs and borrowed membership. |
 | [registry.rs](../crates-engine/runvil-plugin/src/registry.rs) | Registers Packs and reserves their IDs even if setup fails. The proof covers insertion and conflict handling. |
 | [walk_budget.rs](../crates-engine/runvil-lua/src/walk_budget.rs) | Limits node count and bytes during conversion of Lua values. The proof covers the supplied charges. |
 | [data.rs](../crates-engine/runvil-lua/src/data.rs) | Charges records and text. The proof assumes the recorded size and excludes the rest of the Lua traversal. |
@@ -347,8 +348,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_additional_keys.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_additional_keys.py) | **Adapter.** Tracks rule dispatch at both call sites and the helper. Trusts map, iterator, Vec and sorting semantics. Counts logical slots. |
 | [Replacement.lean](Runvil/crates-engine/runvil-runtime/src/subst/Replacement.lean) | **Compiled projection and trace model.** Resolved values append verbatim in order with zero explicit temporary payload bytes. Path null fails before writing. A bare null item emits null. |
 | [extract_replacement.py](Runvil/crates-engine/runvil-runtime/src/subst/extract_replacement.py) | **Adapter.** Checks the prose destination through both resolver exits and pins branch placement. Takes lookup outcomes as input. Excludes lookup and diagnostic costs. |
-| [Grouping.lean](Runvil/crates-engine/runvil-runtime/src/execute/scope/Grouping.lean) | **Compiled projection.** Render requests own one descriptor per matching catalog offer. Validation borrows the same ordered groups, including repeats, with zero descriptor clones. |
-| [extract_grouping.py](Runvil/crates-engine/runvil-runtime/src/execute/scope/extract_grouping.py) | **Adapter.** Tracks the grouping loop and both wrappers through merge. Trusts Pack identity, Vec, Arc and descriptor clone semantics. Excludes Pack ID allocations and subsequent checks. |
+| [Grouping.lean](Runvil/crates-engine/runvil-runtime/src/execute/scope/Grouping.lean) | **Compiled projection.** Render requests own one descriptor per matching catalog offer. Validation borrows the same ordered groups, including repeats, with zero descriptor clones. Grouping owns one name per slot. Lookup takes the first exact match without copying names and layout drains only that slot and set. |
+| [extract_grouping.py](Runvil/crates-engine/runvil-runtime/src/execute/scope/extract_grouping.py) | **Adapter.** Tracks the grouping loop and both wrappers through merge. Trusts Pack identity, Vec, Arc and descriptor clone semantics. Checks borrowed membership in grouping and layout. Assumes normal iterator and binding behavior. |
 | [Roster.lean](Runvil/crates-engine/runvil-runtime/src/execute/context/Roster.lean) | **Compiled projection.** The main and linked prompts check the caller’s map and each take one reference to the same allocation. An absent roster acquires no references and stays distinct from a supplied empty one. |
 | [extract_roster.py](Runvil/crates-engine/runvil-runtime/src/execute/context/extract_roster.py) | **Adapter.** Checks the collection, validation borrow and storage of the optional Arc across RunParams, PromptState and ToolSet. Trusts Arc identity and collection semantics. |
 | [Requirements.lean](Runvil/crates-engine/runvil-runtime/src/execute/context/Requirements.lean) | **Model with extracted inputs.** Startup acceptance combines versions, argument parsing, Pack availability, reserved IDs and role fallback including playback. The maximum context request summarizes all prompts for a role. Under matching inputs an accepted run has no catalog tools or registry object for an unavailable Pack. |
@@ -514,6 +515,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [CatalogPacks.lean](Runvil/crates-engine/runvil-lua/src/vm/CatalogPacks.lean) | **Source-checked model.** Seeding and expansion select exact first segments. Across modes the first qualifying offer wins and the output owns one copy per returned Pack. Covers validated prefixes, excluding sorting, tool clones and callback effects. |
+| [extract_catalog_packs.py](Runvil/crates-engine/runvil-lua/src/vm/extract_catalog_packs.py) | **Adapter.** Checks the compiled ID operations and source of both VM scans, offer registration and target resolution. Uses Membership for comparison and copy costs. |
 | [NonEmpty.lean](Runvil/crates-engine/runvil-lua/src/protocol/NonEmpty.lean) | **Composition.** Empty arrays fail. The first invalid content part rejects the record with no published prefix. Successful wrapping and owned iteration move the original vector. Accounts for payload copies at record admission and standalone projection. |
 | [extract_nonempty.py](Runvil/crates-engine/runvil-lua/src/protocol/extract_nonempty.py) | **Adapter.** Checks Charon vector flow, validation and iteration. Assumes successful storage, representable positions and ordered Result collection. Excludes Lua decoding, diagnostics and capacity growth. |
 | [TaskStatus.lean](Runvil/crates-engine/runvil-lua/src/protocol/TaskStatus.lean) | **Compiled projection.** Pending and status task sequences share the same one-based order and array marker, even when empty. Running, failed and abandoned reports remain distinguishable. Assumes injective task names and faithful Lua output. |
@@ -828,6 +831,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Membership.lean](Runvil/crates/runvil-types/src/tool/definition/ids/Membership.lean) | **Compiled projection.** Every accepted ID has at least two validated segments. Borrowed Pack membership gives the owned comparison result without requesting a copy of the first segment. |
+| [extract_membership.py](Runvil/crates/runvil-types/src/tool/definition/ids/extract_membership.py) | **Adapter.** Interprets Charon operands for lookup and ownership, checks parser control, minimum length and representations. Assumes split, validation and Box payload semantics. Excludes error ordering. |
 | [Metrics.lean](Runvil/crates/runvil-types/src/inference/Metrics.lean) | **Compiled projection.** Checks field routing and absence policies for all five inference metric records, including missing legacy draft counters. Assumes finite floats, normal Serde behavior and successful nested round trips. |
 | [extract_inference_metrics.py](Runvil/crates/runvil-types/src/inference/extract_inference_metrics.py) | **Adapter.** Checks 25 fields across 344 presence masks in serializer and reverse order, duplicate keys and missing-field policies. Reuses the event codec interpreters. |
 | [Exchange.lean](Runvil/crates/runvil-types/src/inference/Exchange.lean) | **Mixed.** The borrowed iterator yields exactly the previous client-call sequence. An existence check stops at the first client block or exhausts the output once. |

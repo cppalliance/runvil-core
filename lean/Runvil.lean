@@ -279,6 +279,8 @@ import Runvil.«crates-engine».«runvil-vfs».src.lib.ModePolicy
 import Runvil.«crates-engine».«runvil-lua».src.protocol.DeliveryEnvelope
 import Runvil.«crates-engine».«runvil-lua».src.protocol.TaskStatus
 import Runvil.«crates-engine».«runvil-lua».src.protocol.NonEmpty
+import Runvil.crates.«runvil-types».src.tool.definition.ids.Membership
+import Runvil.«crates-engine».«runvil-lua».src.vm.CatalogPacks
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -287,6 +289,11 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Grouping.findPack_exact, ``Grouping.eliminated, ``Grouping.first_slot,
+      ``Grouping.drain_once, ``Grouping.lookup_no_copies, ``Grouping.group_ownership,
+      ``CatalogPacks.exact_members, ``CatalogPacks.first_offers,
+      ``Membership.borrowed, ``Membership.owned, ``Membership.equivalent,
+      ``Membership.acceptance, ``Membership.accepted, ``Membership.parsed_membership,
       ``Vfs.Path.idempotent,
       ``NonEmpty.ownership, ``NonEmpty.extended, ``NonEmpty.element, ``NonEmpty.empty,
       ``NonEmpty.accepted, ``NonEmpty.first_failure, ``NonEmpty.copies,

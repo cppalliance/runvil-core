@@ -3,7 +3,31 @@
 //! deduped by id only, the dynamic offers beside them, and the catalog
 //! Packs those tools come from, in the order a render asks them.
 
-use crate::test_vm::{dynamic, lua_over, offer_set, scoped};
+use crate::test_vm::{catalog_set, dynamic, lua_over, offer_set, scoped, tool_at};
+
+#[test]
+fn pack_offers_count_and_expand_only_exact_first_segments() {
+    let vm = lua_over(catalog_set(
+        ["a/z", "a-b/x", "a/group/x", "adhoc-extra/y"].map(tool_at),
+    ));
+    vm.install_tool_call_counts(&[]).expect("counts install");
+    vm.exec(
+        "tools.offer_dynamic('a')\n\
+         assert(tools.stats.packs.a == 0)\n\
+         for name in pairs(tools.stats.packs) do assert(name == 'a') end\n\
+         tools.offer('adhoc-extra/y')\n\
+         tools.offer_dynamic('a/z')\n\
+         tools.offer(tools.packs.get('a-b').tools[1])",
+    );
+    assert_eq!(dynamic(&vm), ["a/group/x", "a/z"]);
+    let packs: Vec<_> = vm
+        .current_catalog_packs()
+        .expect("offers resolve")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(packs, ["a", "adhoc-extra", "a-b"]);
+}
 
 #[test]
 fn the_static_list_follows_call_order_whichever_comes_first() {
