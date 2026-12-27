@@ -17,7 +17,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
       - name: Cache hax and extraction state
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: |
@@ -34,6 +37,7 @@ jobs:
           lake-package-directory: lean
           build: "true"
           test: "true"
+          use-github-cache: ${{ runner.environment == 'github-hosted' }}
       - name: Replay proofs in a fresh Lean kernel
         working-directory: lean
         run: lake env leanchecker --fresh Runvil
@@ -53,6 +57,8 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Clippy
         env:
@@ -69,6 +75,8 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Test (concurrent via nextest)
         run: cargo nextest run --locked --workspace --all-features
@@ -97,6 +105,8 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Test (Windows)
         run: cargo nextest run --locked --workspace --all-features
@@ -110,6 +120,8 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Docs
         run: cargo doc --workspace --no-deps --all-features
@@ -214,6 +226,8 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Surface closure and listing
         run: cargo xtask api --check
@@ -241,6 +255,8 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Dylint
         run: cargo dylint --all -- --locked --workspace --all-targets --all-features
@@ -271,6 +287,8 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Build the Engine crates at the floor
         run: cargo build --locked -p runvil-engine -p runvil-runtime -p runvil-lua -p runvil-prompt -p runvil-markdown -p runvil-engine-types -p runvil-types -p runvil-vfs -p runvil-prelude -p runvil-plugin -p host-providers
@@ -287,6 +305,8 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ runner.environment == 'github-hosted' }}
 
       - name: Start CheapSeek
         uses: cppalliance/cheapseek@54d18ebefc024fb2bfe86a3556792303829bcd56 # v1.1.0
