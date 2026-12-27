@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [prelude.rs](../crates-engine/runvil-lua/src/prelude.rs) | Runs each declared Pack prelude in a restricted environment and checks names for collisions before injecting its globals. |
 | [iteration.rs](../crates-engine/runvil-lua/src/iteration.rs) | Deterministic `next` compares borrowed keys and retains one live candidate. `pairs` keeps a separately sorted snapshot. |
 | [vfs_op.rs](../crates-engine/runvil-vfs/src/vfs_op.rs) | Defines the file requests and results that cross the access boundary. |
 | [require.rs](../crates-engine/runvil-lua/src/require.rs) | Builds the library tables before publishing an active load and arms the Lua guard before returning. |
@@ -470,6 +471,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Install.lean](Runvil/crates-engine/runvil-lua/src/prelude/Install.lean) | **Checked model.** Declared Pack activation, native-before-Lua order, fatal native errors, visible names, preflight collision refusal and publication prefix on failure. |
+| [extract_prelude_install.py](Runvil/crates-engine/runvil-lua/src/prelude/extract_prelude_install.py) | **Adapter.** Checks Charon branches, discovery and both name lists. Assumes successful environment setup, valid openers, sorted distinct names, faithful callbacks and owner registration. Excludes nested sealing and rollback. |
 | [Next.lean](Runvil/crates-engine/runvil-lua/src/iteration/Next.lean) | **Source-checked model.** A live scan yields the least eligible entry independent of hash order. A fixed table takes one call per entry and a final stop. Borrowing removes repeated key buffers. |
 | [extract_next_key.py](Runvil/crates-engine/runvil-lua/src/iteration/extract_next_key.py) | **Adapter.** Pins Charon scan and comparator calls and checks the identity callback. Assumes successful reads, supported keys and unique ranks faithful to the normalized walk order. Excludes mlua storage and error paths. |
 | [Load.lean](Runvil/crates-engine/runvil-lua/src/require/Load.lean) | **Projection.** For each resolved cache miss, all three tables and every function, template and line transfer precede the depth increment. Refusal preserves the caller’s active stack. Closing a begun entry restores its enclosing depth, retains only success and reports one outcome. |
