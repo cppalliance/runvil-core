@@ -27,7 +27,7 @@ def run_hax(out: Path, crate: Path, charon_args: str) -> Path:
     return out / package.title().replace("-", "") / "Extraction"
 
 
-def run_charon(out: Path, crate: Path, charon_args: str) -> Path:
+def run_charon(out: Path, crate: Path, charon_args: str, *, aeneas: bool = True) -> Path:
     """Use hax's pinned Charon directly when Aeneas cannot translate the body."""
     folder = out / "llbc"
     folder.mkdir()
@@ -37,7 +37,7 @@ def run_charon(out: Path, crate: Path, charon_args: str) -> Path:
         raise FileNotFoundError(f"missing {binary}, run cargo hax tools install with hax 0.5.1")
     dest = folder / (crate.name.replace("-", "_") + ".llbc")
     subprocess.run([
-        binary, "cargo", "--preset=aeneas", "--dest-file", dest,
+        binary, "cargo", *(["--preset=aeneas"] if aeneas else []), "--dest-file", dest,
         "--rustc-arg=--cfg=hax_compilation", "--rustc-arg=--cfg=hax_backend_lean",
         *shlex.split(charon_args), "--", "--locked", "-Zhost-config",
         "-Ztarget-applies-to-host", "--config",
@@ -78,8 +78,13 @@ def main():
         module = adapter.with_name(spec["MODULE"])
         print(f"Extracting {module.relative_to(mirror)}", flush=True)
         with tempfile.TemporaryDirectory() as tmp:
-            extract = run_charon if spec.get("CHARON_ONLY") else run_hax
-            folder = extract(Path(tmp), crate, spec["ARGS"])
+            if spec.get("CHARON_ONLY"):
+                # The Aeneas transform can fail on dynamic FnMut vtables.
+                # A direct LLBC adapter can use Charon's type-checked defaults.
+                folder = run_charon(Path(tmp), crate, spec["ARGS"],
+                                    aeneas=not spec.get("CHARON_DEFAULTS"))
+            else:
+                folder = run_hax(Path(tmp), crate, spec["ARGS"])
             result = spec["specialize"](folder)
         if "BEGIN" in spec:
             before, rest = module.read_text(encoding="utf-8").split(spec["BEGIN"])

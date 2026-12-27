@@ -101,6 +101,37 @@ fn small() -> ModelDescriptor {
 }
 
 #[test]
+fn recorded_details_keep_the_original_payload_and_replay_skips_live_work() {
+    use runvil_engine_types::emitter::Emitter;
+    use runvil_engine_types::model_checks::ModelChecks;
+
+    let history = Arc::new(Decisions::default());
+    let emitter = Arc::new(Emitter::root(Default::default(), false));
+    let checks = ModelChecks::new(history.clone(), emitter.clone(), false);
+    let content = "recorded detail".repeat(2048);
+    let original = content.as_ptr();
+    let details = Value::Array(vec![Value::String(content)]);
+    let result = checks.decide("check", None, || Ok(details), || Ok(7_u32));
+    assert_eq!(result.unwrap(), 7);
+    let replay = {
+        let records = history.recorded.lock().unwrap();
+        let saved = &records[0].input["details"];
+        assert_eq!(saved[0].as_str().unwrap().as_ptr(), original);
+        saved.clone()
+    };
+    let checks = ModelChecks::new(history.playback(1), emitter, true);
+    let answer: u32 = checks
+        .decide(
+            "check",
+            None,
+            || Ok(replay),
+            || panic!("unexpected live check"),
+        )
+        .unwrap();
+    assert_eq!(answer, 7);
+}
+
+#[test]
 fn anonymous_fanout_handles_retain_choices_and_requirements_until_rebound() {
     let source = PromptSource::new()
         .front("models: { fast: { thinking: true, min_context: 8192 } }")

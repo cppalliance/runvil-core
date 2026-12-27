@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — deep copies while recording model decisions
+
+[Recording](../crates-engine/runvil-engine-types/src/model_checks.rs)
+reserialized the already owned requested options and details into a new
+JSON tree. The [test](../crates-engine/runvil-runtime/src/execute/tests/model_decisions.rs)
+caught a different pointer for nested text. [Lean](Runvil/crates-engine/runvil-engine-types/src/model_checks/Decision.lean)
+checks direct moves, bypass without history and invalid-outcome reporting.
+The recorder owns its own replay policy.
+
 ## Fixed — copying seed text before checking it
 
 [The seed decoder](../crates-engine/runvil-engine-types/src/seed.rs)

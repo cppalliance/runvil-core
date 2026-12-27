@@ -8,7 +8,7 @@ use std::sync::Arc;
 use runvil_types::{Error, ErrorCode, ModelBinding, ModelDecisions, ModelRole};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 use crate::emitter::Emitter;
@@ -80,14 +80,20 @@ impl ModelChecks {
                 .map(ModelRole::as_str)
                 .find(|role| *role == binding.alias())
         });
-        let input = json!({
-            "operation": operation,
-            "role": role,
-            "requested": checked(serde_json::to_value(binding.map(ModelBinding::invocation)))?,
-            "required_thinking": binding.and_then(ModelBinding::required_thinking),
-            "minimum_context": binding.and_then(ModelBinding::minimum_context),
-            "details": details()?,
-        });
+        // Move both owned JSON trees directly into the recording.
+        let requested = checked(serde_json::to_value(binding.map(ModelBinding::invocation)))?;
+        let thinking = binding.and_then(ModelBinding::required_thinking);
+        let minimum = binding
+            .and_then(ModelBinding::minimum_context)
+            .map(|n| n.get());
+        let input = Value::Object(Map::from_iter([
+            ("operation".into(), operation.into()),
+            ("role".into(), role.into()),
+            ("requested".into(), requested),
+            ("required_thinking".into(), thinking.into()),
+            ("minimum_context".into(), minimum.into()),
+            ("details".into(), details()?),
+        ]));
         let outcome = history.decide(
             &emitter.task().to_string(),
             emitter.next_seq(),

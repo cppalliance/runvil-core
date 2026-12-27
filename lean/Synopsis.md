@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [model_checks.rs](../crates-engine/runvil-engine-types/src/model_checks.rs) | Constructs the task-local decision record from logical options and owned request details. |
+| [model_decisions.rs](../crates-engine/runvil-runtime/src/execute/tests/model_decisions.rs) | Checks recording and replay, including buffer ownership and bypass of live work on replay. |
 | [seed.rs](../crates-engine/runvil-engine-types/src/seed.rs) | Parses borrowed seed text or UTF-8 bytes. Tests malformed input, byte offsets and wire compatibility. |
 | [Cargo.toml](../crates-engine/runvil-prompt/Cargo.toml) | Uses the workspace’s ordered set to validate larger enum declarations. |
 | [Cargo.toml](../Cargo.toml) | Declares the already locked indexmap dependency for direct workspace use. |
@@ -128,6 +130,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Decision.lean](Runvil/crates-engine/runvil-engine-types/src/model_checks/Decision.lean) | **Compiled projection.** Unrecorded calls use live work directly. Recorded requests submit the original JSON payloads once. Only a corrupt recorded result calls the invalid-outcome hook. Replay is independent of live results when the recorder returns a fixed outcome. |
+| [extract_decision.py](Runvil/crates-engine/runvil-engine-types/src/model_checks/extract_decision.py) | **Adapter.** Uses type-checked Charon defaults to retain dynamic callbacks. Checks the input map moves. Assumes recorder, Serde, details and callback results. Excludes recorder internals and role projection. |
 | [Wire.lean](Runvil/crates-engine/runvil-engine-types/src/seed/Wire.lean) | **Compiled projection.** Exactly 64 lowercase hex digits are accepted. Every 32-byte seed round trips. The first invalid scalar takes precedence over the length error. No visitor copy of the input. |
 | [extract_seed_wire.py](Runvil/crates-engine/runvil-engine-types/src/seed/extract_seed_wire.py) | **Adapter.** Checks decoding, display, visitor calls and fixed-width byte assembly. Trusts decoded scalars, UTF-8, lower-hex formatting and Serde dispatch. Excludes derivation, deserializer storage and diagnostic allocation. |
 | [Coordinates.lean](Runvil/crates-engine/runvil-engine-types/src/event/Coordinates.lean) | **Extracted.** Accessors recover section and provenance across 52 variants. The 34 lifecycle constructors preserve both. An ordered subset of granted stamps stays unique. |
@@ -519,7 +523,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [Findings.md](Findings.md) | Lists counter limits, their evidence and what remains unknown about practical impact. |
 | [Runvil.lean](Runvil.lean) | Imports proof modules and checks each listed guarantee’s transitive dependencies against the three allowed Lean axioms. |
 | [Trace.lean](Trace.lean) | Parses the shared operations, executes the handwritten effect model and fails on unexpected IDs, classifications, reports or completion flags. |
-| [extract.py](extract.py) | Finds adapters under the mirrored crate tree, runs hax or its pinned Charon translator against the corresponding Rust crate in a temporary directory and compares or refreshes generated definitions. |
+| [extract.py](extract.py) | Finds adapters under the mirrored crate tree, runs hax or its pinned Charon translator against the corresponding Rust crate in a temporary directory and compares or refreshes generated definitions. Direct adapters can use Charon defaults for dynamic callbacks. |
 | [check-extraction.sh](check-extraction.sh) | Installs the pinned Rust nightly and components, downloads and checks cargo-hax, then invokes the adapter runner on Linux. |
 | [lean-toolchain](lean-toolchain) | Pins Lean 4.36.0. |
 | [lakefile.toml](lakefile.toml) | Builds the `Runvil` library, treats warnings as errors and sets the trace executable as the test driver. |
