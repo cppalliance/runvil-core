@@ -22,11 +22,15 @@ GENERIC = (f"{{T0 : Type _}} ({BUILD} : core.ops.function.FnOnce T0 Unit "
 # Check the complete builder and its handoff. Changes require a review even
 # when the user regenerates the emitted definitions with --write.
 COLLECT = """
+    let mut rogue = None;
     let events = || {
         calls
-            .iter()
+            .by_ref()
             .map(|call| {
                 let tool = frozen.binding(call.name()).map(|(binding, _)| binding.id());
+                if tool.is_none() && rogue.is_none() {
+                    rogue = Some(call);
+                }
                 let vendor = tool.and_then(|id| tool_set.vendor_for(id));
                 ToolCallEvent::new(
                     call.id(),

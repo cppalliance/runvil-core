@@ -5,13 +5,13 @@ import Runvil.«crates-engine».«runvil-engine-types».src.Emitter
     reviewed Rust caller's map/collect and emit handoff. Assume record
     runs the event builder once under the lock on a granted key. A refusal
     skips it. The separate terminal failure on exhaustion is outside
-    this projection, as is subsequent validation of unknown tool names.
+    this projection. BatchReport covers the first unresolved tool name.
 
     Arguments are opaque JSON values identified by tokens. The trace
     records each cloned object (including its identity), string byte
     lengths, tool-id segments and logical batch construction. It excludes
-    calls collected by pending_calls before this report, binding and
-    roster lookup internals, allocator behavior, keys and vector growth.
+    pending-call iteration, binding and roster lookup internals, allocator
+    behavior, keys and vector growth.
     Assume standard clone and move behavior, successful allocation,
     ordered iteration and a terminating, non-reentrant builder. -/
 namespace Runvil.Emitter.ToolCalls
