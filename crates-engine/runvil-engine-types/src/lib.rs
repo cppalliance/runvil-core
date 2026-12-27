@@ -53,5 +53,6 @@ pub mod packs;
 pub mod seed;
 #[cfg(test)]
 mod test_support;
+mod text;
 pub mod tools;
 pub mod untrusted;

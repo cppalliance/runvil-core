@@ -346,6 +346,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``ReplayKey.decode_space, ``ReplayKey.padded_path,
       ``DispatchReply.no_wait_cost, ``DispatchReply.owner_waits_cost,
       ``WaitForChain.inaccessible,
       ``KeyText.specification, ``KeyText.exact, ``KeyText.bound, ``KeyText.valid,

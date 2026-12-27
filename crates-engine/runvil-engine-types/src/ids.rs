@@ -122,8 +122,7 @@ impl Serialize for ChainId {
 
 impl<'de> Deserialize<'de> for ChainId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
+        deserializer.deserialize_str(crate::text::TextVisitor(str::parse::<ChainId>))
     }
 }
 
@@ -255,6 +254,9 @@ mod tests {
     //! Tests for `ChainId`, `TaskId`, and `Provenance` rendering, parsing, and
     //! ordering, and the phrase each `AbandonReason` renders.
 
+    use serde::Deserialize;
+    use serde::de::{self, Visitor, value};
+
     use super::{AbandonReason, ChainId, Provenance, TaskId};
     use crate::test_support::assert_wire;
 
@@ -309,6 +311,45 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// Reject an owned string request even though the input is available as a slice.
+    struct BorrowedPath<'a>(&'a str);
+
+    impl<'de> de::Deserializer<'de> for BorrowedPath<'de> {
+        type Error = value::Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_borrowed_str(self.0)
+        }
+
+        fn deserialize_string<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+            Err(de::Error::custom("unnecessary owned task path"))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str bytes byte_buf
+            option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum
+            identifier ignored_any
+        }
+    }
+
+    #[test]
+    fn task_paths_parse_directly_from_borrowed_text() {
+        let text = format!("0.{}42", "0".repeat(4096));
+        let task = TaskId::deserialize(BorrowedPath(&text)).expect("a borrowed path parses");
+        assert_eq!(task, TaskId::from(ChainId::root().child(42)));
+    }
+
+    #[test]
+    fn chain_paths_accept_utf8_bytes_and_escaped_json() {
+        let bytes = value::BorrowedBytesDeserializer::<value::Error>::new(b"0.42");
+        let chain = ChainId::deserialize(bytes).expect("a UTF-8 path parses");
+        assert_eq!(chain, ChainId::root().child(42));
+        let bad = value::BorrowedBytesDeserializer::<value::Error>::new(b"0.\xff");
+        assert!(ChainId::deserialize(bad).is_err());
+        let escaped: ChainId = serde_json::from_str(r#""0\u002e42""#).expect("escaped dot");
+        assert_eq!(escaped, chain);
     }
 
     #[test]

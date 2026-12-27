@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — ID decoding allocated a temporary copy of the path text
+
+[ChainId](../crates-engine/runvil-engine-types/src/ids.rs) requested an owned string from Serde before parsing. A deserializer refusing that request reproduced the failure. A release probe decoding a valid million-zero JSON path requested 1,000,016 bytes before the change and 16 afterward. [ReplayKey](Runvil/crates-engine/runvil-engine-types/src/ids/ReplayKey.lean) checks the slice handoff, one word per component and arbitrary zero padding. Scratch space inside Serde and error text are separate.
+
 ## Fixed — replies copied the task path before checking for a waiter
 
 [Reply dispatch](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) cloned the entire ID even on rejection or an unclaimed reply. Delivery cloned it again. The [probe](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/reply_copies.py) caught 64 copied words with no waiter. All 32 cases now pass. [DispatchReply](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/DispatchReply.lean) proves zero words for a missed wait and one path for delivery under the stated slot and clock assumptions.

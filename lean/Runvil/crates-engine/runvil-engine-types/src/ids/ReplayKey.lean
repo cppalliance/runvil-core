@@ -52,7 +52,7 @@ def read : Map → Option Key
   | _ => none
 
 def encodePathClones : Nat := 0
-def decodeOwnedTexts : Nat := 1
+def decodeOwnedTexts : Nat := 0
 -- END generated
 
 private theorem decimal_spec (k n : Nat) (fits : n < 10^(k+1)) :
@@ -213,12 +213,87 @@ theorem reencode (m : Map) (key : Key) (h : read m = some key) :
     exact (parsed_depth _ _ ok).2
 
 /-- The successful serializer borrows a path and a sequence number.
-    Decoding requests one owned String from Serde, which may reuse input
-    storage. Count explicit path vector clones and text requests only. -/
+    The decoder requests a slice and checks byte input as UTF-8. Excludes
+    deserializer scratch space, malformed input diagnostics and vector capacity. -/
 theorem handoff (key : Key) (h : key.1 ≠ []) :
     write key = [("task", .text (render key.1)), ("seq", .number key.2)] ∧
-    encodePathClones = 0 ∧ decodeOwnedTexts = 1 ∧
+    encodePathClones = 0 ∧ decodeOwnedTexts = 0 ∧
     (render key.1).length + 1 ≤ 11 * key.1.length := by
   exact ⟨rfl, rfl, rfl, (path_size key.1 h).2⟩
+
+
+private theorem input_size (parts : List Bytes) (ok : ∀ p ∈ parts, Valid p) :
+    2 * parts.length ≤ ([46].intercalate parts).length + 1 := by
+  induction parts with
+  | nil => simp
+  | cons p rest ih =>
+    have pos := List.length_pos_iff.mpr (ok p (by simp)).1
+    cases rest with
+    | nil => simp; omega
+    | cons q qs =>
+      specialize ih (fun b hb => ok b (by simp [hb]))
+      simp only [List.intercalate_cons_cons, List.length_append, List.length_cons,
+        List.length_nil] at ih ⊢
+      omega
+
+/-- Every two further bytes can add at most one retained path word.
+    Neither a long decimal component nor a deep path needs an owned text request. -/
+theorem decode_space (bs : Bytes) (task : TaskId) (h : parse bs = some task) :
+    decodeOwnedTexts = 0 ∧ task.length = (bs.splitOn 46).length ∧
+    2 * task.length ≤ bs.length + 1 := by
+  have depth := (parsed_depth _ _ h).1
+  refine ⟨rfl, depth, ?_⟩
+  have valid : ∀ p ∈ bs.splitOn 46, Valid p := by
+    intro p hp
+    apply Classical.byContradiction
+    intro bad
+    have rejected := (malformed bs).mpr (.inr ⟨p, hp, bad⟩)
+    simp [h] at rejected
+  have bound := input_size _ valid
+  rw [List.intercalate_splitOn] at bound
+  exact depth.symm ▸ bound
+
+private theorem zero_prefix (bs : Bytes) (ne : bs ≠ []) (n : Nat) :
+    component (List.replicate n 48 ++ bs) = component bs := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [List.replicate_succ, List.cons_append, ← ih]
+    generalize he : List.replicate n 48 ++ bs = rest
+    have nonempty : rest ≠ [] := by simp [← he, ne]
+    simp [component, nonempty, number]
+    rfl
+
+/-- Arbitrary padding of each component preserves the replay key and
+    cannot grow the retained path. -/
+theorem padded_path (fields : List (Nat × UInt32)) (ne : fields ≠ []) :
+    let task := fields.map Prod.snd
+    let parts := fields.map fun (n, x) => List.replicate n 48 ++ digits x
+    let bs := [46].intercalate parts
+    parse bs = some task ∧ decodeOwnedTexts = 0 ∧ (bs.splitOn 46).length = task.length := by
+  let f := fun (n, x) => List.replicate n 48 ++ digits x
+  have noDot : ∀ p ∈ fields.map f, 46 ∉ p := by
+    intro p hp
+    obtain ⟨⟨n, x⟩, _, rfl⟩ := List.mem_map.mp hp
+    simp [f, List.mem_replicate]
+    intro bad
+    have := (digits_spec x).1.2.1 _ bad
+    omega
+  have split := List.splitOn_intercalate 46 noDot (by simp [ne])
+  have nz : [46].intercalate (fields.map f) ≠ [] := by
+    cases fields with
+    | nil => contradiction
+    | cons pair xs =>
+      obtain ⟨n, x⟩ := pair
+      have hd := (digits_spec x).1.1
+      cases xs <;> simp [f, hd]
+  have same : component ∘ f = (component ∘ digits) ∘ Prod.snd := by
+    funext x
+    exact zero_prefix _ (digits_spec x.2).1.1 _
+  change parse ([46].intercalate (fields.map f)) = some (fields.map Prod.snd) ∧ _
+  refine ⟨?_, rfl, by rw [split, List.length_map, List.length_map]⟩
+  rw [parse, List.isEmpty_eq_false_iff.mpr nz, split, List.mapM_map, same, ← List.mapM_map, ← List.mapM_map]
+  exact map_digits _
+
 
 end Runvil.ReplayKey

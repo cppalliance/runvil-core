@@ -58,31 +58,11 @@ impl Serialize for RunSeed {
     }
 }
 
-/// Accept transient, borrowed and owned input without requesting a copy.
-struct SeedVisitor;
-
-impl serde::de::Visitor<'_> for SeedVisitor {
-    type Value = RunSeed;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a string")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<RunSeed, E> {
-        parse_hex(text).map(RunSeed).map_err(E::custom)
-    }
-
-    fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<RunSeed, E> {
-        match std::str::from_utf8(bytes) {
-            Ok(text) => self.visit_str(text),
-            Err(_) => Err(E::invalid_value(serde::de::Unexpected::Bytes(bytes), &self)),
-        }
-    }
-}
-
 impl<'de> Deserialize<'de> for RunSeed {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_str(SeedVisitor)
+        deserializer.deserialize_str(crate::text::TextVisitor(|text: &str| {
+            parse_hex(text).map(RunSeed)
+        }))
     }
 }
 
