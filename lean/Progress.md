@@ -4,8 +4,8 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine façade and runtime | Run, effect history, finite handoff, task cleanup, sharing, prose, ad-hoc dispatch and schema checks | Full driver progress, schema traversal and diagnostic costs |
-| Engine types | Stamps, unlock order, effect handoff, cancellation polls and wakes, task paths, catalog, origins, shared preludes and event coordinates | Remaining event builders and live key registration |
+| Engine façade and runtime | Run, effect history, finite handoff, admission, effect IDs, cleanup, sharing, prose, ad-hoc dispatch and schema checks | Full driver progress, schema traversal and diagnostic costs |
+| Engine types | Stamps, unlock order, effect handoff, cancellation polls and wakes, task paths, catalog, origins, shared preludes and event coordinates and builder fidelity | Seed text and model decisions |
 | Prompt and Markdown | Pack lists, links, defaults, argument traversal, nulls, scalars, schema checks and name reuse, sibling uniqueness, line mapping, saturation, YAML budgets, source partitioning and tree assembly, fences, label costs, title retention, enum parsing, duplicate costs and formatting | Section resolution and output lowering |
 | Lua and Plugin | VM setup, compaction, replay records, usage anchors, coroutines, walk budgets, dispatch ownership, offers, alias lookup and model attachment, descriptor sharing and registration costs | Protocol and remaining copy costs |
 | VFS | Byte ranges, permissions, conflicts, clone cost, parent containment, removal, scope end, observer ordering, view copy costs, mount routing, glob grammar, matcher, memory results and real glob transitions, subtree overlap, session reuse and release | Claim retention, real traversal and backend operations |

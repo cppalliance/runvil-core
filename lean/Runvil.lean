@@ -154,6 +154,9 @@ import Runvil.«crates-engine».«runvil-engine-types».src.event.Coordinates
 import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Overlap
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Equality
 import Runvil.«crates-engine».«runvil-prompt».src.args.Choices
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.EventBuilders
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Admit
+import Runvil.«crates-engine».«runvil-runtime».src.execute.Registration
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -162,6 +165,14 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Registration.startup, ``Registration.Registered.internal, ``Registration.ordered,
+      ``Registration.unique, ``Registration.fresh, ``Registration.register,
+      ``Registration.request_file, ``Registration.answer, ``Registration.pending_keys,
+      ``Registration.done_complete,
+      ``Admit.exact_prefix, ``Admit.success, ``Admit.deferred, ``Admit.drain_continues,
+      ``EventBuilders.builder_coordinates, ``EventBuilders.all_keys,
+      ``EventBuilders.disjoint_stamps, ``EventBuilders.publication_bound,
+      ``EventBuilders.reports_unique,
       ``Choices.work_bound,
       ``Choices.no_clones, ``Choices.consume, ``Choices.first_failure,
       ``Choices.acceptance,
