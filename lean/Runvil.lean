@@ -349,6 +349,7 @@ import Runvil.«crates-engine».«runvil-engine-types».src.event.TaskExit
 import Runvil.«crates-engine».«runvil-markdown».src.selector.AtLines
 import Runvil.«crates-engine».«runvil-lua».src.json.JsonPublication
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Growth
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Reservations
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -357,6 +358,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Reservations.child_full, ``Reservations.entry_full, ``Reservations.child,
+      ``Reservations.entry,
       ``Admission.Growth.invariant, ``Admission.Growth.members,
       ``Admission.Growth.complete, ``Admission.Growth.cancellation,
       ``Admission.Growth.counter_access,
