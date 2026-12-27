@@ -24,6 +24,7 @@ local yield, var_snapshot, helpers, new_array = ...
 local raise, fail, engine_type = helpers.raise, helpers.fail, helpers.engine_type
 local pairs, format = pairs, string.format
 local find, gsub = string.find, string.gsub
+local remove = table.remove
 -- Captured here, so that a global of these names that a block replaces
 -- runs none of the author's code inside a function of this chunk.
 local ipairs, select, tostring, type = ipairs, select, tostring, type
@@ -246,11 +247,14 @@ local function tasks_join(set, opts)
         results[index] = { task = id, ok = ok, result = result }
       end
     end
-    local rest = {}
-    for _, id in ipairs(remaining) do
-      if id ~= original[task] then rest[#rest + 1] = id end
+    -- Only the first spelling was queued. Preserve order for the next tie.
+    local delivered = original[task]
+    for position, id in ipairs(remaining) do
+      if id == delivered then
+        remove(remaining, position)
+        break
+      end
     end
-    remaining = rest
   end
   if timer ~= nil and not timed_out then stop_timer(timer) end
   return results, timed_out

@@ -505,6 +505,35 @@ mod tests {
     }
 
     #[test]
+    fn join_reuses_the_wait_list_with_padded_and_duplicate_members() -> mlua::Result<()> {
+        let lua = mlua::Lua::new();
+        let install = lua.load(TASKS_SOURCE).into_function()?;
+        lua.load(
+            r#"
+            local install = ...
+            local rounds = { "0.1,00.2,0.3", "0.1,0.3", "0.3" }
+            local wins = { "0.2", "0.1", "0.3" }
+            local live, round = nil, 0
+            local function exchange(request)
+              assert(request.op == "join_any")
+              round = round + 1
+              live = live or request.tasks
+              assert(table.concat(request.tasks, ",") == rounds[round])
+              assert(rawequal(live, request.tasks), "rebuilt the remaining array")
+              return true, wins[round], true, round
+            end
+            local tasks = install(exchange, nil, {}, function() return {} end)
+            table.remove = function() error("rebound remove") end
+            local results = tasks.join({ "0.1", "00.2", "0.3", "0.2" })
+            assert(round == 3 and #live == 0 and #results == 4)
+            assert(results[1].result == 2 and results[3].result == 3)
+            assert(results[2].result == 1 and results[4].result == 1)
+            "#,
+        )
+        .call::<()>(install)
+    }
+
+    #[test]
     fn fanout_reuses_the_wait_list_without_changing_tie_order() -> mlua::Result<()> {
         let lua = mlua::Lua::new();
         let install = lua.load(FANOUT_SOURCE).into_function()?;

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — tasks.join rebuilt the entire pending array
+
+Every delivered member copied all remaining IDs into another table. [The regression](../crates-engine/runvil-lua/src/coro.rs) detected the change in table identity with padded and duplicate members. [JoinKeys](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinKeys.lean) connects ordered in-place removal to the first raw spelling and all corresponding result slots. This saves one table per completed member. Selection, shifting and result slot scans still take quadratic work in the worst case.
+
 ## Fixed — fanout rebuilt its wait list per delivery
 
 Each of n successful joins constructed a replacement Lua table, copying n(n−1)/2 survivor references in total. [The regression](../crates-engine/runvil-lua/src/coro.rs) failed on the second yield and now checks stable table identity and spawn order. [WaitList](Runvil/crates-engine/runvil-lua/src/coro/WaitList.lean) proves ordered removal. In-place deletion still shifts a suffix, so total work remains quadratic.

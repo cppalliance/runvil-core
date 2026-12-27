@@ -68,7 +68,7 @@ def specialize(folder: Path) -> str:
     checked(chunk, "task_id", "6875ec5fbf41d5e0a08b373574b2576c42a6e3fec2f58253d237543466b068e2")
     checked(chunk, "task_set", "4a429ee9856b92e8c9a2829e9bde8d908c69ff0ea8801ab34b250b509d191278")
     checked(chunk, "join_key", "22d87162c20ad51d15193fc05b7235181b63927045b761015bb19d1057aef4db")
-    checked(chunk, "tasks_join", "d1c1f34ea12023c033aa5f2dcd6534eb72d4df2838f4a253815a37e668a086b4")
+    checked(chunk, "tasks_join", "f52324af848c5a1bdb3cb16f372330859b0f94c1d391fbd4a8a3b3b7bf6f6de4")
     # Interpret the anchored and after-dot patterns as one byte scan per
     # component. Lookup in 'original' keeps the first raw input per key.
     return """def appendDigit (acc : Bytes) (b : Nat) : Bytes :=
@@ -86,7 +86,7 @@ def original (ids : List Bytes) (k : List Bytes) :=
 def prepare (ids : List Bytes) := (ids.map key).eraseDups.map (original ids)
 
 def withdraw (ids pending : List Bytes) (task : List UInt32) :=
-  pending.filter (fun id => id != original ids (delivery task))
+  (WaitList.withdraw pending (original ids (delivery task))).remaining
 
 def padded : Bytes → Bool
   | 48 :: b :: _ => decide (48 ≤ b ∧ b ≤ 57)

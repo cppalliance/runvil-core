@@ -1,4 +1,5 @@
 import Runvil.«crates-engine».«runvil-engine-types».src.ids.ReplayKey
+import Runvil.«crates-engine».«runvil-lua».src.coro.WaitList
 
 /-! Rust parses dot-separated decimal task paths. Delivery returns their
     canonical spelling. The Lua mapping below models the two captured gsub
@@ -24,7 +25,7 @@ def original (ids : List Bytes) (k : List Bytes) :=
 def prepare (ids : List Bytes) := (ids.map key).eraseDups.map (original ids)
 
 def withdraw (ids pending : List Bytes) (task : List UInt32) :=
-  pending.filter (fun id => id != original ids (delivery task))
+  (WaitList.withdraw pending (original ids (delivery task))).remaining
 
 def padded : Bytes → Bool
   | 48 :: b :: _ => decide (48 ≤ b ∧ b ≤ 57)
@@ -200,12 +201,16 @@ theorem once (ids : List Bytes) :
 /-- No alias of a delivered task can be waited on again. Every other
     pending member retains its original spelling. -/
 theorem removed (ids pending : List Bytes) (task : List UInt32) (valid : task ≠ [])
-    (subset : pending ⊆ prepare ids) (live : delivery task ∈ pending.map key) (raw : Bytes) :
+    (ordered : pending.Sublist (prepare ids)) (live : delivery task ∈ pending.map key) (raw : Bytes) :
     raw ∈ withdraw ids pending task ↔ raw ∈ pending ∧ parse raw ≠ some task := by
+  have subset := ordered.subset
+  have first : (prepare ids).Nodup :=
+    List.Pairwise.of_map (R := Ne) (S := Ne) key (fun _ _ ne h => ne (congrArg key h)) (once ids).2.1
+  have unique : pending.Nodup := first.sublist ordered
   obtain ⟨r, hr, eq⟩ := List.mem_map.mp live
   have originalLive := chosen ids (delivery task)
     (List.mem_map.mpr ⟨r, (once ids).2.2 (subset hr), eq⟩)
-  simp only [withdraw, List.mem_filter, bne_iff_ne]
+  simp only [withdraw, WaitList.matches_filter _ _ unique, List.mem_filter, bne_iff_ne]
   refine and_congr_right fun h => not_congr ?_
   rw [← no_wrong_member raw task valid]
   constructor
