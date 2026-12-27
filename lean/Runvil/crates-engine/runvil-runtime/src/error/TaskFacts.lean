@@ -65,8 +65,8 @@ theorem exact (fmt : Format) (tasks : List String) :
   simp [build, loop, start]
 
 /-- Five bytes per ID is an initial estimate, not a limit on ID length.
-    The slice occupies at least twelve bytes per Vec-backed task on the
-    32-bit and 64-bit targets. Hence the capacity estimate fits as well. -/
+    The live ID slice or the backing chain arena holds at least twelve bytes
+    per Vec-backed task on the 32-bit and 64-bit targets. -/
 theorem capacity_safe (n limit : Nat) (space : 12 * n ≤ limit) (width : 256 ≤ limit)
     (fmt : Format) (used : fmt = live ∨ fmt = stalled) :
     fmt.before.utf8ByteSize + fmt.after.utf8ByteSize + n * reservePerTask ≤ limit := by

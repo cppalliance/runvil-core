@@ -797,11 +797,11 @@ impl ChainArena {
 
     /// The tasks with a chain waiting in `tasks.receive()` or `tasks.reply`
     /// for a message that has not arrived, in id order.
-    pub(in crate::execute::scheduler) fn inbox_waiters(&self) -> Vec<TaskId> {
-        let mut tasks: Vec<TaskId> = self
+    pub(in crate::execute::scheduler) fn inbox_waiters(&self) -> Vec<&TaskId> {
+        let mut tasks: Vec<&TaskId> = self
             .iter()
             .filter(|(_, chain)| chain.waits_on_inbox())
-            .map(|(_, chain)| chain.task.clone())
+            .map(|(_, chain)| &chain.task)
             .collect();
         tasks.sort_unstable();
         tasks.dedup();
@@ -1035,7 +1035,7 @@ mod tests {
     use runvil_lua::UsageAnchor;
     use runvil_types::{Message, ModelId, TokenUsage};
 
-    use super::{Chain, ChainArena, ChainIndex, ChainKind, ChatAnchor, Walk};
+    use super::{Chain, ChainArena, ChainIndex, ChainKind, ChatAnchor, Parked, Walk};
     use crate::section_path::{JumpTarget, SectionIndex, SectionPos};
 
     fn usage(prompt: u32, completion: u32) -> TokenUsage {
@@ -1294,6 +1294,29 @@ mod tests {
         );
         assert_eq!(arena.len(), 1);
         assert_eq!(arena[first].lineage, ChainId::root());
+    }
+
+    #[test]
+    fn inbox_waiters_borrow_each_waiting_task_once_in_numeric_order() {
+        let mut arena = ChainArena::new();
+        let mut add = |id, waiting| {
+            let mut c = chain(ChainId::root().child(id), ChainKind::Task);
+            c.parked = Some(Parked::Inbox { waiting });
+            arena.push(c).expect("the arena has room")
+        };
+        let ten = add(10, true);
+        add(1, false);
+        let two = add(2, true);
+        let other_two = add(2, true);
+
+        let tasks = arena.inbox_waiters();
+        assert_eq!(tasks.len(), 2);
+        assert!(
+            [two, other_two]
+                .iter()
+                .any(|i| std::ptr::eq(tasks[0], &arena[*i].task))
+        );
+        assert!(std::ptr::eq(tasks[1], &arena[ten].task));
     }
 
     #[test]

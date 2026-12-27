@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — stalled runs copied all waiting task paths
+
+[ChainArena](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) cloned every waiting chain’s numeric task path before sorting it, even for duplicates. The arena lives through error construction. The list now holds one reference per waiting chain. The regression failed the address check before the fix. [InboxWaiters](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/InboxWaiters.lean) checks the resulting order, membership, bounds and stall branch.
+
 ## Fixed — task diagnostics built a temporary joined string
 
 [The runtime](../crates-engine/runvil-runtime/src/error.rs) joined all IDs before copying that text into the final message and converting the string vector into a JSON array. [TaskFacts](Runvil/crates-engine/runvil-runtime/src/error/TaskFacts.lean) checks the shared output order and single rendering per ID. A Windows probe compiled both live-task helpers with the real task and error types. For 4,096 IDs of the form `0.1.i`, peak live requested bytes above setup fell from 342,013 to 210,125. This measurement counts a realloc as overlapping allocations.

@@ -14,7 +14,7 @@
 //! model-facing text of its own. A cause's text joins the message through
 //! [`Error::with_cause`].
 
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 
 use runvil_engine_types::ids::TaskId;
 use runvil_lua::{DiscoveryTool, OfferMode};
@@ -112,7 +112,12 @@ pub(crate) fn make_prompt_not_held_error(name: &str, file: &str) -> Error {
     ))
 }
 
-fn make_tasks_fact_error(code: ErrorCode, tasks: &[TaskId], prefix: &str, suffix: &str) -> Error {
+fn make_tasks_fact_error(
+    code: ErrorCode,
+    tasks: &[impl Display],
+    prefix: &str,
+    suffix: &str,
+) -> Error {
     // Budget for short child paths and their separators. Longer IDs grow as needed.
     let mut message =
         String::with_capacity(prefix.len() + suffix.len() + tasks.len() * "0.0, ".len());
@@ -153,7 +158,7 @@ pub(crate) fn make_tasks_live_error(tasks: &[TaskId]) -> Error {
 /// owners could have filled. The `Tasks` fact holds their ids. A stall with
 /// no such task is the scheduler's own fault and ends the run with an
 /// internal error instead.
-pub(crate) fn make_stalled_error(waiting: &[TaskId]) -> Error {
+pub(crate) fn make_stalled_error(waiting: &[&TaskId]) -> Error {
     make_tasks_fact_error(
         ErrorCode::Stalled,
         waiting,

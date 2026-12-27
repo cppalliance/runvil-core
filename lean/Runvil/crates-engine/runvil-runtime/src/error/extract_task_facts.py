@@ -60,7 +60,7 @@ def specialize(folder: Path) -> str:
     lines = []
     for label, code, tag, digest in [
         ("make_tasks_live_error", "live", 10, "1a6e6e0d636932e1f561f9ca290eb30fd5ad58b0e3d677f380fa954a3bff3fee"),
-        ("make_stalled_error", "stalled", 63, "d8f13bb45f5e95dcce5bbac8f4a49076ccd7e4ecf00af97bafa558c4b5bd068a"),
+        ("make_stalled_error", "stalled", 63, "718a423653bc434bfda0fdd33ee54c904c6200bf7b80e9d166624d2c6eebf666"),
     ]:
         _, (before, after), tags = check(label, digest, "make_tasks_fact_error")
         if tags != [("ErrorCode", tag, [])]:
@@ -68,7 +68,7 @@ def specialize(folder: Path) -> str:
         lines.append(f'def {code} : Format := ⟨.{"tasksLive" if code == "live" else "stalled"}, '
                      f'{json.dumps(before)}, {json.dumps(after)}⟩')
     ops, (sample, separator), tags = check("make_tasks_fact_error",
-        "a58adadddcd5afb051e45da367ffe8bf31280e5661c70569f4aa62c88f537928",
+        "ae0997a13378582feb66470845bfc846b0ed48e425e2dccde5bc4f3388301948",
         "len len add_with_overflow len len mul_with_overflow add_with_overflow with_capacity push_str "
         "len with_capacity into_iter next is_empty push_str to_string deref push_str push len "
         "reserve_exact push_str make_failure_error with_fact")

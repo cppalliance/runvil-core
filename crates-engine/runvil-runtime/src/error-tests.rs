@@ -215,7 +215,8 @@ fn a_spent_quota_and_the_call_depth_cap_keep_their_codes_and_lua_reads_both_as_l
 fn stalled_message_and_task_fact_preserve_the_same_order_and_full_paths() {
     for paths in [vec!["0.1"], vec!["0.2", "0.2.4294967295", "0.10"]] {
         let ids: Vec<_> = paths.iter().map(|path| task(path)).collect();
-        let error = make_stalled_error(&ids);
+        let waiting: Vec<_> = ids.iter().collect();
+        let error = make_stalled_error(&waiting);
         assert_eq!(error.code, ErrorCode::Stalled);
         assert_eq!(
             error.message,
