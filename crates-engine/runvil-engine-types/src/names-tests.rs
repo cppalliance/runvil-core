@@ -137,10 +137,23 @@ const INVALID_GLOBAL_NAMES: &[(&str, &str)] = &[
 ];
 
 #[test]
+fn validated_segments_borrow_the_input_and_check_the_tail_before_returning() {
+    let raw = String::from("acme/web");
+    let mut parts = GlobalName::validated_segments(&raw).expect("a valid name");
+    assert_eq!(parts.next().map(str::as_ptr), Some(raw.as_ptr()));
+    assert_eq!(parts.next().map(str::as_ptr), Some(raw[5..].as_ptr()));
+    assert_eq!(parts.next(), None);
+    assert_eq!(
+        GlobalName::validated_segments("acme/web/ok/").expect_err("empty last segment"),
+        "segments must not be empty"
+    );
+}
+
+#[test]
 fn global_names_parse_round_trip_and_reject_invalid_inputs() {
     for &(raw, expected_segments) in VALID_GLOBAL_NAMES {
         let name = GlobalName::parse(raw).expect("a valid global name");
-        assert_eq!(name.segments(), expected_segments, "{raw}");
+        assert_eq!(name.segments, expected_segments, "{raw}");
         assert_eq!(name.to_string(), raw);
         assert_eq!(
             raw.parse::<GlobalName>()

@@ -46,7 +46,7 @@ private theorem no_slash {cs : List Char} (h : Segment cs) : '/' ∉ cs := by
   have bad := h.2 '/' mem
   exact (by unfold Allowed; decide : ¬ Allowed '/') bad
 
-private theorem valid_iff (cs : List Char) : validName cs = true ↔ Segment cs := by
+theorem valid_iff (cs : List Char) : validName cs = true ↔ Segment cs := by
   rw [validName, List.all_flatMap, Bool.and_eq_true, List.all_eq_true]
   simp [byte_check, -List.all_eq_true]
   exact ⟨fun h => ⟨h.1.2, h.2⟩, fun h => ⟨⟨no_slash h, h.1⟩, h.2⟩⟩

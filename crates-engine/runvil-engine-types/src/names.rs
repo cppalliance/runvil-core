@@ -39,26 +39,19 @@ impl GlobalName {
     /// - a segment contains a control byte;
     /// - a segment contains any other character outside the set.
     pub fn parse(s: &str) -> Result<GlobalName, Error> {
-        GlobalName::validate(s)
+        let segments = GlobalName::validated_segments(s)
             // lint-allow(flattened-error): validate returns &'static str with no source chain
-            .map_err(|reason| make_invalid_id_error(format!("invalid global name: {reason}"), s))
+            .map_err(|reason| make_invalid_id_error(format!("invalid global name: {reason}"), s))?;
+        Ok(GlobalName {
+            segments: segments.map(str::to_owned).collect(),
+        })
     }
 
-    /// Returns the reason alone so a prompt can report a malformed `uses:` entry.
-    pub(crate) fn validate(s: &str) -> Result<GlobalName, &'static str> {
-        let segments = s
-            .split('/')
-            .map(|segment| {
-                validate_name_segment(segment)?;
-                Ok(segment.to_owned())
-            })
-            .collect::<Result<Vec<String>, &'static str>>()?;
-        Ok(GlobalName { segments })
-    }
-
-    /// Returns the segments (one or more by construction).
-    pub(crate) fn segments(&self) -> &[String] {
-        &self.segments
+    /// Check every segment before a `uses:` entry checks its shape or owns any text.
+    pub(crate) fn validated_segments(s: &str) -> Result<std::str::Split<'_, char>, &'static str> {
+        let segments = s.split('/');
+        segments.clone().try_for_each(validate_name_segment)?;
+        Ok(segments)
     }
 }
 

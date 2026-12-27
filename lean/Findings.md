@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — temporary name segments on the Pack reference path
+
+[Pack references](../crates-engine/runvil-engine-types/src/packs.rs)
+built an owned global name before checking its shape and copying its
+parts again. [Borrowed validation](Runvil/crates-engine/runvil-engine-types/src/names/GlobalName.lean)
+preserves the first invalid field. A release Serde JSON probe of
+`acme/web` went from five allocations to two. A 20 KB input of repeated
+`a/` ending in an empty field went from 10,019 to six, including errors.
+
 ## Fixed — extra title copy during Markdown level shifts
 
 [Rendering](../crates-engine/runvil-markdown/src/render.rs) now borrows

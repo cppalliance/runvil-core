@@ -11,6 +11,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [names.rs](../crates-engine/runvil-engine-types/src/names.rs) | Validates every field before exposing borrowed segments or collecting an owned global name. |
+| [names-tests.rs](../crates-engine/runvil-engine-types/src/names-tests.rs) | Checks input addresses and validation of later segments. |
+| [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Consumes at most three validated fields to select a bare or qualified Pack reference. |
+| [frontmatter-tests-packs.rs](../crates-engine/runvil-prompt/src/frontmatter-tests-packs.rs) | Preserves the segment error even beyond the maximum field count. |
 | [render.rs](../crates-engine/runvil-markdown/src/render.rs) | Borrows shifted heading text until another nonempty part needs joining. |
 | [render-tests.rs](../crates-engine/runvil-markdown/src/render-tests.rs) | Checks borrowing and joining for ATX and setext shifts. |
 | [render.rs](../crates-engine/runvil-markdown/src/render.rs) | Writes normalized Markdown in traversal order and separates adjacent prose. |
@@ -136,6 +140,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [GlobalName.lean](Runvil/crates-engine/runvil-engine-types/src/names/GlobalName.lean) | **Compiled projection.** A global name round trips through its fields. A Pack reference accepts exactly a bare valid ID or a valid vendor and ID. The first invalid field wins over shape errors. Only successful results copy field text, once per output field. |
+| [extract_global_name.py](Runvil/crates-engine/runvil-engine-types/src/names/extract_global_name.py) | **Adapter.** Checks the split delimiter, validator, branch paths and ownership calls. Assumes Rust split and iterator semantics and the checked Pack ID parser. Counts segment buffers, excluding errors and allocator overhead. |
 | [Decision.lean](Runvil/crates-engine/runvil-engine-types/src/model_checks/Decision.lean) | **Compiled projection.** Unrecorded calls use live work directly. Recorded requests submit the original JSON payloads once. Only a corrupt recorded result calls the invalid-outcome hook. Replay is independent of live results when the recorder returns a fixed outcome. |
 | [extract_decision.py](Runvil/crates-engine/runvil-engine-types/src/model_checks/extract_decision.py) | **Adapter.** Uses type-checked Charon defaults to retain dynamic callbacks. Checks the input map moves. Assumes recorder, Serde, details and callback results. Excludes recorder internals and role projection. |
 | [Wire.lean](Runvil/crates-engine/runvil-engine-types/src/seed/Wire.lean) | **Compiled projection.** Exactly 64 lowercase hex digits are accepted. Every 32-byte seed round trips. The first invalid scalar takes precedence over the length error. No visitor copy of the input. |

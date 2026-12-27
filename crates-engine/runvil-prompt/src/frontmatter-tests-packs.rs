@@ -42,7 +42,7 @@ fn an_entry_of_three_or_more_segments_is_refused_with_the_uses_entry_reason() {
 
 #[test]
 fn an_entry_with_an_empty_segment_keeps_the_pack_id_reason() {
-    for entry in ["web/", "runvil//web"] {
+    for entry in ["web/", "runvil//web", "acme/web/extra/"] {
         assert_parse_error(
             &prompt(&format!("uses: [\"{entry}\"]"), &[]),
             ErrorCode::FrontmatterInvalid,

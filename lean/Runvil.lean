@@ -166,6 +166,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.DriverLinks
 import Runvil.«crates-engine».«runvil-markdown».src.Render
 import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.YieldRouting
 import Runvil.«crates-engine».«runvil-markdown».src.render.Shifted
+import Runvil.«crates-engine».«runvil-engine-types».src.names.GlobalName
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -174,6 +175,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Registry.valid_iff,
+      ``Names.first_error, ``Names.global_roundtrip, ``Names.pack_iff, ``Names.owned_only,
       ``Shifted.extraction, ``Shifted.short_borrowed, ``Shifted.emitted,
       ``Shifted.shifted_cost,
       ``YieldRouting.comparisons, ``YieldRouting.exact_route, ``YieldRouting.invalid,

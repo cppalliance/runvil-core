@@ -93,10 +93,10 @@ impl serde::de::Visitor<'_> for PackRefVisitor {
 
     fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<PackRef, E> {
         let invalid = |reason: &str| E::custom(format!("invalid uses entry `{text}`: {reason}"));
-        let name = GlobalName::validate(text).map_err(invalid)?;
-        let (vendor, id) = match name.segments() {
-            [id] => (RUNVIL_VENDOR, id),
-            [vendor, id] => (vendor.as_str(), id),
+        let mut parts = GlobalName::validated_segments(text).map_err(invalid)?;
+        let (vendor, id) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(id), None, _) => (RUNVIL_VENDOR, id),
+            (Some(vendor), Some(id), None) => (vendor, id),
             _ => {
                 return Err(invalid(
                     "a uses entry is a Pack id, such as `web`, or vendor/name, such as `acme/web`",
