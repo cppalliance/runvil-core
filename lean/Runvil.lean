@@ -319,6 +319,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Teardow
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Abandon
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.IdleCapacity
 import Runvil.«crates-engine».«runvil-lua».src.json.ErrorPath
+import Runvil.«crates-engine».«runvil-lua».src.json.Object
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -327,6 +328,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``JsonObject.admitted, ``JsonObject.key_refused, ``JsonObject.strict_bytes,
+      ``JsonObject.failed_value, ``JsonObject.complete,
       ``JsonTable.formatting,
       ``JsonPath.single_pass, ``JsonPath.repeated_key,
       ``IdleCapacity.room, ``IdleCapacity.increment, ``IdleCapacity.dispatch_empty,

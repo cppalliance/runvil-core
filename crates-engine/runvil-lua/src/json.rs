@@ -552,6 +552,8 @@ struct Encoder<'a> {
     tables: Vec<*const c_void>,
     budget: WalkBudget,
     held: usize,
+    #[cfg(test)]
+    owned_key_bytes: usize,
 }
 
 impl<'a> Encoder<'a> {
@@ -567,6 +569,8 @@ impl<'a> Encoder<'a> {
             tables: Vec::new(),
             budget: WalkBudget::for_vm(lua),
             held: 0,
+            #[cfg(test)]
+            owned_key_bytes: 0,
         }
     }
 
@@ -731,25 +735,36 @@ impl<'a> Encoder<'a> {
                 self.charge_bytes(name.as_bytes().len())?;
                 if !self.debug && name.to_str().is_err() {
                     self.path.push(key);
-                    return Err(self.error(NOT_UTF8));
+                    let error = self.error(NOT_UTF8);
+                    self.path.pop();
+                    return Err(error);
                 }
             }
         }
         let mut object = Map::with_capacity(keys.len);
         for index in 1..=keys.len {
             let key: Value = keys.list.raw_get(index)?;
-            let Value::String(ref name) = key else {
-                continue;
+            let value: Value = data.raw_get(&key)?;
+            // Keep the Lua handle for diagnostics. Only a value that will
+            // enter the object needs an owned copy of its field name.
+            self.path.push(key);
+            let encoded = self.value(&value, level + 1);
+            let key = self.path.pop();
+            let encoded = encoded?;
+            let Some(Value::String(name)) = key else {
+                return Err(mlua::Error::external(error::make_internal_error(
+                    "an encoded object field must have a string key",
+                )));
             };
             let name = match name.to_str() {
                 Ok(text) => text.to_owned(),
                 Err(_) => name.to_string_lossy(),
             };
-            let value: Value = data.raw_get(&key)?;
-            self.path.push(key);
-            let encoded = self.value(&value, level + 1);
-            self.path.pop();
-            object.insert(name, encoded?);
+            #[cfg(test)]
+            {
+                self.owned_key_bytes += name.len();
+            }
+            object.insert(name, encoded);
         }
         Ok(Json::Object(object))
     }
@@ -829,7 +844,44 @@ const fn non_finite_text(number: f64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Encoder, Json, Lua};
+    use super::{Encoder, Json, Lua, Value};
+
+    #[test]
+    fn a_failed_field_does_not_copy_its_key_or_its_ancestors() {
+        let lua = Lua::new();
+        let nested = lua
+            .load(
+                "local k = string.rep('z', 65536)
+                 return { a = 1, [k] = { [k] = function() end } }",
+            )
+            .eval::<Value>()
+            .unwrap();
+        let mut encoder = Encoder::new(&lua, "json.encode", false);
+        let error = encoder.value(&nested, 1).unwrap_err();
+        let step = format!(".{}... (65536 bytes)", "z".repeat(64));
+        let message = format!("value{step}{step} must be JSON data, got function");
+        assert!(error.to_string().contains(&message));
+        assert_eq!(encoder.owned_key_bytes, 1, "only the successful field a");
+        assert!(encoder.path.is_empty());
+    }
+
+    #[test]
+    fn a_bad_nested_key_restores_the_path_without_owning_names() {
+        let lua = Lua::new();
+        let value = lua
+            .load(r"return { outer = { ['\xff'] = 1 } }")
+            .eval::<Value>()
+            .unwrap();
+        let mut encoder = Encoder::new(&lua, "json.encode", false);
+        let error = encoder.value(&value, 1).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("value.outer.\u{fffd} is not valid UTF-8")
+        );
+        assert!(encoder.path.is_empty());
+        assert_eq!(encoder.owned_key_bytes, 0);
+    }
 
     #[test]
     fn only_the_selected_json_failure_text_is_built() {

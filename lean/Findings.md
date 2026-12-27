@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — failed JSON fields retained unnecessary owned names
+
+[Object conversion](../crates-engine/runvil-lua/src/json.rs) copied full key names before descending, holding all ancestor copies through a child failure. It now keeps the Lua handles for diagnostics and copies names only at insertion. [Object](Runvil/crates-engine/runvil-lua/src/json/Object.lean) checks the prefix cost and error order. With two 65,536-byte keys above a failing function, the Rust regression counted 131,073 owned key bytes before and one after, for a successful sibling.
+
 ## Fixed — JSON conversion built text for both modes
 
 [The encoder](../crates-engine/runvil-lua/src/json.rs) formatted discarded refusals for unsupported values, unreadable views and excessive depth in debug mode. Strict conversion built unused placeholders, including on cycles. [TableWalk](Runvil/crates-engine/runvil-lua/src/json/TableWalk.lean) checks formatter calls. The Rust test makes the unused closure panic if invoked.
