@@ -144,12 +144,16 @@ pub(crate) fn dispatch_body(
     // Trust still travels with the result while wrapping is disabled.
     // The listing flag propagates through the innermost adhoc call.
     let (content, trust, listing) = match output.trust() {
-        ToolOutputTrust::Trusted => (output.text().to_owned(), ToolOutputTrust::Trusted, false),
+        ToolOutputTrust::Trusted => (output.into_text(), ToolOutputTrust::Trusted, false),
         ToolOutputTrust::Untrusted if script.is_some() && binding.describes_tools() => {
-            (output.text().to_owned(), ToolOutputTrust::Untrusted, true)
+            (output.into_text(), ToolOutputTrust::Untrusted, true)
         }
         // `ToolOutputTrust` is non-exhaustive. Treat future variants as untrusted.
-        _ => (nonce.wrap(output.text()), ToolOutputTrust::Untrusted, false),
+        _ => (
+            nonce.wrap_owned(output.into_text()),
+            ToolOutputTrust::Untrusted,
+            false,
+        ),
     };
     // For script calls to structured tools, validate and parse the output as
     // JSON before emitting `TOOL_CALL_SUCCEEDED` so invalid

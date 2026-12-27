@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — copying an owned tool result before dispatch
+
+[Lua dispatch](../crates-engine/runvil-lua/src/dispatch.rs) cloned
+owned tool output on every success. On a 65,536-byte result each script
+path dropped from 13 allocations requesting 132,709 bytes to 12 requesting
+67,173. [Lean](Runvil/crates-engine/runvil-lua/src/Dispatch.lean)
+checks ownership and trust with the existing disabled envelope policy.
+A granted script event still needs its own payload.
+
 ## Fixed — enum refusal built a temporary list of strings
 
 [Argument validation](../crates-engine/runvil-prompt/src/args.rs)

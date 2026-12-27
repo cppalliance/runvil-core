@@ -14,6 +14,41 @@ fn binding(alias: &str, tool: &ToolDescriptor) -> ToolBinding {
 }
 
 #[test]
+fn dispatch_reuses_the_tool_output_buffer_for_raw_text() {
+    let nonce = test_nonce();
+    let text = "🍵 <listing> [INST]".repeat(256);
+    for (tool, trusted, listing) in [
+        (echo_tool(), true, false),
+        (echo_tool(), false, false),
+        (listing_tool(), false, true),
+    ] {
+        let output = if trusted {
+            ToolOutput::trusted(text.clone())
+        } else {
+            ToolOutput::untrusted(text.clone())
+        };
+        let original = output.text().as_ptr();
+        let trust = output.trust();
+        let recorder = Recorder::default();
+        let dispatched = prepare_dispatch(
+            &binding("test", &tool),
+            None,
+            Ok(output),
+            &nonce,
+            recorder.emitter(),
+            TEST_SECTION,
+            ScriptReport { turn: 1 },
+        )
+        .expect("valid plain text");
+        assert_eq!(dispatched.content(), text);
+        assert_eq!(dispatched.content().as_ptr(), original);
+        assert_eq!(dispatched.trust(), trust);
+        assert_eq!(dispatched.listing(), listing);
+        assert_eq!(recorder.tool_results()[0].3, text);
+    }
+}
+
+#[test]
 fn prepare_dispatch_preserves_a_canned_untrusted_output_and_reports_it() {
     let recorder = Recorder::default();
     let echo = binding("echo", &echo_tool());

@@ -260,9 +260,16 @@ impl GuardNonce {
     /// Returns the original content, preserving its trust classification separately.
     #[must_use]
     pub fn wrap(&self, content: &str) -> String {
+        self.wrap_owned(content.to_owned())
+    }
+
+    /// Applies the same policy as [Self::wrap] to owned text, keeping
+    /// its buffer when the envelope is disabled.
+    #[must_use]
+    pub fn wrap_owned(&self, content: String) -> String {
         // Intentionally commented out while we evaluate raw tool and Lua output.
-        // self.envelope(content)
-        content.to_owned()
+        // self.envelope(&content)
+        content
     }
 
     /// Retained for testing and for restoring the envelope.

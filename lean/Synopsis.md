@@ -11,6 +11,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [execution.rs](../crates/runvil-types/src/tool/execution.rs) | Exposes consuming access to the result text. |
+| [untrusted.rs](../crates-engine/runvil-engine-types/src/untrusted.rs) | Applies the same disabled envelope policy to borrowed and owned tool text. |
+| [dispatch.rs](../crates-engine/runvil-lua/src/dispatch.rs) | Moves tool text into the result and reports script calls under their trust label. |
+| [dispatch-tests.rs](../crates-engine/runvil-lua/src/dispatch-tests.rs) | Checks buffer identity across the trust and listing paths. |
 | [semantics.rs](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) | Checks the descendant requirement on files, directories and repeated recursive wildcards. |
 | [pack.rs](../crates-engine/runvil-plugin/src/pack.rs) | Converts Pack declarations into descriptors that share text across readers. |
 | [glob.rs](../crates-engine/runvil-vfs/src/glob.rs) | Checks pattern length and grammar before matching. |
@@ -339,6 +343,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Dispatch.lean](Runvil/crates-engine/runvil-lua/src/Dispatch.lean) | **Compiled projection.** Tool dispatch moves the original text and preserves trust. Structured script failures skip results. Successful script reporting copies payload bytes only on grant. Model events are deferred. |
+| [extract_dispatch.py](Runvil/crates-engine/runvil-lua/src/extract_dispatch.py) | **Adapter.** Checks successful output handling and report operands. Assumes parser and grant results. Excludes JSON conversion, metadata, allocation internals and subsequent model events. |
 | [Append.lean](Runvil/crates-engine/runvil-lua/src/collection/Append.lean) | **Compiled projection.** Appending writes raw string bytes or compact JSON directly. The owned renderer produces the same bytes. |
 | [extract_append_item.py](Runvil/crates-engine/runvil-lua/src/collection/extract_append_item.py) | **Adapter.** Checks the match and formatting calls. Assumes JSON Display and String writes. Excludes capacity changes and formatter internals. |
 | [Coroutine.lean](Runvil/crates-engine/runvil-lua/src/vm/Coroutine.lean) | **Extracted.** A suspended thread gets the answer envelope. Proves when it suspends again, when a jump wins over an error or return and when the error mapper runs. |

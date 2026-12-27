@@ -72,6 +72,13 @@ impl ToolOutput {
         &self.text
     }
 
+    /// Takes the text without copying it. Read [Self::trust] first when
+    /// the caller still needs the trust label.
+    #[must_use]
+    pub fn into_text(self) -> String {
+        self.text
+    }
+
     /// Returns whether the output is trusted or untrusted.
     #[must_use]
     pub fn trust(&self) -> ToolOutputTrust {
