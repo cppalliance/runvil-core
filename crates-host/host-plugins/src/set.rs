@@ -120,15 +120,15 @@ impl PackTable {
     }
 }
 
-/// Model-independent tool schemas and optional Pack documentation returned by
+/// Model-independent tool schemas and optional Pack notes returned by
 /// [`PluginSet::pack_catalog`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackCatalog {
     /// Tool descriptors advertised by the Pack before model rendering.
     pub tools: Vec<ToolDescriptor>,
-    /// Resolved Pack documentation: nonempty `PackDescriptor::help`, else notes
-    /// returned alongside the catalog, else `PackFactory::help`.
-    pub help: Option<String>,
+    /// Optional Pack documentation returned alongside the catalog (for example
+    /// from `RV_PACK_HELP`).
+    pub notes: Option<String>,
 }
 
 /// Immutable Plugin loads and accepted Packs shared across Hosts.
@@ -177,6 +177,18 @@ impl PluginSet {
         self.packs.lookup(pack).map(|entry| &entry.info)
     }
 
+    /// Returns `(slot_index, plugin)` in [`Self::plugins`] when `pack`
+    /// (`vendor/name` or bare Pack id) won registration from a C [`Plugin`], or
+    /// `None` for Rust Packs, unavailable entries, or absent names.
+    #[must_use]
+    pub fn pack_plugin(&self, pack: &str) -> Option<(usize, &Arc<Plugin>)> {
+        let installed = self.packs.lookup(pack)?;
+        match &installed.binding {
+            Ok(PackBinding::Plugin(PluginSlot(slot))) => Some((*slot, &self.plugins[*slot])),
+            Ok(PackBinding::Rust(_)) | Err(_) => None,
+        }
+    }
+
     /// Returns the registration unavailability reason if `pack` was inserted
     /// unavailable, or `None` when `pack` is available or absent.
     #[must_use]
@@ -197,30 +209,43 @@ impl PluginSet {
         let Some(installed) = self.packs.lookup(pack) else {
             return Err(not_found_pack_error(pack));
         };
-        let (tools, catalog_notes) = catch_unwind(AssertUnwindSafe(|| match &installed.binding {
+        let (tools, notes) = catch_unwind(AssertUnwindSafe(|| match &installed.binding {
             Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
             Ok(PackBinding::Rust(factory)) => factory.catalog(&installed.id),
             Ok(PackBinding::Plugin(slot)) => self.plugins[slot.0].catalog(&installed.info.fqn),
         }))
         .map_err(|_| Error::from_text(ErrorCode::ToolOther, CATALOG_PANICKED))??;
+        Ok(PackCatalog {
+            tools,
+            notes: notes.filter(|s| !s.is_empty()),
+        })
+    }
 
-        let declared_help = installed
-            .info
-            .help
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let help = if declared_help.is_some() {
-            declared_help
-        } else if let Some(notes) = catalog_notes.filter(|s| !s.is_empty()) {
-            Some(notes)
-        } else if let Ok(PackBinding::Rust(factory)) = &installed.binding {
-            optional_notes(|| factory.help(&installed.id)).map(Cow::into_owned)
-        } else {
-            None
+    /// Queries optional Markdown documentation for `pack` (`vendor/name` or
+    /// bare Pack id) without starting a run: nonempty `PackDescriptor::help`
+    /// takes precedence, followed by Rust `PackFactory::help` or C
+    /// `RV_PACK_HELP` Pack notes.
+    ///
+    /// # Errors
+    /// Returns `NotFound` when `pack` is not installed.
+    pub fn pack_help(&self, pack: &str) -> Result<Option<String>, Error> {
+        let Some(installed) = self.packs.lookup(pack) else {
+            return Err(not_found_pack_error(pack));
         };
-
-        Ok(PackCatalog { tools, help })
+        if let Some(declared) = installed.info.help.as_deref().filter(|s| !s.is_empty()) {
+            return Ok(Some(declared.to_owned()));
+        }
+        let notes = match &installed.binding {
+            Ok(PackBinding::Rust(factory)) => {
+                optional_notes(|| factory.help(&installed.id)).map(Cow::into_owned)
+            }
+            Ok(PackBinding::Plugin(slot)) => self.plugins[slot.0]
+                .catalog(&installed.info.fqn)
+                .ok()
+                .and_then(|(_, notes)| notes.filter(|s| !s.is_empty())),
+            Err(_) => None,
+        };
+        Ok(notes)
     }
 
     /// Queries optional Markdown authoring notes for `tool` inside `pack`

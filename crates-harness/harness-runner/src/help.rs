@@ -1,19 +1,19 @@
 //! Cold-path Markdown help synthesis over the Engine language reference and
 //! every installed Pack in a [`PluginSet`].
 
-use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
+use host_plugins::{PackCatalog, PluginSet};
 use runvil_engine::markdown::write_shifted;
 use runvil_engine::{engine_global_docs, engine_help};
+use runvil_plugin::detail::pack_id;
 use runvil_types::{Error, ErrorCode, ErrorFact, ToolDescriptor};
 use serde_json::Value;
 
-use crate::packs::{Installed, PackBinding};
-use crate::plugins::PluginSet;
+use crate::packs::{Installed, builtin_entries};
 
 /// Synthetic Pack name and FQN representing the Engine language and built-in
 /// Lua globals in help queries (`engine`, `runvil/engine`, `engine/<topic>`).
@@ -22,7 +22,7 @@ const ENGINE_PACK_FQN: &str = "runvil/engine";
 const ENGINE_LANG_TOPIC: &str = "language";
 const PRACTICES: &str = include_str!("../../../docs/practices.md");
 
-/// A slice of documentation [`PluginSet::help`] renders.
+/// A slice of documentation [`help`] and [`crate::Host::help`] render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HelpScope<'a> {
@@ -51,18 +51,43 @@ impl<'a> From<&'a str> for HelpScope<'a> {
     }
 }
 
-/// Renders Markdown documentation for `scopes` into one `String`.
-/// Passing `&[]` renders [`HelpScope::Index`].
+/// Renders Markdown documentation for `scopes` over `packs` (plus the two
+/// Harness built-in Packs and Engine reference) into one `String` before any
+/// Host attachment. Passing `&[]` renders [`HelpScope::Index`].
 ///
 /// # Errors
 /// Returns [`ErrorCode::InvalidValue`] naming any unknown Pack or tool topic
 /// and listing the valid scopes in this set.
-pub(crate) fn render(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
+pub fn help(packs: &PluginSet, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
     // Scope validation, index estimates and rendering share one response
     // per query. The next request can see a different catalog.
-    let pages: Vec<_> = packs
-        .packs
-        .entries()
+    let mut entries: BTreeMap<Arc<str>, Installed> = packs
+        .packs()
+        .filter_map(|info| {
+            let id = pack_id(&info.fqn)?;
+            Some((
+                Arc::clone(&info.fqn),
+                Installed {
+                    id,
+                    info: info.clone(),
+                    is_builtin: false,
+                },
+            ))
+        })
+        .collect();
+    for (id, info) in builtin_entries() {
+        entries.insert(
+            Arc::clone(&info.fqn),
+            Installed {
+                id,
+                info,
+                is_builtin: true,
+            },
+        );
+    }
+    let installed_entries: Vec<Installed> = entries.into_values().collect();
+    let pages: Vec<_> = installed_entries
+        .iter()
         .map(|installed| Page {
             packs,
             installed,
@@ -535,7 +560,7 @@ struct Page<'a> {
     packs: &'a PluginSet,
     installed: &'a Installed,
     catalog: OnceCell<Result<Catalog, Error>>,
-    help: OnceCell<Option<Cow<'static, str>>>,
+    help: OnceCell<Option<String>>,
 }
 
 struct Catalog {
@@ -545,24 +570,21 @@ struct Catalog {
 
 struct Tool {
     info: ToolDescriptor,
-    notes: OnceCell<Option<Cow<'static, str>>>,
+    notes: OnceCell<Option<String>>,
 }
 
 impl Page<'_> {
     fn catalog(&self) -> &Result<Catalog, Error> {
         let installed = self.installed;
         self.catalog.get_or_init(|| {
-            let (tools, notes) = catch_unwind(AssertUnwindSafe(|| match &installed.binding {
-                Err(reason) => Err(Error::from_text(ErrorCode::ToolOther, reason.clone())),
-                Ok(PackBinding::Builtin) => Ok((Vec::new(), None)),
-                Ok(PackBinding::Rust(factory)) => factory.catalog(&installed.id),
-                Ok(PackBinding::Plugin(slot)) => {
-                    self.packs.plugins()[slot.0].catalog(&installed.info.fqn)
-                }
-            }))
-            .map_err(|_| {
-                Error::from_text(ErrorCode::ToolOther, "the Pack panicked in catalog")
-            })??;
+            if installed.is_builtin {
+                return Ok(Catalog {
+                    tools: Vec::new(),
+                    notes: None,
+                });
+            }
+            let PackCatalog { tools, notes } =
+                self.packs.pack_catalog(installed.info.fqn.as_ref())?;
             let tools = tools
                 .into_iter()
                 .map(|info| Tool {
@@ -596,38 +618,40 @@ impl Page<'_> {
         {
             return Some(text);
         }
-        let Ok(PackBinding::Rust(factory)) = &self.installed.binding else {
+        if self.installed.is_builtin {
             return None;
-        };
+        }
+        let fqn = self.installed.info.fqn.as_ref();
         self.help
-            .get_or_init(|| optional_notes(|| factory.help(&self.installed.id)))
+            .get_or_init(|| match self.packs.pack_help(fqn) {
+                Ok(notes) => notes,
+                Err(error) => {
+                    tracing::debug!(pack = fqn, %error, "Pack help query failed");
+                    None
+                }
+            })
             .as_deref()
     }
 
     fn notes<'a>(&self, tool: &'a Tool) -> Option<&'a str> {
-        let installed = self.installed;
+        if self.installed.is_builtin {
+            return None;
+        }
+        let fqn = self.installed.info.fqn.as_ref();
         tool.notes
-            .get_or_init(|| {
-                optional_notes(|| match &installed.binding {
-                    Ok(PackBinding::Rust(factory)) => {
-                        factory.tool_help(&installed.id, &tool.info.name)
-                    }
-                    Ok(PackBinding::Plugin(slot)) => self.packs.plugins()[slot.0]
-                        .help(&installed.info.fqn, &tool.info.name)
-                        .map(|notes| notes.map(Cow::Owned)),
-                    _ => Ok(None),
-                })
+            .get_or_init(|| match self.packs.tool_help(fqn, &tool.info.name) {
+                Ok(notes) => notes,
+                Err(error) => {
+                    tracing::debug!(
+                        pack = fqn,
+                        tool = %tool.info.name,
+                        %error,
+                        "tool help query failed"
+                    );
+                    None
+                }
             })
             .as_deref()
-    }
-}
-
-fn optional_notes(
-    query: impl FnOnce() -> Result<Option<Cow<'static, str>>, Error>,
-) -> Option<Cow<'static, str>> {
-    match catch_unwind(AssertUnwindSafe(query)) {
-        Ok(Ok(Some(text))) if !text.is_empty() => Some(text),
-        _ => None,
     }
 }
 
@@ -714,7 +738,7 @@ mod tests {
     use runvil_types::{Error, ErrorCode, PackId, ToolDescriptor};
     use serde_json::json;
 
-    use super::HelpScope;
+    use super::{HelpScope, help};
     use crate::{Host, PluginSet, PromptSet};
 
     struct DemoFactory;
@@ -769,7 +793,7 @@ mod tests {
 
     #[test]
     fn examples_offer_model_only_tools_and_call_ordinary_tools() {
-        let text = host_with_demo().help(&["demo".into()]).unwrap();
+        let text = help(&host_with_demo(), &["demo".into()]).unwrap();
         assert!(text.contains(r#"tools.offer("demo/ask")"#));
         assert!(!text.contains(r#"tools.call("demo/ask""#));
         assert!(text.contains(r#"tools.call("demo/echo", { ... })"#));
@@ -782,7 +806,7 @@ mod tests {
             let (set, _) = PluginSet::builder()
                 .with_rust_plugin(move |packs| packs.insert(info, DemoFactory))
                 .build();
-            let text = set.help(&[HelpScope::from("demo")]).unwrap();
+            let text = help(&set, &[HelpScope::from("demo")]).unwrap();
             assert_eq!(text.contains("Declared notes"), !notes.is_empty());
             assert_eq!(text.contains("Demo Prelude"), notes.is_empty());
             assert!(text.contains("Returns the exact input string."));
@@ -791,8 +815,8 @@ mod tests {
 
     #[test]
     fn empty_scopes_returns_master_index_with_engine_topics_pack_and_tools() {
-        let host = host_with_demo();
-        let index = host.help(&[]).expect("index renders");
+        let set = host_with_demo();
+        let index = help(&set, &[]).expect("index renders");
         assert!(index.contains("# Runvil Help Index"));
         assert!(index.contains("`runvil/engine` (request `engine`"));
         assert!(index.contains("`engine/language`"));
@@ -805,12 +829,12 @@ mod tests {
 
     #[test]
     fn model_topic_explains_selection_inspection_and_recovery_on_its_own() {
-        let host = host_with_demo();
+        let set = host_with_demo();
         let topic = HelpScope::from("engine/models");
-        assert!(host.help(&[]).unwrap().contains("`engine/models`"));
-        let text = host.help(&[topic]).unwrap();
+        assert!(help(&set, &[]).unwrap().contains("`engine/models`"));
+        let text = help(&set, &[topic]).unwrap();
         assert!(text.starts_with("# `engine/models`\n\n## `models`\n"));
-        assert_eq!(host.help(&[topic, topic]).unwrap(), text);
+        assert_eq!(help(&set, &[topic, topic]).unwrap(), text);
         for example in [
             "models.get(role_or_handle [, options])",
             "models.use(role_or_handle [, options])",
@@ -837,15 +861,15 @@ mod tests {
 
     #[test]
     fn model_examples_render_once_beside_model_independent_pack_help() {
-        let host = host_with_demo();
+        let set = host_with_demo();
         let topic = HelpScope::from("engine/models");
         let tool = HelpScope::from("demo/echo");
         let example = "pcall(models.get";
-        let notes = host.help(&[tool]).unwrap();
+        let notes = help(&set, &[tool]).unwrap();
         assert!(!notes.contains(example));
-        let combined = host.help(&[tool, topic, HelpScope::All]).unwrap();
-        assert_eq!(combined, host.help(&[HelpScope::All]).unwrap());
-        for text in [combined, host.help(&[HelpScope::Engine, topic]).unwrap()] {
+        let combined = help(&set, &[tool, topic, HelpScope::All]).unwrap();
+        assert_eq!(combined, help(&set, &[HelpScope::All]).unwrap());
+        for text in [combined, help(&set, &[HelpScope::Engine, topic]).unwrap()] {
             assert_eq!(text.matches("## `engine/models`\n").count(), 1);
             assert_eq!(text.matches(example).count(), 1);
         }
@@ -853,21 +877,21 @@ mod tests {
 
     #[test]
     fn individual_engine_help_pages_fit_the_help_limit() {
-        let host = host_with_demo();
+        let set = host_with_demo();
         for topic in engine_global_docs()
             .iter()
             .map(|(name, _)| format!("engine/{name}"))
             .chain(["engine/language".to_owned(), "practices".to_owned()])
         {
-            let text = host.help(&[HelpScope::Topic(&topic)]).unwrap();
+            let text = help(&set, &[HelpScope::Topic(&topic)]).unwrap();
             assert!(text.len() <= RV_MAX_HELP, "{topic}: {} bytes", text.len());
         }
     }
 
     #[test]
     fn all_includes_engine_globals_full_schema_tool_notes_and_shifted_prelude() {
-        let host = host_with_demo();
-        let full = host.help(&[HelpScope::All]).expect("all renders");
+        let set = host_with_demo();
+        let full = help(&set, &[HelpScope::All]).expect("all renders");
         assert!(full.contains("# `runvil/engine` (built-in prompt language & Lua globals)"));
         assert!(full.contains("## `engine/language`"));
         assert!(full.contains("### Runvil Prompt Language Reference"));
@@ -886,11 +910,9 @@ mod tests {
 
     #[test]
     fn subset_queries_support_engine_topics_pack_id_fqn_tool_id_and_multi_scope_batching() {
-        let host = host_with_demo();
-        let engine_full = host.help(&[HelpScope::Engine]).expect("engine scope");
-        let engine_fqn = host
-            .help(&[HelpScope::from("runvil/engine")])
-            .expect("engine by fqn");
+        let set = host_with_demo();
+        let engine_full = help(&set, &[HelpScope::Engine]).expect("engine scope");
+        let engine_fqn = help(&set, &[HelpScope::from("runvil/engine")]).expect("engine by fqn");
         assert_eq!(engine_full, engine_fqn);
         assert!(engine_full.contains("## `engine/language`"));
         for &(global, _) in engine_global_docs() {
@@ -900,43 +922,37 @@ mod tests {
             );
         }
 
-        let lang_only = host
-            .help(&[HelpScope::from("engine/language")])
-            .expect("engine/language");
+        let lang_only = help(&set, &[HelpScope::from("engine/language")]).expect("engine/language");
         assert!(lang_only.starts_with("# `engine/language`"));
         assert!(lang_only.contains("## Runvil Prompt Language Reference"));
         assert!(!lang_only.contains("## `engine/tools`"));
         assert!(!engine_help().is_empty());
 
-        let engine_tools = host
-            .help(&[HelpScope::from("engine/tools")])
-            .expect("engine/tools");
+        let engine_tools = help(&set, &[HelpScope::from("engine/tools")]).expect("engine/tools");
         assert!(engine_tools.starts_with("# `engine/tools`"));
         assert!(engine_tools.contains("tools.offer"));
         assert!(!engine_tools.contains("```json\n{\n  \"properties\""));
 
-        let pack_by_id = host.help(&[HelpScope::from("demo")]).expect("pack by id");
-        let pack_by_fqn = host
-            .help(&[HelpScope::from("acme/demo")])
-            .expect("pack by fqn");
+        let pack_by_id = help(&set, &[HelpScope::from("demo")]).expect("pack by id");
+        let pack_by_fqn = help(&set, &[HelpScope::from("acme/demo")]).expect("pack by fqn");
         assert_eq!(pack_by_id, pack_by_fqn);
         assert!(pack_by_id.starts_with("# `acme/demo` (`uses: [acme/demo]`)"));
         assert!(pack_by_id.contains("### Demo Prelude"));
 
-        let echo_only = host
-            .help(&[HelpScope::from("demo/echo")])
-            .expect("tool by lua id");
+        let echo_only = help(&set, &[HelpScope::from("demo/echo")]).expect("tool by lua id");
         assert!(echo_only.starts_with("# `demo/echo` (wire name: `Echo`)"));
         assert!(echo_only.contains("Returns the exact input string."));
         assert!(!echo_only.contains("Demo Prelude"));
 
-        let combined = host
-            .help(&[
+        let combined = help(
+            &set,
+            &[
                 HelpScope::Engine,
                 HelpScope::from("demo"),
                 HelpScope::Engine,
-            ])
-            .expect("batched scopes");
+            ],
+        )
+        .expect("batched scopes");
         assert_eq!(
             combined
                 .matches("### Runvil Prompt Language Reference")
@@ -949,11 +965,9 @@ mod tests {
 
     #[test]
     fn unknown_scope_returns_invalid_value_listing_valid_scopes() {
-        let host = host_with_demo();
+        let set = host_with_demo();
         for bad in ["nonexistent", "engine/nonexistent"] {
-            let err = host
-                .help(&[HelpScope::from(bad)])
-                .expect_err("unknown scope fails");
+            let err = help(&set, &[HelpScope::from(bad)]).expect_err("unknown scope fails");
             assert_eq!(err.code, ErrorCode::InvalidValue);
             assert!(err.prose.contains(bad));
             assert!(err.prose.contains("engine"));
@@ -963,35 +977,34 @@ mod tests {
 
     #[test]
     fn misplaced_pack_and_global_names_suggest_their_actual_scopes() {
-        let host = host_with_demo();
+        let set = host_with_demo();
         for (bad, scope) in [
             ("other/demo", "`demo`"),
             ("models", "`engine/models`"),
             ("tasks/fanout", "`engine/tasks`"),
         ] {
-            let err = host.help(&[HelpScope::from(bad)]).unwrap_err();
+            let err = help(&set, &[HelpScope::from(bad)]).unwrap_err();
             assert!(err.prose.contains(scope), "{}", err.prose);
         }
     }
 
     #[test]
     fn practices_is_listed_and_only_appears_once_in_combined_help() {
-        let host = host_with_demo();
-        assert!(host.help(&[]).unwrap().contains("`practices`"));
+        let set = host_with_demo();
+        assert!(help(&set, &[]).unwrap().contains("`practices`"));
         let guide = HelpScope::from("practices");
-        let text = host.help(&[guide, guide]).unwrap();
+        let text = help(&set, &[guide, guide]).unwrap();
         assert!(text.starts_with("# Best practices"));
         for scopes in [[guide, HelpScope::All], [HelpScope::All, guide]] {
-            assert_eq!(host.help(&scopes).unwrap().matches(&text).count(), 1);
+            assert_eq!(help(&set, &scopes).unwrap().matches(&text).count(), 1);
         }
     }
 
     #[test]
     fn overlapping_scopes_deduplicate_regardless_of_order() {
-        let host = host_with_demo();
-        let engine_then_all = host
-            .help(&[HelpScope::Engine, HelpScope::All])
-            .expect("engine then all");
+        let set = host_with_demo();
+        let engine_then_all =
+            help(&set, &[HelpScope::Engine, HelpScope::All]).expect("engine then all");
         assert_eq!(
             engine_then_all
                 .matches("### Runvil Prompt Language Reference")
@@ -1005,20 +1018,23 @@ mod tests {
             1
         );
 
-        let global_then_engine = host
-            .help(&[HelpScope::from("engine/var"), HelpScope::Engine])
+        let global_then_engine = help(&set, &[HelpScope::from("engine/var"), HelpScope::Engine])
             .expect("global then engine");
         assert_eq!(global_then_engine.matches("## `engine/var`").count(), 1);
         assert!(!global_then_engine.starts_with("# `engine/var`"));
 
-        let duplicate_globals = host
-            .help(&[HelpScope::from("engine/var"), HelpScope::from("engine/var")])
-            .expect("duplicate globals");
+        let duplicate_globals = help(
+            &set,
+            &[HelpScope::from("engine/var"), HelpScope::from("engine/var")],
+        )
+        .expect("duplicate globals");
         assert_eq!(duplicate_globals.matches("# `engine/var`").count(), 1);
 
-        let tool_then_pack = host
-            .help(&[HelpScope::from("demo/echo"), HelpScope::from("demo")])
-            .expect("tool then pack");
+        let tool_then_pack = help(
+            &set,
+            &[HelpScope::from("demo/echo"), HelpScope::from("demo")],
+        )
+        .expect("tool then pack");
         assert_eq!(
             tool_then_pack
                 .matches("`demo/echo` (wire name: `Echo`)")

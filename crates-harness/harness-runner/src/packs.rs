@@ -46,19 +46,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::Arc;
 
-use futures_util::FutureExt as _;
 use futures_util::future::{Either, join_all, select};
-use host_plugins::{Attachment, HostResources, Plugin, PluginSource, RunHandle};
+use host_plugins::{
+    AttachedPlugins, HostResources, PluginRun, PluginSet, PluginSource, await_ready,
+};
 use runvil_engine::Prompt;
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::effect::PackToolSets;
 use runvil_engine::packs::{PackRef, Prelude, RosterEntry};
 use runvil_plugin::detail::{BuiltinPack, pack_id};
-use runvil_plugin::{
-    Pack, PackDescriptor, PackFactory, PackInfo, PackRegistry, RenderContext, ToolContext,
-    ToolFiles,
-};
+use runvil_plugin::{Pack, PackDescriptor, PackInfo, RenderContext, ToolContext, ToolFiles};
 use runvil_plugin_sys::{RV_API_MAJOR, RV_API_MINOR};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ModelDescriptor, PackId, ToolCallOrigin, ToolDescriptor, ToolId,
@@ -66,7 +64,6 @@ use runvil_types::{
 };
 use serde_json::{Value, json};
 
-use crate::PluginSet;
 use crate::performers::panic_message;
 use crate::recorder::make_recorder_error;
 
@@ -116,15 +113,8 @@ impl Pack for Builtin {
 /// The vendor a bare `uses:` entry means.
 const RUNVIL: &str = "runvil";
 
-/// The reason a Pack is unavailable to a run whose call of its factory
-/// panicked.
-const FACTORY_PANICKED: &str = "the Pack's factory panicked";
-
 /// The reason a Pack is unavailable to a run whose `tools` panicked.
 const TOOLS_PANICKED: &str = "the Pack panicked in tools";
-
-/// The reason a Pack is unavailable to a run whose `ready` panicked.
-const READY_PANICKED: &str = "the Pack panicked in ready";
 
 /// The built-in a run holds only when a user answers its main chain.
 const USER: &str = BuiltinPack::User.fqn();
@@ -132,118 +122,30 @@ const USER: &str = BuiltinPack::User.fqn();
 /// The reason [`USER`] is unavailable to a run with no user.
 const NO_USER: &str = "this run has no user";
 
-/// A position in this set's Plugin list, attachment list and execution list.
-#[derive(Clone, Copy)]
-pub(crate) struct PluginSlot(pub(crate) usize);
-
-#[derive(Clone)]
-pub(crate) enum PackBinding {
-    Builtin,
-    Rust(Arc<dyn PackFactory>),
-    Plugin(PluginSlot),
+/// Returns the two Harness built-in Pack descriptors paired with their IDs.
+pub(crate) fn builtin_entries() -> Vec<(PackId, PackDescriptor)> {
+    BuiltinPack::ALL
+        .into_iter()
+        .filter_map(|pack| {
+            let info = builtin_info(pack);
+            let id = pack_id(info.fqn)?;
+            Some((id, info.into()))
+        })
+        .collect()
 }
 
-/// The same slot indexes the load and its attachment, even on refusal.
-#[derive(Default)]
-pub(crate) struct HostAttachments(Vec<Result<Arc<Attachment>, Error>>);
-
-impl HostAttachments {
-    pub(crate) fn selected(
-        plugins: &[Arc<Plugin>],
-        settings: &BTreeMap<String, Value>,
-    ) -> Result<Self, Error> {
-        let mut entries = Vec::new();
-        for plugin in plugins {
-            if let Some(value) = settings.get(plugin.name()) {
-                entries.push(Ok(plugin.attach_with(&value.to_string())?));
-            } else {
-                entries.push(Err(Error::setup(
-                    "plugins",
-                    "Plugin disabled for this Host",
-                )));
-            }
-        }
-        Ok(Self(entries))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new(plugins: &[Arc<Plugin>]) -> Self {
-        Self::configured(plugins, |_| None)
-    }
-
-    pub(crate) fn configured(
-        plugins: &[Arc<Plugin>],
-        settings: impl Fn(&Plugin) -> Option<Value>,
-    ) -> Self {
-        Self(
-            plugins
-                .iter()
-                .map(|plugin| match settings(plugin) {
-                    Some(value) => plugin.attach_with(&value.to_string()),
-                    None => plugin.attach(),
-                })
-                .collect(),
-        )
-    }
-}
-
-#[derive(Default)]
-struct PluginRuns(Vec<Option<Result<Arc<RunHandle>, Error>>>);
-
-/// Borrow Host and request inputs only through creation. The snapshot
-/// keeps the resulting handles, including runs where every Pack refused.
-struct Creation<'a> {
-    attachments: &'a HostAttachments,
-    resources: &'a HostResources,
-    runs: PluginRuns,
-    required: bool,
-    saved: Option<&'a Value>,
-}
-
-impl Creation<'_> {
-    fn create(
-        &mut self,
-        binding: &PackBinding,
-        installed: &Installed,
-    ) -> Result<Arc<dyn Pack>, Error> {
-        match binding {
-            PackBinding::Builtin => Ok(Arc::new(Builtin)),
-            PackBinding::Rust(factory) => factory.new_pack(&installed.id),
-            PackBinding::Plugin(PluginSlot(index)) => {
-                let host = self.attachments.0[*index].as_ref().map_err(Clone::clone)?;
-                let run = self.runs.0[*index]
-                    .get_or_insert_with(|| host.begin_run(self.resources.clone()))
-                    .as_ref()
-                    .map_err(Clone::clone)?;
-                let id = installed.id.to_string();
-                if let Some(manifest) = self.saved {
-                    let metadata = &manifest["metadata"][&id];
-                    let tools = manifest["tools"]
-                        .as_array()
-                        .ok_or_else(|| Error::setup("packs", "missing recorded tool list"))?;
-                    run.restore_pack(&installed.info.fqn, tools, metadata)
-                } else if self.required {
-                    run.new_pack(&installed.info.fqn)
-                } else {
-                    run.extra_pack(&installed.info.fqn)
-                }
-            }
-        }
-    }
-}
-
-/// Frozen definitions shared by every Host using one Plugin set.
+/// Frozen Pack directory for one [`crate::Host`], combining a [`PluginSet`]
+/// view with the two Harness built-in Packs (`runvil/subagents` and `runvil/user`).
 pub(crate) struct PackSet {
     installed: BTreeMap<Arc<str>, Installed>,
 }
 
-/// One installed Pack: its Pack id, its descriptor, and its factory or
-/// the reason it was inserted unavailable.
+/// One Pack entry in [`PackSet`].
 #[derive(Clone)]
 pub(crate) struct Installed {
     pub(crate) id: PackId,
     pub(crate) info: PackDescriptor,
-    pub(crate) binding: Result<PackBinding, String>,
+    pub(crate) is_builtin: bool,
 }
 
 /// One `uses:` entry a run reads, and the prompt that declares it.
@@ -322,65 +224,28 @@ impl PackStage {
 }
 
 impl PackSet {
-    pub(crate) fn selected(
-        &self,
-        plugins: &[Arc<Plugin>],
-        settings: &BTreeMap<String, Value>,
-    ) -> Self {
-        let installed = self
-            .installed
-            .iter()
-            .filter(|(_, entry)| match &entry.binding {
-                Ok(PackBinding::Plugin(PluginSlot(slot))) => {
-                    settings.contains_key(plugins[*slot].name())
-                }
-                Ok(PackBinding::Builtin) => true,
-                // Only Rust installers can insert an unavailable descriptor.
-                // Neither Rust binding has a named Plugin slot to select.
-                Ok(PackBinding::Rust(_)) | Err(_) => false,
-            })
-            .map(|(key, item)| (key.clone(), item.clone()))
-            .collect();
-        Self { installed }
-    }
-
-    /// A Rust installer can replace the registry. Match the actual factory,
-    /// never a name that might now refer to another implementation.
-    pub(crate) fn new(
-        packs: PackRegistry,
-        registrations: &[(Arc<dyn PackFactory>, PluginSlot)],
-    ) -> Self {
-        let inserted = packs.into_entries().map(|(info, id, factory)| {
-            // lint-allow(flattened-error): full error is logged via tracing::warn; String is stored for Clone
-            let factory = factory.map_err(|error| {
-                tracing::warn!(
-                    pack = %id,
-                    fqn = info.fqn.as_ref(),
-                    %error,
-                    "Pack was inserted unavailable"
-                );
-                error.to_string()
-            });
-            let binding = factory.map(|factory| {
-                match registrations
-                    .iter()
-                    .find(|(original, _)| Arc::ptr_eq(original, &factory))
-                {
-                    Some((_, slot)) => PackBinding::Plugin(*slot),
-                    None => PackBinding::Rust(factory),
-                }
-            });
-            (Arc::clone(&info.fqn), Installed { id, info, binding })
+    /// Builds a Harness Pack directory from `set` plus the two built-in Packs.
+    pub(crate) fn from_set(set: &PluginSet) -> Self {
+        let inserted = set.packs().filter_map(|info| {
+            let id = pack_id(&info.fqn)?;
+            Some((
+                Arc::clone(&info.fqn),
+                Installed {
+                    id,
+                    info: info.clone(),
+                    is_builtin: false,
+                },
+            ))
         });
-        let builtins = BuiltinPack::ALL.into_iter().filter_map(|pack| {
-            let info = builtin_info(pack);
-            let id = pack_id(info.fqn)?;
-            let installed = Installed {
-                id,
-                info: info.into(),
-                binding: Ok(PackBinding::Builtin),
-            };
-            Some((Arc::clone(&installed.info.fqn), installed))
+        let builtins = builtin_entries().into_iter().map(|(id, info)| {
+            (
+                Arc::clone(&info.fqn),
+                Installed {
+                    id,
+                    info,
+                    is_builtin: true,
+                },
+            )
         });
         Self {
             installed: inserted.chain(builtins).collect(),
@@ -391,12 +256,6 @@ impl PackSet {
     /// included, in FQN order.
     pub(crate) fn list(&self) -> impl Iterator<Item = &PackDescriptor> {
         self.installed.values().map(|installed| &installed.info)
-    }
-
-    /// Every installed Pack entry (id, metadata, and binding/reason), in FQN
-    /// order, for cold-path help rendering.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = &Installed> {
-        self.installed.values()
     }
 
     /// Picks the Packs a run of `prompt` holds, makes
@@ -414,42 +273,42 @@ impl PackSet {
         prompt: &Prompt,
         has_user: bool,
         cancel: &CancelHandle,
-        attachments: &HostAttachments,
+        attached: &AttachedPlugins,
         resources: &HostResources,
         saved: Option<&Value>,
     ) -> Option<RunPacks> {
         if cancel.is_canceled() {
             return None;
         }
-        let mut creation = Creation {
-            attachments,
-            resources,
-            runs: PluginRuns(vec![None; attachments.0.len()]),
-            required: false,
+        let mut plugin_run = attached.begin_run(resources.clone());
+        let (mut made, unresolved) = self.make(
+            prompt,
+            has_user,
+            attached.plugin_set(),
+            &mut plugin_run,
             saved,
-        };
-        let (mut made, unresolved) = self.make(prompt, has_user, &mut creation);
+        );
         if !wait_ready(&mut made, cancel).await {
             return None;
         }
-        Some(RunPacks::snapshot(prompt, made, unresolved, creation.runs))
+        Some(RunPacks::snapshot(
+            prompt,
+            made,
+            unresolved,
+            Some(plugin_run),
+        ))
     }
 
     /// Picks the Packs a run of `prompt` holds and makes the run's instance
     /// of each, in pick order, returning `(made, unresolved)`.
-    ///
-    /// Every installed Pack is included, the ones the `uses:` entries of
-    /// `prompt` and of the prompts it links name first, less a Pack whose
-    /// Pack id an unresolved entry names. A Pack inserted unavailable keeps
-    /// its reason and is never made, and neither is [`USER`] when `has_user`
-    /// is false (it is unavailable with [`NO_USER`]). A factory that refuses
-    /// or panics leaves its Pack unavailable to this run with the reason.
-    fn make(
-        &self,
+    fn make<'a>(
+        &'a self,
         prompt: &Prompt,
         has_user: bool,
-        creation: &mut Creation<'_>,
-    ) -> (Vec<Made<'_>>, BTreeMap<PackId, Option<String>>) {
+        set: &PluginSet,
+        plugin_run: &mut PluginRun,
+        saved: Option<&Value>,
+    ) -> (Vec<Made<'a>>, BTreeMap<PackId, Option<String>>) {
         let mut fqns = Vec::new();
         let mut unresolved: BTreeMap<PackId, Option<String>> = BTreeMap::new();
         for Declared { entry, .. } in declared(prompt) {
@@ -483,22 +342,29 @@ impl PackSet {
             .into_iter()
             .enumerate()
             .filter_map(|(index, fqn)| {
-                creation.required = index < declared_len;
+                let required = index < declared_len;
                 let installed = self.installed.get(fqn)?;
-                let (pack, stage) = match &installed.binding {
-                    Err(reason) => (Err(reason.clone()), PackStage::Registration),
-                    Ok(_) if fqn == USER && !has_user => (Err(NO_USER.to_owned()), PackStage::User),
-                    Ok(PackBinding::Plugin(_))
-                        if let Some(stage) = creation
-                            .saved
-                            .and_then(|m| PackStage::recorded(m, installed)) =>
-                    {
-                        (
-                            Err(format!("{fqn} was unavailable in the recorded run")),
-                            stage,
-                        )
+                let is_c_plugin = set.pack_plugin(fqn).is_some();
+                let (pack, stage) = if installed.is_builtin {
+                    if fqn == USER && !has_user {
+                        (Err(NO_USER.to_owned()), PackStage::User)
+                    } else {
+                        (Ok(Arc::new(Builtin) as Arc<dyn Pack>), PackStage::Factory)
                     }
-                    Ok(binding) => (new_pack(creation, binding, installed), PackStage::Factory),
+                } else if let Some(reason) = set.unavailable_reason(fqn) {
+                    (Err(reason.to_owned()), PackStage::Registration)
+                } else if is_c_plugin
+                    && let Some(stage) = saved.and_then(|m| PackStage::recorded(m, installed))
+                {
+                    (
+                        Err(format!("{fqn} was unavailable in the recorded run")),
+                        stage,
+                    )
+                } else {
+                    (
+                        new_pack(plugin_run, installed, is_c_plugin, required, saved),
+                        PackStage::Factory,
+                    )
                 };
                 Some(Made {
                     id: &installed.id,
@@ -520,18 +386,16 @@ impl PackSet {
     pub(crate) fn check_declared(
         &self,
         prompt: &Prompt,
-        attachments: &HostAttachments,
+        attached: &AttachedPlugins,
     ) -> Result<(), Error> {
         let mut notice = String::new();
         for Declared { entry, by } in declared(prompt) {
             let reason = match self.find(entry) {
-                Ok((_, installed)) => match &installed.binding {
-                    Err(reason) => reason.clone(),
-                    Ok(PackBinding::Plugin(slot)) => match &attachments.0[slot.0] {
-                        Ok(_) => continue,
-                        Err(error) => error.to_string(),
-                    },
-                    Ok(_) => continue,
+                Ok((_, installed)) if installed.is_builtin => continue,
+                Ok((fqn, _)) => match attached.pack_state(fqn) {
+                    Some(Ok(_)) => continue,
+                    Some(Err(reason)) => reason,
+                    None => format!("{fqn} is not installed"),
                 },
                 Err(reason) => reason.unwrap_or_else(|| {
                     format!("{}/{} is not installed", entry.vendor(), entry.id())
@@ -591,18 +455,12 @@ impl PackSet {
 }
 
 impl fmt::Debug for PackSet {
-    /// Shows each installed Pack's FQN and Pack id, and whether it was
-    /// inserted unavailable.
+    /// Shows each installed Pack's FQN and Pack id.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let installed = fmt::from_fn(|f| {
             let mut list = f.debug_list();
             for (fqn, installed) in &self.installed {
-                let state = if installed.binding.is_ok() {
-                    "installed"
-                } else {
-                    "unavailable"
-                };
-                list.entry(&(fqn, &installed.id, state));
+                list.entry(&(fqn, &installed.id));
             }
             list.finish()
         });
@@ -612,33 +470,35 @@ impl fmt::Debug for PackSet {
     }
 }
 
-/// Creates the Pack instance or returns its refusal reason. A refusal is
-/// logged at debug, and a panic is caught and logged at error.
+/// Creates the Pack instance through `plugin_run` or returns its refusal reason.
 fn new_pack(
-    creation: &mut Creation<'_>,
-    binding: &PackBinding,
+    plugin_run: &mut PluginRun,
     installed: &Installed,
+    is_c_plugin: bool,
+    required: bool,
+    saved: Option<&Value>,
 ) -> Result<Arc<dyn Pack>, String> {
-    let id = &installed.id;
-    match catch_unwind(AssertUnwindSafe(|| creation.create(binding, installed))) {
-        Ok(Ok(pack)) => Ok(pack),
-        Ok(Err(error)) => {
+    let fqn = installed.info.fqn.as_ref();
+    let result = if is_c_plugin && let Some(manifest) = saved {
+        let id = installed.id.to_string();
+        let metadata = &manifest["metadata"][&id];
+        match manifest["tools"].as_array() {
+            Some(tools) => plugin_run.restore_pack(fqn, tools, metadata),
+            None => Err(Error::setup("packs", "missing recorded tool list")),
+        }
+    } else {
+        plugin_run.open_pack(fqn, required)
+    };
+    match result {
+        Ok(pack) => Ok(pack),
+        Err(error) => {
             tracing::debug!(
-                pack = %id,
-                fqn = installed.info.fqn.as_ref(),
+                pack = %installed.id,
+                fqn,
                 %error,
                 "Pack factory refused this run; the Pack is unavailable to it"
             );
             Err(error.to_string())
-        }
-        Err(panic) => {
-            tracing::error!(
-                pack = %id,
-                fqn = installed.info.fqn.as_ref(),
-                panic = panic_message(&*panic),
-                "Pack factory panicked; the Pack is unavailable to this run"
-            );
-            Err(FACTORY_PANICKED.to_owned())
         }
     }
 }
@@ -650,27 +510,8 @@ async fn wait_ready(made: &mut [Made<'_>], cancel: &CancelHandle) -> bool {
     let waits = made.iter_mut().filter_map(|made| {
         let pack = Arc::clone(made.pack.as_ref().ok()?);
         let fqn = made.info.fqn.as_ref();
-        // A Pack's `ready` must not panic, and one that does leaves only
-        // its own Pack unavailable rather than unwinding through the run's
-        // setup future. The call is inside the guarded future, because
-        // `ready` can panic either while it builds the future or while the
-        // future is polled.
         Some(async move {
-            let ready = AssertUnwindSafe(async { pack.ready().await })
-                .catch_unwind()
-                .await;
-            let result = match ready {
-                Ok(result) => result,
-                Err(panic) => {
-                    tracing::error!(
-                        fqn,
-                        panic = panic_message(&*panic),
-                        "Pack panicked in ready; the Pack is unavailable to this run"
-                    );
-                    Err(Error::from_text(ErrorCode::ToolOther, READY_PANICKED))
-                }
-            };
-            if let Err(error) = result {
+            if let Err(error) = await_ready(&pack).await {
                 tracing::warn!(
                     fqn,
                     %error,
@@ -727,7 +568,7 @@ pub(crate) struct RunPacks {
     prelude_kinds: Vec<PreludeKinds>,
     // Drop after the usable Packs and preludes. Pending calls also retain
     // their own parents through the loader's Pack handles.
-    _plugins: PluginRuns,
+    _plugin_run: Option<PluginRun>,
 }
 
 impl RunPacks {
@@ -742,7 +583,7 @@ impl RunPacks {
         prompt: &Prompt,
         made: Vec<Made<'_>>,
         unresolved: BTreeMap<PackId, Option<String>>,
-        plugins: PluginRuns,
+        plugin_run: Option<PluginRun>,
     ) -> RunPacks {
         let mut seen = BTreeSet::new();
         let mut usable_tools: BTreeMap<&PackId, Vec<ToolDescriptor>> = BTreeMap::new();
@@ -826,7 +667,7 @@ impl RunPacks {
             preludes,
             refusals,
             prelude_kinds,
-            _plugins: plugins,
+            _plugin_run: plugin_run,
         }
     }
 
@@ -849,10 +690,8 @@ impl RunPacks {
                 .iter()
                 .copied()
                 .filter(|fqn| {
-                    matches!(
-                        set.packs.installed.get(*fqn).map(|pack| &pack.binding),
-                        Some(Ok(PackBinding::Plugin(PluginSlot(winner)))) if *winner == slot
-                    )
+                    set.pack_plugin(fqn)
+                        .is_some_and(|(winner, _)| winner == slot)
                 })
                 .collect();
             json!({
@@ -865,15 +704,22 @@ impl RunPacks {
                 "winning": winning,
             })
         });
-        let installed: BTreeMap<_, _> = set.packs.entries().map(|pack| (&pack.id, pack)).collect();
+        let builtins: BTreeMap<PackId, PackDescriptor> = builtin_entries().into_iter().collect();
         let roster = self.roster.iter().map(|(id, entry)| {
-            let pack = installed.get(id);
-            let fqn = pack.map(|pack| pack.info.fqn.as_ref());
-            let (kind, slot) = match pack.map(|pack| &pack.binding) {
-                Some(Ok(PackBinding::Builtin)) => ("builtin", None),
-                Some(Ok(PackBinding::Plugin(PluginSlot(slot)))) => ("plugin", Some(*slot)),
-                Some(Ok(PackBinding::Rust(_)) | Err(_)) => ("rust", None),
-                None => ("missing", None),
+            let builtin = builtins.get(id);
+            let installed = set.pack(id.as_str());
+            let fqn = builtin
+                .map(|d| d.fqn.as_ref())
+                .or_else(|| installed.map(|d| d.fqn.as_ref()));
+            let (kind, slot) = if builtin.is_some() {
+                ("builtin", None)
+            } else if let Some(desc) = installed {
+                match set.pack_plugin(&desc.fqn) {
+                    Some((slot, _)) => ("plugin", Some(slot)),
+                    None => ("rust", None),
+                }
+            } else {
+                ("missing", None)
             };
             let reason = match entry {
                 RosterEntry::Usable { .. } => None,
@@ -1150,13 +996,14 @@ mod manifest_tests {
         resources
             .provide("vendor/private", || unreachable!())
             .unwrap();
-        let packs = set
-            .packs
+        let attached = set.attach();
+        let pack_set = PackSet::from_set(&set);
+        let packs = pack_set
             .snapshot(
                 &prompt,
                 false,
                 &CancelHandle::new(),
-                &HostAttachments::new(set.plugins()),
+                &attached,
                 &resources,
                 None,
             )
@@ -1192,13 +1039,12 @@ mod manifest_tests {
                 row["reason"] = json!("readiness_failed");
             }
         }
-        let replay = set
-            .packs
+        let replay = pack_set
             .snapshot(
                 &prompt,
                 false,
                 &CancelHandle::new(),
-                &HostAttachments::new(set.plugins()),
+                &attached,
                 &resources,
                 Some(&saved),
             )

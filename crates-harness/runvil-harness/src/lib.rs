@@ -8,7 +8,7 @@
 //!
 //! [`PluginSetBuilder::build`] installs queued Plugins in order and returns a shared
 //! set and disposable [`harness::PluginReport`] values. The set owns the
-//! loaded Plugins and serves [`PluginSet::help`] before a Host attaches.
+//! loaded Plugins and [`help()`] renders the manual before a Host attaches.
 //! Each [`HostBuilder::with_plugins`] selects that set for a Host with its
 //! own attachments, default [`PromptFinder`] and resource policy. Each
 //! execution shares one Plugin run among the Packs of the same Plugin.
@@ -44,11 +44,12 @@ pub use harness_runner::Harness;
 pub use harness_runner::HelpScope;
 pub use harness_runner::Host;
 pub use harness_runner::HostBuilder;
-pub use harness_runner::PluginSet;
-pub use harness_runner::PluginSetBuilder;
 pub use harness_runner::RunControl;
 pub use harness_runner::RunReport;
 pub use harness_runner::RunSetup;
+pub use harness_runner::help;
+pub use host_plugins::PluginSet;
+pub use host_plugins::PluginSetBuilder;
 
 // The Engine's prompts, help, run limits, and run seed.
 pub use runvil_engine::Prompt;
@@ -107,11 +108,14 @@ pub mod harness {
     pub use harness_runner::recorder::StopAt;
     pub use harness_runner::recorder::StopCheck;
     pub use harness_runner::recorder::make_recorder_error;
+    pub use host_plugins::AttachedPlugins;
     pub use host_plugins::Attachment;
     pub use host_plugins::HostResources;
+    pub use host_plugins::PackCatalog;
     pub use host_plugins::Plugin;
     pub use host_plugins::PluginInfo;
     pub use host_plugins::PluginReport;
+    pub use host_plugins::PluginRun;
     pub use host_plugins::PluginSource;
     pub use host_plugins::RunHandle;
     pub use host_plugins::insert_plugin_dir;

@@ -1,8 +1,8 @@
 //! harness-runner - the per-run Harness and the effect loop it drives.
 //! [`PluginSetBuilder::build`] returns shared Plugin loads and disposable
-//! reports. [`PluginSet::help`] documents Packs before a Host attaches.
-//! [`HostBuilder::with_plugins`] shares the set across Hosts, each with
-//! its own attachments, prompt finder and resource defaults.
+//! reports. [`help()`] documents the Engine and installed Packs before a Host
+//! attaches. [`HostBuilder::with_plugins`] shares the set across Hosts, each
+//! with its own attachments, prompt finder and resource defaults.
 //! [`Host::parse`] or [`Host::parse_with`] finds a prompt
 //! by its name, parses it and every prompt it links, checks the `uses:`
 //! list of each against those Packs, and returns the parsed prompt behind
@@ -113,16 +113,17 @@ mod host;
 mod models;
 mod packs;
 pub mod performers;
-mod plugins;
 mod prompt_finders;
 pub mod recorder;
 mod tool_files;
 
 pub use effect_loop::RunControl;
 pub use harness::{BrokerSource, Harness, HostSink, RunReport, RunSetup};
-pub use help::HelpScope;
+pub use help::{HelpScope, help};
 pub use history::{LiveServices, Replay, RunHistory, RunModels};
 pub use host::{Host, HostBuilder};
-pub use host_plugins::{HostResources, Plugin, PluginInfo, PluginReport, PluginSource};
-pub use plugins::{PluginSet, PluginSetBuilder};
+pub use host_plugins::{
+    AttachedPlugins, HostResources, PackCatalog, Plugin, PluginInfo, PluginReport, PluginRun,
+    PluginSet, PluginSetBuilder, PluginSource,
+};
 pub use prompt_finders::{FindFilePrompt, FindTextPrompt, PromptSet};

@@ -4,21 +4,22 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use host_plugins::{HostResources, PluginReport};
+use host_plugins::{
+    AttachedPlugins, HostResources, Plugin, PluginReport, PluginSet, PluginSetBuilder,
+};
 use runvil_engine::{Prompt, PromptFinder};
 use runvil_plugin::{PackDescriptor, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
 use runvil_types::Error;
 
 use crate::help::HelpScope;
-use crate::packs::HostAttachments;
-use crate::plugins::{PluginSet, PluginSetBuilder};
+use crate::packs::PackSet;
 
 /// Default prompt finder, resource policy and one attachment per loaded
 /// Plugin. Multiple Hosts can share the same [`PluginSet`].
 pub struct Host {
-    pub(crate) attachments: HostAttachments,
-    pub(crate) plugins: Arc<PluginSet>,
+    pub(crate) attached: AttachedPlugins,
+    pub(crate) packs: PackSet,
     pub(crate) resources: HostResources,
     prompts: Arc<dyn PromptFinder>,
     reports: Vec<PluginReport>,
@@ -75,11 +76,7 @@ impl Host {
                 return Err(error);
             }
         };
-        if let Err(error) = self
-            .plugins
-            .packs
-            .check_declared(&prompt, &self.attachments)
-        {
+        if let Err(error) = self.packs.check_declared(&prompt, &self.attached) {
             tracing::debug!(
                 prompt = name,
                 %error,
@@ -96,7 +93,7 @@ impl Host {
     /// the two built-in Packs, `runvil/subagents` and `runvil/user`.
     /// Clone a descriptor to retain its text independently of the Host.
     pub fn packs(&self) -> impl Iterator<Item = &PackDescriptor> {
-        self.plugins.packs()
+        self.packs.list()
     }
 
     /// Renders Markdown documentation for `scopes` into one `String`,
@@ -110,7 +107,7 @@ impl Host {
     /// a [`HelpScope::Topic`] names no installed Pack or tool, listing valid
     /// scopes in `prose`.
     pub fn help(&self, scopes: &[HelpScope<'_>]) -> Result<String, Error> {
-        self.plugins.help(scopes)
+        crate::help::help(self.attached.plugin_set(), scopes)
     }
 
     /// Metadata and failures for installations requested directly on
@@ -126,7 +123,8 @@ impl fmt::Debug for Host {
     /// Shows the Packs and the report of each Plugin; omits the finder.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Host")
-            .field("plugins", &self.plugins)
+            .field("plugins", self.attached.plugin_set())
+            .field("packs", &self.packs)
             .field("resources", &self.resources)
             .field("reports", &self.reports)
             .finish_non_exhaustive()
@@ -246,11 +244,11 @@ impl HostBuilder {
                 "build_selected requires with_plugins",
             ));
         };
-        let plugins = set.selected(settings)?;
-        let attachments = HostAttachments::selected(plugins.plugins(), settings)?;
+        let attached = set.attach_selected(settings)?;
+        let packs = PackSet::from_set(attached.plugin_set());
         Ok(Arc::new(Host {
-            attachments,
-            plugins,
+            attached,
+            packs,
             resources: self.resources,
             prompts: self.prompts,
             reports: Vec::new(),
@@ -279,7 +277,7 @@ impl HostBuilder {
     #[must_use]
     pub fn build_with_settings(
         self,
-        settings: impl Fn(&host_plugins::Plugin) -> Option<serde_json::Value>,
+        settings: impl Fn(&Plugin) -> Option<serde_json::Value>,
     ) -> Arc<Host> {
         let HostBuilder {
             prompts,
@@ -290,9 +288,11 @@ impl HostBuilder {
             Selection::Shared(set) => (set, Vec::new()),
             Selection::Private(builder) => builder.build(),
         };
+        let attached = plugins.attach_with(settings);
+        let packs = PackSet::from_set(attached.plugin_set());
         Arc::new(Host {
-            attachments: HostAttachments::configured(plugins.plugins(), settings),
-            plugins,
+            attached,
+            packs,
             resources,
             prompts,
             reports,

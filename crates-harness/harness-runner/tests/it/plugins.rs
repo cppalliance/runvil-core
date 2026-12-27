@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use harness_runner::recorder::MemoryRecorder;
 use harness_runner::{
     FindTextPrompt, Harness, HelpScope, Host, HostResources, LiveServices, PluginSet, RunSetup,
+    help,
 };
 use runvil_engine::Prompt;
 use runvil_plugin::{Pack, PackInfo};
@@ -361,7 +362,7 @@ fn help_queries_each_catalog_and_named_note_once_per_request() {
             &[tool, tool],
             &[tool, pack, HelpScope::Index, HelpScope::All],
         ] {
-            let text = set.help(scopes).unwrap();
+            let text = help(&set, scopes).unwrap();
             assert!(text.contains("`left/read`"));
             let mut c = counts.lock().unwrap();
             let actual = (
@@ -381,10 +382,10 @@ fn help_uses_the_load_even_when_packs_would_refuse_and_reports_do_not_delay_unlo
     let (set, reports) = PluginSet::builder()
         .with_plugin(sdk::entry::<Fixture<false>>)
         .build();
-    assert!(set.help(&[]).unwrap().contains("`left/read`"));
-    let pack = set.help(&[HelpScope::Topic("left")]).unwrap();
+    assert!(help(&set, &[]).unwrap().contains("`left/read`"));
+    let pack = help(&set, &[HelpScope::Topic("left")]).unwrap();
     assert!(pack.contains("Left capabilities") && pack.contains("Read the execution id."));
-    let tool = set.help(&[HelpScope::Topic("left/read")]).unwrap();
+    let tool = help(&set, &[HelpScope::Topic("left/read")]).unwrap();
     assert!(tool.contains("Each execution gets its own id.") && tool.contains("Input schema:"));
     drop(set);
     let c = t.lock().unwrap();

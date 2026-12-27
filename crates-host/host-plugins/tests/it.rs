@@ -402,11 +402,14 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
     assert_eq!(reports.len(), 4);
     assert!(reports.iter().all(|r| r.failures().is_empty()));
 
-    // Catalog and tool help work before any Host attaches.
+    // Catalog, Pack help, and tool help work before any Host attaches.
     let alpha_cat = set.pack_catalog("acme/alpha").expect("alpha catalog");
     assert_eq!(alpha_cat.tools.len(), 1);
     assert_eq!(alpha_cat.tools[0].name, "ping");
-    assert_eq!(alpha_cat.help.as_deref(), Some("# Alpha Pack\n"));
+    assert_eq!(
+        set.pack_help("acme/alpha").expect("alpha help").as_deref(),
+        Some("# Alpha Pack\n")
+    );
     assert_eq!(
         set.tool_help("alpha", "ping")
             .expect("alpha ping help")
@@ -414,7 +417,11 @@ async fn standalone_host_shares_plugin_runs_isolates_executions_and_tears_down_i
         Some("# Ping notes")
     );
     let rust_cat = set.pack_catalog("echo").expect("rust catalog");
-    assert_eq!(rust_cat.help.as_deref(), Some("# Rust Echo Help"));
+    assert_eq!(rust_cat.tools.len(), 1);
+    assert_eq!(
+        set.pack_help("echo").expect("rust help").as_deref(),
+        Some("# Rust Echo Help")
+    );
     assert_eq!(
         set.tool_help("rust/echo", "say")
             .expect("rust say help")

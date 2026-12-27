@@ -10,7 +10,7 @@
 use super::*;
 use crate::packs::wait_ready;
 
-fn vendors(poop_ready: &str) -> PackSet {
+fn vendors(poop_ready: &str) -> TestHost {
     host(&[
         (info("runvil/web"), offering(&["web/fetch"])),
         (
@@ -133,13 +133,11 @@ fn check_declared_reports_uninstalled_and_inserted_unavailable_packs_only() {
             Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
         )
         .unwrap();
-    let host = PackSet::new(registry, &[]);
+    let host = TestHost::from_registry(registry);
     let declares = prompt(
         "uses:\n  - web\n  - nope\n  - acme/gone\n  - poop\n  - acme/broken\n  - acme/offline\n",
     );
-    let error = host
-        .check_declared(&declares, &HostAttachments::default())
-        .expect_err("refused");
+    let error = host.check_declared(&declares).expect_err("refused");
     assert_eq!(
         error.message,
         "the environment cannot satisfy this prompt:\n\
@@ -152,20 +150,13 @@ fn check_declared_reports_uninstalled_and_inserted_unavailable_packs_only() {
     let failing_ready = vendors("fails");
     assert!(
         failing_ready
-            .check_declared(
-                &prompt("uses:\n  - web\n  - acme/poop\n"),
-                &HostAttachments::default()
-            )
+            .check_declared(&prompt("uses:\n  - web\n  - acme/poop\n"))
             .is_ok()
     );
-    assert!(
-        failing_ready
-            .check_declared(&prompt(""), &HostAttachments::default())
-            .is_ok()
-    );
+    assert!(failing_ready.check_declared(&prompt("")).is_ok());
 }
 
-fn waits<'a>(host: &'a PackSet, prompt: &Prompt) -> Option<BTreeMap<&'a str, String>> {
+fn waits<'a>(host: &'a TestHost, prompt: &Prompt) -> Option<BTreeMap<&'a str, String>> {
     let (mut made, _) = make(host, prompt, false);
     let ready = wait_ready(&mut made, &CancelHandle::new())
         .now_or_never()
@@ -200,7 +191,7 @@ fn ready_wait_covers_every_pack_the_run_holds_and_isolates_failures_by_fqn() {
                 .now_or_never()
                 .unwrap()
         );
-        let run = RunPacks::snapshot(&p, made, unresolved, PluginRuns::default());
+        let run = RunPacks::snapshot(&p, made, unresolved, None);
         assert_eq!(
             run.roster.get(&name("poop")),
             Some(&unavailable_for("poop will not be ready")),

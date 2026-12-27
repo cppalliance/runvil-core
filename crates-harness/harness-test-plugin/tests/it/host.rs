@@ -437,20 +437,18 @@ fn set_and_host_help_read_schemas_and_notes_from_the_library_via_rv_pack_help() 
     assert!(reports[0].failures().is_empty(), "{reports:?}");
     let library = already_loaded(&lib).expect("the set holds the library open");
 
-    let index = set.help(&[]).expect("index renders");
+    let index = runvil_harness::help(&set, &[]).expect("index renders");
     assert!(index.contains("`fixture/test` (`uses: [fixture/test]`"));
     assert!(index.contains("`test/hello`"));
     assert!(index.contains("Request `test`"));
 
-    let pack_md = set
-        .help(&[runvil_harness::HelpScope::from("test")])
+    let pack_md = runvil_harness::help(&set, &[runvil_harness::HelpScope::from("test")])
         .expect("pack help renders");
     assert!(pack_md.contains("### Fixture Prelude"));
     assert!(pack_md.contains("Provides test fixture documentation."));
     assert!(pack_md.contains("Returns a greeting from the test fixture."));
 
-    let tool_md = set
-        .help(&[runvil_harness::HelpScope::from("test/hello")])
+    let tool_md = runvil_harness::help(&set, &[runvil_harness::HelpScope::from("test/hello")])
         .expect("tool help renders");
     assert!(tool_md.starts_with("# `test/hello`"));
     assert!(tool_md.contains("Returns a greeting from the test fixture."));

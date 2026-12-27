@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use super::{Dispatch, DriveError, RunControl, STALLED, drive};
 use crate::harness::{RunReport, RunSetup};
 use crate::models::LiveModels;
-use crate::packs::{HostAttachments, PackSet, RunPacks};
+use crate::packs::{PackSet, RunPacks};
 use crate::performers::Timer;
 use crate::recorder::{MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder};
 use crate::{
@@ -425,12 +425,19 @@ async fn run_probe_lua(
         )
         .unwrap();
     let control = RunControl::new(history.cancel.clone());
-    let packs = PackSet::new(registry, &[])
+    let (plugin_set, _) = crate::PluginSet::builder()
+        .with_rust_plugin(move |r| {
+            *r = registry;
+            Ok(())
+        })
+        .build();
+    let attached = plugin_set.attach();
+    let packs = PackSet::from_set(&plugin_set)
         .snapshot(
             &prompt,
             false,
             &control.cancel,
-            &HostAttachments::default(),
+            &attached,
             &HostResources::new(),
             None,
         )

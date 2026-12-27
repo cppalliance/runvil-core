@@ -367,3 +367,55 @@ fn host_parse_logs_the_actual_outcome_at_debug_level() {
         (false, vec!["prompt failed to parse".to_owned()])
     );
 }
+
+#[test]
+fn host_help_on_selected_build_shows_only_selected_plugins_and_builtins() {
+    use runvil_plugin_sdk as sdk;
+
+    struct Alpha;
+    impl sdk::Plugin for Alpha {
+        const NAME: &'static str = "alpha";
+        const VERSION: &'static str = "1.0.0";
+        const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/alpha")];
+        fn load() -> Result<Self, sdk::Refusal> {
+            Ok(Self)
+        }
+    }
+
+    struct Beta;
+    impl sdk::Plugin for Beta {
+        const NAME: &'static str = "beta";
+        const VERSION: &'static str = "1.0.0";
+        const PACKS: &'static [sdk::PackInfo] = &[sdk::PackInfo::new("acme/beta")];
+        fn load() -> Result<Self, sdk::Refusal> {
+            Ok(Self)
+        }
+    }
+
+    let (set, _) = crate::PluginSet::builder()
+        .with_plugin(sdk::entry::<Alpha>)
+        .with_plugin(sdk::entry::<Beta>)
+        .with_rust_plugin(|packs| packs.insert(PackInfo::new("rust/extra"), builds))
+        .build();
+
+    // Pre-attachment `help(&set, ...)` shows all three Packs.
+    let full_index = crate::help(&set, &[]).expect("full help index");
+    assert!(full_index.contains("`acme/alpha`"));
+    assert!(full_index.contains("`acme/beta`"));
+    assert!(full_index.contains("`rust/extra`"));
+
+    // Selected Host shows only `acme/alpha` plus the two built-in Packs.
+    let mut selected = BTreeMap::new();
+    selected.insert("alpha".to_owned(), serde_json::json!({}));
+    let host = builder()
+        .with_plugins(set)
+        .build_selected(&selected)
+        .expect("selected Host builds");
+    let host_index = host.help(&[]).expect("selected Host index");
+    assert!(host_index.contains("`acme/alpha`"));
+    assert!(host_index.contains("`runvil/subagents`"));
+    assert!(host_index.contains("`runvil/user`"));
+    assert!(!host_index.contains("`acme/beta`"));
+    assert!(!host_index.contains("`rust/extra`"));
+    assert!(host.help(&["beta".into()]).is_err());
+}

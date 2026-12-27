@@ -715,13 +715,12 @@ async fn prepare(
     cancel: &CancelHandle,
 ) -> Result<Option<(Run, RunPacks)>, Error> {
     let Some(mut packs) = host
-        .plugins
         .packs
         .snapshot(
             &prompt,
             setup.has_user,
             cancel,
-            &host.attachments,
+            &host.attached,
             setup.resources.as_ref().unwrap_or(&host.resources),
             saved.as_ref(),
         )
@@ -730,7 +729,7 @@ async fn prepare(
         return Ok(None);
     };
     if let Some(history) = &setup.history {
-        let manifest = packs.manifest(&host.plugins)?;
+        let manifest = packs.manifest(host.attached.plugin_set())?;
         history.prepared(run_id, manifest).await?;
         if cancel.is_canceled() {
             return Ok(None);

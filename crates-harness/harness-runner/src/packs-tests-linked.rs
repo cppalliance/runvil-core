@@ -10,7 +10,7 @@ use super::*;
 
 /// A Host holding `runvil/web`, `runvil/kit`, and `acme/poop`, each
 /// offering one tool, beside `acme/offline`, inserted unavailable.
-fn vendors() -> PackSet {
+fn vendors() -> TestHost {
     let mut registry = PackRegistry::new();
     for (fqn, tools) in [
         ("runvil/web", ["web/fetch"]),
@@ -27,7 +27,7 @@ fn vendors() -> PackSet {
             Error::from_text(ErrorCode::ToolOther, "offline takes no configuration"),
         )
         .unwrap();
-    PackSet::new(registry, &[])
+    TestHost::from_registry(registry)
 }
 
 #[test]
@@ -126,9 +126,7 @@ fn two_prompts_that_name_one_pack_id_under_two_vendors_leave_that_pack_out_of_th
         Some(&unavailable_for("acme/web is not installed"))
     );
     assert_eq!(snapshot_ids(&run), ["kit/use", "poop/scoop"]);
-    let error = host
-        .check_declared(&prompt, &HostAttachments::default())
-        .expect_err("refused");
+    let error = host.check_declared(&prompt).expect_err("refused");
     assert_eq!(
         error.message,
         "the environment cannot satisfy this prompt:\n\
@@ -186,9 +184,7 @@ fn refusals_name_the_linked_prompt_that_declares_a_pack_and_read_a_shared_entry_
             ("a.md", "uses:\n  - acme/gone\n  - nope\n"),
         ],
     );
-    let error = host
-        .check_declared(&prompt, &HostAttachments::default())
-        .expect_err("refused");
+    let error = host.check_declared(&prompt).expect_err("refused");
     assert_eq!(
         error.message,
         "the environment cannot satisfy this prompt:\n\
@@ -199,13 +195,10 @@ fn refusals_name_the_linked_prompt_that_declares_a_pack_and_read_a_shared_entry_
          installed Pack"
     );
     assert!(
-        host.check_declared(
-            &linking(
-                "uses:\n  - web\n",
-                &[("review.md", "uses:\n  - kit\n  - acme/poop\n")]
-            ),
-            &HostAttachments::default()
-        )
+        host.check_declared(&linking(
+            "uses:\n  - web\n",
+            &[("review.md", "uses:\n  - kit\n  - acme/poop\n")]
+        ))
         .is_ok(),
         "every Pack the two prompts declare is installed"
     );
