@@ -11,6 +11,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Snapshots shared adhoc descriptors and releases the registry before sorting. |
+| [packs.rs](../crates-engine/runvil-lua/src/packs.rs) | Resolves the current adhoc tools using one key buffer and a fresh Lua array. |
+| [packs-tests.rs](../crates-engine/runvil-lua/src/packs-tests.rs) | Checks live additions, canonical order, the longest alias, array independence and stable userdata. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Defers string diagnostics until retained and skips regex compilation after a failed speculative check. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Counts deferred Display calls and checks Unicode length failure, pattern reporting and combinator acceptance. |
 | [scope.rs](../crates-engine/runvil-vfs/src/handle/scope.rs) | Closes an identity on final release while retaining the final clock for joins. |
@@ -502,6 +505,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [LiveIds.lean](Runvil/crates-engine/runvil-lua/src/packs/LiveIds.lean) | **Composition.** The adhoc Pack returns the same objects in canonical id order with one shared descriptor reference per tool and no binding clones. One reusable key of the longest required size suffices for every nonempty read. Assumes normalized single-segment descriptor names and standard sort and registry behavior. |
+| [extract_live_ids.py](Runvil/crates-engine/runvil-lua/src/packs/extract_live_ids.py) | **Adapter.** Checks Charon lock release, descriptor sharing and order, key construction, capacity requests and normalization sites. Excludes Lua allocator and GC costs. |
 | [BlockReturn.lean](Runvil/crates-engine/runvil-lua/src/section/BlockReturn.lean) | **Composition.** After a final resume without a jump, the exact marker advances, explicit nil and empty returns finish, and bad values fail. The first value alone matters and at most one renderer runs. Assumes a faithful observation of VM values, wrapper isolation and callback results. |
 | [extract_block_return.py](Runvil/crates-engine/runvil-lua/src/section/extract_block_return.py) | **Adapter.** Checks Charon marker comparison, return branches, first-value conversion sites and source pins. Text and error creation, Lua memory and pointer representation remain external. |
 | [Turns.lean](Runvil/crates-engine/runvil-lua/src/projection/Turns.lean) | **Compiled projection.** Each group preserves call order, stops after the first batch or before an incompatible record and keeps replay and reply starts separate. Flattening groups recovers all records in order with at most twice as many record reads as inputs. |

@@ -17,7 +17,6 @@
 //! keys, `#`, and `pairs` walk the Pack objects in name order, `get` and
 //! `extras` are its only other members, and every write raises.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
@@ -74,19 +73,12 @@ impl UserData for LuaPackHandle {
         fields.add_field_method_get("name", |_, this| Ok(this.name.to_string()));
         fields.add_field_method_get("required", |_, this| Ok(this.required));
         fields.add_field_method_get("tools", |lua, this| {
-            let ids: Cow<'_, [String]> = match &this.tools {
-                PackTools::Catalog(ids) => Cow::Borrowed(ids),
-                PackTools::Adhoc(adhoc) => Cow::Owned(
-                    adhoc
-                        .bindings()
-                        .map_err(mlua::Error::external)?
-                        .iter()
-                        .map(|binding| binding.id().to_string())
-                        .collect(),
-                ),
+            let ids = match &this.tools {
+                PackTools::Catalog(ids) => ids,
+                PackTools::Adhoc(adhoc) => return adhoc_array(lua, adhoc),
             };
             let objects = lua.create_table()?;
-            for id in ids.iter() {
+            for id in ids {
                 if let Some(object) = tool_object(lua, id)? {
                     objects.raw_push(object)?;
                 }
@@ -98,6 +90,27 @@ impl UserData for LuaPackHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         add_frozen_guard(methods, "Pack objects");
     }
+}
+
+/// Look up each registered tool with one reusable key. A fresh array
+/// still contains the same userdata as `tools.get`.
+fn adhoc_array(lua: &Lua, adhoc: &AdhocTools) -> mlua::Result<Table> {
+    let tools = adhoc.descriptors().map_err(mlua::Error::external)?;
+    let objects = lua.create_table_with_capacity(tools.len(), 0)?;
+    if let Some(longest) = tools.iter().map(|tool| tool.name().len()).max() {
+        let mut id = String::with_capacity(ADHOC_PACK.len() + 1 + longest);
+        id.push_str(ADHOC_PACK);
+        id.push('/');
+        let start = id.len();
+        for tool in tools {
+            id.truncate(start);
+            id.push_str(tool.name());
+            if let Some(object) = tool_object(lua, &id)? {
+                objects.raw_push(object)?;
+            }
+        }
+    }
+    Ok(objects)
 }
 
 /// The VM's Pack object for `name`, read by `tools.packs` and by a tool

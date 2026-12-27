@@ -270,6 +270,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.References
 import Runvil.«crates-engine».«runvil-runtime».src.schema.JsonKind
 import Runvil.«crates-engine».«runvil-runtime».src.schema.StringChecks
 import Runvil.«crates-engine».«runvil-markdown».src.path.Grammar
+import Runvil.«crates-engine».«runvil-lua».src.packs.LiveIds
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -278,6 +279,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Lua.LiveIds.overwrite, ``Lua.LiveIds.same_order, ``Lua.LiveIds.read,
+      ``Lua.LiveIds.storage,
       ``PathGrammar.sound, ``PathGrammar.scan_bound, ``PathGrammar.permitted,
       ``PathGrammar.first_error, ``PathGrammar.unknown, ``PathGrammar.dangling,
       ``PathGrammar.triple_slash, ``PathGrammar.zero_first, ``PathGrammar.usable,

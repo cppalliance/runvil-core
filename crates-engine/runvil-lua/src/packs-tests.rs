@@ -218,6 +218,30 @@ fn pack_and_tool_objects_hold_no_field_beyond_their_own() {
 }
 
 #[test]
+fn the_adhoc_pack_reads_live_descriptors_in_id_order_with_shared_objects() {
+    let vm = lua_over(offer_set());
+    vm.exec(
+        r#"
+        local pack = tools.packs.get("adhoc")
+        local empty = pack.tools
+        local function define(name)
+            return tools.adhoc({name = name, description = "test"}, function() end)
+        end
+        local last = define("Zoo")
+        local before = pack.tools
+        local first = define("a")
+        local middle = define("B" .. string.rep("c", 63))
+        local after = pack.tools
+        assert(#empty == 0 and #before == 1 and before[1] == last)
+        assert(#after == 3 and after[1] == first and after[2] == middle and after[3] == last)
+        assert(after[3] == tools.get("adhoc/zoo"))
+        after[1] = nil
+        assert(pack.tools[1] == first)
+        "#,
+    );
+}
+
+#[test]
 fn a_packs_tools_are_the_shared_tool_objects_in_a_fresh_array_that_offer_takes() {
     let vm = lua_over(offer_set());
     let result: (i64, bool, bool, bool) = vm.eval(

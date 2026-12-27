@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed - reading an adhoc Pack copied all its bindings
+
+[Pack reads](../crates-engine/runvil-lua/src/packs.rs) cloned aliases and segmented ids, then built a second vector of rendered keys. [LiveIds](Runvil/crates-engine/runvil-lua/src/packs/LiveIds.lean) checks that sorted shared descriptors and a single reusable key produce the same ordered registry lookups. In an isolated Windows release measurement with 1,024 tools, preparing keys and equal-sized result vectors fell from 6,147 allocations requesting 191,488 bytes to 3 requesting 16,397 bytes. The probe hashed the keys instead of calling Lua.
+
 ## Fixed - speculative string checks compiled unused patterns and rendered discarded failures
 
 A failed length check inside `anyOf` still triggered regex compilation and diagnostic formatting. [String checks](../crates-engine/runvil-runtime/src/schema.rs) now skip the regex after a failed probe and borrow formatting arguments until a message is retained. [StringChecks](Runvil/crates-engine/runvil-runtime/src/schema/StringChecks.lean) proves verdict agreement, ordered reporting and the call bounds. An isolated Windows release probe of a failed two-scalar minimum with a 2,048-letter anchored pattern and a succeeding alternative fell from 2,199 allocations requesting 1,373,495 bytes to zero. A pattern needed for the verdict still incurs regex costs.

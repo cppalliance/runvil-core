@@ -367,6 +367,19 @@ impl AdhocTools {
         Ok(())
     }
 
+    /// Snapshot only shared descriptors. Each adhoc id is `adhoc/` followed
+    /// by its descriptor's single normalized name. Release the registry
+    /// before sorting and before any Lua operation can run.
+    pub(crate) fn descriptors(&self) -> Result<Vec<Arc<ToolDescriptor>>> {
+        let mut tools: Vec<_> = self
+            .lock()?
+            .iter()
+            .map(|binding| Arc::clone(binding.info()))
+            .collect();
+        tools.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+        Ok(tools)
+    }
+
     /// Returns every adhoc tool's binding, in id order.
     pub(crate) fn bindings(&self) -> Result<Vec<ToolBinding>> {
         let mut bindings = self.lock()?.clone();
