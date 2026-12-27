@@ -884,12 +884,7 @@ fn check(
             };
             match choices {
                 Some(choices) if !choices.contains(text) => {
-                    let allowed: Vec<String> = choices.iter().map(|c| format!("{c:?}")).collect();
-                    Err(mismatch(
-                        "enum",
-                        path,
-                        format!("must be one of {}, got {}", allowed.join(", "), shown(text)),
-                    ))
+                    Err(mismatch("enum", path, enum_detail(choices, shown(text))))
                 }
                 _ => Ok(()),
             }
@@ -902,12 +897,7 @@ fn check(
             *value = integer.into();
             match choices {
                 Some(choices) if !choices.contains(&integer) => {
-                    let allowed: Vec<String> = choices.iter().map(i64::to_string).collect();
-                    Err(mismatch(
-                        "enum",
-                        path,
-                        format!("must be one of {}, got {integer}", allowed.join(", ")),
-                    ))
+                    Err(mismatch("enum", path, enum_detail(choices, integer)))
                 }
                 _ => Ok(()),
             }
@@ -1044,6 +1034,22 @@ fn whole(value: &Json) -> Result<i64, String> {
             "must be an integer that fits in 64 bits, got {number}"
         )),
     }
+}
+
+/// Write the choices in declaration order directly into the refusal.
+/// Debug quotes strings and prints the integer choices in decimal.
+fn enum_detail<T: fmt::Debug>(choices: &[T], got: impl fmt::Display) -> String {
+    use std::fmt::Write as _;
+
+    let mut detail = String::from("must be one of ");
+    for (index, choice) in choices.iter().enumerate() {
+        if index != 0 {
+            detail.push_str(", ");
+        }
+        let _ = write!(detail, "{choice:?}");
+    }
+    let _ = write!(detail, ", got {got}");
+    detail
 }
 
 /// A refused string as a refusal shows it: quoted, and cut after

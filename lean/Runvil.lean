@@ -156,6 +156,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Scalars.choice_writes,
       ``Vfs.Glob.Reachable.live_iff, ``Vfs.Glob.Reachable.matches_iff,
       ``Vfs.Glob.Reachable.trailing_iff, ``Vfs.Glob.Reachable.recursive_root,
       ``Vfs.Glob.Reachable.backend_agreement,

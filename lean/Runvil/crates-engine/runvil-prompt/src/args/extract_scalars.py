@@ -99,7 +99,8 @@ def specialize(folder: Path) -> str:
     # Pin argument bindings including the path and the assignment of
     # integer.into() into the working JSON value before enum checking.
     for method, digest in (
-        ("check", "6653fdcb0a51ae692bc0cb901975fb89daec574e9b05118cba094e9f53f96656"),
+        ("check", "d463d9fec42a4728c365579dd1f66f8f5c39ec31b325cc184ff429833e512d8c"),
+        ("enum_detail", "c3bb493ef435d54283a6abe3a705a8901494e863c30418f02f2a75bef2ebacac"),
         ("whole", "ea76557745b5462e10bafe0d709ed4e67fdc24e0a6ddc5c414081bc5484229a0"),
     ):
         source = function(method)["item_meta"]["source_text"].replace("\r\n", "\n")
@@ -131,11 +132,28 @@ def specialize(folder: Path) -> str:
     limit = int(bound)
 
     mismatch = ["deref", "call", "Err"]
-    enum = kinds["String"][1]["Some"][2]["False"][4]
+    enum = kinds["String"][1]["Some"][2]["False"][0]
+
+    def calls(block):
+        for s in block["statements"]:
+            k = s["kind"]
+            if "Call" in k:
+                fid = k["Call"]["call"]["func"]["Regular"]["kind"]["Fun"]
+                yield name(crate["fun_decls"][fid])[-1]
+            if "Loop" in k:
+                yield from calls(k["Loop"])
+            if "Switch" in k:
+                for branch in k["Switch"]["branches"]:
+                    yield from calls(branch)
+
+    ops = list(calls(function("enum_detail")["body"]["Structured"]["body"]))
+    if " ".join(ops) != (
+        "from iter enumerate into_iter next push_str new_debug new write_fmt new_display new write_fmt"
+    ):
+        raise ValueError(f"review choice list writes: {ops}")
 
     def choices(extra):
-        refusal = ["deref", "iter", "map", "collect", enum, "deref", "deref", ", ", "join",
-                   *extra, "new_display", *fmt, "call", "Err"]
+        refusal = [enum, "deref", "deref", *extra, "enum_detail", "call", "Err"]
         return {"Some": ["deref", "contains", {"_": ["Ok"], "False": refusal}], "_": ["Ok"]}
 
     direct = {"_": ["Ok"], "False": mismatch}
@@ -147,7 +165,15 @@ def specialize(folder: Path) -> str:
         raise ValueError(f"review scalar branches: {kinds}")
     string_collections = kinds["String"][-1]["Some"][2]["False"].count("collect")
     integer_collections = kinds["Integer"][-1]["Some"][2]["False"].count("collect")
-    return f"""def whole : Value → Option Int
+    per_item = ops.count("format") + ops.count("to_string")
+    return f"""def writeChoices (out : List Char) (first : Bool) : List (List Char) → List Char × Nat
+  | [] => (out, 0)
+  | c :: cs =>
+    let next := (if first then out else out ++ [',', ' ']) ++ c
+    let tail := writeChoices next false cs
+    (tail.1, {per_item} + tail.2)
+
+def whole : Value → Option Int
   | .number n =>
     match n.exact with
     | some i => some i.toInt
@@ -168,7 +194,7 @@ def check (path : String) (kind : Schema) (value : Value) : Result :=
       match choices with
       | some xs =>
         if xs.contains text then ok
-        else ⟨some ⟨"{enum}", path⟩, none, {string_collections} * xs.length⟩
+        else ⟨some ⟨"{enum}", path⟩, none, {string_collections + per_item} * xs.length⟩
       | none => ok
     | _ => mismatch
   | .boolean => match value with | .boolean _ => ok | _ => mismatch
@@ -181,6 +207,6 @@ def check (path : String) (kind : Schema) (value : Value) : Result :=
       match choices with
       | some xs =>
         if xs.contains i then normalized
-        else ⟨some ⟨"{enum}", path⟩, some i, {integer_collections} * xs.length⟩
+        else ⟨some ⟨"{enum}", path⟩, some i, {integer_collections + per_item} * xs.length⟩
       | none => normalized
 """

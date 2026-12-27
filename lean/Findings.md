@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — enum refusal built a temporary list of strings
+
+[Argument validation](../crates-engine/runvil-prompt/src/args.rs)
+formatted each allowed value separately, collected those strings and
+joined them into another string. The [scalar proofs](Runvil/crates-engine/runvil-prompt/src/args/Scalars.lean)
+now check direct writes against the joined spelling and count zero
+intermediate choice strings. The caller still receives every choice in order.
+
 ## Fixed — real glob matched a parent instead of requiring a descendant
 
 [Real traversal](../crates-engine/runvil-vfs/src/real.rs) returned `/a`
@@ -324,10 +332,6 @@ guarantee assumes distinct live keys.
 copies the owner path after opening a view, before learning whether issuance
 has a stamp. At exhaustion that copy is discarded. The operation payload moves.
 Moving issuance earlier needs a review of error precedence and view cleanup.
-
-## Enum error formatting
-
-[Scalar checks](Runvil/crates-engine/runvil-prompt/src/args/Scalars.lean) count one rendered string per choice on refusal. The temporary vector and joined string in [the formatter](../crates-engine/runvil-prompt/src/args.rs) are candidates for removal.
 
 ## Observations that do not establish defects
 

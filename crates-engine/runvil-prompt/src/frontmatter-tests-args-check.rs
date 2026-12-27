@@ -664,6 +664,33 @@ fn an_open_object_keeps_the_fields_it_does_not_declare_a_null_among_them() {
 }
 
 #[test]
+fn enum_messages_preserve_declaration_order_and_debug_escaping() {
+    let prompt = declaring(
+        r#"
+        args:
+          type: object
+          properties:
+            label: { type: string, enum: ['z, z', 'α"β', "line\nbreak"] }
+            n: { type: integer, enum: [10, -2, 0] }
+    "#,
+    );
+    assert_refusal(
+        &prompt,
+        r#"{"label":"none"}"#,
+        "enum",
+        "label",
+        r#"argument `label` must be one of "z, z", "α\"β", "line\nbreak", got "none""#,
+    );
+    assert_refusal(
+        &prompt,
+        r#"{"n":4.0}"#,
+        "enum",
+        "n",
+        "argument `n` must be one of 10, -2, 0, got 4",
+    );
+}
+
+#[test]
 fn a_refused_long_string_is_cut_after_40_characters() {
     let prompt = declaring(SEARCH);
     let forty = "0123456789".repeat(4);
