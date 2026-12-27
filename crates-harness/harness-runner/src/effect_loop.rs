@@ -99,9 +99,11 @@
 //! reach as the effects in flight. Chat, render, and timer effects never
 //! wait and never count toward the cap.
 //!
-//! A performer that panics is caught where its future is polled: its
-//! effect is answered `Dropped` and the panic is logged, so a lost
-//! performer can never leave the run waiting forever.
+//! A performer that panics is caught where its future is polled and
+//! logged, so a lost performer can never leave the run waiting
+//! forever. A panicked model round or tool call is answered with an
+//! `Internal` failure naming the panic; a panicked render or timer is
+//! answered `Dropped`, since those answers have only a success form.
 //!
 //! The loop delivers each message a Host sends to the run's main chain
 //! through `Run::deliver`, and records the events that return before the
@@ -161,6 +163,12 @@ use crate::tool_files::{Asked, CallDesk};
 
 /// The message of the failure a stalled run ends with.
 const STALLED: &str = "the effect loop has nothing to await for a pending run";
+
+/// The message of the failure a panicked model round answers with.
+const ROUND_PANICKED: &str = "the model round panicked";
+
+/// The message of the failure a panicked tool call answers with.
+const TOOL_PANICKED: &str = "the tool call panicked";
 
 /// A handle that sends a run's main chain a message, drops the run's
 /// in-flight round, or cancels the run, from outside the future that
@@ -1597,6 +1605,20 @@ fn fill_slots(
     }
 }
 
+/// The answer for a future in `state` that panicked while polled.
+fn panicked_answer(state: &FlightState) -> EffectAnswer {
+    match state {
+        FlightState::Round(_) => {
+            EffectAnswer::Chat(Err(Error::from_text(ErrorCode::Internal, ROUND_PANICKED)))
+        }
+        FlightState::RunningTool { .. } => {
+            EffectAnswer::ToolCall(Err(Error::from_text(ErrorCode::Internal, TOOL_PANICKED)))
+        }
+        // Renders and timers have only success answers, and waiting tools are never polled.
+        FlightState::Other(_) | FlightState::WaitingTool { .. } => EffectAnswer::Dropped,
+    }
+}
+
 /// Polls `futures` for the next effect that landed and removes its entry
 /// from `slots`, refilling waiting tool calls when a running tool call lands.
 fn poll_landed_inner(
@@ -1618,13 +1640,19 @@ fn poll_landed_inner(
         let answer = match landed {
             Ok(Ok(answer)) => answer,
             Ok(Err(panic)) => {
+                let answer = panicked_answer(&flight.state);
+                let message = if matches!(answer, EffectAnswer::Dropped) {
+                    "a performer panicked; its effect is dropped"
+                } else {
+                    "a performer panicked; its effect failed with an internal error"
+                };
                 tracing::error!(
                     effect = %id,
                     task = %flight.provenance.task,
                     panic = panic_message(&*panic),
-                    "a performer panicked; its effect is dropped"
+                    "{message}"
                 );
-                EffectAnswer::Dropped
+                answer
             }
             // Only an aborted effect's future yields `Aborted`, and an
             // aborted effect left `slots` as it was aborted.

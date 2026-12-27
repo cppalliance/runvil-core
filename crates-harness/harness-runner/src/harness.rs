@@ -57,7 +57,7 @@ const DEFAULT_MAX_TOOL_CALLS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturat
 /// gets: keep them, stop taking them, or ignore them. The finished reply,
 /// which the recorder receives, is whole either way. A callback that
 /// panics ends its round as a panic in a broker does: the Harness answers
-/// the round `Dropped`.
+/// the round with an `Internal` error naming the panic.
 pub type HostSink = Arc<dyn Fn(InferenceRound, StreamDelta) + Send + Sync>;
 
 /// How the Harness obtains a broker for a live model round.

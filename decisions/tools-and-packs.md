@@ -316,7 +316,7 @@ The owner's rule: "The tool can't keep the access. ... it has to give it up, aft
 ### The rules that every `Pack::call` follows
 
 1. Return to the poll quickly. A call sends blocking or CPU-heavy work to the Host's runtime, because the Harness polls every effect of a run on the same task. A call awaits a file operation that it asks for through its files, and the Harness performs it between two polls of the call.
-2. Report failure as an `Error` on `ToolCaller::Script`, or as plain-text `ToolOutput::trusted` on `ToolCaller::Model` when the Pack wants the model to recover from a domain, argument, or fetch error without emitting `ToolCallFailed`. The Harness answers a panicking call as `Dropped` and logs the panic.
+2. Report failure as an `Error` on `ToolCaller::Script`, or as plain-text `ToolOutput::trusted` on `ToolCaller::Model` when the Pack wants the model to recover from a domain, argument, or fetch error without emitting `ToolCallFailed`. The Harness answers a panicking call with an `Internal` error naming the panic and logs the panic.
 3. Use `ToolOutput::untrusted` if the Pack marks externally influenced data; the guard-nonce envelope is optional in the API and currently unused by the shipped Packs (`std`, `bash`, `web`), which return `ToolOutput::trusted`.
 4. Expect to be dropped. The Harness drops the call's future on a stop, on a cancel, and when the calling task ends.
 5. Finish independently of the run's other calls. A call that waits for a sibling queued behind the limit on calls in progress can stall the run.

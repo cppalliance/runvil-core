@@ -183,15 +183,26 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
             },
         ))
     });
+    let panicked_round = serde_json::json!({
+        "Chat": {
+            "Err": {
+                "kind": "internal",
+                "message": "the model round panicked",
+            }
+        }
+    });
     for (what, broker) in [("call", in_the_call), ("round", in_the_round)] {
         let recorder = Arc::new(MemoryRecorder::new());
         let report = plain_harness(&recorder, broker, &catches_round)
             .run()
             .await
             .expect("a panicking broker does not end the run with an error");
-        assert_eq!(report.result, Ok("false:canceled".to_owned()), "{what}");
+        assert_eq!(report.result, Ok("false:internal".to_owned()), "{what}");
         let records = recorder.records(report.run_id);
-        assert_eq!(answers_to(&records, "Chat"), [serde_json::json!("Dropped")]);
+        assert_eq!(
+            answers_to(&records, "Chat"),
+            std::slice::from_ref(&panicked_round)
+        );
     }
 
     // Panicking streaming callback
@@ -209,9 +220,10 @@ async fn panicking_broker_panicking_streaming_callback_and_offline_broker_behave
         .run()
         .await
         .expect("a panicking callback does not end the run with an error");
+    assert_eq!(report.result, Ok("false:internal".to_owned()));
     assert_eq!(
         answers_to(&recorder.records(report.run_id), "Chat"),
-        [serde_json::json!("Dropped")]
+        [panicked_round]
     );
 
     // OfflineBroker reports `model_required` when a round starts.

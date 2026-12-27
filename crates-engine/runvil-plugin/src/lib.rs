@@ -112,7 +112,8 @@
 //!   snapshot, the panic is logged, and the Pack is unavailable to that
 //!   run rather than the panic unwinding through the run's setup.
 //! - [`Pack::call`] must not panic. A panicking call's effect is
-//!   answered `Dropped`, and the panic is logged.
+//!   answered with an `Internal` error naming the panic, and the panic
+//!   is logged.
 //! - [`Pack::call`] chooses trust per caller. [`runvil_types::ToolOutput::untrusted`]
 //!   opts into wrapping attacker-influenced text. A script reads a
 //!   `describes_tools` listing verbatim even when marked untrusted.

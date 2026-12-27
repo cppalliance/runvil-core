@@ -204,9 +204,9 @@ With a recorder that answers at once, the loop goes from one file request to the
 
 The loop performs the operation itself because file operations are synchronous by design, so the outcome is ready when the call returns. The owner's reason: "all file I/O synchronizes the, the harness, and that's in line with our design. Our whole design of Runvil is a single-threaded. It's cooperative asynchrony." A store is memory. The owner's rule: "Every prompt starts with a, a memory store that's completely empty. And that's the only type of store there is. And it doesn't map to any file system path in the virtual file system." Replay rebuilds that store by running the prompt's file operations again.
 
-### The loop answers `Dropped` for a performer that panics
+### The loop catches a performer that panics and answers `Internal` when the effect can fail
 
-The loop catches a panic from a broker, a Pack, or a timer, logs it with the effect id, and answers the effect `Dropped`. A Pack's render that returns an error gets the same answer, logged with its cause. The Lua call that waited raises the canceled error, which a `pcall` can catch, and an uncaught one ends the run as canceled.
+The loop catches a panic from a broker, a Pack, or a timer and logs it with the effect id. A panicked model round or tool call is answered with an `Internal` error naming the panic, so Lua sees the `internal` error kind and an uncaught panic ends the run as `Internal`. A panicked render or timer is answered `Dropped`, since those answers have only a success value; a Pack's render that returns an error gets the same answer, logged with its cause.
 
 ### The Harness sends each tool call to the Pack named by the id's first segment, and at most 10 run at once by default
 
@@ -262,7 +262,7 @@ A Host that shows a reply as it forms sets `RunSetup::streaming` to a callback. 
 
 The callback is the simpler primitive, and each Host owns its queue. The Host chooses the queue's type, its capacity, what happens when it is full, and how much memory it may use, where a stream from the Harness would choose one answer for every Host. A Host that lags stops taking pieces in its own code, keeps the first part of the reply, and takes the rest from the finished reply.
 
-The callback returns at once and never calls into the Harness. It runs inside the future that drives the run, so a callback that waits stalls every effect of the run. The Harness is not reentrant, so it promises nothing about a call to `RunControl::send`, `RunControl::stop_round`, or `RunControl::cancel` from the callback. A Host that reacts to a piece does so from its own code, outside the callback: the callback hands the piece to a channel, a flag, or a broadcast and returns, and the Host's own task then stops the round or cancels the run. A callback that panics ends its round as a broker that panics does: the Harness answers the round `Dropped`.
+The callback returns at once and never calls into the Harness. It runs inside the future that drives the run, so a callback that waits stalls every effect of the run. The Harness is not reentrant, so it promises nothing about a call to `RunControl::send`, `RunControl::stop_round`, or `RunControl::cancel` from the callback. A Host that reacts to a piece does so from its own code, outside the callback: the callback hands the piece to a channel, a flag, or a broadcast and returns, and the Host's own task then stops the round or cancels the run. A callback that panics ends its round as a broker that panics does: the Harness answers the round with an `Internal` error naming the panic.
 
 ### The Host's `Timer` performs each sleep and stamps each run's start
 

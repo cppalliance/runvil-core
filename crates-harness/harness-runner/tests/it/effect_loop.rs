@@ -1,7 +1,8 @@
 //! The effect loop against fake performers and an in-memory recorder: the
 //! record stream is events, then effects, then answers per step; a cancel
 //! drops every outstanding effect with one `Dropped` answer each; a
-//! performer that panics drops its effect rather than stranding the run;
+//! performer that panics fails its effect with an internal error rather
+//! than stranding the run;
 //! a run whose main chain waits for input with nothing in flight waits
 //! for a cancel instead of stalling; and a refused recorder write ends
 //! the drive with the recorder's error and tears down the performers
@@ -196,12 +197,12 @@ async fn a_cancel_writes_one_dropped_answer_per_outstanding_effect() {
 }
 
 #[tokio::test]
-async fn a_panicking_performer_drops_its_effect_instead_of_stranding_the_run() {
+async fn a_panicking_performer_fails_its_effect_instead_of_stranding_the_run() {
     let recorder = Arc::new(MemoryRecorder::new());
     let run_id = FIRST_RUN;
 
-    // No cancel fires: only the lost performer's own drop can end the
-    // wait, so a loop that never hears from it hangs here.
+    // No cancel fires: only the lost performer's own internal failure can
+    // end the wait, so a loop that never hears from it hangs here.
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         drive_prompt(
@@ -212,16 +213,28 @@ async fn a_panicking_performer_drops_its_effect_instead_of_stranding_the_run() {
     )
     .await
     .expect("a lost performer does not strand the loop");
-    assert!(
-        result.as_ref().is_err_and(Error::is_canceled),
-        "the chain resumed with the canceled error of a dropped effect: {result:?}"
-    );
+    let error = result
+        .as_ref()
+        .expect_err("a panicked tool call fails the run");
+    assert_eq!(error.code, ErrorCode::Internal, "not canceled: {error:?}");
+    assert_eq!(error.message, "the tool call panicked");
+    assert_eq!(error.prose, "the tool call panicked");
 
     let records = recorder.records(run_id);
     assert_one_answer_per_effect(&records);
     let answers = answers(&records);
     assert_eq!(answers.len(), 1, "the one panicked tool call");
-    assert_eq!(answers[0].payload, json!("Dropped"));
+    assert_eq!(
+        answers[0].payload,
+        json!({
+            "ToolCall": {
+                "Err": {
+                    "kind": "internal",
+                    "message": "the tool call panicked",
+                }
+            }
+        })
+    );
     assert_eq!(recorder.result(run_id), Some(result));
 }
 
