@@ -19,7 +19,7 @@ structure Waiter where
   key : UInt64
 
 structure Canceled where
-  waiter : Waiter
+  waiter : Option Waiter
 
 private inductive Counter where | nextWaiter
 private inductive Order where | relaxed
@@ -44,13 +44,13 @@ def canceled
   let i ←
     fetchAdd a 1
       .relaxed
-  pure { waiter := { handle := ch, key := i } }
+  pure { waiter := (some { handle := ch, key := i }) }
 -- END generated
 
 /-- Each creation clones the handle once, taking the current key before
     a wrapping increment. This assumes no synchronization from Relaxed. -/
 theorem created (h : CancelHandle) (key : UInt64) (clones : Nat) :
-    canceled h (key, clones) = (⟨⟨h, key⟩⟩, key + 1, clones + 1) := by
+    canceled h (key, clones) = (⟨some ⟨h, key⟩⟩, key + 1, clones + 1) := by
   rfl
 
 /-- Advance across creations for *any* handles sharing the global counter. -/
@@ -154,21 +154,21 @@ private theorem collected (key : UInt64) (w : Waker) (r : Registry)
     | drop k =>
       exact ih _ (preserved k key w w r other present).2 still (by simpa using drain)
 
-/-- Each poll registers once per node before invoking the extracted
+/-- Each active poll registers once per node before invoking the extracted
     acquire loop. Each registration includes one clone of the waker. -/
-def poll (f : Canceled) (w : Waker) (r : Reads) :
+def poll (f : Waiter) (w : Waker) (r : Reads) :
     Option (List (Nat × Entry) × Bool × List Nat) := do
-  let registrations := f.waiter.handle.inner.chain.map (fun n => (n, f.waiter.key, w))
-  let (ready, loads) ← f.waiter.handle.isCanceled r []
+  let registrations := f.handle.inner.chain.map (fun n => (n, f.key, w))
+  let (ready, loads) ← f.handle.isCanceled r []
   pure (registrations, ready, loads)
 
-theorem poll_cost (f : Canceled) (w : Waker) (r : Reads) :
+theorem poll_cost (f : Waiter) (w : Waker) (r : Reads) :
     ∃ registrations ready loads,
       poll f w r = some (registrations, ready, loads) ∧
-      registrations.length = f.waiter.handle.inner.chain.length ∧
+      registrations.length = f.handle.inner.chain.length ∧
       loads.length ≤ registrations.length ∧
-      (ready = false → loads = f.waiter.handle.inner.chain) := by
-  have cost := Cancel.poll_cost _ _ _ _ (poll_exact r f.waiter.handle)
+      (ready = false → loads = f.handle.inner.chain) := by
+  have cost := Cancel.poll_cost _ _ _ _ (poll_exact r f.handle)
   unfold poll
   rw [poll_exact]
   exact ⟨_, _, _, rfl, List.length_map _,
@@ -184,25 +184,25 @@ theorem poll_cost (f : Canceled) (w : Waker) (r : Reads) :
     Thus a visited flag must see true by happens-before and coherence.
     We require that visibility only for earlier drains. Racing stores
     whose drain comes later need not be observed at all. -/
-theorem no_lost_wake (f : Canceled) (w : Waker) (r : Reads)
+theorem no_lost_wake (f : Waiter) (w : Waker) (r : Reads)
     (registrations : List (Nat × Entry)) (ready : Bool) (loads : List Nat)
     (observed : poll f w r = some (registrations, ready, loads))
-    (node : Nat) (ancestor : node ∈ f.waiter.handle.inner.chain)
+    (node : Nat) (ancestor : node ∈ f.handle.inner.chain)
     (registry : Registry) (earlier later : List Action)
-    (live : ∀ a ∈ later, a.other f.waiter.key)
+    (live : ∀ a ∈ later, a.other f.key)
     (cancel : Action.drain ∈ earlier ++ later)
     (visible : Action.drain ∈ earlier → node ∈ loads → r node = true) :
-    (node, f.waiter.key, w) ∈ registrations ∧
-    (ready = true ∨ (f.waiter.key, w) ∈ detached (register f.waiter.key w registry) later) := by
+    (node, f.key, w) ∈ registrations ∧
+    (ready = true ∨ (f.key, w) ∈ detached (register f.key w registry) later) := by
   unfold poll at observed
   rw [poll_exact] at observed
   cases observed
   refine ⟨List.mem_map.mpr ⟨node, ancestor, rfl⟩, ?_⟩
   rcases List.mem_append.mp cancel with before | after
   · left
-    by_cases done : f.waiter.handle.inner.chain.any r = true
+    by_cases done : f.handle.inner.chain.any r = true
     · exact done
-    have allLoaded := (Cancel.poll_cost _ _ _ _ (poll_exact r f.waiter.handle)).2
+    have allLoaded := (Cancel.poll_cost _ _ _ _ (poll_exact r f.handle)).2
       (Bool.eq_false_iff.mpr done)
     exact List.any_eq_true.mpr ⟨node, ancestor, visible before (by rw [allLoaded]; exact ancestor)⟩
   · exact .inr (collected _ _ _ (registered _ _ registry).1 later live after)
@@ -211,10 +211,113 @@ theorem no_lost_wake (f : Canceled) (w : Waker) (r : Reads)
     registration of a second waiter at this node replaces the first
     waiter's callback. This is a mathematical boundary, not a stress test. -/
 theorem key_reuse (h : CancelHandle) (start : UInt64) (old new : Waker) :
-    let first := (canceled h (start, 0)).1.waiter.key
-    let next := (canceled h (advance (fun _ => h) start (2^64), 0)).1.waiter.key
-    detached [] [.put first old, .put next new, .drain] = [(first, new)] := by
+    ∃ first next, (canceled h (start, 0)).1.waiter = some first ∧
+      (canceled h (advance (fun _ => h) start (2^64), 0)).1.waiter = some next ∧
+      detached [] [.put first.key old, .put next.key new, .drain] = [(first.key, new)] := by
   have cycle := (counter_period (fun _ => h) start (2^64)).mpr (Nat.mod_self _)
   simp [created, cycle, detached, register]
+
+
+/-- A mutex step preserves one slot per registered key. Even when
+    callbacks share a waker, the key is the only removal criterion. -/
+def applyAction (r : Registry) : Action → Registry
+  | .put k w => register k w r
+  | .drop k => deregister k r
+  | .drain => []
+
+private theorem keys (key : UInt64) (w : Waker) (r : Registry) (j : UInt64) :
+    j ∈ (register key w r).map Prod.fst ↔ j = key ∨ j ∈ r.map Prod.fst := by
+  induction r with
+  | nil => simp [register]
+  | cons p r ih =>
+    obtain ⟨k, v⟩ := p
+    by_cases eq : k = key <;> simp [register, eq, ih, or_left_comm]
+
+private theorem inserted (key : UInt64) (w : Waker) (r : Registry)
+    (unique : (r.map Prod.fst).Nodup) : ((register key w r).map Prod.fst).Nodup := by
+  induction r with
+  | nil => simp [register]
+  | cons p r ih =>
+    obtain ⟨k, v⟩ := p
+    simp only [List.map_cons, List.nodup_cons] at unique
+    by_cases eq : k = key
+    · subst k
+      simpa [register] using unique
+    · simp [register, eq, keys, unique.1, ih unique.2]
+
+private theorem erase_exact (key : UInt64) (r : Registry)
+    (unique : (r.map Prod.fst).Nodup) :
+    deregister key r = r.filter (fun p => p.1 != key) := by
+  induction r with
+  | nil => rfl
+  | cons p r ih =>
+    obtain ⟨k, v⟩ := p
+    simp only [List.map_cons, List.nodup_cons] at unique
+    by_cases eq : k = key
+    · subst k
+      have keep : r.filter (fun p => p.1 != key) = r := by
+        apply List.filter_eq_self.mpr
+        intro p mem
+        exact bne_iff_ne.mpr fun same => unique.1 (List.mem_map.mpr ⟨p, mem, same⟩)
+      simp [deregister, keep]
+    · simp [deregister, eq, ih unique.2]
+
+private theorem distinct (ops : List Action) (r : Registry) (unique : (r.map Prod.fst).Nodup) :
+    ((ops.foldl applyAction r).map Prod.fst).Nodup := by
+  induction ops generalizing r with
+  | nil => exact unique
+  | cons op ops ih =>
+    apply ih
+    cases op with
+    | drain => simp [applyAction]
+    | put k w => exact inserted k w r unique
+    | drop k =>
+      rw [applyAction, erase_exact k r unique]
+      exact unique.sublist (List.filter_sublist.map _)
+
+/-- Observe the owner of the registrations, the poll result and the
+    cleanup visits. Replacing Some with None runs Waiter::drop. -/
+def step (f : Canceled) (w : Waker) (r : Reads) :
+    Option (Canceled × Bool × List (Nat × UInt64)) := do
+  let some waiter := f.waiter | return (f, true, [])
+  let (_, ready, _) ← poll waiter w r
+  if ready then
+    return (⟨none⟩, true, waiter.handle.inner.chain.map (fun n => (n, waiter.key)))
+  else
+    return (f, false, [])
+
+theorem finished (f : Waiter) (w : Waker) (r : Reads) :
+    step ⟨some f⟩ w r =
+      if f.handle.inner.chain.any r then
+        some (⟨none⟩, true, f.handle.inner.chain.map (fun n => (n, f.key)))
+      else some (⟨some f⟩, false, []) := by
+  simp only [step, poll, poll_exact, bind, Option.bind]
+  cases f.handle.inner.chain.any r <;> rfl
+
+/-- At any node visited during cleanup, the current registry can be
+    the result of any ordered history of lock operations. Cleanup
+    removes this key without disturbing the order or callbacks of
+    other registrations, even those with the same waker. A drain that
+    already took a callback may still invoke it. -/
+theorem ready_cleanup (f : Waiter) (w : Waker) (r : Reads)
+    (ready : f.handle.inner.chain.any r = true)
+    (node : Nat) (member : node ∈ f.handle.inner.chain)
+    (ops : List Action) :
+    let registry := ops.foldl applyAction []
+    ∃ visits, step ⟨some f⟩ w r = some (⟨none⟩, true, visits) ∧
+      (node, f.key) ∈ visits ∧
+      deregister f.key registry = registry.filter (fun p => p.1 != f.key) ∧
+      f.key ∉ (deregister f.key registry).map Prod.fst := by
+  intro registry
+  rw [finished, ite_eq_left ready]
+  have clean := erase_exact f.key registry (distinct ops [] (by simp))
+  refine ⟨_, rfl, List.mem_map.mpr ⟨node, member, rfl⟩, clean, ?_⟩
+  rw [clean]
+  intro inMap
+  obtain ⟨p, hp, eq⟩ := List.mem_map.mp inMap
+  exact (bne_iff_ne.mp (List.mem_filter.mp hp).2) eq
+
+theorem stays_ready (w : Waker) (r : Reads) :
+    step ⟨none⟩ w r = some (⟨none⟩, true, []) := rfl
 
 end Runvil.Cancel.Waiters

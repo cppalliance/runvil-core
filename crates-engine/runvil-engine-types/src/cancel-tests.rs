@@ -193,6 +193,30 @@ fn a_parents_cancel_wakes_a_waiter_on_its_child() {
 }
 
 #[test]
+fn a_completed_future_releases_its_callbacks_while_still_held() {
+    let parent = CancelHandle::new();
+    let child = parent.child();
+    let counter = Arc::new(Counter::default());
+    let waker = Waker::from(Arc::clone(&counter));
+    let mut cx = Context::from_waker(&waker);
+    let mut peer = pin!(parent.canceled());
+    assert_eq!(peer.as_mut().poll(&mut cx), Poll::Pending);
+    let baseline = Arc::strong_count(&counter);
+    let mut waiting = pin!(child.canceled());
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+    child.cancel();
+    assert_eq!(counter.wakes(), 1);
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(()));
+    assert_eq!(registered(&child), 0);
+    assert_eq!(registered(&parent), 1);
+    assert_eq!(Arc::strong_count(&counter), baseline);
+    parent.cancel();
+    assert_eq!(counter.wakes(), 2, "only the pending peer wakes");
+    assert_eq!(peer.as_mut().poll(&mut cx), Poll::Ready(()));
+    assert_eq!(registered(&parent), 0);
+}
+
+#[test]
 fn a_childs_cancel_does_not_wake_a_waiter_on_its_parent() {
     let parent = CancelHandle::new();
     let child = parent.child();
@@ -345,7 +369,9 @@ fn a_waiter_on_a_canceled_handle_is_ready_at_its_first_poll() {
     let handle = CancelHandle::new();
     handle.cancel();
     let mut cx = Context::from_waker(Waker::noop());
-    assert_eq!(pin!(handle.canceled()).poll(&mut cx), Poll::Ready(()));
+    let mut waiting = pin!(handle.canceled());
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(()));
+    assert_eq!(registered(&handle), 0);
 }
 
 #[test]

@@ -314,6 +314,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Cancel.Waiters.finished, ``Cancel.Waiters.ready_cleanup,
+      ``Cancel.Waiters.stays_ready,
       ``Vfs.DescendantPath.reuse,
       ``Vfs.DescendantWalk.coverage, ``Vfs.DescendantWalk.policy_order,
       ``Vfs.DescendantWalk.bounds, ``Vfs.DescendantWalk.sibling_savings,

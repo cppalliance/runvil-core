@@ -41,11 +41,15 @@ REVIEWED = [
     """impl Future for Canceled {
         type Output = ();
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-            let waiter = &self.waiter;
+            let state = self.get_mut();
+            let Some(waiter) = &state.waiter else {
+                return Poll::Ready(());
+            };
             for node in waiter.handle.inner.chain() {
                 node.register(waiter.key, cx.waker());
             }
             if waiter.handle.is_canceled() {
+                state.waiter = None;
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -78,7 +82,7 @@ def specialize(folder: Path) -> str:
     types = " ".join((folder / "Types.lean").read_text("utf-8").split())
     for required in (
         "structure cancel.Waiter where handle : cancel.CancelHandle key : Std.U64",
-        "structure cancel.Canceled where waiter : cancel.Waiter",
+        "structure cancel.Canceled where waiter : core.option.Option cancel.Waiter",
         "structure cancel.CancelHandle where inner : alloc.rcs.arc.Arc cancel.Node",
     ):
         if required not in types:
@@ -101,6 +105,7 @@ def specialize(folder: Path) -> str:
         "cancel.CancelHandle.canceled": "canceled",
         "cancel.CancelHandle": "CancelHandle",
         "cancel.Canceled": "Canceled",
+        "core.option.Option.Some": "some",
         "cancel.NEXT_WAITER": "pure Counter.nextWaiter",
         "core.sync.atomic.AtomicU64Align8U64.fetch_add": "fetchAdd",
         "1#u64": "1",

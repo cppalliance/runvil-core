@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — a completed cancellation future retained callbacks
+
+The old poll registered at every ancestor and left all registrations until the future itself was dropped, even for a flag already set. [Two regressions](../crates-engine/runvil-engine-types/src/cancel-tests.rs) failed with a callback still held after Ready. The future now releases the waiter on completion. [Waiters](Runvil/crates-engine/runvil-engine-types/src/cancel/Waiters.lean) checks cleanup under serialized registry operations and distinct live keys. Already detached callbacks can still run.
+
 ## Fixed — recursive policy checks rebuilt every child path
 
 The walk now restores one scratch buffer across siblings and sorts the retained paths in place. [DescendantWalk](Runvil/crates-engine/runvil-vfs/src/handle/DescendantWalk.lean) checks path writes, order and multiplicity. [Windows measurements](Runvil/crates-engine/runvil-vfs/src/handle/descendant_alloc.rs) for recursive removal of 8,192 files went from 24,581 allocations and 8,214 reallocations to 16,389 and 23. These counts cover the operation on the memory backend, excluding setup. They do not measure peak memory.

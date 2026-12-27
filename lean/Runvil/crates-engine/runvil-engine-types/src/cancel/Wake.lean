@@ -91,15 +91,15 @@ theorem exact_callbacks (node : Nat) (waiting : Registry) (actions : List Action
 /-- Strengthen the registration race result to an actual wake callback
     under normal completion, distinct live keys and the same visibility
     requirement for an earlier drain. -/
-theorem ready_or_woken (f : Canceled) (w : Waker) (r : Reads)
+theorem ready_or_woken (f : Waiter) (w : Waker) (r : Reads)
     (registrations : List (Nat × Entry)) (ready : Bool) (loads : List Nat)
     (observed : poll f w r = some (registrations, ready, loads))
-    (node : Nat) (ancestor : node ∈ f.waiter.handle.inner.chain)
+    (node : Nat) (ancestor : node ∈ f.handle.inner.chain)
     (registry : Registry) (earlier later : List Action)
-    (live : ∀ a ∈ later, a.other f.waiter.key)
+    (live : ∀ a ∈ later, a.other f.key)
     (canceled : Action.drain ∈ earlier ++ later)
     (visible : Action.drain ∈ earlier → node ∈ loads → r node = true) :
-    ready = true ∨ w ∈ callbacks node (register f.waiter.key w registry) later := by
+    ready = true ∨ w ∈ callbacks node (register f.key w registry) later := by
   have result := no_lost_wake f w r registrations ready loads observed node ancestor
     registry earlier later live canceled visible
   rw [exact_callbacks]

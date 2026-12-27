@@ -137,10 +137,11 @@ impl Node {
 /// its handle, so the caller can hold it across awaits or select over it
 /// alongside other event sources. Each registered node can wake the waiter:
 /// canceling a child and its parent can wake it twice before the next poll.
+/// Completion releases the registrations even if the future stays alive.
 #[derive(Debug)]
 #[must_use = "futures do nothing unless polled"]
 pub struct Canceled {
-    waiter: Waiter,
+    waiter: Option<Waiter>,
 }
 
 /// A [`Canceled`]'s handle and registration key. Dropping it removes the
@@ -166,13 +167,18 @@ impl Future for Canceled {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let waiter = &self.waiter;
+        let state = self.get_mut();
+        let Some(waiter) = &state.waiter else {
+            return Poll::Ready(());
+        };
         // Register before reading the flag, so a cancel landing between
         // the two is observed by the read rather than lost.
         for node in waiter.handle.inner.chain() {
             node.register(waiter.key, cx.waker());
         }
         if waiter.handle.is_canceled() {
+            // Drop the registrations now, before returning to the caller.
+            state.waiter = None;
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -234,10 +240,10 @@ impl CancelHandle {
     /// or on an ancestor, and that cancel wakes it.
     pub fn canceled(&self) -> Canceled {
         Canceled {
-            waiter: Waiter {
+            waiter: Some(Waiter {
                 handle: self.clone(),
                 key: NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
-            },
+            }),
         }
     }
 
