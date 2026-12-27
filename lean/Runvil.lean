@@ -254,6 +254,7 @@ import Runvil.«crates-engine».«runvil-lua».src.prose.Memo
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.Miss
 import Runvil.«crates-engine».«runvil-lua».src.prose.Restore
 import Runvil.«crates-engine».«runvil-lua».src.proxy.Views
+import Runvil.«crates-engine».«runvil-lua».src.packs.Objects
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -262,6 +263,14 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Runvil.Requirements.conflict_refused, ``Runvil.Requirements.unavailable_hidden,
+      ``Runvil.Lua.PackObjects.eligible, ``Runvil.Lua.PackObjects.registered,
+      ``Runvil.Lua.PackObjects.shared, ``Runvil.Lua.PackObjects.outside,
+      ``Runvil.Lua.PackObjects.extras_filter, ``Runvil.Lua.PackObjects.extras_names,
+      ``Runvil.Lua.PackObjects.fresh_extras, ``Runvil.Lua.PackObjects.extras_once,
+      ``Runvil.Lua.PackObjects.catalog_kind, ``Runvil.Lua.PackObjects.catalog_tools,
+      ``Runvil.Lua.PackObjects.live_tools, ``Runvil.Lua.PackObjects.unavailable,
+      ``Runvil.Lua.PackObjects.conflict,
       ``Runvil.ProxyViews.initial_flat, ``Runvil.ProxyViews.resolution,
       ``Runvil.ProxyViews.unregistered, ``Runvil.ProxyViews.wrap,
       ``Runvil.ProxyViews.register_flat, ``Runvil.ProxyViews.surviving_view,

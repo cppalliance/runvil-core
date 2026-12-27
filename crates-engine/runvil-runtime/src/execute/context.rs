@@ -773,20 +773,34 @@ impl Requirements {
 
     /// Run-wide gaps have no prompt location and appear once, regardless
     /// of how many prompts share the catalog, roster and role map.
-    fn refusal(self, params: &RunParams) -> Option<Error> {
-        let packs = params.packs.iter().flat_map(|roster| roster.keys());
-        let reserved: BTreeSet<_> = params
-            .tools
-            .tools()
-            .iter()
-            .map(|(id, _)| id.pack())
-            .chain(packs.cloned())
-            .filter(is_reserved)
+    fn refusal(mut self, params: &RunParams) -> Option<Error> {
+        let roster = params.packs.as_deref();
+        let mut reserved: BTreeSet<_> = roster
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .filter(|id| is_reserved(id))
+            .cloned()
             .collect();
+        // A catalog tool also exposes its Pack in Lua. Keep any earlier
+        // declaration's diagnostic and report each conflict only once.
+        for (tool, _) in params.tools.tools() {
+            let id = tool.pack();
+            if is_reserved(&id) {
+                reserved.insert(id);
+            } else if let Some((pack, RosterEntry::Unavailable { reason })) =
+                roster.and_then(|entries| entries.get_key_value(&id))
+                && self.reported.insert(id)
+            {
+                let _ = write!(
+                    self.unavailable,
+                    "\n- the tool catalog includes tools from unavailable Pack {pack}: {reason}"
+                );
+            }
+        }
         let unbound = !self.resumed
             && !params.models.is_empty()
             && !params.models.contains_key(&ModelRole::Default);
-        if self.first.is_none() && reserved.is_empty() && !unbound {
+        if self.first.is_none() && self.unavailable.is_empty() && reserved.is_empty() && !unbound {
             return None;
         }
         let mut notice = String::from("the environment cannot satisfy this prompt:");

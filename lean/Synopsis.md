@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [packs.rs](../crates-engine/runvil-engine/tests/suite/packs.rs) | Checks refusal before effects when two catalog tools share an unavailable Pack. Existing declaration diagnostics and undeclared Packs without a roster entry remain valid. |
+| [tools.md](../docs/engine/tools.md) | Explains the startup refusal for catalog tools from an unavailable Pack. |
 | [proxy.rs](../crates-engine/runvil-lua/src/proxy.rs) | Looks up registered backing tables without copying refusal labels. Tests repeated walks, length and the diagnostic conversion. |
 | [prose.rs](../crates-engine/runvil-lua/src/prose.rs) | Takes a shared snapshot before lookup, rejects reentrant reads and caches successful text. Tests recovery after a recursive access. |
 | [models-tests.rs](../crates-engine/runvil-lua/src/models-tests.rs) | Tests model changes inside a render, stable old snapshots and pointer sharing on absent and unchanged model fields. |
@@ -125,14 +127,14 @@ trusted translation. Tests supply evidence for the examples they run.
 | [messages.rs](../crates-engine/runvil-lua/src/messages.rs) | Feeds the existing shared record vector to replay serialization. |
 | [messages-tests.rs](../crates-engine/runvil-lua/src/messages-tests.rs) | Checks parity with borrowed records including a repeated shared entry. |
 | [vm.rs](../crates-engine/runvil-lua/src/vm.rs) | Installs the first cancellation handle in the shared hook, injects values, resumes a suspended thread and tears down a VM. Proofs track setup and cleanup calls, excluding Lua internals and panics. |
-| [params.rs](../crates-engine/runvil-runtime/src/execute/params.rs) | Collects the caller’s Pack roster once and shares it for the run. |
+| [params.rs](../crates-engine/runvil-runtime/src/execute/params.rs) | Documents roster and catalog consistency and collects the caller’s Pack roster once for the run. |
 | [context-tests.rs](../crates-engine/runvil-runtime/src/execute/context-tests.rs) | Checks that even a Pack neither prompt declares retains one roster identity across linked prompts. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Lets the runtime share a Pack roster while preserving the caller’s owned-map constructor and empty lookups. |
 | [section_context.rs](../crates-engine/runvil-runtime/src/execute/section_context.rs) | Installs the section environment. Returns a usable VM after all steps or tears it down on the first ordinary failure. |
 | [models_loop.rs](../crates-engine/runvil-lua/src/models_loop.rs) | Builds Lua call records directly from the iterator. |
 | [scenario_serial.rs](../crates-engine/runvil-runtime/src/test_support/scenario_serial.rs) | Collects names for scenario recording directly from pending calls. |
 | [run.rs](../crates-engine/runvil-runtime/src/execute/run.rs) | Defines the caller-facing run loop and records call names directly from the iterator. All four operations on an existing run are extracted. The proofs cover cancellation, tool-file emission and late input, with separate scheduler projections. The constructor now connects to refusal and premature reply behavior on the first poll. |
-| [context.rs](../crates-engine/runvil-runtime/src/execute/context.rs) | Assembles runtime requirements and borrows the shared roster for validation. A source-checked model covers acceptance, with lookup, compatibility and argument outcomes as inputs. |
+| [context.rs](../crates-engine/runvil-runtime/src/execute/context.rs) | Checks declarations and catalog tools against the shared roster before execution. A source-checked model covers acceptance, with lookup, compatibility and argument outcomes as inputs. |
 | [selection.rs](../crates/runvil-types/src/model/selection.rs) | Defines the roles that startup checks. The traversal list is read from compiled Rust. |
 | [scheduler.rs](../crates-engine/runvil-runtime/src/execute/scheduler.rs) | Drives scheduling, teardown and completion. `check_start`, `check_version`, `resume`, `apply_answer`, `issue`, `request_file`, `ending` and final error conversion are extracted. `step`, `end` and `teardown` are extracted with callbacks. The compiled chain step supplies branch traces. Lifecycle reporting and the read-only task join were factored out for extraction. |
 | [effects.rs](../crates-engine/runvil-runtime/src/execute/scheduler/effects.rs) | Tracks issued effects and the continuations awaiting answers. All eleven production `EffectTable` methods have extracted definitions. `has_awaited` uses an explicit closure so the translator can follow the predicate. A Rust test reads the shared trace. |
@@ -195,7 +197,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [provenance.rs](../crates-engine/runvil-runtime/src/execute/tests/provenance.rs) | Wires the exhaustion suite into the existing provenance tests. |
 | [provenance-exhaustion.rs](../crates-engine/runvil-runtime/src/execute/tests/provenance-exhaustion.rs) | Exercises the last usable key, store-view error precedence, a refused effect and delivery, unread text, outstanding withdrawals, a child log and failure instead of success. |
 | [effect_loop.rs](../crates-harness/harness-runner/src/effect_loop.rs) | Commits prior events without inventing an input record when a delivery lacks a stamp. |
-| [engine.md](../decisions/engine.md) | Documents the per-task replay limit and shutdown rule. |
+| [engine.md](../decisions/engine.md) | Documents the per-task replay limit, shutdown rule and contradictory Pack inputs. |
 | [harness-and-host.md](../decisions/harness-and-host.md) | Explains how unaccepted text is returned. |
 | [tasks-and-fanout.md](../decisions/tasks-and-fanout.md) | Documents the exception to per-task terminal reports when emission closes. |
 | [language.md](../docs/language.md) | Documents the run-fatal limit for prompt authors. |
@@ -317,7 +319,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_grouping.py](Runvil/crates-engine/runvil-runtime/src/execute/scope/extract_grouping.py) | **Adapter.** Tracks the grouping loop and both wrappers through merge. Trusts Pack identity, Vec, Arc and descriptor clone semantics. Excludes Pack ID allocations and subsequent checks. |
 | [Roster.lean](Runvil/crates-engine/runvil-runtime/src/execute/context/Roster.lean) | **Compiled projection.** The main and linked prompts check the caller’s map and each take one reference to the same allocation. An absent roster acquires no references and stays distinct from a supplied empty one. |
 | [extract_roster.py](Runvil/crates-engine/runvil-runtime/src/execute/context/extract_roster.py) | **Adapter.** Checks the collection, validation borrow and storage of the optional Arc across RunParams, PromptState and ToolSet. Trusts Arc identity and collection semantics. |
-| [Requirements.lean](Runvil/crates-engine/runvil-runtime/src/execute/context/Requirements.lean) | **Model with extracted inputs.** Startup acceptance combines versions, argument parsing, Pack availability, reserved IDs and role fallback including playback. The maximum context request summarizes all prompts for a role. |
+| [Requirements.lean](Runvil/crates-engine/runvil-runtime/src/execute/context/Requirements.lean) | **Model with extracted inputs.** Startup acceptance combines versions, argument parsing, Pack availability, reserved IDs and role fallback including playback. The maximum context request summarizes all prompts for a role. Under matching inputs an accepted run has no catalog tools or registry object for an unavailable Pack. |
 | [extract_requirements.py](Runvil/crates-engine/runvil-runtime/src/execute/context/extract_requirements.py) | **Adapter.** Reads the role list from Charon and checks fingerprints of the reviewed Rust gate bodies. The gate bodies remain manually modeled. |
 | [SetupVm.lean](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SetupVm.lean) | **Compiled control flow.** A constructed VM is handed off only after every applicable setup stage. A first error stops setup and triggers teardown. Non-object args fail before later installation. |
 | [extract_setup_vm.py](Runvil/crates-engine/runvil-runtime/src/execute/section_context/extract_setup_vm.py) | **Adapter.** Follows Charon paths for setup, injection, argument checks and teardown. Tracks normal returns and bridged errors, excluding unwinding and event acceptance. |
@@ -480,6 +482,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Objects.lean](Runvil/crates-engine/runvil-lua/src/packs/Objects.lean) | **Compiled projection.** Lookup, integer indexing and tool handles share one Pack identity. Fresh extras retain eligible objects in order. Contradictory inputs to a standalone tool set can expose an unavailable Pack. |
+| [extract_pack_objects.py](Runvil/crates-engine/runvil-lua/src/packs/extract_pack_objects.py) | **Adapter.** Checks Charon registration and offer paths. Assumes successful raw operations, stable private registry, fresh tables, canonical IDs, sorted catalog and faithful map operations. The startup gate handles conflicts in an Engine run. |
 | [Views.lean](Runvil/crates-engine/runvil-lua/src/proxy/Views.lean) | **Compiled projection.** Registered targets stay flat and live views retain their identity. Walking and measuring convert no labels. A VM shares one length callback. |
 | [extract_proxy_views.py](Runvil/crates-engine/runvil-lua/src/proxy/extract_proxy_views.py) | **Adapter.** Checks Charon registry and lookup paths. Assumes successful raw operations, weak keys, fresh proxies and a stable private registry. Excludes Lua handles and GC timing. |
 | [Restore.lean](Runvil/crates-engine/runvil-lua/src/prose/Restore.lean) | **Composition.** A library sees fresh templates in block order. A raise skips the suffix and restores the caller’s saved prose slot, cache state and jump guard. A retry can run and a memoized caller skips rendering. |

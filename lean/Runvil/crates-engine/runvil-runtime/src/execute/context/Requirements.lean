@@ -1,5 +1,6 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Start
 import Runvil.«crates-engine».«runvil-plugin».src.PackId
+import Runvil.«crates-engine».«runvil-lua».src.packs.Objects
 
 /-! The role enumeration comes from Charon. The requirement gates are a
     source-checked model of context.rs. They project the refusal notice to
@@ -66,8 +67,13 @@ def unbound (e : Environment) : Bool :=
 def reserved (e : Environment) : Bool :=
   (e.toolPacks ++ (e.roster.getD []).map Prod.fst).any isReserved
 
+/-- The Rust notice skips conflicts already reported by a declaration or
+    reserved name. Either earlier report already sets the refusal bit. -/
+def catalogConflict (e : Environment) : Bool :=
+  e.roster.any fun roster => e.toolPacks.any fun id => roster.lookup id == some false
+
 def refusal (e : Environment) (ps : List Prompt) : Bool :=
-  (ps.any fun p => checkPacks e p || modelGap e p) || reserved e || unbound e
+  (ps.any fun p => checkPacks e p || modelGap e p) || reserved e || catalogConflict e || unbound e
 
 def Covers (window required : Option Nat) : Prop :=
   ∀ n, required = some n → ∃ actual, window = some actual ∧ n ≤ actual
@@ -85,6 +91,7 @@ def PacksValid (e : Environment) (ps : List Prompt) : Prop :=
   (∀ id ∈ e.toolPacks, isReserved id = false) ∧
   ∀ roster, e.roster = some roster →
     (∀ entry ∈ roster, isReserved entry.1 = false) ∧
+    (∀ id ∈ e.toolPacks, roster.lookup id ≠ some false) ∧
     ∀ p ∈ ps, ∀ id ∈ p.uses, roster.lookup id = some true
 
 /-- Project the root constructor's minimum-context map to a single role.
@@ -118,9 +125,10 @@ private theorem satisfies (m : Model) (r : Role) (q : Request) :
     simp [mismatch, Meets, Covers, a, b, c, Nat.not_lt]
 
 private theorem packs_iff (e : Environment) (ps : List Prompt) :
-    reserved e = false ∧ (∀ p ∈ ps, checkPacks e p = false) ↔ PacksValid e ps := by
+    reserved e = false ∧ catalogConflict e = false ∧
+    (∀ p ∈ ps, checkPacks e p = false) ↔ PacksValid e ps := by
   cases h : e.roster <;>
-    simp [reserved, checkPacks, PacksValid, h, List.any_eq_false] <;> grind
+    simp [reserved, catalogConflict, checkPacks, PacksValid, h, List.any_eq_false] <;> grind
 
 private theorem models_iff (e : Environment) (ps : List Prompt) :
     unbound e = false ∧ (∀ p ∈ ps, modelGap e p = false) ↔ ModelsValid e ps := by
@@ -176,5 +184,67 @@ theorem startup_iff (e : Environment) (root : Prompt) (linked : List Prompt)
     PacksValid e (root :: linked) ∧ ModelsValid e (root :: linked) := by
   rw [Start.accepts_iff, ← accepts_iff]
   cases argError <;> cases h : refusal e (root :: linked) <;> simp [scheduler, h]
+
+theorem conflict_refused (e : Environment) (ps : List Prompt) (id : String)
+    (listed : id ∈ e.toolPacks)
+    (down : e.roster.bind (fun roster => roster.lookup id) = some false) :
+    refusal e ps = true := by
+  cases h : e.roster with
+  | none => simp [h] at down
+  | some roster =>
+    simp [h] at down
+    have : catalogConflict e = true := by
+      simp only [catalogConflict, h, Option.any_some, List.any_eq_true]
+      exact ⟨id, listed, by simp [down]⟩
+    simp [refusal, this]
+
+open Lua.PackObjects
+
+/-- Relate a VM to the corresponding prompt and the same run's catalog
+    and roster. The requirements projection forgets vendors and reasons. -/
+structure SameInputs (e : Environment) (p : Prompt) (vm : VM) : Prop where
+  declared : vm.input.declared = p.uses
+  catalog : ∀ id, vm.input.catalog id ≠ [] ↔ id ∈ e.toolPacks
+  roster : ∀ id, e.roster.bind (fun entries => entries.lookup id) =
+    (vm.input.roster id).map (fun entry => entry == .Usable)
+
+/-- No accepted prompt, including a linked prompt, exposes an unavailable
+    Pack through the catalog, Pack registry or extras. Its named offer
+    still returns the original refusal reason. -/
+theorem unavailable_hidden (e : Environment) (root : Prompt) (linked : List Prompt)
+    (argError : Option Start.Diagnostic)
+    (ok : Start.check_start (scheduler e root linked argError) = Except.ok ())
+    (p : Prompt) (used : p ∈ root :: linked) (vm : VM) (same : SameInputs e p vm)
+    (installed : Installed vm) (id reason : String)
+    (down : vm.input.roster id = some (.Unavailable reason)) :
+    vm.input.catalog id = [] ∧ get vm id = none ∧ id ∉ vm.all ∧
+    id ∉ vm.all.filter (extra vm.input) ∧ named vm id = .rejected reason := by
+  have valid := ((startup_iff e root linked argError).mp ok).2.2.1
+  have off := same.roster id
+  rw [down] at off
+  cases h : e.roster with
+  | none => simp [h] at off
+  | some roster =>
+    simp [h] at off
+    change roster.lookup id = some false at off
+    obtain ⟨ordinary, tools, declares⟩ := valid.2 roster h
+    have outside : id ≠ "adhoc" := by
+      obtain ⟨xs, ys, eq, _⟩ := List.lookup_eq_some_iff.mp off
+      have fresh := ordinary (id, false) (by simp [eq])
+      intro e
+      simp [isReserved, e] at fresh
+    have empty : vm.input.catalog id = [] := by
+      apply Classical.byContradiction
+      intro nonempty
+      exact tools id ((same.catalog id).mp nonempty) off
+    have optional : id ∉ vm.input.declared := by
+      rw [same.declared]
+      intro member
+      have active := declares p used id member
+      simp [off] at active
+    obtain ⟨reject, absent⟩ := unavailable vm id reason down
+    have hidden := absent.mpr ⟨outside, optional, empty⟩
+    have missing : id ∉ vm.all := by simp [registered vm installed id, hidden]
+    exact ⟨empty, hidden, missing, by simp [missing], reject⟩
 
 end Runvil.Requirements

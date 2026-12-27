@@ -183,8 +183,11 @@ impl RunParams {
     ///
     /// Each usable Pack gets an object in the run's Lua, with or without
     /// tools. An unavailable one gets none, and offering it raises its
-    /// reason. Without a roster, the run's Lua sees the declared Packs and
-    /// the Packs with a tool in the catalog.
+    /// reason. The first step refuses a run whose tool catalog includes
+    /// a tool from a Pack marked unavailable, even if no prompt declares
+    /// that Pack. An undeclared Pack with catalog tools still gets an
+    /// object when it has no roster entry. Without a roster, the run's
+    /// Lua sees the declared Packs and the Packs with a tool in the catalog.
     ///
     /// The run's first step checks each Pack that the prompt, or a prompt
     /// it links, declares against the roster: one the roster lacks is

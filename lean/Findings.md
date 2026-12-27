@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — direct tool calls could bypass an unavailable Pack
+
+An Engine caller could supply an undeclared Pack marked unavailable alongside its catalog tools. Named offers refused it, but lookup exposed its object and a direct call emitted a tool request. [Requirements](Runvil/crates-engine/runvil-runtime/src/execute/context/Requirements.lean) now rejects this conflict at startup. An absent roster entry remains distinct from explicit unavailability. [Pack objects](Runvil/crates-engine/runvil-lua/src/packs/Objects.lean) assumes the VM uses the checked inputs for the run.
+
 ## Fixed — walking a view copied and discarded its refusal label
 
 [View lookup](../crates-engine/runvil-lua/src/proxy.rs) converted a function-backed view’s label to a Rust string even when a traversal needed only the table. [Views](Runvil/crates-engine/runvil-lua/src/proxy/Views.lean) checks zero label conversions over repeated walks. A diagnostic still converts the label once.

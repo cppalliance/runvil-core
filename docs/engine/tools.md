@@ -60,6 +60,8 @@ return models.loop()
 
 ## Inspection
 
+If the caller includes a tool whose Pack the roster marks unavailable, the Engine refuses the run with `requirements_unmet` before Lua starts. This applies even if `uses:` omits that Pack.
+
 - `tools.get(id) -> Tool | nil` returns a frozen handle with `id`, `description`, `parameters`, `pack`, `model_only_call`, and `stop`.
 - `tools.packs` is a read-only sequence of Pack handles (`name`, `required`, `tools`) with `tools.packs.get(name)` and `tools.packs.extras()`.
 - `tools.stats` is `nil` until the entry's first dispatched call, then holds counts in `packs`, `tools`, and `total`.
