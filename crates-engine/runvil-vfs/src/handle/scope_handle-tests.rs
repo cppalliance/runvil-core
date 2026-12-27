@@ -1,13 +1,14 @@
 //! Tests for the scope handle: it forks, joins, and ends the identities
 //! of its own scope, ends that scope, and leaves every other scope alone.
 //! Most tests run on a handle that checks claims, where the order a fork
-//! or a join makes shows as a conflict or its absence, and one runs on a
-//! handle that checks none, where an end still refuses.
+//! or a join makes shows as a conflict or its absence. An end still
+//! refuses on a handle that checks no claims.
 
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 
-use crate::test_support::{access, assert_all_ops_refused, handle, test_origin};
-use crate::{MemoryBackend, VfsError, VfsRef};
+use crate::test_support::{TestFs, access, assert_all_ops_refused, handle, test_origin};
+use crate::{MemoryBackend, ScopeHandle, Store, VfsError, VfsRef};
 
 /// An empty memory handle that checks claims, as a store's handle does.
 fn checked() -> VfsRef {
@@ -51,6 +52,29 @@ fn a_spawn_forks_an_identity_ordered_after_its_parents_earlier_work() -> Result<
     conflicts(child.read("/after.txt"));
     child.write("/child.txt", b"child")?;
     conflicts(parent.read("/child.txt"));
+    Ok(())
+}
+
+#[test]
+fn a_child_acquired_during_close_cannot_use_the_ended_scope() -> Result<(), VfsError> {
+    let closing = Arc::new(OnceLock::<ScopeHandle>::new());
+    let signal = Arc::clone(&closing);
+    // A direct backend acquires during spawn. Mounts acquire on first use.
+    let vfs = VfsRef::new(TestFs::default().on_acquire(move |_| {
+        if let Some(scope) = signal.get() {
+            scope.end();
+        }
+        Ok(())
+    }));
+    let (parent, scope) = vfs.acquire_scope(test_origin())?;
+    closing.set(scope.clone()).unwrap();
+    // The fork passes its check before the backend closes the scope.
+    let child = scope.spawn(&parent, test_origin())?;
+    assert_all_ops_refused(&child, "/late", "/", "/**", |err, expected| {
+        refused::<()>(Err(err), expected);
+    });
+    refused(scope.spawn(&child, test_origin()), "/");
+    refused(Store::new().view(&child), "/");
     Ok(())
 }
 

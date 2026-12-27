@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [scope_handle-tests.rs](../crates-engine/runvil-vfs/src/handle/scope_handle-tests.rs) | Closes the scope during a backend acquisition, then verifies the returned child's operations are refused. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Snapshots shared adhoc descriptors and releases the registry before sorting. |
 | [packs.rs](../crates-engine/runvil-lua/src/packs.rs) | Resolves the current adhoc tools using one key buffer and a fresh Lua array. |
 | [packs-tests.rs](../crates-engine/runvil-lua/src/packs-tests.rs) | Checks live additions, canonical order, the longest alias, array independence and stable userdata. |
@@ -715,6 +716,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ExplicitClose.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/ExplicitClose.lean) | **Composition.** An acquisition that saw an open scope may finish after closure. A subsequent closed check blocks admission, spawning, store views and backend dispatch. Existing foreign claims stop conflicting. Backend spawn errors release the fork once. |
+| [extract_explicit_close.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_explicit_close.py) | **Adapter.** Checks closure publication, admission, spawning and refusal paths in Charon. Assumes coherent ordered loads, no reopening, valid IDs and counts, normal callbacks and standard smart-pointer behavior. Closure does not wait for in-flight callbacks. |
 | [References.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/References.lean) | **Compiled projection.** A final release prevents reattachment without losing the clock for late joins. Covers both mutex orders, live-count balance and rollback after backend refusal. Assumes valid IDs and counts, serialized updates, no concurrent scope close or same-key reentrancy during a combined attempt. |
 | [extract_scope_refs.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_scope_refs.py) | **Adapter.** Tracks reference changes, termination, live counter and rollback calls from Charon. Removing the final-release marker breaks the proof. |
 | [MountPaths.lean](Runvil/crates-engine/runvil-vfs/src/router/MountPaths.lean) | **Composition.** Routed canonical paths rejoin exactly. Root arguments borrow their payload and nested mounts own one shorter suffix per path. Copy and rename enforce their respective write checks before cross-mount refusal, without acquiring a session on refusal. |
