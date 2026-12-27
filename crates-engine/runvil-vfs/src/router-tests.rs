@@ -329,18 +329,58 @@ fn a_path_that_climbs_out_of_its_mount_is_not_served_by_that_mount() -> Result<(
     Ok(())
 }
 
-#[test]
-fn a_root_glob_returns_the_backends_path_buffers() -> Result<(), VfsError> {
+fn routing_access(prefix: &str) -> Result<RoutingAccess, VfsError> {
     let mut mounts = Mounts::new();
     mounts.insert(
-        path("/")?.to_buf(),
+        path(prefix)?.to_buf(),
         Arc::new(Mutex::new(Box::new(MemoryBackend::new()))),
     );
-    let router = RoutingAccess {
+    Ok(RoutingAccess {
         cx: context(),
         mounts: Arc::new(mounts),
         acquired: std::cell::RefCell::default(),
-    };
+    })
+}
+
+#[test]
+fn a_root_mount_borrows_the_callers_canonical_paths() -> Result<(), VfsError> {
+    let router = routing_access("/")?;
+    let from = path("/目录/./file")?;
+    let to = path("/renamed")?;
+    router.read_mount(&from, |_, p| {
+        assert!(std::ptr::eq(p, &raw const from));
+        Ok(())
+    })?;
+    router.write_mount(&to, |_, p| {
+        assert!(std::ptr::eq(p, &raw const to));
+        Ok(())
+    })?;
+    router.two_path_mount(&from, &to, "rename", true, |_, a, b| {
+        assert!(std::ptr::eq(a, &raw const from));
+        assert!(std::ptr::eq(b, &raw const to));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_nested_mount_preserves_canonical_suffixes() -> Result<(), VfsError> {
+    let router = routing_access("/目录")?;
+    for (input, suffix) in [
+        ("/目录", "/"),
+        ("/目录/C:/文書", "/C:/文書"),
+        ("/目录/tmp/../..hidden//file", "/..hidden/file"),
+    ] {
+        router.read_mount(&path(input)?, |_, backend| {
+            assert_eq!(backend, &path(suffix)?);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_root_glob_returns_the_backends_path_buffers() -> Result<(), VfsError> {
+    let router = routing_access("/")?;
     let paths = vec!["/a".to_owned(), "/目录/file".to_owned()];
     let buffers = [paths[0].as_ptr(), paths[1].as_ptr()];
     let matches = router.glob_through("/**", |_, _| Ok(paths))?;

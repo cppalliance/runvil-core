@@ -170,8 +170,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. Checks creation, ordering and the number of parent components copied along a task path. |
 | [scope.rs](../crates-engine/runvil-vfs/src/handle/scope.rs) | Checks scope lifetimes, freezes reply views and merges child observations with the owner’s clock. |
 | [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Splits borrowed input on either separator. Tests check mixed separators, Unicode and exact diagnostics on traversal. |
-| [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure, paths through nested mounts and a single release. |
-| [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes paths to the longest serving mount and translates path prefixes at the backend boundary. |
+| [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks identity for root arguments, canonical suffixes and buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure, paths through nested mounts and a single release. |
+| [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes to the longest serving mount and borrows root arguments. Other mounts wrap the canonical suffix directly. |
 | [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Defers the view origin copy until success and converts relative glob results and store error paths in place. Reuses the file buffer for full plain line selections. |
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. The glob and subtree proofs supply candidate discovery under a fixed clock snapshot. |
@@ -685,6 +685,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [MountPaths.lean](Runvil/crates-engine/runvil-vfs/src/router/MountPaths.lean) | **Composition.** Routed canonical paths rejoin exactly. Root arguments borrow their payload and nested mounts own one shorter suffix per path. Copy and rename enforce their respective write checks before cross-mount refusal, without acquiring a session on refusal. |
+| [extract_mount_paths.py](Runvil/crates-engine/runvil-vfs/src/router/extract_mount_paths.py) | **Adapter.** Checks Charon argument construction, permissions and dispatch. Assumes canonical input and matching mount components. Counts path payloads only, excluding debug validation, session keys, errors and backend work. |
 | [Perform.lean](Runvil/crates-engine/runvil-vfs/src/vfs_op/Perform.lean) | **Projection.** All 15 operations preserve the request fields and call one matching access method. Errors propagate unchanged, delete and strict remove remain distinct, and stat preserves the observed fields. |
 | [extract_perform.py](Runvil/crates-engine/runvil-vfs/src/vfs_op/extract_perform.py) | **Adapter.** Checks Charon shared borrows and payload moves for seven outcomes. Assumes standard conversions and supplied method results. Excludes backend internals. |
 | [Metadata.lean](Runvil/crates-engine/runvil-vfs/src/stat/Metadata.lean) | **Extracted.** Stat preserves optional timestamps and mode separately. Directory entries retain owned names and optional annotations without duplicating them on identity conversion. |

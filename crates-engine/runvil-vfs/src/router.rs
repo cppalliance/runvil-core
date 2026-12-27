@@ -14,6 +14,7 @@
 //! whatever its serving backend holds, so a listing from the root walks
 //! down to every mount.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -69,6 +70,20 @@ fn strip_mount<'a>(prefix: &str, path: &'a str) -> &'a str {
         Some("") => "/",
         Some(rest) => rest,
         None => path, // unreachable: resolve() matched the prefix
+    }
+}
+
+/// A root mount sees the original path. A matching non-root mount removes
+/// whole components from a canonical path, leaving either `/` or a canonical
+/// suffix. Only that shorter path needs a new owner.
+fn mount_path<'a>(prefix: &VfsPathBuf, path: &'a VfsPath) -> Cow<'a, VfsPath> {
+    if prefix.as_str() == "/" {
+        Cow::Borrowed(path)
+    } else {
+        Cow::Owned(VfsPath::from_canonical(strip_mount(
+            prefix.as_str(),
+            path.as_str(),
+        )))
     }
 }
 
@@ -179,7 +194,7 @@ impl RoutingAccess {
         op: impl FnOnce(&mut dyn VfsAccess, &VfsPath) -> Result<R, VfsError>,
     ) -> Result<R, VfsError> {
         let (prefix, backend) = self.mount_for(path)?;
-        let stripped = canonicalize_absolute(strip_mount(prefix.as_str(), path.as_str()))?;
+        let stripped = mount_path(prefix, path);
         self.with_resolved(prefix, backend, |session| op(session, &stripped))
     }
 
@@ -192,7 +207,7 @@ impl RoutingAccess {
     ) -> Result<R, VfsError> {
         let (prefix, backend) = self.mount_for(path)?;
         Self::ensure_writable(backend, path)?;
-        let stripped = canonicalize_absolute(strip_mount(prefix.as_str(), path.as_str()))?;
+        let stripped = mount_path(prefix, path);
         self.with_resolved(prefix, backend, |session| op(session, &stripped))
     }
 
@@ -230,9 +245,8 @@ impl RoutingAccess {
                 ),
             });
         }
-        let from_stripped =
-            canonicalize_absolute(strip_mount(from_prefix.as_str(), from.as_str()))?;
-        let to_stripped = canonicalize_absolute(strip_mount(to_prefix.as_str(), to.as_str()))?;
+        let from_stripped = mount_path(from_prefix, from);
+        let to_stripped = mount_path(to_prefix, to);
         self.with_resolved(from_prefix, from_backend, |session| {
             op(session, &from_stripped, &to_stripped)
         })

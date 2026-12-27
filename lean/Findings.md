@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — mounted operations rebuilt canonical paths
+
+[Routing](../crates-engine/runvil-vfs/src/router.rs) repeated canonicalization even when the backend needed the original path. [Mount paths](Runvil/crates-engine/runvil-vfs/src/router/MountPaths.lean) checks root reuse and the shorter suffix for nested mounts, including both arguments to copy and rename. A pointer identity regression failed before the fix. Debug builds still validate newly owned suffixes.
+
 ## Fixed — formatting a section address duplicated every escaped title
 
 [Section paths](../crates-engine/runvil-runtime/src/section_path.rs) built a temporary string for every name and copied it into the result. The [canonical path proof](Runvil/crates-engine/runvil-runtime/src/section_path/Canonical.lean) checks direct output sizing and title boundaries. With the destination preallocated, a release probe over six 4 KiB titles went from six temporary allocations requesting 26,625 bytes to zero, with identical output.
