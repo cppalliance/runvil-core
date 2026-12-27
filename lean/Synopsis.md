@@ -11,6 +11,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [detail.rs](../crates-engine/runvil-prompt/src/detail.rs) | Forwards runtime failures with the parsed prompt name and file. |
+| [prompt.rs](../crates-engine/runvil-prompt/src/prompt.rs) | Attaches context at the header and body boundaries. |
+| [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Fills unresolved span filenames, attaches names and preserves internal Rust locations. |
 | [json.rs](../crates-engine/runvil-lua/src/json.rs) | Emits one converted row at a time into a private output and preserves conversion error priority. |
 | [lines.rs](../crates-engine/runvil-lua/src/tests/json/lines.rs) | Checks invalid and cyclic suffixes, sparse inputs and no partial output. |
 | [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Locates body spans using character columns even when input offsets count UTF-8 bytes. |
@@ -413,6 +416,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [TableShape.lean](Runvil/crates-engine/runvil-lua/src/json/TableShape.lean) | **Compiled projection.** Only dense 1-based integer keys form lists, with the explicit marker resolving empty tables. Reports the first missing index. Unsupported keys precede mixed-key refusal. |
+| [extract_table_shape.py](Runvil/crates-engine/runvil-lua/src/json/extract_table_shape.py) | **Adapter.** Checks guard and counter updates. Assumes sorted integer keys, key-type observations, iterator behavior and length below the signed counter limit. Excludes UTF-8 and byte budgets. |
 | [EncodeLines.lean](Runvil/crates-engine/runvil-lua/src/json/EncodeLines.lean) | **Compiled projection and model.** Ordered JSON lines and the first conversion failure match eager encoding, even with an earlier writer failure. The line visitor keeps at most one complete converted row. |
 | [extract_encode_lines.py](Runvil/crates-engine/runvil-lua/src/json/extract_encode_lines.py) | **Adapter.** Assumes ordered conversions after shape and option checks, and a returning pure writer. Excludes keys and sorting, conversion internals, the output buffer and allocator behavior. |
 | [RequestText.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/RequestText.lean) | **Compiled projection.** Borrows task IDs and store operation names. Checks validation, all eight store routes, ordered payload fields, and one copy for retained strings. |
@@ -490,6 +495,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [PromptContext.lean](Runvil/crates-engine/runvil-prompt/src/error/PromptContext.lean) | **Compiled projection.** Frontmatter keeps its original name fact. Body and runtime failures receive the prompt name. Internal locations survive. An empty span filename gets filled once. Existing files and unknown locations stay unchanged. |
+| [extract_prompt_context.py](Runvil/crates-engine/runvil-prompt/src/error/extract_prompt_context.py) | **Adapter.** Checks the parser closures, shared placement and context dispatch. Assumes error map insertion, string formatting and returning parser callbacks. Counts location filename writes only. |
 | [BodySpan.lean](Runvil/crates-engine/runvil-prompt/src/error/BodySpan.lean) | **Compiled projection.** Diagnostic ranges use byte offsets for slicing and 1-based scalar columns for reporting. Invalid UTF-8 boundaries, overflow and reversed ranges produce no location. |
 | [extract_body_span.py](Runvil/crates-engine/runvil-prompt/src/error/extract_body_span.py) | **Adapter.** Checks the shared LF delimiter, reverse scan, checked additions and range construction. Assumes UTF-8 and iterator semantics on normalized Markdown and the source-pinned SourceSpan ordering. |
 | [Choices.lean](Runvil/crates-engine/runvil-prompt/src/args/Choices.lean) | **Compiled projection.** Moves decoded string payloads without cloning. Valid distinct choices retain order. Checks first failure and empty lists. Bounds linear scans at 120 candidate slots, or at most one index insertion per input for large lists. |

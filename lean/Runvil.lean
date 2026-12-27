@@ -185,6 +185,8 @@ import Runvil.«crates-engine».«runvil-prompt».src.error.BodySpan
 import Runvil.«crates-engine».«runvil-vfs».src.real.JoinVirtual
 import Runvil.«crates-engine».«runvil-lua».src.json.EncodeLines
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealRange
+import Runvil.«crates-engine».«runvil-prompt».src.error.PromptContext
+import Runvil.«crates-engine».«runvil-lua».src.json.TableShape
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -193,6 +195,11 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``TableShape.dense, ``TableShape.first_missing, ``TableShape.counter_fits,
+      ``TableShape.empty, ``TableShape.integer_keys, ``TableShape.list_iff,
+      ``TableShape.named_object, ``TableShape.invalid_key, ``TableShape.mixed,
+      ``PromptContext.internal, ``PromptContext.frontmatter, ``PromptContext.body_failure,
+      ``PromptContext.located, ``PromptContext.first_file, ``PromptContext.no_location,
       ``RealRange.stages, ``RealRange.opened, ``RealRange.agreement,
       ``RealRange.partial_failure,
       ``EncodeLines.ordered_result, ``EncodeLines.conversion_first,
