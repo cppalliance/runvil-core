@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [hardening.rs](../crates-engine/runvil-lua/src/hardening.rs) | Publishes the same cancellation slot to the main hook and native callbacks at VM setup. |
+| [cancellation.rs](../crates-engine/runvil-lua/src/tests/cancellation.rs) | Tests native callback status and final error with either the first or second handle canceled. |
 | [prelude.rs](../crates-engine/runvil-lua/src/prelude.rs) | Runs each declared Pack prelude in a restricted environment and checks names for collisions before injecting its globals. |
 | [iteration.rs](../crates-engine/runvil-lua/src/iteration.rs) | Deterministic `next` compares borrowed keys and retains one live candidate. `pairs` keeps a separately sorted snapshot. |
 | [vfs_op.rs](../crates-engine/runvil-vfs/src/vfs_op.rs) | Defines the file requests and results that cross the access boundary. |
@@ -38,7 +40,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [projection-tests.rs](../crates-engine/runvil-lua/src/projection-tests.rs) | Exercises out-of-order answers, missing ID priority, duplicate declarations, replies across batch boundaries and prefix buffer reuse. |
 | [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Streams bounded JSON excerpts, maintains per-unit rendered costs and strips nested reasoning blocks before publishing a summary. |
 | [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements, exact transcript budget boundaries and nested reasoning blocks. |
-| [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Issues opaque checked tokens across frames and forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
+| [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Polls the shared hook for cancellation, issues opaque checked tokens across frames and forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
 | [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Filters borrowed exchanges before taking references, reuses planner batch slots, scans tool arguments before rebuilding them and synchronizes client blocks from shortened arguments. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
 | [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks discard order, surviving references, orphan regrouping, batch storage reuse, pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
 | [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
@@ -119,7 +121,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [Cargo.toml](../crates-engine/runvil-lua/Cargo.toml) | Enables Serde’s rc feature for borrowed serialization of shared records. |
 | [messages.rs](../crates-engine/runvil-lua/src/messages.rs) | Feeds the existing shared record vector to replay serialization. |
 | [messages-tests.rs](../crates-engine/runvil-lua/src/messages-tests.rs) | Checks parity with borrowed records including a repeated shared entry. |
-| [vm.rs](../crates-engine/runvil-lua/src/vm.rs) | Injects values, resumes a suspended thread and tears down a VM. Proofs track setup and cleanup calls, excluding Lua internals and panics. |
+| [vm.rs](../crates-engine/runvil-lua/src/vm.rs) | Installs the first cancellation handle in the shared hook, injects values, resumes a suspended thread and tears down a VM. Proofs track setup and cleanup calls, excluding Lua internals and panics. |
 | [params.rs](../crates-engine/runvil-runtime/src/execute/params.rs) | Collects the caller’s Pack roster once and shares it for the run. |
 | [context-tests.rs](../crates-engine/runvil-runtime/src/execute/context-tests.rs) | Checks that even a Pack neither prompt declares retains one roster identity across linked prompts. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Lets the runtime share a Pack roster while preserving the caller’s owned-map constructor and empty lookups. |
@@ -471,6 +473,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Cancellation.lean](Runvil/crates-engine/runvil-lua/src/hardening/Cancellation.lean) | **Compiled projection.** First handle controls main, native and coroutine polls. At equal observations they agree on ancestor cancellation, with at most one read per level. Native classification gives cancellation priority over memory failure. |
+| [extract_cancel_hook.py](Runvil/crates-engine/runvil-lua/src/hardening/extract_cancel_hook.py) | **Adapter.** Checks hook and native paths and VM hookup. Assumes successful mlua setup, retained app data, shared Arc identity and linearized OnceLock operations. The 10,000-instruction interval is a request to Lua. |
 | [Install.lean](Runvil/crates-engine/runvil-lua/src/prelude/Install.lean) | **Checked model.** Declared Pack activation, native-before-Lua order, fatal native errors, visible names, preflight collision refusal and publication prefix on failure. |
 | [extract_prelude_install.py](Runvil/crates-engine/runvil-lua/src/prelude/extract_prelude_install.py) | **Adapter.** Checks Charon branches, discovery and both name lists. Assumes successful environment setup, valid openers, sorted distinct names, faithful callbacks and owner registration. Excludes nested sealing and rollback. |
 | [Next.lean](Runvil/crates-engine/runvil-lua/src/iteration/Next.lean) | **Source-checked model.** A live scan yields the least eligible entry independent of hash order. A fixed table takes one call per entry and a final stop. Borrowing removes repeated key buffers. |

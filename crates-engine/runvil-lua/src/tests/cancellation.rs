@@ -51,6 +51,43 @@ fn long_running_lua_block_cancels_cooperatively() {
 }
 
 #[test]
+fn native_callbacks_use_the_first_cancel_handle() {
+    use crate::prelude::native::{LuaHost, LuaStatus};
+    use runvil_engine_types::cancel::CancelHandle;
+
+    for cancel_first in [true, false] {
+        let vm = TestVm::new().build();
+        let first = CancelHandle::new();
+        let second = CancelHandle::new();
+        vm.set_cancel(first.clone());
+        vm.set_cancel(second.clone());
+        if cancel_first {
+            first.cancel();
+        } else {
+            second.cancel();
+        }
+        let result = LuaHost::run_open(vm.lua(), &vm.lua().globals(), |host, _| {
+            let expected = if cancel_first {
+                LuaStatus::ErrFatal
+            } else {
+                LuaStatus::Ok
+            };
+            assert_eq!(host.check_cancel(), expected);
+            Ok(())
+        });
+        assert_eq!(
+            result.map_err(|err| err.code),
+            if cancel_first {
+                Err(ErrorCode::Canceled)
+            } else {
+                Ok(())
+            }
+        );
+        vm.teardown();
+    }
+}
+
+#[test]
 fn a_pre_canceled_run_aborts_a_tight_loop_promptly() {
     use runvil_engine_types::cancel::CancelHandle;
 

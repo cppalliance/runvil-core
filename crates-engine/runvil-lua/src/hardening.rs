@@ -211,5 +211,8 @@ pub(crate) fn install_cancel_hook(lua: &Lua) -> Result<CancelHook> {
         cancel_poll(Arc::clone(&hook.cancel)),
     )
     .map_err(error::make_lua_error)?;
+    // Native callbacks poll this same slot, even when the executor installs
+    // the first handle after VM construction. The hook holds no Lua reference.
+    lua.set_app_data(hook.clone());
     Ok(hook)
 }

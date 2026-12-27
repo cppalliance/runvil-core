@@ -19,10 +19,10 @@ use mlua::{
     Function, LightUserData, Lua, LuaSerdeExt, MetaMethod, MultiValue, ObjectLike, Table, UserData,
     UserDataMethods, Value,
 };
-use runvil_engine_types::cancel::CancelHandle;
 use runvil_types::{Error, ErrorCode};
 
 use crate::error::{self, author_refusal, make_lua_runtime_error, root_text};
+use crate::hardening::CancelHook;
 use crate::json::{json_of_text, to_json};
 use crate::order::{self, FirstRefusal, WalkPlace};
 use crate::proxy::{Unsealed, unseal, view_data};
@@ -631,12 +631,6 @@ impl<'lua> LuaHost<'lua> {
             })
     }
 
-    fn is_canceled(&self) -> bool {
-        self.lua
-            .app_data_ref::<CancelHandle>()
-            .is_some_and(|cancel| cancel.is_canceled())
-    }
-
     /// Checks whether a sticky fatal error or cancellation is active.
     fn check_fatal(&mut self) -> Result<(), LuaStatus> {
         if self
@@ -660,7 +654,7 @@ impl<'lua> LuaHost<'lua> {
             });
             return Err(LuaStatus::ErrFatal);
         }
-        if self.is_canceled() {
+        if is_canceled(self.lua) {
             let err = mlua::Error::RuntimeError("lua execution canceled".to_owned());
             self.record_fatal(err);
             return Err(LuaStatus::ErrFatal);
@@ -706,7 +700,7 @@ impl<'lua> LuaHost<'lua> {
 
     fn lua_error(&mut self, err: mlua::Error) -> LuaStatus {
         if matches!(crate::error::root_cause(&err), mlua::Error::MemoryError(_))
-            || self.is_canceled()
+            || is_canceled(self.lua)
         {
             return self.record_fatal(err);
         }
@@ -1625,11 +1619,13 @@ fn vm_errors(lua: &Lua) -> Arc<Mutex<VmErrors>> {
     errors
 }
 
+fn is_canceled(lua: &Lua) -> bool {
+    lua.app_data_ref::<CancelHook>()
+        .is_some_and(|hook| hook.is_canceled())
+}
+
 fn classify_mlua_error(lua: &Lua, err: &mlua::Error) -> Error {
-    if lua
-        .app_data_ref::<CancelHandle>()
-        .is_some_and(|c| c.is_canceled())
-    {
+    if is_canceled(lua) {
         return Error::new(
             ErrorCode::Canceled,
             "lua execution canceled",
