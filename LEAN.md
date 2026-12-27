@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, fast-forwarded to `716ad6f3`. Use Window
 
 ## Evidence and limits
 
-The baseline kernel replay passed for 1,881 claims. All 316 baseline extraction checks passed across the sweep and targeted reruns. Through frame entry the build checked 1,910 registered claims. All 27 traces passed. Workspace tests passed 4,874 with 52 skipped. Targeted extraction checked the new scheduler, section, VM and Lua lookup projections. Run the full gate again on a stable checkout before handoff.
+At the `sys.index` checkpoint, 1,912 registered claims built and fresh kernel replay passed. All 27 traces passed. Workspace tests passed 4,876 with 52 skipped. The extraction sweep checked 317 adapters while the checkout was changing. Targeted checks covered five new adapters and changes to existing ones. Rerun the full gate on a stable checkout before integration.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-[FrameEntry](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/FrameEntry.lean) connects reserved entry IDs and inherited task paths to Lua converter inputs. [SysRead](lean/Runvil/crates-engine/runvil-lua/src/globals/SysRead.lean) distinguishes absent fields and null. Next check the section name retained for chain reporting and VM teardown. Preserve the last entered label across failed entry and completion.
+[SectionJson.luaIndex](lean/Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) proves a missing index raises and a supplied number reaches conversion. Trace the seed back through fanout, spawn, call and execute. The [flow regression](crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) exercises main, spawn zero and fanout one. Also check the scheduler’s last label across failed entry and completion. Frame callbacks already share one name.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

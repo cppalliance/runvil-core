@@ -8,6 +8,31 @@ use super::*;
 use crate::execute::tests::context::arm_fanout;
 use crate::test_support::at_line;
 
+#[test]
+fn sys_index_distinguishes_missing_from_spawn_zero_and_fanout_one() {
+    let source = PromptSource::new()
+        .section(
+            "Parent",
+            r#"
+            local ok, err = pcall(function() return sys.index or 0 end)
+            assert(not ok and tostring(err):find("unknown sys field 'index'", 1, true))
+            local t = tasks.spawn("Worker", {index = 0})
+            local _, joined, first = tasks.join_any({t})
+            assert(joined, tostring(first))
+            local results = tasks.fanout("Worker", {"item"})
+            return first .. "|" .. results[1].text
+            "#,
+        )
+        .section(
+            "### Worker",
+            r#"return string.format("arms/%d.md", sys.index)"#,
+        );
+    assert_eq!(
+        Scenario::new(source.build()).run().text(),
+        "arms/0.md|arms/1.md"
+    );
+}
+
 /// A `prompt` read inside a fanout arm reads the items of a sibling's
 /// list: the arm resolves like any section (the worker's siblings minus
 /// the worker, plus its children).

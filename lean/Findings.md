@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — the sys help page promised a nil index
+
+The [help page](../docs/engine/sys.md) recommended `sys.index or 0`. With no seed the lookup raises before the fallback. [The decision](../decisions/tasks-and-fanout.md) and [existing flow tests](../crates-engine/runvil-runtime/src/execute/tests/suite/exec_flow/fanout_arms.rs) require absence. The help now agrees with them. A new regression exercises the old expression and the corrected example with spawn zero and fanout one. [SectionJson.luaIndex](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) distinguishes omission from a number through Lua lookup. Defaulting a missing index to zero breaks the proof. Runtime behavior is unchanged.
+
 ## Fixed — three Lua callbacks kept separate copies of the frame label
 
 The [log](../crates-engine/runvil-lua/src/globals.rs) and two [library](../crates-engine/runvil-lua/src/require.rs) callbacks copied the same name for each section. The frame now shares one immutable string with all three. A runtime test observed one handle before the fix, four after installation and one after teardown. [CallbackLabels](Runvil/crates-engine/runvil-lua/src/vm/CallbackLabels.lean) checks every setup prefix. A private copy in the first library callback breaks the proof. This excludes the scheduler's last label, JSON and emitted records.

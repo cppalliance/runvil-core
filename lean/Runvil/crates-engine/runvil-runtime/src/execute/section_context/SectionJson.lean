@@ -52,6 +52,21 @@ theorem published (m : Metadata) (entry : ReplayKey.Bytes) (task : TaskId) :
     (fields.map fun p => copied (ReplayKey.render task).length p.2).sum = 0 := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, by decide, rfl⟩
 
+/-- At the Lua callback, an omitted index raises before a fallback can
+    run. A supplied index, including zero, goes to the numeric converter.
+    The converter and the scheduler's choice of seed are external here. -/
+theorem luaIndex (m : Metadata) (entry : ReplayKey.Bytes) (task : TaskId) :
+    let fields : SysRead.Object Value := fun k => (read m entry task k).map some
+    let reply := SysRead.read (.live fields) (.field "index")
+    (reply = .error ↔ m.index = none) ∧ reply ≠ .nil ∧
+    ∀ i, m.index = some i → reply = .convert (.number i.toNat) := by
+  have index := (published m entry task).2.2.2.2.2.1
+  change (SysRead.field ((read m entry task "index").map some) = .error ↔ _) ∧
+    SysRead.field ((read m entry task "index").map some) ≠ .nil ∧
+    ∀ i, m.index = some i → SysRead.field ((read m entry task "index").map some) = _
+  rw [index]
+  cases h : m.index <;> simp [SysRead.field, SysRead.respond, SysRead.dispatch]
+
 /-- Each live slot either belongs to the root task or inherits a task
     registered by an earlier spawn. A call never substitutes its new
     lineage as the enclosing task. -/

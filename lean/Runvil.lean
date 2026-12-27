@@ -369,7 +369,7 @@ run_cmd do
       ``CallbackLabels.bound,
       ``FrameEntry.stopped, ``FrameEntry.spend, ``FrameEntry.installed,
       ``SysRead.selected, ``SysRead.absent, ``SysRead.firstModel,
-      ``SectionJson.published, ``SectionJson.identity, ``SectionJson.luaIdentity,
+      ``SectionJson.published, ``SectionJson.identity, ``SectionJson.luaIdentity, ``SectionJson.luaIndex,
       ``FirstModel.first, ``FirstModel.switch, ``CountSeeds.first_model,
       ``Registration.ChildLinks.dispatch, ``Registration.ChildLinks.section_id,
       ``Registration.Spawn.full, ``Registration.Spawn.push, ``Registration.Spawn.timer_step,

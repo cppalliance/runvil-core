@@ -73,6 +73,9 @@ def specialize(folder):
                       if list(values(x, "Local"))}
 
     seed, fields = record("SectionSys")
+    index = bind[local(bind[seed]["Aggregate"][1][5])]
+    if fields["index"] != 7 or list(values(index, "Field")) != [[None, 1]]:
+        raise ValueError("frame must use the index from the task seed")
     _, frame = record("SectionContext")
     rendered, src = call("to_string")
     published, obj = call("into_json")
@@ -118,6 +121,26 @@ def specialize(folder):
     field = bind[contents[0]["Move"]["kind"]["Local"]]["Use"][0]["Move"]
     if tag["Adt"][1] != 3 or list(values(field, "Field")) != [[None, 2]]:
         raise ValueError("expected the rendered task to move into a JSON string")
+    # None must omit the key entirely. A null entry changes a Lua error
+    # into nil. Some(0) takes the same write path as every other index.
+    switch, = values(body, "Switch")
+    test = switch["data"]
+    (variant, yes), = test["branches"]
+    discr = bind[local(test["scrutinee"])]["Discriminant"]
+    present = switch["branches"][yes]
+    absent = switch["branches"][test["fallback"]]
+    (_, number, value), (_, dest, index_args) = calls[-2:]
+    source = bind[local(bind[local(value)]["Use"][0]["Copy"][0])]["Use"][0]["Copy"][0]
+    stores = {local(r["Use"][0]["Move"]) for d, r in values(present, "Assign")
+              if "Projection" in d["kind"] and local(d) == dest}
+    if (variant["Value"][1][0]["Integer"]["Signed"] != ["Isize", "1"]
+            or local(discr) != 1 or list(values(discr, "Field")) != [[None, 5]]
+            or local(source) != 1 or list(values(source, "Field")) != [[None, 5], [1, 0]]
+            or list(values(absent, "Call")) or list(values(absent, "Assign"))
+            or [local(c["dest"]) for c in values(present, "Call")] != [number, dest]
+            or local(bind[local(index_args[0])]) != local(bind[local(args[0])])
+            or stores != {number}):
+        raise ValueError("review index presence, numeric value and destination")
     rows += [f"({key(local(args[1]))}, .moveTask)", f"({key(local(calls[-1][2][1]))}, .index)"]
     return ("def fields : List (String × Source) :=\n  [" + ", ".join(rows[:4])
             + ",\n   " + ", ".join(rows[4:]) + "]\n")
