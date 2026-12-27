@@ -269,6 +269,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Provenance.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Provenance.lean) | **Composition.** Polled and queued effects account for exactly the completed effect grants in order. No report or terminal failure key overlaps. After closure only old work can drain. Both counters have room when the same history satisfies the ready-loop guard. Assumes serialized completed calls, two checked writer routes and stable chain ownership. |
 | [StringChecks.lean](Runvil/crates-engine/runvil-runtime/src/schema/StringChecks.lean) | **Composition.** String length and regex probes agree with ordered reporting. Checks the exact compile condition, one scalar count at most and zero collector renders during probes. Only retained issues invoke the formatter in reports. |
 | [extract_string_checks.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_string_checks.py) | **Adapter.** Checks the two early exits, inequalities, regex branches and borrowed format arguments against Charon. Assumes correct scalar counts and regex outcomes. |
 | [JsonKind.lean](Runvil/crates-engine/runvil-runtime/src/schema/JsonKind.lean) | **Composition.** Integer recognition uses exact signed range checks. A mismatch reports the actual JSON kind. Non-names are skipped and an unsupported name admits every type, including inside unions. At most seven string comparisons per entry. |
