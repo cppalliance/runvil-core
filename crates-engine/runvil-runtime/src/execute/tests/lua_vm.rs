@@ -111,7 +111,7 @@ fn set_up_vm(binds: &VmBinds<'_>) -> SectionVm {
     setup_section_vm(
         vm,
         &args,
-        &sys,
+        sys,
         binds.var,
         binds.item,
         &selection,

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — VM injection cloned the entire section metadata object
+
+[VM injection](../crates-engine/runvil-lua/src/vm.rs) copied the freshly built JSON into the live cell before checking arguments. Its caller discarded the original. Production setup now transfers ownership, including on error. The entry-ID pointer regression failed before the fix and passes now. [SetupVm](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SetupVm.lean) counts two Arc owners and zero JSON bytes copied during handoff. Adding a deep copy to the projection breaks the proof. Installer internals and borrowed test fixtures are outside that bound.
+
 ## Fixed — section setup retained a task path and recopied its rendered text
 
 [Section setup](../crates-engine/runvil-runtime/src/execute/section_context.rs) cloned the chain's task vector into each frame. It then formatted it and serialized that string through `json!`, which copied the bytes again. The frame now keeps its entry ID and section name. It formats the borrowed task once and moves the string into the JSON object. A pointer regression covers the move. [SectionJson](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) distinguishes the two IDs and rejects another task string copy. This claim ends at VM setup.

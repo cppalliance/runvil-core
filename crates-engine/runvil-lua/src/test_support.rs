@@ -170,7 +170,7 @@ impl SectionVm<Uninjected> {
     ) -> std::result::Result<SectionVm, InjectFailure> {
         let set = &self.bound_models;
         let selection = Arc::new(Mutex::new(set.binding("default").cloned()));
-        self.inject_values(args, sys, None, &selection)
+        self.inject_values(args, sys.clone(), None, &selection)
     }
 }
 

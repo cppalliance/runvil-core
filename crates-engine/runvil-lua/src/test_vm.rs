@@ -604,7 +604,7 @@ impl<'a> TestVm<'a> {
         let vm = fresh
             .inject_values(
                 self.args.unwrap_or(&empty),
-                self.sys.unwrap_or(&empty),
+                self.sys.cloned().unwrap_or_else(|| json!({})),
                 self.var,
                 &selection,
             )

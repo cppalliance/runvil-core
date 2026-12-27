@@ -99,7 +99,7 @@ fn a_refused_injection_hands_back_the_vm_for_its_teardown() {
         .expect("VM must build")
         .inject_values(
             &json!({}),
-            &json!({}),
+            json!({}),
             Some(&json!(5)),
             &Arc::new(Mutex::new(None)),
         )

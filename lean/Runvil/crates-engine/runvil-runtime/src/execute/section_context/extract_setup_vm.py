@@ -30,13 +30,91 @@ def check_sources():
     bodies += re.findall(r"^    pub fn (?:inject_values|teardown)\(.*?^    }", lua, re.M | re.S)
     bodies += re.findall(r"^pub\(crate\) fn install_args.*?^}", args, re.M | re.S)
     if [hashlib.sha256(" ".join(b.split()).encode()).hexdigest() for b in bodies] != [
-        "982dd08c1cd025272098fcf059b0f7491db119a4c7532e428a4b863c2ae62fbd",
+        "d8df6955af2028fa58a1a4c3181fa38a0b04bd3d1c58fefb485dc4191e6f3cc8",
         "eff24adc7fc0156bbf6bc101d6b067cb7c7150870b796327a8b8ff358e50281e",
-        "b0c7d0e33a40a99ab19b500eb616bf5f02ace03fb8e0be2bc79b8d48c2fd949f",
+        "6b28f5cae0a03d1c300bc6b830cffb652566e49906bddb75b73264f927d2c0e0",
         "3effd41c6285c5258446e1692af212b011e742c28a2e08a6c3658242a921a9c6",
         "8daaa859147acb13594fa8b46a57a7ff1935f60a1b6fa4e3a08cef7127e4aa35",
     ]:
         raise ValueError("review setup argument and error forwarding")
+
+
+def handoff(functions, types, setup, inject):
+    """Follow the owned JSON to the live cell and both borrowers of that cell."""
+    def walk(tree, key):
+        if isinstance(tree, list):
+            for x in tree:
+                yield from walk(x, key)
+        elif isinstance(tree, dict):
+            if key in tree:
+                yield tree[key]
+            for x in tree.values():
+                yield from walk(x, key)
+
+    def inspect(method):
+        f, = [f for f in functions if f and path(f) == method and isinstance(f["body"], dict)]
+        b = f["body"]["Structured"]["body"]
+        calls = [(path(functions[c["call"]["func"]["Regular"]["kind"]["Fun"]]),
+                  c["dest"]["kind"]["Local"], c["call"]["args"]) for c in walk(b, "Call")]
+        bind = {d["kind"]["Local"]: r for d, r in walk(b, "Assign") if "Local" in d["kind"]}
+        return calls, bind
+
+    def moved(arg):
+        return arg["Move"]["kind"]["Local"]
+
+    def borrowed(rhs):
+        return rhs["Ref"]["place"]["kind"]["Local"]
+
+    calls, bind = inspect(setup)
+    args, = [a for p, _, a in calls if p == inject]
+    if moved(bind[moved(args[2])]["Use"][0]) != 3:
+        raise ValueError("setup must forward its sys argument by move")
+
+    calls, bind = inspect(inject)
+    arc = ("alloc", "rcs", "arc", None)
+    mutex = ("std", "sync", "poison", "mutex", None)
+    constructors = {arc + ("new",): "arc", mutex + ("new",): "mutex"}
+    slot = moved(calls[0][2][0])
+    if moved(bind[slot]["Use"][0]) != 3:
+        raise ValueError("live cell no longer starts with the supplied sys")
+    wrappers = []
+    for p, dest, (arg,) in calls[:3]:
+        if moved(arg) != slot:
+            raise ValueError("disconnected sys constructor")
+        wrappers.append(constructors[p])
+        slot = dest
+    call, _, inputs = calls[3]
+    if call != inject + (None, "call"):
+        raise ValueError("review injection callback")
+    captures = bind[borrowed(bind[moved(inputs[0])])]["Aggregate"][1]
+    (clone, selection, _), = [c for c in calls if c[0][-1] == "clone"]
+    if clone != arc + ("clone",):
+        raise ValueError("review injection copy")
+    (state, fields), = [(i, a[1]) for i, r in bind.items() if "Aggregate" in r
+                        for a in [r["Aggregate"]] if "Adt" in a[0]
+                        and path(types[a[0]["Adt"][0]["id"]]) == ("runvil_lua", "vm", "Injected")]
+    if moved(bind[moved(fields[0])]["Use"][0]) != slot or moved(fields[1]) != selection:
+        raise ValueError("successful VM must retain the same live sys")
+    (vm,) = [i for i, r in bind.items() if "Aggregate" in r and
+             r["Aggregate"][1] and r["Aggregate"][1][-1].get("Move", {}).get("kind", {}).get("Local") == state]
+    f, = [f for f in functions if f and path(f) == inject and isinstance(f["body"], dict)]
+    ok, = [r["Aggregate"][1][0] for d, r in walk(f["body"], "Assign") if d["kind"] == {"Local": 0}
+           and "Aggregate" in r and r["Aggregate"][0]["Adt"][1] == 0]
+    if vm != moved(ok):
+        raise ValueError("review returned VM")
+
+    bridge, refs = inspect(call)
+    for method, index in (("seal_sys", 1), ("install_models", -1)):
+        arg, = [a[index] for p, _, a in bridge if p[-1] == method]
+        temp, deref = refs[moved(arg)]["Ref"]["place"]["kind"]["Projection"]
+        field, end = refs[temp["kind"]["Local"]]["Ref"]["place"]["kind"]["Projection"]
+        env, proj = field["kind"]["Projection"]
+        if (deref != "Deref" or end != "Deref" or proj["Field"][0] is not None
+                or env["kind"]["Projection"][0]["kind"] != {"Local": 1}
+                or env["kind"]["Projection"][1] != "Deref"
+                or borrowed(bind[moved(captures[proj["Field"][1]])]) != slot):
+            raise ValueError(f"wrong sys slot passed to {method}")
+    return wrappers
 
 
 def specialize(folder: Path) -> str:
@@ -144,8 +222,8 @@ def specialize(folder: Path) -> str:
         "set_prompt_file inject_values map_err branch Continue call_once Err teardown returnErr",
         "set_prompt_file inject_values map_err branch Continue call_once Ok returnOk",
     ] or sorted(" ".join(t) for t in injection) != [
-        "clone new new new call Err new new returnErr",
-        "clone new new new call Ok clone returnOk",
+        "new new new call Err new new returnErr",
+        "new new new call Ok clone returnOk",
     ] or catch != [("teardown",)] or refused != [("teardown",)]):
         raise ValueError("review VM error handling")
     lifecycle, = teardown
@@ -194,7 +272,9 @@ def specialize(folder: Path) -> str:
     def render(names):
         return "[" + ", ".join("." + name for name in names) + "]"
 
-    return f"""def installArgs (object : Bool) (internal : E) (inspect convert publish : Option E) : Option E :=
+    return f"""def liveCell : List Wrapper := {render(handoff(functions, crate["type_decls"], setup, inject))}
+
+def installArgs (object : Bool) (internal : E) (inspect convert publish : Option E) : Option E :=
   if object then
     match convert with
     | some e => some e

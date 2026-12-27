@@ -1042,7 +1042,7 @@ run_cmd do
       ``ChainCapacity.grants_bound,
       ``Status.Query.access, ``Status.Query.reads, ``Status.Query.running_position,
       ``Status.Query.idle_position, ``Status.Query.idle_fallback,
-      ``SetupVm.ready_iff, ``SetupVm.success_trace, ``SetupVm.first_error,
+      ``SetupVm.handoff, ``SetupVm.ready_iff, ``SetupVm.success_trace, ``SetupVm.first_error,
       ``SetupVm.args_iff, ``SetupVm.bad_args, ``SetupVm.non_object,
       ``StoreAnswer.lifecycle, ``StoreAnswer.success, ``StoreAnswer.code_matches,
       ``StoreAnswer.classification, ``StoreAnswer.conflict_escapes,

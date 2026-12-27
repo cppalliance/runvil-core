@@ -54,7 +54,7 @@ def specialize(folder):
         bind = {local(d): r for d, r in values(b, "Assign") if "Local" in d["kind"]}
         return calls, bind, b
 
-    calls, bind, _ = inspect("new", "78815834ab4a401bea1df4901a093308f8a9d6ff4a3e50b20755f6667b59c5f3")
+    calls, bind, _ = inspect("new", "eb640fd3c95ca8e6daf2c5b3b4203fc229ece38b51621b76e5c115c8e574e785")
 
     def call(op):
         row, = [(dest, args) for n, dest, args in calls if n == op]
@@ -80,7 +80,7 @@ def specialize(folder):
     ids = [root(local(a[0])) for n, _, a in calls if n == "deref"]
     if (root(local(src)) != 5 or fields["taskid"] != rendered or 4 not in ids
             or fields["id"] not in [i for n, i, a in calls if n == "deref" and root(local(a)) == 4]
-            or root(local(obj)) != seed or root(local(setup[2])) != published
+            or root(local(obj)) != seed or local(bind[local(setup[2]["Move"])]["Use"][0]["Move"]) != published
             or frame["section_id"] != 4 or "sys" in frame or "taskid" in frame
             or any(root(local(a)) in (4, 5) for n, _, a in calls if n == "clone")):
         raise ValueError("review entry and task identity or retention")

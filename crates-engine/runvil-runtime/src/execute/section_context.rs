@@ -325,7 +325,7 @@ impl SectionContext {
         let vm = setup_section_vm(
             vm,
             ctx.args(),
-            &sys_json,
+            sys_json,
             Some(var),
             item.as_deref(),
             selection,
@@ -527,7 +527,7 @@ impl SectionContext {
 pub(crate) fn setup_section_vm<R, K, L, P>(
     vm: SectionVm<Uninjected>,
     args: &serde_json::Value,
-    sys: &serde_json::Value,
+    sys: serde_json::Value,
     var: Option<&serde_json::Value>,
     item: Option<&serde_json::Value>,
     selection: &Arc<Mutex<Option<ModelBinding>>>,

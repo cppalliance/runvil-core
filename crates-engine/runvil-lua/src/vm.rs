@@ -239,8 +239,8 @@ impl SectionVm<Uninjected> {
             .map_err(error::make_lua_error)
     }
 
-    /// Installs Engine values while seeding `var` from an earlier VM, and
-    /// gives back the injected VM.
+    /// Moves `sys` into the live metadata slot, installs Engine values and
+    /// seeds `var` from an earlier VM. Both outcomes consume `sys`.
     ///
     /// # Errors
     /// Returns the [`InjectFailure`] holding the bridging failure if Engine
@@ -249,11 +249,11 @@ impl SectionVm<Uninjected> {
     pub fn inject_values(
         self,
         args: &Json,
-        sys: &Json,
+        sys: Json,
         initial_var: Option<&Json>,
         selection: &Arc<Mutex<Option<ModelBinding>>>,
     ) -> std::result::Result<SectionVm, InjectFailure> {
-        let sys_live = Arc::new(Mutex::new(Arc::new(sys.clone())));
+        let sys_live = Arc::new(Mutex::new(Arc::new(sys)));
         let installed = (|| -> Result<()> {
             let globals = self.lua.globals();
             install_args(&self.lua, args)?;
@@ -969,6 +969,28 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::test_vm::{TestVm, offer_set};
+
+    #[test]
+    fn injection_keeps_the_supplied_section_id_buffer() {
+        let sys = serde_json::json!({"id": "0.1234567890.42", "taskid": "0.7"});
+        let before = sys["id"].as_str().expect("entry id").as_ptr();
+        let vm = super::SectionVm::new(
+            &crate::test_vm::test_nonce(),
+            &crate::tests::recording::null_emitter(),
+            "Draft",
+        )
+        .expect("section VM")
+        .inject_values(
+            &serde_json::json!({}),
+            sys,
+            None,
+            &Arc::new(Mutex::new(None)),
+        )
+        .expect("inject sys");
+        let live = vm.state.sys_live.lock().expect("live sys");
+        assert_eq!(live["id"].as_str().expect("entry id").as_ptr(), before);
+        assert_eq!(live["taskid"], "0.7");
+    }
 
     #[test]
     fn first_model_install_keeps_the_unique_sys_id_buffer() {
