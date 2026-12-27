@@ -1,16 +1,16 @@
 # Resume Engine verification
 
-Work from the repository root. Use Windows Git on this machine. The original proof sweep used base `8f00c6c6`. The integration target is local `master` at `3839f06f`. The separate `lean` worktree is detached. Check both revisions before resuming and avoid parallel edits to the same files.
+Resume in the detached `lean` checkout, fast-forwarded to `716ad6f3`. Use Windows Git on this machine. Check local `master` before integrating.
 
 ## Evidence and limits
 
-The fresh Lean kernel replay passed for 1,881 registered claims and all 27 effect traces passed. All 316 extraction checks passed across the sweep and targeted reruns. Workspace nextest passed 4,866 tests with 52 skipped. This includes isolated fixes for Markdown diagnostic strings, retained section names and timer labels.
+The baseline kernel replay passed for 1,881 claims. All 316 baseline extraction checks passed across the sweep and targeted reruns. After the timer proofs, `cargo xtask verify` passed 4,870 Rust tests with 52 skipped, the 1,887-claim audit and 27 effect traces.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-Connect [timer registration](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/TimerRegistration.lean) to [reservation history](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/FreshPaths.lean). Prove that neither a grant nor a refusal can cause a timer to overwrite an existing task. Then connect compiled `dispatch_spawn` to `FreshPaths.installed` and [arena growth](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Growth.lean). Track the correspondence between live Rust slots, lineage counters and registered task keys. Today that correspondence is assumed.
+[Timer registration](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Registration.lean) now preserves the task table and counter correspondence for every live caller. Connect compiled `dispatch_spawn` to [reservation history](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/FreshPaths.lean) and [arena growth](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/Growth.lean). Keep the cost of path copies visible on the refusal paths.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 
