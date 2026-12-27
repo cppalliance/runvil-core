@@ -19,6 +19,35 @@ use crate::protocol::MessageContent;
 use crate::tests::{assistant, system, user};
 
 #[test]
+fn discarding_borrows_original_units_and_preserves_regrouping() {
+    use super::super::prune::{prune_discard, pruned_units};
+    let mut retained = tool_batch("a", "read", json!({}), "kept");
+    Arc::make_mut(&mut retained[0]).meta = Some(json!({"compact":"discard"}));
+    Arc::make_mut(&mut retained[1]).meta = Some(json!({"compact":"pin"}));
+    let mut removed = tool_batch("b", "read", json!({}), "gone");
+    Arc::make_mut(&mut removed[1]).meta = Some(json!({"compact":"discard"}));
+    let mut records = retained;
+    records.extend(removed);
+    records.push(with_meta(user("separator"), json!({"compact":"discard"})));
+    records.push(Arc::new(crate::tests::tool_result("orphan", "trailing")));
+    let (units, changed) = pruned_units(&records);
+    assert!(changed);
+    assert_eq!(units.len(), 1);
+    assert!(units[0].is_tool_batch());
+    assert_eq!(units[0].records().len(), 3);
+    for (i, record) in records.iter().enumerate() {
+        let kept = matches!(i, 0 | 1 | 5);
+        assert_eq!(Arc::strong_count(record), 1 + usize::from(kept));
+    }
+    let flat = prune_discard(&records);
+    assert_eq!(units, group_units(&flat));
+    for (record, index) in flat.iter().zip([0, 1, 5]) {
+        assert!(Arc::ptr_eq(record, &records[index]));
+    }
+    assert!(!pruned_units(&flat).1);
+}
+
+#[test]
 fn only_estimated_reserves_are_clamped() {
     for (context, cap, max_output, expected) in [
         (4_096, None, None, 512),

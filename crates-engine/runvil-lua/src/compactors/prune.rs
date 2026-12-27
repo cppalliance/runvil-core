@@ -82,30 +82,7 @@ impl RecordUnit {
     /// and [`CompactHint::Default`] otherwise.
     #[must_use]
     pub(crate) fn compact_hint(&self) -> CompactHint {
-        match self {
-            RecordUnit::Single(record) => record.compact_hint(),
-            RecordUnit::ToolBatch(batch) => {
-                if batch
-                    .iter()
-                    .any(|record| record.compact_hint() == CompactHint::Pin)
-                {
-                    return CompactHint::Pin;
-                }
-                let Some((assistant, tools)) = batch.split_first() else {
-                    return CompactHint::Default;
-                };
-                let discard_all = assistant.compact_hint() == CompactHint::Discard
-                    || (!tools.is_empty()
-                        && tools
-                            .iter()
-                            .all(|tool| tool.compact_hint() == CompactHint::Discard));
-                if discard_all {
-                    CompactHint::Discard
-                } else {
-                    CompactHint::Default
-                }
-            }
-        }
+        unit_hint(self.records())
     }
 
     /// Whether this unit is a `MessageRole::User` record.
@@ -142,29 +119,83 @@ pub(crate) fn split_leading_system(
     (leading_system, &records[system_end..])
 }
 
-/// Groups a non-system slice of `records` into atomic [`RecordUnit`]s so no
-/// compaction pass can separate an `assistant` tool-call record from its
-/// `tool` result records.
-#[must_use]
-pub(crate) fn group_units(records: &[Arc<MessageRecord>]) -> Vec<RecordUnit> {
-    let mut units = Vec::with_capacity(records.len());
-    let mut index = 0;
-    while index < records.len() {
-        let record = &records[index];
-        if record.role == MessageRole::Assistant && !record.tool_calls.is_empty() {
-            let mut end = index + 1;
+/// Borrow a whole exchange before deciding whether any of it should be kept.
+fn unit_slices(mut records: &[Arc<MessageRecord>]) -> impl Iterator<Item = &[Arc<MessageRecord>]> {
+    std::iter::from_fn(move || {
+        let first = records.first()?;
+        let mut end = 1;
+        if starts_batch(first) {
             while end < records.len() && records[end].role == MessageRole::Tool {
                 end += 1;
             }
-            let batch = records[index..end].iter().map(Arc::clone).collect();
-            units.push(RecordUnit::ToolBatch(batch));
-            index = end;
+        }
+        let (unit, rest) = records.split_at(end);
+        records = rest;
+        Some(unit)
+    })
+}
+
+fn starts_batch(record: &MessageRecord) -> bool {
+    record.role == MessageRole::Assistant && !record.tool_calls.is_empty()
+}
+
+fn unit_hint(unit: &[Arc<MessageRecord>]) -> CompactHint {
+    let Some((first, rest)) = unit.split_first() else {
+        return CompactHint::Default;
+    };
+    let hint = first.compact_hint();
+    if rest.is_empty() {
+        return hint;
+    }
+    if hint == CompactHint::Pin || rest.iter().any(|r| r.compact_hint() == CompactHint::Pin) {
+        return CompactHint::Pin;
+    }
+    if hint == CompactHint::Discard
+        || rest
+            .iter()
+            .all(|r| r.compact_hint() == CompactHint::Discard)
+    {
+        CompactHint::Discard
+    } else {
+        CompactHint::Default
+    }
+}
+
+fn own_unit(unit: &[Arc<MessageRecord>]) -> RecordUnit {
+    if starts_batch(&unit[0]) {
+        RecordUnit::ToolBatch(unit.to_vec())
+    } else {
+        RecordUnit::Single(Arc::clone(&unit[0]))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn group_units(records: &[Arc<MessageRecord>]) -> Vec<RecordUnit> {
+    unit_slices(records).map(own_unit).collect()
+}
+
+/// Retain one reference per surviving record and no discarded records.
+pub(super) fn pruned_units(records: &[Arc<MessageRecord>]) -> (Vec<RecordUnit>, bool) {
+    let mut units = Vec::new();
+    let mut changed = false;
+    for unit in unit_slices(records) {
+        if unit_hint(unit) == CompactHint::Discard {
+            changed = true;
+            continue;
+        }
+        // A partial history can contain an orphan result. If a removed
+        // record separated it from a batch, flattening and regrouping
+        // would attach it to that batch.
+        if let [record] = unit
+            && record.role == MessageRole::Tool
+            && let Some(RecordUnit::ToolBatch(batch)) = units.last_mut()
+        {
+            batch.push(Arc::clone(record));
         } else {
-            units.push(RecordUnit::Single(Arc::clone(record)));
-            index += 1;
+            units.push(own_unit(unit));
         }
     }
-    units
+    (units, changed)
 }
 
 /// Flattens `units` back into a `Vec<Arc<MessageRecord>>`.
@@ -186,11 +217,11 @@ pub(crate) fn flatten_units(
 /// from `records`, preserving any unit that has a [`CompactHint::Pin`] member.
 #[must_use]
 pub(crate) fn prune_discard(records: &[Arc<MessageRecord>]) -> Vec<Arc<MessageRecord>> {
-    flatten_units(
-        group_units(records)
-            .into_iter()
-            .filter(|unit| unit.compact_hint() != CompactHint::Discard),
-    )
+    unit_slices(records)
+        .filter(|unit| unit_hint(unit) != CompactHint::Discard)
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// Elides string argument leaves of at least [`ELIDE_ARG_MIN_BYTES`] bytes on

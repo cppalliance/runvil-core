@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — compaction grouped the same conversation three times
+
+The [planner](../crates-engine/runvil-lua/src/compactors.rs) grouped records to discard, grouped the survivors, then grouped the input again to check whether anything changed. It also cloned entire batches to build rewrite candidates. [Discard](../crates-engine/runvil-lua/src/compactors/prune.rs) now takes one reference per survivor from borrowed slices. The [proof](Runvil/crates-engine/runvil-lua/src/compactors/Discard.lean) checks the ordered result, including newly adjacent stray tools. Extra references and lost results break the proof. For 10,000 two-record exchanges, a release probe of grouping requested 946,336 bytes over 10,013 allocations instead of 2,444,256 over 30,017 with everything kept. With everything discarded it requested zero bytes instead of 1,280,000. These counts exclude estimation and later passes.
+
 ## Fixed — a missing mounted file could name an existing file elsewhere
 
 Reading `/m/sub/missing` through two mounts reported `/missing` even when the latter existed. The [router](../crates-engine/runvil-vfs/src/router.rs) now restores each prefix on the backend's absolute error path, including the mount root. It keeps the error kind, payload and free-form detail. The [regression](../crates-engine/runvil-vfs/src/router-tests.rs) failed before the change. [Lean](Runvil/crates-engine/runvil-vfs/src/router/MountedError.lean) checks operation errors through cached and new sessions, nested paths and canonical round trips. A missing prefix fails the proof.

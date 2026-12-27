@@ -47,9 +47,11 @@ def specialize(folder: Path) -> str:
     check("call_mut", "b4b872ee49de40fd0af9ae114fe5ae6e9ce74a6fe5355a33fff71ac366057474", "clip_batch")
     check("is_tool_batch", "4cb87b8e98bbb0c1a5ec599e6848f64137b34cd1acb839ce4da8dc5a9f7dc909", "")
     check("call_mut", "c48ecaa41ece4fcf19e60f8006e4c4160dfbd0eb44249b7d9b97d0d841da3aa7", "is_tool_batch")
-    check("compact_hint", "53110c40aae6f5fc4aa2478e4c628ce3def72a6305bb04d22ff8bee2e8135d27",
-          "deref iter any deref split_first deref compact_hint eq is_empty iter all deref compact_hint")
-    check("call_mut", "058c15b70b831a7274ccc1077f08754e7e4e38caa57f56aa6ade2a2ee4daabf6", "deref compact_hint eq")
+    check("compact_hint", "aab9f8b8531e0065a7e1caaa9a53190ac7cd3eb7ea7d1790b46e94f7930967cc", "records unit_hint")
+    check("unit_hint", "5f418f6e405f813475c09842e8772b90b8a1549a5985091dd8e6598f5dc2cf03",
+          "split_first deref compact_hint is_empty eq iter any eq iter all")
+    check("call_mut", "8f117abc9222e1d6c21874910fc925f19f4909a80e21c194636ea50563d7ab78", "deref compact_hint eq")
+    check("call_mut", "7b4f5c752ba29eb81c140923ff33d8dd73c2c4e55420dbbc942e57031cbbe8a6", "deref compact_hint eq")
     check("can_trim", "eb6bf740bae3cc0c3596e9dd3194652dfc105089f214802b6a16080a6adb5c14",
           "compact_hint ne records iter flat_map any")
     check("call_mut", "585529e9b600bcc0fed5fac88ba2b35ad2d0141b49aa27f56fc7fe0b7508defd", "is_some deref iter any")

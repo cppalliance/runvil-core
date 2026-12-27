@@ -33,10 +33,11 @@ pub(crate) use self::prompt::{
 #[cfg(test)]
 pub(crate) use self::prune::{
     CLIP_OUTPUT_HEAD_BYTES, CLIP_OUTPUT_MIN_BYTES, CLIP_OUTPUT_TAIL_BYTES, ELIDE_ARG_MIN_BYTES,
+    group_units,
 };
 pub(crate) use self::prune::{
-    RecordUnit, clip_old_tool_outputs, elide_completed_tool_args, flatten_units, group_units,
-    prune_discard, split_leading_system,
+    RecordUnit, clip_old_tool_outputs, elide_completed_tool_args, flatten_units, prune_discard,
+    split_leading_system,
 };
 use crate::messages::MessageList;
 use crate::projection::project_messages;
@@ -547,30 +548,32 @@ pub(crate) fn plan_compaction_with_budget(
     let before_tokens = estimate_records_tokens(records);
     let (leading_system, body) = split_leading_system(records);
 
-    let after_discard = prune_discard(body);
-    let mut units = group_units(&after_discard);
-    if units.len() < group_units(body).len() {
-        let candidate = combine_records(&leading_system, &after_discard);
-        if rewrite_suffices(&candidate, before_tokens, budget) {
-            return CompactionPlan::Rewrite(candidate);
-        }
-    }
-
+    let (mut units, discarded) = prune::pruned_units(body);
     let keep_batches = budget.keep_recent_batches();
-    if elide_completed_tool_args(&mut units, keep_batches) {
-        let flat = flatten_units(units.clone());
-        let candidate = combine_records(&leading_system, &flat);
-        if rewrite_suffices(&candidate, before_tokens, budget) {
-            return CompactionPlan::Rewrite(candidate);
+    let rewrite = |units: &[RecordUnit]| {
+        let usable = budget.usable_input()?;
+        let mut candidate = Vec::with_capacity(
+            leading_system.len() + units.iter().map(|unit| unit.records().len()).sum::<usize>(),
+        );
+        candidate.extend_from_slice(&leading_system);
+        for unit in units {
+            candidate.extend_from_slice(unit.records());
         }
+        rewrite_suffices(&candidate, before_tokens, usable)
+            .then_some(CompactionPlan::Rewrite(candidate))
+    };
+    if discarded && let Some(plan) = rewrite(&units) {
+        return plan;
     }
-
-    if clip_old_tool_outputs(&mut units, keep_batches) {
-        let flat = flatten_units(units.clone());
-        let candidate = combine_records(&leading_system, &flat);
-        if rewrite_suffices(&candidate, before_tokens, budget) {
-            return CompactionPlan::Rewrite(candidate);
-        }
+    if elide_completed_tool_args(&mut units, keep_batches)
+        && let Some(plan) = rewrite(&units)
+    {
+        return plan;
+    }
+    if clip_old_tool_outputs(&mut units, keep_batches)
+        && let Some(plan) = rewrite(&units)
+    {
+        return plan;
     }
 
     match budget.tier() {
@@ -736,18 +739,11 @@ fn combine_records(
 /// [`CompactionPlan::Rewrite`] without an `infer` round: only when
 /// `usable_input` is known and `candidate` freed at least `15%` of
 /// `usable_input` while landing at or below `75%` of `usable_input`.
-fn rewrite_suffices(
-    candidate: &[Arc<MessageRecord>],
-    before_tokens: u64,
-    budget: CompactionBudget,
-) -> bool {
+fn rewrite_suffices(candidate: &[Arc<MessageRecord>], before_tokens: u64, usable: u64) -> bool {
     let after_tokens = estimate_records_tokens(candidate);
     if after_tokens >= before_tokens {
         return false;
     }
-    let Some(usable) = budget.usable_input() else {
-        return false;
-    };
     let target = usable.saturating_mul(REWRITE_TARGET_PERCENT) / 100;
     let min_savings = (usable.saturating_mul(REWRITE_MIN_SAVINGS_PERCENT) / 100).max(64);
     after_tokens <= target && before_tokens.saturating_sub(after_tokens) >= min_savings
