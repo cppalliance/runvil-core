@@ -288,6 +288,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.T
 import Runvil.«crates-engine».«runvil-lua».src.tools.StatVisibility
 import Runvil.«crates-engine».«runvil-vfs».src.real.StageGate
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_call.BatchCompletion
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_call.BatchOrder
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -296,6 +297,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``BatchOrder.any_order,
       ``ToolCall.decrement, ``ToolCall.empty_barrier,
       ``BatchCompletion.dispatch_invariant, ``BatchCompletion.equivalent,
       ``BatchCompletion.partial_batch, ``BatchCompletion.full_batch,
