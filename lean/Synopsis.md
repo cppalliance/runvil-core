@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [glob.rs](../crates-engine/runvil-vfs/src/glob.rs) | Checks pattern length and grammar before matching. |
 | [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Escapes literal path steps, including separators and ambiguous index-like suffixes. Tests Unicode and out-of-range endings. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Validates the supported JSON Schema keywords and orders extra-key diagnostics. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks zero extra-key vector capacity for permissive rules and sorted keys for restrictive rules. |
@@ -149,6 +150,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Scanner.lean](Runvil/crates-engine/runvil-runtime/src/subst/Scanner.lean) | **Compiled projection and model.** Prose steps consume disjoint source spans. Escapes are literal. An unclosed opener stops the trace. Successful lookups emit once without scanning output. |
+| [extract_scanner.py](Runvil/crates-engine/runvil-runtime/src/subst/extract_scanner.py) | **Adapter.** Decodes ASCII tests and checks the writer’s loop. Trusts UTF-8 iteration and first-match search. The trace supplies lookup outcomes, excludes lookup effects and models syntax separately from lookup failures. |
 | [AdditionalKeys.lean](Runvil/crates-engine/runvil-runtime/src/schema/AdditionalKeys.lean) | **Compiled projection.** Permissive and ignored rules do no extra-key traversal, storage or sorting. False and schema rules sort exactly the undeclared keys once. |
 | [extract_additional_keys.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_additional_keys.py) | **Adapter.** Tracks rule dispatch at both call sites and the helper. Trusts map, iterator, Vec and sorting semantics. Counts logical slots. |
 | [Replacement.lean](Runvil/crates-engine/runvil-runtime/src/subst/Replacement.lean) | **Compiled projection and trace model.** Resolved values append verbatim in order with zero explicit temporary payload bytes. Path null fails before writing. A bare null item emits null. |
@@ -402,6 +405,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Glob.lean](Runvil/crates-engine/runvil-vfs/src/Glob.lean) | **Compiled projection.** Checks wildcard boundaries, public input length and exclusions, failure ordering, original spelling on error, trimming and backend byte limit. |
+| [extract_glob.py](Runvil/crates-engine/runvil-vfs/src/extract_glob.py) | **Adapter.** Checks public and canonical grammar calls. Assumes ordinary slice iteration. Excludes matching and backend I/O. |
 | [Observe.lean](Runvil/crates-engine/runvil-vfs/src/Observe.lean) | **Compiled projection.** Denied operations publish nothing. Accepted calls with sink and origin fire once per argument before backend entry, source first, including repeated paths and backend errors. |
 | [extract_observe.py](Runvil/crates-engine/runvil-vfs/src/extract_observe.py) | **Adapter.** Tracks borrowed event fields and gate actions with supplied decisions. Assumes callbacks return normally without reentry. Excludes backend and observer allocations. |
 | [RelativeGlob.lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeGlob.lean) | **Compiled projection.** Relative results lose exactly one leading slash in place. No fresh payloads, a shift of the remaining UTF-8 bytes per rooted name, no changes to absolute results or refusals. |
