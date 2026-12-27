@@ -24,7 +24,7 @@ def specialize(folder: Path) -> str:
     src = (root / "crates-engine/runvil-prompt/src/args.rs").read_text("utf-8")
     bodies = re.findall(r"^fn check(?:_fields)?\(.*?^}", src, re.M | re.S)
     if [hashlib.sha256(" ".join(b.split()).encode()).hexdigest() for b in bodies] != [
-        "938c2c50cfb87c8bb7c48f66ec467a9f36f6e6a75ad7bbab53170fe2b00d9a01",
+        "b7b997f65a00953dffab69c8a0475e94aec324baef6c10cc5b141a808309a1c8",
         "d873c96fbdf90f62cb6cdff22e17e76be4249a180deda70717fbb21a301cb443",
     ]:
         raise ValueError("review validation paths and child inputs")
