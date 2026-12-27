@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — Lua diagnostics missed the last representable line
+
+[Chunk line translation](../crates-engine/runvil-lua/src/program.rs)
+overflowed before subtracting one. A public compile probe with a
+second-line error starting at 4,294,967,294 reported that first line.
+The [proof](Runvil/crates-engine/runvil-lua/src/program/AbsoluteLine.lean)
+checks every positive start, including a valid result of 4,294,967,295.
+
 ## Fixed — discarded keys on seeded counter updates
 
 [Tool call counters](../crates-engine/runvil-lua/src/bindings.rs)

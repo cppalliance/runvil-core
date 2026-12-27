@@ -183,7 +183,9 @@ pub(crate) fn map_chunk_line_to_absolute(
 /// The absolute prompt-source line of `chunk_line`, a chunk-relative line,
 /// in a chunk starting at `source_line`: the two summed, less one.
 fn absolute_line(source_line: NonZeroU32, chunk_line: u32) -> Option<u32> {
-    source_line.get().checked_add(chunk_line)?.checked_sub(1)
+    // Subtract from the nonzero start first so the last line fits even
+    // at u32::MAX and chunk line zero still denotes the preceding line.
+    source_line.get().checked_sub(1)?.checked_add(chunk_line)
 }
 
 /// A local name absent even as a substring of `source`. Outgrow the longest
@@ -646,6 +648,22 @@ mod tests {
             NonZeroU32::MAX,
             "an overflowing mapping keeps the block line"
         );
+    }
+
+    #[test]
+    fn the_last_representable_line_survives_compile_and_runtime_diagnostics() {
+        let start = u32::MAX - 1;
+        let last = Some(SourceSpan::line(FILE, NonZeroU32::MAX));
+        let error = LuaProgram::compile("local a = 1\nlocal b =", FILE, REGION, line(start))
+            .expect_err("the second line is incomplete");
+        assert_eq!(error.at, last);
+
+        let program = compiled("local a = 1\nerror('boom')", start);
+        let raw = raised(&program, &Lua::new());
+        assert_eq!(program.map_runtime_error_among(&raw, &[], FILE).at, last);
+        assert_eq!(prompt_line("line 4294967295", 1), Some(NonZeroU32::MAX));
+        assert_eq!(prompt_line("line 4294967295", 2), None);
+        assert_eq!(prompt_line("line 1", 0), None);
     }
 
     #[test]

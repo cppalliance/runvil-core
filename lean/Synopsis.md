@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [program.rs](../crates-engine/runvil-lua/src/program.rs) | Translates chunk lines by subtracting one before addition. Compile and runtime tests exercise the last representable line. |
 | [block.rs](../crates-engine/runvil-markdown/src/block.rs) | Reads source, line and kind and assigns sliced content to all block variants. |
 | [events.rs](../crates-engine/runvil-markdown/src/parse/events.rs) | Tracks nesting and extracts heading levels and inline titles. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Borrows the ID on seeded counter updates. Only new counters store an owned key. Tests interleaved updates, seeding and key retention. |
@@ -419,6 +420,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [AbsoluteLine.lean](Runvil/crates-engine/runvil-lua/src/program/AbsoluteLine.lean) | **Extracted.** One-based chunk offsets give the exact absolute line whenever representable. The last line succeeds and chunk zero keeps the previous-line convention. |
+| [extract_absolute_line.py](Runvil/crates-engine/runvil-lua/src/program/extract_absolute_line.py) | **Adapter.** Specializes hax and Aeneas checked u32 arithmetic with NonZero and Option operations. Excludes parsing diagnostic text and deciding fallbacks. |
 | [JsonDecode.lean](Runvil/crates-engine/runvil-lua/src/json/JsonDecode.lean) | **Compiled projection.** Admits at most 8 MiB before parsing, publishes successful streams in order, and stops on the first parse failure. Preserves literal map keys, uses the last duplicate and copies only borrowed names. |
 | [extract_json_decode.py](Runvil/crates-engine/runvil-lua/src/json/extract_json_decode.py) | **Adapter.** Assumes Lua byte access, Serde document and key outcomes, replacement and collection. Stops before conversion back to Lua. Excludes number round trips and total memory. |
 | [Counts.lean](Runvil/crates-engine/runvil-lua/src/bindings/Counts.lean) | **Compiled projection and induction.** Seeding never resets a counter. For any sequence of successful updates, one owned key suffices on first use and existing keys need no new string. Other counters keep their values. A poisoned lock prevents the update. |
