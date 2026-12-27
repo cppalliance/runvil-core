@@ -52,10 +52,10 @@ CRATE_CAPTURE_ORDER = (
     "runvil-types",
     "runvil-markdown",
     "runvil-vfs",
+    "runvil-plugin",
     "runvil-engine-types",
     "runvil-lua",
     "runvil-prompt",
-    "runvil-plugin",
     "runvil-runtime",
 )
 

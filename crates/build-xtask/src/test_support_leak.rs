@@ -204,13 +204,14 @@ fn family_of(package: &str, families: &[Vec<String>]) -> Option<usize> {
 }
 
 /// The package names of each guarded family's crates whose manifests
-/// parse: the Engine crates, then the Harness crates.
-fn guarded_families(root: &Path) -> [Vec<String>; 2] {
+/// parse: the Engine crates, the Harness crates, and the Plugin contract.
+fn guarded_families(root: &Path) -> [Vec<String>; 3] {
     [
         package_names(&crate::engine_guards::engine_crates(root)),
         package_names(&crate::harness_bans::harness_crates(
             &root.join(crate::doc_hidden::HARNESS_DIR),
         )),
+        package_names(&[root.join("crates/runvil-plugin")]),
     ]
 }
 

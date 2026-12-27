@@ -11,6 +11,7 @@ publish = false
 # names the Engine crate that defines the item.
 [dependencies]
 runvil-types.workspace = true
+runvil-prelude.workspace = true
 runvil-lua.workspace = true
 runvil-markdown.workspace = true
 runvil-prompt.workspace = true

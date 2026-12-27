@@ -1,4 +1,4 @@
-import Runvil.«crates-engine».«runvil-plugin».src.Registry
+import Runvil.crates.«runvil-plugin».src.Registry
 
 namespace Runvil.Registry
 

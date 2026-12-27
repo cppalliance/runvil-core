@@ -76,7 +76,7 @@
 //!
 //! ## Invariants
 //!
-//! - May depend on: `runvil-types`, `runvil-engine-types`,
+//! - May depend on: `runvil-types`, `runvil-prelude`, `runvil-engine-types`,
 //!   `runvil-markdown`, and `runvil-vfs`. `cargo test -p build-xtask`
 //!   enforces the product and container boundaries.
 //! - Scheduler state changes only through a typed `Request` yielded by the
@@ -158,9 +158,9 @@ pub use crate::globals::{RESERVED_NAMES, Reserved, reserved_name};
 pub use crate::messages::MessageList;
 pub use crate::prelude::native::{
     LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MAX_LINE_BYTES, MAX_NAME_BYTES,
-    MAX_USER_VALUES, MAX_VALUES, NativeCallback, UserdataSpec,
+    MAX_USER_VALUES, MAX_VALUES, NativeCallback, PreludeFrame, PreludeOps, UserdataSpec,
 };
-pub use crate::prelude::{NativePrelude, attach_native, install_preludes, native_prelude};
+pub use crate::prelude::{attach_native, install_preludes};
 pub use crate::program::LuaProgram;
 pub use crate::projection::project_messages;
 pub use crate::prose::{GlobalLookup, ProseState};

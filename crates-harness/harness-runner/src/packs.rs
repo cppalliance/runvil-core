@@ -811,7 +811,7 @@ impl RunPacks {
                 let prelude = match (native, info.prelude.as_deref()) {
                     (None, None) => return None,
                     (None, Some(source)) => Prelude::new(entry.id().clone(), source),
-                    (Some(native), source) => runvil_plugin::detail::attach_native(
+                    (Some(native), source) => runvil_engine::packs::attach_native(
                         Prelude::new(entry.id().clone(), source.unwrap_or_default()),
                         native,
                     ),

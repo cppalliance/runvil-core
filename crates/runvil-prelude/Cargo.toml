@@ -1,0 +1,14 @@
+[package]
+name = "runvil-prelude"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+runvil-types.workspace = true
+
+[lints]
+workspace = true

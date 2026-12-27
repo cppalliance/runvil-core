@@ -37,7 +37,7 @@ def specialize(folder: Path) -> str:
     # Aeneas cannot translate the dyn ToolFiles field. Pin the complete
     # context methods and use the compiled projections in the name check.
     root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
-    context = (root / "crates-engine/runvil-plugin/src/context.rs").read_text(encoding="utf-8")
+    context = (root / "crates/runvil-plugin/src/context.rs").read_text(encoding="utf-8")
     check(context, """pub fn new(tool: &'a ToolId, origin: &'a ToolCallOrigin, files: &'a dyn ToolFiles) -> Self {
         Self { tool, origin, model: None, files, }
     }""")

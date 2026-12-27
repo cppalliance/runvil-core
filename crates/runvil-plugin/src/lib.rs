@@ -61,11 +61,10 @@
 //!
 //! ## Invariants
 //!
-//! - May depend on: `runvil-types`, `runvil-lua`, `runvil-engine-types`, and
-//!   `runvil-vfs` among workspace crates. As an Engine crate it declares no async runtime, no
-//!   `async-trait`, and no HTTP client. `cargo test -p build-xtask`
-//!   enforces the Engine manifest guard and the product and container
-//!   boundaries.
+//! - May depend on: `runvil-types`, `runvil-prelude`, and `runvil-vfs` among
+//!   workspace crates. It declares no Lua VM, no Engine crate, no async runtime,
+//!   no `async-trait`, and no HTTP client. `cargo test -p build-xtask`
+//!   enforces the product and container boundaries.
 //! - Only `[dev-dependencies]` enable `test-support`, which the
 //!   `test-support` leak guard enforces.
 //! - Each run makes its own instance of each Pack it holds, through the
@@ -135,14 +134,10 @@ pub use context::{RenderContext, ToolContext, ToolFiles};
 pub use pack::{Pack, PackDescriptor, PackFactory, PackInfo, ReplayCall};
 pub use registry::PackRegistry;
 
-pub use runvil_lua::NativePrelude;
+pub use runvil_prelude::NativePrelude;
 pub use runvil_vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOp, VfsOutcome};
 
-/// Pack identities and native prelude types for the Harness.
+/// Pack identities reserved for the Harness.
 pub mod detail {
     pub use crate::registry::{BuiltinPack, pack_id};
-    pub use runvil_lua::{
-        LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MAX_LINE_BYTES, MAX_NAME_BYTES,
-        MAX_USER_VALUES, MAX_VALUES, NativeCallback, UserdataSpec, attach_native, native_prelude,
-    };
 }

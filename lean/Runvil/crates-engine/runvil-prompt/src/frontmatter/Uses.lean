@@ -1,4 +1,4 @@
-import Runvil.«crates-engine».«runvil-plugin».src.PackId
+import Runvil.crates.«runvil-plugin».src.PackId
 import Runvil.«crates-engine».«runvil-prompt».src.Frontmatter
 
 /-! Projection of Frontmatter::checked after decoding Pack references and

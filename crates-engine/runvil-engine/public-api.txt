@@ -41,6 +41,7 @@ auto runvil_engine::ids::Provenance: Freeze, RefUnwindSafe, Send, Sync, Unpin, U
 auto runvil_engine::ids::TaskId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::metrics::ToolCallEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::GlobalName: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_engine::packs::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
 auto runvil_engine::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::Prelude: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 auto runvil_engine::packs::RosterEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
@@ -94,6 +95,7 @@ derives runvil_engine::ids::Provenance: Clone, Debug, Deserialize, Eq, Hash, Ord
 derives runvil_engine::ids::TaskId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
 derives runvil_engine::metrics::ToolCallEvent: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
 derives runvil_engine::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
+derives runvil_engine::packs::NativePrelude: Clone, Debug
 derives runvil_engine::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
 derives runvil_engine::packs::Prelude: Clone, Debug, Eq, PartialEq
 derives runvil_engine::packs::RosterEntry: Clone, Debug, Eq, PartialEq
@@ -233,6 +235,7 @@ pub fn runvil_engine::packs::PackRef::vendor(&self) -> &str
 pub fn runvil_engine::packs::Prelude::new(pack: runvil_types::PackId, source: impl core::convert::Into<alloc::string::String>) -> runvil_engine::packs::Prelude
 pub fn runvil_engine::packs::Prelude::pack(&self) -> &runvil_types::PackId
 pub fn runvil_engine::packs::Prelude::source(&self) -> &str
+pub fn runvil_engine::packs::attach_native(prelude: runvil_engine::packs::Prelude, native: runvil_engine::packs::NativePrelude) -> runvil_engine::packs::Prelude
 pub fn runvil_engine::prompt::Frontmatter::description(&self) -> &str
 pub fn runvil_engine::prompt::Frontmatter::max_tool_iterations(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn runvil_engine::prompt::Frontmatter::name(&self) -> &str
@@ -793,6 +796,7 @@ pub struct runvil_engine::effect::EffectId(/* private fields */)
 pub struct runvil_engine::ids::ChainId(/* private fields */)
 pub struct runvil_engine::ids::TaskId(/* private fields */)
 pub struct runvil_engine::packs::GlobalName { /* private fields */ }
+pub struct runvil_engine::packs::NativePrelude(/* private fields */)
 pub struct runvil_engine::packs::PackRef { /* private fields */ }
 pub struct runvil_engine::packs::Prelude { /* private fields */ }
 pub struct runvil_engine::prompt::Frontmatter { /* private fields */ }

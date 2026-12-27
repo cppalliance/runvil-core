@@ -160,6 +160,8 @@ const PLUGIN_DOC_DIRS = [
   "crates-engine",
   "crates-harness",
   "crates-client/harness-client",
+  "crates/runvil-plugin",
+  "crates/runvil-prelude",
   "crates/plugin-mcp",
   "crates/plugin-lexical",
 ];

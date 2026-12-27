@@ -1,9 +1,9 @@
 //! The `RvLua` C vtable and `RV_PACK_OPEN` bridge for native preludes.
 //!
-//! Each active [`LuaHost`] call frame is pushed onto a thread-local stack
+//! Each active [`PreludeFrame`] call frame is pushed onto a thread-local stack
 //! with its `cx_bits` token and `Arc<Plugin>`. Every `RvLua` function
 //! validates that `cx.bits` matches the innermost frame on the calling
-//! thread before touching the host, returning `RV_ERR_MISUSE` for stale,
+//! thread before touching the frame, returning `RV_ERR_MISUSE` for stale,
 //! foreign, or cross-thread tokens. Every native function and userdata
 //! instance created through `RvLua` stores a [`DropGuard`] whose `_plugin`
 //! field drops *after* `drop_fn(data)` runs, keeping the Plugin's library
@@ -17,19 +17,23 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::{ptr, slice};
 
-use runvil_plugin::detail::{
-    LuaHost, LuaIter, LuaMark, LuaStatus, LuaValue, MAX_LINE_BYTES, MAX_NAME_BYTES,
-    MAX_USER_VALUES, MAX_VALUES, NativeCallback, UserdataSpec,
-};
 use runvil_plugin_sys::{
     RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RV_PACK_OPEN, RvBytes, RvCx, RvDrop, RvFunction,
     RvFunctionInfo, RvIter, RvLua, RvMark, RvMethod, RvPackOpenArgs, RvStatus, RvStr,
     RvUserdataType, RvValue,
 };
+use runvil_prelude::{
+    LuaIter, LuaMark, LuaStatus, LuaValue, MAX_LINE_BYTES, MAX_NAME_BYTES, MAX_USER_VALUES,
+    MAX_VALUES, NativeCallback, PreludeFrame, UserdataSpec,
+};
 use runvil_types::PackId;
 
 use crate::plugin::Plugin;
 use crate::session::{self, RESERVED, Shape, rv_str, shape, size_field};
+
+#[cfg(test)]
+#[path = "lua-tests.rs"]
+mod tests;
 
 const FN_INFO: Shape = shape!("new_function", "info", "RvFunctionInfo");
 const UD_TYPE: Shape = shape!("new_userdata", "ty", "RvUserdataType");
@@ -37,20 +41,24 @@ const UD_TYPE: Shape = shape!("new_userdata", "ty", "RvUserdataType");
 /// One active native Lua call on the current thread.
 struct Frame {
     cx_bits: u64,
-    /// Pointer to the live `LuaHost<'_>` on the stack of `with_frame`.
+    /// Pointer to the live `PreludeFrame<'_>` on the stack of `with_frame`.
     host: *mut (),
     plugin: Arc<Plugin>,
 }
 
 thread_local! {
-    /// Stack of active `LuaHost` calls on this thread, innermost last.
+    /// Stack of active `PreludeFrame` calls on this thread, innermost last.
     static STACK: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Runs `f` with `host` and `plugin` pushed as the innermost active `RvLua`
 /// frame on the current thread, popping the frame unconditionally when `f`
 /// returns or unwinds.
-fn with_frame<R>(host: &mut LuaHost<'_>, plugin: &Arc<Plugin>, f: impl FnOnce(RvCx) -> R) -> R {
+fn with_frame<R>(
+    host: &mut PreludeFrame<'_>,
+    plugin: &Arc<Plugin>,
+    f: impl FnOnce(RvCx) -> R,
+) -> R {
     struct PopGuard;
     impl Drop for PopGuard {
         fn drop(&mut self) {
@@ -73,11 +81,15 @@ fn with_frame<R>(host: &mut LuaHost<'_>, plugin: &Arc<Plugin>, f: impl FnOnce(Rv
     f(RvCx { bits: cx_bits })
 }
 
-/// Runs `f` on the innermost active `LuaHost` if and only if its `cx_bits`
+/// Runs `f` on the innermost active `PreludeFrame` if and only if its `cx_bits`
 /// matches `cx.bits`. While `f` runs, the frame is popped off `STACK` so
-/// re-entrant misuse cannot alias `&mut LuaHost`; nested Lua calls push
+/// re-entrant misuse cannot alias `&mut PreludeFrame`; nested Lua calls push
 /// their own frame with a distinct `cx_bits`.
-fn with_active<R>(cx: RvCx, default: R, f: impl FnOnce(&mut LuaHost<'_>, &Arc<Plugin>) -> R) -> R {
+fn with_active<R>(
+    cx: RvCx,
+    default: R,
+    f: impl FnOnce(&mut PreludeFrame<'_>, &Arc<Plugin>) -> R,
+) -> R {
     struct RestoreGuard(Option<Frame>);
     impl Drop for RestoreGuard {
         fn drop(&mut self) {
@@ -101,9 +113,9 @@ fn with_active<R>(cx: RvCx, default: R, f: impl FnOnce(&mut LuaHost<'_>, &Arc<Pl
     let host_ptr = frame.host;
     let plugin = Arc::clone(&frame.plugin);
     let _restore = RestoreGuard(Some(frame));
-    // SAFETY: `frame.host` points to the live `LuaHost` on the stack of
+    // SAFETY: `frame.host` points to the live `PreludeFrame` on the stack of
     // `with_frame`, popped from `STACK` so this is its sole mutable borrow.
-    let host = unsafe { &mut *host_ptr.cast::<LuaHost<'_>>() };
+    let host = unsafe { &mut *host_ptr.cast::<PreludeFrame<'_>>() };
     f(host, &plugin)
 }
 
@@ -167,12 +179,12 @@ static RV_LUA: RvLua = RvLua {
     to_json: c_to_json,
 };
 
-/// Sends `RV_PACK_OPEN` to `handle` on the active `LuaHost` for one section
+/// Sends `RV_PACK_OPEN` to `handle` on the active `PreludeFrame` for one section
 /// VM. A Pack that answers `RV_ERR_UNSUPPORTED` has no native prelude and
 /// succeeds as a no-op.
 pub(crate) fn open_prelude(
     handle: &crate::pack::PackHandle,
-    host: &mut LuaHost<'_>,
+    host: &mut PreludeFrame<'_>,
     env: LuaValue,
     pack_id: &PackId,
 ) -> Result<(), String> {
@@ -204,14 +216,10 @@ pub(crate) fn open_prelude(
     }
     match status {
         RV_OK | RV_ERR_UNSUPPORTED => Ok(()),
-        _ => {
-            let msg = host.error_message().unwrap_or("");
-            if msg.is_empty() {
-                Err(format!("RV_PACK_OPEN returned status {status}"))
-            } else {
-                Err(msg.to_owned())
-            }
-        }
+        _ => match host.error_message() {
+            Ok(msg) if !msg.is_empty() => Err(msg.to_owned()),
+            Ok(_) | Err(_) => Err(format!("RV_PACK_OPEN returned status {status}")),
+        },
     }
 }
 

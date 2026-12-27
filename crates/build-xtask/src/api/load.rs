@@ -57,7 +57,7 @@ pub(super) const FACADES: [Facade; 2] = [
         package: "runvil-engine",
         dir: crate::facade_shape::FACADE_DIR,
         containers: &[crate::engine_guards::ENGINE_DIR],
-        public: &["runvil-types", "runvil-vfs"],
+        public: &["runvil-types", "runvil-vfs", "runvil-prelude"],
         allowed: &[],
     },
     Facade {
@@ -67,7 +67,12 @@ pub(super) const FACADES: [Facade; 2] = [
             crate::doc_hidden::HARNESS_DIR,
             crate::engine_guards::ENGINE_DIR,
         ],
-        public: &["runvil-types", "runvil-vfs", "runvil-plugin"],
+        public: &[
+            "runvil-types",
+            "runvil-vfs",
+            "runvil-prelude",
+            "runvil-plugin",
+        ],
         allowed: &["runvil_plugin_sys"],
     },
 ];

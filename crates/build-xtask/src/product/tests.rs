@@ -173,12 +173,7 @@ fn outside_crate_reaching_past_runvil_harness_into_harness_is_reported() {
 #[test]
 fn plugin_crate_may_depend_only_on_runvil_plugin_and_runvil_types() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate_at(
-        root.path(),
-        "crates-engine/runvil-plugin",
-        "runvil-plugin",
-        "",
-    );
+    write_crate(root.path(), "runvil-plugin", "runvil-plugin", "");
     write_crate(root.path(), "runvil-types", "runvil-types", "");
     write_crate_at(
         root.path(),
@@ -190,7 +185,7 @@ fn plugin_crate_may_depend_only_on_runvil_plugin_and_runvil_types() {
         root.path(),
         "plugin-mcp",
         "plugin-mcp",
-        "[dependencies]\nrunvil-plugin = { path = \"../../crates-engine/runvil-plugin\" }\n\
+        "[dependencies]\nrunvil-plugin = { path = \"../runvil-plugin\" }\n\
          runvil-types = { path = \"../runvil-types\" }\n\
          runvil-harness = { path = \"../../crates-harness/runvil-harness\" }\n",
     );
@@ -256,6 +251,14 @@ fn family_classification_follows_directory_and_prefix_rules() {
     assert_eq!(
         family(Path::new("crates/runvil-vfs"), "runvil-vfs"),
         Family::Shared
+    );
+    assert_eq!(
+        family(Path::new("crates/runvil-prelude"), "runvil-prelude"),
+        Family::Contract
+    );
+    assert_eq!(
+        family(Path::new("crates/runvil-plugin"), "runvil-plugin"),
+        Family::Contract
     );
     assert_eq!(
         family(Path::new("crates/plugin-mcp"), "plugin-mcp"),

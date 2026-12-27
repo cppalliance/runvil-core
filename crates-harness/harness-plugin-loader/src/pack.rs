@@ -9,13 +9,14 @@ use std::mem;
 use std::ptr;
 use std::sync::Arc;
 
-use runvil_plugin::detail::{native_prelude, pack_id};
+use runvil_plugin::detail::pack_id;
 use runvil_plugin::{NativePrelude, Pack, PackFactory, RenderContext, ToolContext};
 use runvil_plugin_sys::{
     RV_ERR_UNSUPPORTED, RV_MAX_HELP, RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK,
     RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_RENDER, RvCall, RvPackHelpArgs,
     RvPackNewArgs, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo, RvVerb,
 };
+use runvil_prelude::native_prelude;
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ModelDescriptor, PackId, ThinkingSupport, ToolDescriptor, ToolId,
     ToolOutput,

@@ -6,21 +6,23 @@
 //! checked against the matrix:
 //!
 //! - Engine crates (`crates-engine/*`) may depend only on `crates-engine/*`,
-//!   `runvil-types`, and `runvil-vfs`; outside crates may depend on `crates-engine/*` only
-//!   through `runvil-engine` or `runvil-plugin`.
+//!   `runvil-types`, `runvil-vfs`, and `runvil-prelude`; outside crates may
+//!   depend on `crates-engine/*` only through `runvil-engine`.
 //! - Harness crates (`crates-harness/*`) may depend on `crates-harness/*`,
-//!   `runvil-engine`, `runvil-plugin`, `runvil-types`, `runvil-vfs`, and (in
-//!   `[dev-dependencies]` only) `harness-client`; outside crates may depend on
-//!   `crates-harness/*` only through `runvil-harness`.
+//!   `runvil-engine`, `runvil-plugin`, `runvil-prelude`, `runvil-types`,
+//!   `runvil-vfs`, and (in `[dev-dependencies]` only) `harness-client`; outside
+//!   crates may depend on `crates-harness/*` only through `runvil-harness`.
 //! - Client crates (`crates-client/*`) may depend on `crates-client/*`,
 //!   `runvil-types`, `runvil-vfs`, `runvil-harness`, and `runvil-engine` (in `[dev-dependencies]`).
 //! - Speech crates use their own family and outside libraries. They have
 //!   one entry point, `runvil-speech`, for independent applications.
 //! - `crates/runvil-types` and `crates/runvil-vfs` are shared leaf crates and
-//!   may depend on no workspace crate.
-//! - `plugin-*` crates may depend only on `runvil-plugin`, `runvil-types`,
-//!   `runvil-harness` (in `[dev-dependencies]` only), and outside libraries; Engine
-//!   and Harness crates must not depend on `plugin-*` crates.
+//!   may depend on no workspace crate; `crates/runvil-prelude` and
+//!   `crates/runvil-plugin` are shared Plugin contracts that never depend on
+//!   Engine, Harness, or Client crates.
+//! - `plugin-*` crates may depend only on `runvil-plugin`, `runvil-prelude`,
+//!   `runvil-types`, `runvil-harness` (in `[dev-dependencies]` only), and
+//!   outside libraries; Engine and Harness crates must not depend on `plugin-*` crates.
 //! - `build-*` crates are meta tooling bound by the public entry points.
 
 use std::fs;
@@ -48,6 +50,7 @@ enum Family {
     Client,
     Speech,
     Shared,
+    Contract,
     Plugin,
     Build,
     /// Under `crates/` with no recognized family; has no matrix rules of its own.
@@ -66,6 +69,7 @@ fn family(dir: &Path, package: &str) -> Family {
         Some("crates-client") => Family::Client,
         Some("crates-speech") => Family::Speech,
         _ if matches!(package, "runvil-types" | "runvil-vfs") => Family::Shared,
+        _ if matches!(package, "runvil-prelude" | "runvil-plugin") => Family::Contract,
         _ if package.starts_with("plugin-") => Family::Plugin,
         _ if package.starts_with("build-") => Family::Build,
         _ => Family::Unaffiliated,
@@ -133,11 +137,11 @@ pub(crate) fn product_boundary_violations(root: &Path) -> Vec<String> {
 }
 
 /// The Engine-family crates outside crates may depend on directly.
-const PUBLIC_ENGINE: [&str; 2] = ["runvil-engine", "runvil-plugin"];
+const PUBLIC_ENGINE: [&str; 1] = ["runvil-engine"];
 /// The Harness family's public facade.
 const HARNESS_FACADE: &str = "runvil-harness";
-/// The Plugin contract: the one Engine crate Plugin crates may name.
-const PLUGIN_CONTRACT: &str = "runvil-plugin";
+/// The Plugin contract crates Plugin implementations may name.
+const PLUGIN_CONTRACTS: [&str; 2] = ["runvil-plugin", "runvil-prelude"];
 
 /// The reason a dependency from `package` to `dep` breaches the matrix,
 /// or `None` when the edge is legal.
@@ -167,6 +171,23 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         ));
     }
 
+    if from == Family::Contract {
+        let allowed = match package.package.as_str() {
+            "runvil-prelude" => dep.package == "runvil-types",
+            "runvil-plugin" => matches!(
+                dep.package.as_str(),
+                "runvil-types" | "runvil-vfs" | "runvil-prelude"
+            ),
+            _ => false,
+        };
+        if !allowed {
+            return Some(format!(
+                "contract crate {} must not depend on {}",
+                package.package, dep.package
+            ));
+        }
+    }
+
     if let Some(reason) = plugin_breach(from, to, dep, is_dev) {
         return Some(reason.to_owned());
     }
@@ -178,9 +199,15 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         (Family::Engine, Family::Client) => {
             return Some("Engine crates must not depend on Client crates".to_owned());
         }
+        (Family::Engine, Family::Contract) if dep.package != "runvil-prelude" => {
+            return Some(
+                "Engine crates may depend on runvil-prelude, never runvil-plugin".to_owned(),
+            );
+        }
         (Family::Engine, Family::Build | Family::Unaffiliated) => {
             return Some(
-                "Engine crates may depend only on crates-engine/* and runvil-types".to_owned(),
+                "Engine crates may depend only on crates-engine/*, runvil-types, runvil-vfs, and runvil-prelude"
+                    .to_owned(),
             );
         }
         (Family::Harness, Family::Client) if !(is_dev && dep.package == "harness-client") => {
@@ -190,7 +217,7 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         }
         (Family::Harness, Family::Build | Family::Unaffiliated) => {
             return Some(
-                "Harness crates may name only crates-harness/*, runvil-engine, runvil-plugin, and runvil-types"
+                "Harness crates may name only crates-harness/*, runvil-engine, runvil-plugin, runvil-prelude, runvil-vfs, and runvil-types"
                     .to_owned(),
             );
         }
@@ -206,8 +233,7 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         && !PUBLIC_ENGINE.contains(&dep.package.as_str())
     {
         return Some(
-            "outside crates may depend on crates-engine/* only through runvil-engine or runvil-plugin"
-                .to_owned(),
+            "outside crates may depend on crates-engine/* only through runvil-engine".to_owned(),
         );
     }
 
@@ -225,11 +251,12 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
 }
 
 fn plugin_breach(from: Family, to: Family, dep: &CrateInfo, is_dev: bool) -> Option<&'static str> {
-    let allowed = matches!(dep.package.as_str(), PLUGIN_CONTRACT | "runvil-types")
+    let allowed = PLUGIN_CONTRACTS.contains(&dep.package.as_str())
+        || dep.package == "runvil-types"
         || (is_dev && dep.package == HARNESS_FACADE);
     match (from, to) {
         (Family::Plugin, _) if !allowed => Some(
-            "plugin crates may depend only on runvil-plugin, runvil-types, runvil-harness (dev-only), and outside libraries",
+            "plugin crates may depend only on runvil-plugin, runvil-prelude, runvil-types, runvil-harness (dev-only), and outside libraries",
         ),
         (Family::Engine | Family::Harness, Family::Plugin) => {
             Some("Engine and Harness crates must not depend on plugin crates")

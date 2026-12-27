@@ -1,4 +1,4 @@
-import Runvil.«crates-engine».«runvil-plugin».src.PackId
+import Runvil.crates.«runvil-plugin».src.PackId
 
 /- The iterator yields borrowed fields as splitOn, including empty fields.
    A field in copies denotes an owned segment buffer, excluding diagnostics,

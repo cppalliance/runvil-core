@@ -91,7 +91,7 @@ def specialize(folder: Path) -> str:
     # metadata projection retains the conversion and accepted map-key clone.
     registry = runpy.run_path(str(Path(__file__).with_name("extract_registry.py")))
     root = next(p for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
-    src = (root.parent / "crates-engine/runvil-plugin/src/registry.rs").read_text(encoding="utf-8")
+    src = (root.parent / "crates/runvil-plugin/src/registry.rs").read_text(encoding="utf-8")
     registry["insert_with"](src)
     if ("let info = info.into(); let fqn = info.fqn.as_ref();" not in registry["START"]
             or "insert(Arc::clone(&info.fqn), (info, id, factory))" not in registry["FINISH"]):

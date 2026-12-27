@@ -16,7 +16,7 @@ fn write(root: &Path, path: &str, text: &str) {
 fn clean_root() -> tempfile::TempDir {
     let root = tempfile::TempDir::new().expect("tempdir");
     test_support::write_engine_clippy_tomls(root.path());
-    for name in ["runvil-engine", "runvil-plugin", "runvil-runtime"] {
+    for name in ["runvil-engine", "runvil-prompt", "runvil-runtime"] {
         let rel = format!("crates-engine/{name}");
         test_support::write_crate_at(root.path(), &rel, name, "");
         write(
@@ -95,7 +95,7 @@ fn an_engine_crate_resolving_to_another_clippy_toml_is_reported() {
     let found = engine_clippy_violations(bare.path());
     assert!(
         found.iter().any(|f| f.starts_with(
-            &at(bare.path(), "crates-engine/runvil-plugin/Cargo.toml")
+            &at(bare.path(), "crates-engine/runvil-prompt/Cargo.toml")
                 .display()
                 .to_string()
         ) && f.contains("found: no clippy.toml")),

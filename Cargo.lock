@@ -1005,6 +1005,7 @@ dependencies = [
  "libloading",
  "runvil-plugin",
  "runvil-plugin-sys",
+ "runvil-prelude",
  "runvil-types",
  "serde_json",
 ]
@@ -2226,6 +2227,7 @@ dependencies = [
  "runvil-engine-types",
  "runvil-lua",
  "runvil-markdown",
+ "runvil-prelude",
  "runvil-prompt",
  "runvil-runtime",
  "runvil-types",
@@ -2301,6 +2303,7 @@ dependencies = [
  "mlua",
  "runvil-engine-types",
  "runvil-markdown",
+ "runvil-prelude",
  "runvil-types",
  "runvil-vfs",
  "serde",
@@ -2333,8 +2336,7 @@ dependencies = [
 name = "runvil-plugin"
 version = "0.3.0"
 dependencies = [
- "runvil-engine-types",
- "runvil-lua",
+ "runvil-prelude",
  "runvil-types",
  "runvil-vfs",
  "serde_json",
@@ -2354,6 +2356,13 @@ dependencies = [
 name = "runvil-plugin-sys"
 version = "0.14.0"
 source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=71ec7c01a1301587c0e1ae07197a781739fe290a#71ec7c01a1301587c0e1ae07197a781739fe290a"
+
+[[package]]
+name = "runvil-prelude"
+version = "0.3.0"
+dependencies = [
+ "runvil-types",
+]
 
 [[package]]
 name = "runvil-prompt"

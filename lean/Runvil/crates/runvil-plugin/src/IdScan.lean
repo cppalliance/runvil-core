@@ -1,4 +1,4 @@
-import Runvil.«crates-engine».«runvil-plugin».src.Registry
+import Runvil.crates.«runvil-plugin».src.Registry
 
 /-! Only the installed Pack ID comparison in entries.iter().find is
     counted. Map lookup, built-in checks and comparison byte cost are

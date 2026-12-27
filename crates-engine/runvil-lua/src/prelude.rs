@@ -29,44 +29,18 @@
 pub(crate) mod native;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::Arc;
 
 use mlua::chunk::ChunkMode;
 use mlua::{Lua, Table, Value};
 use runvil_engine_types::packs::{Prelude, detail as pack_detail};
+use runvil_prelude::{NativePrelude, PreludeFrame, open_native_prelude};
 use runvil_types::{Error, ErrorCode, PackId};
 
-use self::native::{LuaHost, LuaValue};
+use self::native::LuaHost;
 use crate::error::{self, Result, TRACEBACK_HEADING, make_lua_runtime_error, raised_text};
 use crate::order::FirstRefusal;
 use crate::proxy::{key_text, read_only_proxy};
-
-type OpenFn =
-    dyn Fn(&mut LuaHost<'_>, LuaValue, &PackId) -> std::result::Result<(), String> + Send + Sync;
-
-/// A Pack's native prelude opener, invoked once per section VM of a prompt
-/// that declares the Pack under `uses:`.
-#[derive(Clone)]
-pub struct NativePrelude(Arc<OpenFn>);
-
-impl fmt::Debug for NativePrelude {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("NativePrelude").finish_non_exhaustive()
-    }
-}
-
-/// Wraps the loader's callback without exposing Lua types on the opener.
-#[must_use]
-pub fn native_prelude<F>(open: F) -> NativePrelude
-where
-    F: Fn(&mut LuaHost<'_>, LuaValue, &PackId) -> std::result::Result<(), String>
-        + Send
-        + Sync
-        + 'static,
-{
-    NativePrelude(Arc::new(open))
-}
 
 /// Erase only at the boundary with the Lua-independent Engine types.
 #[must_use]
@@ -135,8 +109,10 @@ pub fn install_preludes(lua: &Lua, preludes: &[Prelude]) -> Result<()> {
                         format!("Pack `{pack}`: invalid native opener"),
                     )
                 })?;
-                LuaHost::run_open(lua, &env, |cx, env_val| (opener.0)(cx, env_val, pack))
-                    .map_err(|err| make_native_failure_error(pack, err))?;
+                LuaHost::run_open(lua, &env, |cx, env_val| {
+                    open_native_prelude(opener, &mut PreludeFrame::new(cx), env_val, pack)
+                })
+                .map_err(|err| make_native_failure_error(pack, err))?;
             }
 
             if !prelude.source().is_empty() || native.is_none() {

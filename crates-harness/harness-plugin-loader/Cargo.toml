@@ -11,6 +11,8 @@ publish = false
 libloading.workspace = true
 # The Pack registry a Plugin inserts its Packs into.
 runvil-plugin.workspace = true
+# The VM-independent native prelude contract.
+runvil-prelude.workspace = true
 # The C contract every entry point follows, as Rust types.
 runvil-plugin-sys.workspace = true
 # Pack and tool ids, tool descriptors, model details, and errors.

@@ -91,6 +91,6 @@ def insert_with(source: str) -> str:
 
 def specialize(folder: Path) -> str:
     root = next(p for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
-    rust = root.parent / "crates-engine/runvil-plugin/src/registry.rs"
+    rust = root.parent / "crates/runvil-plugin/src/registry.rs"
     return (f"def builtinNames : List String := {builtins(folder)}\n\n"
             + insert_with(rust.read_text(encoding="utf-8")))

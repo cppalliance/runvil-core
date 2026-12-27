@@ -16,7 +16,8 @@ runvil-types = { path = "crates/runvil-types" }
 runvil-engine-types = { path = "crates-engine/runvil-engine-types" }
 runvil-engine = { path = "crates-engine/runvil-engine" }
 runvil-runtime = { path = "crates-engine/runvil-runtime" }
-runvil-plugin = { path = "crates-engine/runvil-plugin" }
+runvil-plugin = { path = "crates/runvil-plugin" }
+runvil-prelude = { path = "crates/runvil-prelude" }
 runvil-lua = { path = "crates-engine/runvil-lua" }
 runvil-markdown = { path = "crates-engine/runvil-markdown" }
 runvil-prompt = { path = "crates-engine/runvil-prompt" }

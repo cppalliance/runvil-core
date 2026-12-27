@@ -36,7 +36,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.M
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Deliver
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Limit
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Step
-import Runvil.«crates-engine».«runvil-plugin».src.Registry
+import Runvil.crates.«runvil-plugin».src.Registry
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Teardown
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Shutdown
 import Runvil.crates.«runvil-vfs».src.handle.claims.Transactions
@@ -46,7 +46,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Ready
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.QueueMessage
 import Runvil.«crates-engine».«runvil-runtime».src.execute.Run
 import Runvil.«crates-engine».«runvil-markdown».src.Pick
-import Runvil.«crates-engine».«runvil-plugin».src.PackId
+import Runvil.crates.«runvil-plugin».src.PackId
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Settlement
 import Runvil.«crates-engine».«runvil-prompt».src.Location
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Parents
@@ -74,7 +74,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.D
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.IdleCap
 import Runvil.«crates-engine».«runvil-engine-types».src.tools.Catalog
 import Runvil.crates.«runvil-types».src.tool.execution.Origin
-import Runvil.«crates-engine».«runvil-plugin».src.Context
+import Runvil.crates.«runvil-plugin».src.Context
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Thinking
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.ModelTurn
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StepChain
@@ -144,8 +144,8 @@ import Runvil.crates.«runvil-vfs».src.glob.Matcher
 import Runvil.crates.«runvil-vfs».src.glob.MemoryGlob
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Numbers
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Branches
-import Runvil.«crates-engine».«runvil-plugin».src.Descriptor
-import Runvil.«crates-engine».«runvil-plugin».src.IdScan
+import Runvil.crates.«runvil-plugin».src.Descriptor
+import Runvil.crates.«runvil-plugin».src.IdScan
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Depth
 import Runvil.crates.«runvil-vfs».src.real.Reachable
 import Runvil.«crates-engine».«runvil-lua».src.Dispatch

@@ -8,7 +8,6 @@
 //! `var` and `args` views keep their guards, `pairs` order stays
 //! deterministic, and Lua errors never unwind across FFI.
 
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
@@ -18,6 +17,10 @@ use std::sync::{Arc, Mutex};
 use mlua::{
     Function, LightUserData, Lua, LuaSerdeExt, MetaMethod, MultiValue, ObjectLike, Table, UserData,
     UserDataMethods, Value,
+};
+pub use runvil_prelude::{
+    LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, NativeCallback, PreludeFrame, PreludeOps,
+    UserdataSpec,
 };
 use runvil_types::{Error, ErrorCode};
 
@@ -39,227 +42,15 @@ pub const MAX_LINE_BYTES: usize = 1024;
 /// Maximum bytes in a method or type segment name.
 pub const MAX_NAME_BYTES: usize = 64;
 
+const _: () = {
+    assert!(MAX_VALUES == runvil_prelude::MAX_VALUES);
+    assert!(MAX_USER_VALUES == runvil_prelude::MAX_USER_VALUES);
+    assert!(MAX_LINE_BYTES == runvil_prelude::MAX_LINE_BYTES);
+    assert!(MAX_NAME_BYTES == runvil_prelude::MAX_NAME_BYTES);
+};
+
 /// Maximum bytes accepted by `from_json`.
 const JSON_INPUT_LIMIT: usize = 8_388_608;
-
-/// Status code returned by [`LuaHost`] operations, matching `RvStatus`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LuaStatus {
-    /// `RV_OK` (0).
-    Ok = 0,
-    /// `RV_ERR_LUA` (1): catchable Lua error held on the active frame.
-    ErrLua = 1,
-    /// `RV_ERR_FATAL` (2): sticky memory limit or cancellation failure.
-    ErrFatal = 2,
-    /// `RV_ERR_TYPE` (3): wrong value kind or userdata type.
-    ErrType = 3,
-    /// `RV_ERR_MISUSE` (4): contract misuse.
-    ErrMisuse = 4,
-}
-
-impl LuaStatus {
-    /// Converts a raw `u32` status code into [`LuaStatus`].
-    #[must_use]
-    pub const fn from_raw(raw: u32) -> LuaStatus {
-        match raw {
-            0 => LuaStatus::Ok,
-            1 => LuaStatus::ErrLua,
-            2 => LuaStatus::ErrFatal,
-            3 => LuaStatus::ErrType,
-            _ => LuaStatus::ErrMisuse,
-        }
-    }
-
-    /// Returns the raw `u32` status code.
-    #[must_use]
-    pub const fn raw(self) -> u32 {
-        self as u32
-    }
-}
-
-/// Kind of a [`LuaValue`], matching `RvKind`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LuaKind {
-    /// `RV_NIL` (0).
-    Nil = 0,
-    /// `RV_BOOLEAN` (1).
-    Boolean = 1,
-    /// `RV_INTEGER` (2).
-    Integer = 2,
-    /// `RV_NUMBER` (3).
-    Number = 3,
-    /// `RV_NULL` (4): `json.null`.
-    Null = 4,
-    /// `RV_LIGHTUSERDATA` (5).
-    LightUserData = 5,
-    /// `RV_STRING` (6).
-    String = 6,
-    /// `RV_TABLE` (7).
-    Table = 7,
-    /// `RV_FUNCTION` (8).
-    Function = 8,
-    /// `RV_USERDATA` (9).
-    UserData = 9,
-    /// `RV_OPAQUE` (10).
-    Opaque = 10,
-}
-
-impl LuaKind {
-    /// Converts a raw `u32` kind number into [`LuaKind`].
-    #[must_use]
-    pub const fn from_raw(raw: u32) -> Option<LuaKind> {
-        match raw {
-            0 => Some(LuaKind::Nil),
-            1 => Some(LuaKind::Boolean),
-            2 => Some(LuaKind::Integer),
-            3 => Some(LuaKind::Number),
-            4 => Some(LuaKind::Null),
-            5 => Some(LuaKind::LightUserData),
-            6 => Some(LuaKind::String),
-            7 => Some(LuaKind::Table),
-            8 => Some(LuaKind::Function),
-            9 => Some(LuaKind::UserData),
-            10 => Some(LuaKind::Opaque),
-            _ => None,
-        }
-    }
-
-    /// Returns the raw `u32` kind number.
-    #[must_use]
-    pub const fn raw(self) -> u32 {
-        self as u32
-    }
-
-    /// Returns whether this kind stores an arena handle in `payload`.
-    #[must_use]
-    pub const fn is_handle(self) -> bool {
-        matches!(
-            self,
-            LuaKind::String
-                | LuaKind::Table
-                | LuaKind::Function
-                | LuaKind::UserData
-                | LuaKind::Opaque
-        )
-    }
-}
-
-/// A tagged value passed across the native prelude boundary, matching
-/// `RvValue`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LuaValue {
-    /// Value kind (`0..=10`).
-    pub kind: u32,
-    /// Reserved field (must be `0` on input).
-    pub reserved: u32,
-    /// Scalar bits or Engine-issued handle.
-    pub payload: u64,
-}
-
-impl LuaValue {
-    /// `nil`.
-    #[must_use]
-    pub const fn nil() -> LuaValue {
-        LuaValue {
-            kind: LuaKind::Nil.raw(),
-            reserved: 0,
-            payload: 0,
-        }
-    }
-
-    /// `json.null`.
-    #[must_use]
-    pub const fn null() -> LuaValue {
-        LuaValue {
-            kind: LuaKind::Null.raw(),
-            reserved: 0,
-            payload: 0,
-        }
-    }
-
-    /// A boolean value.
-    #[must_use]
-    pub const fn boolean(b: bool) -> LuaValue {
-        LuaValue {
-            kind: LuaKind::Boolean.raw(),
-            reserved: 0,
-            payload: b as u64,
-        }
-    }
-
-    /// A 64-bit integer value.
-    #[must_use]
-    #[expect(clippy::cast_sign_loss, reason = "i64 bits stored in u64")]
-    pub const fn integer(i: i64) -> LuaValue {
-        LuaValue {
-            kind: LuaKind::Integer.raw(),
-            reserved: 0,
-            payload: i as u64,
-        }
-    }
-
-    /// A 64-bit float value.
-    #[must_use]
-    pub const fn number(n: f64) -> LuaValue {
-        LuaValue {
-            kind: LuaKind::Number.raw(),
-            reserved: 0,
-            payload: n.to_bits(),
-        }
-    }
-}
-
-/// An arena mark token (`RvMark`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LuaMark(pub u64);
-
-/// A table iterator token (`RvIter`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LuaIter(pub u64);
-
-/// Callback signature for a native function or userdata method/metamethod.
-pub type NativeCallback =
-    Arc<dyn Fn(&mut LuaHost<'_>, &[LuaValue]) -> LuaStatus + Send + Sync + 'static>;
-
-/// Specification of a Pack userdata type (`RvUserdataType`).
-#[derive(Clone)]
-pub struct UserdataSpec {
-    /// Unique address identity of the Plugin's `RvUserdataType` struct.
-    pub id: usize,
-    /// Type name, such as `"url.Url"`, used for `getmetatable` and default
-    /// `tostring`.
-    pub name: String,
-    /// Number of GC-traced Lua user values per instance (`0..=4`).
-    pub user_values: u32,
-    /// Named methods (`u:name(...)`).
-    pub methods: HashMap<String, NativeCallback>,
-    /// Optional `__index` fallback (`u.key`).
-    pub index: Option<NativeCallback>,
-    /// Optional `__newindex` (`u.key = v`).
-    pub newindex: Option<NativeCallback>,
-    /// Optional `__tostring`.
-    pub tostring: Option<NativeCallback>,
-    /// Optional `__eq`.
-    pub eq: Option<NativeCallback>,
-    /// Optional `__lt`.
-    pub lt: Option<NativeCallback>,
-    /// Optional `__le`.
-    pub le: Option<NativeCallback>,
-    /// Optional `__len`.
-    pub len: Option<NativeCallback>,
-    /// Optional `__call`.
-    pub call: Option<NativeCallback>,
-}
-
-impl fmt::Debug for UserdataSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UserdataSpec")
-            .field("id", &self.id)
-            .field("name", &self.name)
-            .field("user_values", &self.user_values)
-            .finish_non_exhaustive()
-    }
-}
 
 /// Returns the protected type name of a [`PackUserdata`] instance for
 /// `getmetatable(u)`, or `None` for any other value.
@@ -1633,6 +1424,169 @@ impl<'lua> LuaHost<'lua> {
     }
 }
 
+impl PreludeOps for LuaHost<'_> {
+    fn cx_bits(&self) -> u64 {
+        LuaHost::cx_bits(self)
+    }
+
+    fn misuse(&mut self, message: &str) -> LuaStatus {
+        LuaHost::misuse(self, message)
+    }
+
+    fn raise(&mut self, message: &str) -> LuaStatus {
+        LuaHost::raise(self, message)
+    }
+
+    fn error_message(&mut self) -> Result<&str, LuaStatus> {
+        LuaHost::error_message(self)
+    }
+
+    fn clear_error(&mut self) -> LuaStatus {
+        LuaHost::clear_error(self)
+    }
+
+    fn check_cancel(&mut self) -> LuaStatus {
+        LuaHost::check_cancel(self)
+    }
+
+    fn mark(&mut self) -> Result<LuaMark, LuaStatus> {
+        LuaHost::mark(self)
+    }
+
+    fn release_to(&mut self, mark: LuaMark) -> LuaStatus {
+        LuaHost::release_to(self, mark)
+    }
+
+    fn new_string(&mut self, bytes: &[u8]) -> Result<LuaValue, LuaStatus> {
+        LuaHost::new_string(self, bytes)
+    }
+
+    fn string_bytes(&mut self, value: LuaValue) -> Result<&[u8], LuaStatus> {
+        LuaHost::string_bytes(self, value)
+    }
+
+    fn new_table(
+        &mut self,
+        list_hint: u32,
+        field_hint: u32,
+        flags: u32,
+    ) -> Result<LuaValue, LuaStatus> {
+        LuaHost::new_table(self, list_hint, field_hint, flags)
+    }
+
+    fn mark_list(&mut self, table: LuaValue) -> LuaStatus {
+        LuaHost::mark_list(self, table)
+    }
+
+    fn is_list(&mut self, value: LuaValue) -> Result<bool, LuaStatus> {
+        LuaHost::is_list(self, value)
+    }
+
+    fn get(&mut self, object: LuaValue, key: LuaValue) -> Result<LuaValue, LuaStatus> {
+        LuaHost::get(self, object, key)
+    }
+
+    fn get_field(&mut self, object: LuaValue, name: &str) -> Result<LuaValue, LuaStatus> {
+        LuaHost::get_field(self, object, name)
+    }
+
+    fn raw_get(&mut self, table: LuaValue, key: LuaValue) -> Result<LuaValue, LuaStatus> {
+        LuaHost::raw_get(self, table, key)
+    }
+
+    fn set(&mut self, object: LuaValue, key: LuaValue, value: LuaValue) -> LuaStatus {
+        LuaHost::set(self, object, key, value)
+    }
+
+    fn set_field(&mut self, object: LuaValue, name: &str, value: LuaValue) -> LuaStatus {
+        LuaHost::set_field(self, object, name, value)
+    }
+
+    fn raw_len(&mut self, table: LuaValue) -> Result<i64, LuaStatus> {
+        LuaHost::raw_len(self, table)
+    }
+
+    fn set_metatable(&mut self, table: LuaValue, metatable: LuaValue) -> LuaStatus {
+        LuaHost::set_metatable(self, table, metatable)
+    }
+
+    fn raw_equal(&mut self, a: LuaValue, b: LuaValue) -> Result<bool, LuaStatus> {
+        LuaHost::raw_equal(self, a, b)
+    }
+
+    fn iter_begin(&mut self, table: LuaValue) -> Result<LuaIter, LuaStatus> {
+        LuaHost::iter_begin(self, table)
+    }
+
+    fn iter_next(&mut self, iter: LuaIter) -> Result<Option<(LuaValue, LuaValue)>, LuaStatus> {
+        LuaHost::iter_next(self, iter)
+    }
+
+    fn new_function(
+        &mut self,
+        name: &str,
+        callback: NativeCallback,
+        drop_guard: Arc<dyn Send + Sync>,
+    ) -> Result<LuaValue, LuaStatus> {
+        LuaHost::new_function(self, name, callback, drop_guard)
+    }
+
+    fn call(
+        &mut self,
+        callee: LuaValue,
+        args: &[LuaValue],
+        nresults: usize,
+    ) -> Result<Vec<LuaValue>, LuaStatus> {
+        LuaHost::call(self, callee, args, nresults)
+    }
+
+    fn return_values(&mut self, values: &[LuaValue]) -> LuaStatus {
+        LuaHost::return_values(self, values)
+    }
+
+    fn new_userdata(
+        &mut self,
+        spec: Arc<UserdataSpec>,
+        data: *mut c_void,
+        drop_guard: Arc<dyn Send + Sync>,
+    ) -> Result<LuaValue, LuaStatus> {
+        LuaHost::new_userdata(self, spec, data, drop_guard)
+    }
+
+    fn userdata_data(&mut self, value: LuaValue, type_id: usize) -> Result<*mut c_void, LuaStatus> {
+        LuaHost::userdata_data(self, value, type_id)
+    }
+
+    fn get_user_value(
+        &mut self,
+        value: LuaValue,
+        type_id: usize,
+        user_values: u32,
+        index: u32,
+    ) -> Result<LuaValue, LuaStatus> {
+        LuaHost::get_user_value(self, value, type_id, user_values, index)
+    }
+
+    fn set_user_value(
+        &mut self,
+        value: LuaValue,
+        type_id: usize,
+        user_values: u32,
+        index: u32,
+        item: LuaValue,
+    ) -> LuaStatus {
+        LuaHost::set_user_value(self, value, type_id, user_values, index, item)
+    }
+
+    fn from_json(&mut self, who: &str, json: &str) -> Result<LuaValue, LuaStatus> {
+        LuaHost::from_json(self, who, json)
+    }
+
+    fn to_json(&mut self, who: &str, value: LuaValue) -> Result<LuaValue, LuaStatus> {
+        LuaHost::to_json(self, who, value)
+    }
+}
+
 fn vm_errors(lua: &Lua) -> Arc<Mutex<VmErrors>> {
     if let Some(existing) = lua.app_data_ref::<Arc<Mutex<VmErrors>>>() {
         return Arc::clone(&existing);
@@ -1680,8 +1634,9 @@ fn create_native_function(
         for arg in args {
             arg_handles.push(cx.push_value(arg)?);
         }
-        let status = match panic::catch_unwind(AssertUnwindSafe(|| callback(&mut cx, &arg_handles)))
-        {
+        let status = match panic::catch_unwind(AssertUnwindSafe(|| {
+            callback(&mut PreludeFrame::new(&mut cx), &arg_handles)
+        })) {
             Ok(status) => status,
             Err(payload) => {
                 std::mem::forget(payload);
@@ -1723,11 +1678,12 @@ mod tests {
     use runvil_types::PackId;
 
     use super::{
-        LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MARK_TAG, UserdataSpec,
-        issue_token,
+        LuaHost, LuaIter, LuaKind, LuaMark, LuaStatus, LuaValue, MARK_TAG, PreludeFrame,
+        UserdataSpec, issue_token,
     };
-    use crate::prelude::{attach_native, install_preludes, native_prelude};
+    use crate::prelude::{attach_native, install_preludes};
     use crate::test_vm::TestVm;
+    use runvil_prelude::native_prelude;
 
     struct DropCounter(Arc<AtomicUsize>);
 
@@ -1781,7 +1737,7 @@ mod tests {
             let mut methods = HashMap::new();
             methods.insert(
                 "tag".to_owned(),
-                Arc::new(|h: &mut super::LuaHost<'_>, args: &[LuaValue]| {
+                Arc::new(|h: &mut PreludeFrame<'_>, args: &[LuaValue]| {
                     let uv = match h.get_user_value(args[0], 0x1234, 1, 0) {
                         Ok(uv) => uv,
                         Err(s) => return s,

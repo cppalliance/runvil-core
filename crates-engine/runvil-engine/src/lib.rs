@@ -90,6 +90,8 @@ pub mod packs {
     pub use runvil_engine_types::packs::PackRef;
     pub use runvil_engine_types::packs::Prelude;
     pub use runvil_lua::RosterEntry;
+    pub use runvil_lua::attach_native;
+    pub use runvil_prelude::NativePrelude;
 }
 
 pub mod prompt {

@@ -1,5 +1,5 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Start
-import Runvil.«crates-engine».«runvil-plugin».src.PackId
+import Runvil.crates.«runvil-plugin».src.PackId
 import Runvil.«crates-engine».«runvil-lua».src.packs.Objects
 
 /-! The role enumeration comes from Charon. The requirement gates are a

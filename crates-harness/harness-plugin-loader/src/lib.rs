@@ -5,9 +5,9 @@
 //!
 //! ## Invariants
 //!
-//! - May depend on: `runvil-plugin` among workspace crates, and
-//!   `runvil-plugin-sys`, the C contract at version 0.14, from its own
-//!   repository.
+//! - May depend on: `runvil-plugin`, `runvil-prelude`, and `runvil-types`
+//!   among workspace crates, and `runvil-plugin-sys`, the C contract at
+//!   version 0.14, from its own repository.
 //! - Every entry point gets the same calls, whether it came from a library
 //!   or was linked in. The only difference is that a library is opened
 //!   at load and closed after the last use of its Plugin.

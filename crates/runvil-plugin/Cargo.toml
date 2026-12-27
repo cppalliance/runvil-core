@@ -10,8 +10,7 @@ publish = false
 # for the shared arguments and return values.
 [dependencies]
 runvil-types.workspace = true
-runvil-lua.workspace = true
-runvil-engine-types.workspace = true
+runvil-prelude.workspace = true
 runvil-vfs.workspace = true
 # The JSON every tool call's arguments arrive as.
 serde_json.workspace = true
