@@ -12,7 +12,7 @@ publish = false
 # contract's items from `runvil-plugin`. Hosts import shared types
 # directly from `runvil-types`, as the examples and tests do.
 [dependencies]
-harness-plugin-loader.workspace = true
+host-plugins.workspace = true
 harness-runner.workspace = true
 runvil-engine.workspace = true
 runvil-plugin.workspace = true

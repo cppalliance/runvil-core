@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use harness_plugin_loader::{
+use host_plugins::{
     Plugin, PluginReport, load_directory_with, load_file_with, load_with, make_report, pack_failure,
 };
 use runvil_plugin::{Pack, PackDescriptor, PackFactory, PackRegistry};

@@ -91,12 +91,11 @@ fn an_unparseable_manifest_is_reported() {
 }
 
 #[test]
-fn the_harness_crates_are_the_four_crates_under_crates_harness() {
+fn the_harness_crates_are_the_three_crates_under_crates_harness() {
     let root = crate::product::test_support::workspace_root();
     let dir = harness_dir(&root);
     let covered = harness_crates(&dir);
     let expected = [
-        dir.join("harness-plugin-loader"),
         dir.join("harness-runner"),
         dir.join("harness-test-plugin"),
         dir.join("runvil-harness"),

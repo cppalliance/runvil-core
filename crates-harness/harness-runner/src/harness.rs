@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
-use harness_plugin_loader::HostResources;
+use host_plugins::HostResources;
 use runvil_engine::cancel::CancelHandle;
 use runvil_engine::vfs::VfsRef;
 use runvil_engine::{Prompt, Run, RunLimits, RunParams, RunSeed};

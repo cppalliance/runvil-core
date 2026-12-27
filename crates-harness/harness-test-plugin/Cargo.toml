@@ -23,7 +23,7 @@ crate-type = ["cdylib", "rlib"]
 # records.
 [dev-dependencies]
 harness-client.workspace = true
-harness-plugin-loader.workspace = true
+host-plugins.workspace = true
 libloading.workspace = true
 runvil-harness.workspace = true
 runvil-plugin.workspace = true

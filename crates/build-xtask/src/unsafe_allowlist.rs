@@ -19,7 +19,7 @@ use syn::{Meta, Token};
 /// The crate directories, relative to the workspace root, that own an
 /// unsafe boundary and may relax `unsafe_code` in the module that holds it.
 const OWNED: [&str; 3] = [
-    "crates-harness/harness-plugin-loader",
+    "crates-host/host-plugin-loader",
     "crates-harness/harness-test-plugin",
     "crates-speech/speech-whisper-ffi",
 ];

@@ -159,6 +159,7 @@ test("Engine crates name the caller, never the Host or the Harness's crates and 
 const PLUGIN_DOC_DIRS = [
   "crates-engine",
   "crates-harness",
+  "crates-host",
   "crates-client/harness-client",
   "crates/runvil-plugin",
   "crates/runvil-prelude",

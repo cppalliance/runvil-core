@@ -114,6 +114,7 @@ def toolchain_env() -> dict[str, str]:
 SYNC_INPUTS = (
     *WORKSPACE_INPUTS,
     "crates-harness",
+    "crates-host",
     "crates-client",
     "crates-speech",
     "lean",

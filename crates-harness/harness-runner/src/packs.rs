@@ -48,7 +48,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, join_all, select};
-use harness_plugin_loader::{Attachment, HostResources, Plugin, PluginSource, RunHandle};
+use host_plugins::{Attachment, HostResources, Plugin, PluginSource, RunHandle};
 use runvil_engine::Prompt;
 use runvil_engine::ToolCatalog;
 use runvil_engine::cancel::CancelHandle;

@@ -65,6 +65,7 @@ pub(super) const FACADES: [Facade; 2] = [
         dir: crate::facade_shape::FACADE_DIRS[1],
         containers: &[
             crate::doc_hidden::HARNESS_DIR,
+            crate::doc_hidden::HOST_DIR,
             crate::engine_guards::ENGINE_DIR,
         ],
         public: &[

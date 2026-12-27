@@ -344,8 +344,7 @@ fn help_queries_each_catalog_and_named_note_once_per_request() {
         let builder = PluginSet::builder();
         let builder = if standalone {
             builder.with_rust_plugin(move |registry| {
-                let report =
-                    harness_plugin_loader::insert_plugin(registry, entry, &HostResources::new());
+                let report = host_plugins::insert_plugin(registry, entry, &HostResources::new());
                 assert!(report.failures().is_empty());
                 Ok(())
             })

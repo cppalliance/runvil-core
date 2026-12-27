@@ -999,23 +999,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-plugin-loader"
-version = "0.3.0"
-dependencies = [
- "libloading",
- "runvil-plugin",
- "runvil-plugin-sys",
- "runvil-prelude",
- "runvil-types",
- "serde_json",
-]
-
-[[package]]
 name = "harness-runner"
 version = "0.3.0"
 dependencies = [
  "futures-util",
- "harness-plugin-loader",
+ "host-plugins",
  "rand 0.9.5",
  "runvil-engine",
  "runvil-plugin",
@@ -1032,7 +1020,7 @@ name = "harness-test-plugin"
 version = "0.3.0"
 dependencies = [
  "harness-client",
- "harness-plugin-loader",
+ "host-plugins",
  "libc",
  "libloading",
  "runvil-harness",
@@ -1077,6 +1065,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest",
+]
+
+[[package]]
+name = "host-plugin-loader"
+version = "0.3.0"
+dependencies = [
+ "host-resources",
+ "libloading",
+ "runvil-plugin",
+ "runvil-plugin-sys",
+ "runvil-prelude",
+ "runvil-types",
+ "serde_json",
+]
+
+[[package]]
+name = "host-plugins"
+version = "0.3.0"
+dependencies = [
+ "host-plugin-loader",
+ "host-resources",
+ "runvil-plugin",
+ "runvil-plugin-sdk",
+ "runvil-plugin-sys",
+ "runvil-types",
+ "runvil-vfs",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "host-resources"
+version = "0.3.0"
+dependencies = [
+ "runvil-types",
+ "serde_json",
 ]
 
 [[package]]
@@ -2251,8 +2276,8 @@ name = "runvil-harness"
 version = "0.3.0"
 dependencies = [
  "harness-client",
- "harness-plugin-loader",
  "harness-runner",
+ "host-plugins",
  "runvil-engine",
  "runvil-plugin",
  "runvil-types",

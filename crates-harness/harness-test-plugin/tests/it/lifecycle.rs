@@ -4,7 +4,7 @@
 //! three, read through a second handle on the library the loader opened;
 //! the operating system's already-loaded query shows the last.
 
-use harness_plugin_loader::{HostResources, insert_plugin_dir};
+use host_plugins::{HostResources, insert_plugin_dir};
 use libloading::Library;
 use runvil_plugin::PackRegistry;
 

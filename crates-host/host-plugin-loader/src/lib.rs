@@ -1,13 +1,13 @@
-//! `harness-plugin-loader` loads linked and library Plugins for sharing
+//! `host-plugin-loader` loads linked and library Plugins for sharing
 //! across Hosts. A [`Plugin`] owns the load, an [`Attachment`] belongs
 //! to one Host and a [`RunHandle`] to one execution. Standalone registry
 //! inserts use the same operations with a private run per Pack.
 //!
 //! ## Invariants
 //!
-//! - May depend on: `runvil-plugin`, `runvil-prelude`, and `runvil-types`
-//!   among workspace crates, and `runvil-plugin-sys`, the C contract at
-//!   version 0.14, from its own repository.
+//! - May depend on: `host-resources`, `runvil-plugin`, `runvil-prelude`, and
+//!   `runvil-types` among workspace crates, and `runvil-plugin-sys`, the C
+//!   contract at version 0.14, from its own repository.
 //! - Every entry point gets the same calls, whether it came from a library
 //!   or was linked in. The only difference is that a library is opened
 //!   at load and closed after the last use of its Plugin.

@@ -231,6 +231,37 @@ fn shared_runvil_types_must_not_depend_on_workspace_crates() {
 }
 
 #[test]
+fn host_crate_must_not_depend_on_engine_or_harness_and_harness_uses_only_host_plugins() {
+    let root = tempfile::TempDir::new().expect("tempdir");
+    write_crate_at(
+        root.path(),
+        "crates-engine/runvil-engine",
+        "runvil-engine",
+        "",
+    );
+    write_crate_at(
+        root.path(),
+        "crates-host/host-resources",
+        "host-resources",
+        "",
+    );
+    write_crate_at(
+        root.path(),
+        "crates-host/host-plugins",
+        "host-plugins",
+        "[dependencies]\nrunvil-engine = { path = \"../../crates-engine/runvil-engine\" }\n",
+    );
+    write_crate_at(
+        root.path(),
+        "crates-harness/harness-runner",
+        "harness-runner",
+        "[dependencies]\nhost-resources = { path = \"../../crates-host/host-resources\" }\n",
+    );
+    let violations = product_boundary_violations(root.path());
+    assert_eq!(violations.len(), 2, "{violations:?}");
+}
+
+#[test]
 fn family_classification_follows_directory_and_prefix_rules() {
     assert_eq!(
         family(Path::new("crates-engine/runvil-runtime"), "runvil-runtime"),
@@ -239,6 +270,10 @@ fn family_classification_follows_directory_and_prefix_rules() {
     assert_eq!(
         family(Path::new("crates-harness/runvil-harness"), "runvil-harness"),
         Family::Harness
+    );
+    assert_eq!(
+        family(Path::new("crates-host/host-plugins"), "host-plugins"),
+        Family::Host
     );
     assert_eq!(
         family(Path::new("crates-client/runvil-client"), "runvil-client"),

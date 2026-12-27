@@ -15,7 +15,7 @@ futures-util.workspace = true
 # Shared model, tool, streaming, and error types.
 runvil-types.workspace = true
 # Shared loads, Host attachments, run handles and installation reports.
-harness-plugin-loader.workspace = true
+host-plugins.workspace = true
 # The Plugin contract: the registry a Host's Plugins fill, the `PackInfo`
 # values it holds, the Pack objects they build, and the context each call
 # is lent.

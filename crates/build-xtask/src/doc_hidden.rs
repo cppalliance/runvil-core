@@ -25,13 +25,16 @@ const REQUIRED: &str = "no hidden item in a facade or its container: document it
 
 /// The top-level Harness family directory, relative to the workspace root.
 pub(crate) const HARNESS_DIR: &str = "crates-harness";
+/// The top-level Host family directory, relative to the workspace root.
+pub(crate) const HOST_DIR: &str = "crates-host";
 
-/// The directories the ban covers: the Engine and Harness family directories,
-/// whether or not they exist.
+/// The directories the ban covers: the Engine, Harness, and Host family
+/// directories, whether or not they exist.
 fn banned_dirs(root: &Path) -> Vec<PathBuf> {
     vec![
         root.join(crate::engine_guards::ENGINE_DIR),
         root.join(HARNESS_DIR),
+        root.join(HOST_DIR),
     ]
 }
 

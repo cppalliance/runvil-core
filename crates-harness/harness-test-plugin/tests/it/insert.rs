@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::Path;
 
-use harness_plugin_loader::{HostResources, PluginReport, insert_plugin_dir, insert_plugin_file};
+use host_plugins::{HostResources, PluginReport, insert_plugin_dir, insert_plugin_file};
 use runvil_plugin::PackRegistry;
 use runvil_types::{ErrorCode, ErrorFact};
 

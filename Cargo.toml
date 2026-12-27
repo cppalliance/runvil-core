@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates-engine/*", "crates-harness/*", "crates-client/*", "crates-speech/*"]
+members = ["crates/*", "crates-engine/*", "crates-harness/*", "crates-host/*", "crates-client/*", "crates-speech/*"]
 
 [workspace.package]
 version = "0.3.0"
@@ -31,7 +31,9 @@ runvil-plugin-sys = { git = "https://github.com/cppalliance/runvil-plugin-api", 
 runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", rev = "71ec7c01a1301587c0e1ae07197a781739fe290a", version = "0.14.0" }
 runvil-harness = { path = "crates-harness/runvil-harness" }
 harness-runner = { path = "crates-harness/harness-runner" }
-harness-plugin-loader = { path = "crates-harness/harness-plugin-loader" }
+host-resources = { path = "crates-host/host-resources" }
+host-plugin-loader = { path = "crates-host/host-plugin-loader" }
+host-plugins = { path = "crates-host/host-plugins" }
 runvil-providers = { path = "crates-client/runvil-providers" }
 runvil-client = { path = "crates-client/runvil-client" }
 runvil-keys = { path = "crates-client/runvil-keys" }

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use harness_plugin_loader::PluginSource;
+use host_plugins::PluginSource;
 use libloading::Library;
 use runvil_types::{Error, ErrorFact};
 

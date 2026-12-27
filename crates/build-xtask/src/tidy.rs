@@ -138,7 +138,7 @@ fn marker_violations(root: &Path) -> Vec<String> {
         if family_requires_marker(&krate.package) && !has_marker(&root.join(&krate.dir)) {
             violations.push(format!(
                 "{}: src/lib.rs lacks the `{INVARIANT_MARKER}` marker required of every \
-                 harness-* and plugin-* crate",
+                 harness-*, host-*, and plugin-* crate",
                 krate.package
             ));
         }
@@ -150,7 +150,7 @@ fn marker_violations(root: &Path) -> Vec<String> {
 /// marker: `harness-*` and `plugin-*`. The `runvil-harness` facade falls outside
 /// both prefixes, so it is exempt.
 fn family_requires_marker(name: &str) -> bool {
-    ["harness-", "plugin-"]
+    ["harness-", "host-", "plugin-"]
         .iter()
         .any(|prefix| name.starts_with(prefix))
 }

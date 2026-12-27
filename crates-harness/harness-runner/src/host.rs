@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use harness_plugin_loader::{HostResources, PluginReport};
+use host_plugins::{HostResources, PluginReport};
 use runvil_engine::{Prompt, PromptFinder};
 use runvil_plugin::{PackDescriptor, PackRegistry};
 use runvil_plugin_sys::PluginEntry;
@@ -279,7 +279,7 @@ impl HostBuilder {
     #[must_use]
     pub fn build_with_settings(
         self,
-        settings: impl Fn(&harness_plugin_loader::Plugin) -> Option<serde_json::Value>,
+        settings: impl Fn(&host_plugins::Plugin) -> Option<serde_json::Value>,
     ) -> Arc<Host> {
         let HostBuilder {
             prompts,

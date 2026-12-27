@@ -120,9 +120,9 @@ mod tool_files;
 
 pub use effect_loop::RunControl;
 pub use harness::{BrokerSource, Harness, HostSink, RunReport, RunSetup};
-pub use harness_plugin_loader::{HostResources, Plugin, PluginInfo, PluginReport, PluginSource};
 pub use help::HelpScope;
 pub use history::{LiveServices, Replay, RunHistory, RunModels};
 pub use host::{Host, HostBuilder};
+pub use host_plugins::{HostResources, Plugin, PluginInfo, PluginReport, PluginSource};
 pub use plugins::{PluginSet, PluginSetBuilder};
 pub use prompt_finders::{FindFilePrompt, FindTextPrompt, PromptSet};

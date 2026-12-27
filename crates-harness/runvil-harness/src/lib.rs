@@ -88,17 +88,6 @@ pub mod harness {
     //! Each live C tool call reads its run's resources when the call
     //! starts and receives the same JSON at every step.
 
-    pub use harness_plugin_loader::Attachment;
-    pub use harness_plugin_loader::HostResources;
-    pub use harness_plugin_loader::Plugin;
-    pub use harness_plugin_loader::PluginInfo;
-    pub use harness_plugin_loader::PluginReport;
-    pub use harness_plugin_loader::PluginSource;
-    pub use harness_plugin_loader::RunHandle;
-    pub use harness_plugin_loader::insert_plugin_dir;
-    pub use harness_plugin_loader::load_plugin;
-    pub use harness_plugin_loader::load_plugin_dir;
-    pub use harness_plugin_loader::load_plugin_file;
     pub use harness_runner::BrokerSource;
     pub use harness_runner::FindFilePrompt;
     pub use harness_runner::FindTextPrompt;
@@ -118,6 +107,17 @@ pub mod harness {
     pub use harness_runner::recorder::StopAt;
     pub use harness_runner::recorder::StopCheck;
     pub use harness_runner::recorder::make_recorder_error;
+    pub use host_plugins::Attachment;
+    pub use host_plugins::HostResources;
+    pub use host_plugins::Plugin;
+    pub use host_plugins::PluginInfo;
+    pub use host_plugins::PluginReport;
+    pub use host_plugins::PluginSource;
+    pub use host_plugins::RunHandle;
+    pub use host_plugins::insert_plugin_dir;
+    pub use host_plugins::load_plugin;
+    pub use host_plugins::load_plugin_dir;
+    pub use host_plugins::load_plugin_file;
 }
 
 pub mod plugin {

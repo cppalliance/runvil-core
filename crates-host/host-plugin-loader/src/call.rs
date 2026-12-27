@@ -317,7 +317,7 @@ impl<'a> Steps<'a> {
         // The text is built before the slot is taken. Reading a resource
         // runs the Host's code, which may panic, and a call that never
         // comes to be gives no slot back.
-        let resources = pack.run.resources.text();
+        let resources = host_resources::resource_text(&pack.run.resources);
         let origin = cx.origin();
         let (caller, model) = match origin.caller() {
             ToolCaller::Script => (RV_CALLER_SCRIPT, String::new()),
