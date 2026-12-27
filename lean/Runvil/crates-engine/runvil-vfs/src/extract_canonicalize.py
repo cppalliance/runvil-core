@@ -28,7 +28,7 @@ def specialize(folder: Path) -> str:
     source = (root / "crates-engine/runvil-vfs/src/path.rs").read_text("utf-8")
     bodies = re.findall(r"(?ms)^pub\(crate\) fn canonicalize(?:_absolute)?\(.*?^}", source)
     digest = hashlib.sha256(" ".join(" ".join(bodies).split()).encode()).hexdigest()
-    if digest != "55e0bd3416291c6ea7f77b95941546edc4903cbfc34286575ec11006fdfb0dc8":
+    if digest != "06855923775301f0e19bbbf9ace3dac2983f6aecd2da2c985b21d2ed5e175835":
         raise ValueError("review virtual path canonicalization")
     data = json.loads((folder / "runvil_vfs.llbc").read_text("utf-8"))
     if data["has_errors"]:
@@ -102,7 +102,32 @@ def specialize(folder: Path) -> str:
         raise ValueError("review absolute paths")
     expect(go, "canonicalize")
 
-    empty, nonempty, fail = test(method("canonicalize"), "is_empty")
+    def all_calls(seq):
+        for op in seq:
+            if "Call" in op:
+                yield from calls([op])
+            elif "Switch" in op:
+                for b in op["Switch"]["branches"]:
+                    yield from all_calls(ops(b))
+            elif "Loop" in op:
+                yield from all_calls(ops(op["Loop"]))
+
+    for n, pin, trace in (
+        ("already_canonical", "8b3dd3cc4ddd315b771de05bf410d31756481e5eedabe276d3b262acbcc72647",
+         "strip_prefix is_empty contains split all"),
+        ("call_mut", "29b7be4db0155db5213fa887bada87e5f2aeb13aa10c81ed689c0a8d71b480bc", "eq eq eq"),
+    ):
+        fn, = [f for f in functions if f and name(f) == n and isinstance(f["body"], dict)]
+        src = fn["item_meta"]["source_text"].replace("\r\n", "\n")
+        if (hashlib.sha256(src.encode()).hexdigest() != pin or
+                list(all_calls(ops(fn["body"]["Structured"]["body"]))) != trace.split()):
+            raise ValueError("review borrowed canonical path test")
+    early, fallback, direct = test(method("canonicalize"), "already_canonical")
+    expect(early, "")
+    expect(direct, "from")
+    if variants(direct) != ["Result.Ok"]:
+        raise ValueError("review direct Arc construction")
+    empty, nonempty, fail = test(fallback, "is_empty")
     setup, scan, finish = cut(nonempty, "Loop")
     expect(setup, "new split into_iter")
     pattern, = [args for op in setup if "Assign" in op
@@ -167,8 +192,25 @@ def normalize (path : String) (parts : List String) : Outcome × Nat :=
     | none => (.error (.{diagnostic(traversal)} path), scratch + {copies(traversal)})
     | some segments => (.ok (render segments), scratch)
 
-def canonicalize (path : String) : Outcome × Nat :=
+def rebuild (path : String) : Outcome × Nat :=
   normalize path ((path.toList.splitOnP separator).map String.ofList)
+
+def ready (path : String) : Bool :=
+  match path.toList with
+  | '/' :: rest => rest.isEmpty || (!rest.contains '\\\\' &&
+      (rest.splitOn '/').all fun name => name != [] && name != ['.'] && name != ['.', '.'])
+  | _ => false
+
+def canonicalize (path : String) : Outcome × Nat :=
+  if ready path then (.ok path, {copies(direct)}) else rebuild path
+
+def stagingSites (path : String) : Nat :=
+  if ready path then {sum(op in {"new", "with_capacity", "to_owned"} for op in calls(direct))}
+  else if path.isEmpty then 0
+  else match walk ((path.toList.splitOnP separator).map String.ofList) [] with
+    | none => {calls(setup).count("new")}
+    | some [] => {calls(setup).count("new") + copies(root_path)}
+    | some (_ :: _) => {calls(setup).count("new") + calls(start).count("with_capacity")}
 
 def absolute (path : String) : Outcome :=
   if path.startsWith {slash!r} then (canonicalize path).1 else .error .backend

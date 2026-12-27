@@ -41,8 +41,25 @@ def normalize (path : String) (parts : List String) : Outcome × Nat :=
     | none => (.error (.traversal path), scratch + 1)
     | some segments => (.ok (render segments), scratch)
 
-def canonicalize (path : String) : Outcome × Nat :=
+def rebuild (path : String) : Outcome × Nat :=
   normalize path ((path.toList.splitOnP separator).map String.ofList)
+
+def ready (path : String) : Bool :=
+  match path.toList with
+  | '/' :: rest => rest.isEmpty || (!rest.contains '\\' &&
+      (rest.splitOn '/').all fun name => name != [] && name != ['.'] && name != ['.', '.'])
+  | _ => false
+
+def canonicalize (path : String) : Outcome × Nat :=
+  if ready path then (.ok path, 0) else rebuild path
+
+def stagingSites (path : String) : Nat :=
+  if ready path then 0
+  else if path.isEmpty then 0
+  else match walk ((path.toList.splitOnP separator).map String.ofList) [] with
+    | none => 1
+    | some [] => 2
+    | some (_ :: _) => 2
 
 def absolute (path : String) : Outcome :=
   if path.startsWith '/' then (canonicalize path).1 else .error .backend
@@ -74,12 +91,6 @@ theorem identical_segments (xs : List Char) :
     xs.splitOnP separator = (xs.map replaceSlash).splitOnP (· == '/') :=
   same_split xs []
 
-/-- Same rendered path or the same diagnostic on the original spelling. -/
-theorem equivalent (p : String) :
-    (canonicalize p).1 =
-      (normalize p (((p.toList.map replaceSlash).splitOnP (· == '/')).map String.ofList)).1 := by
-  rw [canonicalize, identical_segments]
-
 /-- A real name and a parent component cancel, preserving every
 earlier component and leaving the suffix to be checked. -/
 theorem cancel_parent (name : String) (xs stack : List String)
@@ -97,6 +108,92 @@ theorem names_preserved (xs stack : List String)
     obtain ⟨a, b, c⟩ := clean x (by simp)
     have rest := ih (x :: stack) (fun y h => clean y (by simp [h]))
     simp [walk, a, b, c, rest]
+
+private theorem rendered (parts : List (List Char)) :
+    (render (parts.map String.ofList)).toList = '/' :: ['/'].intercalate parts := by
+  cases parts with
+  | nil => rfl
+  | cons x xs =>
+    induction xs generalizing x with
+    | nil => simp [render, String.join_cons]
+    | cons y ys ih =>
+      have tail := ih y
+      simp only [render, List.map_cons] at tail
+      simp only [List.map_cons, render, String.join_cons, String.toList_append,
+        String.toList_ofList, List.intercalate_cons_cons] at tail ⊢
+      simp_all
+
+/-- A forward-slash split preserves every field. Checking for backslashes
+    first is essential because the fallback accepts either separator. -/
+private theorem clean_path (p : String) (admitted : ready p = true) :
+    rebuild p = (.ok p, 0) := by
+  unfold ready at admitted
+  split at admitted
+  · rename_i rest h
+    have nonempty : p.isEmpty = false := by
+      apply Bool.eq_false_iff.mpr
+      intro empty
+      rw [String.isEmpty_iff] at empty
+      simp [empty] at h
+    cases rest with
+    | nil =>
+      have eq : p = "/" := String.toList_inj.mp h
+      subst p
+      rfl
+    | cons head tail =>
+      let rest := head :: tail
+      let fields := rest.splitOn '/'
+      simp only [List.isEmpty_cons, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true',
+        List.all_eq_true] at admitted
+      have untouched : rest.map replaceSlash = rest := by
+        exact (List.map_congr_left (g := id) (fun c hc => by
+          have ne : c ≠ '\\' := by
+            intro eq
+            subst c
+            exact Bool.false_ne_true (admitted.1.symm.trans (List.contains_iff_mem.mpr hc))
+          simp [replaceSlash, ne])).trans (List.map_id rest)
+      have same : rest.splitOnP separator = fields := by
+        rw [identical_segments, untouched, ← List.splitOn_eq_splitOnP]
+      have clean : ∀ x ∈ fields.map String.ofList, x ≠ "" ∧ x ≠ "." ∧ x ≠ ".." := by
+        intro x hx
+        obtain ⟨cs, mem, rfl⟩ := List.mem_map.mp hx
+        have ok := admitted.2 cs mem
+        simp only [bne_iff_ne] at ok
+        exact ⟨fun e => ok.1.1 (String.ofList_inj.mp e),
+          fun e => ok.1.2 (String.ofList_inj.mp e), fun e => ok.2 (String.ofList_inj.mp e)⟩
+      have parts : p.toList.splitOnP separator = [] :: fields := by
+        rw [h, List.splitOnP_cons_eq_ite_splitOnPPrepend, ite_eq_left (by rfl)]
+        exact congrArg ([] :: ·) same
+      have output : render (fields.map String.ofList) = p := by
+        apply String.toList_inj.mp
+        rw [rendered, h]
+        exact congrArg ('/' :: ·) (List.intercalate_splitOn '/')
+      rw [rebuild, parts, List.map_cons]
+      simp only [normalize, nonempty, Bool.false_eq_true, ↓reduceIte]
+      have skip : walk (String.ofList [] :: fields.map String.ofList) [] =
+          some (fields.map String.ofList) := names_preserved _ [] clean
+      rw [skip]
+      simp [output]
+  · contradiction
+
+/-- All original success and refusal results are preserved. -/
+theorem unchanged (p : String) : canonicalize p = rebuild p := by
+  unfold canonicalize
+  split
+  · exact (clean_path p ‹_›).symm
+  · rfl
+
+/-- These are construction sites, not allocator calls. No vector or
+    temporary String is built on the recognized path. Arc owns the text. -/
+theorem direct (p : String) (admitted : ready p = true) :
+    canonicalize p = (.ok p, 0) ∧ stagingSites p = 0 := by
+  simp [canonicalize, stagingSites, admitted]
+
+/-- Same rendered path or the same diagnostic on the original spelling. -/
+theorem equivalent (p : String) :
+    (canonicalize p).1 =
+      (normalize p (((p.toList.map replaceSlash).splitOnP (· == '/')).map String.ofList)).1 := by
+  rw [unchanged, rebuild, identical_segments]
 
 /-- Depth increases only at real names, decreases at every parent and
 must never go below zero, including at intermediate prefixes. -/
@@ -125,7 +222,7 @@ theorem outcome_and_copies (p : String) :
     if p.isEmpty then canonicalize p = (.error (.empty p), 1)
     else (safe parts 0 → ∃ text, canonicalize p = (.ok text, 0)) ∧
          (¬safe parts 0 → canonicalize p = (.error (.traversal p), 1)) := by
-  unfold canonicalize
+  rw [unchanged, rebuild]
   generalize (p.toList.splitOnP separator).map String.ofList = parts
   have h : (walk parts []).isSome = true ↔ safe parts 0 := no_escape parts []
   simp only [normalize, ← h]

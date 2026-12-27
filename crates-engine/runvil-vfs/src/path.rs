@@ -100,6 +100,15 @@ impl fmt::Display for VfsPathBuf {
     }
 }
 
+/// Recognize a canonical spelling without collecting its segments.
+fn already_canonical(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    rest.is_empty()
+        || (!rest.contains('\\') && rest.split('/').all(|name| !matches!(name, "" | "." | "..")))
+}
+
 /// Canonicalizes a virtual path at API receipt.
 ///
 /// The internal namespace follows POSIX: rooted, forward slashes, strict.
@@ -115,6 +124,11 @@ impl fmt::Display for VfsPathBuf {
 /// conflict. A path without a leading `/` is relative to `/`, and the
 /// empty path is rejected.
 pub(crate) fn canonicalize(path: &str) -> Result<VfsPath, VfsError> {
+    if already_canonical(path) {
+        return Ok(VfsPath {
+            text: Arc::from(path),
+        });
+    }
     if path.is_empty() {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
@@ -175,6 +189,30 @@ mod tests {
 
     fn canonical(path: &str) -> Result<String, VfsError> {
         Ok(canonicalize(path)?.as_str().to_owned())
+    }
+
+    #[test]
+    fn canonical_spellings_need_no_rebuild_and_aliases_still_normalize() -> Result<(), VfsError> {
+        for path in ["/", "/a", "/β/...", "/.md/界", "/a/..b/c."] {
+            assert!(super::already_canonical(path));
+            assert_eq!(canonical(path)?, path);
+        }
+        for (path, expected) in [
+            ("β", "/β"),
+            ("//", "/"),
+            ("/a/.", "/a"),
+            ("/a/b/..", "/a"),
+            ("/a//b/", "/a/b"),
+            (r"/a\b", "/a/b"),
+        ] {
+            assert!(!super::already_canonical(path));
+            assert_eq!(canonical(path)?, expected);
+        }
+        for bad in ["", "/..", "/a/../../b", r"/a\..\.."] {
+            assert!(!super::already_canonical(bad));
+            assert!(canonicalize(bad).is_err());
+        }
+        Ok(())
     }
 
     #[test]

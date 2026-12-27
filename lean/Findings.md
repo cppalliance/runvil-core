@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed - canonical paths were built twice
+
+[Canonicalization](../crates-engine/runvil-vfs/src/path.rs) collected borrowed segments and staged a string even when the virtual path already had its final spelling. [Path](Runvil/crates-engine/runvil-vfs/src/Path.lean) proves direct Arc construction agrees with normalization, including refusal paths. An isolated Windows release probe of a canonical 4 KiB path went from 11 allocations requesting 40,913 bytes to one requesting 4,112. Old and new results agreed on all 390,625 eight-character paths over slash, backslash, dot, ASCII and a multibyte name character.
+
 ## Fixed - join-any allocated an intermediate result vector
 
 [Delivery rendering](../crates-engine/runvil-lua/src/protocol.rs) allocated three slots and immediately moved all three into the four-slot reply. The [proof](Runvil/crates-engine/runvil-lua/src/protocol/DeliveryEnvelope.lean) checks a single explicit vector and the original failure table after switching the three fields to an inline array. Lua conversion and allocator internals are outside this count.

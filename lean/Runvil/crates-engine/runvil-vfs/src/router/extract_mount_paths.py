@@ -119,7 +119,7 @@ def specialize(folder: Path) -> str:
     parts = [body(router, k) for k in keys] + [
         body(path, k) for k in ["from_canonical", "canonicalize_absolute", "canonicalize"]]
     if hashlib.sha256(" ".join(" ".join(parts).split()).encode()).hexdigest() != (
-        "328edc32a716dafbd15c8f5c22c6c0a9792b5746463953abd731869a9f2c4a46"
+        "e88804d903f8f6e7753d879631d91680546c949adc121be3395842c85f970048"
     ):
         raise ValueError("review canonical path and callback arguments")
 

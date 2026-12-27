@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Recognizes rooted canonical names before building segments. Regression tests cover Unicode, parents, aliases, empty names and root escape. |
 | [protocol.rs](../crates-engine/runvil-lua/src/protocol.rs) | Renders the three task delivery fields inline before adding the request flag. |
 | [answer.rs](../crates-engine/runvil-lua/src/protocol/tests/answer.rs) | Checks task and member flags and the identity of the retained error table. |
 | [lib.rs](../crates-engine/runvil-vfs/src/lib.rs) | Declares the editor mode policy and shared handle. Tests mode changes, mutation kinds, transfer permissions and replacement checks. |
@@ -791,7 +792,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_scope_end.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_scope_end.py) | **Adapter.** Tracks scope identity, access release, lock and merge order. Excludes concurrent reuse, in-flight operations and copying inside merge. |
 | [StoreView.lean](Runvil/crates-engine/runvil-vfs/src/handle/StoreView.lean) | **Compiled trace.** A refused view copies no origin. Success preserves the origin and copies its label and file bytes exactly once. Checks release after backend refusal. |
 | [extract_store_view.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_store_view.py) | **Adapter.** Tracks the view closure, acquisition and derived clone in Charon. Assumes scope and backend results, excludes Arc traffic and allocations inside those helpers. |
-| [Path.lean](Runvil/crates-engine/runvil-vfs/src/Path.lean) | **Compiled loops and model.** Splitting either separator preserves all Unicode components and the old normalization result. Checks root underflow, required leading slash and original error path. No normalized scratch copy remains. |
+| [Path.lean](Runvil/crates-engine/runvil-vfs/src/Path.lean) | **Compiled loops and model.** Splitting either separator preserves all Unicode components and the old normalization result. Checks root underflow, required leading slash and original error path. Already-canonical paths avoid segment storage and temporary text, with the same result on every path. |
 | [extract_canonicalize.py](Runvil/crates-engine/runvil-vfs/src/extract_canonicalize.py) | **Adapter.** Checks both compiled loops and absolute-path entry. Assumes standard string splitting, stack operations and allocation. Counts full input copies, excluding result creation and Arc conversion. |
 | [Close.lean](Runvil/crates-engine/runvil-vfs/src/router/Close.lean) | **Compiled trace.** Every acquired mount is closed and released once in key order even after errors. First failure wins and repeated cleanup has nothing left to release. |
 | [extract_close.py](Runvil/crates-engine/runvil-vfs/src/router/extract_close.py) | **Adapter.** Checks public and routing cleanup, release and drop. Assumes registered unique keys and ordinary callback returns. Excludes panics. |
