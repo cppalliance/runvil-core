@@ -64,7 +64,7 @@ def specialize(folder: Path) -> str:
             "trait branch from_residual to_value checked")
     checked("call_once", "a33e7ea1f0ca5d2c4a1c2f41e0f73f2bf17a25804a07df192dbc39bbf6903378",
             "deref trait")
-    ops = checked("decide", "f9fb5aecac8bf56cc8f6940e8fd01b9ed27f80438b86d65a8528eac499bbbe59",
+    ops = checked("decide", "de7a8f5b34a2fab83e848438a28d5dcf7302b94ae0295614af3bbf923237f492",
                   "and_then map to_value checked branch and_then and_then map "
                   "into into into into into into into into into into trait branch from_iter "
                   "deref deref task to_string deref deref next_seq trait branch from_value checked "
@@ -86,11 +86,14 @@ def specialize(folder: Path) -> str:
                 edges[place(q["Call"]["dest"])] = [place(c["args"][0]["Move"])]
             if "Trait" in k and len(c["args"]) == 5:
                 record = place(c["args"][3]["Move"])
-    if record != "96" or [edges[x] for x in ("96", "31", "32", "33")] != [
-            ["31"], ["32"], ["33"], ["34", "40", "46", "51", "57", "63"]]:
-        raise ValueError("review record construction")
-    if [edges[x] for x in ("46", "50", "15", "24", "63", "67", "75")] != [
-            ["47", "50"], ["15"], ["24"], ["16.0"], ["64", "67"], ["75"], ["68.0"]]:
+    def moved(var, count):
+        for _ in range(count):
+            var, = edges[var]
+        return var
+
+    operation, role, requested, thinking, minimum, details = edges[moved(record, 3)]
+    # The two Continue projections are the successful encoding and details call.
+    if (moved(edges[requested][1], 3), moved(edges[details][1], 2)) != ("16.0", "67.0"):
         raise ValueError("JSON payloads no longer move into requested and details")
     return """def missing (resumed deployed : Bool) := !resumed && !deployed
 

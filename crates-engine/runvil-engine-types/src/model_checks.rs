@@ -85,7 +85,7 @@ impl ModelChecks {
         let thinking = binding.and_then(ModelBinding::required_thinking);
         let minimum = binding
             .and_then(ModelBinding::minimum_context)
-            .map(|n| n.get());
+            .map(std::num::NonZero::get);
         let input = Value::Object(Map::from_iter([
             ("operation".into(), operation.into()),
             ("role".into(), role.into()),

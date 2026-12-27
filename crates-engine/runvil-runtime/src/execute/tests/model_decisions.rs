@@ -102,11 +102,11 @@ fn small() -> ModelDescriptor {
 
 #[test]
 fn recorded_details_keep_the_original_payload_and_replay_skips_live_work() {
-    use runvil_engine_types::emitter::Emitter;
+    use runvil_engine_types::emitter::{Emitter, EventSink};
     use runvil_engine_types::model_checks::ModelChecks;
 
     let history = Arc::new(Decisions::default());
-    let emitter = Arc::new(Emitter::root(Default::default(), false));
+    let emitter = Arc::new(Emitter::root(EventSink::default(), false));
     let checks = ModelChecks::new(history.clone(), emitter.clone(), false);
     let content = "recorded detail".repeat(2048);
     let original = content.as_ptr();
