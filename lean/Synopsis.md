@@ -218,6 +218,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Absolute.lean](Runvil/crates-engine/runvil-runtime/src/section_path/Absolute.lean) | **Composition.** On valid absolute titles without parent steps, successful resolution is equivalent to a complete chain. Counts ancestor indices copied on each prefix, at most ten for six titles. |
+| [extract_absolute.py](Runvil/crates-engine/runvil-runtime/src/section_path/extract_absolute.py) | **Adapter.** Checks Charon traversal against sibling validation and neighbor positioning. Assumes complete slices for each parent and parsed input. |
 | [TypeList.lean](Runvil/crates-engine/runvil-runtime/src/schema/TypeList.lean) | **Compiled projection.** Type lists ignore non-strings and accept an empty filtered list. Stops at the first match and checks at most one name per entry. A probe never formats an error. Reported failures preserve order and punctuation. |
 | [extract_type_list.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_type_list.py) | **Adapter.** Checks the call paths, Boolean returns and probe state. No list of names is allocated. Assumes ordinary FilterMap cursor cloning, matching outcomes, formatting and Serde accessors. |
 | [SchemaWalk.lean](Runvil/crates-engine/runvil-runtime/src/schema/SchemaWalk.lean) | **Compiled projection and composition.** For finite decoded trees the first 16 failures agree with uncapped preorder. Probe and report verdicts agree. Omission is signaled only for pushes beyond the cap. Checks object, array and combinator order. |
@@ -566,6 +568,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [RealWrite.lean](Runvil/crates-engine/runvil-vfs/src/real/RealWrite.lean) | **Extracted.** Checks read-only rejection, source and target resolution, one full source read, publication and cleanup on failure. Connects successful names to rooted paths. |
+| [extract_real_write.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_write.py) | **Adapter.** Composes hax and Aeneas bodies with virtual joins. Publication and rollback are callbacks whose success is external. |
 | [Staging.lean](Runvil/crates-engine/runvil-vfs/src/real/Staging.lean) | **Projection.** Staging and destination names differ even under ASCII case folding and trailing dot or space trimming. Only collisions retry, up to 256 exclusive attempts. |
 | [extract_staging.py](Runvil/crates-engine/runvil-vfs/src/real/extract_staging.py) | **Adapter.** Checks Charon writer and exclusive-create branches, prefixes and limit. Assumes stable parent and normal leaf names. Excludes host aliases and races. |
 | [RealRange.lean](Runvil/crates-engine/runvil-vfs/src/real/RealRange.lean) | **Compiled projection and composition.** Opens under the mount, seeks to offset and returns at most the requested available bytes in one fresh buffer. Failures stop before later stages and expose no partial output. |

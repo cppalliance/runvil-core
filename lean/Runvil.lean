@@ -200,6 +200,8 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.Staging
 import Runvil.«crates-engine».«runvil-lua».src.markdown.Sections
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Clip
 import Runvil.«crates-engine».«runvil-lua».src.prelude.native.NativeDispatch
+import Runvil.«crates-engine».«runvil-vfs».src.real.RealWrite
+import Runvil.«crates-engine».«runvil-runtime».src.section_path.Absolute
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -208,6 +210,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Absolute.require_iff, ``Absolute.ancestor_cost, ``Absolute.six_titles,
+      ``RealWrite.write_steps, ``RealWrite.copy_steps, ``RealWrite.rooted_write,
+      ``RealWrite.rooted_copy,
       ``NativeDispatch.field_receiver, ``NativeDispatch.callable_iff,
       ``NativeDispatch.refuse_oversize, ``NativeDispatch.handoff,
       ``NativeDispatch.bad_argument, ``NativeDispatch.results,
