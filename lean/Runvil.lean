@@ -88,6 +88,12 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Request
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StoreDispatch
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StoreAnswer
 import Runvil.«crates-engine».«runvil-runtime».src.execute.section_context.SetupVm
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Status
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Arena
+import Runvil.«crates-engine».«runvil-lua».src.vm.Coroutine
+import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.EndAccess
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Children
+import Runvil.«crates-engine».«runvil-prompt».src.args.Accept
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -96,6 +102,21 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Accept.invalid_json, ``Accept.callers_agree, ``Accept.object_required,
+      ``Accept.normalized_iff, ``Accept.field_refusal, ``Accept.object_cost,
+      ``Children.setup_order, ``Children.dispatch_exact, ``Children.depth_first,
+      ``Children.unlisted, ``Children.child_ready, ``Children.recover,
+      ``Children.recovery_rejected,
+      ``Vfs.EndAccess.end_trace, ``Vfs.EndAccess.seen_budget,
+      ``Vfs.EndAccess.retained_refused,
+      ``Coroutine.envelope_failure, ``Coroutine.suspended, ``Coroutine.jump_over_error,
+      ``Coroutine.map_failure, ``Coroutine.jump_slot_failure,
+      ``Coroutine.jump_over_return, ``Coroutine.terminal_result,
+      ``Coroutine.suspension_iff,
+      ``ChainCapacity.push_exact, ``ChainCapacity.bounded, ``ChainCapacity.fresh,
+      ``ChainCapacity.grants_bound,
+      ``Status.Query.access, ``Status.Query.reads, ``Status.Query.running_position,
+      ``Status.Query.idle_position, ``Status.Query.idle_fallback,
       ``SetupVm.ready_iff, ``SetupVm.success_trace, ``SetupVm.first_error,
       ``SetupVm.args_iff, ``SetupVm.bad_args, ``SetupVm.non_object,
       ``StoreAnswer.lifecycle, ``StoreAnswer.success, ``StoreAnswer.code_matches,
