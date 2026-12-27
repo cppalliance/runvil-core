@@ -15,6 +15,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Cache hax and extraction state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/hax
+            ~/.cache/runvil-lean/extraction-cache.json
+          key: lean-extract-${{ runner.os }}-${{ hashFiles('lean/check-extraction.sh', 'lean/extract.py') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            lean-extract-${{ runner.os }}-${{ hashFiles('lean/check-extraction.sh', 'lean/extract.py') }}-
+            lean-extract-${{ runner.os }}-
       - name: Compare Rust extractions with checked-in Lean definitions
         run: bash lean/check-extraction.sh
       - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
