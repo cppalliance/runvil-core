@@ -13,7 +13,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [projection.rs](../crates-engine/runvil-lua/src/projection.rs) | Keeps an unanswered flag per borrowed call ID, validates results immediately and checks the original declaration slice at batch boundaries. |
 | [projection-tests.rs](../crates-engine/runvil-lua/src/projection-tests.rs) | Exercises out-of-order answers, missing ID priority, duplicate declarations and replies across batch boundaries. |
-| [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Maintains per-unit rendered costs and strips nested reasoning blocks before publishing a summary. |
+| [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Streams bounded JSON excerpts, maintains per-unit rendered costs and strips nested reasoning blocks before publishing a summary. |
 | [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements, exact transcript budget boundaries and nested reasoning blocks. |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Issues opaque checked tokens across frames and forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
 | [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Scans tool arguments before rebuilding them and synchronizes client blocks from shortened arguments. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
@@ -435,6 +435,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Encoding.lean](Runvil/crates-engine/runvil-lua/src/compactors/Encoding.lean) | **Projection.** A streaming transcript excerpt retains the first 1,500 bytes or 400 for reduced assistant calls, rounds down to UTF-8 and still handles a late serialization failure. |
+| [extract_encoding.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_encoding.py) | **Adapter.** Checks Charon writer limits and shrink-level selection. Assumes Serde output and UTF-8 operations. Excludes capacity, descriptor vectors, content parts and serialization time. |
 | [Conversation.lean](Runvil/crates-engine/runvil-lua/src/projection/Conversation.lean) | **Composition.** Across arbitrary consecutive batches, validation requires globally unique call IDs and a permutation of each batch’s IDs in its adjacent results. Assumes parsed roles and legal system placement. |
 | [IteratorSnapshot.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/IteratorSnapshot.lean) | **Projection.** A successful read returns the first live entry, a lookup failure leaves the cursor intact, and exhaustion releases both Lua references. Subsequent checks stay at end. |
 | [extract_iterator_snapshot.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_iterator_snapshot.py) | **Adapter.** Checks Charon raw reads, loop and retirement paths. Assumes a valid token and supplies table contents or errors. Excludes handle export and garbage collection. |

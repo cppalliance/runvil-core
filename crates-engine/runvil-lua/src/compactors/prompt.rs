@@ -362,6 +362,54 @@ fn collect_call_files(
     }
 }
 
+/// Keep the JSON prefix while still checking the entire serialization for
+/// errors. A write can end halfway through a UTF-8 code point.
+struct JsonPrefix {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for JsonPrefix {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let take = buf.len().min(self.limit - self.bytes.len());
+        self.bytes.extend_from_slice(&buf[..take]);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_excerpt(value: &impl serde::Serialize, limit: usize) -> String {
+    let mut prefix = JsonPrefix {
+        bytes: Vec::new(),
+        limit,
+    };
+    if serde_json::to_writer(&mut prefix, value).is_err() {
+        return "\"\"".to_owned();
+    }
+    String::from_utf8(prefix.bytes).unwrap_or_else(|error| {
+        let valid = error.utf8_error().valid_up_to();
+        String::from_utf8_lossy(&error.as_bytes()[..valid]).into_owned()
+    })
+}
+
+/// Borrow unmodified message text instead of copying it into a JSON value.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum SummaryContent<'a> {
+    Text(&'a str),
+    Json(Value),
+}
+
+fn summary_content(content: &MessageContent) -> SummaryContent<'_> {
+    match content {
+        MessageContent::Text(text) => SummaryContent::Text(text),
+        MessageContent::Parts(_) => SummaryContent::Json(content.to_json()),
+    }
+}
+
 /// One tool call in an assistant record's summary representation.
 #[derive(serde::Serialize)]
 struct SummaryToolCall<'a> {
@@ -377,7 +425,7 @@ struct SummaryToolCall<'a> {
 struct SummaryAssistantCalls<'a> {
     tool_calls: Vec<SummaryToolCall<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    content: Option<Value>,
+    content: Option<SummaryContent<'a>>,
 }
 
 /// A tool-result record's summary representation, placing `tool_call_id`
@@ -387,17 +435,17 @@ struct SummaryToolResult<'a> {
     tool_call_id: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     is_error: bool,
-    content: Value,
+    content: SummaryContent<'a>,
 }
 
-/// JSON-encodes `record` at [`ShrinkLevel::Full`].
+/// The JSON excerpt at [`ShrinkLevel::Full`].
 #[cfg(test)]
 #[must_use]
 pub(crate) fn encode_summary_record(record: &MessageRecord) -> String {
     encode_record_at_level(record, ShrinkLevel::Full)
 }
 
-/// Encodes `record` at the given [`ShrinkLevel`].
+/// Encodes the bounded JSON excerpt at the given [`ShrinkLevel`].
 #[must_use]
 pub(crate) fn encode_record_at_level(record: &MessageRecord, level: ShrinkLevel) -> String {
     if !record.tool_calls.is_empty() {
@@ -412,21 +460,24 @@ pub(crate) fn encode_record_at_level(record: &MessageRecord, level: ShrinkLevel)
             .collect();
         let content = match &record.content {
             MessageContent::Text(text) if text.is_empty() => None,
-            content => Some(content.to_json()),
+            content => Some(summary_content(content)),
         };
-        let encoded = serde_json::to_string(&SummaryAssistantCalls {
-            tool_calls,
-            content,
-        })
-        .unwrap_or_else(|_| "\"\"".to_owned());
-        if level >= ShrinkLevel::OutputsRemoved && encoded.len() > LEVEL2_ARGS_MAX_BYTES {
-            return encoded[..encoded.floor_char_boundary(LEVEL2_ARGS_MAX_BYTES)].to_owned();
-        }
-        encoded
+        let limit = if level >= ShrinkLevel::OutputsRemoved {
+            LEVEL2_ARGS_MAX_BYTES.min(SUMMARY_RECORD_MAX_BYTES)
+        } else {
+            SUMMARY_RECORD_MAX_BYTES
+        };
+        encode_excerpt(
+            &SummaryAssistantCalls {
+                tool_calls,
+                content,
+            },
+            limit,
+        )
     } else if let Some(tool_call_id) = record.tool_call_id.as_deref() {
         let content = match (level, &record.content) {
             (ShrinkLevel::OutputsRemoved | ShrinkLevel::UserOnly, _) => {
-                Value::String("[tool output omitted]".to_owned())
+                SummaryContent::Text("[tool output omitted]")
             }
             (ShrinkLevel::OutputsClipped, MessageContent::Text(text))
                 if text.len() > LEVEL1_TOOL_HEAD_BYTES + LEVEL1_TOOL_TAIL_BYTES =>
@@ -435,18 +486,20 @@ pub(crate) fn encode_record_at_level(record: &MessageRecord, level: ShrinkLevel)
                 let tail_start =
                     text.ceil_char_boundary(text.len().saturating_sub(LEVEL1_TOOL_TAIL_BYTES));
                 let tail = &text[tail_start..];
-                Value::String(format!("{head}...[clipped]...{tail}"))
+                SummaryContent::Json(Value::String(format!("{head}...[clipped]...{tail}")))
             }
-            (_, content) => content.to_json(),
+            (_, content) => summary_content(content),
         };
-        serde_json::to_string(&SummaryToolResult {
-            tool_call_id,
-            is_error: record.is_error,
-            content,
-        })
-        .unwrap_or_else(|_| "\"\"".to_owned())
+        encode_excerpt(
+            &SummaryToolResult {
+                tool_call_id,
+                is_error: record.is_error,
+                content,
+            },
+            SUMMARY_RECORD_MAX_BYTES,
+        )
     } else {
-        serde_json::to_string(&record.content.to_json()).unwrap_or_else(|_| "\"\"".to_owned())
+        encode_excerpt(&summary_content(&record.content), SUMMARY_RECORD_MAX_BYTES)
     }
 }
 
@@ -458,8 +511,7 @@ pub(crate) fn format_unit_lines(unit: &RecordUnit, level: ShrinkLevel) -> Vec<St
     }
     let mut lines = Vec::with_capacity(unit.records().len());
     for record in unit.records() {
-        let encoded = encode_record_at_level(record, level);
-        let excerpt = &encoded[..encoded.floor_char_boundary(SUMMARY_RECORD_MAX_BYTES)];
+        let excerpt = encode_record_at_level(record, level);
         lines.push(format!("{}: {excerpt}", record.role.as_str()));
     }
     lines

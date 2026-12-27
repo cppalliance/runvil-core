@@ -119,6 +119,47 @@ fn a_tiny_input_allowance_cannot_fit_the_summary_instructions() {
 }
 
 #[test]
+fn summary_encoding_stops_storing_bytes_at_the_last_complete_character() {
+    use super::super::SUMMARY_RECORD_MAX_BYTES;
+
+    for padding in 1_494..=1_500 {
+        let text = format!("{}🦀{}", "x".repeat(padding), "🦀".repeat(1_000));
+        let full = serde_json::to_string(&text).expect("text encodes");
+        let excerpt = encode_summary_record(&user(&text));
+        assert_eq!(
+            excerpt,
+            &full[..full.floor_char_boundary(SUMMARY_RECORD_MAX_BYTES)]
+        );
+    }
+
+    let batch = tool_batch(
+        "c1",
+        "read",
+        json!({ "path": "🦀".repeat(2_000) }),
+        &"雪".repeat(2_000),
+    );
+    let call = encode_summary_record(&batch[0]);
+    let result = encode_summary_record(&batch[1]);
+    let arguments = json!({ "path": "🦀".repeat(2_000) });
+    let full_call =
+        format!(r#"{{"tool_calls":[{{"id":"c1","name":"read","arguments":{arguments}}}]}}"#);
+    let full_result = format!(
+        r#"{{"tool_call_id":"c1","content":"{}"}}"#,
+        "雪".repeat(2_000)
+    );
+    assert_eq!(
+        call,
+        &full_call[..full_call.floor_char_boundary(SUMMARY_RECORD_MAX_BYTES)]
+    );
+    assert_eq!(
+        result,
+        &full_result[..full_result.floor_char_boundary(SUMMARY_RECORD_MAX_BYTES)]
+    );
+    let removed = encode_record_at_level(&batch[0], ShrinkLevel::OutputsRemoved);
+    assert_eq!(removed, &call[..call.floor_char_boundary(400)]);
+}
+
+#[test]
 fn progressive_shrink_measures_only_changed_units_and_stops_at_the_first_fit() {
     use super::super::prompt::shrink_levels;
     use ShrinkLevel::{Full, OutputsClipped, OutputsRemoved, UserOnly};

@@ -216,6 +216,7 @@ import Runvil.«crates-engine».«runvil-lua».src.prelude.native.IteratorSnapsh
 import Runvil.«crates-engine».«runvil-lua».src.projection.Conversation
 import Runvil.«crates-engine».«runvil-vfs».src.real.EntryRemoval
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealAppend
+import Runvil.«crates-engine».«runvil-lua».src.compactors.Encoding
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -224,6 +225,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Encoding.append, ``Encoding.retained, ``Encoding.equivalent, ``Encoding.bounded,
+      ``Encoding.reduced, ``Encoding.omit_batch,
       ``RealAppend.steps, ``RealAppend.rooted_open,
       ``EntryRemoval.route, ``EntryRemoval.contained, ``EntryRemoval.leaf,
       ``EntryRemoval.dangling,
