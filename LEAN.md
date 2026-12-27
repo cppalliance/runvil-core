@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, fast-forwarded to `716ad6f3`. Use Window
 
 ## Evidence and limits
 
-The baseline kernel replay passed for 1,881 claims. All 316 baseline extraction checks passed across the sweep and targeted reruns. Timer, counter and spawn extractions matched on `716ad6f3`. The registration work built 1,894 claims and passed 27 traces. Workspace tests passed 4,870 with 52 skipped.
+The baseline kernel replay passed for 1,881 claims. All 316 baseline extraction checks passed across the sweep and targeted reruns. Timer, counter, spawn, child dispatch and chain progress extractions matched on `716ad6f3`. The registration work built 1,897 claims and passed 27 traces. Workspace tests passed 4,870 with 52 skipped.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-[Spawn registration](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Spawn.lean) connects the root, timers and spawned workers to both histories. Extend the correspondence to [call and execute](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Children.lean) and [section entry](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Reservations.lean). Distinguish failures before and after a reservation.
+[Child links](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/ChildLinks.lean) extends [spawn registration](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Spawn.lean) to calls, execute and section IDs. Follow the reserved entry ID into [SectionContext](crates-engine/runvil-runtime/src/execute/section_context.rs), the emitted JSON and Lua's `sys.id`. Track path and string copies, including setup failures.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

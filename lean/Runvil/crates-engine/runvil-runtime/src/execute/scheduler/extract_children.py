@@ -179,6 +179,11 @@ def trace(graph, mode, shape, fail=None):
         if n == "branch":
             kind, x = a[0]
             return ("Continue", x) if kind == "Ok" else ("Break", ("Err", x))
+        if n in ("clone", "cloned"):
+            if a[0] == "lineage":
+                raise ValueError("unexpected parent lineage clone")
+            if a[0] in (line, "task"):
+                steps.append("copyLineage" if a[0] == line else "copyTask")
         if n in ("clone", "cloned", "deref", "from_residual", "map_err"):
             return a[0]
         if n == "Gt":
@@ -277,13 +282,14 @@ def specialize(folder: Path) -> str:
     check(data["has_errors"], False)
     graph = Graph(data["translated"])
     lines = [f"def depthLimit : Nat := {graph.limit}", "", "def program : Mode → List Action"]
+    effects = {"reserve", "install", "enqueue", "copyLineage", "copyTask"}
     for mode in ["call", "execute"]:
         success = trace(graph, mode, "absent")
         for shape in ["absent", "text", "json"]:
             check(trace(graph, mode, shape), success)
             for i, stage in enumerate(success):
-                if stage not in ("reserve", "install", "enqueue"):
+                if stage not in effects:
                     check(trace(graph, mode, shape, stage), success[:i+1] + ["answer"])
-        ops = ["." + a if a in ("reserve", "install", "enqueue") else ".check ." + a for a in success]
+        ops = ["." + a if a in effects else ".check ." + a for a in success]
         lines.append(f"  | .{mode} => [" + ", ".join(ops) + "]")
     return "\n".join(lines) + "\n"

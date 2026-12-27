@@ -354,6 +354,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.F
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.TimerRegistration
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Registration
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Spawn
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.ChildLinks
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -362,6 +363,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Registration.ChildLinks.dispatch, ``Registration.ChildLinks.section_id,
       ``Registration.Spawn.full, ``Registration.Spawn.push, ``Registration.Spawn.timer_step,
       ``Registration.Spawn.installed_worker, ``Registration.Spawn.capacity,
       ``Registration.Spawn.success, ``Registration.Spawn.start,
@@ -1024,7 +1026,7 @@ run_cmd do
       ``Vfs.StoreView.accepted,
       ``Accept.invalid_json, ``Accept.callers_agree, ``Accept.object_required,
       ``Accept.normalized_iff, ``Accept.field_refusal, ``Accept.object_cost,
-      ``Children.setup_order, ``Children.dispatch_exact, ``Children.depth_first,
+      ``Children.setup_order, ``Children.path_copies, ``Children.dispatch_exact, ``Children.depth_first,
       ``Children.unlisted, ``Children.child_ready, ``Children.recover,
       ``Children.recovery_rejected,
       ``Vfs.EndAccess.end_trace, ``Vfs.EndAccess.seen_budget,
