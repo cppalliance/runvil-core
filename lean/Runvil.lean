@@ -315,6 +315,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.P
 import Runvil.«crates-engine».«runvil-vfs».src.handle.ClaimKeys
 import Runvil.«crates-engine».«runvil-prompt».src.prompt.LinkFailure
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.TeardownJoins
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.TeardownClocks
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -323,6 +324,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Teardown.Clocks.monotone, ``Teardown.Clocks.retained,
       ``ClockView.skipped, ``ClockView.live_join,
       ``Teardown.Joins.exact_calls, ``Teardown.Joins.linear_joins,
       ``Teardown.Joins.scan_bound, ``Teardown.Joins.multiplicity,

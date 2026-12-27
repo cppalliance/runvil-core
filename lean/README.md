@@ -163,8 +163,9 @@ reads. It leaves individual chain execution, task settlement, shared
 emitter operations, scope closure and other callbacks as inputs. The teardown
 proof projects chain state onto unread messages and access handles. Its
 [join pass](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/TeardownJoins.lean)
-covers calls through the scope handle. Weak-handle upgrades and subsequent
-clock updates are separate. For the Plugin registry, hax supplies the
+covers calls through the scope handle. [Clock retention](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/TeardownClocks.lean)
+checks direct owners under serialized joins, given the handle upgrade results.
+For the Plugin registry, hax supplies the
 built-in names. A separate adapter checks and translates the insertion body
 directly because Aeneas cannot handle the factory trait object. The Lua VM,
 external I/O and the remaining callback implementations still need coverage.

@@ -5,9 +5,9 @@ The [file synopsis](Synopsis.md) distinguishes extraction, models and tests. See
 
 | Area | Checked examples | Open work |
 | --- | --- | --- |
-| Engine and runtime | Stamp exhaustion and drain, admission, FIFO, permissions, task and timer isolation, wait priority, sends, replies, settlement and teardown joins | Scope clock effects and diagnostic costs |
+| Engine and runtime | Stamp exhaustion and drain, admission, FIFO, permissions, task and timer isolation, wait priority, sends, replies, settlement and teardown clocks | Callback effects and diagnostic costs |
 | Engine types | Waiter release, shared catalogs, replay keys, events, metrics and decoder positions | Nested codecs |
-| Prompt and Markdown | Source ranges, Unicode, placeholders, address round trips and ordered lookup | Traversal and diagnostic costs |
+| Prompt and Markdown | Source ranges, Unicode, placeholders, address round trips, ordered lookup and linked failures | Traversal and diagnostic costs |
 | Lua and Plugin | Prelude identity, timed waits, result slots, join and fanout reuse, sorting, hidden view copies and tool snapshots | JSON encoding and remaining copy costs |
 | VFS | In-memory operations, mounts, descendant permissions, staging, rollback, publication and I/O errors | Independent mounts and external changes |
 
