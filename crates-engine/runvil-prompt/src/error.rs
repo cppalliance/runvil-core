@@ -77,27 +77,13 @@ pub(crate) fn make_prompts_refusal_error(
 /// unknown.
 pub(crate) fn make_frontmatter_decode_error(cause: &serde_yaml_ng::Error) -> Error {
     let location = cause.location();
-    let raw = cause.to_string();
-    let message = match location.as_ref().and_then(|loc| {
-        let rel = loc.line();
-        let shifted = rel.checked_add(1)?;
-        let span = yaml_line_number_span(&raw, rel)?;
-        Some((span, shifted))
-    }) {
-        Some((span, shifted)) => format!(
-            "invalid frontmatter: {}{shifted}{}",
-            &raw[..span.start],
-            &raw[span.end..]
-        ),
-        None => format!("invalid frontmatter: {raw}"),
-    };
-    let mut error = make_failure_error(ErrorCode::FrontmatterInvalid, message);
+    let mut error = make_failure_error(
+        ErrorCode::FrontmatterInvalid,
+        format!("invalid frontmatter: {cause}"),
+    );
     error.at = location.and_then(|location| {
-        // The location is relative to the frontmatter block, which starts
-        // on file line 2 (line 1 is the opening `---` delimiter).
         let line = u32::try_from(location.line())
             .ok()
-            .and_then(|line| line.checked_add(1))
             .and_then(NonZeroU32::new)?;
         match u32::try_from(location.column())
             .ok()
@@ -108,39 +94,6 @@ pub(crate) fn make_frontmatter_decode_error(cause: &serde_yaml_ng::Error) -> Err
         }
     });
     error
-}
-
-/// Finds the byte span of `rel` inside `serde_yaml_ng`'s trailing
-/// ` at line {rel} column ...` (preferred) or ` at line {rel}` suffix without
-/// allocating temporary search strings.
-fn yaml_line_number_span(message: &str, rel: usize) -> Option<Range<usize>> {
-    const PREFIX: &str = " at line ";
-    let mut bare_match = None;
-    for (at, _) in message.rmatch_indices(PREFIX) {
-        let digits_start = at + PREFIX.len();
-        let rest = &message[digits_start..];
-        let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digit_len == 0 {
-            continue;
-        }
-        let digits = &rest[..digit_len];
-        // Reject leading zeros so only canonical decimal formatting matches.
-        if digits.len() > 1 && digits.starts_with('0') {
-            continue;
-        }
-        if digits.parse::<usize>().ok() != Some(rel) {
-            continue;
-        }
-        let digits_end = digits_start + digit_len;
-        let tail = &message[digits_end..];
-        if tail.starts_with(" column ") {
-            return Some(digits_start..digits_end);
-        }
-        if tail.is_empty() && bare_match.is_none() {
-            bare_match = Some(digits_start..digits_end);
-        }
-    }
-    bare_match
 }
 
 /// Gives a failure the parse returns its file, its prompt name, and its

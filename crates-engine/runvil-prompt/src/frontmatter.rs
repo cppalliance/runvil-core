@@ -404,7 +404,7 @@ impl Frontmatter {
 /// A prompt file split at its frontmatter by [`split_frontmatter`].
 #[derive(Debug)]
 pub(crate) struct SplitSource<'a> {
-    /// The YAML text between the two `---` delimiters.
+    /// The opening newline and YAML text, so line numbers match the file.
     pub(crate) yaml: Cow<'a, str>,
     /// The markdown body after the closing `---` line.
     pub(crate) body: Arc<str>,
@@ -497,11 +497,14 @@ pub(crate) fn split_frontmatter(input: &str) -> Result<SplitSource<'_>> {
         .collect();
     let raw_body = &normalized[end..];
     let body: Arc<str> = Arc::from(raw_body.strip_suffix('\n').unwrap_or(raw_body));
+    // A closing delimiter means the opening line ended in LF. Keep that
+    // newline so both problem and context marks use file coordinates.
+    let parser_start = yaml_start - 1;
     let yaml = match normalized {
-        Cow::Borrowed(s) => Cow::Borrowed(&s[yaml_start..yaml_end]),
+        Cow::Borrowed(s) => Cow::Borrowed(&s[parser_start..yaml_end]),
         Cow::Owned(mut s) => {
             s.truncate(yaml_end);
-            s.drain(..yaml_start);
+            s.drain(..parser_start);
             Cow::Owned(s)
         }
     };

@@ -57,6 +57,32 @@ fn a_yaml_failure_is_frontmatter_invalid_at_its_line_and_column() {
 }
 
 #[test]
+fn yaml_problem_and_context_both_use_file_lines() {
+    for (src, line, column) in [
+        ("---\nuses: [a, b}\n---\n", 2, 12),
+        ("\u{feff}---  \r\nuses: [abc\r\n\r\n---\r\n", 4, 1),
+    ] {
+        let error = failure_of(src);
+        assert_eq!(location(&error), Some((FILE, line, column, line, column)));
+        let marks = format!(
+            "at line {line} column {column}, while parsing a flow sequence at line 2 column 7"
+        );
+        assert!(error.message.ends_with(&marks), "{}", error.message);
+    }
+}
+
+#[test]
+fn yaml_locations_inside_an_unknown_key_are_author_text() {
+    let error = failure_of("---\nbad at line 1 column 9: x\n---\n");
+    assert_eq!(location(&error), Some((FILE, 2, 1, 2, 1)));
+    assert!(
+        error.message.contains("`bad at line 1 column 9`"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
 fn a_failure_with_no_line_names_only_the_file_in_its_prose() {
     // A flow mapping declares `uses` on no line of its own, so the refusal
     // has no line to point at.

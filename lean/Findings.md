@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — YAML diagnostics rewrote the wrong location
+
+[Decode errors](../crates-engine/runvil-prompt/src/error.rs) rewrote one apparent line number. A flow sequence on line 2 reported the problem on line 1, and a key named `bad at line 1 column 9` was renamed in the message. Both regressions failed before the fix. [YamlInput](Runvil/crates-engine/runvil-prompt/src/error/YamlInput.lean) checks file alignment by retaining the opening LF. Errors at the first YAML character can now include an explicit line 2, column 1.
+
 ## Fixed — virtual directory probes copied every child name
 
 [RoutingAccess](../crates-engine/runvil-vfs/src/router.rs) built a set and vector of owned names for existence and metadata checks. Listings also copied duplicate and already visible names. [MountChildren](Runvil/crates-engine/runvil-vfs/src/router/MountChildren.lean) checks the borrowed scan and exact additions. In a Windows Rust probe using the methods with a missing backend and 8,192 mounts under one shared child, allocation requests fell from 8,194 to zero for stat and 8,195 to three for list. The probe used stand-in paths and entries.
