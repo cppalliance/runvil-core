@@ -243,6 +243,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.handle.PlainLines
 import Runvil.«crates-engine».«runvil-vfs».src.stat.Metadata
 import Runvil.«crates-engine».«runvil-lua».src.coro.Failure
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.EffectSources
+import Runvil.«crates-engine».«runvil-lua».src.require.Load
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -251,6 +252,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``LibraryLoad.refused, ``LibraryLoad.schedule, ``LibraryLoad.balanced,
+      ``LibraryLoad.active,
       ``EffectSources.closed, ``EffectSources.ordinary, ``EffectSources.writer_bound,
       ``EffectSources.ceiling, ``EffectSources.allocate, ``EffectSources.next_ids,
       ``EffectSources.poll_count,

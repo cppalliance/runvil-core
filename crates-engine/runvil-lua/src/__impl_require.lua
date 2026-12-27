@@ -4,7 +4,7 @@
 -- captures, never globals: `resolve(path)` asks the caller's resolver for
 -- the library a path from the top of the prompt names, and returns the
 -- library's identity and its path as the Engine prints it;
--- `begin_load(identity)` loads the library on a cache miss, reports the
+-- `begin_load(identity, entry)` loads the library on a cache miss, reports the
 -- load's start, loads the library's blocks, marks the library as the one
 -- loading, which makes `jump` refuse, and returns the blocks, their prose
 -- templates, and the prompt lines the templates start on, in order;
@@ -103,13 +103,12 @@ local function require(path)
   if saved == LOADING then raise(cycle(identity, library_path)) end
   if saved ~= nil then return saved end
   local entry <close> = setmetatable(
-    { identity = identity, path = library_path, finished = false },
+    { identity = identity, path = library_path, begun = false, finished = false },
     closing
   )
   cache[identity] = LOADING
   loading[#loading + 1] = entry
-  local blocks, templates, lines = begin_load(identity)
-  entry.begun = true
+  local blocks, templates, lines = begin_load(identity, entry)
   local value = run(blocks, templates, lines)
   cache[identity] = value
   entry.finished = true

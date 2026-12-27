@@ -104,6 +104,29 @@ pub(crate) fn build_env(lua: &Lua, key: &LibraryKey) -> mlua::Result<Table> {
     Ok(env)
 }
 
+/// Materialize all three return tables before the loader commits a depth
+/// change. Returning Rust vectors would defer fallible conversion until
+/// after the callback returned, outside its failure handling.
+fn prepare(lua: &Lua, library: &mut Library) -> mlua::Result<(Table, Table, Table)> {
+    let env = build_env(lua, &library.key)
+        .map_err(error::make_lua_error)
+        .map_err(mlua::Error::external)?;
+    let len = library.blocks.len();
+    let blocks = lua.create_table_with_capacity(len, 0)?;
+    let templates = lua.create_table_with_capacity(len, 0)?;
+    let lines = lua.create_table_with_capacity(len, 0)?;
+    for (index, block) in library.blocks.iter_mut().enumerate() {
+        let function = block
+            .program
+            .load_in(lua, env.clone())
+            .map_err(mlua::Error::external)?;
+        blocks.raw_set(index + 1, function)?;
+        templates.raw_set(index + 1, std::mem::take(&mut block.prose))?;
+        lines.raw_set(index + 1, block.line.map(NonZeroU32::get))?;
+    }
+    Ok((blocks, templates, lines))
+}
+
 /// Installs `require` as a global over `resolver` and `loader`, rendering each
 /// library block's `prose` template through `render` with the prompt line it
 /// starts on, reporting each first load through a clone of `emitter` under
@@ -148,47 +171,33 @@ where
     let begin_emitter = emitter.clone();
     let begin_section = section.to_owned();
     let begin_load = lua
-        .create_function(move |lua, identity: String| {
+        .create_function(move |lua, (identity, entry): (String, Table)| {
             let key = LibraryKey::new(identity);
-            let library = loader(&key).map_err(mlua::Error::external)?;
+            let mut library = loader(&key).map_err(mlua::Error::external)?;
             begin_emitter.library_load(&begin_section, &library.path, LibraryLoad::Started);
-            let blocks = build_env(lua, &library.key)
-                .map_err(error::make_lua_error)
-                .and_then(|env| {
-                    library
-                        .blocks
-                        .iter()
-                        .map(|block| block.program.load_in(lua, env.clone()))
-                        .collect::<Result<Vec<Function>>>()
-                });
-            let blocks = match blocks {
-                Ok(blocks) => blocks,
-                Err(error) => {
-                    begin_emitter.library_load(&begin_section, &library.path, LibraryLoad::Failed);
-                    return Err(mlua::Error::external(error));
-                }
-            };
-            let mut programs = lock(&begin_programs, "loaded library programs")?;
-            let mut templates = Vec::with_capacity(library.blocks.len());
-            let mut lines = Vec::with_capacity(library.blocks.len());
-            for block in library.blocks {
-                templates.push(block.prose);
-                lines.push(block.line.map(NonZeroU32::get));
-                if !programs.contains(&block.program) {
-                    programs.push(block.program);
-                }
-            }
-            drop(programs);
-            let mut loading = match lock(&begin_loading, "library-load state") {
-                Ok(loading) => loading,
+            let ready = prepare(lua, &mut library).and_then(|tables| {
+                let programs = lock(&begin_programs, "loaded library programs")?;
+                let loading = lock(&begin_loading, "library-load state")?;
+                // The entry is already guarded. Arm it before returning
+                // to Lua, including for a hook firing at the next line.
+                entry.raw_set("begun", true)?;
+                Ok((tables, programs, loading))
+            });
+            let (tables, mut programs, mut loading) = match ready {
+                Ok(ready) => ready,
                 Err(error) => {
                     begin_emitter.library_load(&begin_section, &library.path, LibraryLoad::Failed);
                     return Err(error);
                 }
             };
+            for block in library.blocks {
+                if !programs.contains(&block.program) {
+                    programs.push(block.program);
+                }
+            }
             loading.push(library.path);
             begin_depth.fetch_add(1, Ordering::Relaxed);
-            Ok((blocks, templates, lines))
+            Ok(tables)
         })
         .map_err(error::make_lua_error)?;
 

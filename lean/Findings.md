@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — failed Lua library transfer stranded an active load
+
+The [loader](../crates-engine/runvil-lua/src/require.rs) incremented depth before mlua converted the returned vectors. A memory error could skip the Lua guard, leave a started load without an outcome and block later jumps. The [regression](../crates-engine/runvil-lua/src/tests/require/reports.rs) exposed an unmatched start with 34,816 bytes of headroom. Rust now builds the three Lua tables directly and arms the [guard](../crates-engine/runvil-lua/src/__impl_require.lua) before returning. [Lean](Runvil/crates-engine/runvil-lua/src/require/Load.lean) checks the activation boundary and restoration under successful Lua cleanup. Retry and a later jump pass.
+
 ## Fixed — a bounded read of every line duplicated the file
 
 [Line selection](../crates-engine/runvil-vfs/src/handle.rs) copied a trimmed slice even when it owned the entire selected file. A bounded plain read spanning the file now truncates in place. A partial read still owns only the excerpt. The [regression](../crates-engine/runvil-vfs/src/handle/tests/perform.rs) checks buffer identity and CRLF. [Lean](Runvil/crates-engine/runvil-vfs/src/handle/PlainLines.lean) checks the selected text and explicit payload copies given valid range boundaries.

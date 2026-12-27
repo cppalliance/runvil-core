@@ -11,6 +11,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [require.rs](../crates-engine/runvil-lua/src/require.rs) | Builds the library tables before publishing an active load and arms the Lua guard before returning. |
+| [__impl_require.lua](../crates-engine/runvil-lua/src/__impl_require.lua) | Caches completed loads by identity, handles cycles and removes incomplete entries through a close guard. |
+| [reports.rs](../crates-engine/runvil-lua/src/tests/require/reports.rs) | Forces memory failures while preparing libraries and checks balanced reports, retry and a later jump. |
 | [stat.rs](../crates-engine/runvil-vfs/src/stat.rs) | Represents file metadata and optional listing descriptions. |
 | [coro.rs](../crates-engine/runvil-lua/src/coro.rs) | Installs Lua coroutine helpers and transfers stashed failure identities and tracebacks to Rust. |
 | [perform.rs](../crates-engine/runvil-vfs/src/handle/tests/perform.rs) | Checks full-file buffer identity, Unicode, CRLF, short excerpt retention and the distinction between bounded and unbounded reads. |
@@ -463,6 +466,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Load.lean](Runvil/crates-engine/runvil-lua/src/require/Load.lean) | **Projection.** For each resolved cache miss, all three tables and every function, template and line transfer precede the depth increment. Refusal preserves the caller’s active stack. Closing a begun entry restores its enclosing depth, retains only success and reports one outcome. |
+| [extract_require_load.py](Runvil/crates-engine/runvil-lua/src/require/extract_require_load.py) | **Adapter.** Checks the Rust callbacks, per-transfer error branches and commit order via Charon. The Lua close protocol is source checked. Requires representable depth, working close and end lock, ordinary VM behavior and no panics. Events count emission attempts. |
 | [Failure.lean](Runvil/crates-engine/runvil-lua/src/coro/Failure.lean) | **Projection.** Signaled failures are consumed once and only matching table identities recover their retained error. Cancellation and quota failures win. Substituting an author traceback preserves its intended frames. |
 | [extract_coro_failure.py](Runvil/crates-engine/runvil-lua/src/coro/extract_coro_failure.py) | **Adapter.** Checks stash reads and clears, pointer equality, error precedence and frame choices. Assumes successful registry writes, mlua identity, string splitting, lookup and mapping. No rollback after a failed registry operation. |
 | [Rendering.lean](Runvil/crates-engine/runvil-lua/src/error/Rendering.lean) | **Projection.** Windows and Unix pointer text obey separate width and alphabet rules. Matching suffixes are omitted. The unchanged scan allocates no output. Replacements reserve one buffer sized for the complete UTF-8 output, including the runtime label. |
