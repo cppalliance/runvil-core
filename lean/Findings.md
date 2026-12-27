@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — discarded set of child lists on successful Markdown lookups
+
+[Section selection](../crates-engine/runvil-lua/src/markdown.rs) built a hash set of child pointers even after the last step. [The loop proof](Runvil/crates-engine/runvil-lua/src/markdown/Sections.lean) now requires exactly one fewer set than successful path steps, and checks which pointers reach the next step.
+
 ## Fixed — staging exposed the destination before rename
 
 [The real backend](../crates-engine/runvil-vfs/src/real.rs) could open the requested destination itself for staging if its missing leaf matched the next temporary name. A regression observed the file before rename. [Staging](Runvil/crates-engine/runvil-vfs/src/real/Staging.lean) now checks a different leading dot count for every suffix. Unusual filesystem aliases and concurrent replacement remain outside this proof.

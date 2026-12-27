@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
+| [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
 | [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks temporary file creation leaves the target absent even for a predicted process and counter name. |
 | [stdlib.rs](../crates-engine/runvil-lua/src/stdlib.rs) | Loads stock Lua definitions before caching replacements. Only replacement chunks strip debug information. |
 | [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
@@ -424,6 +426,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Sections.lean](Runvil/crates-engine/runvil-lua/src/markdown/Sections.lean) | **Projection.** Safe indexing in either direction, first missing step and exactly one child set per intermediate step on success. No final set. |
+| [extract_sections.py](Runvil/crates-engine/runvil-lua/src/markdown/extract_sections.py) | **Adapter.** Checks the Charon section loop. Assumes a parsed path and a stateful search with stable table identities. Measures set constructions, excluding allocator details. |
 | [CompilePolicy.lean](Runvil/crates-engine/runvil-lua/src/program/CompilePolicy.lean) | **Projection.** Prompt publication requires initialization and both parses. Counts explicit source copies by failure stage and checks strip flags and library prerequisites. |
 | [extract_compile_policy.py](Runvil/crates-engine/runvil-lua/src/program/extract_compile_policy.py) | **Adapter.** Checks calls, branches, format strings and dump options. VM results are inputs. Excludes generated wrapper text and VM allocations. |
 | [MarkerName.lean](Runvil/crates-engine/runvil-lua/src/program/MarkerName.lean) | **Projection.** Generated wrapper identifiers cannot occur in the original byte stream. Their length is bounded by the larger of 16 and source length plus one. |

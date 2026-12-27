@@ -197,6 +197,7 @@ import Runvil.«crates-engine».«runvil-lua».src.tools.Stats
 import Runvil.«crates-engine».«runvil-lua».src.program.MarkerName
 import Runvil.«crates-engine».«runvil-lua».src.program.CompilePolicy
 import Runvil.«crates-engine».«runvil-vfs».src.real.Staging
+import Runvil.«crates-engine».«runvil-lua».src.markdown.Sections
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -205,6 +206,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Markdown.Sections.start_sets, ``Markdown.Sections.terminal,
+      ``Markdown.Sections.forward, ``Markdown.Sections.miss,
+      ``Markdown.Sections.safe_index, ``Markdown.Sections.indexed,
+      ``Markdown.Sections.eligible,
       ``Staging.distinct, ``Staging.disjoint, ``Staging.exclusive, ``Staging.stop,
       ``CompilePolicy.refused_body, ``CompilePolicy.publish_iff,
       ``CompilePolicy.source_work, ``CompilePolicy.embedded_debug,

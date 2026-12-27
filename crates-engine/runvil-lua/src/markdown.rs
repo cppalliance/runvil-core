@@ -323,8 +323,8 @@ fn sections(
     path: &Path,
 ) -> mlua::Result<std::result::Result<Vec<Match>, usize>> {
     let mut starts: Option<HashSet<*const c_void>> = None;
-    let mut kept = Vec::new();
-    for (number, step) in path.steps().iter().enumerate() {
+    let steps = path.steps();
+    for (number, step) in steps.iter().enumerate() {
         let mut search = Search {
             step,
             starts: starts.as_ref(),
@@ -332,7 +332,7 @@ fn sections(
             kept: Vec::new(),
         };
         search_list(walk, root, false, true, &mut search)?;
-        kept = search.kept;
+        let mut kept = search.kept;
         if let Some(n) = step.index {
             kept = position(kept.len(), n)
                 .map(|at| kept.swap_remove(at))
@@ -342,9 +342,17 @@ fn sections(
         if kept.is_empty() {
             return Ok(Err(number + 1));
         }
-        starts = Some(kept.iter().filter_map(|section| section.list).collect());
+        if number + 1 == steps.len() {
+            return Ok(Ok(kept));
+        }
+        // Only another step needs the list pointers. Drop the table handles now.
+        starts = Some(
+            kept.into_iter()
+                .filter_map(|section| section.list)
+                .collect(),
+        );
     }
-    Ok(Ok(kept))
+    Ok(Ok(Vec::new()))
 }
 
 /// Applies one step to the list `list` and everything under it.

@@ -6,7 +6,7 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 | --- | --- | --- |
 | Engine and runtime | Effect history, admission, startup, conditional FIFO and drain bounds, delivery, settlement, cancellation debt, store, schema traversal, paths and type lists | Admission delay, VM and run termination, leaf checks |
 | Engine types | Stamp exhaustion, cancellation, paths, catalog, shared preludes, events and wire fields, seed, decisions and names | Event decoding and metrics payloads |
-| Prompt and Markdown | Arguments, schema, enum costs, source partition, tree assembly, line bounds, Unicode columns, error context, titles, event-to-render round trips and level shifts | Section resolution |
+| Prompt and Markdown | Arguments, schema, enum costs, source partition, tree assembly, line bounds, Unicode columns, error context, titles, event-to-render round trips, path steps and level shifts | Tree search and section resolution |
 | Lua and Plugin | VM setup, wrapper freshness, source lines, replay, coroutines, live counter views, budgets, yield routing, calls, batches, store requests, JSON input, lists, lines and registration | Payload conversion and remaining copy costs |
 | VFS | Permissions, conflicts, mounts, ranges, glob matching, view sharing, pruning, glob retention, host joins, containment, real range reads, staging and cleanup | Backend mutations |
 

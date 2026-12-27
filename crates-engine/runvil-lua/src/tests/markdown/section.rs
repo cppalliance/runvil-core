@@ -93,6 +93,24 @@ fn a_step_index_picks_among_sections_that_share_a_title() {
 }
 
 #[test]
+fn only_intermediate_matches_need_child_lists() {
+    let vm = markdown_vm();
+    vm.exec(
+        r#"
+        leaf = {kind = "section", title = "Entry"}
+        other = {kind = "section", title = "Entry", blocks = {leaf}}
+        root = {leaf, other}
+        "#,
+    );
+    vm.assert_values(&[
+        ("markdown.section(root, '/Entry[1]') == leaf", "true"),
+        ("markdown.section(root, '/Entry[-1]') == other", "true"),
+        ("markdown.section(root, '/Entry/Entry') == leaf", "true"),
+        ("markdown.section_or(root, '/Entry[1]/Entry')", "nil"),
+    ]);
+}
+
+#[test]
 fn each_step_is_applied_to_the_whole_tree_in_file_order() {
     let vm = markdown_vm();
     vm.assert_values(&[
