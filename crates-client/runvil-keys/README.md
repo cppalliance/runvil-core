@@ -62,6 +62,10 @@ Use `store.mcp_servers()` for masked status rows and `store.add_mcp_server(name,
 
 Server definitions live in `config` without secret values. Header and environment values live under separate `mcp:<sha256>` accounts bound to the resolved destination (expanded URL preserving trailing slashes, or canonical executable, expanded arguments, and canonical working directory). Changing an environment variable or `PATH` resolution invalidates the binding and withholds retained secrets until fresh values are entered.
 
+For either transport, include `limits` in `McpServerInput` to replace the server's execution overrides, for example `{"limits":{"callTimeout":60,"maxConcurrentCalls":2,"queueCapacity":4}}`. Omit `limits` to keep the current overrides on update, or send `{"limits":{}}` to restore the Plugin defaults. Status shows configured overrides in `spec.limits`. `ResolvedMcpServer::to_json()` places them beside the transport fields for the Plugin. Changing limits preserves the destination binding.
+
+Each override is a whole number. `startupTimeout` and `callTimeout` accept 1 to 86,400 seconds, `maxConcurrentCalls` accepts 1 to 65,535 calls, and `maxResultBytes` accepts 1 to 16,777,216 bytes. `queueCapacity` accepts 0 to 65,535 waiting calls and requires `maxConcurrentCalls`.
+
 Disabled servers are skipped by `resolve_mcp_servers()` before reading their secret accounts. Call `resolve_mcp_http_draft` to validate an unsaved HTTP probe target while enforcing the same destination check.
 
 ## Hugging Face Hub

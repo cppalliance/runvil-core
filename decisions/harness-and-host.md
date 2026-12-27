@@ -44,6 +44,8 @@ Hugging Face Hub supplies downloadable assets. The Host receives the Hub root an
 
 Outbound MCP server definitions follow the same separation between recoverable settings and protected credentials. Each server keeps its enabled state, transport template, and header or environment variable names in the shared settings record, while its values live in an independent account bound to the resolved destination. Changing an environment variable or executable resolution withholds retained values until the user re-enters them for the new destination. Disabled servers are skipped before reading their secret accounts, and the settings store reports its compressed byte count against the native keyring threshold before encrypted vault fallback.
 
+The Host can set startup and call timeouts, simultaneous calls, waiting slots and result size per MCP server. These settings govern execution, so changing them preserves the approved destination. The Host submits and reads them together under `limits`. An edit that omits `limits` keeps the saved choices, so clients that only edit the transport preserve them. An empty object restores the Plugin defaults. The resolved entry passes each override alongside the HTTP or stdio fields to the Plugin.
+
 ### A Host can pass a configured client directly to the Harness
 
 `harness-client` re-exports `Broker`, `BrokerConfig`, `BrokerPool`, `Client`, `InferCall`, `InferInput`, `Model` and `ModelChoice` from `runvil-client` and adds `TokioTimer` and the Plugin resource helpers. For direct inference, configure the endpoints, model and roles once with `Broker::builder()`. Pass `Arc::new(broker)` to each setup by cloning the `Arc`. A Host can also use `Model` for one model.

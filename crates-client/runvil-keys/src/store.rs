@@ -17,9 +17,9 @@ use crate::endpoints::{StoredConfig, build_custom_endpoint, parse_base_url, pars
 use crate::mcp::{
     ConfigUsage, MCP_SECRET_PREFIX, McpEnv, McpKeyValue, McpServerInput, McpServerSpec,
     McpServerStatus, McpTarget, McpTargetInput, ResolvedDest, ResolvedMcpHttp, ResolvedMcpServer,
-    ResolvedMcpTarget, SavedMcpSecrets, SavedMcpServer, decode_mcp_secrets, encode_mcp_secrets,
-    ensure_server_capacity, expand_secret_map, mcp_secret_account, parse_mcp_url, resolve_target,
-    validate_header_rows, validate_mcp_name, validate_target_input,
+    ResolvedMcpTarget, SavedMcpSecrets, SavedMcpServer, checked_limits, decode_mcp_secrets,
+    encode_mcp_secrets, ensure_server_capacity, expand_secret_map, mcp_secret_account,
+    parse_mcp_url, resolve_target, validate_header_rows, validate_mcp_name, validate_target_input,
 };
 use crate::vault::Vault;
 use crate::{keyring, validate_http_base};
@@ -1063,6 +1063,7 @@ impl KeyStore {
         };
         Ok(ResolvedMcpServer {
             name: name.to_owned(),
+            limits: spec.limits,
             target,
             source: eff_source,
             warnings,
@@ -1077,14 +1078,14 @@ impl KeyStore {
         env: &McpEnv<'_>,
     ) -> Result<SavedMcpServer, Error> {
         let mut cfg = self.load_config()?;
-        let existing_enabled = match cfg.mcp_servers.get(name) {
+        let (existing_enabled, existing_limits) = match cfg.mcp_servers.get(name) {
             Some(_) if is_create => {
                 return Err(Error::setup(
                     "duplicate_mcp_server",
                     "MCP server already exists; choose another name or edit the existing server",
                 ));
             }
-            Some(spec) => spec.enabled,
+            Some(spec) => (spec.enabled, spec.limits),
             None if !is_create => {
                 return Err(Error::setup(
                     "unknown_mcp_server",
@@ -1093,9 +1094,10 @@ impl KeyStore {
             }
             None => {
                 ensure_server_capacity(cfg.mcp_servers.len())?;
-                true
+                (true, None)
             }
         };
+        let limits = checked_limits(input.limits.or(existing_limits))?;
         let (target, edited_map) = validate_target_input(&input.target)?;
         let has_new_secrets = edited_map.values().any(Option::is_some);
         let next_dest = resolve_target(&target, env);
@@ -1136,6 +1138,7 @@ impl KeyStore {
         )?;
         let next_spec = McpServerSpec {
             enabled: input.enabled.unwrap_or(existing_enabled),
+            limits,
             target,
         };
         cfg.mcp_servers.insert(name.to_owned(), next_spec.clone());

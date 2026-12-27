@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use runvil_types::{Error, SecretString};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value, json};
 use url::{Host, Url};
 
@@ -75,12 +75,106 @@ pub enum McpTarget {
     },
 }
 
+/// Per-server execution overrides. Omitted fields use the MCP Plugin's defaults.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpServerLimits {
+    /// Startup deadline in whole seconds (1 to 86,400).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_timeout: Option<u64>,
+    /// Deadline per dispatched call in whole seconds (1 to 86,400).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_timeout: Option<u64>,
+    /// Maximum simultaneous calls (1 to 65,535).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_calls: Option<u64>,
+    /// Waiting slots (0 to 65,535). Requires `max_concurrent_calls`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_capacity: Option<u64>,
+    /// Maximum UTF-8 result size in bytes (1 to 16,777,216).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_result_bytes: Option<u64>,
+}
+
+// Serde treats null as an absent Option and can quote bad values in errors.
+// The Plugin accepts only whole numbers for keys that are present.
+fn input_limits<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<McpServerLimits>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    if !value
+        .as_object()
+        .is_some_and(|fields| fields.values().all(Value::is_u64))
+    {
+        return Err(D::Error::custom(
+            "MCP limits must be an object of unsigned integers",
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|_| D::Error::custom("unknown MCP limit"))
+}
+
+fn saved_limits<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<McpServerLimits>, D::Error> {
+    checked_limits(input_limits(deserializer)?).map_err(D::Error::custom)
+}
+
+#[expect(
+    clippy::ref_option,
+    reason = "Serde passes the entire field by reference"
+)]
+fn omit_limits(limits: &Option<McpServerLimits>) -> bool {
+    limits.is_none_or(|limits| limits == McpServerLimits::default())
+}
+
+pub(crate) fn checked_limits(
+    limits: Option<McpServerLimits>,
+) -> Result<Option<McpServerLimits>, Error> {
+    let Some(limits) = limits else {
+        return Ok(None);
+    };
+    let invalid = |message| Error::setup("invalid_mcp_limits", message);
+    let valid = |value: Option<u64>, max| value.is_none_or(|n| (1..=max).contains(&n));
+    if !valid(limits.startup_timeout, 86_400) {
+        return Err(invalid("startupTimeout must be 1 to 86400 whole seconds"));
+    }
+    if !valid(limits.call_timeout, 86_400) {
+        return Err(invalid("callTimeout must be 1 to 86400 whole seconds"));
+    }
+    if !valid(limits.max_concurrent_calls, 65_535) {
+        return Err(invalid(
+            "maxConcurrentCalls must be an integer from 1 to 65535",
+        ));
+    }
+    if let Some(queued) = limits.queue_capacity {
+        if limits.max_concurrent_calls.is_none() {
+            return Err(invalid("queueCapacity requires maxConcurrentCalls"));
+        }
+        if queued > 65_535 {
+            return Err(invalid("queueCapacity must be an integer from 0 to 65535"));
+        }
+    }
+    if !valid(limits.max_result_bytes, 16_777_216) {
+        return Err(invalid("maxResultBytes must be 1 to 16777216 bytes"));
+    }
+    Ok((limits != McpServerLimits::default()).then_some(limits))
+}
+
 /// Saved non-secret MCP server configuration stored inside the `config` account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerSpec {
     /// Whether Host startup connects to this server.
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Execution overrides, independent of the approved destination.
+    #[serde(
+        default,
+        deserialize_with = "saved_limits",
+        skip_serializing_if = "omit_limits"
+    )]
+    pub limits: Option<McpServerLimits>,
     /// Transport and destination template for this server.
     #[serde(flatten)]
     pub target: McpTarget,
@@ -138,6 +232,9 @@ pub struct McpServerInput {
     /// Initial or replacement enabled state (`None` defaults to `true` on create and keeps current on update).
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Replace all execution overrides. Omit to keep them on update, or pass `{}` to clear.
+    #[serde(default, deserialize_with = "input_limits")]
+    pub limits: Option<McpServerLimits>,
     /// Transport details and optional secret edits.
     #[serde(flatten)]
     pub target: McpTargetInput,
@@ -254,6 +351,8 @@ impl fmt::Debug for ResolvedMcpTarget {
 pub struct ResolvedMcpServer {
     /// Exact namespace name.
     pub name: String,
+    /// Execution overrides for the MCP Plugin.
+    pub limits: Option<McpServerLimits>,
     /// Already-expanded target and approved credentials.
     pub target: ResolvedMcpTarget,
     /// Storage backend that supplied the secrets, or `Unset` when none were used.
@@ -266,6 +365,7 @@ impl fmt::Debug for ResolvedMcpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResolvedMcpServer")
             .field("name", &self.name)
+            .field("limits", &self.limits)
             .field("target", &self.target)
             .field("source", &self.source)
             .field("warning_count", &self.warnings.len())
@@ -277,9 +377,12 @@ impl ResolvedMcpServer {
     /// Converts this resolved entry into the trusted `mcpResolvedServers` JSON object.
     #[must_use]
     pub fn to_json(&self) -> Value {
+        let mut obj = match json!(self.limits) {
+            Value::Object(fields) => fields,
+            _ => Map::new(),
+        };
         match &self.target {
             ResolvedMcpTarget::Remote { url, headers } => {
-                let mut obj = Map::new();
                 obj.insert("url".to_owned(), Value::String(url.clone()));
                 if !headers.is_empty() {
                     let hdrs = headers
@@ -288,7 +391,6 @@ impl ResolvedMcpServer {
                         .collect();
                     obj.insert("headers".to_owned(), Value::Object(hdrs));
                 }
-                Value::Object(obj)
             }
             ResolvedMcpTarget::Local {
                 command,
@@ -296,7 +398,6 @@ impl ResolvedMcpServer {
                 cwd,
                 env,
             } => {
-                let mut obj = Map::new();
                 obj.insert(
                     "command".to_owned(),
                     Value::String(command.to_string_lossy().into_owned()),
@@ -318,9 +419,9 @@ impl ResolvedMcpServer {
                         .collect();
                     obj.insert("env".to_owned(), Value::Object(vars));
                 }
-                Value::Object(obj)
             }
         }
+        Value::Object(obj)
     }
 
     /// Returns every effective credential value for registration with a redactor.

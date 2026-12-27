@@ -10,6 +10,7 @@ use runvil_keys::{
 };
 use runvil_providers::{ALL_PROVIDERS, Dialect, Endpoint};
 use runvil_types::{Error, ErrorFact, ModelRole, SecretString};
+use serde_json::json;
 
 fn endpoint<'a>(settings: &'a ResolvedSecrets, id: &str) -> &'a Endpoint {
     settings
@@ -1329,6 +1330,145 @@ fn model_sources_preserve_explicit_loopback_and_isolate_errors() -> Result<(), E
 }
 
 #[test]
+fn mcp_limits_survive_vault_reopen_and_older_clients_until_cleared() -> Result<(), Error> {
+    use runvil_keys::{McpEnv, McpServerInput};
+
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("mcp_limits-{}-0", std::process::id()))
+        .rand_bytes(0)
+        .tempdir()
+        .unwrap();
+    let open = || KeyStore::open_vault_only(dir.path().to_owned());
+    let env = McpEnv::empty();
+    let store = open();
+    store.set_role(ModelRole::Fast, Some("gemini/example"))?;
+    let mut draft = json!({
+        "transport": "remote", "url": "https://example.test/mcp/",
+        "headers": [{"key":"Authorization","value":"Bearer private-test-token"}]
+    });
+    let parse = |draft: &serde_json::Value| {
+        serde_json::from_value::<McpServerInput>(draft.clone()).unwrap()
+    };
+    let initial = store.add_mcp_server_with("api", &parse(&draft), &env)?;
+    assert!(json!(initial.status.spec).get("limits").is_none());
+    let mut explicit_empty = initial.status.spec;
+    explicit_empty.limits = Some(runvil_keys::McpServerLimits::default());
+    assert!(json!(explicit_empty).get("limits").is_none());
+
+    draft["headers"][0]["value"] = serde_json::Value::Null;
+    let old_client = parse(&draft);
+    let limits = json!({
+        "startupTimeout": 1, "callTimeout": 86_400, "maxConcurrentCalls": 65_535,
+        "queueCapacity": 0, "maxResultBytes": 16_777_216
+    });
+    draft["limits"] = limits.clone();
+    let saved = store.mcp_server("api")?.update_with(&parse(&draft), &env)?;
+    assert_eq!(saved.secrets_storage, None);
+    assert!(!saved.status.saved_for_other_target);
+    assert_eq!(json!(saved.status)["spec"]["limits"], limits);
+    drop(store);
+
+    let reopened = open();
+    let server = reopened.mcp_server("api")?;
+    let status = server.status_with(&env)?;
+    assert_eq!(status.spec, saved.status.spec);
+    assert!(!json!(status).to_string().contains("private-test-token"));
+    let resolved = reopened.resolve_mcp_servers_with(&env)?.pop().unwrap();
+    assert!(!format!("{status:?} {resolved:?}").contains("private-test-token"));
+    assert_eq!(resolved.limits, status.spec.limits);
+    assert_eq!(resolved.secret_values().len(), 1);
+    let mut expected = limits;
+    expected["url"] = draft["url"].clone();
+    expected["headers"] = json!({"Authorization":"Bearer private-test-token"});
+    assert_eq!(resolved.to_json(), expected);
+
+    server.set_enabled(false)?;
+    let retained = server.update_with(&old_client, &env)?;
+    assert!(!retained.status.spec.enabled);
+    assert_eq!(retained.status.spec.limits, status.spec.limits);
+    server.set_enabled(true)?;
+    draft["limits"] = json!({"callTimeout": 1});
+    let replaced = server.update_with(&parse(&draft), &env)?;
+    assert_eq!(json!(replaced.status.spec)["limits"], draft["limits"]);
+    draft["limits"] = json!({});
+    server.update_with(&parse(&draft), &env)?;
+    let cleared = open().mcp_server("api")?;
+    assert!(
+        json!(cleared.status_with(&env)?.spec)
+            .get("limits")
+            .is_none()
+    );
+    assert_eq!(
+        cleared.resolve_with(&env)?.unwrap().to_json(),
+        json!({
+            "url": "https://example.test/mcp/", "headers": {"Authorization":"Bearer private-test-token"}
+        })
+    );
+    assert_eq!(
+        reopened.role(ModelRole::Fast)?.as_deref(),
+        Some("gemini/example")
+    );
+    Ok(())
+}
+
+#[test]
+fn mcp_limits_reject_bad_shapes_and_ranges_before_writes_and_on_load() -> Result<(), Error> {
+    use runvil_keys::{McpEnv, McpServerInput, McpServerSpec};
+
+    let backend = Arc::new(TestBackend::default());
+    let store = KeyStore::with_backend(backend.clone());
+    let env = McpEnv::empty();
+    let mut draft = json!({
+        "transport":"remote", "url":"https://example.test/mcp",
+        "headers":[{"key":"X-Key","value":"private-test-token"}]
+    });
+    store.add_mcp_server_with("api", &serde_json::from_value(draft.clone()).unwrap(), &env)?;
+    let server = store.mcp_server("api")?;
+    let original = backend.entries().clone();
+    draft["headers"][0]["value"] = json!("private-replacement-token");
+    backend.fail_next_write.store(true, Ordering::Relaxed);
+    for limits in [
+        json!(null),
+        json!([]),
+        json!({"callTimeout":null}),
+        json!({"startupTimeout":true}),
+        json!({"maxResultBytes":"private-test-token"}),
+        json!({"maxConcurrentCalls":2.0}),
+        json!({"callTimeout":1.5}),
+        json!({"maxConcurrentCalls":1,"queueCapacity":-1}),
+        json!({"private-test-token":1}),
+        json!({"call_timeout":42}),
+    ] {
+        draft["limits"] = limits;
+        let err = serde_json::from_value::<McpServerInput>(draft.clone()).unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("private-"));
+        assert!(serde_json::from_value::<McpServerSpec>(draft.clone()).is_err());
+    }
+    for limits in [
+        json!({"startupTimeout":0}),
+        json!({"startupTimeout":86401}),
+        json!({"callTimeout":0}),
+        json!({"callTimeout":86401}),
+        json!({"maxConcurrentCalls":0}),
+        json!({"maxConcurrentCalls":65536}),
+        json!({"queueCapacity":0}),
+        json!({"maxConcurrentCalls":1,"queueCapacity":65536}),
+        json!({"maxResultBytes":0}),
+        json!({"maxResultBytes":16_777_217}),
+    ] {
+        draft["limits"] = limits;
+        let input = serde_json::from_value::<McpServerInput>(draft.clone()).unwrap();
+        let err = server.update_with(&input, &env).unwrap_err();
+        assert_eq!(err.facts[&ErrorFact::Reason], "invalid_mcp_limits");
+        assert!(!format!("{input:?} {err} {err:?}").contains("private-"));
+        assert!(serde_json::from_value::<McpServerSpec>(draft.clone()).is_err());
+    }
+    assert!(backend.fail_next_write.load(Ordering::Relaxed));
+    assert_eq!(*backend.entries(), original);
+    Ok(())
+}
+
+#[test]
 fn mcp_config_usage_tracks_compressed_blob_and_ignores_secret_edits() -> Result<(), Error> {
     use runvil_keys::{McpEnv, McpKeyValue, McpServerInput, McpTargetInput};
 
@@ -1342,6 +1482,7 @@ fn mcp_config_usage_tracks_compressed_blob_and_ignores_secret_edits() -> Result<
         "github",
         &McpServerInput {
             enabled: None,
+            limits: None,
             target: McpTargetInput::Remote {
                 url: "https://example.test/mcp/".into(),
                 headers: vec![McpKeyValue {
@@ -1363,6 +1504,7 @@ fn mcp_config_usage_tracks_compressed_blob_and_ignores_secret_edits() -> Result<
     store.mcp_server("github")?.update_with(
         &McpServerInput {
             enabled: None,
+            limits: None,
             target: McpTargetInput::Remote {
                 url: "https://example.test/mcp/".into(),
                 headers: vec![McpKeyValue {
@@ -1388,6 +1530,7 @@ fn mcp_validation_rejects_bad_names_reserved_headers_duplicates_and_redacts_valu
     let env = McpEnv::empty();
     let remote = |url: &str, headers: Vec<McpKeyValue>| McpServerInput {
         enabled: None,
+        limits: None,
         target: McpTargetInput::Remote {
             url: url.into(),
             headers,
@@ -1455,6 +1598,7 @@ fn mcp_validation_rejects_bad_names_reserved_headers_duplicates_and_redacts_valu
             "local",
             &McpServerInput {
                 enabled: None,
+                limits: None,
                 target: McpTargetInput::Local {
                     command: "tool".into(),
                     args: vec![],
@@ -1482,6 +1626,7 @@ fn mcp_destination_binding_trailing_slash_and_env_changes_protect_secrets() -> R
 
     let input = |url: &str, val: Option<&str>| McpServerInput {
         enabled: None,
+        limits: None,
         target: McpTargetInput::Remote {
             url: url.into(),
             headers: vec![McpKeyValue {
@@ -1559,6 +1704,7 @@ fn mcp_destination_binding_trailing_slash_and_env_changes_protect_secrets() -> R
         "api",
         &McpServerInput {
             enabled: Some(true),
+            limits: None,
             target: McpTargetInput::Remote {
                 url: "https://a.example.test/mcp".into(),
                 headers: vec![],
@@ -1595,6 +1741,7 @@ fn mcp_disabled_servers_skip_secret_reads_and_names_stay_distinct() -> Result<()
             name,
             &McpServerInput {
                 enabled: Some(true),
+                limits: None,
                 target: McpTargetInput::Remote {
                     url: format!("https://{name}.example.test/mcp"),
                     headers: vec![McpKeyValue {
@@ -1612,6 +1759,7 @@ fn mcp_disabled_servers_skip_secret_reads_and_names_stay_distinct() -> Result<()
                 "my-server",
                 &McpServerInput {
                     enabled: None,
+                    limits: None,
                     target: McpTargetInput::Remote {
                         url: "https://dup.test/mcp".into(),
                         headers: vec![],
@@ -1633,7 +1781,9 @@ fn mcp_disabled_servers_skip_secret_reads_and_names_stay_distinct() -> Result<()
 
 #[test]
 fn mcp_local_path_resolution_partial_failure_and_http_warning() -> Result<(), Error> {
-    use runvil_keys::{McpEnv, McpKeyValue, McpServerInput, McpTargetInput, check_mcp_target};
+    use runvil_keys::{
+        McpEnv, McpKeyValue, McpServerInput, McpServerLimits, McpTargetInput, check_mcp_target,
+    };
 
     let dir = tempfile::tempdir().unwrap();
     let exe_name = if cfg!(windows) { "tool.exe" } else { "tool" };
@@ -1699,6 +1849,13 @@ fn mcp_local_path_resolution_partial_failure_and_http_warning() -> Result<(), Er
             server_name,
             &McpServerInput {
                 enabled: Some(true),
+                limits: Some(McpServerLimits {
+                    startup_timeout: Some(86_400),
+                    call_timeout: Some(1),
+                    max_concurrent_calls: Some(1),
+                    queue_capacity: Some(65_535),
+                    max_result_bytes: Some(1),
+                }),
                 target: McpTargetInput::Local {
                     command: exe_name.into(),
                     args: vec!["--a".into()],
@@ -1712,6 +1869,17 @@ fn mcp_local_path_resolution_partial_failure_and_http_warning() -> Result<(), Er
             &env,
         )?;
         assert_eq!(healthy.status.secret_hints.len(), 1);
+        let local = s.mcp_server(server_name)?.resolve_with(&env)?.unwrap();
+        assert!(!format!("{local:?}").contains("old-tok"));
+        assert_eq!(
+            local.to_json(),
+            json!({
+                "command": exe_path.canonicalize().unwrap(), "cwd": dir.path().canonicalize().unwrap(),
+                "args": ["--a"], "env": {"TOK":"old-tok"},
+                "startupTimeout":86400, "callTimeout":1, "maxConcurrentCalls":1,
+                "queueCapacity":65535, "maxResultBytes":1
+            })
+        );
         let keys: Vec<String> = backend
             .entries()
             .keys()
@@ -1726,6 +1894,7 @@ fn mcp_local_path_resolution_partial_failure_and_http_warning() -> Result<(), Er
         .update_with(
             &McpServerInput {
                 enabled: None,
+                limits: None,
                 target: McpTargetInput::Local {
                     command: exe_name.into(),
                     args: vec!["--b".into()],

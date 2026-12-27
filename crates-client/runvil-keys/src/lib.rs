@@ -36,9 +36,9 @@ pub use crate::catalog::{
 };
 pub use crate::endpoints::{VALID_ROLES, parse_role, validate_http_base};
 pub use crate::mcp::{
-    ConfigUsage, McpEnv, McpKeyValue, McpServerInput, McpServerSpec, McpServerStatus, McpTarget,
-    McpTargetCheck, McpTargetInput, ResolvedMcpHttp, ResolvedMcpServer, ResolvedMcpTarget,
-    SavedMcpServer, check_mcp_target,
+    ConfigUsage, McpEnv, McpKeyValue, McpServerInput, McpServerLimits, McpServerSpec,
+    McpServerStatus, McpTarget, McpTargetCheck, McpTargetInput, ResolvedMcpHttp, ResolvedMcpServer,
+    ResolvedMcpTarget, SavedMcpServer, check_mcp_target,
 };
 pub use crate::store::{
     CREDENTIALS_DIR_ENV, CredentialSource, CredentialStatus, KeyBackend, KeyStore, McpServer,
