@@ -1298,7 +1298,7 @@ impl<'lua> LuaHost<'lua> {
                     keys.raw_set(listed + places.len(), k)
                         .map_err(|err| self.lua_error(err))?;
                 }
-                Err(type_name) => unplaced.refuse(&k, type_name),
+                Err(type_name) => unplaced.refuse(k, type_name),
             }
         }
         if let Err(type_name) = unplaced.into_result() {

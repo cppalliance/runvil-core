@@ -375,13 +375,14 @@ pub(crate) fn listed(table: &Table) -> mlua::Result<usize> {
 /// sorted the entries first would hold a Lua reference to each of them,
 /// and `mlua` panics when a state holds about a million. So the check reads
 /// every entry in Lua's order, hands each refusal here, and this keeps the
-/// one with the least key and drops the rest.
+/// one with the least key and drops the rest. Move that key directly from
+/// the walk so even a long byte string needs no separate sort buffer.
 ///
-/// The keys go by [`compare_places`]. Two keys without a place and of one
+/// The keys go by [`compare_keys`]. Two keys without a place and of one
 /// type tie, and the refusal met first stays, so the refusal of such a key
 /// must say nothing of the key but its type.
 pub(crate) struct FirstRefusal<E> {
-    least: Option<(Result<SortKey, &'static str>, E)>,
+    least: Option<(Value, E)>,
 }
 
 impl<E> Default for FirstRefusal<E> {
@@ -392,14 +393,13 @@ impl<E> Default for FirstRefusal<E> {
 
 impl<E> FirstRefusal<E> {
     /// Records that the check refuses the entry under `key` with `refusal`.
-    pub(crate) fn refuse(&mut self, key: &Value, refusal: E) {
-        let place = position(key);
+    pub(crate) fn refuse(&mut self, key: Value, refusal: E) {
         let earlier = self
             .least
             .as_ref()
-            .is_none_or(|(least, _)| compare_places(&place, least) == Ordering::Less);
+            .is_none_or(|(least, _)| compare_keys(&key, least) == Ordering::Less);
         if earlier {
-            self.least = Some((place, refusal));
+            self.least = Some((key, refusal));
         }
     }
 
@@ -448,7 +448,7 @@ mod tests {
 
     use mlua::{Lua, Value};
 
-    use super::{KeyError, SortKey, compare_integer_float, sort_key};
+    use super::{FirstRefusal, KeyError, SortKey, compare_integer_float, sort_key};
 
     #[test]
     fn sorting_lua_keys_is_stable_across_odd_even_and_empty_windows() {
@@ -547,6 +547,24 @@ mod tests {
             compare_integer_float(i64::MIN, -9_223_372_036_854_775_808.0),
             Ordering::Equal
         );
+    }
+
+    #[test]
+    fn first_refusal_keeps_the_original_key_and_the_first_tied_error() {
+        let lua = Lua::new();
+        let mut failures = FirstRefusal::default();
+        let large = lua.create_string(vec![0xff; 16_384]).expect("a byte key");
+        let key = lua.create_string([0x80, 0]).expect("a smaller byte key");
+        let bytes = key.as_bytes();
+        failures.refuse(Value::String(large), "later");
+        failures.refuse(Value::String(key), "first");
+        let tied = lua.create_string([0x80, 0]).expect("an equal byte key");
+        failures.refuse(Value::String(tied), "tied");
+        let Some((Value::String(held), _)) = &failures.least else {
+            panic!("the least key must be text");
+        };
+        assert_eq!(held.as_bytes().as_ptr(), bytes.as_ptr());
+        assert_eq!(failures.into_result(), Err("first"));
     }
 
     #[test]

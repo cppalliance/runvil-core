@@ -229,13 +229,11 @@ fn defined_globals(pack: &PackId, env: &Table) -> Result<BTreeSet<String>> {
             defined.insert(name.to_string());
             continue;
         }
-        refused.refuse(
-            &key,
-            match &key {
-                Value::String(_) => "a string key that is not valid UTF-8".to_owned(),
-                other => format!("a key of type {}", other.type_name()),
-            },
-        );
+        let message = match &key {
+            Value::String(_) => "a string key that is not valid UTF-8".to_owned(),
+            other => format!("a key of type {}", other.type_name()),
+        };
+        refused.refuse(key, message);
     }
     // lint-allow(flattened-error): FirstRefusal::into_result returns a String key description
     refused.into_result().map_err(|key| {

@@ -64,7 +64,7 @@ pub(crate) fn collection_members(lua: &Lua, collection: &Value) -> Result<Table>
     // Rust holds no reference to a pair past the step that reads it: the
     // pair goes to `members` as Lua's own walk meets it, and only its place
     // in the order stays here. Of the pairs to refuse, only the refusal
-    // with the least key is kept.
+    // with the least key is kept, along with that key for comparison.
     let mut places = Vec::new();
     let mut refused = FirstRefusal::default();
     for pair in table.pairs::<Value, Value>() {
@@ -89,7 +89,7 @@ pub(crate) fn collection_members(lua: &Lua, collection: &Value) -> Result<Table>
                     .raw_set(border + places.len(), entry)
                     .map_err(error::make_lua_error)?;
             }
-            Err(error) => refused.refuse(&key, error),
+            Err(error) => refused.refuse(key, error),
         }
     }
     refused.into_result()?;

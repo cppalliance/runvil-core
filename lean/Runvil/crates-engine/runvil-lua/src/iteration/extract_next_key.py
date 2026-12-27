@@ -40,14 +40,14 @@ def specialize(folder: Path) -> str:
             raise ValueError(f"review {n} validation: {ops}")
         return f
 
-    check("call", "abe9bdbfa72f69ea86caa00f730065d52a5b01543a59d772e827426644f50251",
+    check("call", "12cab92ee8dee0e9018322ce4b63316b88b60af49969c35c64cc6e6a059d1068",
           "view_data branch f64_to_i64 map_or is_nan runtime borrowed map map_err borrowed map map_err default pairs into_iter next into_result map_err branch branch unwrap_or from_residual from_residual branch is_nil borrowed compare eq as_ref is_none_or refuse from_residual from_residual")
     borrow = check("borrowed", "68014c96982cc6ec1bf3526ad208cbcc739f260542e447cc64e9dcbfab60aeaf",
           "position_with map")
     check("f64_to_i64", "09eda8eb660274487d0531dd91c986bdc6f1dc509385436901d626090ddd0a96",
           "fract contains then_some")
-    check("refuse", "ed1a7136ad6171a7c672f2d70f72d7f4a16b19d7b0cd3594d1aa2628503cfe48",
-          "position as_ref is_none_or")
+    check("refuse", "0a02527fc7193b1ad807c82ca7cf5581f67a8fc15a26b5ae86e0369e224e038b",
+          "as_ref is_none_or")
     check("compare", "c20046bfd1fcd83e79bc34d8260080cdd9dd353ed27ceac45a9fdbe28529f06a",
           "compare cmp")
     convert = check("from", "344c6efa09fd7b2a872244ced69e605eba7e286dbb94ed31cd24b08a04c4d711",

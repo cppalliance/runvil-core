@@ -49,7 +49,7 @@ def specialize(folder: Path) -> str:
         return [name(fns[c["call"]["func"]["Regular"]["kind"]["Fun"]])[-1]
                 for c in values(b, "Call")]
 
-    begin = body("iter_begin", "f1f4050e329aa39194a1be5cbb8e328e6f72fc66b4f7a3685833e5892ff1a028")
+    begin = body("iter_begin", "1dbefcea80692fc59919508113e985281b987f0aebdb855af266ff86162cca38")
     step = body("iter_next", "b8dbcdb0218ace700cc23595b6621841fb47837c5c5e5b236e606f62eb462949")
     scan = body("next_live", "eb4c04564b359f2f7c57f57d837a1f30d5507a37073044b280d3dd6afc3563b6")
     thresholds = [arg["Const"] for op, _, arg in values(begin, "BinaryOp") if op == "Gt"]

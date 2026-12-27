@@ -86,7 +86,7 @@ def specialize(folder: Path) -> str:
     if "push_handle" not in calls(value) or "push" in calls(value):
         raise ValueError("review delegation of handle publication")
     push = body((None, "push_handle"), "60bcf133a0998ec568860cd50c1cdfceac552963d67bb505dc6ff441c12a697e")
-    begin = body((None, "iter_begin"), "f1f4050e329aa39194a1be5cbb8e328e6f72fc66b4f7a3685833e5892ff1a028")
+    begin = body((None, "iter_begin"), "1dbefcea80692fc59919508113e985281b987f0aebdb855af266ff86162cca38")
     for block, path in [(new, ["issue_token", "branch"]),
                         (push, ["issue_token", "branch", "len", "raw_set", "branch", "push"]),
                         (begin, ["issue_token", "map_err", "branch", "then_some", "push"])]:

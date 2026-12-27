@@ -119,7 +119,7 @@ pub(crate) fn install_deterministic_iteration(lua: &Lua) -> Result<()> {
                 let place = match WalkPlace::borrowed(&key) {
                     Ok(place) => place,
                     Err(type_name) => {
-                        unplaced.refuse(&key, type_name);
+                        unplaced.refuse(key, type_name);
                         continue;
                     }
                 };
@@ -226,7 +226,7 @@ fn pairs(lua: &Lua, make_iterator: &Function, value: Value) -> mlua::Result<Mult
                 places.push(place);
                 order.raw_set(places.len(), key)?;
             }
-            Err(type_name) => unplaced.refuse(&key, type_name),
+            Err(type_name) => unplaced.refuse(key, type_name),
         }
     }
     unplaced

@@ -334,15 +334,12 @@ impl Fault {
 /// It reads every string the conversion reads, each time the string
 /// occurs, where the conversion stops at its first fault. It counts the
 /// bytes of every string it visits, a key or a value, read or not, as
-/// [`PlainWalk`] does, before it reads one. The string it reads most is
-/// the key of an entry that it refuses: four times whole, to check the
-/// key and to copy it for its place in the order of keys; once more as
-/// far as it equals the least refused key so far, with as many bytes of
-/// that key; and three times the 64 bytes of it that a path quotes, to
-/// check them, to copy them, and to copy them into the step of the
-/// path. So the text it reads is at most nine times the budget's bytes,
-/// and a value past them is too large in every order. It does not
-/// convert a record view,
+/// [`PlainWalk`] does, before it reads one. For each refused string key,
+/// the selector borrows both keys. It compares at most the shorter length
+/// on either side, so even repeated comparisons with a long winning key
+/// cost at most twice the total length of the incoming keys. No sort
+/// buffer is needed. The path quotes at most 64 bytes of a key.
+/// It does not convert a record view,
 /// which always converts: both walks count the bytes of the record's
 /// JSON form as they count those of a string.
 struct Faults<'lua> {
@@ -416,7 +413,7 @@ impl<'lua> Faults<'lua> {
                 _ => inside,
             };
             if let Some(found) = found {
-                first.refuse(&key, found);
+                first.refuse(key, found);
             }
         }
         if live && items.has_gap() {

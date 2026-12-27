@@ -369,7 +369,7 @@ fn configure(
             for pair in data.pairs::<Value, Value>() {
                 let (key, value) = pair?;
                 if let Err(message) = parsed.read(&key, &value) {
-                    refused.refuse(&key, message);
+                    refused.refuse(key, message);
                 }
             }
             if let Err(message) = refused.into_result() {

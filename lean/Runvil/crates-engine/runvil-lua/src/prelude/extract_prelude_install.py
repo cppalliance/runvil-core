@@ -32,7 +32,7 @@ def specialize(folder: Path) -> str:
                        (src / "prelude.rs").read_text("utf8"))
     parts += re.findall(r"(?ms)^pub fn reserved_name\(.*?^}", (src / "globals.rs").read_text("utf8"))
     if len(parts) != 4 or hashlib.sha256(" ".join(" ".join(parts).split()).encode()).hexdigest() != (
-            "8ecf77e2e13761dd65b5bf944903d02f3a18ed8a4913360b15038bee6e88de09"):
+            "8269b6ca1860ac959868a35ee187928469e64c21b86631b8f5d70998eab93ad8"):
         raise ValueError("review prelude environment, checks and callbacks")
     strings = {}
 

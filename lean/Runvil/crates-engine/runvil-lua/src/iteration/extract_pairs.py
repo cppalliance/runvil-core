@@ -41,7 +41,7 @@ def specialize(folder: Path) -> str:
         return list(calls(f["body"]["Structured"]["body"]))
 
     pairs = checked(("iteration", "pairs"),
-                    "199d214355b3227f08d62616ee389d46687603caa29d29e3814984ae724206dc")
+                    "dffcbc9c9e57ffb50f8f193d7ca34cb5e6bbd25c63960542e16812149e6c7bfe")
     # Charon duplicates the normal path after the metamethod tests.
     plain = ("view_data branch listed branch create_table branch new default pairs into_iter "
              "next into_result map_err branch deref sort_list branch len call branch new "

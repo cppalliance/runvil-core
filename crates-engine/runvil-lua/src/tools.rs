@@ -197,7 +197,7 @@ fn adhoc_info(
                 Value::String(text) => quoted(&text.as_bytes()),
                 other => key_text(other),
             };
-            unknown.refuse(&key, shown);
+            unknown.refuse(key, shown);
         }
     }
     // lint-allow(flattened-error): FirstRefusal::into_result returns a String key description
@@ -510,7 +510,7 @@ fn adhoc_params_schema(lua: &Lua, params: &Table) -> mlua::Result<Json> {
             }
             Err(refusal) => {
                 properties = None;
-                refused.refuse(&key, refusal);
+                refused.refuse(key, refusal);
             }
         }
     }
@@ -782,7 +782,8 @@ fn array(lua: &Lua, verb: &str, table: &Table) -> mlua::Result<(Table, usize)> {
             _ => false,
         };
         if !inside {
-            outside.refuse(&key, key_text(&key));
+            let shown = key_text(&key);
+            outside.refuse(key, shown);
         }
     }
     // lint-allow(flattened-error): FirstRefusal::into_result returns a String key description

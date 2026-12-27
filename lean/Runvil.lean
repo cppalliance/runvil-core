@@ -332,6 +332,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.memory.AtomicReplace
 import Runvil.«crates-engine».«runvil-engine-types».src.tools.OriginCodec
 import Runvil.«crates-engine».«runvil-lua».src.json.StringWriter
 import Runvil.«crates-engine».«runvil-lua».src.collection.FanoutKey
+import Runvil.«crates-engine».«runvil-lua».src.order.FirstRefusal
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -340,6 +341,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``FirstRefusal.reports_least, ``FirstRefusal.first_tie,
+      ``FirstRefusal.order_independent, ``FirstRefusal.exact_work, ``FirstRefusal.extend,
+      ``FirstRefusal.comparison_bytes,
       ``FanoutKey.accepted, ``FanoutKey.priority, ``FanoutKey.index_iff, ``FanoutKey.cost,
       ``FanoutKey.batch,
       ``StringWriter.byte, ``StringWriter.flush, ``StringWriter.quoted,

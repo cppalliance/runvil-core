@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — comparing refused Lua keys duplicated every string
+
+[FirstRefusal](../crates-engine/runvil-lua/src/order.rs) built a separate byte vector for each rejected string before comparing it, even if it discarded that key immediately. The selector now keeps one original key and borrows both sides of a comparison. The regression failed the byte-address check before the change. [The proof](Runvil/crates-engine/runvil-lua/src/order/FirstRefusal.lean) covers minimum selection, ties, incremental work and comparison spans. Error payloads have separate costs.
+
 ## Fixed — fanout allocated a diagnostic label for each accepted key
 
 [Key classification](../crates-engine/runvil-lua/src/order.rs) formatted every scalar and duplicated text before member validation. The borrowed label now renders only on refusal. A Rust allocation probe using the actual classifiers measured 32,768 → 16,384 requested bytes for a 16 KiB string and zero after the change for the tested numeric and boolean keys. The address regression failed before the fix. [FanoutKey](Runvil/crates-engine/runvil-lua/src/collection/FanoutKey.lean) checks key precedence, exact index selection and the byte bound before least-error selection.
