@@ -1,5 +1,6 @@
 """Translate the mutable arena loop, including both cleanup constructors."""
 from pathlib import Path
+import hashlib
 import re
 
 MODULE = "Abandon.lean"
@@ -40,4 +41,33 @@ def specialize(folder: Path) -> str:
         body, count = re.subn(r"\s+".join(map(re.escape, old.split())), new, body)
         if not count:
             raise ValueError(f"review arena operation {old}")
-    return body + "\n"
+
+    # live_owners collects exactly one index per matching entry, sorts
+    # the buffer by its UInt32 index and deduplicates adjacent matches.
+    name = "execute.scheduler.tasks.TaskArena.live_owners"
+    owner_body, = re.findall(r"def " + re.escape(name) + r"\n(.*?)\n\n", text, re.S)
+    if hashlib.sha256(" ".join(owner_body.split()).encode()).hexdigest() != (
+        "24bc3290ff6068d158e22ea41e4b47c00f6f1bb5ab1b90c746fafaf42526934b"
+    ):
+        raise ValueError("review live owner collection, sort and dedup")
+    for suffix, expected in (
+        ("closure", "let b ← execute.scheduler.tasks.EntryState.is_live tupled_args.state ok (b, ())"),
+        ("closure_1", "ok (tupled_args.owner, ())"),
+        ("closure_2", "let i ← execute.scheduler.chain.ChainIndex.index tupled_args ok (i, ())"),
+    ):
+        prefix = name + "." + suffix + ".Insts."
+        fn, = re.findall(r"def\n  " + re.escape(prefix) + r"(\w+)\.call_mut\n", text)
+        callback = prefix + fn + ".call_mut"
+        _, rest = text.split("def\n  " + callback + "\n")
+        operation = rest.split("\n\n")[0].split(":= do")[1]
+        if " ".join(operation.split()) != expected or "call_mut :=\n    " + callback not in text:
+            raise ValueError(f"review {suffix} owner callback")
+
+    return body + """
+
+def ownerBuffer (a : Arena) : List ChainIndex :=
+  (a.entries.filter (fun p => p.2.state.is_live.toOption == some true)).map (fun p => p.2.owner)
+
+def liveOwners (a : Arena) : List ChainIndex :=
+  uniqueRuns ((ownerBuffer a).mergeSort (fun a b => decide (a.toNat ≤ b.toNat)))
+"""
