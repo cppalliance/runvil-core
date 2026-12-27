@@ -4,9 +4,9 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine façade and runtime | Run operations, effects, shutdown, task replies, inbox routing, construction, status, child calls, conditional ID bounds | Stamp handoff, dispatch accounting and slot ownership |
-| Engine types | Stamps, cancellation polls, waiter races, task paths, catalog and origins | Event construction, live key uniqueness and wake completion |
-| Prompt and Markdown | Finite links, defaults, argument entry points, schema checks, selection, fences and label costs | Parsing, recursive arguments and section resolution |
+| Engine façade and runtime | Run operations, effects, shutdown, task replies, inbox routing, construction, status, child calls, conditional ID bounds | Dispatch accounting and slot ownership |
+| Engine types | Stamps, unlock order, effect handoff, cancellation polls, waiter races, task paths, catalog and origins | Event construction, live key uniqueness and wake completion |
+| Prompt and Markdown | Finite links, defaults, argument traversal, schema checks, selection, fences and label costs | Parsing, scalar checks and section resolution |
 | Lua and Plugin | VM setup, compaction, usage anchors, coroutines, walk budgets, Pack IDs and model attachment | Tool offers and remaining copy costs |
 | VFS | Byte ranges, permissions, conflicts, clone cost, parent containment, removal, scope end, view copy costs and lexical paths | Live access and remaining backend operations |
 

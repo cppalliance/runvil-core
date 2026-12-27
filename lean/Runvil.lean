@@ -98,6 +98,8 @@ import Runvil.«crates-engine».«runvil-vfs».src.handle.StoreView
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.Capacity
 import Runvil.«crates-engine».«runvil-runtime».src.execute.Construct
 import Runvil.«crates-engine».«runvil-vfs».src.Path
+import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Record
+import Runvil.«crates-engine».«runvil-prompt».src.args.Traversal
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -106,6 +108,13 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Capacity.handoff,
+      ``Traversal.first_issue, ``Traversal.all_valid, ``Traversal.stop_at_first,
+      ``Traversal.array_order, ``Traversal.object_order, ``Traversal.supplied,
+      ``Traversal.default_copies, ``Traversal.no_default, ``Traversal.nested_required,
+      ``Emitter.Record.issued, ``Emitter.Record.unlock_before_cancel,
+      ``Emitter.Record.stopped, ``Emitter.Record.stamp_iff, ``Emitter.Record.effect_cost,
+      ``Emitter.Record.stamp_result,
       ``Vfs.Path.identical_segments, ``Vfs.Path.equivalent, ``Vfs.Path.cancel_parent,
       ``Vfs.Path.names_preserved, ``Vfs.Path.no_escape, ``Vfs.Path.outcome_and_copies,
       ``Vfs.Path.absolute_boundary,

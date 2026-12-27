@@ -1,5 +1,6 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Arena
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.RequestFile
+import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Record
 
 /-! Run-wide counter capacity. The table history and successful grants use
     the extracted methods. The link between them and the placement of
@@ -11,7 +12,7 @@ open Emitter.Limit (emitted run implements_limit)
 
 variable {A E V : Type} {s t : State A Provenance E} {xs : List (Event Provenance E)}
 
-/-- Successful ordinary allocations in lock order. Each packet is either
+/-- Successful ordinary allocations in lock order. Each key is either
     published as an event or spent issuing exactly one effect. Refusals
     do not extend this prefix. No history is kept by the Engine. -/
 inductive Grants : EventBuffer V → List TaskId → List Provenance → Prop where
@@ -49,7 +50,7 @@ private theorem key_count (b : EventBuffer V) (ts : List TaskId)
 
 /-- A successful prefix of ordinary grants, including those spent on
     events. The terminal failure stamp never authorizes an effect.
-    Sublist requires a distinct grant in issue order for each effect. -/
+    The history uses a distinct grant in issue order for each effect. -/
 structure Backed (a : Arena) (b : EventBuffer V) (ts : List TaskId)
     (xs : List (Event Provenance E)) : Prop where
   arena : Reachable a
@@ -116,5 +117,32 @@ theorem next_ids {O : Type} {n k : Nat} (history : Runs s xs t)
   obtain ⟨issue, inc⟩ := issue_exact t chain p e resume (by omega)
   obtain ⟨number, step⟩ := round_exact t origin (by omega)
   exact ⟨⟨_, issue, inc⟩, ⟨_, number, step⟩⟩
+
+/-- Compose the extracted sink and scheduler on the next call. The
+    context projection supplies this chain's actual stamp result. No
+    refusal (including a Limit carrying a failure key) reaches the table. -/
+theorem handoff {Op S Err : Type} (r : FileRequest.State A Provenance Op S Err)
+    (chain : UInt32) (effect : FileRequest.Effect A Op) (resume : Continuation A)
+    (sink : Emitter.Record.Sink) (task : TaskId)
+    (ctx : (r.rest.chains chain).ctx = (Emitter.Record.stampEffect ⟨sink, task⟩ []).1)
+    {init : State A Provenance (FileRequest.Effect A Op)}
+    {events : List (Event Provenance (FileRequest.Effect A Op))}
+    (history : Runs init events r.effects) (zero : init.next_effect = 0)
+    (funded : Backed a b ts events) :
+    FileRequest.issue r chain effect resume =
+      match (sink.stamps.grant task sink.root).1 with
+      | .Issued p =>
+        let i := r.effects.next_effect
+        .ok (some i, { r with effects := { r.effects with
+          next_effect := i + 1
+          issued := r.effects.issued.push ⟨i, p, effect⟩
+          outstanding := r.effects.outstanding.insert i (some ⟨chain, resume⟩) } })
+      | .Limit _ | .Closed => .ok (none, r) := by
+  have bound := effect_bound history zero funded
+  rw [Emitter.Record.stamp_result] at ctx
+  cases h : (sink.stamps.grant task sink.root).1 <;> rw [h] at ctx
+  · exact FileRequest.issue_accepted r chain effect resume _ ctx (by omega)
+  · exact FileRequest.issue_refused r chain effect resume ctx
+  · exact FileRequest.issue_refused r chain effect resume ctx
 
 end Runvil.Capacity
