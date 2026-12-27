@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — copying seed text before checking it
+
+[The seed decoder](../crates-engine/runvil-engine-types/src/seed.rs)
+requested an owned string. With unescaped JSON, a release allocation probe
+measured 64 bytes for a valid input and 1,000,221 for a million-digit
+refusal. Borrowed decoding reduced these totals to zero and 261 bytes.
+[Lean](Runvil/crates-engine/runvil-engine-types/src/seed/Wire.lean)
+checks the wire contract and visitor input copies. The parser may need
+scratch storage for escapes.
+
 ## Fixed — quadratic enum declaration scans
 
 [The declaration loop](../crates-engine/runvil-prompt/src/args.rs)

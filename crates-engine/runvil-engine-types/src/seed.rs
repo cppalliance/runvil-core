@@ -58,12 +58,31 @@ impl Serialize for RunSeed {
     }
 }
 
+/// Accept transient, borrowed and owned input without requesting a copy.
+struct SeedVisitor;
+
+impl serde::de::Visitor<'_> for SeedVisitor {
+    type Value = RunSeed;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<RunSeed, E> {
+        parse_hex(text).map(RunSeed).map_err(E::custom)
+    }
+
+    fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<RunSeed, E> {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => self.visit_str(text),
+            Err(_) => Err(E::invalid_value(serde::de::Unexpected::Bytes(bytes), &self)),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for RunSeed {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        parse_hex(&text)
-            .map(RunSeed)
-            .map_err(serde::de::Error::custom)
+        deserializer.deserialize_str(SeedVisitor)
     }
 }
 
@@ -253,6 +272,22 @@ mod tests {
             upper.contains("64 lowercase hex characters") && upper.contains("'A'"),
             "the refusal names the required form and the actual character: {upper}"
         );
+    }
+
+    #[test]
+    fn seed_inputs_agree_without_owning_the_text() {
+        use serde::de::value::{BorrowedBytesDeserializer, BorrowedStrDeserializer, Error};
+
+        let text = "0f".repeat(32);
+        let expected = RunSeed::from_bytes([0x0f; 32]);
+        let chars = BorrowedStrDeserializer::<Error>::new(&text);
+        let bytes = BorrowedBytesDeserializer::<Error>::new(text.as_bytes());
+        assert_eq!(RunSeed::deserialize(chars).unwrap(), expected);
+        assert_eq!(RunSeed::deserialize(bytes).unwrap(), expected);
+        assert!(RunSeed::deserialize(BorrowedBytesDeserializer::<Error>::new(&[0xff])).is_err());
+        let invalid = format!("\"{}α\"", "0".repeat(65_536));
+        let err = serde_json::from_str::<RunSeed>(&invalid).unwrap_err();
+        assert!(err.to_string().contains("at byte 65536"));
     }
 
     #[test]

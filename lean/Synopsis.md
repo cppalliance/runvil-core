@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [seed.rs](../crates-engine/runvil-engine-types/src/seed.rs) | Parses borrowed seed text or UTF-8 bytes. Tests malformed input, byte offsets and wire compatibility. |
 | [Cargo.toml](../crates-engine/runvil-prompt/Cargo.toml) | Uses the workspace’s ordered set to validate larger enum declarations. |
 | [Cargo.toml](../Cargo.toml) | Declares the already locked indexmap dependency for direct workspace use. |
 | [Cargo.lock](../Cargo.lock) | Records the prompt crate’s direct dependency on indexmap. |
@@ -127,6 +128,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Wire.lean](Runvil/crates-engine/runvil-engine-types/src/seed/Wire.lean) | **Compiled projection.** Exactly 64 lowercase hex digits are accepted. Every 32-byte seed round trips. The first invalid scalar takes precedence over the length error. No visitor copy of the input. |
+| [extract_seed_wire.py](Runvil/crates-engine/runvil-engine-types/src/seed/extract_seed_wire.py) | **Adapter.** Checks decoding, display, visitor calls and fixed-width byte assembly. Trusts decoded scalars, UTF-8, lower-hex formatting and Serde dispatch. Excludes derivation, deserializer storage and diagnostic allocation. |
 | [Coordinates.lean](Runvil/crates-engine/runvil-engine-types/src/event/Coordinates.lean) | **Extracted.** Accessors recover section and provenance across 52 variants. The 34 lifecycle constructors preserve both. An ordered subset of granted stamps stays unique. |
 | [extract_coordinates.py](Runvil/crates-engine/runvil-engine-types/src/event/extract_coordinates.py) | **Adapter.** Checks the lifecycle macro and event accessors. Assumes constructed grants with opaque payloads. Excludes arbitrary builders and serialization. |
 | [replay_limit.rs](Runvil/crates-engine/runvil-engine-types/src/replay_limit.rs) | **Optional Rust regression.** Checks every ordinary key from zero and verifies one failure at the reserved position followed by refusal. Keeps no growing event history. |
