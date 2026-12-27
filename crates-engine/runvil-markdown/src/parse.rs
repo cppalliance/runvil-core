@@ -58,8 +58,9 @@ pub fn parse(text: &str) -> Vec<Block> {
 /// content, into blocks.
 ///
 /// `first_line` is the line number of the text's first line, so each
-/// block's line counts in the file the text was cut from. The sources are
-/// the text, as [`parse`]'s are.
+/// block's line counts in the file the text was cut from. Lines beyond
+/// [`usize::MAX`] are reported as [`usize::MAX`]. The blocks still retain
+/// their full sources, as [`parse`]'s do.
 #[must_use]
 pub fn parse_body(text: &str, first_line: usize) -> Vec<Block> {
     let text = normalize(text);
@@ -186,7 +187,7 @@ impl<'a> Lines<'a> {
     /// past every offset asked for before.
     fn at(&mut self, offset: usize) -> usize {
         if let Some(passed) = self.body.get(self.counted..offset) {
-            self.line += passed.matches('\n').count();
+            self.line = self.line.saturating_add(passed.matches('\n').count());
             self.counted = offset;
         }
         self.line

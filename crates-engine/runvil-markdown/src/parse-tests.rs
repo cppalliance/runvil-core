@@ -484,6 +484,22 @@ fn a_body_has_no_frontmatter_and_its_lines_count_from_the_line_given() {
     assert_eq!(parse_body("", 7), []);
 }
 
+#[test]
+fn body_lines_saturate_only_past_the_last_representable_line() {
+    let body = "A\n# B\nC\n## D\nE";
+    let last = usize::MAX;
+    for (start, expected) in [
+        (last - 2, [last - 2, last - 1, last, last, last]),
+        (last, [last; 5]),
+    ] {
+        let blocks = parse_body(body, start);
+        let mut actual = Vec::new();
+        lines(&blocks, &mut actual);
+        assert_eq!(actual, expected);
+        assert_eq!(crate::render(&blocks), body);
+    }
+}
+
 /// The number of non-blank lines of `text`.
 fn non_blank(text: &str) -> usize {
     text.split('\n')

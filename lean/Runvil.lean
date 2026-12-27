@@ -121,6 +121,7 @@ import Runvil.«crates-engine».«runvil-lua».src.bindings.Frozen
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_call.ToolRoute
 import Runvil.«crates-engine».«runvil-prompt».src.frontmatter.Uses
 import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Conflicts
+import Runvil.«crates-engine».«runvil-markdown».src.parse.BodyLines
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -129,6 +130,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``BodyLines.ordered_positions, ``BodyLines.saturation,
       ``Claims.Conflicts.seen_iff, ``Claims.Conflicts.fork_boundary,
       ``Claims.Conflicts.compatible_iff, ``Claims.Conflicts.admission,
       ``Claims.Conflicts.reported,

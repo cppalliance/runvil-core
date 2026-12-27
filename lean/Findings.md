@@ -9,6 +9,14 @@ bounds the per-key copy cost until close. The [Rust probe](Runvil/crates-engine/
 observed one 65,537-byte request on each of refusal, retry and hit before
 the fix. Only the successful retry made one afterward.
 
+## Fixed — Markdown line overflow at a caller-supplied starting line
+
+[`parse_body`](../crates-engine/runvil-markdown/src/parse.rs) could panic
+in debug or wrap a line number in release. The [regression](../crates-engine/runvil-markdown/src/parse-tests.rs)
+uses `usize::MAX` and two lines below it. [Lean](Runvil/crates-engine/runvil-markdown/src/parse/BodyLines.lean)
+checks saturation at the maximum with exact positions up to that point.
+The ordinary parser starts at line one.
+
 ## Fixed — temporary tool references on Chat replay
 
 [Chat admission](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs)

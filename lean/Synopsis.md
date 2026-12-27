@@ -45,6 +45,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [args.rs](../crates-engine/runvil-prompt/src/args.rs) | Checks schema keywords, required names and defaults. Compiled recursion covers array and object traversal. Checks decoded scalar types, 64-bit conversion and enum membership. |
 | [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Checks whether a path can be removed and selects the operation. Parent resolution leaves the last component untouched. |
 | [headings.rs](../crates-engine/runvil-prompt/src/tests/headings.rs) | Checks wide sibling order, the first repeat and the precedence of child errors. |
+| [parse.rs](../crates-engine/runvil-markdown/src/parse.rs) | Parses Markdown with a starting line supplied by the caller. Caps line numbers beyond the representable range. |
+| [parse-tests.rs](../crates-engine/runvil-markdown/src/parse-tests.rs) | Checks maximum and near-maximum starting lines, nested blocks and unchanged rendered source. |
 | [sections.rs](../crates-engine/runvil-prompt/src/sections.rs) | Checks sibling uniqueness with borrowed titles, tracks heading lines in one forward scan and supplies a label only if Lua needs it. Repeated titles anywhere in the document require the heading line. |
 | [tests.rs](../crates-engine/runvil-prompt/src/tests.rs) | Exercises checked source line arithmetic through the cursor. |
 | [line_mapping.rs](../crates-engine/runvil-prompt/src/tests/line_mapping.rs) | Checks LF and CRLF source lines for nested headings, trimmed prose and multiple Lua blocks. |
@@ -320,6 +322,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [BodyLines.lean](Runvil/crates-engine/runvil-markdown/src/parse/BodyLines.lean) | **Compiled projection.** For an ordered scan the line at each position is the first line plus preceding line breaks, capped at usize::MAX. Counts each gap once. |
+| [extract_body_lines.py](Runvil/crates-engine/runvil-markdown/src/parse/extract_body_lines.py) | **Adapter.** Checks Lines construction and advancement. Assumes ordered in-range UTF-8 boundaries and a 64-bit target. Excludes parser event ordering. |
 | [Pick.lean](Runvil/crates-engine/runvil-markdown/src/Pick.lean) | **Extracted.** Proves signed selection from either end. Only an unindexed choice among multiple matches is ambiguous. Success skips formatting. Failure formats once. |
 | [extract_pick.py](Runvil/crates-engine/runvil-markdown/src/extract_pick.py) | **Adapter.** Extracts `pick`, reuses position arithmetic and counts explicit formatting and line-list calls. Matching and diagnostic text are inputs. |
 | [Selector.lean](Runvil/crates-engine/runvil-markdown/src/Selector.lean) | **Extracted.** Proves the signed arithmetic stays in range for Rust inputs. Positive positions count from one and negative positions count back from the end. Zero, out-of-bounds positions and counts too large for `i64` yield no position. |
