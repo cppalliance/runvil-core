@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — returning a store error allocated another path
+
+[Store access](../crates-engine/runvil-vfs/src/handle.rs) owned the backend error but constructed a new path on all 19 path-bearing variants. Removing the leading slash in place reuses that allocation. The [regression](../crates-engine/runvil-vfs/src/handle/tests/store.rs) failed on the previous code. [Lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeError.lean) checks the existing error semantics, buffer identity and the six detail or reason cases. Rooted details can still allocate during replacement.
+
 ## Fixed — JSON sorting duplicated each string key before checking output size
 
 [Table traversal](../crates-engine/runvil-lua/src/json.rs) stored owned sort positions alongside retained keys. Every string key copied its bytes before output encoding. Sorting the retained keys directly shares [the same ordering](../crates-engine/runvil-lua/src/order.rs), including invalid UTF-8. [Lean](Runvil/crates-engine/runvil-lua/src/json/Keys.lean) checks the explicit copy count, ordering and reference limit. Sorting now classifies each compared key on demand. CPU time and Lua reference operations remain outside the bound.

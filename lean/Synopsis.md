@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [store.rs](../crates-engine/runvil-vfs/src/handle/tests/store.rs) | Checks allocation identity, path spelling and detail replacement for errors returned by store operations. |
 | [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
 | [order.rs](../crates-engine/runvil-lua/src/order.rs) | Shares ordering between owned positions and borrowed keys. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
 | [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model, looks up a configured binding and lists models visible to the script. |
@@ -150,7 +151,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Splits borrowed input on either separator. Tests check mixed separators, Unicode and exact diagnostics on traversal. |
 | [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure and a single release. |
 | [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes paths to the longest serving mount and translates path prefixes at the backend boundary. |
-| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Defers the view origin copy until success and converts relative glob results in place. |
+| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Defers the view origin copy until success and converts relative glob results and store error paths in place. |
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. The glob and subtree proofs supply candidate discovery under a fixed clock snapshot. |
 | [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs. Shares prelude code and tests source and ID identity, equality and native attachments. |
@@ -625,6 +626,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [RelativeError.lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeError.lean) | **Projection.** Across all VFS errors, removing one root slash preserves the error kind and its other fields, reuses the path buffer and rewrites only the six designated detail or reason fields. Already-relative paths require no changes. |
+| [extract_relative_error.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_relative_error.py) | **Adapter.** Checks mutable borrows, path shifts and replacement against Charon. Assumes standard UTF-8 removal and literal replacement. |
 | [ErrorMapping.lean](Runvil/crates-engine/runvil-vfs/src/error/ErrorMapping.lean) | **Extracted.** Tags distinguish every VFS error and path reason. Mapping an OS error preserves its code and display outside five structured kinds. A failed rename reports the target for directory mismatches and the source otherwise. |
 | [extract_error_mapping.py](Runvil/crates-engine/runvil-vfs/src/error/extract_error_mapping.py) | **Adapter.** Checks both tag tables and expanded OS-error arms. Assumes the platform error code, display and rename callbacks. |
 | [ClockView.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/ClockView.lean) | **Projection.** Joins take pointwise maxima. If no later child work was already visible, the reply covers exactly the captured epoch. Capturing retains at most two shared references. |

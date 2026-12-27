@@ -29,6 +29,44 @@ fn absent(path: &str) -> VfsError {
 }
 
 #[test]
+fn store_errors_reuse_their_path_buffers() {
+    use super::super::relativize_error;
+
+    for (raw, expected) in [
+        ("/文/notes", "文/notes"),
+        ("/", ""),
+        ("//a", "/a"),
+        ("文/notes", "文/notes"),
+        ("", ""),
+    ] {
+        let path = raw.to_owned();
+        let buffer = path.as_ptr();
+        match relativize_error(VfsError::NotFound { path }) {
+            VfsError::NotFound { path } => {
+                assert_eq!(path, expected);
+                assert_eq!(path.as_ptr(), buffer);
+            }
+            other => panic!("expected a missing file, got {other:?}"),
+        }
+        let path = raw.to_owned();
+        let detail = format!("a conflict on {path} also names {path}");
+        let message = detail.replace(raw, expected);
+        let buffers = (path.as_ptr(), detail.as_ptr());
+        match relativize_error(VfsError::Conflict { path, detail }) {
+            VfsError::Conflict { path, detail } => {
+                assert_eq!(path, expected);
+                assert_eq!(path.as_ptr(), buffers.0);
+                assert_eq!(detail, message);
+                if raw == expected {
+                    assert_eq!(detail.as_ptr(), buffers.1);
+                }
+            }
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_new_store_is_empty_and_a_clone_of_it_is_the_same_store() -> Result<(), VfsError> {
     let access = access(&VfsRef::default())?;
     for store in [Store::new(), Store::default()] {

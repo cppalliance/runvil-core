@@ -1003,10 +1003,6 @@ fn relativize_matches(matches: &mut [String]) {
     }
 }
 
-fn strip_root(matched: &str) -> Option<String> {
-    matched.strip_prefix('/').map(str::to_owned)
-}
-
 const MAX_STORE_PATH_BYTES: usize = 1024;
 
 /// Checks a relative path under the same rules as a store view.
@@ -1074,101 +1070,38 @@ fn is_numbered_device(name: &str, prefix: &str) -> bool {
     })
 }
 
-fn relativize_error(err: VfsError) -> VfsError {
-    respell_error(err, |path| {
-        strip_root(path).unwrap_or_else(|| path.to_owned())
-    })
-}
-
-fn respell_error(err: VfsError, logical: impl Fn(&str) -> String) -> VfsError {
-    let respell_detail = |path: &str, detail: &str| {
-        let mapped = logical(path);
-        let detail = detail.replace(path, &mapped);
-        (mapped, detail)
+/// Remove one leading slash from the owned path in place. Details that
+/// mention the original path must be rewritten before moving its bytes.
+fn relativize_error(mut err: VfsError) -> VfsError {
+    let (path, detail) = match &mut err {
+        VfsError::NotFound { path }
+        | VfsError::AlreadyExists { path }
+        | VfsError::NotADirectory { path }
+        | VfsError::IsADirectory { path }
+        | VfsError::DirectoryNotEmpty { path }
+        | VfsError::NotUtf8 { path, .. }
+        | VfsError::InvalidPath { path, .. }
+        | VfsError::InvalidRange { path, .. }
+        | VfsError::Anchor { path, .. }
+        | VfsError::ScopeEnded { path }
+        | VfsError::ReadOnly { path }
+        | VfsError::RootProtected { path }
+        | VfsError::Io { path, .. } => (path, None),
+        VfsError::PermissionDenied { path, reason }
+        | VfsError::ApprovalRequired { path, reason } => (path, Some(reason)),
+        VfsError::OutsideRoot { path, detail }
+        | VfsError::CrossMount { path, detail }
+        | VfsError::Unsupported { path, detail }
+        | VfsError::Conflict { path, detail } => (path, Some(detail)),
+        VfsError::Backend { .. } => return err,
     };
-    match err {
-        VfsError::NotFound { path } => VfsError::NotFound {
-            path: logical(&path),
-        },
-        VfsError::AlreadyExists { path } => VfsError::AlreadyExists {
-            path: logical(&path),
-        },
-        VfsError::NotADirectory { path } => VfsError::NotADirectory {
-            path: logical(&path),
-        },
-        VfsError::IsADirectory { path } => VfsError::IsADirectory {
-            path: logical(&path),
-        },
-        VfsError::DirectoryNotEmpty { path } => VfsError::DirectoryNotEmpty {
-            path: logical(&path),
-        },
-        VfsError::NotUtf8 { path, valid_up_to } => VfsError::NotUtf8 {
-            path: logical(&path),
-            valid_up_to,
-        },
-        VfsError::InvalidPath { path, reason } => VfsError::InvalidPath {
-            path: logical(&path),
-            reason,
-        },
-        VfsError::InvalidRange { path, reason } => VfsError::InvalidRange {
-            path: logical(&path),
-            reason,
-        },
-        VfsError::Anchor {
-            path,
-            anchor,
-            count,
-        } => VfsError::Anchor {
-            path: logical(&path),
-            anchor,
-            count,
-        },
-        VfsError::PermissionDenied { path, reason } => {
-            let (path, reason) = respell_detail(&path, &reason);
-            VfsError::PermissionDenied { path, reason }
+    if let Some(relative) = path.strip_prefix('/') {
+        if let Some(detail) = detail {
+            *detail = detail.replace(path.as_str(), relative);
         }
-        VfsError::ApprovalRequired { path, reason } => {
-            let (path, reason) = respell_detail(&path, &reason);
-            VfsError::ApprovalRequired { path, reason }
-        }
-        VfsError::ScopeEnded { path } => VfsError::ScopeEnded {
-            path: logical(&path),
-        },
-        VfsError::ReadOnly { path } => VfsError::ReadOnly {
-            path: logical(&path),
-        },
-        VfsError::OutsideRoot { path, detail } => {
-            let (path, detail) = respell_detail(&path, &detail);
-            VfsError::OutsideRoot { path, detail }
-        }
-        VfsError::RootProtected { path } => VfsError::RootProtected {
-            path: logical(&path),
-        },
-        VfsError::CrossMount { path, detail } => {
-            let (path, detail) = respell_detail(&path, &detail);
-            VfsError::CrossMount { path, detail }
-        }
-        VfsError::Io {
-            path,
-            kind,
-            raw_os_error,
-            message,
-        } => VfsError::Io {
-            path: logical(&path),
-            kind,
-            raw_os_error,
-            message,
-        },
-        VfsError::Unsupported { path, detail } => {
-            let (path, detail) = respell_detail(&path, &detail);
-            VfsError::Unsupported { path, detail }
-        }
-        VfsError::Conflict { path, detail } => {
-            let (path, detail) = respell_detail(&path, &detail);
-            VfsError::Conflict { path, detail }
-        }
-        VfsError::Backend { message } => VfsError::Backend { message },
+        path.remove(0);
     }
+    err
 }
 
 /// A store: an empty set of files in memory, under a claims ledger of its own.
