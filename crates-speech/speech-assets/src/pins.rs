@@ -48,7 +48,7 @@ macro_rules! runtime {
             gpu: $gpu,
             archive: Pin {
                 url: concat!(
-                    "https://github.com/cppalliance/runvil-gateway/releases/download/",
+                    "https://github.com/cppalliance/runvil/releases/download/",
                     "whisper-lib-b4938/whisper-b4938-",
                     $platform,
                     ".zip"
