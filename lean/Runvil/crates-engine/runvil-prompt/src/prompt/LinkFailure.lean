@@ -267,4 +267,141 @@ theorem complete (loaded : initial cfg.root cfg.load = .ok r) (names : List Stri
   obtain ⟨done, once, allNames, _⟩ := linked_exactly cfg.files cfg.root names finite
   exact ⟨done, allNames, once.length_le_of_subset (fun {x} hx => finite x ((allNames x).mp hx))⟩
 
+/-- Names whose listings were entered, including the root's direct
+    call. A lister is counted even if one of its lookups failed. -/
+def scanned (cfg : Config X) (start : Report X) : Nat → List String
+  | 0 => []
+  | n + 1 =>
+    let prior := run cfg start n
+    match prior.stop, prior.state.unread with
+    | none, name :: _ => scanned cfg start n ++ [name]
+    | _, _ => scanned cfg start n
+
+private theorem order_visit (done : List String)
+    (order : cfg.root :: r.state.linked = done ++ r.state.unread) :
+    let after := visit cfg lister r name
+    cfg.root :: after.state.linked = done ++ after.state.unread := by
+  unfold visit
+  split
+  · exact order
+  · split
+    · exact order
+    · exact order
+    · simp only [discover]
+      split
+      · exact order
+      · simpa [Files.read, Prompt.fileName] using congrArg (· ++ [name]) order
+
+private theorem order_list (done names : List String)
+    (order : cfg.root :: r.state.linked = done ++ r.state.unread) :
+    let after := names.foldl (visit cfg lister) r
+    cfg.root :: after.state.linked = done ++ after.state.unread := by
+  induction names generalizing r with
+  | nil => exact order
+  | cons _ _ ih => exact ih (order_visit done order)
+
+private theorem fifo (loaded : initial cfg.root cfg.load = .ok r) (n : Nat) :
+    let after := run cfg r n
+    cfg.root :: after.state.linked = scanned cfg r n ++ after.state.unread := by
+  induction n with
+  | zero =>
+    unfold initial at loaded
+    split at loaded <;> cases loaded
+    rfl
+  | succ n ih =>
+    dsimp only at ih ⊢
+    rw [run, scanned, step]
+    cases stop : (run cfg r n).stop with
+    | some => exact ih
+    | none =>
+      cases q : (run cfg r n).state.unread with
+      | nil => exact ih
+      | cons x xs =>
+        apply order_list
+        simpa [q] using ih
+
+/-- FIFO is a partition of the installed prompts. The active prefix
+    and the waiting queue contain no repeated handle, even on a failed
+    lookup. A failed target is never scanned or left queued. -/
+theorem queue_partition (loaded : initial cfg.root cfg.load = .ok r) (n : Nat) :
+    let after := run cfg r n
+    let order := scanned cfg r n ++ after.state.unread
+    cfg.root :: after.state.linked = order ∧ order.Nodup ∧
+      (∀ failure, after.stop = some failure → failure.name ∉ order) := by
+  have account := traversal loaded n
+  have once := account.once
+  rw [account.trace, ← List.cons_append, fifo loaded n, List.nodup_append] at once
+  refine ⟨fifo loaded n, once.1, ?_⟩
+  intro failure stop mem
+  exact once.2.2 _ mem failure.name (by simp [stop]) rfl
+
+/-- Once the root's synthetic queue entry is gone, the number of
+    pending Arc handles plus the number of dependencies already visited
+    equals the installed key count. No queue entry owns a second parse. -/
+theorem queue_cost (loaded : initial cfg.root cfg.load = .ok r) (n : Nat) :
+    let after := run cfg r (n+1)
+    let processed := (scanned cfg r (n+1)).tail
+    after.state.linked = processed ++ after.state.unread ∧
+      processed.length + after.state.unread.length = after.keyCopies ∧
+      after.state.unread.Nodup := by
+  have head : ∃ xs, scanned cfg r (n+1) = cfg.root :: xs := by
+    induction n with
+    | zero =>
+      unfold initial at loaded
+      split at loaded <;> cases loaded
+      exact ⟨[], rfl⟩
+    | succ n ih =>
+      obtain ⟨xs, eq⟩ := ih
+      rw [scanned]
+      split <;> simp [eq]
+  obtain ⟨xs, eq⟩ := head
+  obtain ⟨order, once, _⟩ := queue_partition loaded (n+1)
+  have keys := (traversal loaded (n+1)).keys
+  rw [eq, List.cons_append, List.cons.injEq] at order
+  rw [List.nodup_append] at once
+  simp only [eq, List.tail_cons, keys, order.2, List.length_append, once.2.1, and_self]
+
+private theorem enqueue (cfg : Config X) (lister : String) (names : List String)
+    (r : Report X) :
+    ∃ added, (names.foldl (visit cfg lister) r).state.unread = r.state.unread ++ added := by
+  induction names generalizing r with
+  | nil => exact ⟨[], by simp⟩
+  | cons x xs ih =>
+    obtain ⟨added, eq⟩ := ih (visit cfg lister r x)
+    rw [List.foldl_cons, eq, visit]
+    split
+    · exact ⟨_, rfl⟩
+    · split
+      · exact ⟨_, rfl⟩
+      · exact ⟨_, rfl⟩
+      · unfold discover
+        split
+        · exact ⟨_, rfl⟩
+        · exact ⟨x :: added, by simp [Files.read, Prompt.fileName]⟩
+
+private theorem advance_one (cfg : Config X) (r : Report X) (n : Nat) :
+    run cfg r (n+1) = run cfg (step cfg r) n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [run, ih]; rfl
+
+/-- Later discoveries cannot starve a queued dependency. Even without
+    a finite graph bound, after exactly the number of earlier listings
+    the target is next, unless a failure has already stopped the parse. -/
+theorem waiting_bound (cfg : Config X) (before after : List String) (target : String)
+    (queued : r.state.unread = before ++ target :: after) :
+    let next := run cfg r before.length
+    next.stop ≠ none ∨ next.state.unread.head? = some target := by
+  induction before generalizing r after with
+  | nil => exact Or.inr (by simp [run, queued])
+  | cons x xs ih =>
+    by_cases stopped : r.stop ≠ none
+    · exact Or.inl (by rw [halted cfg stopped]; exact stopped)
+    have clear : r.stop = none := Classical.byContradiction stopped
+    obtain ⟨more, eq⟩ := enqueue cfg x (cfg.files.prompts x)
+      { r with state := { r.state with unread := xs ++ target :: after } }
+    rw [List.length_cons, advance_one]
+    apply ih (after ++ more)
+    simpa only [step, clear, queued, List.cons_append, List.append_assoc] using eq
+
 end Runvil.LinkFailure
