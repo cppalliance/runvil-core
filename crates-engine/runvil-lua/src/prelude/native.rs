@@ -15,7 +15,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
 use mlua::{
-    Function, LightUserData, Lua, LuaSerdeExt, MetaMethod, MultiValue, Table, UserData,
+    Function, LightUserData, Lua, LuaSerdeExt, MetaMethod, MultiValue, ObjectLike, Table, UserData,
     UserDataMethods, Value,
 };
 use runvil_engine_types::cancel::CancelHandle;
@@ -986,24 +986,16 @@ impl<'lua> LuaHost<'lua> {
             return Ok(LuaValue::nil());
         }
         let out = match obj {
-            Value::Table(t) => t.get::<Value>(k).map_err(|err| self.lua_error(err))?,
-            Value::UserData(ud) => {
-                let get_fn: Function = self
-                    .lua
-                    .load("local u, k = ...; return u[k]")
-                    .eval()
-                    .map_err(|err| self.lua_error(err))?;
-                get_fn
-                    .call::<Value>((ud, k))
-                    .map_err(|err| self.lua_error(err))?
-            }
+            Value::Table(t) => t.get::<Value>(k),
+            Value::UserData(ud) => ud.get::<Value>(k),
             other => {
                 return Err(self.type_error(format!(
                     "expected table or userdata, got {}",
                     other.type_name()
                 )));
             }
-        };
+        }
+        .map_err(|err| self.lua_error(err))?;
         self.push_value(out).map_err(|err| self.lua_error(err))
     }
 
@@ -1064,29 +1056,19 @@ impl<'lua> LuaHost<'lua> {
         {
             return self.raise("table index is NaN");
         }
-        match obj {
-            Value::Table(t) => match t.set(k, val) {
-                Ok(()) => LuaStatus::Ok,
-                Err(err) => self.lua_error(err),
-            },
-            Value::UserData(ud) => {
-                let set_fn = match self
-                    .lua
-                    .load("local u, k, v = ...; u[k] = v")
-                    .eval::<Function>()
-                {
-                    Ok(f) => f,
-                    Err(err) => return self.lua_error(err),
-                };
-                match set_fn.call::<()>((ud, k, val)) {
-                    Ok(()) => LuaStatus::Ok,
-                    Err(err) => self.lua_error(err),
-                }
+        let result = match obj {
+            Value::Table(t) => t.set(k, val),
+            Value::UserData(ud) => ud.set(k, val),
+            other => {
+                return self.type_error(format!(
+                    "expected table or userdata, got {}",
+                    other.type_name()
+                ));
             }
-            other => self.type_error(format!(
-                "expected table or userdata, got {}",
-                other.type_name()
-            )),
+        };
+        match result {
+            Ok(()) => LuaStatus::Ok,
+            Err(err) => self.lua_error(err),
         }
     }
 
@@ -1348,42 +1330,37 @@ impl<'lua> LuaHost<'lua> {
             return Err(self.misuse("more than 255 values passed or requested"));
         }
         let target = self.resolve_value(callee)?;
-        let is_callable = match &target {
-            Value::Function(_) => true,
-            Value::Table(t) => t
-                .metatable()
-                .and_then(|mt| mt.raw_get::<Value>("__call").ok())
-                .is_some_and(|v| !v.is_nil()),
-            Value::UserData(ud) => ud
-                .metatable()
-                .and_then(|mt| mt.get::<Value>("__call"))
-                .is_ok_and(|v| !v.is_nil()),
-            _ => false,
+        // Check callability before resolving arguments. Lua supplies the
+        // receiver to __call, so the Pack's arguments pass through unchanged.
+        let mut arguments = || -> Result<MultiValue, LuaStatus> {
+            let mut mv = MultiValue::with_capacity(args.len());
+            for &arg in args {
+                mv.push_back(self.resolve_value(arg)?);
+            }
+            Ok(mv)
         };
-        if !is_callable {
-            return Err(self.type_error(format!(
-                "expected function or callable value, got {}",
-                target.type_name()
-            )));
-        }
-        let mut mv = MultiValue::with_capacity(args.len());
-        for &arg in args {
-            mv.push_back(self.resolve_value(arg)?);
-        }
         let returned = match target {
-            Value::Function(f) => f.call::<MultiValue>(mv),
+            Value::Function(f) => f.call::<MultiValue>(arguments()?),
+            Value::Table(t)
+                if t.metatable()
+                    .and_then(|mt| mt.raw_get::<Value>("__call").ok())
+                    .is_some_and(|v| !v.is_nil()) =>
+            {
+                t.call::<MultiValue>(arguments()?)
+            }
+            Value::UserData(ud)
+                if ud
+                    .metatable()
+                    .and_then(|mt| mt.get::<Value>("__call"))
+                    .is_ok_and(|v| !v.is_nil()) =>
+            {
+                ud.call::<MultiValue>(arguments()?)
+            }
             other => {
-                let mut with_self = MultiValue::with_capacity(mv.len() + 1);
-                with_self.push_back(other);
-                for v in mv {
-                    with_self.push_back(v);
-                }
-                let invoke: Function = self
-                    .lua
-                    .load("local c = ...; return c(select(2, ...))")
-                    .eval()
-                    .map_err(|err| self.lua_error(err))?;
-                invoke.call::<MultiValue>(with_self)
+                return Err(self.type_error(format!(
+                    "expected function or callable value, got {}",
+                    other.type_name()
+                )));
             }
         }
         .map_err(|err| self.lua_error(err))?;
@@ -1693,7 +1670,7 @@ mod tests {
     use runvil_engine_types::packs::Prelude;
     use runvil_types::PackId;
 
-    use super::{LuaKind, LuaStatus, LuaValue, UserdataSpec};
+    use super::{LuaHost, LuaKind, LuaStatus, LuaValue, UserdataSpec};
     use crate::prelude::{attach_native, install_preludes, native_prelude};
     use crate::test_vm::TestVm;
 
@@ -1787,6 +1764,14 @@ mod tests {
             if cx.set_user_value(ud, 0x1234, 1, 0, label) != LuaStatus::Ok {
                 return Err("set_user_value".to_owned());
             }
+            let tag = cx.get_field(ud, "tag").unwrap();
+            let result = cx.call(tag, &[ud], 1).unwrap();
+            assert_eq!(cx.string_bytes(result[0]).unwrap(), b"boxed-uv");
+            let n = LuaValue::integer(13);
+            assert_eq!(cx.call(ud, &[n], 2).unwrap(), [n, LuaValue::nil()]);
+            assert_eq!(cx.set_field(ud, "tag", n), LuaStatus::ErrLua);
+            assert!(cx.error_message().unwrap().contains("kit.Box is read-only"));
+            assert_eq!(cx.clear_error(), LuaStatus::Ok);
             if cx.set_field(tbl, "box", ud) != LuaStatus::Ok {
                 return Err("set_field box".to_owned());
             }
@@ -1828,6 +1813,56 @@ mod tests {
             1,
             "userdata drop runs on VM teardown"
         );
+    }
+
+    #[test]
+    fn native_access_and_calls_use_the_actual_receiver_and_arguments() {
+        struct Item(i64);
+
+        impl mlua::UserData for Item {
+            fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
+                fields.add_field_method_get("value", |_, item| Ok(item.0));
+                fields.add_field_method_set("value", |_, item, n| {
+                    item.0 = n;
+                    Ok(())
+                });
+            }
+        }
+
+        let vm = TestVm::new().build();
+        let env: mlua::Table = vm.eval(
+            "return { t = setmetatable({x = 7}, {__call = function(self, a, b)
+                if a == nil then error('missing first argument') end
+                return self.x, a, b
+            end}) }",
+        );
+        env.set("item", Item(0)).unwrap();
+        LuaHost::run_open(vm.lua(), &env, |cx, env| {
+            let item = cx.get_field(env, "item").unwrap();
+            let t = cx.get_field(env, "t").unwrap();
+            let a = LuaValue::integer(11);
+            let b = LuaValue::integer(13);
+            let x = LuaValue::integer(7);
+            assert_eq!(cx.set_field(item, "value", a), LuaStatus::Ok);
+            assert_eq!(cx.get_field(item, "value"), Ok(a));
+            assert_eq!(cx.call(t, &[a, b], 4).unwrap(), [x, a, b, LuaValue::nil()]);
+            assert_eq!(cx.call(t, &[a, b], 2).unwrap(), [x, a]);
+            assert_eq!(cx.call(t, &[], 0), Err(LuaStatus::ErrLua));
+            assert!(
+                cx.error_message()
+                    .unwrap()
+                    .contains("missing first argument")
+            );
+            assert_eq!(cx.clear_error(), LuaStatus::Ok);
+
+            let invalid = LuaValue { reserved: 1, ..a };
+            assert_eq!(cx.call(env, &[invalid], 1), Err(LuaStatus::ErrType));
+            assert_eq!(cx.call(t, &[invalid], 1), Err(LuaStatus::ErrMisuse));
+            assert_eq!(cx.call(t, &[a], 256), Err(LuaStatus::ErrMisuse));
+            assert_eq!(cx.call(t, &[a], 0).unwrap(), []);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

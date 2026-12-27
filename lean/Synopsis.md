@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
 | [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
 | [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
 | [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
@@ -428,6 +429,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [NativeDispatch.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/NativeDispatch.lean) | **Projection.** Fields reach the given receiver. Checks errors, callability, argument order, 255-value limits and exact padding or truncation on successful pushes. |
+| [extract_native_dispatch.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_native_dispatch.py) | **Adapter.** Checks Charon receiver and argument forwarding, absence of helper chunks and result loops. Assumes mlua operations and handle lookup. Excludes callback execution. |
 | [Clip.lean](Runvil/crates-engine/runvil-lua/src/compactors/Clip.lean) | **Projection.** Tool text up to 1,600 bytes stays intact. Eligible larger text keeps 1,194–1,200 excerpt bytes, reports the omitted count exactly and fits 1,246 bytes with the marker. No deep copy of discarded content. |
 | [extract_clip.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_clip.py) | **Adapter.** Reads Charon constants, cloned fields and output assembly. Assumes standard UTF-8 rounding and at most 20 decimal digits. Does not cover eligibility or formatting capacity. |
 | [Sections.lean](Runvil/crates-engine/runvil-lua/src/markdown/Sections.lean) | **Projection.** Safe indexing in either direction, first missing step and exactly one child set per intermediate step on success. No final set. |

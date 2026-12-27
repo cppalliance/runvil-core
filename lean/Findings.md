@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — native field operations and callable objects received nil
+
+[The Lua Host](../crates-engine/runvil-lua/src/prelude/native.rs) evaluated helper chunks before supplying arguments. Userdata reads and writes and calls to tables and userdata failed in a release reproduction. Direct mlua operations now receive the resolved target and arguments. [NativeDispatch](Runvil/crates-engine/runvil-lua/src/prelude/native/NativeDispatch.lean) checks the handoff and return count.
+
 ## Fixed — copying tool text just to replace it
 
 [Pruning](../crates-engine/runvil-lua/src/compactors/prune.rs) cloned the entire record before replacing its content. A release probe of the same 3,000,000-byte result measured 3,002,643 bytes allocated before and 2,643 after, with identical output. [Clip](Runvil/crates-engine/runvil-lua/src/compactors/Clip.lean) checks that the original content is absent from the clone sources.
