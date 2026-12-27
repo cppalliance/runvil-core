@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [error-tests.rs](../crates-engine/runvil-runtime/src/error-tests.rs) | Checks task facts and messages for a single waiter and ordered nested paths, including the largest component. |
 | [run-tests-reply.rs](../crates-engine/runvil-runtime/src/execute/run-tests-reply.rs) | Checks that a failed owner reports both idle and running tasks under their own IDs while keeping the original failure. |
 | [frontmatter.rs](../crates-engine/runvil-prompt/src/tests/frontmatter.rs) | Checks body borrowing, mixed endings and the shared source line counter at its limit. |
 | [encode.rs](../crates-engine/runvil-lua/src/tests/json/encode.rs) | Checks the compact encoder’s aggregate width over every Unicode scalar, the tight NUL bound and mixed invalid UTF-8 and escapes in JSON lines. |
@@ -209,7 +210,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [Cargo.toml](../crates-engine/runvil-engine-types/Cargo.toml) | Uses the workspace indexmap for catalog construction and gates counter injection on test support. |
 | [Cargo.toml](../crates-engine/runvil-runtime/Cargo.toml) | Enables the stamp test helper for runtime tests and Serde’s rc support for shared tool descriptors. |
 | [error_value.rs](../crates-engine/runvil-lua/src/error_value.rs) | Classifies the run-fatal stamp failure in the exhaustive Lua error mapping. |
-| [error.rs](../crates-engine/runvil-runtime/src/error.rs) | Builds error 706 with the per-task limit in its facts. |
+| [error.rs](../crates-engine/runvil-runtime/src/error.rs) | Builds error 706 with the per-task limit in its facts. Writes task names directly into live-task and stall messages while moving each rendered ID into the facts. |
 | [debug_and_counts-infer-rounds.rs](../crates-engine/runvil-runtime/src/execute/tests/debug_and_counts-infer-rounds.rs) | Checks debug capture and output events for explicit empty and nonempty reasoning blocks. |
 | [chat-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chat-tests.rs) | Checks replay input parity over every prefix of an offer list with repeated shared tools. |
 | [chat.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) | Borrows shared tools for replay. Chat reports and validates pending client calls in one pass without storing a second list. Handles refused stamps before issuing outside work. Transfers assembled reasoning to the thinking event and defers debug metadata and tool-call event construction until emission. |
@@ -281,6 +282,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [TaskFacts.lean](Runvil/crates-engine/runvil-runtime/src/error/TaskFacts.lean) | **Compiled projection.** The two task diagnostics render every supplied ID once and preserve the order and multiplicity in the message and JSON array. Logical string writes equal the final byte length. The initial capacity calculation fits on the stated targets. |
+| [extract_task_facts.py](Runvil/crates-engine/runvil-runtime/src/error/extract_task_facts.py) | **Adapter.** Checks the compiled text fragments, call order and moves into JSON. Pins the source, codes and variants. Assumes task display results, at least twelve bytes per task, ordinary library semantics and successful allocation. Excludes allocator movement. |
 | [IdleCapacity.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/IdleCapacity.lean) | **Composition.** A reply to an empty inbox can increment the idle rank even if its waiting report will be refused. Requires a reachable chain arena, the emitter grant history and prior idle writes paired in order with distinct waiting reports. Assumes cancellation prevents a further dispatch after refusal. |
 | [Abandon.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Abandon.lean) | **Extracted composition.** Only live entries of the selected owner lose their reply and clock. Cleanup follows task order. Each stopped chain clones its ID once in this pass. Timers copy no task paths. Over any sequence of arena abandonments without other writes, distinct keys imply no repeated path clone. Total copied words are bounded by the initial live chain paths, excluding event payloads. Repeating the pass does nothing. Only running chains can enter a requested leak diagnostic. The run-wide pass covers each live owner once, including timer-only owners, and leaves no live task if cleanup introduces no live owner. |
 | [extract_abandon.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/extract_abandon.py) | **Adapter.** Translates the mutable BTreeMap loop, inverse borrow, explicit clone and both cleanup variants. Checks the live owner pipeline and three callbacks. Assumes ordinary ordered iteration, successful allocation, sorted permutation and adjacent deduplication. Costs exclude later event construction and backing work. |

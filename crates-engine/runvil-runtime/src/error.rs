@@ -112,25 +112,39 @@ pub(crate) fn make_prompt_not_held_error(name: &str, file: &str) -> Error {
     ))
 }
 
-fn make_tasks_fact_error(
-    code: ErrorCode,
-    tasks: &[TaskId],
-    format_msg: impl FnOnce(&str) -> String,
-) -> Error {
-    let ids: Vec<String> = tasks.iter().map(ToString::to_string).collect();
-    let message = format_msg(&ids.join(", "));
-    with_fact(make_failure_error(code, message), ErrorFact::Tasks, ids)
+fn make_tasks_fact_error(code: ErrorCode, tasks: &[TaskId], prefix: &str, suffix: &str) -> Error {
+    // Budget for short child paths and their separators. Longer IDs grow as needed.
+    let mut message =
+        String::with_capacity(prefix.len() + suffix.len() + tasks.len() * "0.0, ".len());
+    message.push_str(prefix);
+    let mut ids = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        if !ids.is_empty() {
+            message.push_str(", ");
+        }
+        let id = task.to_string();
+        message.push_str(&id);
+        ids.push(serde_json::Value::String(id));
+    }
+    // This is the last write. Avoid doubling the buffer just for the suffix.
+    message.reserve_exact(suffix.len());
+    message.push_str(suffix);
+    with_fact(
+        make_failure_error(code, message),
+        ErrorFact::Tasks,
+        serde_json::Value::Array(ids),
+    )
 }
 
 /// A chain that ended while the tasks it owned were still live, which it
 /// names in spawn order. The `Tasks` fact holds their ids.
 pub(crate) fn make_tasks_live_error(tasks: &[TaskId]) -> Error {
-    make_tasks_fact_error(ErrorCode::TasksLive, tasks, |joined| {
-        format!(
-            "chain ended with tasks still live: {joined}; wait on or cancel every task a chain \
-             spawns before it ends"
-        )
-    })
+    make_tasks_fact_error(
+        ErrorCode::TasksLive,
+        tasks,
+        "chain ended with tasks still live: ",
+        "; wait on or cancel every task a chain spawns before it ends",
+    )
 }
 
 /// A run that stalled: no chain can move, the main chain does not wait on
@@ -140,11 +154,12 @@ pub(crate) fn make_tasks_live_error(tasks: &[TaskId]) -> Error {
 /// no such task is the scheduler's own fault and ends the run with an
 /// internal error instead.
 pub(crate) fn make_stalled_error(waiting: &[TaskId]) -> Error {
-    make_tasks_fact_error(ErrorCode::Stalled, waiting, |joined| {
-        format!(
-            "the run stalled: no chain can move, and these tasks wait on their inboxes: {joined}"
-        )
-    })
+    make_tasks_fact_error(
+        ErrorCode::Stalled,
+        waiting,
+        "the run stalled: no chain can move, and these tasks wait on their inboxes: ",
+        "",
+    )
 }
 
 /// A store failure with no operation to render: a store view the run's

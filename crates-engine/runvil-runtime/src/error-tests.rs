@@ -212,6 +212,26 @@ fn a_spent_quota_and_the_call_depth_cap_keep_their_codes_and_lua_reads_both_as_l
 }
 
 #[test]
+fn stalled_message_and_task_fact_preserve_the_same_order_and_full_paths() {
+    for paths in [vec!["0.1"], vec!["0.2", "0.2.4294967295", "0.10"]] {
+        let ids: Vec<_> = paths.iter().map(|path| task(path)).collect();
+        let error = make_stalled_error(&ids);
+        assert_eq!(error.code, ErrorCode::Stalled);
+        assert_eq!(
+            error.message,
+            format!(
+                "the run stalled: no chain can move, and these tasks wait on their inboxes: {}",
+                paths.join(", ")
+            )
+        );
+        assert_eq!(
+            error.facts.get(&ErrorFact::Tasks),
+            Some(&Value::from(paths))
+        );
+    }
+}
+
+#[test]
 fn leaked_tasks_are_named_in_spawn_order_and_joined_in_the_table() {
     let error = make_tasks_live_error(&[task("1.2"), task("1.10")]);
     assert_eq!(error.code, ErrorCode::TasksLive);

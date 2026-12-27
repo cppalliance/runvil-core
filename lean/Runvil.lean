@@ -326,6 +326,7 @@ import Runvil.«crates-engine».«runvil-lua».src.json.Wire
 import Runvil.«crates-engine».«runvil-vfs».src.router.Interleaving
 import Runvil.«crates-engine».«runvil-vfs».src.router.MountChildren
 import Runvil.«crates-engine».«runvil-prompt».src.error.YamlInput
+import Runvil.«crates-engine».«runvil-runtime».src.error.TaskFacts
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -334,6 +335,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``TaskFacts.exact, ``TaskFacts.capacity_safe,
       ``Emitter.Limit.path_copies, ``Emitter.Limit.copied_words,
       ``Emitter.sequence_cost, ``Emitter.grant_work,
       ``EventBuilders.abandonment_path, ``EventBuilders.terminal_paths,

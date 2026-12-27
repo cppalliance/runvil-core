@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — task diagnostics built a temporary joined string
+
+[The runtime](../crates-engine/runvil-runtime/src/error.rs) joined all IDs before copying that text into the final message and converting the string vector into a JSON array. [TaskFacts](Runvil/crates-engine/runvil-runtime/src/error/TaskFacts.lean) checks the shared output order and single rendering per ID. A Windows probe compiled both live-task helpers with the real task and error types. For 4,096 IDs of the form `0.1.i`, peak live requested bytes above setup fell from 342,013 to 210,125. This measurement counts a realloc as overlapping allocations.
+
 ## Fixed — stamp exhaustion cloned a discarded path
 
 [The grant](../crates-engine/runvil-engine-types/src/emitter.rs) constructed a key for the saturated requester and immediately discarded it. Only the root failure key is needed. [Emitter](Runvil/crates-engine/runvil-engine-types/src/Emitter.lean) checks each vector clone and the full next state against the replay model. A Rust test covers a saturated child and a root with sequence space remaining. The extra copy could occur only once per run.
