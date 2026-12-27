@@ -450,7 +450,7 @@ impl VfsAccess for RealAccess {
             return Ok(());
         }
         let created = create_parent(&real_to, to, self.0.root.as_deref())?;
-        // Leave the destination intact until the host commits the rename.
+        // Leave the destination intact until the filesystem commits the rename.
         match fs::rename(&real_from, &real_to) {
             Ok(()) => Ok(()),
             Err(err) => {
