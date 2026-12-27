@@ -93,7 +93,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [frontmatter.rs](../crates-engine/runvil-prompt/src/frontmatter.rs) | Validates the decoded Pack list and linked prompt names and identifies the first invalid entry. |
 | [error.rs](../crates/runvil-types/src/error.rs) | Supplies `StampLimitExceeded` and the `Internal` code and standard prose checked by the final-result adapter. |
 | [chain.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) | Bounds chain creation and maintains walks, call depth, chats and suspended responses. Direct matches and a single-pass reader search expose answer delivery and unread recovery to extraction. |
-| [tool_call.rs](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) | Fills slots in parallel tool batches. The extracted check runs between answer conversion and the batch completion callback. |
+| [tool_call.rs](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) | Gates ad-hoc calls on schema validation and fills slots in parallel tool batches. The extracted check runs between answer conversion and the batch completion callback. |
 | [section_path.rs](../crates-engine/runvil-runtime/src/section_path.rs) | Defines a position in a sibling list. The walk proof includes `SectionIndex::next`. A local jump accepts a child or a distinct sibling, under the visible-name assumptions. |
 | [error-tests.rs](../crates/runvil-types/src/error-tests.rs) | Pins the new code to the run error family. |
 | [Cargo.toml](../crates-engine/runvil-engine-types/Cargo.toml) | Makes counter injection available to tests only through the test-support feature. |
@@ -150,6 +150,12 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Lookup.lean](Runvil/crates-engine/runvil-runtime/src/subst/Lookup.lean) | **Compiled projection.** Exact key reachability. Invalid paths stop before lookup. Built-in roots never consult Lua. Global names use one lookup, with temporary vector slots only for dotted paths. |
+| [extract_lookup.py](Runvil/crates-engine/runvil-runtime/src/subst/extract_lookup.py) | **Adapter.** Checks namespace literals and resolution calls against the writer. Assumes splitting, Unicode trim, JSON access and Lua lookup outcomes. Counts segment slots, excluding Lua internals. |
+| [AdhocGate.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/AdhocGate.lean) | **Compiled projection.** A rejected ad-hoc tool request cannot stage a call. Script errors and model replies follow distinct paths. Successful staging requires both the counter and schema gates. |
+| [extract_adhoc_gate.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/extract_adhoc_gate.py) | **Adapter.** Checks argument identity, push and response ordering. Excludes opaque calls, event delivery, panics and catalog routing. |
+| [Validation.lean](Runvil/crates-engine/runvil-runtime/src/schema/Validation.lean) | **Extracted.** Validation succeeds exactly without root errors. Keeps the first 16 messages in order. A further push triggers the omission notice. |
+| [extract_validation.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_validation.py) | **Adapter.** Checks the counter, collector and validation entry point. Supplies root pushes, excluding skipped checks and message size. |
 | [Scanner.lean](Runvil/crates-engine/runvil-runtime/src/subst/Scanner.lean) | **Compiled projection and model.** Prose steps consume disjoint source spans. Escapes are literal. An unclosed opener stops the trace. Successful lookups emit once without scanning output. |
 | [extract_scanner.py](Runvil/crates-engine/runvil-runtime/src/subst/extract_scanner.py) | **Adapter.** Decodes ASCII tests and checks the writer’s loop. Trusts UTF-8 iteration and first-match search. The trace supplies lookup outcomes, excludes lookup effects and models syntax separately from lookup failures. |
 | [AdditionalKeys.lean](Runvil/crates-engine/runvil-runtime/src/schema/AdditionalKeys.lean) | **Compiled projection.** Permissive and ignored rules do no extra-key traversal, storage or sorting. False and schema rules sort exactly the undeclared keys once. |

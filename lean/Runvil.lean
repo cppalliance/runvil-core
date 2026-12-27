@@ -135,6 +135,9 @@ import Runvil.«crates-engine».«runvil-runtime».src.schema.AdditionalKeys
 import Runvil.«crates-engine».«runvil-markdown».src.path.EscapeTitle
 import Runvil.«crates-engine».«runvil-runtime».src.subst.Scanner
 import Runvil.«crates-engine».«runvil-vfs».src.Glob
+import Runvil.«crates-engine».«runvil-runtime».src.schema.Validation
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_call.AdhocGate
+import Runvil.«crates-engine».«runvil-runtime».src.subst.Lookup
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -143,6 +146,11 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Lookup.exact_leaf, ``Lookup.invalid_first, ``Lookup.isolated, ``Lookup.bare_item,
+      ``Lookup.global_once, ``Lookup.missing_iff, ``Lookup.local_path,
+      ``AdhocGate.dispatch, ``AdhocGate.errors_block_call,
+      ``Validation.first_sixteen, ``Validation.full_iff, ``Validation.success_iff,
+      ``Validation.diagnostic,
       ``Vfs.Glob.wildcard_iff, ``Vfs.Glob.valid_iff, ``Vfs.Glob.accepted_iff,
       ``Vfs.Glob.overlong, ``Vfs.Glob.error_priority, ``Vfs.Glob.forwarded,
       ``Vfs.Glob.diagnostic, ``Vfs.Glob.backend_limit,
