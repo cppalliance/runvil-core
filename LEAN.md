@@ -4,13 +4,13 @@ Resume in the detached `lean` checkout, fast-forwarded to `716ad6f3`. Use Window
 
 ## Evidence and limits
 
-The baseline kernel replay passed for 1,881 claims. All 316 baseline extraction checks passed across the sweep and targeted reruns. Through `d82ccf56`, the build checked 1,903 registered claims. All 27 traces passed. Workspace tests passed 4,874 with 52 skipped. Targeted extraction checked the new scheduler, section and VM projections. Run the full gate again on a stable checkout before handoff.
+The baseline kernel replay passed for 1,881 claims. All 316 baseline extraction checks passed across the sweep and targeted reruns. Through frame entry the build checked 1,910 registered claims. All 27 traces passed. Workspace tests passed 4,874 with 52 skipped. Targeted extraction checked the new scheduler, section, VM and Lua lookup projections. Run the full gate again on a stable checkout before handoff.
 
 Verification remains partial. Read [progress](lean/Progress.md), [per-file evidence](lean/Synopsis.md), [findings](lean/Findings.md), [trust limits](lean/README.md) and [proof rules](lean/AGENTS.md). Models rely on explicit contracts for library calls and external effects. Copy counts exclude allocator overhead unless measured.
 
 ## Next proof
 
-[SectionJson](lean/Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) connects reserved entry IDs and inherited task paths to JSON. [SetupVm](lean/Runvil/crates-engine/runvil-runtime/src/execute/section_context/SetupVm.lean) checks ownership through injection. Follow the live cell into [Lua reads](crates-engine/runvil-lua/src/globals.rs), then check the actual frame installation arguments against the scheduler premises.
+[FrameEntry](lean/Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/FrameEntry.lean) connects reserved entry IDs and inherited task paths to Lua converter inputs. [SysRead](lean/Runvil/crates-engine/runvil-lua/src/globals/SysRead.lean) distinguishes absent fields and null. Next check the section name retained for chain reporting and VM teardown. Preserve the last entered label across failed entry and completion.
 
 Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and progress. Checkpoint about every 15 minutes. Commit each Lean-discovered bug separately with Rust, regression, proof and a message identifying the failure.
 

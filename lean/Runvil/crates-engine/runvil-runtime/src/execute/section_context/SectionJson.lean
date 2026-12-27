@@ -1,4 +1,5 @@
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.ChildLinks
+import Runvil.«crates-engine».«runvil-lua».src.globals.SysRead
 
 /-! Observe the JSON object passed to setup_section_vm. Strings denote
     their bytes. Assume standard decimal display, JSON map and numeric
@@ -112,5 +113,24 @@ theorem identity (m : Metadata) {w : World} {cs es : Ledger} {g : Admission.Aren
     exact List.length_pos_iff.mp (by omega)
   exact ⟨rfl, (ChildLinks.section_id link live run).1, _, rfl,
     ReplayKey.path_roundtrip _ nonempty, (ReplayKey.path_size _ nonempty).2⟩
+
+/-- At the initial live object, Lua lookup sends the fresh section ID
+    and the enclosing task path to the converter. This assumes the frame
+    uses the reserved inputs and the proxy reads that very object. -/
+theorem luaIdentity (m : Metadata) {w : World} {cs es : Ledger} {g : Admission.Arena}
+    (link : Linked w cs es g) {i : UInt32} (live : i.toNat < w.arena.chains.length)
+    {text next log}
+    (run : (w.scheduler.chains i).next_entry_id [] = some ((.ok text, next), log)) :
+    let task := (g.chains i).task
+    let fields : SysRead.Object Value := fun k => (read m text task k).map some
+    let lookup := fun key => SysRead.read (.live fields) (.field key)
+    lookup "id" = .convert (.text text) ∧ text ∉ es.issued.map ReplayKey.render ∧
+    lookup "model" = .error ∧
+    ∃ bytes, lookup "taskid" = .convert (.text bytes) ∧ ReplayKey.parse bytes = some task ∧
+      bytes.length + 1 ≤ 11 * task.length := by
+  obtain ⟨entry, fresh, bytes, taskId, parsed, size⟩ := identity m link live run
+  refine ⟨?_, fresh, rfl, bytes, ?_, parsed, size⟩
+  · exact (SysRead.selected _ _ _).2 ⟨_, _, rfl, rfl, by rw [entry]; rfl⟩
+  · exact (SysRead.selected _ _ _).2 ⟨_, _, rfl, rfl, by rw [taskId]; rfl⟩
 
 end Runvil.SectionJson
