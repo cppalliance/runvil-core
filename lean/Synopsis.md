@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [observe.rs](../crates-engine/runvil-vfs/src/observe.rs) | Exposes borrowed paths, operations and origins for observer callbacks. |
+| [sink.rs](../crates-engine/runvil-vfs/src/handle/tests/sink.rs) | Exercises VFS observer ordering and omission. |
 | [collection.rs](../crates-engine/runvil-lua/src/collection.rs) | Renders an item into an existing buffer or into an owned string. |
 | [lib.rs](../crates-engine/runvil-lua/src/lib.rs) | Exports the item writer to the runtime. |
 | [subst.rs](../crates-engine/runvil-runtime/src/subst.rs) | Scans prose, resolves each path and writes its value into the output. |
@@ -336,6 +338,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Assembly.lean](Runvil/crates-engine/runvil-markdown/src/parse/Assembly.lean) | **Extracted.** The heading stack gives the nearest shallower parent and strict nesting. Preorder preserves file order and normalized body bytes. |
+| [extract_assembly.py](Runvil/crates-engine/runvil-markdown/src/parse/extract_assembly.py) | **Adapter.** Projects fold, close and place for entries with no initial children. Relies on source slicing and excludes rendering. |
 | [Sources.lean](Runvil/crates-engine/runvil-markdown/src/parse/cut/Sources.lean) | **Extracted.** A nonempty block stream with valid starts partitions the normalized body once. Header bytes precede it and the first body line accounts for the header. |
 | [extract_sources.py](Runvil/crates-engine/runvil-markdown/src/parse/cut/extract_sources.py) | **Adapter.** Checks cut, flatten handoff and header separation. Assumes valid UTF-8 boundaries and no unclaimed body when the block list is empty. Excludes tree assembly. |
 | [Budget.lean](Runvil/crates-engine/runvil-markdown/src/parse/frontmatter/Budget.lean) | **Compiled projection.** On decoded visits, admission requires at most 65,536 nodes, 4,194,304 key and value bytes and container depth below 127. A suffix cannot fix an excess. Borrowed payload copies fit the byte charge. |
@@ -391,6 +395,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Observe.lean](Runvil/crates-engine/runvil-vfs/src/Observe.lean) | **Compiled projection.** Denied operations publish nothing. Accepted calls with sink and origin fire once per argument before backend entry, source first, including repeated paths and backend errors. |
+| [extract_observe.py](Runvil/crates-engine/runvil-vfs/src/extract_observe.py) | **Adapter.** Tracks borrowed event fields and gate actions with supplied decisions. Assumes callbacks return normally without reentry. Excludes backend and observer allocations. |
 | [RelativeGlob.lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeGlob.lean) | **Compiled projection.** Relative results lose exactly one leading slash in place. No fresh payloads, a shift of the remaining UTF-8 bytes per rooted name, no changes to absolute results or refusals. |
 | [extract_relative_glob.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_relative_glob.py) | **Adapter.** Checks the post-processing loop given the mount response. Assumes standard String removal and slice iteration. |
 | [EndAccess.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/EndAccess.lean) | **Compiled trace.** Ending a retained child clears saved reads. Under serialized access its registered identity refuses view, attach and fork. No explicit clone in the two end frames. |

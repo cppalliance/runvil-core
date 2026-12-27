@@ -129,6 +129,8 @@ import Runvil.«crates-engine».«runvil-markdown».src.parse.frontmatter.Budget
 import Runvil.«crates-engine».«runvil-markdown».src.parse.cut.Sources
 import Runvil.«crates-engine».«runvil-lua».src.collection.Append
 import Runvil.«crates-engine».«runvil-runtime».src.subst.Replacement
+import Runvil.«crates-engine».«runvil-markdown».src.parse.Assembly
+import Runvil.«crates-engine».«runvil-vfs».src.Observe
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -137,6 +139,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Vfs.Observe.getters, ``Vfs.Observe.single, ``Vfs.Observe.pair,
+      ``Assembly.file_order, ``Assembly.deeper_children, ``Assembly.parent_stack,
+      ``Assembly.body_preserved,
       ``Substitution.write_once, ``Substitution.null_policy, ``Substitution.verbatim,
       ``Substitution.stop_on_error,
       ``ItemText.inline_text, ``ItemText.matches_owned,
