@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — sorting ignored JSON keys
+
+[Object validation](../crates-engine/runvil-runtime/src/schema.rs)
+collected and sorted unknown keys even for `additionalProperties: true`.
+The regression observed four temporary slots before the fix and zero
+afterward. [Lean](Runvil/crates-engine/runvil-runtime/src/schema/AdditionalKeys.lean)
+checks the work bound and the exact keys for rules that inspect them.
+
 ## Fixed — intermediate strings per substitution
 
 [Prose substitution](../crates-engine/runvil-runtime/src/subst.rs)

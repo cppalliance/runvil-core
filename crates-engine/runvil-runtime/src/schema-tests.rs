@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::validate_arguments;
+use super::{additional_keys, validate_arguments};
 
 #[test]
 fn primitive_types_and_union_types_match_and_reject_cleanly() {
@@ -205,6 +205,20 @@ fn required_properties_and_additional_properties_are_checked_deterministically()
         validate_arguments(&typed_extra, &json!({ "name": "ok", "k": "bad" })),
         Err("field 'k': expected integer, got string".to_owned())
     );
+}
+
+#[test]
+fn only_rules_that_check_extra_keys_build_a_sorted_list() {
+    let value = json!({ "z": 1, "declared": 2, "a": 3 });
+    let schema = json!({ "declared": {} });
+    let map = value.as_object().expect("object fixture");
+    let properties = schema.as_object();
+    for rule in [json!(true), json!(null), json!("ignored")] {
+        assert_eq!(additional_keys(&rule, map, properties).capacity(), 0);
+    }
+    for rule in [json!(false), json!({ "type": "integer" })] {
+        assert_eq!(additional_keys(&rule, map, properties), ["a", "z"]);
+    }
 }
 
 #[test]

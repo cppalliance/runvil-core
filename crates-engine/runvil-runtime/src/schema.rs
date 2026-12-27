@@ -259,12 +259,7 @@ fn check_object(
     }
 
     if let Some(additional) = schema.get("additionalProperties") {
-        let mut extra_keys: Vec<&str> = map
-            .keys()
-            .map(String::as_str)
-            .filter(|key| properties.is_none_or(|props| !props.contains_key(*key)))
-            .collect();
-        extra_keys.sort_unstable();
+        let extra_keys = additional_keys(additional, map, properties);
         match additional {
             Value::Bool(false) => {
                 for key in extra_keys {
@@ -287,6 +282,24 @@ fn check_object(
             _ => {}
         }
     }
+}
+
+/// Returns the extra keys the rule needs to check, in diagnostic order.
+fn additional_keys<'a>(
+    rule: &Value,
+    map: &'a Map<String, Value>,
+    properties: Option<&Map<String, Value>>,
+) -> Vec<&'a str> {
+    if !matches!(rule, Value::Bool(false) | Value::Object(_)) {
+        return Vec::new();
+    }
+    let mut keys: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|key| properties.is_none_or(|props| !props.contains_key(*key)))
+        .collect();
+    keys.sort_unstable();
+    keys
 }
 
 /// Checks `minItems`, `maxItems`, and `items` on an array.

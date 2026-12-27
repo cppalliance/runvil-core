@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Validates the supported JSON Schema keywords and orders extra-key diagnostics. |
+| [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks zero extra-key vector capacity for permissive rules and sorted keys for restrictive rules. |
 | [observe.rs](../crates-engine/runvil-vfs/src/observe.rs) | Exposes borrowed paths, operations and origins for observer callbacks. |
 | [sink.rs](../crates-engine/runvil-vfs/src/handle/tests/sink.rs) | Exercises VFS observer ordering and omission. |
 | [collection.rs](../crates-engine/runvil-lua/src/collection.rs) | Renders an item into an existing buffer or into an owned string. |
@@ -146,6 +148,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [AdditionalKeys.lean](Runvil/crates-engine/runvil-runtime/src/schema/AdditionalKeys.lean) | **Compiled projection.** Permissive and ignored rules do no extra-key traversal, storage or sorting. False and schema rules sort exactly the undeclared keys once. |
+| [extract_additional_keys.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_additional_keys.py) | **Adapter.** Tracks rule dispatch at both call sites and the helper. Trusts map, iterator, Vec and sorting semantics. Counts logical slots. |
 | [Replacement.lean](Runvil/crates-engine/runvil-runtime/src/subst/Replacement.lean) | **Compiled projection and trace model.** Resolved values append verbatim in order with zero explicit temporary payload bytes. Path null fails before writing. A bare null item emits null. |
 | [extract_replacement.py](Runvil/crates-engine/runvil-runtime/src/subst/extract_replacement.py) | **Adapter.** Checks the prose destination through both resolver exits and pins branch placement. Takes lookup outcomes as input. Excludes lookup and diagnostic costs. |
 | [Grouping.lean](Runvil/crates-engine/runvil-runtime/src/execute/scope/Grouping.lean) | **Compiled projection.** Render requests own one descriptor per matching catalog offer. Validation borrows the same ordered groups, including repeats, with zero descriptor clones. |
