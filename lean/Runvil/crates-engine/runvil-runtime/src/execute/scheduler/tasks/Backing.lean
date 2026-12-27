@@ -232,48 +232,61 @@ def arenaHooks : Hooks Arena where
     let (items, out) := hooks.abandon a i
     (items.map Settlement.Stopped.backing, out)
 
-private def Survives (a b : Arena) : Prop :=
-  ∀ row ∈ b.entries, ∀ i, chosen i row.2 = true → row ∈ a.entries
+private def Recorded (a b : Arena) : Prop :=
+  ∃ log, Passes a b log
+
+private theorem Recorded.trans {a b c : Arena} (ab : Recorded a b) (bc : Recorded b c) :
+    Recorded a c := by
+  obtain ⟨_, passes⟩ := ab
+  induction passes with
+  | done => exact bc
+  | step call _ ih =>
+    obtain ⟨_, rest⟩ := ih bc
+    exact ⟨_, .step call rest⟩
+
+private theorem Recorded.survives {a b : Arena} (ab : Recorded a b) :
+    ∀ row ∈ b.entries, ∀ i, chosen i row.2 = true → row ∈ a.entries := by
+  obtain ⟨_, passes⟩ := ab
+  induction passes with
+  | done => exact fun _ mem _ _ => mem
+  | @step a b c chain items front rest call _ ih =>
+    rw [exact_cleanup] at call
+    cases call
+    intro row mem i live
+    obtain ⟨old, found, rfl⟩ := List.mem_map.mp (ih row mem i live)
+    by_cases hit : chosen chain old.2 = true
+    · simp [written, hit] at live
+      simp [chosen] at live
+    · simpa [written, hit] using found
+
+private theorem direct (linked : Linked hooks) (a : Arena) (chain : ChainIndex) :
+    Recorded a (hooks.abandon a chain).2 := by
+  obtain ⟨_, call⟩ := linked a chain
+  exact ⟨_, .step call (.done _)⟩
 
 private theorem across {X : Type} {a b : State A P E Arena}
     (f : State A P E Arena → X → M (State A P E Arena))
-    (step : ∀ u x v, f u x = .ok v → Survives u.tasks v.tasks)
-    (xs : List X) (call : xs.foldlM f a = .ok b) : Survives a.tasks b.tasks := by
+    (step : ∀ u x v, f u x = .ok v → Recorded u.tasks v.tasks)
+    (xs : List X) (call : xs.foldlM f a = .ok b) : Recorded a.tasks b.tasks := by
   induction xs generalizing a with
   | nil =>
     cases call
-    exact fun _ mem _ _ => mem
+    exact ⟨_, .done _⟩
   | cons x xs ih =>
     rw [List.foldlM_cons] at call
     obtain ⟨u, head, tail⟩ := unbind call
-    exact fun row mem i live => step a x u head row (ih tail row mem i live) i live
+    exact (step a x u head).trans (ih tail)
 
 private theorem untouched {a b : State A P E Arena} (call : abort_effect a k = .ok b) :
-    Survives a.tasks b.tasks := by
+    Recorded a.tasks b.tasks := by
   unfold abort_effect at call
   obtain ⟨⟨_, _⟩, _, eq⟩ := unbind call
   cases eq
-  exact fun _ mem _ _ => mem
+  exact ⟨_, .done _⟩
 
-private theorem local_pass (linked : Linked hooks) (a : Arena) (chain : ChainIndex) :
-    Survives a ((arenaHooks hooks children).abandon_owned_tasks a chain).2 := by
-  obtain ⟨_, call⟩ := linked a chain
-  rw [exact_cleanup] at call
-  have eq := congrArg Prod.fst (Except.ok.inj call)
-  dsimp only at eq
-  simp only [arenaHooks, ← eq]
-  intro row mem i live
-  obtain ⟨old, found, rfl⟩ := List.mem_map.mp mem
-  by_cases hit : chosen chain old.2 = true
-  · simp [written, hit] at live
-    simp [chosen] at live
-  · simpa [written, hit] using found
-
-/-- Even nested aborts preserve each surviving live row verbatim,
-    including its owner, backing and pending reply. -/
-theorem surviving_task (linked : Linked hooks) {a b : State A P E Arena}
+private theorem recursive_pass (linked : Linked hooks) {a b : State A P E Arena}
     (call : end_backing (arenaHooks hooks children) fuel a backing = .ok b) :
-    ∀ row ∈ b.tasks.entries, ∀ i, chosen i row.2 = true → row ∈ a.tasks.entries := by
+    Recorded a.tasks b.tasks := by
   induction fuel generalizing a b backing with
   | zero => contradiction
   | succ n ih =>
@@ -282,17 +295,24 @@ theorem surviving_task (linked : Linked hooks) {a b : State A P E Arena}
     | Chain chain _ =>
       rw [end_backing, abort_subtree] at call
       obtain ⟨u, first, rest⟩ := unbind call
-      have direct := local_pass hooks children linked u.tasks chain
+      have current : Recorded u.tasks ((arenaHooks hooks children).abandon_owned_tasks u.tasks chain).2 :=
+        direct hooks linked u.tasks chain
       cases owned : (arenaHooks hooks children).abandon_owned_tasks u.tasks chain with
       | mk items tasks =>
-        rw [owned] at rest direct
+        rw [owned] at rest current
         obtain ⟨v, second, rest⟩ := unbind rest
         obtain ⟨ids, _, last⟩ := unbind rest
         have pre := across _ (fun _ _ _ => ih) _ first
         have mid := across _ (fun _ _ _ => ih) items second
         have post := across _ (fun _ _ _ => untouched) ids.toList last
-        intro row mem i live
-        exact pre row (direct row (mid row (post row mem i live) i live) i live) i live
+        exact pre.trans (current.trans (mid.trans post))
+
+/-- Even nested aborts preserve each surviving live row verbatim,
+    including its owner, backing and pending reply. -/
+theorem surviving_task (linked : Linked hooks) {a b : State A P E Arena}
+    (call : end_backing (arenaHooks hooks children) fuel a backing = .ok b) :
+    ∀ row ∈ b.tasks.entries, ∀ i, chosen i row.2 = true → row ∈ a.tasks.entries :=
+  (recursive_pass hooks children linked call).survives
 
 /-- A finite backing walk for each stop discharges the no-new-owner
     condition. This permits arbitrary call-child lists and shared owners. -/
@@ -310,5 +330,64 @@ theorem settled (linked : Linked hooks) (r : Settlement.Reason)
   obtain ⟨row, mem, live⟩ := left
   obtain ⟨_, _, _, stop⟩ := walk a p
   exact ⟨row, surviving_task hooks children linked stop row mem i live, live⟩
+
+private theorem fold_recorded {X : Type}
+    (f : Settlement.State Arena S → X → Settlement.State Arena S)
+    (step : ∀ u x, Recorded u.tasks (f u x).tasks) (xs : List X)
+    (s : Settlement.State Arena S) : Recorded s.tasks (xs.foldl f s).tasks := by
+  induction xs generalizing s with
+  | nil => exact ⟨_, .done _⟩
+  | cons x xs ih => exact (step s x).trans (ih _)
+
+private theorem no_paths (rows : Rows)
+    (ended : ∀ row ∈ rows, row.2.state.is_live = .ok false) :
+    rows.filterMap livePath = [] := by
+  induction rows with
+  | nil => rfl
+  | cons row rows ih =>
+    have quiet := ended row (by simp)
+    have miss : livePath row = none := by
+      cases state : row.2.state <;> cases kind : row.2.backing <;>
+        simp [EntryState.is_live, livePath, copied, chosen, state, kind] at quiet ⊢
+    rw [List.filterMap_cons, miss]
+    exact ih (fun x mem => ended x (by simp [mem]))
+
+/-- Recursive cancellation and the remaining owners form one arena trace.
+    Every such trace copies the original live chain IDs exactly once, even
+    when callbacks retire work before its owner's turn. Event payloads
+    and allocator overhead are outside this arena-only accounting. -/
+theorem shutdown_copies (linked : Linked hooks) (r : Settlement.Reason)
+    (walk : ∀ (a : Settlement.State Arena S) (p : Settlement.Stopped),
+      ∃ (before after : History.State A P E) (depth : Nat),
+      end_backing (arenaHooks hooks children) depth ⟨before, a.tasks⟩ p.backing =
+        .ok ⟨after, (Settlement.cleanup hooks a r p).tasks⟩)
+    (s : Settlement.State Arena S) (owners : hooks.owners s.tasks = liveOwners s.tasks)
+    (unique : (s.tasks.entries.map Prod.fst).Nodup)
+    (out : Settlement.State Arena S) (n m : Nat)
+    (call : Settlement.settle_all_tasks hooks s r n = .ok (out, m)) :
+    (∃ log, Passes s.tasks out.tasks log) ∧
+    ∀ log, Passes s.tasks out.tasks log →
+      log.Nodup ∧ log.Perm (s.tasks.entries.filterMap livePath) ∧
+      (log.map List.length).sum =
+        ((s.tasks.entries.filterMap livePath).map List.length).sum := by
+  obtain ⟨_, ended⟩ := settled hooks children linked r walk s owners out n m call
+  constructor
+  · rw [Settlement.shutdown_no_push] at call
+    cases call
+    apply fold_recorded
+    intro u i
+    apply (direct hooks linked u.tasks i).trans
+    unfold Settlement.cleaned Settlement.finish
+    generalize hooks.abandon u.tasks i = pair
+    obtain ⟨xs, tasks⟩ := pair
+    exact fold_recorded (fun t p => Settlement.cleanup hooks t r p)
+      (fun a p => by
+        obtain ⟨_, _, _, stop⟩ := walk a p
+        exact recursive_pass hooks children linked stop)
+      xs { u with tasks }
+  · intro log trace
+    have perm := accounting trace
+    rw [no_paths _ ended, List.append_nil] at perm
+    exact ⟨(copy_bound trace unique).1, perm, (perm.map List.length).sum_nat⟩
 
 end Runvil.Registration.Backing
