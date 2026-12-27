@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — a temporary vector for each type-list check
+
+[Schema validation](../crates-engine/runvil-runtime/src/schema.rs) collected
+all type names before looking for a match. The
+[proof](Runvil/crates-engine/runvil-runtime/src/schema/TypeList.lean)
+checks early success, refusal wording and probe behavior. An optimized
+probe on 10,000 integers with type list `["integer", "null"]` went from
+10,001 allocations totaling 640,007 bytes to one seven-byte path buffer.
+The same held with a late match.
+
 ## Fixed — a diagnostic path allocation per array element
 
 [Schema validation](../crates-engine/runvil-runtime/src/schema.rs) built

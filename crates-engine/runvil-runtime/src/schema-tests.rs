@@ -5,6 +5,32 @@ use serde_json::{Value, json};
 use super::{additional_keys, validate_arguments};
 
 #[test]
+fn type_lists_ignore_non_names_and_keep_declaration_order_on_refusal() {
+    let value = json!(true);
+    for names in [json!([]), json!([1, false]), json!(["null", 0, "boolean"])] {
+        assert!(validate_arguments(&json!({"type": names}), &value).is_ok());
+    }
+    for (names, expected) in [
+        (json!([0, "object"]), "object"),
+        (json!(["null", {}, "array"]), "null or array"),
+        (
+            json!(["string", "number", null, "array", "string"]),
+            "one of string, number, array, string",
+        ),
+    ] {
+        let schema = json!({"type": names});
+        assert_eq!(
+            validate_arguments(&schema, &value),
+            Err(format!("expected {expected}, got boolean"))
+        );
+        let mut probe = super::Errors::probe();
+        super::validate_node(&schema, &value, "", 0, &mut probe);
+        assert!(probe.is_full());
+        assert_eq!(probe.items.capacity(), 0);
+    }
+}
+
+#[test]
 fn discarded_branches_keep_only_the_validation_decision() {
     let mut probe = super::Errors::probe();
     assert!(probe.is_empty());

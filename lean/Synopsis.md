@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Streams type alternatives and revisits names only for a reported mismatch. |
+| [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks ignored entries, later matches, rejection order and probe handling. |
 | [metrics.rs](../crates-engine/runvil-engine-types/src/metrics.rs) | Reports raw arguments alongside independently optional tool and vendor bindings. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Reserves the maximum indexed path length once and reuses the buffer across array entries. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks nested Unicode names, decimal index transitions and the error limit. |
@@ -195,6 +197,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [TypeList.lean](Runvil/crates-engine/runvil-runtime/src/schema/TypeList.lean) | **Compiled projection.** Type lists ignore non-strings and accept an empty filtered list. Stops at the first match and checks at most one name per entry. A probe never formats an error. Reported failures preserve order and punctuation. |
+| [extract_type_list.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_type_list.py) | **Adapter.** Checks the call paths, Boolean returns and probe state. No list of names is allocated. Assumes ordinary FilterMap cursor cloning, matching outcomes, formatting and Serde accessors. |
 | [SchemaWalk.lean](Runvil/crates-engine/runvil-runtime/src/schema/SchemaWalk.lean) | **Compiled projection and composition.** For finite decoded trees the first 16 failures agree with uncapped preorder. Probe and report verdicts agree. Omission is signaled only for pushes beyond the cap. Checks object, array and combinator order. |
 | [extract_schema_walk.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_schema_walk.py) | **Adapter.** Checks phase order and fullness guards. Assumes ordered entries, decoded checks, equality, type and scalar outcomes, depth and formatting. |
 | [Progress.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Progress.lean) | **Composition.** A drain starting with n entries and a cumulative additional work budget B stops in at most n + 2B + 1 turns. Cancellation seen at zero-based turn k forces a stop by k + 1. Supplies a finite handoff trace and a returning poll under successful delivery and cleanup. Assumes reached ticks return and projections agree. No arbitrary program termination claim. |

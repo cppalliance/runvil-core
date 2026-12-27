@@ -180,19 +180,31 @@ fn check_type(obj: &Map<String, Value>, value: &Value, path: &str, errors: &mut 
             }
         }
         Value::Array(types) => {
-            let expected: Vec<&str> = types.iter().filter_map(Value::as_str).collect();
-            if expected.is_empty() || expected.iter().any(|kind| matches_type(kind, value)) {
+            let mut names = types.iter().filter_map(Value::as_str);
+            let Some(first) = names.next() else {
+                return true;
+            };
+            if matches_type(first, value) || names.clone().any(|kind| matches_type(kind, value)) {
                 return true;
             }
-            let expected_text = match expected.as_slice() {
-                [only] => (*only).to_owned(),
-                [first, second] => format!("{first} or {second}"),
-                many => format!("one of {}", many.join(", ")),
+            if errors.checking_only {
+                errors.truncated = true;
+                return false;
+            }
+            // Only a reported mismatch needs the names a second time.
+            let mut reason = match (names.next(), names.next()) {
+                (None, _) => format!("expected {first}"),
+                (Some(second), None) => format!("expected {first} or {second}"),
+                (Some(second), Some(third)) => {
+                    let mut text = format!("expected one of {first}, {second}, {third}");
+                    for name in names {
+                        let _ = write!(text, ", {name}");
+                    }
+                    text
+                }
             };
-            errors.push(
-                path,
-                format!("expected {expected_text}, got {}", json_kind(value)),
-            );
+            let _ = write!(reason, ", got {}", json_kind(value));
+            errors.push(path, reason);
             false
         }
         _ => true,
