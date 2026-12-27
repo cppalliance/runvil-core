@@ -213,6 +213,9 @@ import Runvil.«crates-engine».«runvil-lua».src.prelude.native.ArenaTokens
 import Runvil.«crates-engine».«runvil-lua».src.projection.Pairing
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Sanitize
 import Runvil.«crates-engine».«runvil-lua».src.prelude.native.IteratorSnapshot
+import Runvil.«crates-engine».«runvil-lua».src.projection.Conversation
+import Runvil.«crates-engine».«runvil-vfs».src.real.EntryRemoval
+import Runvil.«crates-engine».«runvil-vfs».src.real.RealAppend
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -221,6 +224,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``RealAppend.steps, ``RealAppend.rooted_open,
+      ``EntryRemoval.route, ``EntryRemoval.contained, ``EntryRemoval.leaf,
+      ``EntryRemoval.dangling,
+      ``Pairing.Conversation.retained, ``Pairing.Conversation.valid_iff,
       ``IteratorSnapshot.first_live, ``IteratorSnapshot.lookup_failure,
       ``IteratorSnapshot.drained, ``IteratorSnapshot.stays_done,
       ``Sanitize.exact_slices, ``Sanitize.hidden, ``Sanitize.strip_block,

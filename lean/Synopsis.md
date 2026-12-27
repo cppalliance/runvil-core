@@ -435,6 +435,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Conversation.lean](Runvil/crates-engine/runvil-lua/src/projection/Conversation.lean) | **Composition.** Across arbitrary consecutive batches, validation requires globally unique call IDs and a permutation of each batch’s IDs in its adjacent results. Assumes parsed roles and legal system placement. |
 | [IteratorSnapshot.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/IteratorSnapshot.lean) | **Projection.** A successful read returns the first live entry, a lookup failure leaves the cursor intact, and exhaustion releases both Lua references. Subsequent checks stay at end. |
 | [extract_iterator_snapshot.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_iterator_snapshot.py) | **Adapter.** Checks Charon raw reads, loop and retirement paths. Assumes a valid token and supplies table contents or errors. Excludes handle export and garbage collection. |
 | [Sanitize.lean](Runvil/crates-engine/runvil-lua/src/compactors/Sanitize.lean) | **Projection.** Visible summary spans exclude nested and crossed reasoning blocks. Blank output is refused. Untagged content preserves original whitespace. |
@@ -590,6 +591,9 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [RealAppend.lean](Runvil/crates-engine/runvil-vfs/src/real/RealAppend.lean) | **Extracted.** Rooted append requests creation and append mode before one borrowed write. On failure it requests rollback of newly prepared directories. A partial write can remain. |
+| [extract_real_append.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_append.py) | **Adapter.** Translates the Rust method and both closures with hax. Assumes host open, write and directory operations. |
+| [EntryRemoval.lean](Runvil/crates-engine/runvil-vfs/src/real/EntryRemoval.lean) | **Composition.** Rooted entry removal preserves the final leaf and selects nonrecursive deletion for dangling links. Assumes stable host metadata. |
 | [Parents.lean](Runvil/crates-engine/runvil-vfs/src/real/Parents.lean) | **Projection.** Every rooted parent probe, creation and rollback request stays strictly below the root. Only newly created directories enter the reverse cleanup list. |
 | [extract_real_parents.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_parents.py) | **Adapter.** Checks both Charon loops and all five root arguments. Assumes normalized components and OS replies. Concurrent filesystem replacement and cleanup success remain outside the proof. |
 | [Publication.lean](Runvil/crates-engine/runvil-vfs/src/real/Publication.lean) | **Projection.** Exclusive sibling creation precedes permissions, write, sync, close and rename. First failure preserves the error, attempts temp removal and requests directory rollback. |
