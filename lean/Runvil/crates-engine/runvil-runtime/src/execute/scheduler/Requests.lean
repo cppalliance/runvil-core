@@ -11,7 +11,7 @@ open Runvil.Admission (State Owners RustM)
 open Except (ok)
 
 inductive Inline where
-  | Timer | Ready | Status | Pending | Note | Arrivals | Cancel
+  | Timer | Ready | Status | Pending | Note | Arrivals | Cancel | CancelTimer
 
 inductive Handler where
   | dispatch_infer | dispatch_call | dispatch_execute | dispatch_spawn
@@ -46,6 +46,7 @@ def program : Kind → Plan
   | .Reply => .direct (.forward .dispatch_reply)
   | .Arrivals => .direct (.forward (.inline .Arrivals))
   | .Cancel => .direct (.forward (.inline .Cancel))
+  | .CancelTimer => .direct (.forward (.inline .CancelTimer))
   | .ToolCall => .wake (.forward .dispatch_tool_call) (.defer)
   | .ToolCalls => .wake (.forward .dispatch_tool_calls) (.defer)
   | .AdhocToolDone => .direct (.forward .dispatch_adhoc_tool_done)
@@ -103,6 +104,7 @@ def intended : Kind → Handler
   | .Note => .inline .Note
   | .Arrivals => .inline .Arrivals
   | .Cancel => .inline .Cancel
+  | .CancelTimer => .inline .CancelTimer
 
 /-- Every compiled request arm agrees with the independent routing table.
     Only new work attempts admission. Timer recovery remains usable. -/

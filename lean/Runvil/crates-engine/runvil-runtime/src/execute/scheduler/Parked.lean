@@ -117,6 +117,8 @@ def parkedOn
     ok (some (Pause.Inbox false))
   | Kind.Arrivals => ok none
   | Kind.Cancel => ok none
+  | Kind.CancelTimer =>
+    ok none
   | Kind.ToolCall =>
     ok (some (Pause.Simple
       Blocked.ToolCall))

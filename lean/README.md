@@ -43,8 +43,10 @@ model, tool and timer callbacks are parameters to these proofs.
 
 [Join.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Join.lean) checks a caller waiting
 on several tasks. An invalid entry anywhere in the list prevents consumption
-of an earlier result. A valid wait selects in caller order. If only timers
-are pending, parking the chain keeps its concurrency slot.
+of an earlier result. A valid wait selects in caller order. A ready task
+beats even a canceled timeout. Only when no task is ready does the scheduler
+check the separate timer ID. A pending timer follows all tasks in the parked
+list and the nonempty task wait releases the caller’s slot.
 
 [Start.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Start.lean) checks the startup gate.
 For example, if the root declares version zero but a linked prompt omits

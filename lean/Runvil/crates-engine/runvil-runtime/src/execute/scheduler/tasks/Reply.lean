@@ -120,6 +120,7 @@ def awaiting (s : Join.State E) : Join.State E :=
     task changes. This composes the three arena/scheduler calls. Intervening
     dispatches, immediate inbox replies and cap selection are outside it. -/
 theorem publish_to_wait (h : Join.Hooks E) (s : Join.State E)
+    (author : Visibility.author (view e) = true)
     (found : s.tasks.entries task = some e) (state : e.state = .Running)
     (room : s.tasks.next_idle.toNat + 1 < 2^64)
     (same : Join.SameEntries h (awaiting task e text scope s)) (joins : Join.JoinsReturn h) :
@@ -127,7 +128,7 @@ theorem publish_to_wait (h : Join.Hooks E) (s : Join.State E)
     ∃ posted final,
       reply s.tasks task text scope = ok (some e.owner, posted) ∧
       idle posted task = ok waiting.tasks ∧
-      Join.dispatch h waiting e.owner [task] = ok (some (e.owner, ok ⟨task, ok text⟩), final) ∧
+      Join.dispatch h waiting e.owner [task] none = ok (some (e.owner, ok ⟨task, ok text⟩), final) ∧
       final.tasks.entries task = some { e with
         state := .Idle s.tasks.next_idle,
         outcome := .Delivered true, reply_clock := none } ∧
@@ -143,12 +144,14 @@ theorem publish_to_wait (h : Join.Hooks E) (s : Join.State E)
     rw [same task, read]
     rfl
   have valid : [task].findSome? (Visibility.invalid (h.snapshot waiting.tasks) e.owner) = none := by
-    simp [Visibility.invalid, lookup, view, held, paused, value, published]
+    have allowed : Visibility.author (view held) = true := author
+    simp [Visibility.invalid, lookup, allowed]
+    simp [view, held, paused, value, published]
   have first : [task].findIdx? (Visibility.eligible (h.snapshot waiting.tasks)) = some 0 := by
     simp [List.findIdx?, List.findIdx?.go, Visibility.eligible, lookup, view, held, paused,
       value, published]
   obtain ⟨_, final, delivered, spent, rest⟩ :=
-    Join.waiting_reply h waiting e.owner [task] same joins 0 valid first (by simp)
+    Join.waiting_reply h waiting e.owner [task] none same joins 0 valid first (by simp)
       held (ok text) read (by simp [held, paused]) rfl
   refine ⟨posted, final, publish s.tasks task e text scope found state,
     idle_running posted task value post state room, delivered, spent, ?_⟩

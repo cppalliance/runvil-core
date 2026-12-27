@@ -285,14 +285,16 @@ theorem close_waiting (errors : Errors E) (reply : Except E String)
     wake it waits for a new reply, with no replay of the consumed one.
     The read-only lookup is the same projection used in the join proof. -/
 theorem wait_after_wake (snapshot : Arena E → Visibility.TaskArena)
+    (author : Visibility.author (view e) = true)
     (sameEntry : ∀ s, (snapshot s).entries[task]? = (s.entries task).map view)
     (found : a.entries task = some e) (stamp : UInt64) (state : e.state = .Idle stamp)
     (success : Bool) (spent : e.outcome = .Delivered success) :
     (snapshot a).first_deliverable e.owner [task] = ok (error (.consumed task)) ∧
     ∃ resumed, wake a task = ok (true, resumed) ∧
       (snapshot resumed).first_deliverable e.owner [task] = ok (ok none) := by
+  simp only [Visibility.author, view] at author
   refine ⟨?_, _, wake_idle a task e found stamp state, ?_⟩ <;>
     simp [Visibility.wait_selection, Visibility.invalid, Visibility.eligible, sameEntry,
-      found, state, spent, Arena.put, write, view, running, List.findIdx?, List.findIdx?.go]
+      found, state, spent, Arena.put, write, view, Visibility.author, author, running, List.findIdx?, List.findIdx?.go]
 
 end Runvil.Tasks.Idle

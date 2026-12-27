@@ -417,32 +417,31 @@ theorem not_resuming (fired : Bool) (found : s.tasks.entries t = some e)
   simp only [wake, settled, indexMut, pure_bind, endWait, skip, call_ok, Bool.false_eq_true,
     ↓reduceIte, samePut, indexAt, parked, cause, takeResuming, take, total_ok]
 
-/-- At the next valid join selecting the unchanged terminal timer, fire
+/-- At the next quiet join with the unchanged terminal timer, fire
     consumes that timer only. A drop instead raises cancellation and
     leaves every result (including other late arrivals) untouched. -/
 theorem next_round (fired : Bool) (effect : EffectId) (timer : e.backing = .Effect effect)
     (next : Join.State E) (unchanged : next.tasks.entries t = (settled s t e fired).tasks.entries t)
     (same : Join.SameEntries h.reply.join next) (joins : Join.JoinsReturn h.reply.join)
-    (ids : List TaskId) (i : Nat) (bound : i < ids.length) (selected : ids[i] = t)
+    (ids : List TaskId)
     (valid : ids.findSome? (Visibility.invalid (h.reply.join.snapshot next.tasks) e.owner) = none)
-    (first : ids.findIdx? (Visibility.eligible (h.reply.join.snapshot next.tasks)) = some i) :
+    (quiet : ids.findIdx? (Visibility.eligible (h.reply.join.snapshot next.tasks)) = none) :
     if fired then
-      ∃ after, Join.dispatch h.reply.join next e.owner ids =
+      ∃ after, Join.dispatch h.reply.join next e.owner ids (some t) =
           ok (some (e.owner, ok ⟨t, ok ""⟩), after) ∧
         after.tasks.entries t = some (consumed (ended e (ok "")) (ok "")) ∧
         ∀ other, other ≠ t → after.tasks.entries other = next.tasks.entries other
-    else Join.dispatch h.reply.join next e.owner ids =
+    else Join.dispatch h.reply.join next e.owner ids (some t) =
       ok (some (e.owner, error .canceled), next) := by
-  subst t
   cases fired with
   | false =>
     simp [settled, Arena.put, Delivery.write] at unchanged
-    exact Join.canceled_timer h.reply.join next e.owner ids i valid first bound
-      (canceled e) effect unchanged timer rfl
+    exact Join.canceled_timer h.reply.join next e.owner ids t valid quiet
+      (canceled e) same unchanged rfl effect timer rfl
   | true =>
     simp [settled, Arena.put, Delivery.write] at unchanged
-    exact (Join.waiting_reply h.reply.join next e.owner ids same joins i valid first bound
-      (ended e (ok "")) (ok "") unchanged (by simp [ended]) rfl).2
+    exact Join.waiting_timer h.reply.join next e.owner ids t valid quiet
+      (ended e (ok "")) same unchanged rfl effect timer (ok "") rfl (by simp [ended]) joins
 
 
 /-- A timer outside this join set cannot wake the waiter or replace

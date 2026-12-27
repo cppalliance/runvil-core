@@ -8,31 +8,28 @@ END = "-- END generated\n"
 S = "runvil_runtime::execute::scheduler"
 TASKS = "execute.scheduler.tasks."
 START = ["Scheduler::dispatch_join_any", "Scheduler::deliver"] + [
-    "tasks::TaskArena::" + name for name in ("is_canceled_timer", "take_reply_clock", "owner_of", "exec_of")]
+    "tasks::TaskArena::" + name for name in ("take_reply_clock", "owner_of", "exec_of")]
 OPAQUE = [
     "runvil_runtime::execute::context::ChainState", "runvil_runtime::execute::run::IssuedEffect",
     "runvil_runtime::error::make_internal_error",
 ] + [f"{S}::{p}" for p in (
     "chain::ChainArena", "inbox::Inboxes", "admission::Admission", "effects::Pending",
-    "_::end", "tasks::_::first_deliverable", "tasks::_::take_delivery", "tasks::_::join_task_snapshot",
+    "_::end", "tasks::_::owned_timer", "tasks::_::first_deliverable", "tasks::_::take_delivery", "tasks::_::join_task_snapshot",
     "tasks::_::join_task", "_::join_task", "_::join_task_snapshot", "_::answer_inline",
     "chain::_::index_mut", "admission::_::park",
 )]
 ARGS = " ".join([f"--start-from {S}::{n}" for n in START] + ["--opaque " + p for p in OPAQUE])
 
-TIMER = "TaskArena.is_canceled_timer.closure.Insts.CoreOpsFunctionFnOnceTupleShared2TaskEntryBool"
 OWNER = "TaskArena.owner_of.closure.Insts.CoreOpsFunctionFnOnceTupleShared2TaskEntryChainIndex"
 WAITS = "Scheduler.dispatch_join_any.closure.Insts.CoreOpsFunctionFnMutTupleShared1TaskIdBool"
 SIGNATURES = {
-    TIMER + ".call_once": "timer (_ : Unit) (tupled_args : Entry E) : M Bool",
-    "TaskArena.is_canceled_timer": "canceledTimer (self : Arena E) (task : TaskId) : M Bool",
     "TaskArena.take_reply_clock": "takeClock (self : Arena E) (task : TaskId) : M (Option ClockView.View × Arena E)",
     "TaskArena.exec_of": "execOf (self : Arena E) (task : TaskId) : M (Option UInt64)",
     OWNER + ".call_once": "owner (_ : Unit) (tupled_args : Entry E) : M ChainIndex",
     "TaskArena.owner_of": "ownerOf (self : Arena E) (task : TaskId) : M (Option ChainIndex)",
     "Scheduler.deliver": "deliver (h : Hooks E) (self : State E) (task : TaskId) : M (Delivery E × State E)",
     WAITS + ".call_mut": "hasExec (c : Arena E) (tupled_args : TaskId) : M (Bool × Arena E)",
-    "Scheduler.dispatch_join_any": "dispatch (h : Hooks E) (self : State E) (id : ChainIndex)\n    (tasks : List TaskId) : M (Decision E)",
+    "Scheduler.dispatch_join_any": "dispatch (h : Hooks E) (self : State E) (id : ChainIndex)\n    (tasks : List TaskId) (timer : Option TaskId) : M (Decision E)",
 }
 
 
@@ -44,6 +41,7 @@ def specialize(folder: Path) -> str:
         _, body = tail.split("\n\n")[0].split(":= do\n")
         blocks.append(f"def {sig} := do\n{body}")
     body = "\n\n".join(blocks).replace(TASKS, "")
+    body = re.sub(r"(IteratorSharedAT\.any)\s+(?=Scheduler\.dispatch_join_any)", r"\1\n          ", body)
     for method, op in [("get_mut", "borrow"), ("get", "lookup")]:
         target = f"""alloc.collections.btree.map.BTreeMap.{method} (core.borrow.Borrow.Blanket
       runvil_engine_types.ids.TaskId)
@@ -54,7 +52,6 @@ def specialize(folder: Path) -> str:
         body = body.replace(target, op)
     for old, new in {
         "EntryState.Insts.CoreCmpPartialEqEntryState.eq": "equalState",
-        "core.option.Option.is_some_and\n    " + TIMER: "test timer",
         "core.option.Option.map\n    " + OWNER: "project owner",
         "core.option.Option.is_some": "isSome",
         "core.option.Option.take": "take",
@@ -73,8 +70,11 @@ def specialize(folder: Path) -> str:
         "Scheduler.join_task ": "h.joinTask ",
         "TaskArena.take_delivery": "consume h",
         "TaskArena.exec_of": "execOf",
-        "TaskArena.is_canceled_timer": "canceledTimer",
         "TaskArena.first_deliverable": "select h",
+        "TaskArena.owned_timer": "timerEntry h",
+        "alloc.vec.Vec.Insts.CoreOpsDerefDerefSlice.deref": "ok",
+        "alloc.vec.Vec.push": "pushTimer",
+        "Outcome.": "Tasks.Outcome.",
         "runvil_lua.protocol.NonEmpty.Insts.CoreOpsDerefDerefSlice.deref": "ok",
         "runvil_lua.protocol.NonEmpty.into_vec": "ok",
         "core.slice.Slice.iter": "ok",

@@ -57,7 +57,7 @@ private theorem denied (chain live idle : Bool) :
 theorem access (a : TaskArena) (id : UInt32) (current task : TaskId) :
     inspect a id current task = ok (match a.entries[task]? with
       | none => (some (.missing task), [.visible, .refused])
-      | some e => if e.owner = id ∨ current = task then (none, summarize e)
+      | some e => if (e.owner = id ∨ current = task) ∧ Visibility.author e = true then (none, summarize e)
         else (some (.unowned task), [.visible, .refused])) ∧
     ∀ chain live idle, trace false chain live idle = [.visible, .refused] := by
   refine ⟨?_, denied⟩
@@ -65,8 +65,8 @@ theorem access (a : TaskArena) (id : UInt32) (current task : TaskId) :
   cases a.entries[task]? with
   | none => rfl
   | some e =>
-    by_cases permitted : e.owner = id ∨ current = task <;> simp only [permitted,
-      ↓reduceIte, bind, Except.bind, denied]
+    by_cases permitted : (e.owner = id ∨ current = task) ∧ Visibility.author e = true <;> simp only [permitted,
+      and_self, ↓reduceIte, bind, Except.bind, denied]
 
 theorem reads (e : TaskEntry) :
     summarize e = [.visible, .target, .phase, .note] ++

@@ -43,16 +43,18 @@ class Dispatch:
         expect(list(self.args.values()), ["self", "id", "request"])
         self.constants = {}
         self.collect(body)
-        # The only closure maps a successful cancellation to Answer::Cancel.
-        closure, = [f for f in self.funs if f and path(f)[-3:] == ["dispatch", None, "call_once"]]
-        actions = [s["kind"] for s in closure["body"]["Structured"]["body"]["statements"]
-                   if "StorageLive" not in s["kind"] and "StorageDead" not in s["kind"]]
-        expect([next(iter(a)) for a in actions[:-1]], ["Assign", "Assign"])
-        expect(actions[-1], "Return")
-        dest, value = actions[-2]["Assign"]
-        expect(dest["kind"], {"Local": 0})
-        tag, args = value["Aggregate"]
-        expect((self.ctor(tag), args), ("Cancel", []))
+        # Check both cancellation adapters before erasing their captures.
+        closures = [f for f in self.funs if f and path(f)[-3:] == ["dispatch", None, "call_once"]]
+        expect(len(closures), 2)
+        for closure in closures:
+            actions = [s["kind"] for s in closure["body"]["Structured"]["body"]["statements"]
+                       if "StorageLive" not in s["kind"] and "StorageDead" not in s["kind"]]
+            expect([next(iter(a)) for a in actions[:-1]], ["Assign", "Assign"])
+            expect(actions[-1], "Return")
+            dest, value = actions[-2]["Assign"]
+            expect(dest["kind"], {"Local": 0})
+            tag, args = value["Aggregate"]
+            expect((self.ctor(tag), args), ("Cancel", []))
 
     def collect(self, obj):
         # LLBC can refer to an earlier constant from a branch not taken.
@@ -88,7 +90,9 @@ class Dispatch:
         if idx is not None:
             return decl["kind"]["Enum"][idx]["name"]
         if name(decl) is None:
-            expect(decl["item_meta"]["name"][-1]["Builtin"], ["Closure", 0])
+            builtin, index = decl["item_meta"]["name"][-1]["Builtin"]
+            expect(builtin, "Closure")
+            expect(index in (0, 1), True)
             return "cancelClosure"
         return name(decl)
 
@@ -185,7 +189,7 @@ HANDLERS = {
     "dispatch_call": ",deref(r.target),r.args,r.var,as_ref(r.from)",
     "dispatch_execute": ",deref(r.name),r.args",
     "dispatch_spawn": ",deref(r.target),r.args,TaskSeed(map(r.item,arc_new),r.index),r.var,as_ref(r.from)",
-    "dispatch_join_any": ",r.tasks",
+    "dispatch_join_any": ",r.tasks,r.timer",
     "dispatch_concurrency": ",r.limit",
     "dispatch_receive": "",
     "dispatch_send": ",r.task,r.text",
@@ -203,6 +207,7 @@ INLINE = {
     "live_author_tasks(tasks,id)": ("Pending", "Ok(Pending({}))"),
     "set_note(tasks,task,r.text)": ("Note", "Ok(Note())"),
     "take_all(inboxes,task)": ("Arrivals", "Ok(Arrivals({}))"),
+    "cancel_timer(self,id,r.task)": ("CancelTimer", "map({},cancelClosure())"),
     "cancel_task(self,id,r.task)": ("Cancel", "map({},cancelClosure())"),
 }
 WAKE = "wake(admission,id,ChainTree(chains,tasks))"
