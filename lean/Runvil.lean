@@ -116,6 +116,11 @@ import Runvil.«crates-engine».«runvil-vfs».src.router.Close
 import Runvil.«crates-engine».«runvil-prompt».src.args.Scalars
 import Runvil.«crates-engine».«runvil-lua».src.messages.Replay
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.ReplayInput
+import Runvil.«crates-engine».«runvil-lua».src.vm.Offers
+import Runvil.«crates-engine».«runvil-lua».src.bindings.Frozen
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tool_call.ToolRoute
+import Runvil.«crates-engine».«runvil-prompt».src.frontmatter.Uses
+import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Conflicts
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -124,6 +129,18 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Claims.Conflicts.seen_iff, ``Claims.Conflicts.fork_boundary,
+      ``Claims.Conflicts.compatible_iff, ``Claims.Conflicts.admission,
+      ``Claims.Conflicts.reported,
+      ``Uses.accepted_iff, ``Uses.duplicate_first, ``Uses.reserved_first,
+      ``Uses.invalid_prompt,
+      ``ToolRoute.model, ``ToolRoute.unavailable, ``ToolRoute.dynamic_only,
+      ``ToolRoute.model_requires_offer, ``ToolRoute.script, ``ToolRoute.model_only,
+      ``ToolRoute.restricted_catalog,
+      ``Offers.static_hit, ``Offers.dynamic_hit, ``Offers.miss_iff,
+      ``Offers.selected_only,
+      ``Offers.stable_static, ``Offers.stable_dynamic, ``Offers.membership,
+      ``Offers.precedence, ``Offers.failure_preserved,
       ``Replay.records_first, ``Replay.inputs,
       ``Replay.same_sequence, ``Replay.replay_records, ``Replay.backlog,
       ``Scalars.whole_iff, ``Scalars.accepted_iff, ``Scalars.integer_write,
