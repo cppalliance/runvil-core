@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — intermediate escaped title
+
+[Path spelling](../crates-engine/runvil-markdown/src/path.rs) chained
+two replacements. For a 5,000-byte ASCII title a release allocation probe
+counted two allocations requesting 10,000 bytes in total, now one requesting
+5,000. [Lean](Runvil/crates-engine/runvil-markdown/src/path/EscapeTitle.lean)
+checks requested size and round trips for nonempty trimmed titles.
+
 ## Fixed — sorting ignored JSON keys
 
 [Object validation](../crates-engine/runvil-runtime/src/schema.rs)

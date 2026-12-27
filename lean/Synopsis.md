@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Escapes literal path steps, including separators and ambiguous index-like suffixes. Tests Unicode and out-of-range endings. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Validates the supported JSON Schema keywords and orders extra-key diagnostics. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks zero extra-key vector capacity for permissive rules and sorted keys for restrictive rules. |
 | [observe.rs](../crates-engine/runvil-vfs/src/observe.rs) | Exposes borrowed paths, operations and origins for observer callbacks. |
@@ -342,6 +343,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [EscapeTitle.lean](Runvil/crates-engine/runvil-markdown/src/path/EscapeTitle.lean) | **Compiled projection.** A nonempty trimmed title survives escaping and decoding, including integer suffixes. Exactly the emitted UTF-8 length is requested for one result. |
+| [extract_escape_title.py](Runvil/crates-engine/runvil-markdown/src/path/extract_escape_title.py) | **Adapter.** Checks escape, step, index and integer parsing. Assumes ASCII boundaries, the last bracket projection and String operations. Excludes delimiter and parent rules and allocator behavior. |
 | [Assembly.lean](Runvil/crates-engine/runvil-markdown/src/parse/Assembly.lean) | **Extracted.** The heading stack gives the nearest shallower parent and strict nesting. Preorder preserves file order and normalized body bytes. |
 | [extract_assembly.py](Runvil/crates-engine/runvil-markdown/src/parse/extract_assembly.py) | **Adapter.** Projects fold, close and place for entries with no initial children. Relies on source slicing and excludes rendering. |
 | [Sources.lean](Runvil/crates-engine/runvil-markdown/src/parse/cut/Sources.lean) | **Extracted.** A nonempty block stream with valid starts partitions the normalized body once. Header bytes precede it and the first body line accounts for the header. |

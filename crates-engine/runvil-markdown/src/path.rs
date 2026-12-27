@@ -159,14 +159,33 @@ fn is_integer(text: &str) -> bool {
 /// title.
 #[must_use]
 pub fn escape_title(title: &str) -> String {
-    let mut step = title.replace('\\', "\\\\").replace('/', "\\/");
-    if let Some(open) = step.rfind('[')
-        && step
+    // Size the output before writing. Only the last bracket can open
+    // an index, and an integer suffix contains no characters to escape.
+    let mut separators = 0;
+    let mut bracket = None;
+    for (at, byte) in title.bytes().enumerate() {
+        match byte {
+            b'\\' | b'/' => separators += 1,
+            b'[' => bracket = Some(at),
+            _ => {}
+        }
+    }
+    let index = bracket.filter(|&open| {
+        title
             .get(open + 1..)
             .and_then(|inner| inner.strip_suffix(']'))
             .is_some_and(is_integer)
-    {
-        step.insert(open, '\\');
+    });
+    let extra = separators + usize::from(index.is_some());
+    if extra == 0 {
+        return title.to_owned();
+    }
+    let mut step = String::with_capacity(title.len() + extra);
+    for (at, ch) in title.char_indices() {
+        if matches!(ch, '\\' | '/') || index == Some(at) {
+            step.push('\\');
+        }
+        step.push(ch);
     }
     step
 }
@@ -437,6 +456,21 @@ mod tests {
         assert_eq!(escape_title("Appendix [2]"), r"Appendix \[2]");
         assert_eq!(escape_title("Notes [old]"), "Notes [old]");
         assert_eq!(escape_title(r"C:\Users"), r"C:\\Users");
+    }
+
+    #[test]
+    fn escaped_unicode_titles_preserve_literal_brackets_and_backslashes() {
+        for (title, escaped) in [
+            ("東京[0]", r"東京\[0]"),
+            (r"🍵\/a[1][-2]", r"🍵\\\/a[1]\[-2]"),
+            (r"é\[00]", r"é\\\[00]"),
+            ("a[1][x]", "a[1][x]"),
+            ("a[1/2]", r"a[1\/2]"),
+            ("β[999999999999999999999]", r"β\[999999999999999999999]"),
+        ] {
+            assert_eq!(escape_title(title), escaped);
+            assert_from_top(&format!("/{escaped}"), &[step(title)]);
+        }
     }
 
     #[test]
