@@ -2,6 +2,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.JoinVirtual
 import Runvil.«crates-engine».«runvil-vfs».src.Traits
 
 /-!
+The I/O trace assumes the backend guard has been acquired where requested.
 One call to RealAccess::read_range. The filesystem replies are inputs
 for this invocation. The opened file's stable bytes are ghost data, not
 a full read performed on open. Assume a regular file, standard seek and
@@ -78,6 +79,7 @@ def readRange (fs : Fs E)
   (len : UInt64) :
   Trace (Except (Failure E) Bytes)
   := do
+  let _ ← pure ()
   let r ← resolve fs self path1
   let cf ← pure r
   match cf with

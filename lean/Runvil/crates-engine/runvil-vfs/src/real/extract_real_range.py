@@ -21,7 +21,8 @@ def specialize(folder: Path) -> str:
     types = " ".join((folder / "Types.lean").read_text(encoding="utf8").split())
     for required in (
         "def real.RealAccess := real.RealBackend",
-        "structure real.RealBackend where root : core.option.Option std.path.PathBuf read_only : Bool",
+        "structure real.RealBackend where root : core.option.Option std.path.PathBuf read_only : Bool "
+        "gate : alloc.rcs.arc.Arc (std.sync.poison.rwlock.RwLock Unit)",
         "| IsADirectory : alloc.string.String → error.VfsError",
     ):
         if required not in types:
@@ -51,6 +52,8 @@ def specialize(folder: Path) -> str:
 
     for source, target in {
         **substitutions,
+        # Project the operation after guard acquisition. Lock lifetime is checked separately.
+        "real.RealAccess.read_guard self": "pure ()",
         "real.RealAccess.resolve": "resolve fs",
         "alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref std.path.Path.Insts.AllocBorrowToOwnedPathBuf": "pure",
         "std.path.Path.is_dir": "directory fs",

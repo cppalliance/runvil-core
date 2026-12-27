@@ -76,6 +76,7 @@ def remove (fs : Fs E)
   let cf ← pure r
   match cf with
   | Except.ok _ =>
+    let _ ← pure ()
     let s ← pure path1
     let b ← pure (decide (s = "/"))
     if b

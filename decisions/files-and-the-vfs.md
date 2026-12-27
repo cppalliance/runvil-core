@@ -110,6 +110,8 @@ The rule is the owner's, quoted in the entry "A store call is one `Access` call 
 
 Those operations act on the link itself because a `remove` that followed the link would delete the link's target. `RealBackend` is part of `runvil-vfs` itself: the file system calls it uses belong to the standard library, so the backend fits the crate's zero-dependency rule.
 
+Sessions acquired from the same real backend, including its clones, can read concurrently. A mutation has exclusive access until it finishes, including publication and cleanup. This keeps another session from seeing a temporary file or replacing it with its own data. Independently created backends and programs that access the directory directly do not share this protection.
+
 ### A mount is for storage that answers quickly, and a remote system is a tool's job
 
 A Host may mount any backend, a slow one included. Every file operation holds its run until the backend returns, so a run that works on a network drive, or in a folder that a cloud service syncs, waits for that storage, and its stop and its cancel wait with it. A feature that needs a timeout, a retry, a sign-in, or a rule for storage that goes away is a Pack's tool, which the Harness can drop while it waits ([Tools and Packs](tools-and-packs.md)).

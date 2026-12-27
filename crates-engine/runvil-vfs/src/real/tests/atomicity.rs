@@ -108,6 +108,89 @@ fn a_failed_rename_leaves_source_and_destination_unchanged() -> Result<(), VfsEr
 }
 
 #[test]
+fn a_session_on_a_clone_never_lists_a_staging_file() -> Result<(), VfsError> {
+    let temp = TempRoot::new("a_session_on_a_clone_never_lists_a_staging_file");
+    let mut backend = RealBackend::rooted(temp.path())?;
+    let mut writer = backend.acquire(&context())?;
+    let reader = backend
+        .clone()
+        .with_writability(Writability::ReadOnly)
+        .acquire(&context())?;
+    let file = path("/report")?;
+    let root = path("/")?;
+    writer.write(&file, b"initial")?;
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| -> Result<(), VfsError> {
+        let worker = scope.spawn(|| -> Result<(), VfsError> {
+            start.wait();
+            for value in 0..16 {
+                writer.write(&file, &[value])?;
+            }
+            Ok(())
+        });
+        start.wait();
+        for _ in 0..64 {
+            let entries = reader.list(&root)?;
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            assert_eq!(entries[0].name, "report");
+        }
+        worker.join().expect("writer completes")?;
+        assert_eq!(reader.read(&file)?, [15]);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_second_session_can_use_the_staging_name_only_after_publication() -> Result<(), VfsError> {
+    use std::io::Write as _;
+    use std::sync::TryLockError;
+
+    let temp = TempRoot::new("a_second_session_can_use_the_staging_name_only_after_publication");
+    let mut backend = RealBackend::rooted(temp.path())?;
+    let mut second = backend.acquire(&context())?;
+    let first = super::super::RealAccess(backend.clone());
+    let target = path("/report")?;
+    let dest = temp.path().join("report");
+    let failed = |err| map_io(target.as_str(), &err);
+    let guard = first.write_guard();
+    let (sibling, mut file) = super::super::create_temp_file(
+        temp.path(),
+        dest.file_name().expect("destination name"),
+        &target,
+        &failed,
+    )?;
+    file.write_all(b"first").map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    drop(file);
+    // Pause at the vulnerable point of atomic_write, after close but
+    // before rename. Neither kind of session may enter here.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(matches!(
+                backend.gate.try_read(),
+                Err(TryLockError::WouldBlock)
+            ));
+            assert!(matches!(
+                backend.gate.try_write(),
+                Err(TryLockError::WouldBlock)
+            ));
+        });
+    });
+    fs::rename(&sibling, &dest).map_err(failed)?;
+    drop(guard);
+    let leaf = sibling
+        .file_name()
+        .expect("staging name")
+        .to_str()
+        .expect("ASCII");
+    let reused = path(&format!("/{leaf}"))?;
+    second.write(&reused, b"second")?;
+    assert_eq!(second.read(&reused)?, b"second");
+    assert_eq!(second.read(&target)?, b"first");
+    Ok(())
+}
+
+#[test]
 fn a_new_destinations_temp_name_is_always_distinct() -> Result<(), VfsError> {
     let temp = TempRoot::new("a_new_destinations_temp_name_is_always_distinct");
     let pid = std::process::id();

@@ -24,7 +24,8 @@ def specialize(folder: Path) -> str:
     types = " ".join((folder / "Types.lean").read_text(encoding="utf8").split())
     for required in (
         "def real.RealAccess := real.RealBackend",
-        "structure real.RealBackend where root : core.option.Option std.path.PathBuf read_only : Bool",
+        "structure real.RealBackend where root : core.option.Option std.path.PathBuf read_only : Bool "
+        "gate : alloc.rcs.arc.Arc (std.sync.poison.rwlock.RwLock Unit)",
         "| IsADirectory : alloc.string.String → error.VfsError",
         "| ReadOnly : alloc.string.String → error.VfsError",
         f"def {CAPTURE} := alloc.borrow.Cow std.path.Path std.path.PathBuf × path.VfsPath × Slice Std.U8",
@@ -69,6 +70,8 @@ def specialize(folder: Path) -> str:
         "core.io.write.Write.write_all.default std.fs.File.Insts.CoreIoWriteWrite": "writeAll fs",
         "core.option.Option.as_deref std.path.PathBuf.Insts.CoreOpsDerefDerefPath": "pure",
         "real.RealAccess.check_writable": "checkWritable",
+        # Project the operation after guard acquisition. Lock lifetime is checked separately.
+        "real.RealAccess.write_guard self": "pure ()",
         "real.RealAccess.resolve": "resolve fs",
         "real.create_parent": "prepare fs",
         "real.rollback_dirs": "rollback",

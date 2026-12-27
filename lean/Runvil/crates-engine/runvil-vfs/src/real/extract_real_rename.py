@@ -33,7 +33,7 @@ def specialize(folder: Path) -> str:
     src = (root / "crates-engine/runvil-vfs/src/real.rs").read_text("utf8")
     bodies = re.findall(r"(?ms)^    fn (?:rename|check_writable)\(.*?^    }|^fn check_rename_dest\(.*?^}", src)
     if len(bodies) != 3 or hashlib.sha256(" ".join(" ".join(bodies).split()).encode()).hexdigest() != (
-            "8168f095d9c6b84a74e3ddb83e8ee7c02741f9a12bde27bfac8effb55678d48d"):
+            "87444e5bff1dd46b130abdc7982134d79bab14fb64dd06cec81e8f9733883994"):
         raise ValueError("review rename and destination gate")
     data = json.loads((folder / "runvil_vfs.llbc").read_text("utf8"))
     if data["has_errors"]:
@@ -137,13 +137,14 @@ def specialize(folder: Path) -> str:
     errors = hits[0]
     kinds = " | ".join("." + e.removesuffix("0") for e in errors.split(","))
     if re.sub(pattern, "dest", route) != (
-        "check_writable branch Continue0,Break1?(|from_residual Return) as_str eq false1?(|as_str eq false1?(|"
-        "as_str as_str strip_prefix is_some_and false1?(|resolve_no_follow branch Continue0,Break1?("
+        "check_writable branch Continue0,Break1?(|from_residual Return) write_guard "
+        "as_str eq false1?(to_string RootProtected Err|as_str eq false1?(to_string RootProtected Err|"
+        "as_str as_str strip_prefix is_some_and false1?(to_string IntoDescendant InvalidPath Err|"
+        "resolve_no_follow branch Continue0,Break1?("
         "resolve_no_follow branch Continue0,Break1?(symlink_metadata map_err branch Continue0,Break1?("
         "eq false1?(Ok|is_dir false1?(canonicalize deref parent Ok0?(Some0?(canonicalize Ok0?("
         "deref starts_with false1?(to_string IntoDescendant InvalidPath Err|dest)|dest)|dest)|dest)|dest))"
-        "|from_residual)|from_residual)|from_residual) Return) to_string IntoDescendant InvalidPath Err Return) "
-        "to_string RootProtected Err Return) to_string RootProtected Err Return"
+        "|from_residual)|from_residual)|from_residual)))) Return"
     ):
         raise ValueError("review source checks, resolution or rename steps")
     return """def below (src dst : String) : Bool :=

@@ -1,6 +1,7 @@
 import Runvil.«crates-engine».«runvil-vfs».src.real.JoinVirtual
 
 /-!
+The I/O trace assumes the backend guard has been acquired where requested.
 RealAccess::write and copy with the contents resolver. File reads return
 arbitrary data or an error. The event payload witnesses which borrowed
 slice reaches atomic_write. It costs no extra copy in Rust. The model
@@ -83,6 +84,7 @@ def write (fs : Fs E)
   let cf ← pure r
   match cf with
   | Except.ok _ =>
+    let _ ← pure ()
     let r1 ← resolve fs self path1
     let cf1 ← pure r1
     match cf1 with
@@ -131,6 +133,7 @@ def copy (fs : Fs E)
   let cf ← pure r
   match cf with
   | Except.ok _ =>
+    let _ ← pure ()
     let r1 ← resolve fs self «from»
     let cf1 ← pure r1
     match cf1 with

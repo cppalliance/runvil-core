@@ -1,6 +1,7 @@
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealWrite
 
 /-!
+The I/O trace assumes the backend guard has been acquired where requested.
 RealAccess::append. Events observe calls, including the borrowed byte
 slice. File handles are abstract tokens. Open and write_all may return
 arbitrary errors. In particular the latter may already have transferred
@@ -103,6 +104,7 @@ def append (fs : Fs E)
   let cf ← pure r
   match cf with
   | Except.ok _ =>
+    let _ ← pure ()
     let r1 ← resolve fs self path1
     let cf1 ← pure r1
     match cf1 with

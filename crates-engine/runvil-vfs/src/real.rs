@@ -36,6 +36,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::error::{PathReason, VfsError};
 use crate::glob::{GlobToken, compile_glob, matches_tokens, validate_canonical_glob};
@@ -85,12 +86,19 @@ pub enum Writability {
 /// [`RealBackend::rooted`] keeps every path inside its root directory.
 /// It checks containment both lexically and after canonicalizing the
 /// path. Writes, copies, and renames are failure-atomic.
+///
+/// Sessions from this backend and its clones share a lock. A write or
+/// copy holds it exclusively through staging, publication and cleanup, so
+/// another session cannot observe or change its temporary file mid-write.
+/// Separately constructed backends and external filesystem access do not
+/// participate. The default `str_replace` reads and writes separately.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RealBackend {
     /// `None` in identity mode; `Some(canonical_root)` in rooted mode.
     root: Option<PathBuf>,
     read_only: bool,
+    gate: Arc<RwLock<()>>,
 }
 
 impl RealBackend {
@@ -103,6 +111,7 @@ impl RealBackend {
         RealBackend {
             root: None,
             read_only: false,
+            gate: Arc::default(),
         }
     }
 
@@ -141,6 +150,7 @@ impl RealBackend {
         Ok(RealBackend {
             root: Some(canonical),
             read_only: false,
+            gate: Arc::default(),
         })
     }
 
@@ -188,6 +198,16 @@ impl Vfs for RealBackend {
 struct RealAccess(RealBackend);
 
 impl RealAccess {
+    // Acquire once per operation, before resolution. Helpers called
+    // under these guards use the filesystem directly and never relock.
+    fn read_guard(&self) -> RwLockReadGuard<'_, ()> {
+        self.0.gate.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_guard(&self) -> RwLockWriteGuard<'_, ()> {
+        self.0.gate.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Resolves a canonical virtual path to its real path using `contain_fn`
     /// in rooted mode.
     fn resolve_with<'a>(
@@ -223,6 +243,7 @@ impl RealAccess {
     }
 
     fn run_glob(&self, pattern: &str, filter: GlobFilter) -> Result<Vec<String>, VfsError> {
+        let _guard = self.read_guard();
         validate_canonical_glob(pattern)?;
         let walk_from = canonicalize_absolute(walk_root(pattern))?;
         let root = self.resolve(&walk_from)?;
@@ -241,6 +262,7 @@ impl RealAccess {
 
 impl VfsAccess for RealAccess {
     fn read(&self, path: &VfsPath) -> Result<Vec<u8>, VfsError> {
+        let _guard = self.read_guard();
         let real = self.resolve(path)?;
         if real.is_dir() {
             return Err(VfsError::IsADirectory {
@@ -251,6 +273,7 @@ impl VfsAccess for RealAccess {
     }
 
     fn read_range(&self, path: &VfsPath, offset: u64, len: u64) -> Result<Vec<u8>, VfsError> {
+        let _guard = self.read_guard();
         let real = self.resolve(path)?;
         if real.is_dir() {
             return Err(VfsError::IsADirectory {
@@ -269,6 +292,7 @@ impl VfsAccess for RealAccess {
 
     fn write(&mut self, path: &VfsPath, contents: &[u8]) -> Result<(), VfsError> {
         self.check_writable(path)?;
+        let _guard = self.write_guard();
         let real = self.resolve(path)?;
         if real.is_dir() {
             return Err(VfsError::IsADirectory {
@@ -285,6 +309,7 @@ impl VfsAccess for RealAccess {
 
     fn append(&mut self, path: &VfsPath, contents: &[u8]) -> Result<(), VfsError> {
         self.check_writable(path)?;
+        let _guard = self.write_guard();
         let real = self.resolve(path)?;
         if real.is_dir() {
             return Err(VfsError::IsADirectory {
@@ -309,6 +334,7 @@ impl VfsAccess for RealAccess {
 
     fn remove(&mut self, path: &VfsPath, recursive: bool) -> Result<(), VfsError> {
         self.check_writable(path)?;
+        let _guard = self.write_guard();
         if path.as_str() == "/" {
             return Err(VfsError::RootProtected {
                 path: path.to_string(),
@@ -331,6 +357,7 @@ impl VfsAccess for RealAccess {
     }
 
     fn exists(&self, path: &VfsPath) -> Result<bool, VfsError> {
+        let _guard = self.read_guard();
         let real = self.resolve_no_follow(path)?;
         match fs::symlink_metadata(&real) {
             Ok(_) => Ok(true),
@@ -353,6 +380,7 @@ impl VfsAccess for RealAccess {
     }
 
     fn list(&self, path: &VfsPath) -> Result<Vec<Entry>, VfsError> {
+        let _guard = self.read_guard();
         let real = self.resolve(path)?;
         let entries = fs::read_dir(&real).map_err(|err| map_io(path.as_str(), &err))?;
         let mut result = Vec::new();
@@ -370,6 +398,7 @@ impl VfsAccess for RealAccess {
     }
 
     fn stat(&self, path: &VfsPath) -> Result<Stat, VfsError> {
+        let _guard = self.read_guard();
         let real = self.resolve_no_follow(path)?;
         let metadata = fs::symlink_metadata(&real).map_err(|err| map_io(path.as_str(), &err))?;
         Ok(stat_of(&metadata))
@@ -377,6 +406,7 @@ impl VfsAccess for RealAccess {
 
     fn mkdir(&mut self, path: &VfsPath, recursive: bool) -> Result<(), VfsError> {
         self.check_writable(path)?;
+        let _guard = self.write_guard();
         let real = self.resolve_no_follow(path)?;
         if fs::symlink_metadata(&real).is_ok() {
             return Err(VfsError::AlreadyExists {
@@ -407,6 +437,7 @@ impl VfsAccess for RealAccess {
 
     fn rename(&mut self, from: &VfsPath, to: &VfsPath) -> Result<(), VfsError> {
         self.check_writable(from)?;
+        let _guard = self.write_guard();
         if from.as_str() == "/" {
             return Err(VfsError::RootProtected {
                 path: from.to_string(),
@@ -468,6 +499,7 @@ impl VfsAccess for RealAccess {
 
     fn copy(&mut self, from: &VfsPath, to: &VfsPath) -> Result<(), VfsError> {
         self.check_writable(to)?;
+        let _guard = self.write_guard();
         let real_from = self.resolve(from)?;
         let real_to = self.resolve(to)?;
         if real_from.is_dir() {

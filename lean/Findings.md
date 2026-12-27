@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — One real filesystem session could publish another writer’s bytes
+
+After one session closed its staged file but before rename, a second session could read it, replace it or remove it using a legitimate destination name. On Windows, a paused write of A and a second write of B both succeeded, yet the first destination contained B and the second was gone. Exclusive file creation alone did not protect the interval.
+
+[RealBackend](../crates-engine/runvil-vfs/src/real.rs) now shares a reader-writer lock across acquired sessions and clones. Mutations serialize, even on distinct paths. [StageGate](Runvil/crates-engine/runvil-vfs/src/real/StageGate.lean) composes guard coverage with publication and demonstrates the collision across independent locks. Independently created backends and external processes remain outside the guarantee. The default read-then-write replacement still consists of two operations.
+
 ## Fixed — Task start lost an explicit null item
 
 A real `tasks.spawn` with `item = json.null` produced a [TaskStarted](../crates-engine/runvil-engine-types/src/event.rs) event whose item changed from `Some(Null)` to `None` after a JSON round trip. Both inputs previously wrote the same null field. The event now omits absent items and wraps every supplied value, including null. Old null fields are inherently ambiguous and now mean a supplied null.
