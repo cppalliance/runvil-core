@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
 | [order.rs](../crates-engine/runvil-lua/src/order.rs) | Shares ordering between owned positions and borrowed keys. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
 | [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model, looks up a configured binding and lists models visible to the script. |
 | [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
@@ -230,6 +231,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ChainProgress.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/ChainProgress.lean) | **Composition.** A straight sibling traversal takes at most blocks plus twice the sections plus one chain turn. General traversals charge each deferred dispatch or VM handoff and the target suffix on every jump. |
+| [extract_chain_progress.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/extract_chain_progress.py) | **Adapter.** Checks entry, completion and jump paths against Charon. Assumes stable cursors between turns, representable indices, returning callbacks and service. No bound on arbitrary VM work or unbounded jumps. |
 | [ReplyClock.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/ReplyClock.lean) | **Composition.** For a running chain with a matching saved scope and room to idle, delivery passes the captured view to the owner’s join hook, including its failure result. A VFS merge on a distinct owner that has seen no later work sees exactly the pre-reply epoch. Scope association and hook implementation remain assumptions. |
 | [SpawnOrder.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/SpawnOrder.lean) | **Composition.** New spawns append increasing arena IDs. Removal, abort and teardown preserve order. Binary membership agrees with the old full scan in every modeled history. |
 | [extract_spawn_order.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_spawn_order.py) | **Adapter.** Checks the production enqueue route through chain creation and dispatch. Assumes the standard sorted-search contract and successful allocation. |
@@ -448,6 +451,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [TableWalk.lean](Runvil/crates-engine/runvil-lua/src/json/TableWalk.lean) | **Projection.** A cycle or depth above 127 fails or gives the debug placeholder. The 100,000 held-key bound stays hard. Nested returns restore the prior pointer and key stack. |
+| [extract_json_table.py](Runvil/crates-engine/runvil-lua/src/json/extract_json_table.py) | **Adapter.** Checks table and key guards. Assumes stable table identities, key iteration, caller-supplied depth and shape. Excludes temporary Lua handles. |
 | [Keys.lean](Runvil/crates-engine/runvil-lua/src/json/Keys.lean) | **Projection.** Sorting borrowed table keys agrees with owned positions and copies zero string bytes in the comparator. Collection succeeds exactly within the held-key budget and preserves uniqueness. |
 | [extract_json_keys.py](Runvil/crates-engine/runvil-lua/src/json/extract_json_keys.py) | **Adapter.** Checks Charon key classification, comparator borrowing and collection. Assumes raw-byte Lua string ordering, unique table keys and a permutation sort. Excludes temporary Lua references and sort workspace. |
 | [Fragments.lean](Runvil/crates-engine/runvil-lua/src/projection/Fragments.lean) | **Projection.** For one authored turn of any length, appending text and nonempty parts preserves block order, role separators and the empty-text rule before calls. Charged payload bytes equal emitted bytes. |
@@ -620,6 +625,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ErrorMapping.lean](Runvil/crates-engine/runvil-vfs/src/error/ErrorMapping.lean) | **Extracted.** Tags distinguish every VFS error and path reason. Mapping an OS error preserves its code and display outside five structured kinds. A failed rename reports the target for directory mismatches and the source otherwise. |
+| [extract_error_mapping.py](Runvil/crates-engine/runvil-vfs/src/error/extract_error_mapping.py) | **Adapter.** Checks both tag tables and expanded OS-error arms. Assumes the platform error code, display and rename callbacks. |
 | [ClockView.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/ClockView.lean) | **Projection.** Joins take pointwise maxima. If no later child work was already visible, the reply covers exactly the captured epoch. Capturing retains at most two shared references. |
 | [extract_clock_view.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_clock_view.py) | **Adapter.** Checks Charon snapshot, join and fork-edge scans. Assumes coherent IDs and maps, representable increments and standard Arc behavior. One make_mut site can detach a shared map. |
 | [RealRename.lean](Runvil/crates-engine/runvil-vfs/src/real/RealRename.lean) | **Projection.** Rooted no-follow lookup, same-directory and cycle checks, empty-directory eligibility, one host rename with no prior deletion, error attribution and rollback requests. |

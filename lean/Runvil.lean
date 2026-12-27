@@ -229,6 +229,9 @@ import Runvil.«crates-engine».«runvil-lua».src.var.Rebuild
 import Runvil.«crates-engine».«runvil-lua».src.models.Selection
 import Runvil.«crates-engine».«runvil-lua».src.projection.Fragments
 import Runvil.«crates-engine».«runvil-lua».src.json.Keys
+import Runvil.«crates-engine».«runvil-vfs».src.error.ErrorMapping
+import Runvil.«crates-engine».«runvil-lua».src.json.TableWalk
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.ChainProgress
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -237,6 +240,12 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``ChainProgress.classify, ``ChainProgress.progress, ``ChainProgress.Prefix.cost,
+      ``ChainProgress.bounded, ``ChainProgress.straight,
+      ``JsonTable.cycle, ``JsonTable.depth, ``JsonTable.too_many, ``JsonTable.balanced,
+      ``JsonTable.invariant,
+      ``ErrorMapping.stable, ``ErrorMapping.separate, ``ErrorMapping.stable_reason,
+      ``ErrorMapping.mapping, ``ErrorMapping.permission, ``ErrorMapping.rename_error,
       ``JsonKeys.owned_text, ``JsonKeys.borrowed, ``JsonKeys.exact,
       ``JsonKeys.no_duplicates,
       ``Fragments.projection,
