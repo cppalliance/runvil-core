@@ -527,6 +527,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [JoinSlots.lean](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinSlots.lean) | **Source-checked composition.** Any sequence of deliveries for live IDs fills each completed position exactly once, retaining its success or error in caller order. Padded duplicates agree. Only pending positions are unwritten on timeout. |
+| [extract_join_slots.py](Runvil/crates-engine/runvil-lua/src/__impl_tasks/extract_join_slots.py) | **Adapter.** Checks result record construction and position matching in the embedded Lua. Assumes faithful yields, raw table writes and valid member replies. No length claim for sparse Lua tables. |
 | [TimedWait.lean](Runvil/crates-engine/runvil-lua/src/__impl_tasks/TimedWait.lean) | **Source-checked composition.** Failed preflight never starts a timer. A timed join reuses one timer. Completion or refusal requests cancellation once. A timeout keeps earlier results, and a failed cancellation supersedes a refusal. Input exhaustion means suspension. |
 | [extract_timed_wait.py](Runvil/crates-engine/runvil-lua/src/__impl_tasks/extract_timed_wait.py) | **Adapter.** Checks Lua wait paths and Rust ready and timer decoding. Assumes valid live responses and ordinary Lua primitives. Excludes interruptions, elapsed time, physical release and unconditional termination. |
 | [WaitList.lean](Runvil/crates-engine/runvil-lua/src/coro/WaitList.lean) | **Source-checked model.** In-place removal preserves the relative order of all unfinished arms after any completion prefix. With distinct arms, a full drain costs n(n+1)/2 comparisons plus shifts combined. |
