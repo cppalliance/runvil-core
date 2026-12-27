@@ -12,7 +12,13 @@ trusted translation. Tests supply evidence for the examples they run.
 | File | What it does and what the evidence covers |
 | --- | --- |
 | [lib.rs](../crates-engine/runvil-engine/src/lib.rs) | Publishes the caller contract for effects, withdrawals and completion. Re-exports the run types from the runtime. |
-| [run.rs](../crates-engine/runvil-runtime/src/execute/run.rs) | Defines the caller-facing run loop. All four operations on an existing run are extracted. The proofs cover cancellation, tool-file emission and late input, with separate scheduler projections. Construction remains open. |
+| [exchange.rs](../crates/runvil-types/src/inference/exchange.rs) | Provides both the existing vector and a borrowed client-call iterator. Result exchange uses the iterator. |
+| [message.rs](../crates/runvil-types/src/message.rs) | Projects tool calls from message blocks in order, ignoring other block kinds. |
+| [exchange-tests-reply.rs](../crates/runvil-types/src/inference/exchange-tests-reply.rs) | Checks borrowed call identity and order across messages, including a provider-only response. |
+| [public-api.txt](../crates/runvil-types/public-api.txt) | Records the borrowed iterator in the shared types API. |
+| [models_loop.rs](../crates-engine/runvil-lua/src/models_loop.rs) | Builds Lua call records directly from the iterator. |
+| [scenario_serial.rs](../crates-engine/runvil-runtime/src/test_support/scenario_serial.rs) | Collects names for scenario recording directly from pending calls. |
+| [run.rs](../crates-engine/runvil-runtime/src/execute/run.rs) | Defines the caller-facing run loop and records call names directly from the iterator. All four operations on an existing run are extracted. The proofs cover cancellation, tool-file emission and late input, with separate scheduler projections. Construction remains open. |
 | [context.rs](../crates-engine/runvil-runtime/src/execute/context.rs) | Assembles runtime requirements. A source-checked model covers acceptance, with lookup, compatibility and argument outcomes as inputs. |
 | [selection.rs](../crates/runvil-types/src/model/selection.rs) | Defines the roles that startup checks. The traversal list is read from compiled Rust. |
 | [scheduler.rs](../crates-engine/runvil-runtime/src/execute/scheduler.rs) | Drives scheduling, teardown and completion. `check_start`, `check_version`, `resume`, `apply_answer`, `issue`, `request_file`, `ending` and final error conversion are extracted. `step`, `end` and `teardown` are extracted with callbacks. The compiled chain step supplies branch traces. Lifecycle reporting and the read-only task join were factored out for extraction. |
@@ -58,7 +64,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [error.rs](../crates-engine/runvil-runtime/src/error.rs) | Builds error 706 with the per-task limit in its facts. |
 | [context.rs](../crates-engine/runvil-runtime/src/execute/context.rs) | Shares the sink and a private cancellation child with Lua so exhaustion interrupts only this run. |
 | [debug_and_counts-infer-rounds.rs](../crates-engine/runvil-runtime/src/execute/tests/debug_and_counts-infer-rounds.rs) | Checks debug capture and output events for explicit empty and nonempty reasoning blocks. |
-| [chat.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) | Handles refused stamps before issuing outside work. Transfers assembled reasoning to the thinking event and defers debug metadata and tool-call event construction until emission. |
+| [chat.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) | Checks for a pending client call without materializing the list. Handles refused stamps before issuing outside work. Transfers assembled reasoning to the thinking event and defers debug metadata and tool-call event construction until emission. |
 | [provenance.rs](../crates-engine/runvil-runtime/src/execute/tests/provenance.rs) | Wires the exhaustion suite into the existing provenance tests. |
 | [provenance-exhaustion.rs](../crates-engine/runvil-runtime/src/execute/tests/provenance-exhaustion.rs) | Exercises the last usable key, a refused effect and delivery, unread text, outstanding withdrawals, a child log and failure instead of success. |
 | [effect_loop.rs](../crates-harness/harness-runner/src/effect_loop.rs) | Commits prior events without inventing an input record when a delivery lacks a stamp. |
@@ -292,6 +298,13 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_transactions.py](Runvil/crates-engine/runvil-vfs/src/handle/claims/extract_transactions.py) | **Adapter.** Records calls under one lock. Treats scope lookup, permission decisions, record updates and pruning internals as inputs. |
 | [Traits.lean](Runvil/crates-engine/runvil-vfs/src/Traits.lean) | **Extracted.** Proves `copy_range` drops the requested offset and takes at most the requested length. The exact length is the smaller of that length and the bytes remaining, including at EOF and when addition saturates. |
 | [extract_traits.py](Runvil/crates-engine/runvil-vfs/src/extract_traits.py) | **Adapter.** Specializes range arithmetic, slice lookup, empty fallback and copying to 64-bit sizes and successful allocation. |
+
+## Shared dependencies
+
+| File | What it does and what the evidence covers |
+| --- | --- |
+| [Exchange.lean](Runvil/crates/runvil-types/src/inference/Exchange.lean) | **Mixed.** The borrowed iterator yields exactly the previous client-call sequence. An existence check stops at the first client block or exhausts the output once. |
+| [extract_exchange.py](Runvil/crates/runvil-types/src/inference/extract_exchange.py) | **Adapter.** Extracts the message iterator and executor variants. Checks borrowed predicates, collection and consumers against source. Counts inspected blocks, excluding allocator and timing claims. |
 
 ## Project and automation
 

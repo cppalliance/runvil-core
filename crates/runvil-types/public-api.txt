@@ -673,6 +673,7 @@ pub runvil_types::InferenceResponse::metrics: core::option::Option<runvil_types:
 pub runvil_types::InferenceResponse::raw: core::option::Option<runvil_types::RawProviderExchange>
 impl runvil_types::InferenceResponse
 pub fn runvil_types::InferenceResponse::exchange(&self, alloc::vec::Vec<runvil_types::ToolReply>) -> core::result::Result<alloc::vec::Vec<runvil_types::Message>, runvil_types::Error>
+pub fn runvil_types::InferenceResponse::iter_pending_calls(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_types::ToolCall>
 pub fn runvil_types::InferenceResponse::metadata_diagnostics(&self) -> &[alloc::string::String]
 pub fn runvil_types::InferenceResponse::metrics(&self) -> core::option::Option<&runvil_types::InferenceMetrics>
 pub fn runvil_types::InferenceResponse::model(&self) -> &str

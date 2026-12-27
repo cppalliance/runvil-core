@@ -584,11 +584,15 @@ impl InferenceResponse {
     /// Client calls in provider order. The caller decides which to authorize.
     #[must_use]
     pub fn pending_calls(&self) -> Vec<&ToolCall> {
+        self.iter_pending_calls().collect()
+    }
+
+    /// Visits client calls in provider order without collecting a batch.
+    pub fn iter_pending_calls(&self) -> impl Iterator<Item = &ToolCall> {
         self.output
             .iter()
             .flat_map(Message::tool_calls)
             .filter(|call| call.executor == ToolExecutor::Client)
-            .collect()
     }
 
     /// Appends one result message per pending call after the original output.
@@ -607,7 +611,7 @@ impl InferenceResponse {
             }
         }
         let mut messages = self.output.clone();
-        for call in self.pending_calls() {
+        for call in self.iter_pending_calls() {
             let result = by_id
                 .remove(call.id())
                 .ok_or_else(|| make_invalid_parts_error("missing result for a client tool call"))?;

@@ -134,8 +134,7 @@ impl From<&InferenceResponse> for ChatAnswerRecord {
     fn from(completion: &InferenceResponse) -> Self {
         let text = completion.visible_text();
         let tool_calls: Vec<_> = completion
-            .pending_calls()
-            .into_iter()
+            .iter_pending_calls()
             .map(|call| call.name.clone())
             .collect();
         let reply = (!text.is_empty() || tool_calls.is_empty()).then_some(text);

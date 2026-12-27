@@ -253,6 +253,10 @@ fn parallel_results_follow_client_call_order_across_output_items() {
     assert_eq!(reply.reasoning_content().as_deref(), Some("onetwo"));
     let calls = reply.pending_calls();
     assert_eq!(calls.iter().map(|c| c.id()).collect::<Vec<_>>(), ["a", "b"]);
+    let mut pending = reply.iter_pending_calls();
+    assert!(std::ptr::eq(pending.next().expect("first call"), calls[0]));
+    assert!(std::ptr::eq(pending.next().expect("second call"), calls[1]));
+    assert!(pending.next().is_none());
     let a = ToolReply::error(calls[0], "denied");
     let mut b = ToolReply::text(calls[1], "diagram");
     b.content.push(ToolReplyPart::Image(ImageSource {
@@ -281,6 +285,7 @@ fn parallel_results_follow_client_call_order_across_output_items() {
     }
     let handled = InferenceResponse::tool_calls("m", vec![provider]).expect("remote work");
     assert!(handled.pending_calls().is_empty());
+    assert!(handled.iter_pending_calls().next().is_none());
     assert_eq!(
         handled.exchange(vec![]).expect("already handled"),
         handled.output()

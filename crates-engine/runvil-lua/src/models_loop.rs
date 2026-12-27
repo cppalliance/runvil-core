@@ -980,10 +980,13 @@ impl<V: Clone> Machine<V> {
         let detail = match round.outcome {
             ChatOutcome::Overflow(reason) => return self.overflow(reason, compacted),
             ChatOutcome::Reply(reply) => {
-                let calls = reply.pending_calls();
+                let calls: Vec<_> = reply
+                    .iter_pending_calls()
+                    .map(ToolCallRecord::from)
+                    .collect();
                 if !calls.is_empty() {
                     self.turn = round.turn;
-                    self.calls = calls.into_iter().map(ToolCallRecord::from).collect();
+                    self.calls = calls;
                     self.pending = Some(reply);
                     self.stop_state = StopState::Continue;
                     return self.next_call();

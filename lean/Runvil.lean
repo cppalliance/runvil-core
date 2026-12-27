@@ -81,6 +81,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.StepCha
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.Counters
 import Runvil.«crates-engine».«runvil-lua».src.UsageAnchor
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.ToolCalls
+import Runvil.crates.«runvil-types».src.inference.Exchange
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -89,6 +90,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Exchange.map_exact,
+      ``Exchange.projection_exact, ``Exchange.client_iff, ``Exchange.first_and_empty,
+      ``Exchange.stops_at_first, ``Exchange.no_client,
       ``Emitter.ToolCalls.refused, ``Emitter.ToolCalls.transfer,
       ``Emitter.ToolCalls.issued, ``Emitter.ToolCalls.arguments_exact,
       ``UsageAnchor.measured_exact, ``UsageAnchor.replay_precheck,

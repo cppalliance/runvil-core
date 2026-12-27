@@ -17,7 +17,7 @@ INTO = "{T0 : Type _} (coreconvertIntoT0StringInst : core.convert.Into T0 alloc.
 # Option::map(str::to_owned) in assistant_reply. Guard the reviewed projection
 # against drift in the complete methods, even when regenerating with --write.
 REVIEWED = {
-    "report_model_turn": "2fea6bd837a654879a860d8fd28e776a66e44e657f176616a5c4cb04bdc4d09e",
+    "report_model_turn": "87e155d3663877c8f8ea8405563ff84520453afb1da7aebb48005540a94ab77b",
     "record": "de2f512fdab28a1de105301a8f74c9a522766572903566bbd3323b1df9c9fe53",
     "emit": "a02c96cab93b6e7db0a4ce4eb8cd8dd8d26c9ca1681c2ee2947dab6c599b6e43",
     "assistant_reply": "90db0bd2fe7bd894865bcd0f4ba67e89345125b890a99cbe9c404647fc9e00ed",

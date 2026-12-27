@@ -818,8 +818,7 @@ impl EffectAnswer {
             EffectAnswer::Chat(Ok(completion)) => {
                 let text = completion.visible_text();
                 let tool_calls: Vec<_> = completion
-                    .pending_calls()
-                    .into_iter()
+                    .iter_pending_calls()
                     .map(ToolCall::name)
                     .collect();
                 let reply = (!text.is_empty() || tool_calls.is_empty()).then_some(text);

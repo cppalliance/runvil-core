@@ -140,7 +140,10 @@ pub(super) fn report_model_turn(
         emitter.thinking(section, turn, round, completion.model(), thinking);
     }
     let text = completion.visible_text();
-    if !text.is_empty() || completion.metrics().is_some() || completion.pending_calls().is_empty() {
+    if !text.is_empty()
+        || completion.metrics().is_some()
+        || completion.iter_pending_calls().next().is_none()
+    {
         if completion.stop_reason() == &InferenceStopReason::Length {
             emitter.report(section, event_lifecycle::MODEL_TURN_TRUNCATED);
         }
@@ -186,7 +189,7 @@ pub(super) fn accept_infer(
         &mut completion,
         InferenceRoundOrigin::Infer,
     );
-    if completion.pending_calls().is_empty() {
+    if completion.iter_pending_calls().next().is_none() {
         Ok(text)
     } else {
         Err(Error::malformed(

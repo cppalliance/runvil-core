@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — collecting every pending call for an existence check
+
+[Chat and inference](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) used to collect all pending references
+before checking emptiness. The [borrowed iterator](../crates/runvil-types/src/inference/exchange.rs)
+keeps client calls in provider order. [Lean](Runvil/crates/runvil-types/src/inference/Exchange.lean)
+checks that the probe stops at the first client call or visits every block
+once if there is none. Result exchange, name collection and Lua record
+construction also consume the iterator directly.
+
 ## Fixed — tool-call report cloned the whole event batch
 
 [Chat reporting](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) built an owned batch, then
