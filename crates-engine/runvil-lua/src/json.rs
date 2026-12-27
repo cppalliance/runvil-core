@@ -20,7 +20,7 @@ use serde_json::{Map, Number, Value as Json};
 
 use crate::error::{self, Result, author_refusal};
 use crate::order;
-use crate::proxy::{Unsealed, key_path, key_text, unseal};
+use crate::proxy::{Unsealed, key_step, key_text, unseal};
 use crate::walk_budget::{DEPTH_LIMIT, HELD_KEY_LIMIT, TooLarge, WalkBudget};
 
 /// Installs the `json` table as a global.
@@ -587,15 +587,16 @@ impl<'a> Encoder<'a> {
     }
 
     fn error(&self, failure: &str) -> mlua::Error {
-        let root = match self.target {
+        let mut shown = match self.target {
             Some(target) => target(),
             None => format!("{}: value", self.prefix),
         };
-        let shown = self
-            .path
-            .iter()
-            .fold(root, |shown, key| key_path(&shown, key));
-        author_refusal(format!("{shown} {failure}"))
+        for key in &self.path {
+            shown.push_str(&key_step(key));
+        }
+        shown.push(' ');
+        shown.push_str(failure);
+        author_refusal(shown)
     }
 
     fn fail(&self, failure: &str, placeholder: String) -> mlua::Result<Json> {

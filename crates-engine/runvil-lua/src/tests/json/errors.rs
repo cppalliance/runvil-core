@@ -199,6 +199,21 @@ fn one_invalid_table_built_in_two_key_orders_in_two_fresh_vms_raises_one_message
 }
 
 #[test]
+fn a_long_refusal_path_keeps_field_and_index_steps_in_order() {
+    let vm = json_vm();
+    let key = "k".repeat(64);
+    let path = format!(".{key}[1]").repeat(63);
+    vm.exec(
+        "bad = function() end
+         for _ = 1, 63 do bad = { [string.rep('k', 64)] = { bad } } end",
+    );
+    vm.assert_raises(&[(
+        "json.encode(bad)",
+        &format!("json.encode: value{path} must be JSON data, got function"),
+    )]);
+}
+
+#[test]
 fn a_path_quotes_the_start_of_a_long_key_and_its_length() {
     let vm = json_vm();
     let k64 = "k".repeat(64);

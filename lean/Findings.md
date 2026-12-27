@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — JSON failures copied the entire path at each key
+
+[Encoder::error](../crates-engine/runvil-lua/src/json.rs) rebuilt every prefix and formatted the result again. [ErrorPath](Runvil/crates-engine/runvil-lua/src/json/ErrorPath.lean) checks the same text with one append per step. A Windows Rust probe using the method body with 127 stand-in 64-byte field names requested 1,600,461 bytes before and 29,707 after, including reallocations. Both produced 8,289 bytes. This excludes Lua and error conversion.
+
 ## Fixed — abandoning an internal timer cloned its task path
 
 [TaskArena](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) used to copy every stopped task ID into the cleanup list, even though a timer abort only needs the effect ID. [Abandon](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Abandon.lean) checks the explicit copies and ordered cleanup. The mixed-task Rust test covers a timer between two author tasks, another owner and a repeated cleanup.

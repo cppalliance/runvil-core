@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [errors.rs](../crates-engine/runvil-lua/src/tests/json/errors.rs) | Checks JSON refusal paths, including 126 alternating object and array steps. |
 | [linked.rs](../crates-engine/runvil-prompt/src/tests/linked.rs) | Covers listed finder failures including unchanged internal errors and empty filenames that acquire a filename while preserving coordinates. |
 | [data-tests.rs](../crates-engine/runvil-lua/src/data-tests.rs) | Exercises visible and hidden nested views under a constrained heap. Checks pass counts, serialized data and refusal when hidden values exceed the walk budget. |
 | [__impl_fanout.lua](../crates-engine/runvil-lua/src/__impl_fanout.lua) | Waits in spawn order and removes one completed arm in place, retaining tie order for the next wait and cleanup. |
@@ -98,7 +99,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [detail.rs](../crates-engine/runvil-prompt/src/detail.rs) | Forwards runtime failures with the parsed prompt name and file. |
 | [prompt.rs](../crates-engine/runvil-prompt/src/prompt.rs) | Attaches context at the header and body boundaries. Constructs the root prompt, follows links in FIFO order and documents which finder errors acquire locations. |
 | [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Fills unresolved span filenames, attaches names and preserves internal Rust locations. Locates body spans using character columns even when input offsets count UTF-8 bytes. |
-| [json.rs](../crates-engine/runvil-lua/src/json.rs) | Stores keys in a Lua list and borrows two per merge comparison. Emits one converted row at a time into a private output and preserves conversion error priority. |
+| [json.rs](../crates-engine/runvil-lua/src/json.rs) | Stores keys in a Lua list and borrows two per merge comparison. Emits one converted row at a time into a private output and preserves conversion error priority. Extends error paths in one buffer. |
 | [lines.rs](../crates-engine/runvil-lua/src/tests/json/lines.rs) | Checks invalid and cyclic suffixes, sparse inputs and no partial output. |
 | [error-tests.rs](../crates-engine/runvil-prompt/src/error-tests.rs) | Exercises duplicate Unicode headings at EOF, invalid byte boundaries and coordinate overflow. |
 | [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Shares a reader-writer lock across cloned sessions, resolves existing ancestors, appends missing components under the canonical root and chooses a distinct temporary sibling for replacement writes. Checks whether a path can be removed and selects the operation. Parent resolution leaves the last component untouched. Trailing recursive wildcards require a child. Listing and globbing reject unrepresentable names before matching. |
@@ -543,6 +544,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ErrorPath.lean](Runvil/crates-engine/runvil-lua/src/json/ErrorPath.lean) | **Compiled projection.** Refusal paths match left-to-right formatting. Each rendered step, space and failure is appended once regardless of root length. |
+| [extract_json_path.py](Runvil/crates-engine/runvil-lua/src/json/extract_json_path.py) | **Adapter.** Checks Charon control flow, append calls, root choice and operands. Assumes key rendering and String semantics. Excludes per-key temporaries, capacity growth and error conversion. |
 | [PlainCopy.lean](Runvil/crates-engine/runvil-lua/src/data/PlainCopy.lean) | **Compiled projection.** Only a readable path to a view triggers the copy pass. Each affected table occurrence is copied once with one write per entry. Hidden subtrees keep their charges without copying or requesting a second pass. |
 | [extract_plain_copy.py](Runvil/crates-engine/runvil-lua/src/data/extract_plain_copy.py) | **Adapter.** Checks the Charon branches for visibility, passes, replay and table creation. Assumes stable iteration, supplied read decisions and charges after cycle and depth checks, and successful operations. Excludes physical heap costs, aborts and final JSON encoding. |
 | [JoinSlots.lean](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinSlots.lean) | **Source-checked composition.** Any sequence of deliveries for live IDs fills each completed position exactly once, retaining its success or error in caller order. Padded duplicates agree. Only pending positions are unwritten on timeout. |
