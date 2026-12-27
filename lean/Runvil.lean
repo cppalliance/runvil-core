@@ -204,6 +204,8 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.RealWrite
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.Absolute
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Elision
 import Runvil.«crates-engine».«runvil-lua».src.prelude.native.FieldKeys
+import Runvil.«crates-engine».«runvil-vfs».src.real.Publication
+import Runvil.«crates-engine».«runvil-lua».src.markdown.SearchList
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -212,6 +214,13 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Markdown.SearchList.root_iff, ``Markdown.SearchList.next_iff,
+      ``Markdown.SearchList.patch_slot, ``Markdown.SearchList.preorder,
+      ``Markdown.SearchList.present, ``Markdown.SearchList.distinct,
+      ``Markdown.SearchList.stable, ``Markdown.SearchList.first_occurrence,
+      ``Markdown.SearchList.one_step,
+      ``Publication.order, ``Publication.success, ``Publication.failure,
+      ``Publication.published, ``Publication.rollback_after_failure,
       ``FieldKeys.only_results, ``FieldKeys.cached_bytes,
       ``Elision.exact_scan, ``Elision.reuse_iff, ``Elision.publish_iff, ``Elision.stable,
       ``Elision.no_second_build, ``Elision.preserved_key,

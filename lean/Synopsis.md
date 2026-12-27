@@ -431,6 +431,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [SearchList.lean](Runvil/crates-engine/runvil-lua/src/markdown/SearchList.lean) | **Projection.** Direct and deep Markdown search reserves parent slots before descendants and retains one handle per matched table identity in first occurrence order. |
+| [extract_search_list.py](Runvil/crates-engine/runvil-lua/src/markdown/extract_search_list.py) | **Adapter.** Checks the Charon search and callback. Assumes a finite successful preorder, stable rooted tables, raw field reads and sufficient traversal budget. |
 | [FieldKeys.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/FieldKeys.lean) | **Projection.** Successful named field calls retain only result slots and their byte caches, with no retained key handles. |
 | [extract_field_keys.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_field_keys.py) | **Adapter.** Checks Charon forwarding through transient Lua strings. Excludes Lua-managed memory, nested callbacks and failed operations. |
 | [Elision.lean](Runvil/crates-engine/runvil-lua/src/compactors/Elision.lean) | **Model.** A borrowed scan requests a new argument vector exactly when an edit changes a tree. Protected subtrees stay intact. A second pass skips the builder. |
@@ -572,6 +574,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Publication.lean](Runvil/crates-engine/runvil-vfs/src/real/Publication.lean) | **Projection.** Exclusive sibling creation precedes permissions, write, sync, close and rename. First failure preserves the error, attempts temp removal and requests directory rollback. |
+| [extract_publication.py](Runvil/crates-engine/runvil-vfs/src/real/extract_publication.py) | **Adapter.** Checks Charon closure captures and call order. Assumes host results. No guarantee of cleanup success or crash durability. |
 | [RealWrite.lean](Runvil/crates-engine/runvil-vfs/src/real/RealWrite.lean) | **Extracted.** Checks read-only rejection, source and target resolution, one full source read, publication and cleanup on failure. Connects successful names to rooted paths. |
 | [extract_real_write.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_write.py) | **Adapter.** Composes hax and Aeneas bodies with virtual joins. Publication and rollback are callbacks whose success is external. |
 | [Staging.lean](Runvil/crates-engine/runvil-vfs/src/real/Staging.lean) | **Projection.** Staging and destination names differ even under ASCII case folding and trailing dot or space trimming. Only collisions retry, up to 256 exclusive attempts. |
