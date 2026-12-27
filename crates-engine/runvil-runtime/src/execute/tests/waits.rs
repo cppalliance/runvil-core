@@ -78,6 +78,29 @@ fn join_fills_every_position_of_a_member_named_twice() {
 }
 
 #[test]
+fn join_matches_padded_decimal_task_ids_to_their_canonical_delivery() {
+    let scenario = main_with_tasks(
+        "local a = tasks.spawn('../Alpha')\n\
+         local b = tasks.spawn('../Beta')\n\
+         local invalid = '00.0004294967296'\n\
+         local ok, err = pcall(tasks.join, { invalid }, { timeout = 30 })\n\
+         assert(not ok and tostring(err):find(invalid, 1, true), tostring(err))\n\
+         local results, expired = tasks.join({ '000.00', a, { task = '00.000' } }, { timeout = 30 })\n\
+         assert(not expired and #results == 3)\n\
+         for _, entry in ipairs(results) do\n\
+           assert(entry.task == a.task and entry.ok and entry.result == 'alpha')\n\
+         end\n\
+         assert(results[1] ~= results[2] and results[2] ~= results[3])\n\
+         local rest = tasks.join({ '00.001' })\n\
+         assert(rest[1].task == b.task and rest[1].result == 'beta')\n\
+         return 'done'",
+        &[("Alpha", "return 'alpha'"), ("Beta", "return 'beta'")],
+    );
+    let rig = Rig::run(scenario.hold(is_timer));
+    assert_eq!(rig.trace().text(), "done");
+}
+
+#[test]
 fn join_any_returns_the_first_finished_member_and_the_rest_keep_running() {
     let scenario = main_with_tasks(
         "local a = tasks.spawn('../Alpha')\n\

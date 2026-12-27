@@ -22,7 +22,7 @@ inductive Atom where
 
 abbrev Map := List (String × Atom)
 
-private def decimal : Nat → Nat → Bytes
+def decimal : Nat → Nat → Bytes
   | 0, n => [48 + n]
   | k + 1, n => if n < 10 then [48 + n] else decimal k (n / 10) ++ [48 + n % 10]
 

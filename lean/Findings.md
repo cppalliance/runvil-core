@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — join could consume a padded task ID twice
+
+The Engine parsed `0.00` as `0.0`, but Lua compared the original spelling to the delivered ID and waited again. [The regression](../crates-engine/runvil-runtime/src/execute/tests/waits.rs) reproduced `TaskConsumed`. [JoinKeys](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinKeys.lean) checks the matching rule, including duplicate positions and malformed names. The first raw spelling is retained for validation.
+
 ## Fixed — ambiguous descendant names reached policy checks
 
 A literal Unix backslash in a file name triggered a debug assertion during a recursive policy walk. In release the directory rename succeeded with a noncanonical path. [The regression](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) checks rejection before rename or recursive removal and preservation of the file. [DescendantPath](Runvil/crates-engine/runvil-vfs/src/handle/DescendantPath.lean) proves that accepted names add exactly one unchanged component to a canonical parent.

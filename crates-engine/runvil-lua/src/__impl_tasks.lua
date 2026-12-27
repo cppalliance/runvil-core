@@ -23,6 +23,7 @@ local yield, var_snapshot, helpers, new_array = ...
 
 local raise, fail, engine_type = helpers.raise, helpers.fail, helpers.engine_type
 local pairs, format = pairs, string.format
+local find, gsub = string.find, string.gsub
 -- Captured here, so that a global of these names that a block replaces
 -- runs none of the author's code inside a function of this chunk.
 local ipairs, select, tostring, type = ipairs, select, tostring, type
@@ -189,6 +190,15 @@ local function tasks_join_any(set, opts)
   return { task = task }, task_ok, result
 end
 
+-- A delivery spells each decimal component without leading zeroes. Keep
+-- the original spelling for Engine validation and its diagnostics, but
+-- match positions by the delivered spelling. Avoid copying ordinary ids.
+local function join_key(id)
+  if find(id, "^0[0-9]") then id = gsub(id, "^0+([0-9])", "%1") end
+  if find(id, "%.0[0-9]") then id = gsub(id, "%.0+([0-9])", ".%1") end
+  return id
+end
+
 -- tasks.join(set, opts?) -> results, timed_out: Lua over join_any.
 -- Waits for every member and returns `{ task, ok, result }` per member in
 -- input order; each entry is itself a Task handle. It never raises
@@ -206,10 +216,12 @@ end
 local function tasks_join(set, opts)
   local ids = task_set(set, "tasks.join")
   local timeout = wait_timeout(opts, "tasks.join")
-  local remaining, seen = {}, {}
-  for _, id in ipairs(ids) do
-    if not seen[id] then
-      seen[id] = true
+  local remaining, original = {}, {}
+  for index, id in ipairs(ids) do
+    local key = join_key(id)
+    ids[index] = key
+    if not original[key] then
+      original[key] = id
       remaining[#remaining + 1] = id
     end
   end
@@ -236,7 +248,7 @@ local function tasks_join(set, opts)
     end
     local rest = {}
     for _, id in ipairs(remaining) do
-      if id ~= task then rest[#rest + 1] = id end
+      if id ~= original[task] then rest[#rest + 1] = id end
     end
     remaining = rest
   end

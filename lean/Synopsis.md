@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [__impl_tasks.lua](../crates-engine/runvil-lua/src/__impl_tasks.lua) | Keeps the first spelling for Engine validation and matches all result slots by canonical task ID. |
+| [waits.rs](../crates-engine/runvil-runtime/src/execute/tests/waits.rs) | Checks padded aliases with and without a timer, distinct result records, and original text in overflow diagnostics. |
 | [policy.rs](../crates-engine/runvil-vfs/src/handle/tests/policy.rs) | Checks malformed descendant names, error kinds and valid Unicode and dotted names. |
 | [scenario.rs](../crates-engine/runvil-engine/tests/suite/support/scenario.rs) | Forwards typed file errors through the scenario driver. |
 | [host-tests.rs](../crates-harness/harness-runner/src/host-tests.rs) | Uses the repository’s fmt::Debug spelling in a tracing test. No Engine behavior changes. |
@@ -524,6 +526,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [JoinKeys.lean](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinKeys.lean) | **Source-checked composition.** Padded decimal IDs match canonical deliveries. Invalid spellings cannot mask valid ones. The first spelling is waited on once, all aliases are withdrawn together, and ordinary IDs need no substitution. |
+| [extract_join_keys.py](Runvil/crates-engine/runvil-lua/src/__impl_tasks/extract_join_keys.py) | **Adapter.** Checks the Lua matching rules and compiled task parsing and delivery. Assumes captured Lua patterns, maps, decimal conversion and nonempty delivered paths. |
 | [WaitRequests.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/WaitRequests.lean) | **Compiled projection.** Joins retain a nonempty, ordered sequence including duplicates and the separate optional timer. A bad member wins over a timer error. Internal cancellation decodes as CancelTimer. |
 | [extract_wait_requests.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_wait_requests.py) | **Adapter.** Checks Charon fields, moves and constructors. Assumes observed Lua values, sequence enumeration, UTF-8, task parsing and successful allocation. Excludes ownership and liveness. |
 | [Targets.lean](Runvil/crates-engine/runvil-lua/src/tools/Targets.lean) | **Compiled checks and model.** Only the consecutive valid prefix occupies Lua slots, bounded by the declared length and 100,000. Nested tables and extra keys take precedence over missing slots. Resolution preserves input order, indexes and first failure. |
