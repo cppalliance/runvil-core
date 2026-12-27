@@ -280,6 +280,36 @@ fn a_policy_that_refuses_writes_under_a_path_refuses_a_copy_and_a_rename_into_it
 }
 
 #[test]
+fn a_descendant_must_be_a_single_literal_name() -> Result<(), VfsError> {
+    use super::super::descendant_path;
+    use crate::PathReason;
+    use crate::test_support::path;
+
+    let dir = path("/data")?;
+    for (name, reason) in [
+        ("", PathReason::EmptySegment),
+        (".", PathReason::Traversal),
+        ("..", PathReason::Traversal),
+        (r"a\b", PathReason::Backslash),
+    ] {
+        assert_eq!(
+            descendant_path(&dir, name),
+            Err(VfsError::InvalidPath {
+                path: format!("/data/{name}"),
+                reason,
+            })
+        );
+    }
+    assert!(matches!(
+        descendant_path(&dir, "a/b"),
+        Err(VfsError::Backend { .. })
+    ));
+    assert_eq!(descendant_path(&dir, "a.b")?, path("/data/a.b")?);
+    assert_eq!(descendant_path(&path("/")?, "界")?, path("/界")?);
+    Ok(())
+}
+
+#[test]
 fn a_rename_of_a_directory_asks_about_its_own_path_and_each_descendant() -> Result<(), VfsError> {
     // The policy guards `/vault/secret` for reads, and the rename asks
     // about `/vault`, `/taken`, and every descendant under `/vault`.

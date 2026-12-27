@@ -22,7 +22,7 @@ PINS = {
     "rename": "087967ace45fc9f415be48934caa029ccc73c95abb21839c7df9045662a54986",
     "remove_present": "7ba5d80adcdf47ceb9f36d0eb57574679168601fc3e86c9fd591aae7a25ee8a4",
     "check_descendants": "6c8ff0e75db151678a1268b2c33d5e101732902ea6fc0e9ea415f277ed760434",
-    "collect_descendants": "393d558c7b96a49e7ee09211e10eb85719c3af027c03ec99b1a526ff98b60eef",
+    "collect_descendants": "4dfe283d868770950c741a6cdb82541a0daaffd82091cfdfba47d1cfa3cf74b6",
     "check_active": "a6b61bb28b4e7d52fd9dff445b2d98b2cde7c17835553d772d4b172e5d74f20f",
     "check": "5c958567004b6c77edc54e109a44b854af3f579cd6ab26f78a0c9677857591de",
     "handle": "71914bb361e97701a89ac07d23d10100251cfa77dcc502771595adbf41e15565",
@@ -142,11 +142,12 @@ def specialize(folder: Path) -> str:
                                  *success("with_inner", ["into_iter", loop, ret]), ret])
     # The returned list is an input to the policy proof. Check traversal
     # and sort placement, without asserting filesystem completeness.
-    fmt = ["new_display", "new", "format", "must_use"]
-    children = ["next", [["Break"], []], "as_str", "eq", [fmt, ["as_str", "new_display", *fmt]],
-                "deref", "from_canonical", "eq", [["clone", "push"], []], "push", "Continue"]
-    walk = ["pop", [[], ["Break"]], "dynamic", *fallible, "into_iter", children, "Continue"]
-    directory = ["new", "clone", "new", "into_vec", walk, "deref_mut", "sort_by", ret]
+    stop = ["branch", [[], ["from_residual", "Break"]]]
+    children = ["next", [["Break"], []], "deref", "descendant_path", *stop,
+                "eq", [["clone", "push"], []], "push", "Continue"]
+    walk = ["pop", [[], ["deref_mut", "sort_by", ret]], "dynamic", *stop,
+            "into_iter", children, "Continue"]
+    directory = ["new", "clone", "new", "into_vec", walk, ret]
     expect("collect_descendants", ["dynamic", [["eq", [directory, ["new"]]], [[["new"], []]]], ret])
 
     admitted = ["claim_key", *success("admit", ["fire", "fire", "with_inner", ret])]

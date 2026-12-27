@@ -300,6 +300,7 @@ import Runvil.«crates-engine».«runvil-lua».src.order.Arrange
 import Runvil.«crates-engine».«runvil-lua».src.order.KeySort
 import Runvil.«crates-engine».«runvil-lua».src.iteration.Pairs
 import Runvil.«crates-engine».«runvil-lua».src.tools.Targets
+import Runvil.«crates-engine».«runvil-vfs».src.handle.DescendantPath
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -308,6 +309,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Vfs.DescendantPath.accepted, ``Vfs.DescendantPath.literal_backslash,
+      ``Vfs.DescendantPath.canonical_child, ``Vfs.DescendantPath.no_rebuild,
       ``OfferTargets.held_prefix, ``OfferTargets.budget, ``OfferTargets.exact_snapshot,
       ``OfferTargets.nested, ``OfferTargets.hole, ``OfferTargets.indexed,
       ``OfferTargets.first_failure,

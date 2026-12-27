@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [policy.rs](../crates-engine/runvil-vfs/src/handle/tests/policy.rs) | Checks malformed descendant names, error kinds and valid Unicode and dotted names. |
 | [scenario.rs](../crates-engine/runvil-engine/tests/suite/support/scenario.rs) | Forwards typed file errors through the scenario driver. |
 | [host-tests.rs](../crates-harness/harness-runner/src/host-tests.rs) | Uses the repository’s fmt::Debug spelling in a tracing test. No Engine behavior changes. |
 | [run-tests-files.rs](../crates-engine/runvil-runtime/src/execute/run-tests-files.rs) | Checks that denied writes, renames and copies leave the tool call open for a read. |
@@ -120,7 +121,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [untrusted.rs](../crates-engine/runvil-engine-types/src/untrusted.rs) | Applies the same disabled envelope policy to borrowed and owned tool text. |
 | [dispatch.rs](../crates-engine/runvil-lua/src/dispatch.rs) | Moves tool text into the result and reports script calls under their trust label. |
 | [dispatch-tests.rs](../crates-engine/runvil-lua/src/dispatch-tests.rs) | Checks buffer identity across the trust and listing paths. |
-| [semantics.rs](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) | Checks the descendant requirement on files, directories and repeated recursive wildcards. |
+| [semantics.rs](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) | Checks that a Unix backslash name survives rejected recursive removal and rename. Tests the descendant requirement on files, directories and repeated recursive wildcards. |
 | [pack.rs](../crates-engine/runvil-plugin/src/pack.rs) | Converts Pack declarations into descriptors that share text across readers. |
 | [glob.rs](../crates-engine/runvil-vfs/src/glob.rs) | Checks pattern length and grammar before matching. |
 | [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Appends escaped steps directly to an existing path, including separators and ambiguous index-like suffixes. Tests Unicode, out-of-range endings and decoded title buffer reuse. |
@@ -184,7 +185,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. Checks creation, ordering and the number of parent components copied along a task path. |
 | [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks identity for root arguments, canonical suffixes and buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure, paths through nested mounts and a single release. |
 | [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes to the longest serving mount and borrows root arguments. Other mounts wrap the canonical suffix directly. |
-| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks liveness before descendant inspection, read permission on the source for copies and write permission on the destination. Defers the view origin copy until success and converts relative glob results and store error paths in place. Reuses the file buffer for full plain line selections. |
+| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Rejects malformed directory entry names. Checks liveness before descendant inspection, read permission on the source for copies and write permission on the destination. Defers the view origin copy until success and converts relative glob results and store error paths in place. Reuses the file buffer for full plain line selections. |
 | [ids.rs](../crates/runvil-types/src/tool/definition/ids.rs) | Validates Pack names, parses Tool IDs and exposes owned Pack IDs and borrowed membership. |
 | [registry.rs](../crates-engine/runvil-plugin/src/registry.rs) | Registers Packs and reserves their IDs even if setup fails. The proof covers insertion and conflict handling. |
 | [walk_budget.rs](../crates-engine/runvil-lua/src/walk_budget.rs) | Limits node count and bytes during conversion of Lua values. The proof covers the supplied charges. |
@@ -760,6 +761,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [DescendantPath.lean](Runvil/crates-engine/runvil-vfs/src/handle/DescendantPath.lean) | **Compiled projection.** Accepted names append one literal nonempty component, excluding dot names and both separators. The result satisfies the direct canonicalization check. |
+| [extract_descendant_path.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_descendant_path.py) | **Adapter.** Checks compiled name validation and assembly. Assumes canonical parents, ordinary UTF-8 formatting and character containment. Excludes races and directory completeness. |
 | [StageGate.lean](Runvil/crates-engine/runvil-vfs/src/real/StageGate.lean) | **Compiled projection and composition.** Mutations exclude peers sharing one backend through staging, publication and cleanup. Successful publication changes only the target. A separate gate permits another writer to replace the staged bytes. |
 | [extract_stage_gate.py](Runvil/crates-engine/runvil-vfs/src/real/extract_stage_gate.py) | **Adapter.** Checks Arc sharing, guard modes, helper dispatch and release on normal returns. Assumes Rust lock semantics, stable regular-file effects and exclusive creation on free leaves. Excludes independent backends, external changes, aliases, crashes, cleanup success and compound operations. |
 | [AtomicIO.lean](Runvil/crates-engine/runvil-vfs/src/memory/AtomicIO.lean) | **Compiled projection.** In lock order, appends keep whole chunks, writes replace earlier bytes and reads return clipped snapshots. Checks validation, unchanged state on refusal, ancestor creation and explicit payload byte costs. |

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — ambiguous descendant names reached policy checks
+
+A literal Unix backslash in a file name triggered a debug assertion during a recursive policy walk. In release the directory rename succeeded with a noncanonical path. [The regression](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) checks rejection before rename or recursive removal and preservation of the file. [DescendantPath](Runvil/crates-engine/runvil-vfs/src/handle/DescendantPath.lean) proves that accepted names add exactly one unchanged component to a canonical parent.
+
 ## Fixed — ended file access could open a mount
 
 After access ended, recursive removal or rename could surface a backend error instead of `ScopeEnded`. A refusing lazy mount reproduced it. [The regression](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) checks both endings and zero backend calls. [ModePolicy](Runvil/crates-engine/runvil-vfs/src/lib/ModePolicy.lean) checks refusal before descendant inspection, after earlier path and policy gates. The final admission check stays in place. Concurrent closure during a walk is outside this proof.

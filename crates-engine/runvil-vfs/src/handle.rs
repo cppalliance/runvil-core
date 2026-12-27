@@ -853,6 +853,28 @@ impl Access {
     }
 }
 
+/// A backend entry must contribute one literal component. Normalizing
+/// its spelling could redirect the walk and the policy to a different file.
+fn descendant_path(dir: &VfsPath, name: &str) -> Result<VfsPath, VfsError> {
+    let raw = if dir.as_str() == "/" {
+        format!("/{name}")
+    } else {
+        format!("{dir}/{name}")
+    };
+    let reason = match name {
+        "" => PathReason::EmptySegment,
+        "." | ".." => PathReason::Traversal,
+        _ if name.contains('\\') => PathReason::Backslash,
+        _ if name.contains('/') => {
+            return Err(VfsError::Backend {
+                message: format!("directory listing for {dir} returned a name containing '/'"),
+            });
+        }
+        _ => return Ok(VfsPath::from_canonical(&raw)),
+    };
+    Err(VfsError::InvalidPath { path: raw, reason })
+}
+
 fn collect_descendants(
     inner: &mut dyn VfsAccess,
     root: &VfsPath,
@@ -866,12 +888,7 @@ fn collect_descendants(
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
         for entry in inner.list(&dir)? {
-            let raw = if dir.as_str() == "/" {
-                format!("/{}", entry.name)
-            } else {
-                format!("{}/{}", dir.as_str(), entry.name)
-            };
-            let child = VfsPath::from_canonical(&raw);
+            let child = descendant_path(&dir, &entry.name)?;
             if entry.stat.file_type == FileType::Directory {
                 stack.push(child.clone());
             }
