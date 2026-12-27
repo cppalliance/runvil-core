@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — copied schemas during render validation
+
+[Render validation](../crates-engine/runvil-runtime/src/execute/scope.rs)
+regrouped the offers by cloning each descriptor and its schema. A pointer
+identity test failed on that path. [Lean](Runvil/crates-engine/runvil-runtime/src/execute/scope/Grouping.lean)
+checks identical ordering with no descriptor clones during validation.
+The outgoing request still needs to own its descriptors.
+
 ## Fixed — mount key copied on every lookup
 
 [Routing access](../crates-engine/runvil-vfs/src/router.rs) now borrows

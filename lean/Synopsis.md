@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [scope.rs](../crates-engine/runvil-runtime/src/execute/scope.rs) | Groups catalog offers by Pack and set for render requests and validation. |
+| [scope-tests-render.rs](../crates-engine/runvil-runtime/src/execute/scope-tests-render.rs) | Checks descriptor identity during validation and owned request contents. |
 | [lib.rs](../crates-engine/runvil-engine/src/lib.rs) | Publishes the caller contract for effects, withdrawals and completion. Re-exports the run types from the runtime. |
 | [exchange.rs](../crates/runvil-types/src/inference/exchange.rs) | Provides both the existing vector and a borrowed client-call iterator. Result exchange uses the iterator. |
 | [message.rs](../crates/runvil-types/src/message.rs) | Projects tool calls from message blocks in order, ignoring other block kinds. |
@@ -136,6 +138,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Grouping.lean](Runvil/crates-engine/runvil-runtime/src/execute/scope/Grouping.lean) | **Compiled projection.** Render requests own one descriptor per matching catalog offer. Validation borrows the same ordered groups, including repeats, with zero descriptor clones. |
+| [extract_grouping.py](Runvil/crates-engine/runvil-runtime/src/execute/scope/extract_grouping.py) | **Adapter.** Tracks the grouping loop and both wrappers through merge. Trusts Pack identity, Vec, Arc and descriptor clone semantics. Excludes Pack ID allocations and subsequent checks. |
 | [Roster.lean](Runvil/crates-engine/runvil-runtime/src/execute/context/Roster.lean) | **Compiled projection.** The main and linked prompts check the caller’s map and each take one reference to the same allocation. An absent roster acquires no references and stays distinct from a supplied empty one. |
 | [extract_roster.py](Runvil/crates-engine/runvil-runtime/src/execute/context/extract_roster.py) | **Adapter.** Checks the collection, validation borrow and storage of the optional Arc across RunParams, PromptState and ToolSet. Trusts Arc identity and collection semantics. |
 | [Requirements.lean](Runvil/crates-engine/runvil-runtime/src/execute/context/Requirements.lean) | **Model with extracted inputs.** Startup acceptance combines versions, argument parsing, Pack availability, reserved IDs and role fallback including playback. The maximum context request summarizes all prompts for a role. |

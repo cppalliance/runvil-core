@@ -12,6 +12,33 @@ fn pack(id: &str) -> PackId {
 }
 
 #[test]
+fn validation_borrows_the_offered_schemas_in_both_sets() {
+    let offers = SectionOffers::static_first(
+        &[listed("web/read"), adhoc("local")],
+        &[listed("web/search")],
+    );
+    let asked = validation_packs(&offers);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].static_set.len(), 1);
+    assert_eq!(asked[0].dynamic_set.len(), 1);
+    for (tool, schema) in [
+        (
+            &offers.static_tools[0],
+            &asked[0].static_set[0].input_schema,
+        ),
+        (
+            &offers.dynamic_tools[0],
+            &asked[0].dynamic_set[0].input_schema,
+        ),
+    ] {
+        let OfferedTool::Catalog(_, info) = tool else {
+            panic!("the fixture offers a catalog tool");
+        };
+        assert!(std::ptr::eq(schema, &raw const info.input_schema));
+    }
+}
+
+#[test]
 fn rule_one_refuses_an_answer_whose_packs_are_not_the_ones_asked_in_offer_order() {
     let tools = catalog([info("web/fetch"), info("gh/one")]);
     let offers = SectionOffers {

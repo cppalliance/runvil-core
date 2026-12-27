@@ -30,7 +30,7 @@ const LISTED_NAMES: usize = 100;
 pub(super) const PATTERN_LIMIT: usize = 256;
 
 /// One Pack's tools for `set`, to change.
-fn set_mut(sets: &mut PackToolSets<ToolDescriptor>, set: OfferMode) -> &mut Vec<ToolDescriptor> {
+fn set_mut<T>(sets: &mut PackToolSets<T>, set: OfferMode) -> &mut Vec<T> {
     match set {
         OfferMode::Static => &mut sets.static_set,
         OfferMode::Dynamic => &mut sets.dynamic_set,
@@ -94,7 +94,20 @@ impl SectionOffers {
 /// the catalog tools offered from it into each set, in offer order: what a
 /// render is asked.
 pub(super) fn offered_packs(offers: &SectionOffers) -> Vec<PackToolSets<ToolDescriptor>> {
-    let mut packs: Vec<PackToolSets<ToolDescriptor>> = offers
+    group_packs(offers, ToolDescriptor::clone)
+}
+
+/// Validation reads the same groups as the render request, but borrows
+/// the descriptors and their schemas until the answer has been checked.
+fn validation_packs(offers: &SectionOffers) -> Vec<PackToolSets<&ToolDescriptor>> {
+    group_packs(offers, std::convert::identity)
+}
+
+fn group_packs<'a, T>(
+    offers: &'a SectionOffers,
+    descriptor: impl Fn(&'a ToolDescriptor) -> T,
+) -> Vec<PackToolSets<T>> {
+    let mut packs: Vec<PackToolSets<T>> = offers
         .packs
         .iter()
         .map(|pack| PackToolSets::new(pack.clone(), Vec::new(), Vec::new()))
@@ -108,7 +121,7 @@ pub(super) fn offered_packs(offers: &SectionOffers) -> Vec<PackToolSets<ToolDesc
                 continue;
             };
             if let Some(slot) = packs.iter_mut().find(|held| held.pack == id.pack()) {
-                set_mut(slot, set).push((**info).clone());
+                set_mut(slot, set).push(descriptor(info));
             }
         }
     }
@@ -234,7 +247,7 @@ pub(super) fn merge_tool_sets(
     rendered: Vec<PackToolSets<ToolDescriptor>>,
     catalog: &ToolCatalog,
 ) -> Result<RenderedTools> {
-    let asked = offered_packs(offers);
+    let asked = validation_packs(offers);
     let mut rendered = check_render(&asked, rendered, catalog)?;
     let (static_tools, dynamic_tools) = (&offers.static_tools, &offers.dynamic_tools);
     let mut static_set = lay_out(static_tools, OfferMode::Static, &mut rendered, catalog);
@@ -280,7 +293,7 @@ fn checked_set_mut(sets: &mut CheckedPack, set: OfferMode) -> &mut Vec<(ToolId, 
 /// from the ones asked, in order, or naming the first rendered tool a
 /// Pack's answer may not hold.
 fn check_render(
-    asked: &[PackToolSets<ToolDescriptor>],
+    asked: &[PackToolSets<&ToolDescriptor>],
     answered: Vec<PackToolSets<ToolDescriptor>>,
     catalog: &ToolCatalog,
 ) -> Result<Vec<CheckedPack>> {
@@ -289,9 +302,9 @@ fn check_render(
         .map(|sets| &sets.pack)
         .ne(answered.iter().map(|sets| &sets.pack))
     {
-        let names = |all: &[PackToolSets<ToolDescriptor>]| -> Vec<String> {
+        fn names<T>(all: &[PackToolSets<T>]) -> Vec<String> {
             all.iter().map(|sets| sets.pack.to_string()).collect()
-        };
+        }
         return Err(error::make_tool_sets_error(format!(
             "the render answered the Packs [{}] where the section offered the Packs [{}]; a \
              render answers each offered Pack once, in offer order",
@@ -340,7 +353,7 @@ fn check_render(
 fn check_set(
     pack: &PackId,
     set: OfferMode,
-    offered: &[ToolDescriptor],
+    offered: &[&ToolDescriptor],
     tools: Vec<ToolDescriptor>,
     catalog: &ToolCatalog,
 ) -> Result<Vec<(ToolId, ToolDescriptor)>> {
