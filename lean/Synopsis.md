@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [detail.rs](../crates-engine/runvil-vfs/src/detail.rs) | Captures a reply epoch and joins that snapshot into an owner without importing later work. |
+| [var.rs](../crates-engine/runvil-lua/src/var.rs) | Guards variable writes, preserves dense list indexes and mirrors accepted mutations into stored values. |
 | [windows.rs](../crates-engine/runvil-vfs/src/real/windows.rs) | Maps Windows paths and file types. Replacement now uses the shared host rename without removing an existing destination first. |
 | [unix.rs](../crates-engine/runvil-vfs/src/real/unix.rs) | Provides Unix metadata and permission operations. Uses the common rename path. |
 | [fallback.rs](../crates-engine/runvil-vfs/src/real/fallback.rs) | Provides portable metadata defaults. Uses the common rename path. |
@@ -140,7 +142,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [metrics.rs](../crates-engine/runvil-engine-types/src/metrics.rs) | Constructs a tool-call report entry, preserving its original ID, alias and arguments and attaching optional identity and vendor. |
 | [emitter.rs](../crates-engine/runvil-engine-types/src/emitter.rs) | Assigns a per-task sequence to each event and effect. Library reports defer the path copy until publication. Thinking reports accept owned or borrowed strings. Rust tests check reasoning, tool batch and nested JSON buffer identity. The extracted guard closes the shared sink at exhaustion. Publication releases the lock before requesting cancellation. A Rust test drains the failure and checks old and new handles remain closed. |
 | [ids.rs](../crates-engine/runvil-engine-types/src/ids.rs) | Defines task paths and provenance. Checks creation, ordering and the number of parent components copied along a task path. |
-| [scope.rs](../crates-engine/runvil-vfs/src/handle/scope.rs) | Ends access and checks the lifetime of retained scope identities. |
+| [scope.rs](../crates-engine/runvil-vfs/src/handle/scope.rs) | Checks scope lifetimes, freezes reply views and merges child observations with the owner’s clock. |
 | [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Splits borrowed input on either separator. Tests check mixed separators, Unicode and exact diagnostics on traversal. |
 | [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure and a single release. |
 | [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes paths to the longest serving mount and translates path prefixes at the backend boundary. |
@@ -440,6 +442,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [WriteGuard.lean](Runvil/crates-engine/runvil-lua/src/var/WriteGuard.lean) | **Projection.** Checks valid names, dense list updates, rejected writes before mutation, mirror order and no guard path construction on success. |
+| [extract_var_guard.py](Runvil/crates-engine/runvil-lua/src/var/extract_var_guard.py) | **Adapter.** Checks Charon refusal and table callback. Assumes mlua key and table facts. A second raw setter can fail after the first succeeds. |
 | [Handover.lean](Runvil/crates-engine/runvil-lua/src/compactors/Handover.lean) | **Composition.** The complete handover fits 48,000 bytes and the Engine estimate respects bounded input windows. No room suppresses dispatch. |
 | [extract_handover.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_handover.py) | **Adapter.** Checks the budget and prompt builder. Assumes representable sizes and accurate supplied overhead. Provider tokenization is external. |
 | [TrimBatches.lean](Runvil/crates-engine/runvil-lua/src/compactors/TrimBatches.lean) | **Projection.** The two in-place pruning passes visit eligible old batches in order. Pinned, replay-bearing and opaque batches are always skipped and still count when reserving recent batches. |
@@ -602,6 +606,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ClockView.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/ClockView.lean) | **Projection.** Joins take pointwise maxima. If no later child work was already visible, the reply covers exactly the captured epoch. Capturing retains at most two shared references. |
+| [extract_clock_view.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_clock_view.py) | **Adapter.** Checks Charon snapshot, join and fork-edge scans. Assumes coherent IDs and maps, representable increments and standard Arc behavior. One make_mut site can detach a shared map. |
 | [RealRename.lean](Runvil/crates-engine/runvil-vfs/src/real/RealRename.lean) | **Projection.** Rooted no-follow lookup, same-directory and cycle checks, empty-directory eligibility, one host rename with no prior deletion, error attribution and rollback requests. |
 | [extract_real_rename.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_rename.py) | **Adapter.** Checks Charon control, path separators and OS error kinds. Checks the direct standard library call. Host rename and rollback outcomes are inputs. |
 | [RealAppend.lean](Runvil/crates-engine/runvil-vfs/src/real/RealAppend.lean) | **Extracted.** Rooted append requests creation and append mode before one borrowed write. On failure it requests rollback of newly prepared directories. A partial write can remain. |

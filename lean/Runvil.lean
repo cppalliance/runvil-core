@@ -221,6 +221,8 @@ import Runvil.«crates-engine».«runvil-lua».src.compactors.TrimBatches
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Handover
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.ResumeDelay
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealRename
+import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.ClockView
+import Runvil.«crates-engine».«runvil-lua».src.var.WriteGuard
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -229,6 +231,11 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``VarGuard.root_iff, ``VarGuard.field_iff, ``VarGuard.object, ``VarGuard.index_iff,
+      ``VarGuard.no_gap, ``VarGuard.path_cost, ``VarGuard.denied,
+      ``VarGuard.invalid_value, ``VarGuard.mirror, ``VarGuard.erase,
+      ``ClockView.scope_absent, ``ClockView.snapshot, ``ClockView.owner_unchanged,
+      ``ClockView.joined, ``ClockView.reply_boundary, ``ClockView.sharing,
       ``RealRename.once, ``RealRename.stages, ``RealRename.prepared_once,
       ``RealRename.rooted, ``RealRename.ready_iff, ``RealRename.replacement_iff,
       ``RealRename.self, ``RealRename.below_iff, ``RealRename.cycle, ``RealRename.failure,
