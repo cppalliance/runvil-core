@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
+| [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
 | [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
 | [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks temporary file creation leaves the target absent even for a predicted process and counter name. |
@@ -426,6 +428,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Clip.lean](Runvil/crates-engine/runvil-lua/src/compactors/Clip.lean) | **Projection.** Tool text up to 1,600 bytes stays intact. Eligible larger text keeps 1,194–1,200 excerpt bytes, reports the omitted count exactly and fits 1,246 bytes with the marker. No deep copy of discarded content. |
+| [extract_clip.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_clip.py) | **Adapter.** Reads Charon constants, cloned fields and output assembly. Assumes standard UTF-8 rounding and at most 20 decimal digits. Does not cover eligibility or formatting capacity. |
 | [Sections.lean](Runvil/crates-engine/runvil-lua/src/markdown/Sections.lean) | **Projection.** Safe indexing in either direction, first missing step and exactly one child set per intermediate step on success. No final set. |
 | [extract_sections.py](Runvil/crates-engine/runvil-lua/src/markdown/extract_sections.py) | **Adapter.** Checks the Charon section loop. Assumes a parsed path and a stateful search with stable table identities. Measures set constructions, excluding allocator details. |
 | [CompilePolicy.lean](Runvil/crates-engine/runvil-lua/src/program/CompilePolicy.lean) | **Projection.** Prompt publication requires initialization and both parses. Counts explicit source copies by failure stage and checks strip flags and library prerequisites. |

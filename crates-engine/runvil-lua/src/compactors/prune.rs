@@ -360,9 +360,15 @@ pub(crate) fn clip_old_tool_outputs(
                             );
                             if clipped.len() < text.len() {
                                 changed = true;
+                                // Cloning the whole record would copy the discarded text too.
                                 new_batch.push(Arc::new(MessageRecord {
+                                    role: record.role,
                                     content: MessageContent::Text(clipped),
-                                    ..MessageRecord::clone(record)
+                                    tool_calls: record.tool_calls.clone(),
+                                    tool_call_id: record.tool_call_id.clone(),
+                                    meta: record.meta.clone(),
+                                    output: record.output.clone(),
+                                    is_error: record.is_error,
                                 }));
                                 continue;
                             }

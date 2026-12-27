@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — copying tool text just to replace it
+
+[Pruning](../crates-engine/runvil-lua/src/compactors/prune.rs) cloned the entire record before replacing its content. A release probe of the same 3,000,000-byte result measured 3,002,643 bytes allocated before and 2,643 after, with identical output. [Clip](Runvil/crates-engine/runvil-lua/src/compactors/Clip.lean) checks that the original content is absent from the clone sources.
+
 ## Fixed — discarded set of child lists on successful Markdown lookups
 
 [Section selection](../crates-engine/runvil-lua/src/markdown.rs) built a hash set of child pointers even after the last step. [The loop proof](Runvil/crates-engine/runvil-lua/src/markdown/Sections.lean) now requires exactly one fewer set than successful path steps, and checks which pointers reach the next step.

@@ -158,6 +158,27 @@ fn signed_output_and_its_results_compact_as_one_unit() {
 }
 
 #[test]
+fn clipping_preserves_the_result_envelope_and_counts_whole_utf8_bytes() {
+    let text = "€".repeat(1_000);
+    let mut records = tool_batch("c1", "read", json!({}), &text);
+    let result = Arc::make_mut(&mut records[1]);
+    result.is_error = true;
+    result.meta = Some(json!({"source": "remote"}));
+    let mut expected = result.clone();
+    expected.content = MessageContent::Text(format!(
+        "{}\n...[truncated 1803 bytes]...\n{}",
+        "€".repeat(266),
+        "€".repeat(133)
+    ));
+    let (clipped, changed) = clip_old_tool_outputs(&group_units(&records), 0);
+    assert!(changed);
+    let flat = flatten_units(clipped);
+    assert!(Arc::ptr_eq(&flat[0], &records[0]));
+    assert_eq!(*flat[1], expected);
+    assert_eq!(records[1].content, MessageContent::Text(text));
+}
+
+#[test]
 fn clip_old_tool_outputs_clips_on_utf8_boundaries_and_respects_pin_hints() {
     let multibyte = "é".repeat(CLIP_OUTPUT_MIN_BYTES);
     let mut records = Vec::new();
