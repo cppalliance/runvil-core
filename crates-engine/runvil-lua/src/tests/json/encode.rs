@@ -45,6 +45,27 @@ fn scalars_nested_data_and_non_ascii_text_round_trip_through_decode() {
 }
 
 #[test]
+fn compact_string_width_matches_the_escape_bound_across_unicode() {
+    let vm = json_vm();
+    let all: String = (char::MIN..=char::MAX).collect();
+    let expected = 2 + all
+        .bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | 8 | 9 | 10 | 12 | 13 => 2,
+            0..=31 => 6,
+            _ => 1,
+        })
+        .sum::<usize>();
+    vm.lua().globals().raw_set("all", all).unwrap();
+    let bytes: usize = vm.eval("return #json.encode(all)");
+    assert_eq!(bytes, expected);
+    let nul: usize = vm.eval(r"return #json.encode(string.rep('\0', 1024))");
+    assert_eq!(nul, 6 * 1024 + 2);
+    let mixed: usize = vm.eval(r"return #json.encode_lines({ '\xff\0', '\n' }, { debug = true })");
+    assert_eq!(mixed, (3 + 6 + 3) + (2 + 3));
+}
+
+#[test]
 fn integer_valued_floats_in_the_i64_range_encode_as_integers() {
     let vm = json_vm();
     for (call, text) in [

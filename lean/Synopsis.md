@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [encode.rs](../crates-engine/runvil-lua/src/tests/json/encode.rs) | Checks the compact encoder’s aggregate width over every Unicode scalar, the tight NUL bound and mixed invalid UTF-8 and escapes in JSON lines. |
 | [errors.rs](../crates-engine/runvil-lua/src/tests/json/errors.rs) | Checks JSON refusal paths, including 126 alternating object and array steps. |
 | [linked.rs](../crates-engine/runvil-prompt/src/tests/linked.rs) | Covers listed finder failures including unchanged internal errors and empty filenames that acquire a filename while preserving coordinates. |
 | [data-tests.rs](../crates-engine/runvil-lua/src/data-tests.rs) | Exercises visible and hidden nested views under a constrained heap. Checks pass counts, serialized data and refusal when hidden values exceed the walk budget. |
@@ -544,6 +545,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Wire.lean](Runvil/crates-engine/runvil-lua/src/json/Wire.lean) | **Model and composition.** A quoted string uses at most six bytes per charged source byte plus two quotes, including lossy debug decoding. String rows add one newline each on the extracted streaming path. Assumes the compact writer’s byte widths. Excludes capacity and non-string rows. |
 | [Scalar.lean](Runvil/crates-engine/runvil-lua/src/json/Scalar.lean) | **Compiled projection and composition.** Node and source byte limits precede conversion. Integral floats keep their representation in storage. Debug labels nonfinite values. A successful source string retains exactly the charged bytes in strict mode and at most three times that many in debug before JSON escaping. |
 | [extract_json_scalar.py](Runvil/crates-engine/runvil-lua/src/json/extract_json_scalar.py) | **Adapter.** Checks scalar branches, both budget calls and numeric policy. Assumes Lua scalar observations, numeric helper results and a lossy UTF-8 decoder that consumes at least one invalid byte per replacement. Excludes wire encoding. |
 | [PathStack.lean](Runvil/crates-engine/runvil-lua/src/json/PathStack.lean) | **Compiled projection.** Nested object, list and debug fallback traversal restores all parent keys on success and failure. Object insertion recovers its original key. The failure site matches the first rejected leaf in visit order. |

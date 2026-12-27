@@ -322,6 +322,7 @@ import Runvil.«crates-engine».«runvil-lua».src.json.ErrorPath
 import Runvil.«crates-engine».«runvil-lua».src.json.Object
 import Runvil.«crates-engine».«runvil-lua».src.json.PathStack
 import Runvil.«crates-engine».«runvil-lua».src.json.Scalar
+import Runvil.«crates-engine».«runvil-lua».src.json.Wire
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -330,6 +331,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``JsonWire.lossy_width, ``JsonWire.quoted, ``JsonWire.lines_size,
       ``JsonScalar.no_node, ``JsonScalar.text_budget, ``JsonScalar.integral,
       ``JsonScalar.special, ``JsonScalar.expansion, ``JsonScalar.retained,
       ``JsonStack.restored, ``JsonStack.recovered,
