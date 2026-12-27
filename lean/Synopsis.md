@@ -13,8 +13,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [projection.rs](../crates-engine/runvil-lua/src/projection.rs) | Keeps an unanswered flag per borrowed call ID, validates results immediately and checks the original declaration slice at batch boundaries. |
 | [projection-tests.rs](../crates-engine/runvil-lua/src/projection-tests.rs) | Exercises out-of-order answers, missing ID priority, duplicate declarations and replies across batch boundaries. |
-| [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Maintains per-unit rendered costs while progressively shrinking a summary transcript. |
-| [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements and exact transcript budget boundaries. |
+| [prompt.rs](../crates-engine/runvil-lua/src/compactors/prompt.rs) | Maintains per-unit rendered costs and strips nested reasoning blocks before publishing a summary. |
+| [compactors-tests-prompt.rs](../crates-engine/runvil-lua/src/compactors-tests-prompt.rs) | Checks progressive measurements, exact transcript budget boundaries and nested reasoning blocks. |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Issues opaque checked tokens across frames and forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
 | [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Scans tool arguments before rebuilding them and synchronizes client blocks from shortened arguments. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
 | [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
@@ -435,6 +435,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Sanitize.lean](Runvil/crates-engine/runvil-lua/src/compactors/Sanitize.lean) | **Projection.** Visible summary spans exclude nested and crossed reasoning blocks. Blank output is refused. Untagged content preserves original whitespace. |
+| [extract_sanitize.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_sanitize.py) | **Adapter.** Checks Charon scan and emission. Assumes Rust string matching, trim and slicing. Only exact lowercase think and analysis tags are recognized. |
 | [Pairing.lean](Runvil/crates-engine/runvil-lua/src/projection/Pairing.lean) | **Projection.** IDs stay unique across batches. Exactly one answer per call in any order, first missing in authored order and at most one map lookup per reply plus one final batch scan. |
 | [extract_pairing.py](Runvil/crates-engine/runvil-lua/src/projection/extract_pairing.py) | **Adapter.** Checks Charon calls, refusal sites and lookup counts. Assumes legal system placement, parsed roles and BTreeMap semantics. Excludes comparisons within lookups. |
 | [ArenaTokens.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/ArenaTokens.lean) | **Projection.** Increasing checked tokens, exhaustion, handle and mark separation, refusal without truncation for stale or foreign prefixes and restoration of valid prefixes. |

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — nested reasoning tags exposed hidden summary text
+
+[Summary filtering](../crates-engine/runvil-lua/src/compactors/prompt.rs) stopped at the first closing tag, exposing the rest of an outer block. The [scan proof](Runvil/crates-engine/runvil-lua/src/compactors/Sanitize.lean) tracks both tag depths and permits emission only outside both blocks. Unclosed blocks hide the remaining text.
+
 ## Fixed — quadratic removal of answered tool IDs
 
 [Projection](../crates-engine/runvil-lua/src/projection.rs) searched and retained a shrinking vector for each tool result. Reversing 10,000 replies in a release probe took 313–417 ms before and 4–5 ms after, with 502,720 and 356,048 bytes allocated respectively. [Pairing](Runvil/crates-engine/runvil-lua/src/projection/Pairing.lean) checks reply order independence and a linear bound on map probes. Each unique borrowed key now carries a flag.

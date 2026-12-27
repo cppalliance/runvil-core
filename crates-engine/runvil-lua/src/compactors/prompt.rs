@@ -596,37 +596,40 @@ pub(crate) fn build_handover_prompt(
     Some(prompt)
 }
 
-/// Strips `<think>...</think>` and `<analysis>...</analysis>` blocks from a
-/// model's summary reply and returns the cleaned text, or `None` when nothing
-/// non-blank remains.
+/// Removes nested `<think>` and `<analysis>` blocks. Text is visible only
+/// outside both kinds, so an unclosed block hides the remainder.
 #[must_use]
 pub(crate) fn sanitize_summary(raw: &str) -> Option<String> {
-    let without_think = strip_tag_blocks(raw, "<think>", "</think>");
-    let without_analysis = strip_tag_blocks(&without_think, "<analysis>", "</analysis>");
-    let trimmed = without_analysis.trim();
-    if trimmed.is_empty() {
-        None
-    } else if without_analysis.len() == raw.len() {
-        Some(raw.to_owned())
-    } else {
-        Some(trimmed.to_owned())
-    }
-}
-
-/// Removes all occurrences of `open_tag ... close_tag` (and any trailing
-/// unclosed `open_tag`) from `input`.
-fn strip_tag_blocks(input: &str, open_tag: &str, close_tag: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find(open_tag) {
-        out.push_str(&rest[..start]);
-        let after_open = &rest[start + open_tag.len()..];
-        if let Some(end) = after_open.find(close_tag) {
-            rest = &after_open[end + close_tag.len()..];
+    let mut clean = String::new();
+    let mut visible_from = 0;
+    let mut think = 0_usize;
+    let mut analysis = 0_usize;
+    for (at, _) in raw.match_indices('<') {
+        let tail = &raw[at..];
+        let visible = think == 0 && analysis == 0;
+        if tail.starts_with("<think>") {
+            think += 1;
+        } else if tail.starts_with("<analysis>") {
+            analysis += 1;
+        } else if think > 0 && tail.starts_with("</think>") {
+            think -= 1;
+            visible_from = at + "</think>".len();
+        } else if analysis > 0 && tail.starts_with("</analysis>") {
+            analysis -= 1;
+            visible_from = at + "</analysis>".len();
         } else {
-            return out;
+            continue;
+        }
+        if visible {
+            clean.push_str(&raw[visible_from..at]);
         }
     }
-    out.push_str(rest);
-    out
+    if think == 0 && analysis == 0 {
+        if visible_from == 0 {
+            return (!raw.trim().is_empty()).then(|| raw.to_owned());
+        }
+        clean.push_str(&raw[visible_from..]);
+    }
+    let trimmed = clean.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }

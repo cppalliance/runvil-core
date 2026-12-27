@@ -254,6 +254,25 @@ fn small_and_large_drivers_emit_tiered_handover_prompts_with_standing_instructio
 }
 
 #[test]
+fn nested_summary_tags_hide_everything_until_the_outer_block_closes() {
+    for raw in [
+        "before<think>outer<think>inner</think>tail</think>after",
+        "before<analysis>outer<analysis>inner</analysis>tail</analysis>after",
+        "before<analysis>outer<think>inner</think>tail</analysis>after",
+        "before<think>outer<analysis>inner</think>tail</analysis>after",
+    ] {
+        assert_eq!(sanitize_summary(raw).as_deref(), Some("beforeafter"));
+    }
+    assert_eq!(sanitize_summary("<think>a<think>b</think>c"), None);
+    assert_eq!(
+        sanitize_summary("  visible <analysis>a<think>b</think>c").as_deref(),
+        Some("visible")
+    );
+    let plain = "  2 < 3 and <other> stays  ";
+    assert_eq!(sanitize_summary(plain).as_deref(), Some(plain));
+}
+
+#[test]
 fn sanitize_summary_strips_think_and_analysis_blocks_and_rejects_empty_output() {
     assert_eq!(
         sanitize_summary("<think>\ninternal reasoning\n</think>\n\nActual summary."),
