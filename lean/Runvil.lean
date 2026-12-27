@@ -345,6 +345,7 @@ import Runvil.«crates-engine».«runvil-engine-types».src.emitter.ForTask
 import Runvil.«crates-engine».«runvil-runtime».src.execute.context.ForkContext
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.ClearEnded
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.ReleaseTree
+import Runvil.«crates-engine».«runvil-engine-types».src.event.TaskExit
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -353,6 +354,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``TaskExit.slots, ``TaskExit.reason_iff, ``TaskExit.phrases,
+      ``TaskExit.outcome_recovered, ``TaskExit.round_trip, ``TaskExit.no_collision,
+      ``TaskExit.trace, ``TaskExit.read_iff, ``TaskExit.bad_reason, ``TaskExit.path_words,
+      ``TaskExit.reencode, ``TaskExit.saved_tags,
       ``Registration.Backing.ReleaseTree.finished,
       ``Registration.Backing.ReleaseTree.cancelled,
       ``Registration.Backing.ReleaseTree.effect_only,
