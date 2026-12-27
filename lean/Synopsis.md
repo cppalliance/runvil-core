@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [semantics.rs](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) | Checks the descendant requirement on files, directories and repeated recursive wildcards. |
 | [pack.rs](../crates-engine/runvil-plugin/src/pack.rs) | Converts Pack declarations into descriptors that share text across readers. |
 | [glob.rs](../crates-engine/runvil-vfs/src/glob.rs) | Checks pattern length and grammar before matching. |
 | [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Escapes literal path steps, including separators and ambiguous index-like suffixes. Tests Unicode, out-of-range endings and decoded title buffer reuse. |
@@ -58,7 +59,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [prompt-language.md](../decisions/prompt-language.md) | Records the optional-field restriction on treating null as omission. |
 | [frontmatter-tests-args-check.rs](../crates-engine/runvil-prompt/src/frontmatter-tests-args-check.rs) | Runs the guide’s example through both validation entry points. Also checks that explicit null fails on a required field with a default. |
 | [args.rs](../crates-engine/runvil-prompt/src/args.rs) | Checks schema keywords, required names and defaults. Compiled recursion covers array and object traversal. Checks decoded scalar types, 64-bit conversion and enum membership. |
-| [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Checks whether a path can be removed and selects the operation. Parent resolution leaves the last component untouched. |
+| [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Checks whether a path can be removed and selects the operation. Parent resolution leaves the last component untouched. The component matcher now requires a child for a trailing recursive wildcard. |
 | [headings.rs](../crates-engine/runvil-prompt/src/tests/headings.rs) | Checks wide sibling order, the first repeat and the precedence of child errors. |
 | [parse.rs](../crates-engine/runvil-markdown/src/parse.rs) | Parses Markdown with a starting line supplied by the caller. Caps line numbers beyond the representable range. |
 | [parse-tests.rs](../crates-engine/runvil-markdown/src/parse-tests.rs) | Checks maximum and near-maximum starting lines, nested blocks and unchanged rendered source. |
@@ -426,6 +427,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Reachable.lean](Runvil/crates-engine/runvil-vfs/src/real/Reachable.lean) | **Compiled projection.** Exact component transitions, including repeated trailing double stars. The byte and component matchers agree for /*/** over non-root paths with a slash-free first name. |
+| [extract_reachable.py](Runvil/crates-engine/runvil-vfs/src/real/extract_reachable.py) | **Adapter.** Checks propagation and consumption. Assumes prefix-row translation, compilation, allocation and slices. Excludes OS traversal, links and unrestricted equivalence. |
 | [MemoryGlob.lean](Runvil/crates-engine/runvil-vfs/src/glob/MemoryGlob.lean) | **Compiled projection.** Valid patterns compile once. Returns matching file and directory names except the root in global byte order. Clones exactly the output keys. Refusal retains the input spelling. |
 | [extract_memory_glob.py](Runvil/crates-engine/runvil-vfs/src/glob/extract_memory_glob.py) | **Adapter.** Composes grammar and matcher checks under a locked snapshot, UTF-8 byte ordering and a trusted sorting permutation. Excludes lock and allocation failure. |
 | [Matcher.lean](Runvil/crates-engine/runvil-vfs/src/glob/Matcher.lean) | **Compiled projection.** Proves greedy tokenization and exact byte-language recognition. Two scratch rows of input length plus one each, with fill and sweep visits bounded by twice row width times pattern bytes. |

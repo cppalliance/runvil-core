@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — real glob matched a parent instead of requiring a descendant
+
+[Real traversal](../crates-engine/runvil-vfs/src/real.rs) returned `/a`
+for `/*/**` even when `/a` was a file. The memory backend excluded it.
+Only interior recursive wildcards may skip the slash without consuming
+a component. [Lean](Runvil/crates-engine/runvil-vfs/src/real/Reachable.lean)
+checks component transitions and agreement with the byte matcher for
+that pattern. A local three-level tree probe agreed across 1,168 comparisons.
+
 ## Measured — registration costs
 
 [Registry](../crates-engine/runvil-plugin/src/registry.rs) scans installed

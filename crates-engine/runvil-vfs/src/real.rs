@@ -960,7 +960,10 @@ fn walk_glob(
 }
 
 fn propagate_double_stars(rem: &[Option<Vec<GlobToken>>], state: &mut [bool]) {
-    for i in 0..rem.len() {
+    // An interior `**/` may consume zero segments, including its slash.
+    // A final `/**` requires a child to supply the preceding slash, so
+    // only step_reachable can advance to the accepting state.
+    for i in 0..rem.len().saturating_sub(1) {
         if state[i] && rem[i].is_none() {
             state[i + 1] = true;
         }

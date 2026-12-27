@@ -20,6 +20,32 @@ fn capability_semantics_hold_over_a_rooted_real_backend() -> Result<(), VfsError
 }
 
 #[test]
+fn a_glob_ending_in_double_star_requires_a_descendant() -> Result<(), VfsError> {
+    let temp = TempRoot::new("a_glob_ending_in_double_star_requires_a_descendant");
+    let real = rooted(&temp)?.acquire(Origin::new("real glob"))?;
+    let memory = VfsRef::new(MemoryBackend::new()).acquire(Origin::new("memory glob"))?;
+    for access in [&real, &memory] {
+        for path in ["/a", "/sub/b", "/sub/dir/c"] {
+            access.write(path, b"x")?;
+        }
+    }
+    for (pattern, expected) in [
+        ("/*/**", &["/sub/b", "/sub/dir/c"][..]),
+        ("/*/**/", &["/sub/dir"]),
+        ("/**/b/**", &[]),
+        ("/*/**/**", &["/sub/b", "/sub/dir/c"]),
+        ("/*/**/**/", &["/sub/dir"]),
+        ("/**", &["/a", "/sub/b", "/sub/dir/c"]),
+        ("/**/**", &["/a", "/sub/b", "/sub/dir/c"]),
+        ("/**/**/b", &["/sub/b"]),
+    ] {
+        assert_eq!(memory.glob(pattern)?, expected, "memory {pattern}");
+        assert_eq!(real.glob(pattern)?, expected, "real {pattern}");
+    }
+    Ok(())
+}
+
+#[test]
 fn two_spellings_of_one_file_conflict_where_the_file_system_folds_case() -> Result<(), VfsError> {
     let temp = TempRoot::new("two_spellings_of_one_file_conflict_where_the_file_system_folds_case");
     // The handle checks claims, as a store's does, so the claim keys

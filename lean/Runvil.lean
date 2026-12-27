@@ -147,6 +147,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.schema.Branches
 import Runvil.«crates-engine».«runvil-plugin».src.Descriptor
 import Runvil.«crates-engine».«runvil-plugin».src.IdScan
 import Runvil.«crates-engine».«runvil-runtime».src.schema.Depth
+import Runvil.«crates-engine».«runvil-vfs».src.real.Reachable
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -155,6 +156,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Vfs.Glob.Reachable.live_iff, ``Vfs.Glob.Reachable.matches_iff,
+      ``Vfs.Glob.Reachable.trailing_iff, ``Vfs.Glob.Reachable.recursive_root,
+      ``Vfs.Glob.Reachable.backend_agreement,
       ``Depth.guard, ``Depth.nested_bound, ``Depth.combined_bound,
       ``Depth.no_depth_overflow,
       ``IdScan.visit_bound, ``IdScan.accepted_visits_all, ``IdScan.successful_batch,
