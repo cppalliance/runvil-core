@@ -218,6 +218,9 @@ import Runvil.«crates-engine».«runvil-vfs».src.real.EntryRemoval
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealAppend
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Encoding
 import Runvil.«crates-engine».«runvil-lua».src.compactors.TrimBatches
+import Runvil.«crates-engine».«runvil-lua».src.compactors.Handover
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.ResumeDelay
+import Runvil.«crates-engine».«runvil-vfs».src.real.RealRename
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -226,6 +229,14 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``RealRename.rooted, ``RealRename.ready_iff, ``RealRename.replacement_iff,
+      ``RealRename.self, ``RealRename.below_iff, ``RealRename.cycle, ``RealRename.failure,
+      ``Admission.ResumeDelay.plan_prefix, ``Admission.ResumeDelay.eligible,
+      ``Admission.ResumeDelay.missed, ``Admission.ResumeDelay.delay,
+      ``Admission.ResumeDelay.enough_room, ``Admission.ResumeDelay.must_resume,
+      ``Admission.ResumeDelay.service,
+      ``Handover.progressive, ``Handover.no_room, ``Handover.fits, ``Handover.arithmetic,
+      ``Handover.handover,
       ``TrimBatches.visits, ``TrimBatches.all_changes, ``TrimBatches.protected_members,
       ``TrimBatches.work,
       ``Encoding.append, ``Encoding.retained, ``Encoding.equivalent, ``Encoding.bounded,

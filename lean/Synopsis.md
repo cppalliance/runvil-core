@@ -222,6 +222,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ResumeDelay.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/ResumeDelay.lean) | **Composition.** A resumption behind r others misses at most r initially eligible passes across all ancestors. Includes FIFO service after successful admission under continued turns. |
+| [extract_resume_delay.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/admission/extract_resume_delay.py) | **Adapter.** Checks Charon planner and queue data flow. Assumes legal occupancy, no overtaking, continued eligible passes and empty ready queue on application. No wall-clock bound. |
 | [Absolute.lean](Runvil/crates-engine/runvil-runtime/src/section_path/Absolute.lean) | **Composition.** On valid absolute titles without parent steps, successful resolution is equivalent to a complete chain. Counts ancestor indices copied on each prefix, at most ten for six titles. |
 | [extract_absolute.py](Runvil/crates-engine/runvil-runtime/src/section_path/extract_absolute.py) | **Adapter.** Checks Charon traversal against sibling validation and neighbor positioning. Assumes complete slices for each parent and parsed input. |
 | [TypeList.lean](Runvil/crates-engine/runvil-runtime/src/schema/TypeList.lean) | **Compiled projection.** Type lists ignore non-strings and accept an empty filtered list. Stops at the first match and checks at most one name per entry. A probe never formats an error. Reported failures preserve order and punctuation. |
@@ -435,6 +437,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Handover.lean](Runvil/crates-engine/runvil-lua/src/compactors/Handover.lean) | **Composition.** The complete handover fits 48,000 bytes and the Engine estimate respects bounded input windows. No room suppresses dispatch. |
+| [extract_handover.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_handover.py) | **Adapter.** Checks the budget and prompt builder. Assumes representable sizes and accurate supplied overhead. Provider tokenization is external. |
 | [TrimBatches.lean](Runvil/crates-engine/runvil-lua/src/compactors/TrimBatches.lean) | **Projection.** The two in-place pruning passes visit eligible old batches in order. Pinned, replay-bearing and opaque batches are always skipped and still count when reserving recent batches. |
 | [extract_trim_batches.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_trim_batches.py) | **Adapter.** Checks Charon dispatch, eligibility, both caller loops and absence of batch collection. The visit trace abstracts record edits and is not an allocated Rust vector. |
 | [Encoding.lean](Runvil/crates-engine/runvil-lua/src/compactors/Encoding.lean) | **Projection.** A streaming transcript excerpt retains the first 1,500 bytes or 400 for reduced assistant calls, rounds down to UTF-8 and still handles a late serialization failure. |
@@ -595,6 +599,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [RealRename.lean](Runvil/crates-engine/runvil-vfs/src/real/RealRename.lean) | **Projection.** Rooted no-follow lookup, same-directory and cycle checks, eligibility to replace an empty directory, error attribution and rollback requests. |
+| [extract_real_rename.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_rename.py) | **Adapter.** Checks Charon control, path separators and OS error kinds. Platform replacement and rollback outcomes are inputs. |
 | [RealAppend.lean](Runvil/crates-engine/runvil-vfs/src/real/RealAppend.lean) | **Extracted.** Rooted append requests creation and append mode before one borrowed write. On failure it requests rollback of newly prepared directories. A partial write can remain. |
 | [extract_real_append.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_append.py) | **Adapter.** Translates the Rust method and both closures with hax. Assumes host open, write and directory operations. |
 | [EntryRemoval.lean](Runvil/crates-engine/runvil-vfs/src/real/EntryRemoval.lean) | **Composition.** Rooted entry removal preserves the final leaf and selects nonrecursive deletion for dangling links. Assumes stable host metadata. |
