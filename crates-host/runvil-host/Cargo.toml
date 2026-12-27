@@ -1,0 +1,28 @@
+[package]
+name = "runvil-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+host-client.workspace = true
+host-keys.workspace = true
+host-mcp-registry.workspace = true
+host-plugin-loader.workspace = true
+host-plugins.workspace = true
+host-providers.workspace = true
+host-resources.workspace = true
+runvil-plugin.workspace = true
+runvil-types.workspace = true
+runvil-vfs.workspace = true
+
+[dev-dependencies]
+runvil-plugin-sdk.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

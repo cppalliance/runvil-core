@@ -1,0 +1,1155 @@
+#[non_exhaustive] pub enum runvil_host::PluginSource
+#[non_exhaustive] pub enum runvil_host::mcp_registry::RegistryError
+#[non_exhaustive] pub enum runvil_host::vfs::FileType
+#[non_exhaustive] pub enum runvil_host::vfs::Mode
+#[non_exhaustive] pub enum runvil_host::vfs::Op
+#[non_exhaustive] pub enum runvil_host::vfs::PathReason
+#[non_exhaustive] pub enum runvil_host::vfs::Verdict
+#[non_exhaustive] pub enum runvil_host::vfs::VfsError
+#[non_exhaustive] pub enum runvil_host::vfs::Writability
+#[non_exhaustive] pub struct runvil_host::plugin::PackInfo { .. }
+#[non_exhaustive] pub struct runvil_host::plugin::RenderContext<'a> { .. }
+#[non_exhaustive] pub struct runvil_host::vfs::Entry { .. }
+#[non_exhaustive] pub struct runvil_host::vfs::MemoryBackend { /* private fields */ }
+#[non_exhaustive] pub struct runvil_host::vfs::Origin { .. }
+#[non_exhaustive] pub struct runvil_host::vfs::RealBackend { /* private fields */ }
+#[non_exhaustive] pub struct runvil_host::vfs::Stat { .. }
+auto runvil_host::AttachedPlugins: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::HostResources: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::PackCatalog: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::Plugin: !Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::PluginInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::PluginReport: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::PluginRun: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::PluginSet: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::PluginSetBuilder: Freeze, !RefUnwindSafe, Send, !Sync, Unpin, !UnwindSafe
+auto runvil_host::PluginSource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::BaseUrl: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::Broker: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::BrokerConfig: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::BrokerPool: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::Client: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::Dialect: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::Endpoint: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::InferCall: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::InferInput: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::Model: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::ModelChoice: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::ProviderSpec: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::RateLimit: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::SafeSearch: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::SearchFailure: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::SearchFreshness: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::SearchRequest: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::SearchResult: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::SearchResults: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::client::WebSearchClient: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::client::WebSearchResource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::AssetEndpoint: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ConfigUsage: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::CredentialSource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::CredentialStatus: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::KeyStore: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::keys::McpEnv: Freeze, !RefUnwindSafe, !Send, !Sync, Unpin, !UnwindSafe
+auto runvil_host::keys::McpKeyValue: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::McpServer: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::keys::McpServerInput: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::McpServerLimits: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::McpServerSpec: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::McpServerStatus: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::McpTarget: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::McpTargetCheck: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::McpTargetInput: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ModelSource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ModelSourceState: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::OAuthPkceSpec: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ProbeKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::Provider: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::keys::ProviderEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ProviderKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ResolvedMcpHttp: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ResolvedMcpServer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ResolvedMcpTarget: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ResolvedSecrets: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::Resolver: Freeze, !RefUnwindSafe, !Send, !Sync, Unpin, !UnwindSafe
+auto runvil_host::keys::SavedEndpoint: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::SavedMcpServer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::ServiceEndpoint: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::keys::StorageKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::mcp_registry::InputField: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::mcp_registry::RegistryClient: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::mcp_registry::RegistryEntry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::mcp_registry::RegistryError: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::mcp_registry::SearchPage: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::mcp_registry::TransportChoice: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::plugin::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::plugin::PackDescriptor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::plugins::Attachment: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::plugins::RunHandle: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::providers::NativeStream: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::providers::SseSplitter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::Access: !Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::vfs::AcquireContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::AllowAll: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::Entry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::ExecId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::FileType: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::MemoryBackend: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::Mode: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::ModeHandle: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::ModePolicy: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::Op: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::OpEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::Origin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::PathReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::RealBackend: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::ScopeHandle: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::Stat: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::Verdict: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::VfsError: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::VfsOp: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::VfsOutcome: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::VfsPath: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::VfsPathBuf: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_host::vfs::VfsRef: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::vfs::VfsRefBuilder: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_host::vfs::Writability: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+derives runvil_host::AttachedPlugins: Clone, Debug
+derives runvil_host::HostResources: Clone, Debug, Default
+derives runvil_host::PackCatalog: Clone, Debug, Eq, PartialEq
+derives runvil_host::Plugin: Debug
+derives runvil_host::PluginInfo: Clone, Debug, Eq, PartialEq
+derives runvil_host::PluginReport: Debug
+derives runvil_host::PluginRun: Debug
+derives runvil_host::PluginSet: Debug
+derives runvil_host::PluginSetBuilder: Debug
+derives runvil_host::PluginSource: Clone, Debug, Eq, PartialEq
+derives runvil_host::client::BaseUrl: Clone, Debug, Eq, PartialEq
+derives runvil_host::client::Broker: Debug
+derives runvil_host::client::BrokerConfig: Clone, Debug, Default
+derives runvil_host::client::BrokerPool: Clone, Debug, Default
+derives runvil_host::client::Client: Clone, Debug
+derives runvil_host::client::Dialect: Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize
+derives runvil_host::client::Endpoint: Clone, Debug, Eq, PartialEq
+derives runvil_host::client::InferCall: Debug
+derives runvil_host::client::InferInput: Debug
+derives runvil_host::client::Model: Clone, Debug
+derives runvil_host::client::ModelChoice: Clone, Debug
+derives runvil_host::client::ProviderSpec: Clone, Debug, Eq, PartialEq
+derives runvil_host::client::RateLimit: Clone, Copy, Debug, Eq, PartialEq
+derives runvil_host::client::SafeSearch: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::client::SearchFailure: Debug, Eq, PartialEq
+derives runvil_host::client::SearchFreshness: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::client::SearchRequest: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::client::SearchResult: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::client::SearchResults: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::client::WebSearchClient: Clone, Debug
+derives runvil_host::client::WebSearchResource: Clone, Debug, Deserialize, Serialize
+derives runvil_host::keys::AssetEndpoint: Clone, Debug
+derives runvil_host::keys::ConfigUsage: Clone, Copy, Debug, Eq, PartialEq, Serialize
+derives runvil_host::keys::CredentialSource: Clone, Copy, Debug, Eq, PartialEq, Serialize
+derives runvil_host::keys::CredentialStatus: Clone, Debug, Eq, PartialEq, Serialize
+derives runvil_host::keys::KeyStore: Clone, Debug
+derives runvil_host::keys::McpEnv: Debug
+derives runvil_host::keys::McpKeyValue: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil_host::keys::McpServer: Clone, Debug
+derives runvil_host::keys::McpServerInput: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil_host::keys::McpServerLimits: Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::keys::McpServerSpec: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::keys::McpServerStatus: Clone, Debug, Eq, PartialEq, Serialize
+derives runvil_host::keys::McpTarget: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::keys::McpTargetCheck: Clone, Debug, Eq, PartialEq
+derives runvil_host::keys::McpTargetInput: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil_host::keys::ModelSource: Clone, Debug
+derives runvil_host::keys::ModelSourceState: Clone, Debug
+derives runvil_host::keys::OAuthPkceSpec: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::keys::ProbeKind: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::keys::Provider: Clone, Debug
+derives runvil_host::keys::ProviderEntry: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::keys::ProviderKind: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_host::keys::ResolvedMcpHttp: Clone, Debug
+derives runvil_host::keys::ResolvedMcpServer: Clone, Debug
+derives runvil_host::keys::ResolvedMcpTarget: Clone, Debug
+derives runvil_host::keys::ResolvedSecrets: Clone, Debug, Default
+derives runvil_host::keys::Resolver: Debug
+derives runvil_host::keys::SavedEndpoint: Clone, Debug, Eq, PartialEq
+derives runvil_host::keys::SavedMcpServer: Clone, Debug, Eq, PartialEq
+derives runvil_host::keys::ServiceEndpoint: Clone, Debug
+derives runvil_host::keys::StorageKind: Clone, Copy, Debug, Eq, PartialEq, Serialize
+derives runvil_host::mcp_registry::InputField: Clone, Debug, Eq, PartialEq, Serialize
+derives runvil_host::mcp_registry::RegistryClient: Clone, Debug
+derives runvil_host::mcp_registry::RegistryEntry: Clone, Debug, Eq, PartialEq, Serialize
+derives runvil_host::mcp_registry::RegistryError: Debug
+derives runvil_host::mcp_registry::SearchPage: Clone, Debug, Eq, PartialEq, Serialize
+derives runvil_host::mcp_registry::TransportChoice: Clone, Debug, Eq, PartialEq, Serialize
+derives runvil_host::plugin::NativePrelude: Clone, Debug
+derives runvil_host::plugin::PackDescriptor: Clone, Debug
+derives runvil_host::plugin::PackInfo: Clone, Copy, Debug
+derives runvil_host::plugin::PackRegistry: Debug, Default
+derives runvil_host::plugin::RenderContext: Debug
+derives runvil_host::plugin::ReplayCall: Clone, Copy, Debug
+derives runvil_host::plugin::ToolContext: Debug
+derives runvil_host::plugins::Attachment: Debug
+derives runvil_host::plugins::RunHandle: Debug
+derives runvil_host::providers::NativeStream: Debug
+derives runvil_host::providers::SseSplitter: Debug, Default
+derives runvil_host::vfs::Access: Debug
+derives runvil_host::vfs::AcquireContext: Clone, Debug
+derives runvil_host::vfs::AllowAll: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+derives runvil_host::vfs::Entry: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::ExecId: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::FileType: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::MemoryBackend: Clone, Debug, Default
+derives runvil_host::vfs::Mode: Clone, Copy, Debug, Eq, PartialEq
+derives runvil_host::vfs::ModeHandle: Clone, Debug
+derives runvil_host::vfs::ModePolicy: Debug
+derives runvil_host::vfs::Op: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::OpEvent: Debug
+derives runvil_host::vfs::Origin: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::PathReason: Clone, Copy, Debug, Eq, PartialEq
+derives runvil_host::vfs::RealBackend: Clone, Debug
+derives runvil_host::vfs::ScopeHandle: Clone, Debug
+derives runvil_host::vfs::Stat: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::Verdict: Clone, Debug, Eq, PartialEq
+derives runvil_host::vfs::VfsError: Clone, Debug, Eq, PartialEq
+derives runvil_host::vfs::VfsOp: Clone, Debug, Eq, PartialEq
+derives runvil_host::vfs::VfsOutcome: Clone, Debug, Eq, PartialEq
+derives runvil_host::vfs::VfsPath: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_host::vfs::VfsPathBuf: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
+derives runvil_host::vfs::VfsRef: Clone, Debug, Default
+derives runvil_host::vfs::VfsRefBuilder: Debug
+derives runvil_host::vfs::Writability: Clone, Copy, Debug, Eq, Hash, PartialEq
+impl core::convert::From<&alloc::string::String> for runvil_host::client::ModelChoice
+impl core::convert::From<&str> for runvil_host::client::ModelChoice
+impl core::convert::From<alloc::string::String> for runvil_host::client::InferInput<'_>
+impl core::convert::From<alloc::string::String> for runvil_host::client::ModelChoice
+impl core::convert::From<alloc::vec::Vec<runvil_types::Message>> for runvil_host::client::InferInput<'_>
+impl core::convert::From<runvil_host::client::BaseUrl> for alloc::string::String
+impl core::convert::From<runvil_host::client::Model> for runvil_host::client::ModelChoice
+impl core::convert::From<runvil_host::plugin::PackInfo> for runvil_host::plugin::PackDescriptor
+impl core::convert::From<runvil_host::vfs::VfsPath> for runvil_host::vfs::VfsPathBuf
+impl core::convert::From<runvil_types::Error> for runvil_host::client::SearchFailure
+impl core::convert::TryFrom<&str> for runvil_host::client::BaseUrl
+impl core::convert::TryFrom<&str> for runvil_host::client::BaseUrl { type Error = runvil_types::Error }
+impl core::error::Error for runvil_host::mcp_registry::RegistryError
+impl core::error::Error for runvil_host::vfs::VfsError
+impl core::fmt::Display for runvil_host::mcp_registry::RegistryError
+impl core::fmt::Display for runvil_host::vfs::PathReason
+impl core::fmt::Display for runvil_host::vfs::VfsError
+impl core::fmt::Display for runvil_host::vfs::VfsPath
+impl core::fmt::Display for runvil_host::vfs::VfsPathBuf
+impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_>
+impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_> { type IntoFuture = core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>> + core::marker::Send>> }
+impl core::future::into_future::IntoFuture for runvil_host::client::InferCall<'_> { type Output = core::result::Result<runvil_types::InferenceResponse, runvil_types::Error> }
+impl core::ops::drop::Drop for runvil_host::plugins::Attachment
+impl core::ops::drop::Drop for runvil_host::plugins::RunHandle
+impl core::ops::drop::Drop for runvil_host::vfs::Access
+impl runvil_host::vfs::Policy for runvil_host::vfs::AllowAll
+impl runvil_host::vfs::Policy for runvil_host::vfs::ModePolicy
+impl runvil_host::vfs::Vfs for runvil_host::vfs::MemoryBackend
+impl runvil_host::vfs::Vfs for runvil_host::vfs::RealBackend
+impl runvil_host::vfs::Vfs for runvil_host::vfs::VfsRef
+impl runvil_types::InferenceBroker for runvil_host::client::Broker
+impl runvil_types::InferenceBroker for runvil_host::client::Model
+impl<'a, const N: usize> core::convert::From<&'a [runvil_types::Message; N]> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a [runvil_types::Message]> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a alloc::string::String> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a alloc::sync::Arc<[runvil_types::Message]>> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a alloc::vec::Vec<runvil_types::Message>> for runvil_host::client::InferInput<'a>
+impl<'a> core::convert::From<&'a str> for runvil_host::client::InferInput<'a>
+impl<'a> runvil_host::client::InferCall<'a>
+impl<'a> runvil_host::keys::McpEnv<'a>
+impl<'a> runvil_host::keys::Resolver<'a>
+impl<'a> runvil_host::plugin::RenderContext<'a>
+impl<'a> runvil_host::plugin::ToolContext<'a>
+impl<'a> runvil_host::vfs::OpEvent<'a>
+impl<Func> runvil_host::plugin::PackFactory for Func where Func: core::ops::function::Fn(&runvil_types::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error> + core::marker::Send + core::marker::Sync
+pub async fn runvil_host::PluginRun::pack(&mut self, pack: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
+pub async fn runvil_host::client::Client::fetch_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::ModelDescriptor>, runvil_types::Error>
+pub async fn runvil_host::client::Client::fetch_route_models(&self) -> core::result::Result<alloc::vec::Vec<runvil_types::ModelDescriptor>, runvil_types::Error>
+pub async fn runvil_host::client::WebSearchClient::search(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
+pub async fn runvil_host::client::WebSearchClient::search_filtered(&self, backend: &runvil_host::client::WebSearchResource, request: &runvil_host::client::SearchRequest, keep: impl core::ops::function::FnMut(&runvil_host::client::SearchResult) -> bool) -> core::result::Result<runvil_host::client::SearchResults, runvil_types::Error>
+pub async fn runvil_host::mcp_registry::RegistryClient::search(&self, query: &str, cursor: core::option::Option<&str>) -> core::result::Result<runvil_host::mcp_registry::SearchPage, runvil_host::mcp_registry::RegistryError>
+pub async fn runvil_host::plugins::await_ready(pack: &alloc::sync::Arc<dyn runvil_host::plugin::Pack>) -> core::result::Result<(), runvil_types::Error>
+pub const fn runvil_host::client::Dialect::as_str(self) -> &'static str
+pub const fn runvil_host::client::RateLimit::interval(self) -> core::time::Duration
+pub const fn runvil_host::client::SafeSearch::as_str(self) -> &'static str
+pub const fn runvil_host::client::SearchFreshness::as_str(self) -> &'static str
+pub const fn runvil_host::client::WebSearchResource::version(&self) -> u32
+pub const fn runvil_host::keys::KeyStore::storage_kind(&self) -> runvil_host::keys::StorageKind
+pub const fn runvil_host::keys::Provider::entry(&self) -> &runvil_host::keys::ProviderEntry
+pub const fn runvil_host::keys::Provider::is_custom(&self) -> bool
+pub const fn runvil_host::keys::StorageKind::label(self) -> &'static str
+pub const fn runvil_host::mcp_registry::RegistryClient::with_limit(self, limit: u8) -> Self
+pub const fn runvil_host::mcp_registry::RegistryError::is_rate_limited(&self) -> bool
+pub const fn runvil_host::mcp_registry::RegistryError::is_retryable(&self) -> bool
+pub const fn runvil_host::plugin::PackInfo::description(self, description: &'static str) -> runvil_host::plugin::PackInfo
+pub const fn runvil_host::plugin::PackInfo::help(self, help: &'static str) -> runvil_host::plugin::PackInfo
+pub const fn runvil_host::plugin::PackInfo::new(fqn: &'static str) -> runvil_host::plugin::PackInfo
+pub const fn runvil_host::plugin::PackInfo::prelude(self, prelude: &'static str) -> runvil_host::plugin::PackInfo
+pub const fn runvil_host::vfs::Access::id(&self) -> runvil_host::vfs::ExecId
+pub const runvil_host::client::DEFAULT_BRAVE_BASE_URL: &str
+pub const runvil_host::client::WEB_SEARCH_RESOURCE: &str
+pub const runvil_host::keys::CREDENTIALS_DIR_ENV: &str
+pub const runvil_host::keys::VALID_ROLES: [&str; 5]
+pub enum runvil_host::client::Dialect
+pub enum runvil_host::client::InferInput<'a>
+pub enum runvil_host::client::ModelChoice
+pub enum runvil_host::client::SafeSearch
+pub enum runvil_host::client::SearchFailure
+pub enum runvil_host::client::SearchFreshness
+pub enum runvil_host::keys::CredentialSource
+pub enum runvil_host::keys::McpTarget
+pub enum runvil_host::keys::McpTargetInput
+pub enum runvil_host::keys::ModelSourceState
+pub enum runvil_host::keys::ProbeKind
+pub enum runvil_host::keys::ProviderKind
+pub enum runvil_host::keys::ResolvedMcpTarget
+pub enum runvil_host::keys::StorageKind
+pub enum runvil_host::mcp_registry::TransportChoice
+pub enum runvil_host::vfs::VfsOp
+pub enum runvil_host::vfs::VfsOutcome
+pub fn runvil_host::AttachedPlugins::begin_run(&self, resources: runvil_host::HostResources) -> runvil_host::PluginRun
+pub fn runvil_host::AttachedPlugins::pack_state(&self, pack: &str) -> core::option::Option<core::result::Result<&runvil_host::plugin::PackDescriptor, alloc::string::String>>
+pub fn runvil_host::AttachedPlugins::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_host::plugin::PackDescriptor>
+pub fn runvil_host::AttachedPlugins::plugin_set(&self) -> &alloc::sync::Arc<runvil_host::PluginSet>
+pub fn runvil_host::HostResources::new() -> runvil_host::HostResources
+pub fn runvil_host::HostResources::provide(&mut self, name: &str, read: impl core::ops::function::Fn() -> core::option::Option<serde_json::value::Value> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::Plugin::attach(self: &alloc::sync::Arc<Self>) -> core::result::Result<alloc::sync::Arc<runvil_host::plugins::Attachment>, runvil_types::Error>
+pub fn runvil_host::Plugin::attach_with(self: &alloc::sync::Arc<Self>, settings: &str) -> core::result::Result<alloc::sync::Arc<runvil_host::plugins::Attachment>, runvil_types::Error>
+pub fn runvil_host::Plugin::catalog(&self, fqn: &str) -> core::result::Result<(alloc::vec::Vec<runvil_types::ToolDescriptor>, core::option::Option<alloc::string::String>), runvil_types::Error>
+pub fn runvil_host::Plugin::help(&self, fqn: &str, tool: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
+pub fn runvil_host::Plugin::info(&self) -> runvil_host::PluginInfo
+pub fn runvil_host::Plugin::name(&self) -> &str
+pub fn runvil_host::Plugin::packs(&self) -> &[runvil_host::plugin::PackDescriptor]
+pub fn runvil_host::Plugin::source(&self) -> &runvil_host::PluginSource
+pub fn runvil_host::Plugin::version(&self) -> &str
+pub fn runvil_host::PluginInfo::name(&self) -> &str
+pub fn runvil_host::PluginInfo::source(&self) -> &runvil_host::PluginSource
+pub fn runvil_host::PluginInfo::version(&self) -> &str
+pub fn runvil_host::PluginReport::failures(&self) -> &[runvil_types::Error]
+pub fn runvil_host::PluginReport::new(plugins: alloc::vec::Vec<runvil_host::PluginInfo>, failures: alloc::vec::Vec<runvil_types::Error>) -> Self
+pub fn runvil_host::PluginReport::plugins(&self) -> &[runvil_host::PluginInfo]
+pub fn runvil_host::PluginRun::open_pack(&mut self, pack: &str, required: bool) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
+pub fn runvil_host::PluginRun::restore_pack(&mut self, pack: &str, recorded_tools: &[serde_json::value::Value], metadata: &serde_json::value::Value) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
+pub fn runvil_host::PluginSet::attach(self: &alloc::sync::Arc<Self>) -> runvil_host::AttachedPlugins
+pub fn runvil_host::PluginSet::attach_selected(self: &alloc::sync::Arc<Self>, settings: &alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>) -> core::result::Result<runvil_host::AttachedPlugins, runvil_types::Error>
+pub fn runvil_host::PluginSet::attach_with(self: &alloc::sync::Arc<Self>, settings: impl core::ops::function::Fn(&runvil_host::Plugin) -> core::option::Option<serde_json::value::Value>) -> runvil_host::AttachedPlugins
+pub fn runvil_host::PluginSet::builder() -> runvil_host::PluginSetBuilder
+pub fn runvil_host::PluginSet::pack(&self, pack: &str) -> core::option::Option<&runvil_host::plugin::PackDescriptor>
+pub fn runvil_host::PluginSet::pack_catalog(&self, pack: &str) -> core::result::Result<runvil_host::PackCatalog, runvil_types::Error>
+pub fn runvil_host::PluginSet::pack_help(&self, pack: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
+pub fn runvil_host::PluginSet::pack_plugin(&self, pack: &str) -> core::option::Option<(usize, &alloc::sync::Arc<runvil_host::Plugin>)>
+pub fn runvil_host::PluginSet::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_host::plugin::PackDescriptor>
+pub fn runvil_host::PluginSet::plugins(&self) -> &[alloc::sync::Arc<runvil_host::Plugin>]
+pub fn runvil_host::PluginSet::tool_help(&self, pack: &str, tool: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
+pub fn runvil_host::PluginSet::unavailable_reason(&self, pack: &str) -> core::option::Option<&str>
+pub fn runvil_host::PluginSetBuilder::build(self) -> (alloc::sync::Arc<runvil_host::PluginSet>, alloc::vec::Vec<runvil_host::PluginReport>)
+pub fn runvil_host::PluginSetBuilder::with_credentials(self, document: serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> Self
+pub fn runvil_host::PluginSetBuilder::with_loaded_plugin(self, plugin: alloc::sync::Arc<runvil_host::Plugin>) -> Self
+pub fn runvil_host::PluginSetBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> Self
+pub fn runvil_host::PluginSetBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn runvil_host::PluginSetBuilder::with_plugin_file(self, path: impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn runvil_host::PluginSetBuilder::with_rust_plugin(self, install: impl core::ops::function::FnOnce(&mut runvil_host::plugin::PackRegistry) -> core::result::Result<(), runvil_types::Error> + core::marker::Send + 'static) -> Self
+pub fn runvil_host::client::BaseUrl::is_loopback(&self) -> bool
+pub fn runvil_host::client::BaseUrl::new(url: &str) -> core::result::Result<runvil_host::client::BaseUrl, runvil_types::Error>
+pub fn runvil_host::client::BaseUrl::url(&self) -> &str
+pub fn runvil_host::client::Broker::builder() -> runvil_host::client::BrokerConfig
+pub fn runvil_host::client::Broker::model(&self, id: &runvil_types::ModelId) -> core::result::Result<runvil_host::client::Model, runvil_types::Error>
+pub fn runvil_host::client::Broker::new(config: runvil_host::client::BrokerConfig) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Broker::reconfigured(&self, config: runvil_host::client::BrokerConfig) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Broker::routes(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &runvil_types::ModelId, &runvil_host::client::Endpoint)>
+pub fn runvil_host::client::BrokerConfig::build(self) -> core::result::Result<runvil_host::client::Broker, runvil_types::Error>
+pub fn runvil_host::client::BrokerConfig::local_models(&self) -> core::result::Result<(runvil_types::ModelSelection, runvil_types::ModelCatalog), runvil_types::Error>
+pub fn runvil_host::client::BrokerConfig::new(endpoints: alloc::vec::Vec<runvil_host::client::Endpoint>) -> Self
+pub fn runvil_host::client::BrokerConfig::resolve_model(&self, selector: &str) -> core::result::Result<(runvil_host::client::Endpoint, runvil_types::ModelId), runvil_types::Error>
+pub fn runvil_host::client::BrokerConfig::selector_parts(selector: &str) -> core::option::Option<(&str, &str)>
+pub fn runvil_host::client::BrokerConfig::with_context_window(self, id: runvil_types::ModelId, window: core::num::nonzero::NonZeroU32) -> Self
+pub fn runvil_host::client::BrokerConfig::with_endpoints(self, endpoints: alloc::vec::Vec<runvil_host::client::Endpoint>) -> Self
+pub fn runvil_host::client::BrokerConfig::with_max_output(self, id: runvil_types::ModelId, limit: core::num::nonzero::NonZeroU32) -> Self
+pub fn runvil_host::client::BrokerConfig::with_model(self, choice: impl core::convert::Into<runvil_host::client::ModelChoice>) -> Self
+pub fn runvil_host::client::BrokerConfig::with_model_info(self, info: runvil_types::ModelDescriptor) -> Self
+pub fn runvil_host::client::BrokerConfig::with_request_limits(self, receive_timeout: core::time::Duration, max_bytes: core::num::nonzero::NonZeroU64) -> Self
+pub fn runvil_host::client::BrokerConfig::with_role(self, role: runvil_types::ModelRole, choice: impl core::convert::Into<runvil_host::client::ModelChoice>) -> Self
+pub fn runvil_host::client::BrokerPool::client(&self, endpoint: runvil_host::client::Endpoint) -> core::result::Result<runvil_host::client::Client, runvil_types::Error>
+pub fn runvil_host::client::BrokerPool::prepare(&self, config: runvil_host::client::BrokerConfig, current: core::option::Option<&alloc::sync::Arc<runvil_host::client::Broker>>) -> core::result::Result<alloc::sync::Arc<runvil_host::client::Broker>, runvil_types::Error>
+pub fn runvil_host::client::Client::dialect(&self) -> runvil_host::client::Dialect
+pub fn runvil_host::client::Client::endpoint(&self) -> &runvil_host::client::Endpoint
+pub fn runvil_host::client::Client::model(&self, name: impl core::convert::Into<alloc::string::String>) -> core::result::Result<runvil_host::client::Model, runvil_types::Error>
+pub fn runvil_host::client::Client::model_from_info(&self, info: runvil_types::ModelDescriptor) -> core::result::Result<runvil_host::client::Model, runvil_types::Error>
+pub fn runvil_host::client::Client::new(endpoint: runvil_host::client::Endpoint) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Client::provider(&self) -> &str
+pub fn runvil_host::client::Client::share_pacer_from(self, other: &runvil_host::client::Client) -> Self
+pub fn runvil_host::client::Client::with_request_limits(self, receive_timeout: core::time::Duration, max_response_bytes: core::num::nonzero::NonZeroU64) -> Self
+pub fn runvil_host::client::Endpoint::apply_transport_defaults(&self, info: &mut runvil_types::ModelDescriptor)
+pub fn runvil_host::client::Endpoint::base_url(&self) -> &runvil_host::client::BaseUrl
+pub fn runvil_host::client::Endpoint::decode_reply(&self, model: &str, body: &serde_json::value::Value) -> core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::dialect(&self) -> runvil_host::client::Dialect
+pub fn runvil_host::client::Endpoint::encode_parts(&self, info: &runvil_types::ModelDescriptor, model_id: &runvil_types::ModelId, messages: &[runvil_types::Message], tools: &[runvil_types::ToolOffer], options: &runvil_types::InferenceOptions) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::encode_request(&self, info: &runvil_types::ModelDescriptor, request: runvil_types::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::encode_request_shared(&self, info: &alloc::sync::Arc<runvil_types::ModelDescriptor>, request: runvil_types::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::from_provider(provider: alloc::sync::Arc<runvil_host::client::ProviderSpec>, key: core::option::Option<runvil_types::SecretString>) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::id(&self) -> &str
+pub fn runvil_host::client::Endpoint::key(&self) -> core::option::Option<&runvil_types::SecretString>
+pub fn runvil_host::client::Endpoint::new(id: impl core::convert::Into<alloc::string::String>, provider: alloc::sync::Arc<runvil_host::client::ProviderSpec>, base_url: runvil_host::client::BaseUrl, key: core::option::Option<runvil_types::SecretString>) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Endpoint::provider(&self) -> &alloc::sync::Arc<runvil_host::client::ProviderSpec>
+pub fn runvil_host::client::Endpoint::responses_sibling(&self) -> core::option::Option<Self>
+pub fn runvil_host::client::Endpoint::validate_model_info(&self, info: &runvil_types::ModelDescriptor) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::client::InferCall::on_event(self, sink: runvil_types::StreamEventSink) -> Self
+pub fn runvil_host::client::InferCall::options(self, options: runvil_types::InferenceOptions) -> Self
+pub fn runvil_host::client::InferCall::tools(self, tools: &'a [runvil_types::ToolOffer]) -> Self
+pub fn runvil_host::client::Model::dialect(&self) -> runvil_host::client::Dialect
+pub fn runvil_host::client::Model::endpoint(&self) -> &runvil_host::client::Endpoint
+pub fn runvil_host::client::Model::from_endpoint(endpoint: runvil_host::client::Endpoint, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Model::from_slug(slug: &str, key: runvil_types::SecretString) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Model::infer<'a>(&'a self, input: impl core::convert::Into<runvil_host::client::InferInput<'a>>) -> runvil_host::client::InferCall<'a>
+pub fn runvil_host::client::Model::model_id(&self) -> &runvil_types::ModelId
+pub fn runvil_host::client::Model::model_info(&self) -> &runvil_types::ModelDescriptor
+pub fn runvil_host::client::Model::new(spec: &runvil_host::client::ProviderSpec, model: impl core::convert::Into<alloc::string::String>, key: runvil_types::SecretString) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Model::provider(&self) -> &str
+pub fn runvil_host::client::Model::resolve(endpoints: &[runvil_host::client::Endpoint], selector: &str) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Model::share_pacer_from(self, other: &runvil_host::client::Model) -> Self
+pub fn runvil_host::client::Model::with_context_window(self, context_window: core::num::nonzero::NonZeroU32) -> Self
+pub fn runvil_host::client::Model::with_endpoint(provider: impl core::convert::Into<alloc::string::String>, dialect: runvil_host::client::Dialect, base_url: &str, model: impl core::convert::Into<alloc::string::String>, key: runvil_types::SecretString) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Model::with_max_output(self, max_output: core::num::nonzero::NonZeroU32) -> Self
+pub fn runvil_host::client::Model::with_model_info(self, info: runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::client::Model::with_request_limits(self, receive_timeout: core::time::Duration, max_response_bytes: core::num::nonzero::NonZeroU64) -> Self
+pub fn runvil_host::client::RateLimit::every(interval: core::time::Duration) -> core::result::Result<runvil_host::client::RateLimit, runvil_types::Error>
+pub fn runvil_host::client::RateLimit::per_second(rps: f64) -> core::result::Result<runvil_host::client::RateLimit, runvil_types::Error>
+pub fn runvil_host::client::SearchRequest::from_args(args: serde_json::value::Value) -> core::result::Result<runvil_host::client::SearchRequest, runvil_types::Error>
+pub fn runvil_host::client::SearchRequest::new(query: impl core::convert::Into<alloc::string::String>) -> runvil_host::client::SearchRequest
+pub fn runvil_host::client::SearchRequest::validate(&self) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::client::WebSearchClient::try_new() -> core::result::Result<runvil_host::client::WebSearchClient, runvil_types::Error>
+pub fn runvil_host::client::WebSearchClient::with_rate_limit(self, limit: runvil_host::client::RateLimit) -> runvil_host::client::WebSearchClient
+pub fn runvil_host::client::WebSearchClient::with_timeout(self, timeout: core::time::Duration) -> runvil_host::client::WebSearchClient
+pub fn runvil_host::client::WebSearchClient::without_rate_limit(self) -> runvil_host::client::WebSearchClient
+pub fn runvil_host::client::WebSearchResource::brave(api_key: runvil_types::SecretString) -> runvil_host::client::WebSearchResource
+pub fn runvil_host::client::WebSearchResource::from_resources_json(resources: &str) -> core::result::Result<runvil_host::client::WebSearchResource, runvil_types::Error>
+pub fn runvil_host::client::WebSearchResource::rate_limit(&self) -> core::option::Option<runvil_host::client::RateLimit>
+pub fn runvil_host::client::WebSearchResource::read(resources: &str) -> core::result::Result<runvil_host::client::WebSearchResource, runvil_types::Error>
+pub fn runvil_host::client::WebSearchResource::with_base_url(self, base_url: &str) -> core::result::Result<runvil_host::client::WebSearchResource, runvil_types::Error>
+pub fn runvil_host::client::WebSearchResource::with_max_rps(self, rps: f64) -> core::result::Result<runvil_host::client::WebSearchResource, runvil_types::Error>
+pub fn runvil_host::client::canonicalize_web_url(raw: &str) -> core::option::Option<alloc::string::String>
+pub fn runvil_host::client::clean_web_url(url: &mut url::Url)
+pub fn runvil_host::client::provider_by_name(name: &str) -> core::option::Option<alloc::sync::Arc<runvil_host::client::ProviderSpec>>
+pub fn runvil_host::client::resolve_model_slug(slug: &str) -> core::option::Option<(alloc::sync::Arc<runvil_host::client::ProviderSpec>, &str)>
+pub fn runvil_host::keys::KeyBackend::get_bytes(&self, account: &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, runvil_types::Error>
+pub fn runvil_host::keys::KeyBackend::remove(&self, account: &str) -> core::result::Result<bool, runvil_types::Error>
+pub fn runvil_host::keys::KeyBackend::set_bytes(&self, account: &str, value: &[u8]) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::add_mcp_server(&self, name: &str, input: &runvil_host::keys::McpServerInput) -> core::result::Result<runvil_host::keys::SavedMcpServer, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::add_mcp_server_with(&self, name: &str, input: &runvil_host::keys::McpServerInput, env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<runvil_host::keys::SavedMcpServer, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::config_usage(&self) -> core::result::Result<runvil_host::keys::ConfigUsage, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::effective_base_url(&self, entry: &runvil_host::keys::ProviderEntry) -> core::result::Result<alloc::string::String, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::endpoints(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::client::Endpoint>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::in_memory() -> Self
+pub fn runvil_host::keys::KeyStore::list_status(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::CredentialStatus>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::lookup_provider(&self, query: &str) -> core::result::Result<(runvil_host::keys::ProviderEntry, bool), runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::mcp_server(&self, name: &str) -> core::result::Result<runvil_host::keys::McpServer, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::mcp_servers(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::McpServerStatus>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::mcp_servers_with(&self, env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::McpServerStatus>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::model_sources(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::ModelSource>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::open_default() -> Self
+pub fn runvil_host::keys::KeyStore::open_vault_only(dir: std::path::PathBuf) -> Self
+pub fn runvil_host::keys::KeyStore::provider(&self, query: &str) -> core::result::Result<runvil_host::keys::Provider, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::providers(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::Provider>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::remove(&self, provider_or_env: &str) -> core::result::Result<bool, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::replace_roles(&self, updates: &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::reset_settings(&self) -> core::result::Result<bool, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::resolve(&self) -> core::result::Result<runvil_host::keys::ResolvedSecrets, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::resolve_entry(&self, entry: &runvil_host::keys::ProviderEntry) -> core::result::Result<core::option::Option<(alloc::string::String, runvil_host::keys::CredentialSource)>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::resolve_mcp_http_draft(&self, name: core::option::Option<&str>, url: &str, headers: &[runvil_host::keys::McpKeyValue]) -> core::result::Result<runvil_host::keys::ResolvedMcpHttp, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::resolve_mcp_http_draft_with(&self, name: core::option::Option<&str>, url: &str, headers: &[runvil_host::keys::McpKeyValue], env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<runvil_host::keys::ResolvedMcpHttp, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::resolve_mcp_servers(&self) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::ResolvedMcpServer>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::resolve_mcp_servers_with(&self, env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::ResolvedMcpServer>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::resolver(&self) -> runvil_host::keys::Resolver<'_>
+pub fn runvil_host::keys::KeyStore::role(&self, role: runvil_types::ModelRole) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::roles(&self) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::set(&self, provider_or_env: &str, raw_secret: &str) -> core::result::Result<runvil_host::keys::StorageKind, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::set_base_url(&self, provider_or_env: &str, raw_url: core::option::Option<&str>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::set_role(&self, role: runvil_types::ModelRole, model_slug: core::option::Option<&str>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::status_for(&self, entry: &runvil_host::keys::ProviderEntry, is_custom: bool) -> core::result::Result<runvil_host::keys::CredentialStatus, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::update_roles<'a>(&self, updates: impl core::iter::traits::collect::IntoIterator<Item = (runvil_types::ModelRole, core::option::Option<&'a str>)>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::upsert_custom_endpoint(&self, id: &str, display_name: &str, base_url: &str, dialect: runvil_host::client::Dialect, api_key: core::option::Option<&str>) -> core::result::Result<runvil_host::keys::SavedEndpoint, runvil_types::Error>
+pub fn runvil_host::keys::KeyStore::with_backend(backend: alloc::sync::Arc<dyn runvil_host::keys::KeyBackend>) -> Self
+pub fn runvil_host::keys::McpEnv::empty() -> Self
+pub fn runvil_host::keys::McpEnv::from_process() -> Self
+pub fn runvil_host::keys::McpEnv::with_current_dir(self, dir: core::option::Option<std::path::PathBuf>) -> Self
+pub fn runvil_host::keys::McpEnv::with_env(self, read_env: impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String> + 'a) -> Self
+pub fn runvil_host::keys::McpEnv::with_home(self, home: core::option::Option<std::path::PathBuf>) -> Self
+pub fn runvil_host::keys::McpEnv::with_path(self, path: core::option::Option<std::ffi::os_str::OsString>) -> Self
+pub fn runvil_host::keys::McpServer::name(&self) -> &str
+pub fn runvil_host::keys::McpServer::remove(&self) -> core::result::Result<bool, runvil_types::Error>
+pub fn runvil_host::keys::McpServer::resolve(&self) -> core::result::Result<core::option::Option<runvil_host::keys::ResolvedMcpServer>, runvil_types::Error>
+pub fn runvil_host::keys::McpServer::resolve_with(&self, env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<core::option::Option<runvil_host::keys::ResolvedMcpServer>, runvil_types::Error>
+pub fn runvil_host::keys::McpServer::set_enabled(&self, enabled: bool) -> core::result::Result<runvil_host::keys::StorageKind, runvil_types::Error>
+pub fn runvil_host::keys::McpServer::status(&self) -> core::result::Result<runvil_host::keys::McpServerStatus, runvil_types::Error>
+pub fn runvil_host::keys::McpServer::status_with(&self, env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<runvil_host::keys::McpServerStatus, runvil_types::Error>
+pub fn runvil_host::keys::McpServer::update(&self, input: &runvil_host::keys::McpServerInput) -> core::result::Result<runvil_host::keys::SavedMcpServer, runvil_types::Error>
+pub fn runvil_host::keys::McpServer::update_with(&self, input: &runvil_host::keys::McpServerInput, env: &runvil_host::keys::McpEnv<'_>) -> core::result::Result<runvil_host::keys::SavedMcpServer, runvil_types::Error>
+pub fn runvil_host::keys::Provider::clear_key(&self) -> core::result::Result<bool, runvil_types::Error>
+pub fn runvil_host::keys::Provider::model_endpoint(&self) -> core::result::Result<core::option::Option<runvil_host::client::Endpoint>, runvil_types::Error>
+pub fn runvil_host::keys::Provider::remove_custom_endpoint(&self) -> core::result::Result<bool, runvil_types::Error>
+pub fn runvil_host::keys::Provider::resolve(&self) -> core::result::Result<runvil_host::keys::ServiceEndpoint, runvil_types::Error>
+pub fn runvil_host::keys::Provider::set_base_url(&self, raw_url: core::option::Option<&str>) -> core::result::Result<core::option::Option<runvil_host::keys::StorageKind>, runvil_types::Error>
+pub fn runvil_host::keys::Provider::set_key(&self, raw_secret: &str) -> core::result::Result<runvil_host::keys::StorageKind, runvil_types::Error>
+pub fn runvil_host::keys::Provider::set_key_and_base_url(&self, raw_secret: &str, raw_url: &str) -> core::result::Result<(core::option::Option<runvil_host::keys::StorageKind>, runvil_host::keys::StorageKind), runvil_types::Error>
+pub fn runvil_host::keys::Provider::status(&self) -> core::result::Result<runvil_host::keys::CredentialStatus, runvil_types::Error>
+pub fn runvil_host::keys::ProviderEntry::model_provider(&self) -> core::result::Result<alloc::sync::Arc<runvil_host::client::ProviderSpec>, runvil_types::Error>
+pub fn runvil_host::keys::ResolvedMcpServer::secret_values(&self) -> alloc::vec::Vec<&runvil_types::SecretString>
+pub fn runvil_host::keys::ResolvedMcpServer::to_json(&self) -> serde_json::value::Value
+pub fn runvil_host::keys::ResolvedSecrets::brave(&self) -> core::option::Option<&runvil_host::keys::ServiceEndpoint>
+pub fn runvil_host::keys::ResolvedSecrets::brave_key_configured(&self) -> bool
+pub fn runvil_host::keys::ResolvedSecrets::endpoint_error(&self, id: &str) -> core::option::Option<&runvil_types::Error>
+pub fn runvil_host::keys::ResolvedSecrets::huggingface(&self) -> core::option::Option<&runvil_host::keys::AssetEndpoint>
+pub fn runvil_host::keys::ResolvedSecrets::model_sources(&self) -> &[runvil_host::keys::ModelSource]
+pub fn runvil_host::keys::Resolver::endpoints(self) -> core::result::Result<alloc::vec::Vec<runvil_host::client::Endpoint>, runvil_types::Error>
+pub fn runvil_host::keys::Resolver::environment_only(self) -> Self
+pub fn runvil_host::keys::Resolver::model_endpoint(self, provider: &runvil_host::keys::Provider) -> core::result::Result<core::option::Option<runvil_host::client::Endpoint>, runvil_types::Error>
+pub fn runvil_host::keys::Resolver::model_sources(self) -> core::result::Result<alloc::vec::Vec<runvil_host::keys::ModelSource>, runvil_types::Error>
+pub fn runvil_host::keys::Resolver::resolve(self) -> core::result::Result<runvil_host::keys::ResolvedSecrets, runvil_types::Error>
+pub fn runvil_host::keys::Resolver::resolve_provider(self, provider: &runvil_host::keys::Provider) -> core::result::Result<runvil_host::keys::ServiceEndpoint, runvil_types::Error>
+pub fn runvil_host::keys::Resolver::with_environment(self, read_env: impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String> + 'a) -> Self
+pub fn runvil_host::keys::catalog() -> &'static [runvil_host::keys::ProviderEntry]
+pub fn runvil_host::keys::check_mcp_target(input: &runvil_host::keys::McpTargetInput, env: &runvil_host::keys::McpEnv<'_>) -> runvil_host::keys::McpTargetCheck
+pub fn runvil_host::keys::find_provider(query: &str) -> core::result::Result<&'static runvil_host::keys::ProviderEntry, runvil_types::Error>
+pub fn runvil_host::keys::parse_role(raw: &str) -> core::result::Result<runvil_types::ModelRole, runvil_types::Error>
+pub fn runvil_host::keys::secret_hint(value: core::option::Option<&str>) -> core::option::Option<alloc::string::String>
+pub fn runvil_host::keys::validate_http_base(raw: &str) -> core::result::Result<runvil_host::client::BaseUrl, runvil_types::Error>
+pub fn runvil_host::keys::validate_secret(raw: &str) -> core::result::Result<&str, runvil_types::Error>
+pub fn runvil_host::mcp_registry::RegistryClient::new() -> core::result::Result<Self, runvil_host::mcp_registry::RegistryError>
+pub fn runvil_host::mcp_registry::RegistryClient::with_origin(origin: url::Url) -> core::result::Result<Self, runvil_host::mcp_registry::RegistryError>
+pub fn runvil_host::plugin::Pack::call<'a>(&'a self, cx: runvil_host::plugin::ToolContext<'a>, args: serde_json::value::Value) -> runvil_types::BoxFuture<'a, core::result::Result<runvil_types::ToolOutput, runvil_types::Error>>
+pub fn runvil_host::plugin::Pack::catalog_metadata(&self) -> serde_json::value::Value { .. }
+pub fn runvil_host::plugin::Pack::native_prelude(&self) -> core::option::Option<runvil_host::plugin::NativePrelude> { .. }
+pub fn runvil_host::plugin::Pack::observe_replay(&self, call: runvil_host::plugin::ReplayCall<'_>) -> core::result::Result<(), runvil_types::Error> { .. }
+pub fn runvil_host::plugin::Pack::ready(&self) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>> { .. }
+pub fn runvil_host::plugin::Pack::render<'a>(&'a self, _cx: runvil_host::plugin::RenderContext<'a>, offered: alloc::vec::Vec<runvil_types::ToolDescriptor>) -> runvil_types::BoxFuture<'a, core::result::Result<alloc::vec::Vec<runvil_types::ToolDescriptor>, runvil_types::Error>> { .. }
+pub fn runvil_host::plugin::Pack::tools(&self) -> alloc::vec::Vec<runvil_types::ToolDescriptor>
+pub fn runvil_host::plugin::PackFactory::catalog(&self, _id: &runvil_types::PackId) -> core::result::Result<(alloc::vec::Vec<runvil_types::ToolDescriptor>, core::option::Option<alloc::string::String>), runvil_types::Error> { .. }
+pub fn runvil_host::plugin::PackFactory::help(&self, id: &runvil_types::PackId) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil_types::Error> { .. }
+pub fn runvil_host::plugin::PackFactory::new_pack(&self, id: &runvil_types::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
+pub fn runvil_host::plugin::PackFactory::tool_help(&self, id: &runvil_types::PackId, tool: &str) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil_types::Error> { .. }
+pub fn runvil_host::plugin::PackRegistry::insert(&mut self, info: impl core::convert::Into<runvil_host::plugin::PackDescriptor>, factory: impl runvil_host::plugin::PackFactory + 'static) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::plugin::PackRegistry::insert_shared(&mut self, info: impl core::convert::Into<runvil_host::plugin::PackDescriptor>, factory: alloc::sync::Arc<dyn runvil_host::plugin::PackFactory>) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::plugin::PackRegistry::insert_unavailable(&mut self, info: impl core::convert::Into<runvil_host::plugin::PackDescriptor>, reason: runvil_types::Error) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::plugin::PackRegistry::insert_with(&mut self, info: impl core::convert::Into<runvil_host::plugin::PackDescriptor>, setup: impl core::ops::function::FnOnce() -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::PackFactory>, runvil_types::Error>) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil_host::plugin::PackDescriptor, runvil_types::PackId, core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::PackFactory>, runvil_types::Error>)>
+pub fn runvil_host::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_host::plugin::PackDescriptor>
+pub fn runvil_host::plugin::PackRegistry::new() -> runvil_host::plugin::PackRegistry
+pub fn runvil_host::plugin::RenderContext::new(entry: &'a str, model: &'a runvil_types::ModelDescriptor) -> Self
+pub fn runvil_host::plugin::ToolContext::files(&self) -> &'a dyn runvil_host::plugin::ToolFiles
+pub fn runvil_host::plugin::ToolContext::model(&self) -> core::option::Option<&'a runvil_types::ModelDescriptor>
+pub fn runvil_host::plugin::ToolContext::new(tool: &'a runvil_types::ToolId, origin: &'a runvil_types::ToolCallOrigin, files: &'a dyn runvil_host::plugin::ToolFiles) -> Self
+pub fn runvil_host::plugin::ToolContext::origin(&self) -> &'a runvil_types::ToolCallOrigin
+pub fn runvil_host::plugin::ToolContext::tool(&self) -> &'a runvil_types::ToolId
+pub fn runvil_host::plugin::ToolContext::with_model(self, model: &'a runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::plugin::ToolFiles::request(&self, op: runvil_host::vfs::VfsOp) -> runvil_types::BoxFuture<'_, core::result::Result<runvil_host::vfs::VfsOutcome, runvil_host::vfs::VfsError>>
+pub fn runvil_host::plugins::Attachment::begin_run(self: &alloc::sync::Arc<Self>, resources: runvil_host::HostResources) -> core::result::Result<alloc::sync::Arc<runvil_host::plugins::RunHandle>, runvil_types::Error>
+pub fn runvil_host::plugins::RunHandle::extra_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
+pub fn runvil_host::plugins::RunHandle::new_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
+pub fn runvil_host::plugins::RunHandle::restore_pack(self: &alloc::sync::Arc<Self>, fqn: &str, recorded: &[serde_json::value::Value], metadata: &serde_json::value::Value) -> core::result::Result<alloc::sync::Arc<dyn runvil_host::plugin::Pack>, runvil_types::Error>
+pub fn runvil_host::plugins::insert_plugin(packs: &mut runvil_host::plugin::PackRegistry, entry: runvil_plugin_sys::PluginEntry, resources: &runvil_host::HostResources) -> runvil_host::PluginReport
+pub fn runvil_host::plugins::insert_plugin_dir(packs: &mut runvil_host::plugin::PackRegistry, directory: &std::path::Path, resources: &runvil_host::HostResources) -> runvil_host::PluginReport
+pub fn runvil_host::plugins::insert_plugin_file(packs: &mut runvil_host::plugin::PackRegistry, path: &std::path::Path, resources: &runvil_host::HostResources) -> runvil_host::PluginReport
+pub fn runvil_host::plugins::load_directory_with(directory: &std::path::Path, credentials: &str) -> alloc::vec::Vec<core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>>
+pub fn runvil_host::plugins::load_file_with(path: &std::path::Path, credentials: &str) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
+pub fn runvil_host::plugins::load_plugin(entry: runvil_plugin_sys::PluginEntry) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
+pub fn runvil_host::plugins::load_plugin_dir(directory: &std::path::Path) -> alloc::vec::Vec<core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>>
+pub fn runvil_host::plugins::load_plugin_file(path: &std::path::Path) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
+pub fn runvil_host::plugins::load_with(entry: runvil_plugin_sys::PluginEntry, credentials: &str) -> core::result::Result<alloc::sync::Arc<runvil_host::Plugin>, runvil_types::Error>
+pub fn runvil_host::provide_web_search(resources: &mut runvil_host::HostResources, current: impl core::ops::function::Fn() -> core::option::Option<runvil_host::client::WebSearchResource> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_host::providers::NativeStream::finish(self) -> core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>
+pub fn runvil_host::providers::NativeStream::finished(&self) -> bool
+pub fn runvil_host::providers::NativeStream::for_endpoint(endpoint: &runvil_host::client::Endpoint, model: &str) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::providers::NativeStream::new(dialect: runvil_host::client::Dialect, model: &str) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_host::providers::NativeStream::push(&mut self, bytes: &[u8]) -> core::result::Result<alloc::vec::Vec<runvil_types::StreamEvent>, runvil_types::Error>
+pub fn runvil_host::providers::SseSplitter::is_empty(&self) -> bool
+pub fn runvil_host::providers::SseSplitter::new() -> Self
+pub fn runvil_host::providers::SseSplitter::push(&mut self, bytes: &[u8]) -> core::result::Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, runvil_types::Error>
+pub fn runvil_host::providers::SseSplitter::take(&mut self) -> alloc::vec::Vec<u8>
+pub fn runvil_host::providers::SseSplitter::with_max_event_bytes(self, max_event_bytes: usize) -> Self
+pub fn runvil_host::providers::apply_profile(provider: &str, dialect: runvil_host::client::Dialect, info: &mut runvil_types::ModelDescriptor)
+pub fn runvil_host::providers::decode_reply(dialect: runvil_host::client::Dialect, model: &str, body: &serde_json::value::Value) -> core::result::Result<runvil_types::InferenceResponse, runvil_types::Error>
+pub fn runvil_host::providers::encode_for_provider(provider: &str, dialect: runvil_host::client::Dialect, request: &runvil_types::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::providers::encode_request(dialect: runvil_host::client::Dialect, request: &runvil_types::InferenceRequest) -> core::result::Result<serde_json::value::Value, runvil_types::Error>
+pub fn runvil_host::providers::ends_sse_event(bytes: &[u8]) -> bool
+pub fn runvil_host::providers::gemini_address(base_url: &str, upstream: &str, stream: bool) -> core::result::Result<alloc::string::String, runvil_types::Error>
+pub fn runvil_host::providers::sse_data(event: &[u8]) -> core::option::Option<alloc::string::String>
+pub fn runvil_host::providers::sse_lines(text: &str) -> alloc::vec::Vec<&str>
+pub fn runvil_host::providers::sse_lines_inclusive(text: &str) -> alloc::vec::Vec<(&str, &str)>
+pub fn runvil_host::vfs::Access::append(&self, path: &str, contents: &[u8]) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::close(self) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::copy(&self, from: &str, to: &str) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::exists(&self, path: &str) -> core::result::Result<bool, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::glob(&self, pattern: &str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::list(&self, path: &str) -> core::result::Result<alloc::vec::Vec<runvil_host::vfs::Entry>, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::mkdir(&self, path: &str, recursive: bool) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::perform(&self, op: &runvil_host::vfs::VfsOp) -> core::result::Result<runvil_host::vfs::VfsOutcome, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::read(&self, path: &str) -> core::result::Result<alloc::vec::Vec<u8>, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::read_range(&self, path: &str, offset: u64, len: u64) -> core::result::Result<alloc::vec::Vec<u8>, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::read_string(&self, path: &str) -> core::result::Result<alloc::string::String, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::remove(&self, path: &str, recursive: bool) -> core::result::Result<bool, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::rename(&self, from: &str, to: &str) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::stat(&self, path: &str) -> core::result::Result<runvil_host::vfs::Stat, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::str_replace(&self, path: &str, old: &str, new: &str) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Access::write(&self, path: &str, contents: &[u8]) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::AcquireContext::id(&self) -> runvil_host::vfs::ExecId
+pub fn runvil_host::vfs::Entry::new(name: impl core::convert::Into<alloc::string::String>, stat: runvil_host::vfs::Stat) -> runvil_host::vfs::Entry
+pub fn runvil_host::vfs::Entry::with_description(self, description: core::option::Option<alloc::string::String>) -> runvil_host::vfs::Entry
+pub fn runvil_host::vfs::MemoryBackend::new() -> runvil_host::vfs::MemoryBackend
+pub fn runvil_host::vfs::ModeHandle::set(&self, mode: runvil_host::vfs::Mode)
+pub fn runvil_host::vfs::ModePolicy::handle(&self) -> runvil_host::vfs::ModeHandle
+pub fn runvil_host::vfs::ModePolicy::new(mode: runvil_host::vfs::Mode) -> runvil_host::vfs::ModePolicy
+pub fn runvil_host::vfs::OpEvent::op(&self) -> runvil_host::vfs::Op
+pub fn runvil_host::vfs::OpEvent::origin(&self) -> &'a runvil_host::vfs::Origin
+pub fn runvil_host::vfs::OpEvent::path(&self) -> &'a runvil_host::vfs::VfsPath
+pub fn runvil_host::vfs::Origin::at(label: impl core::convert::Into<alloc::string::String>, file: impl core::convert::Into<alloc::string::String>, line: u32) -> runvil_host::vfs::Origin
+pub fn runvil_host::vfs::Origin::new(label: impl core::convert::Into<alloc::string::String>) -> runvil_host::vfs::Origin
+pub fn runvil_host::vfs::PathReason::tag(self) -> &'static str
+pub fn runvil_host::vfs::Policy::check(&self, op: runvil_host::vfs::Op, path: &runvil_host::vfs::VfsPath) -> runvil_host::vfs::Verdict
+pub fn runvil_host::vfs::RealBackend::identity() -> runvil_host::vfs::RealBackend
+pub fn runvil_host::vfs::RealBackend::rooted(dir: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<runvil_host::vfs::RealBackend, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::RealBackend::with_writability(self, writability: runvil_host::vfs::Writability) -> runvil_host::vfs::RealBackend
+pub fn runvil_host::vfs::ScopeHandle::end(&self)
+pub fn runvil_host::vfs::ScopeHandle::end_access(&self, owner: core::option::Option<runvil_host::vfs::ExecId>, child: runvil_host::vfs::ExecId)
+pub fn runvil_host::vfs::ScopeHandle::join(&self, owner: runvil_host::vfs::ExecId, child: runvil_host::vfs::ExecId)
+pub fn runvil_host::vfs::ScopeHandle::spawn(&self, parent: &runvil_host::vfs::Access, origin: runvil_host::vfs::Origin) -> core::result::Result<runvil_host::vfs::Access, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Stat::new(file_type: runvil_host::vfs::FileType, size: u64) -> runvil_host::vfs::Stat
+pub fn runvil_host::vfs::Stat::with_created(self, created: core::option::Option<std::time::SystemTime>) -> runvil_host::vfs::Stat
+pub fn runvil_host::vfs::Stat::with_mode(self, mode: core::option::Option<u32>) -> runvil_host::vfs::Stat
+pub fn runvil_host::vfs::Stat::with_modified(self, modified: core::option::Option<std::time::SystemTime>) -> runvil_host::vfs::Stat
+pub fn runvil_host::vfs::Vfs::acquire(&mut self, cx: &runvil_host::vfs::AcquireContext) -> core::result::Result<alloc::boxed::Box<dyn runvil_host::vfs::VfsAccess>, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::Vfs::read_only(&self) -> bool { .. }
+pub fn runvil_host::vfs::Vfs::release(&mut self, id: runvil_host::vfs::ExecId) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::append(&mut self, path: &runvil_host::vfs::VfsPath, contents: &[u8]) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::chmod(&mut self, path: &runvil_host::vfs::VfsPath, mode: u32) -> core::result::Result<(), runvil_host::vfs::VfsError> { .. }
+pub fn runvil_host::vfs::VfsAccess::close(&mut self) -> core::result::Result<(), runvil_host::vfs::VfsError> { .. }
+pub fn runvil_host::vfs::VfsAccess::copy(&mut self, from: &runvil_host::vfs::VfsPath, to: &runvil_host::vfs::VfsPath) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::exists(&self, path: &runvil_host::vfs::VfsPath) -> core::result::Result<bool, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::glob(&self, pattern: &str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::glob_kind(&self, pattern: &str, dirs_only: bool) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, runvil_host::vfs::VfsError> { .. }
+pub fn runvil_host::vfs::VfsAccess::list(&self, path: &runvil_host::vfs::VfsPath) -> core::result::Result<alloc::vec::Vec<runvil_host::vfs::Entry>, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::mkdir(&mut self, path: &runvil_host::vfs::VfsPath, recursive: bool) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::read(&self, path: &runvil_host::vfs::VfsPath) -> core::result::Result<alloc::vec::Vec<u8>, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::read_link(&self, path: &runvil_host::vfs::VfsPath) -> core::result::Result<runvil_host::vfs::VfsPathBuf, runvil_host::vfs::VfsError> { .. }
+pub fn runvil_host::vfs::VfsAccess::read_range(&self, path: &runvil_host::vfs::VfsPath, offset: u64, len: u64) -> core::result::Result<alloc::vec::Vec<u8>, runvil_host::vfs::VfsError> { .. }
+pub fn runvil_host::vfs::VfsAccess::remove(&mut self, path: &runvil_host::vfs::VfsPath, recursive: bool) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::rename(&mut self, from: &runvil_host::vfs::VfsPath, to: &runvil_host::vfs::VfsPath) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::stat(&self, path: &runvil_host::vfs::VfsPath) -> core::result::Result<runvil_host::vfs::Stat, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsAccess::str_replace(&mut self, path: &runvil_host::vfs::VfsPath, old: &str, new: &str) -> core::result::Result<(), runvil_host::vfs::VfsError> { .. }
+pub fn runvil_host::vfs::VfsAccess::symlink(&mut self, target: &runvil_host::vfs::VfsPath, link: &runvil_host::vfs::VfsPath) -> core::result::Result<(), runvil_host::vfs::VfsError> { .. }
+pub fn runvil_host::vfs::VfsAccess::write(&mut self, path: &runvil_host::vfs::VfsPath, contents: &[u8]) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsError::tag(&self) -> &'static str
+pub fn runvil_host::vfs::VfsPath::as_str(&self) -> &str
+pub fn runvil_host::vfs::VfsPath::to_buf(&self) -> runvil_host::vfs::VfsPathBuf
+pub fn runvil_host::vfs::VfsPathBuf::as_str(&self) -> &str
+pub fn runvil_host::vfs::VfsRef::acquire(&self, origin: runvil_host::vfs::Origin) -> core::result::Result<runvil_host::vfs::Access, runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsRef::acquire_scope(&self, origin: runvil_host::vfs::Origin) -> core::result::Result<(runvil_host::vfs::Access, runvil_host::vfs::ScopeHandle), runvil_host::vfs::VfsError>
+pub fn runvil_host::vfs::VfsRef::builder() -> runvil_host::vfs::VfsRefBuilder
+pub fn runvil_host::vfs::VfsRef::is_fresh_default(&self) -> bool
+pub fn runvil_host::vfs::VfsRef::new(backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRef
+pub fn runvil_host::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRef
+pub fn runvil_host::vfs::VfsRefBuilder::build(self) -> runvil_host::vfs::VfsRef
+pub fn runvil_host::vfs::VfsRefBuilder::mount(self, prefix: &str, backend: impl runvil_host::vfs::Vfs + 'static) -> runvil_host::vfs::VfsRefBuilder
+pub fn runvil_host::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::function::Fn(runvil_host::vfs::OpEvent<'_>) + core::marker::Send + core::marker::Sync + 'static) -> runvil_host::vfs::VfsRefBuilder
+pub fn runvil_host::vfs::VfsRefBuilder::policy(self, policy: impl runvil_host::vfs::Policy + core::marker::Sync + 'static) -> runvil_host::vfs::VfsRefBuilder
+pub fn runvil_host::vfs::canonical_range_reason(value: &str) -> core::option::Option<&'static str>
+pub fn runvil_host::vfs::validate_store_path(raw: &str) -> core::result::Result<(), runvil_host::vfs::VfsError>
+pub mod runvil_host::client
+pub mod runvil_host::keys
+pub mod runvil_host::mcp_registry
+pub mod runvil_host::plugin
+pub mod runvil_host::plugins
+pub mod runvil_host::providers
+pub mod runvil_host::vfs
+pub runvil_host::PackCatalog::notes: core::option::Option<alloc::string::String>
+pub runvil_host::PackCatalog::tools: alloc::vec::Vec<runvil_types::ToolDescriptor>
+pub runvil_host::PluginSource::Library(..)
+pub runvil_host::PluginSource::Library::0: std::path::PathBuf
+pub runvil_host::PluginSource::Linked
+pub runvil_host::client::Dialect::Anthropic
+pub runvil_host::client::Dialect::Gemini
+pub runvil_host::client::Dialect::OpenAi
+pub runvil_host::client::Dialect::OpenAiResponses
+pub runvil_host::client::InferInput::Messages(..)
+pub runvil_host::client::InferInput::Messages::0: &'a [runvil_types::Message]
+pub runvil_host::client::InferInput::OwnedMessages(..)
+pub runvil_host::client::InferInput::OwnedMessages::0: alloc::vec::Vec<runvil_types::Message>
+pub runvil_host::client::InferInput::OwnedText(..)
+pub runvil_host::client::InferInput::OwnedText::0: alloc::string::String
+pub runvil_host::client::InferInput::Text(..)
+pub runvil_host::client::InferInput::Text::0: &'a str
+pub runvil_host::client::ModelChoice::Model(..)
+pub runvil_host::client::ModelChoice::Model::0: runvil_host::client::Model
+pub runvil_host::client::ModelChoice::Selector(..)
+pub runvil_host::client::ModelChoice::Selector::0: alloc::string::String
+pub runvil_host::client::ProviderSpec::base_url: runvil_host::client::BaseUrl
+pub runvil_host::client::ProviderSpec::dialect: runvil_host::client::Dialect
+pub runvil_host::client::ProviderSpec::display_name: alloc::string::String
+pub runvil_host::client::ProviderSpec::key_env: alloc::string::String
+pub runvil_host::client::ProviderSpec::name: alloc::string::String
+pub runvil_host::client::SafeSearch::Moderate
+pub runvil_host::client::SafeSearch::Off
+pub runvil_host::client::SafeSearch::Strict
+pub runvil_host::client::SearchFailure::Backend(..)
+pub runvil_host::client::SearchFailure::Backend::0: alloc::string::String
+pub runvil_host::client::SearchFailure::InvalidArguments(..)
+pub runvil_host::client::SearchFailure::InvalidArguments::0: alloc::string::String
+pub runvil_host::client::SearchFailure::Other(..)
+pub runvil_host::client::SearchFailure::Other::0: alloc::string::String
+pub runvil_host::client::SearchFailure::Transport(..)
+pub runvil_host::client::SearchFailure::Transport::0: alloc::string::String
+pub runvil_host::client::SearchFreshness::PastDay
+pub runvil_host::client::SearchFreshness::PastMonth
+pub runvil_host::client::SearchFreshness::PastWeek
+pub runvil_host::client::SearchFreshness::PastYear
+pub runvil_host::client::SearchRequest::count: core::option::Option<u32>
+pub runvil_host::client::SearchRequest::country: core::option::Option<alloc::string::String>
+pub runvil_host::client::SearchRequest::exclude_domains: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub runvil_host::client::SearchRequest::freshness: core::option::Option<runvil_host::client::SearchFreshness>
+pub runvil_host::client::SearchRequest::include_domains: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub runvil_host::client::SearchRequest::max_snippets: core::option::Option<u32>
+pub runvil_host::client::SearchRequest::query: alloc::string::String
+pub runvil_host::client::SearchRequest::safesearch: core::option::Option<runvil_host::client::SafeSearch>
+pub runvil_host::client::SearchRequest::search_lang: core::option::Option<alloc::string::String>
+pub runvil_host::client::SearchResult::age: core::option::Option<alloc::string::String>
+pub runvil_host::client::SearchResult::description: alloc::string::String
+pub runvil_host::client::SearchResult::extra_snippets: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::client::SearchResult::site_name: core::option::Option<alloc::string::String>
+pub runvil_host::client::SearchResult::title: alloc::string::String
+pub runvil_host::client::SearchResult::url: alloc::string::String
+pub runvil_host::client::SearchResults::query: alloc::string::String
+pub runvil_host::client::SearchResults::results: alloc::vec::Vec<runvil_host::client::SearchResult>
+pub runvil_host::keys::AssetEndpoint::base_url: runvil_host::client::BaseUrl
+pub runvil_host::keys::AssetEndpoint::source: runvil_host::keys::CredentialSource
+pub runvil_host::keys::AssetEndpoint::token: core::option::Option<runvil_types::SecretString>
+pub runvil_host::keys::ConfigUsage::limit_bytes: usize
+pub runvil_host::keys::ConfigUsage::used_bytes: usize
+pub runvil_host::keys::CredentialSource::Custom
+pub runvil_host::keys::CredentialSource::Env
+pub runvil_host::keys::CredentialSource::Keyring
+pub runvil_host::keys::CredentialSource::Memory
+pub runvil_host::keys::CredentialSource::Unset
+pub runvil_host::keys::CredentialSource::Vault
+pub runvil_host::keys::CredentialStatus::category: alloc::string::String
+pub runvil_host::keys::CredentialStatus::console_url: alloc::string::String
+pub runvil_host::keys::CredentialStatus::display_name: alloc::string::String
+pub runvil_host::keys::CredentialStatus::effective_base_url: alloc::string::String
+pub runvil_host::keys::CredentialStatus::explicit_url: bool
+pub runvil_host::keys::CredentialStatus::hint: core::option::Option<alloc::string::String>
+pub runvil_host::keys::CredentialStatus::id: alloc::string::String
+pub runvil_host::keys::CredentialStatus::is_custom: bool
+pub runvil_host::keys::CredentialStatus::key_env: alloc::string::String
+pub runvil_host::keys::CredentialStatus::key_prefix: alloc::string::String
+pub runvil_host::keys::CredentialStatus::kind: runvil_host::keys::ProviderKind
+pub runvil_host::keys::CredentialStatus::saved_for_other_url: bool
+pub runvil_host::keys::CredentialStatus::source: runvil_host::keys::CredentialSource
+pub runvil_host::keys::CredentialStatus::supports_oauth: bool
+pub runvil_host::keys::CredentialStatus::url_env: alloc::string::String
+pub runvil_host::keys::McpKeyValue::key: alloc::string::String
+pub runvil_host::keys::McpKeyValue::value: core::option::Option<alloc::string::String>
+pub runvil_host::keys::McpServerInput::enabled: core::option::Option<bool>
+pub runvil_host::keys::McpServerInput::limits: core::option::Option<runvil_host::keys::McpServerLimits>
+pub runvil_host::keys::McpServerInput::target: runvil_host::keys::McpTargetInput
+pub runvil_host::keys::McpServerLimits::call_timeout: core::option::Option<u64>
+pub runvil_host::keys::McpServerLimits::max_concurrent_calls: core::option::Option<u64>
+pub runvil_host::keys::McpServerLimits::max_result_bytes: core::option::Option<u64>
+pub runvil_host::keys::McpServerLimits::queue_capacity: core::option::Option<u64>
+pub runvil_host::keys::McpServerLimits::startup_timeout: core::option::Option<u64>
+pub runvil_host::keys::McpServerSpec::enabled: bool
+pub runvil_host::keys::McpServerSpec::limits: core::option::Option<runvil_host::keys::McpServerLimits>
+pub runvil_host::keys::McpServerSpec::target: runvil_host::keys::McpTarget
+pub runvil_host::keys::McpServerStatus::name: alloc::string::String
+pub runvil_host::keys::McpServerStatus::saved_for_other_target: bool
+pub runvil_host::keys::McpServerStatus::secret_hints: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub runvil_host::keys::McpServerStatus::source: runvil_host::keys::CredentialSource
+pub runvil_host::keys::McpServerStatus::spec: runvil_host::keys::McpServerSpec
+pub runvil_host::keys::McpServerStatus::target_error: core::option::Option<alloc::string::String>
+pub runvil_host::keys::McpServerStatus::warnings: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::McpTarget::Local { .. }
+pub runvil_host::keys::McpTarget::Local::args: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::McpTarget::Local::command: alloc::string::String
+pub runvil_host::keys::McpTarget::Local::cwd: core::option::Option<alloc::string::String>
+pub runvil_host::keys::McpTarget::Local::env_keys: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::McpTarget::Remote { .. }
+pub runvil_host::keys::McpTarget::Remote::header_keys: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::McpTarget::Remote::url: alloc::string::String
+pub runvil_host::keys::McpTargetCheck::error: core::option::Option<alloc::string::String>
+pub runvil_host::keys::McpTargetCheck::warnings: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::McpTargetInput::Local { .. }
+pub runvil_host::keys::McpTargetInput::Local::args: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::McpTargetInput::Local::command: alloc::string::String
+pub runvil_host::keys::McpTargetInput::Local::cwd: core::option::Option<alloc::string::String>
+pub runvil_host::keys::McpTargetInput::Local::env: alloc::vec::Vec<runvil_host::keys::McpKeyValue>
+pub runvil_host::keys::McpTargetInput::Remote { .. }
+pub runvil_host::keys::McpTargetInput::Remote::headers: alloc::vec::Vec<runvil_host::keys::McpKeyValue>
+pub runvil_host::keys::McpTargetInput::Remote::url: alloc::string::String
+pub runvil_host::keys::ModelSource::entry: runvil_host::keys::ProviderEntry
+pub runvil_host::keys::ModelSource::is_custom: bool
+pub runvil_host::keys::ModelSource::state: runvil_host::keys::ModelSourceState
+pub runvil_host::keys::ModelSourceState::Invalid(..)
+pub runvil_host::keys::ModelSourceState::Invalid::0: runvil_types::Error
+pub runvil_host::keys::ModelSourceState::Ready(..)
+pub runvil_host::keys::ModelSourceState::Ready::0: runvil_host::client::Endpoint
+pub runvil_host::keys::ModelSourceState::Unconfigured
+pub runvil_host::keys::OAuthPkceSpec::authorize_url: alloc::string::String
+pub runvil_host::keys::OAuthPkceSpec::token_url: alloc::string::String
+pub runvil_host::keys::ProbeKind::AnthropicModels
+pub runvil_host::keys::ProbeKind::BraveSearch
+pub runvil_host::keys::ProbeKind::GeminiModels
+pub runvil_host::keys::ProbeKind::HuggingFaceWhoami
+pub runvil_host::keys::ProbeKind::OpenaiModels
+pub runvil_host::keys::ProbeKind::OpenrouterKey
+pub runvil_host::keys::ProviderEntry::aliases: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::ProviderEntry::base_url: alloc::string::String
+pub runvil_host::keys::ProviderEntry::console_url: alloc::string::String
+pub runvil_host::keys::ProviderEntry::display_name: alloc::string::String
+pub runvil_host::keys::ProviderEntry::id: alloc::string::String
+pub runvil_host::keys::ProviderEntry::key_env: alloc::string::String
+pub runvil_host::keys::ProviderEntry::key_prefix: alloc::string::String
+pub runvil_host::keys::ProviderEntry::kind: runvil_host::keys::ProviderKind
+pub runvil_host::keys::ProviderEntry::oauth: core::option::Option<runvil_host::keys::OAuthPkceSpec>
+pub runvil_host::keys::ProviderEntry::probe: runvil_host::keys::ProbeKind
+pub runvil_host::keys::ProviderEntry::url_env: alloc::string::String
+pub runvil_host::keys::ProviderKind::Asset
+pub runvil_host::keys::ProviderKind::Model
+pub runvil_host::keys::ProviderKind::Search
+pub runvil_host::keys::ResolvedMcpHttp::headers: alloc::collections::btree::map::BTreeMap<alloc::string::String, runvil_types::SecretString>
+pub runvil_host::keys::ResolvedMcpHttp::url: alloc::string::String
+pub runvil_host::keys::ResolvedMcpHttp::warnings: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::ResolvedMcpServer::limits: core::option::Option<runvil_host::keys::McpServerLimits>
+pub runvil_host::keys::ResolvedMcpServer::name: alloc::string::String
+pub runvil_host::keys::ResolvedMcpServer::source: runvil_host::keys::CredentialSource
+pub runvil_host::keys::ResolvedMcpServer::target: runvil_host::keys::ResolvedMcpTarget
+pub runvil_host::keys::ResolvedMcpServer::warnings: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::ResolvedMcpTarget::Local { .. }
+pub runvil_host::keys::ResolvedMcpTarget::Local::args: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::ResolvedMcpTarget::Local::command: std::path::PathBuf
+pub runvil_host::keys::ResolvedMcpTarget::Local::cwd: std::path::PathBuf
+pub runvil_host::keys::ResolvedMcpTarget::Local::env: alloc::collections::btree::map::BTreeMap<alloc::string::String, runvil_types::SecretString>
+pub runvil_host::keys::ResolvedMcpTarget::Remote { .. }
+pub runvil_host::keys::ResolvedMcpTarget::Remote::headers: alloc::collections::btree::map::BTreeMap<alloc::string::String, runvil_types::SecretString>
+pub runvil_host::keys::ResolvedMcpTarget::Remote::url: alloc::string::String
+pub runvil_host::keys::ResolvedSecrets::endpoints: alloc::vec::Vec<runvil_host::client::Endpoint>
+pub runvil_host::keys::ResolvedSecrets::huggingface: core::option::Option<runvil_host::keys::AssetEndpoint>
+pub runvil_host::keys::ResolvedSecrets::invalid_endpoint_urls: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::keys::ResolvedSecrets::role_models: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub runvil_host::keys::SavedEndpoint::entry: runvil_host::keys::ProviderEntry
+pub runvil_host::keys::SavedEndpoint::key_storage: core::option::Option<runvil_host::keys::StorageKind>
+pub runvil_host::keys::SavedEndpoint::settings_storage: runvil_host::keys::StorageKind
+pub runvil_host::keys::SavedMcpServer::secrets_storage: core::option::Option<runvil_host::keys::StorageKind>
+pub runvil_host::keys::SavedMcpServer::settings_storage: runvil_host::keys::StorageKind
+pub runvil_host::keys::SavedMcpServer::status: runvil_host::keys::McpServerStatus
+pub runvil_host::keys::ServiceEndpoint::base_url: runvil_host::client::BaseUrl
+pub runvil_host::keys::ServiceEndpoint::key: core::option::Option<runvil_types::SecretString>
+pub runvil_host::keys::ServiceEndpoint::saved_for_other_url: bool
+pub runvil_host::keys::ServiceEndpoint::source: runvil_host::keys::CredentialSource
+pub runvil_host::keys::StorageKind::Custom
+pub runvil_host::keys::StorageKind::EncryptedVault
+pub runvil_host::keys::StorageKind::LinuxSecretService
+pub runvil_host::keys::StorageKind::MacosKeychain
+pub runvil_host::keys::StorageKind::Memory
+pub runvil_host::keys::StorageKind::WindowsCredentialManager
+pub runvil_host::mcp_registry::InputField::choices: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::mcp_registry::InputField::default_value: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::InputField::description: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::InputField::is_required: bool
+pub runvil_host::mcp_registry::InputField::is_secret: bool
+pub runvil_host::mcp_registry::InputField::name: alloc::string::String
+pub runvil_host::mcp_registry::RegistryEntry::choices: alloc::vec::Vec<runvil_host::mcp_registry::TransportChoice>
+pub runvil_host::mcp_registry::RegistryEntry::description: alloc::string::String
+pub runvil_host::mcp_registry::RegistryEntry::name: alloc::string::String
+pub runvil_host::mcp_registry::RegistryEntry::repository_url: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::RegistryEntry::title: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::RegistryEntry::version: alloc::string::String
+pub runvil_host::mcp_registry::RegistryEntry::website_url: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::RegistryError::InvalidQuery { .. }
+pub runvil_host::mcp_registry::RegistryError::InvalidQuery::reason: &'static str
+pub runvil_host::mcp_registry::RegistryError::InvalidResponse
+pub runvil_host::mcp_registry::RegistryError::RateLimited
+pub runvil_host::mcp_registry::RegistryError::ResponseTooLarge
+pub runvil_host::mcp_registry::RegistryError::Unavailable { .. }
+pub runvil_host::mcp_registry::RegistryError::Unavailable::message: alloc::string::String
+pub runvil_host::mcp_registry::SearchPage::entries: alloc::vec::Vec<runvil_host::mcp_registry::RegistryEntry>
+pub runvil_host::mcp_registry::SearchPage::next_cursor: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::SearchPage::skipped: usize
+pub runvil_host::mcp_registry::TransportChoice::Package { .. }
+pub runvil_host::mcp_registry::TransportChoice::Package::args: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::mcp_registry::TransportChoice::Package::command: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::TransportChoice::Package::env: alloc::vec::Vec<runvil_host::mcp_registry::InputField>
+pub runvil_host::mcp_registry::TransportChoice::Package::identifier: alloc::string::String
+pub runvil_host::mcp_registry::TransportChoice::Package::registry_type: alloc::string::String
+pub runvil_host::mcp_registry::TransportChoice::Package::runtime_hint: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::TransportChoice::Package::unsupported_reason: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::TransportChoice::Package::version: alloc::string::String
+pub runvil_host::mcp_registry::TransportChoice::Remote { .. }
+pub runvil_host::mcp_registry::TransportChoice::Remote::headers: alloc::vec::Vec<runvil_host::mcp_registry::InputField>
+pub runvil_host::mcp_registry::TransportChoice::Remote::unsupported_reason: core::option::Option<alloc::string::String>
+pub runvil_host::mcp_registry::TransportChoice::Remote::url: alloc::string::String
+pub runvil_host::mcp_registry::TransportChoice::Unsupported { .. }
+pub runvil_host::mcp_registry::TransportChoice::Unsupported::label: alloc::string::String
+pub runvil_host::mcp_registry::TransportChoice::Unsupported::reason: alloc::string::String
+pub runvil_host::plugin::PackDescriptor::description: alloc::sync::Arc<str>
+pub runvil_host::plugin::PackDescriptor::fqn: alloc::sync::Arc<str>
+pub runvil_host::plugin::PackDescriptor::help: core::option::Option<alloc::sync::Arc<str>>
+pub runvil_host::plugin::PackDescriptor::prelude: core::option::Option<alloc::sync::Arc<str>>
+pub runvil_host::plugin::PackInfo::description: &'static str
+pub runvil_host::plugin::PackInfo::fqn: &'static str
+pub runvil_host::plugin::PackInfo::help: core::option::Option<&'static str>
+pub runvil_host::plugin::PackInfo::prelude: core::option::Option<&'static str>
+pub runvil_host::plugin::RenderContext::entry: &'a str
+pub runvil_host::plugin::RenderContext::model: &'a runvil_types::ModelDescriptor
+pub runvil_host::plugin::ReplayCall::args: &'a serde_json::value::Value
+pub runvil_host::plugin::ReplayCall::model: core::option::Option<&'a runvil_types::ModelDescriptor>
+pub runvil_host::plugin::ReplayCall::origin: &'a runvil_types::ToolCallOrigin
+pub runvil_host::plugin::ReplayCall::result: core::option::Option<&'a core::result::Result<runvil_types::ToolOutput, runvil_types::Error>>
+pub runvil_host::plugin::ReplayCall::tool: &'a runvil_types::ToolId
+pub runvil_host::vfs::Entry::description: core::option::Option<alloc::string::String>
+pub runvil_host::vfs::Entry::name: alloc::string::String
+pub runvil_host::vfs::Entry::stat: runvil_host::vfs::Stat
+pub runvil_host::vfs::FileType::BlockDevice
+pub runvil_host::vfs::FileType::CharDevice
+pub runvil_host::vfs::FileType::Directory
+pub runvil_host::vfs::FileType::Fifo
+pub runvil_host::vfs::FileType::File
+pub runvil_host::vfs::FileType::Socket
+pub runvil_host::vfs::FileType::Symlink
+pub runvil_host::vfs::Mode::Agent
+pub runvil_host::vfs::Mode::Ask
+pub runvil_host::vfs::Mode::Plan
+pub runvil_host::vfs::Op::Append
+pub runvil_host::vfs::Op::Chmod
+pub runvil_host::vfs::Op::Copy
+pub runvil_host::vfs::Op::Delete
+pub runvil_host::vfs::Op::Exists
+pub runvil_host::vfs::Op::Glob
+pub runvil_host::vfs::Op::List
+pub runvil_host::vfs::Op::Mkdir
+pub runvil_host::vfs::Op::Read
+pub runvil_host::vfs::Op::ReadLink
+pub runvil_host::vfs::Op::Rename
+pub runvil_host::vfs::Op::Stat
+pub runvil_host::vfs::Op::Symlink
+pub runvil_host::vfs::Op::Write
+pub runvil_host::vfs::Origin::file: alloc::string::String
+pub runvil_host::vfs::Origin::label: alloc::string::String
+pub runvil_host::vfs::Origin::line: u32
+pub runvil_host::vfs::PathReason::Absolute
+pub runvil_host::vfs::PathReason::Backslash
+pub runvil_host::vfs::PathReason::Control
+pub runvil_host::vfs::PathReason::Empty
+pub runvil_host::vfs::PathReason::EmptySegment
+pub runvil_host::vfs::PathReason::IntoDescendant
+pub runvil_host::vfs::PathReason::ReservedName
+pub runvil_host::vfs::PathReason::TooLong
+pub runvil_host::vfs::PathReason::Traversal
+pub runvil_host::vfs::PathReason::UnsafeSuffix
+pub runvil_host::vfs::PathReason::Wildcard
+pub runvil_host::vfs::Stat::created: core::option::Option<std::time::SystemTime>
+pub runvil_host::vfs::Stat::file_type: runvil_host::vfs::FileType
+pub runvil_host::vfs::Stat::mode: core::option::Option<u32>
+pub runvil_host::vfs::Stat::modified: core::option::Option<std::time::SystemTime>
+pub runvil_host::vfs::Stat::size: u64
+pub runvil_host::vfs::Verdict::Allow
+pub runvil_host::vfs::Verdict::Ask(..)
+pub runvil_host::vfs::Verdict::Ask::0: alloc::string::String
+pub runvil_host::vfs::Verdict::Deny(..)
+pub runvil_host::vfs::Verdict::Deny::0: alloc::string::String
+pub runvil_host::vfs::VfsError::AlreadyExists { .. }
+pub runvil_host::vfs::VfsError::AlreadyExists::path: alloc::string::String
+pub runvil_host::vfs::VfsError::Anchor { .. }
+pub runvil_host::vfs::VfsError::Anchor::anchor: alloc::string::String
+pub runvil_host::vfs::VfsError::Anchor::count: usize
+pub runvil_host::vfs::VfsError::Anchor::path: alloc::string::String
+pub runvil_host::vfs::VfsError::ApprovalRequired { .. }
+pub runvil_host::vfs::VfsError::ApprovalRequired::path: alloc::string::String
+pub runvil_host::vfs::VfsError::ApprovalRequired::reason: alloc::string::String
+pub runvil_host::vfs::VfsError::Backend { .. }
+pub runvil_host::vfs::VfsError::Backend::message: alloc::string::String
+pub runvil_host::vfs::VfsError::Conflict { .. }
+pub runvil_host::vfs::VfsError::Conflict::detail: alloc::string::String
+pub runvil_host::vfs::VfsError::Conflict::path: alloc::string::String
+pub runvil_host::vfs::VfsError::CrossMount { .. }
+pub runvil_host::vfs::VfsError::CrossMount::detail: alloc::string::String
+pub runvil_host::vfs::VfsError::CrossMount::path: alloc::string::String
+pub runvil_host::vfs::VfsError::DirectoryNotEmpty { .. }
+pub runvil_host::vfs::VfsError::DirectoryNotEmpty::path: alloc::string::String
+pub runvil_host::vfs::VfsError::InvalidPath { .. }
+pub runvil_host::vfs::VfsError::InvalidPath::path: alloc::string::String
+pub runvil_host::vfs::VfsError::InvalidPath::reason: runvil_host::vfs::PathReason
+pub runvil_host::vfs::VfsError::InvalidRange { .. }
+pub runvil_host::vfs::VfsError::InvalidRange::path: alloc::string::String
+pub runvil_host::vfs::VfsError::InvalidRange::reason: &'static str
+pub runvil_host::vfs::VfsError::Io { .. }
+pub runvil_host::vfs::VfsError::Io::kind: core::io::error::ErrorKind
+pub runvil_host::vfs::VfsError::Io::message: alloc::string::String
+pub runvil_host::vfs::VfsError::Io::path: alloc::string::String
+pub runvil_host::vfs::VfsError::Io::raw_os_error: core::option::Option<i32>
+pub runvil_host::vfs::VfsError::IsADirectory { .. }
+pub runvil_host::vfs::VfsError::IsADirectory::path: alloc::string::String
+pub runvil_host::vfs::VfsError::NotADirectory { .. }
+pub runvil_host::vfs::VfsError::NotADirectory::path: alloc::string::String
+pub runvil_host::vfs::VfsError::NotFound { .. }
+pub runvil_host::vfs::VfsError::NotFound::path: alloc::string::String
+pub runvil_host::vfs::VfsError::NotUtf8 { .. }
+pub runvil_host::vfs::VfsError::NotUtf8::path: alloc::string::String
+pub runvil_host::vfs::VfsError::NotUtf8::valid_up_to: usize
+pub runvil_host::vfs::VfsError::OutsideRoot { .. }
+pub runvil_host::vfs::VfsError::OutsideRoot::detail: alloc::string::String
+pub runvil_host::vfs::VfsError::OutsideRoot::path: alloc::string::String
+pub runvil_host::vfs::VfsError::PermissionDenied { .. }
+pub runvil_host::vfs::VfsError::PermissionDenied::path: alloc::string::String
+pub runvil_host::vfs::VfsError::PermissionDenied::reason: alloc::string::String
+pub runvil_host::vfs::VfsError::ReadOnly { .. }
+pub runvil_host::vfs::VfsError::ReadOnly::path: alloc::string::String
+pub runvil_host::vfs::VfsError::RootProtected { .. }
+pub runvil_host::vfs::VfsError::RootProtected::path: alloc::string::String
+pub runvil_host::vfs::VfsError::ScopeEnded { .. }
+pub runvil_host::vfs::VfsError::ScopeEnded::path: alloc::string::String
+pub runvil_host::vfs::VfsError::Unsupported { .. }
+pub runvil_host::vfs::VfsError::Unsupported::detail: alloc::string::String
+pub runvil_host::vfs::VfsError::Unsupported::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Append { .. }
+pub runvil_host::vfs::VfsOp::Append::contents: alloc::vec::Vec<u8>
+pub runvil_host::vfs::VfsOp::Append::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Copy { .. }
+pub runvil_host::vfs::VfsOp::Copy::from: alloc::string::String
+pub runvil_host::vfs::VfsOp::Copy::to: alloc::string::String
+pub runvil_host::vfs::VfsOp::Delete { .. }
+pub runvil_host::vfs::VfsOp::Delete::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Exists { .. }
+pub runvil_host::vfs::VfsOp::Exists::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Glob { .. }
+pub runvil_host::vfs::VfsOp::Glob::pattern: alloc::string::String
+pub runvil_host::vfs::VfsOp::List { .. }
+pub runvil_host::vfs::VfsOp::List::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Mkdir { .. }
+pub runvil_host::vfs::VfsOp::Mkdir::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Mkdir::recursive: bool
+pub runvil_host::vfs::VfsOp::Read { .. }
+pub runvil_host::vfs::VfsOp::Read::end: core::option::Option<i64>
+pub runvil_host::vfs::VfsOp::Read::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Read::start: core::option::Option<i64>
+pub runvil_host::vfs::VfsOp::ReadNumbered { .. }
+pub runvil_host::vfs::VfsOp::ReadNumbered::end: core::option::Option<i64>
+pub runvil_host::vfs::VfsOp::ReadNumbered::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::ReadNumbered::start: core::option::Option<i64>
+pub runvil_host::vfs::VfsOp::ReadRange { .. }
+pub runvil_host::vfs::VfsOp::ReadRange::len: u64
+pub runvil_host::vfs::VfsOp::ReadRange::offset: u64
+pub runvil_host::vfs::VfsOp::ReadRange::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Remove { .. }
+pub runvil_host::vfs::VfsOp::Remove::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Remove::recursive: bool
+pub runvil_host::vfs::VfsOp::Rename { .. }
+pub runvil_host::vfs::VfsOp::Rename::from: alloc::string::String
+pub runvil_host::vfs::VfsOp::Rename::to: alloc::string::String
+pub runvil_host::vfs::VfsOp::Stat { .. }
+pub runvil_host::vfs::VfsOp::Stat::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::StrReplace { .. }
+pub runvil_host::vfs::VfsOp::StrReplace::new: alloc::string::String
+pub runvil_host::vfs::VfsOp::StrReplace::old: alloc::string::String
+pub runvil_host::vfs::VfsOp::StrReplace::path: alloc::string::String
+pub runvil_host::vfs::VfsOp::Write { .. }
+pub runvil_host::vfs::VfsOp::Write::contents: alloc::vec::Vec<u8>
+pub runvil_host::vfs::VfsOp::Write::path: alloc::string::String
+pub runvil_host::vfs::VfsOutcome::Bool(..)
+pub runvil_host::vfs::VfsOutcome::Bool::0: bool
+pub runvil_host::vfs::VfsOutcome::Bytes(..)
+pub runvil_host::vfs::VfsOutcome::Bytes::0: alloc::vec::Vec<u8>
+pub runvil_host::vfs::VfsOutcome::Entries(..)
+pub runvil_host::vfs::VfsOutcome::Entries::0: alloc::vec::Vec<runvil_host::vfs::Entry>
+pub runvil_host::vfs::VfsOutcome::Paths(..)
+pub runvil_host::vfs::VfsOutcome::Paths::0: alloc::vec::Vec<alloc::string::String>
+pub runvil_host::vfs::VfsOutcome::Stat(..)
+pub runvil_host::vfs::VfsOutcome::Stat::0: runvil_host::vfs::Stat
+pub runvil_host::vfs::VfsOutcome::Text(..)
+pub runvil_host::vfs::VfsOutcome::Text::0: alloc::string::String
+pub runvil_host::vfs::VfsOutcome::Unit
+pub runvil_host::vfs::Writability::ReadOnly
+pub runvil_host::vfs::Writability::ReadWrite
+pub static runvil_host::client::ALL_PROVIDERS: std::sync::lazy_lock::LazyLock<alloc::vec::Vec<alloc::sync::Arc<runvil_host::client::ProviderSpec>>>
+pub struct runvil_host::AttachedPlugins { /* private fields */ }
+pub struct runvil_host::HostResources { /* private fields */ }
+pub struct runvil_host::PackCatalog { .. }
+pub struct runvil_host::Plugin { /* private fields */ }
+pub struct runvil_host::PluginInfo { /* private fields */ }
+pub struct runvil_host::PluginReport { /* private fields */ }
+pub struct runvil_host::PluginRun { /* private fields */ }
+pub struct runvil_host::PluginSet { /* private fields */ }
+pub struct runvil_host::PluginSetBuilder { /* private fields */ }
+pub struct runvil_host::client::BaseUrl { /* private fields */ }
+pub struct runvil_host::client::Broker { /* private fields */ }
+pub struct runvil_host::client::BrokerConfig { /* private fields */ }
+pub struct runvil_host::client::BrokerPool { /* private fields */ }
+pub struct runvil_host::client::Client { /* private fields */ }
+pub struct runvil_host::client::Endpoint { /* private fields */ }
+pub struct runvil_host::client::InferCall<'a> { /* private fields */ }
+pub struct runvil_host::client::Model { /* private fields */ }
+pub struct runvil_host::client::ProviderSpec { .. }
+pub struct runvil_host::client::RateLimit { /* private fields */ }
+pub struct runvil_host::client::SearchRequest { .. }
+pub struct runvil_host::client::SearchResult { .. }
+pub struct runvil_host::client::SearchResults { .. }
+pub struct runvil_host::client::WebSearchClient { /* private fields */ }
+pub struct runvil_host::client::WebSearchResource { /* private fields */ }
+pub struct runvil_host::keys::AssetEndpoint { /* private fields */ }
+pub struct runvil_host::keys::ConfigUsage { .. }
+pub struct runvil_host::keys::CredentialStatus { .. }
+pub struct runvil_host::keys::KeyStore { /* private fields */ }
+pub struct runvil_host::keys::McpEnv<'a> { /* private fields */ }
+pub struct runvil_host::keys::McpKeyValue { .. }
+pub struct runvil_host::keys::McpServer { /* private fields */ }
+pub struct runvil_host::keys::McpServerInput { .. }
+pub struct runvil_host::keys::McpServerLimits { .. }
+pub struct runvil_host::keys::McpServerSpec { .. }
+pub struct runvil_host::keys::McpServerStatus { .. }
+pub struct runvil_host::keys::McpTargetCheck { .. }
+pub struct runvil_host::keys::ModelSource { .. }
+pub struct runvil_host::keys::OAuthPkceSpec { .. }
+pub struct runvil_host::keys::Provider { /* private fields */ }
+pub struct runvil_host::keys::ProviderEntry { /* private fields */ }
+pub struct runvil_host::keys::ResolvedMcpHttp { .. }
+pub struct runvil_host::keys::ResolvedMcpServer { .. }
+pub struct runvil_host::keys::ResolvedSecrets { /* private fields */ }
+pub struct runvil_host::keys::Resolver<'a> { /* private fields */ }
+pub struct runvil_host::keys::SavedEndpoint { .. }
+pub struct runvil_host::keys::SavedMcpServer { .. }
+pub struct runvil_host::keys::ServiceEndpoint { .. }
+pub struct runvil_host::mcp_registry::InputField { .. }
+pub struct runvil_host::mcp_registry::RegistryClient { /* private fields */ }
+pub struct runvil_host::mcp_registry::RegistryEntry { .. }
+pub struct runvil_host::mcp_registry::SearchPage { .. }
+pub struct runvil_host::plugin::NativePrelude(/* private fields */)
+pub struct runvil_host::plugin::PackDescriptor { .. }
+pub struct runvil_host::plugin::PackRegistry { /* private fields */ }
+pub struct runvil_host::plugin::ReplayCall<'a> { .. }
+pub struct runvil_host::plugin::ToolContext<'a> { /* private fields */ }
+pub struct runvil_host::plugins::Attachment { /* private fields */ }
+pub struct runvil_host::plugins::RunHandle { /* private fields */ }
+pub struct runvil_host::providers::NativeStream { /* private fields */ }
+pub struct runvil_host::providers::SseSplitter { /* private fields */ }
+pub struct runvil_host::vfs::Access { /* private fields */ }
+pub struct runvil_host::vfs::AcquireContext { /* private fields */ }
+pub struct runvil_host::vfs::AllowAll;
+pub struct runvil_host::vfs::ExecId(/* private fields */)
+pub struct runvil_host::vfs::ModeHandle { /* private fields */ }
+pub struct runvil_host::vfs::ModePolicy { /* private fields */ }
+pub struct runvil_host::vfs::OpEvent<'a> { /* private fields */ }
+pub struct runvil_host::vfs::ScopeHandle(/* private fields */)
+pub struct runvil_host::vfs::VfsPath { /* private fields */ }
+pub struct runvil_host::vfs::VfsPathBuf(/* private fields */)
+pub struct runvil_host::vfs::VfsRef { /* private fields */ }
+pub struct runvil_host::vfs::VfsRefBuilder { /* private fields */ }
+pub trait runvil_host::keys::KeyBackend: core::marker::Send + core::marker::Sync
+pub trait runvil_host::plugin::Pack: core::marker::Send + core::marker::Sync
+pub trait runvil_host::plugin::PackFactory: core::marker::Send + core::marker::Sync
+pub trait runvil_host::plugin::ToolFiles: core::marker::Send + core::marker::Sync
+pub trait runvil_host::vfs::Policy: core::marker::Send
+pub trait runvil_host::vfs::Vfs: core::marker::Send
+pub trait runvil_host::vfs::VfsAccess: core::marker::Send

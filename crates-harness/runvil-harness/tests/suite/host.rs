@@ -8,7 +8,6 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-use harness_client::TokioTimer;
 use runvil_harness::harness::{MemoryRecorder, RecordKind};
 use runvil_harness::{Harness, RunSetup};
 use runvil_types::{ModelId, OfflineBroker, StreamDelta};
@@ -68,7 +67,7 @@ fn stuck_harness(source: &str) -> (Harness, Arc<Started>) {
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         broker,
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     );
     (launch(source, setup), started)
 }
@@ -78,7 +77,7 @@ fn streaming_setup(
     broker: Arc<SuiteBroker>,
     window: Sender<(u64, StreamDelta)>,
 ) -> RunSetup {
-    RunSetup::new(recorder, broker, Arc::new(TokioTimer)).streaming(move |round, piece| {
+    RunSetup::new(recorder, broker, Arc::new(tokio::time::sleep)).streaming(move |round, piece| {
         let _ = window.send((round.id.get(), piece));
     })
 }
@@ -96,7 +95,7 @@ async fn tasks_receive_returns_the_message_the_host_sends_byte_for_byte() {
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(OfflineBroker),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     )
     .has_user(true);
     let harness = launch(RECEIVES, setup);
@@ -132,7 +131,7 @@ async fn a_run_canceled_before_it_begins_is_recorded_as_canceled_before_it_start
         RunSetup::new(
             recorder.clone(),
             Arc::new(OfflineBroker),
-            Arc::new(TokioTimer),
+            Arc::new(tokio::time::sleep),
         ),
     );
     harness.control().cancel();

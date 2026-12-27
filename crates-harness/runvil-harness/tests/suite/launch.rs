@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use harness_client::TokioTimer;
 use runvil_harness::harness::MemoryRecorder;
 use runvil_harness::{Harness, RunSetup};
 use runvil_types::{ErrorCode, OfflineBroker};
@@ -24,7 +23,7 @@ fn harness(source: &str) -> Harness {
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(OfflineBroker),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     )
     .args(r#"{"text":"hello"}"#);
     launch(source, setup)

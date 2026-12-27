@@ -62,3 +62,13 @@ pub trait Timer: Send + Sync {
             .map_or(Timestamp::UNIX_EPOCH, Timestamp::from_unix_millis)
     }
 }
+
+impl<Func, Fut> Timer for Func
+where
+    Func: Fn(Duration) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(self(duration))
+    }
+}

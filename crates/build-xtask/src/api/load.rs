@@ -52,7 +52,7 @@ impl Facade {
 /// its containers are the Harness's and the Engine's, and it passes on
 /// the Plugin contract's items too. `HostBuilder::with_plugin` takes the C
 /// contract's entry point, a type of a crate in another repository.
-pub(super) const FACADES: [Facade; 2] = [
+pub(super) const FACADES: [Facade; 3] = [
     Facade {
         package: "runvil-engine",
         dir: crate::facade_shape::FACADE_DIR,
@@ -75,6 +75,18 @@ pub(super) const FACADES: [Facade; 2] = [
             "runvil-plugin",
         ],
         allowed: &["runvil_plugin_sys"],
+    },
+    Facade {
+        package: "runvil-host",
+        dir: crate::facade_shape::FACADE_DIRS[2],
+        containers: &[crate::doc_hidden::HOST_DIR],
+        public: &[
+            "runvil-types",
+            "runvil-vfs",
+            "runvil-prelude",
+            "runvil-plugin",
+        ],
+        allowed: &["runvil_plugin_sys", "url"],
     },
 ];
 

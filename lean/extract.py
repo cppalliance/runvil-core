@@ -115,7 +115,6 @@ SYNC_INPUTS = (
     *WORKSPACE_INPUTS,
     "crates-harness",
     "crates-host",
-    "crates-client",
     "crates-speech",
     "lean",
 )

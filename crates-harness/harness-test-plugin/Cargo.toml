@@ -22,7 +22,6 @@ crate-type = ["cdylib", "rlib"]
 # test run sleeps on, and `serde_json` to read the payloads of a run's
 # records.
 [dev-dependencies]
-harness-client.workspace = true
 host-plugins.workspace = true
 libloading.workspace = true
 runvil-harness.workspace = true

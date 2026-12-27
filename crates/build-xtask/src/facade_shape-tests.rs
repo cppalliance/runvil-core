@@ -98,6 +98,14 @@ fn the_harness_facade_is_held_to_the_same_shape() {
              pub use harness_runner::cancel::{CancelHandle, scope};\n",
         )],
     );
+    let host = root.path().join("crates-host").join("runvil-host");
+    write_facade(
+        &host,
+        Some(
+            "[package]\nname = \"runvil-host\"\n\n[dependencies]\nhost-plugins.workspace = true\n",
+        ),
+        &[("lib.rs", "pub use host_plugins::PluginSet;\n")],
+    );
     let violations = facade_shape_violations(root.path());
     let lib = harness.join("src").join("lib.rs");
     assert_eq!(
@@ -326,7 +334,7 @@ fn every_source_file_under_the_facade_src_is_checked() {
 fn a_missing_facade_crate_root_is_reported_not_skipped() {
     let root = tempfile::TempDir::new().expect("tempdir");
     let violations = facade_shape_violations(root.path());
-    assert_eq!(violations.len(), 2, "{violations:?}");
+    assert_eq!(violations.len(), 3, "{violations:?}");
     for (violation, parts) in violations.iter().zip(FACADE_DIRS) {
         let lib = parts
             .iter()

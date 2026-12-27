@@ -18,9 +18,12 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
+axum.workspace = true
+runvil-host.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
 tokio = { workspace = true, features = [
     "macros",
+    "net",
     "rt",
     "rt-multi-thread",
     "test-util",

@@ -1,5 +1,5 @@
 //! Directory-classified product-boundary fixtures across `crates-engine/`,
-//! `crates-harness/`, `crates-client/`, and `crates/`.
+//! `crates-harness/`, `crates-host/`, and `crates/`.
 
 use std::path::Path;
 
@@ -25,13 +25,13 @@ fn speech_is_independent_in_both_directions() {
         root,
         "crates-speech/runvil-speech",
         "runvil-speech",
-        "[dependencies]\nspeech-engine.workspace = true\nrunvil-client.workspace = true\n\
+        "[dependencies]\nspeech-engine.workspace = true\nhost-client.workspace = true\n\
          [dev-dependencies]\nlegacy = { package = 'gateway-config', version = '1' }",
     );
     write_crate_at(
         root,
-        "crates-client/runvil-client",
-        "runvil-client",
+        "crates-host/host-client",
+        "host-client",
         "[dependencies]\nrunvil-speech.workspace = true",
     );
     write_crate(
@@ -76,7 +76,7 @@ fn outside_crate_may_depend_on_engine_only_through_public_crates() {
 }
 
 #[test]
-fn engine_crate_depending_on_harness_or_client_is_reported() {
+fn engine_crate_depending_on_harness_or_host_is_reported() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate_at(
         root.path(),
@@ -84,25 +84,20 @@ fn engine_crate_depending_on_harness_or_client_is_reported() {
         "runvil-harness",
         "",
     );
-    write_crate_at(
-        root.path(),
-        "crates-client/runvil-client",
-        "runvil-client",
-        "",
-    );
+    write_crate_at(root.path(), "crates-host/runvil-host", "runvil-host", "");
     write_crate_at(
         root.path(),
         "crates-engine/runvil-engine",
         "runvil-engine",
         "[dependencies]\nrunvil-harness = { path = \"../../crates-harness/runvil-harness\" }\n\
-         runvil-client = { path = \"../../crates-client/runvil-client\" }\n",
+         runvil-host = { path = \"../../crates-host/runvil-host\" }\n",
     );
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 2, "{violations:?}");
 }
 
 #[test]
-fn harness_crate_may_depend_on_engine_facade_and_dev_depend_on_harness_client() {
+fn harness_crate_may_depend_on_engine_facade_and_dev_depend_on_runvil_host() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate_at(
         root.path(),
@@ -110,41 +105,31 @@ fn harness_crate_may_depend_on_engine_facade_and_dev_depend_on_harness_client() 
         "runvil-engine",
         "",
     );
-    write_crate_at(
-        root.path(),
-        "crates-client/harness-client",
-        "harness-client",
-        "",
-    );
+    write_crate_at(root.path(), "crates-host/runvil-host", "runvil-host", "");
     write_crate_at(
         root.path(),
         "crates-harness/runvil-harness",
         "runvil-harness",
         "[dependencies]\nrunvil-engine = { path = \"../../crates-engine/runvil-engine\" }\n\
-         [dev-dependencies]\nharness-client = { path = \"../../crates-client/harness-client\" }\n",
+         [dev-dependencies]\nrunvil-host = { path = \"../../crates-host/runvil-host\" }\n",
     );
     let violations = product_boundary_violations(root.path());
     assert!(violations.is_empty(), "{violations:?}");
 }
 
 #[test]
-fn harness_crate_normally_depending_on_client_is_reported() {
+fn harness_crate_normally_depending_on_runvil_host_is_reported() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate_at(
-        root.path(),
-        "crates-client/harness-client",
-        "harness-client",
-        "",
-    );
+    write_crate_at(root.path(), "crates-host/runvil-host", "runvil-host", "");
     write_crate_at(
         root.path(),
         "crates-harness/harness-runner",
         "harness-runner",
-        "[dependencies]\nharness-client = { path = \"../../crates-client/harness-client\" }\n",
+        "[dependencies]\nrunvil-host = { path = \"../../crates-host/runvil-host\" }\n",
     );
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(violations[0].contains("harness-client"), "{violations:?}");
+    assert!(violations[0].contains("runvil-host"), "{violations:?}");
 }
 
 #[test]
@@ -156,10 +141,10 @@ fn outside_crate_reaching_past_runvil_harness_into_harness_is_reported() {
         "harness-runner",
         "",
     );
-    write_crate_at(
+    write_crate(
         root.path(),
-        "crates-client/harness-client",
-        "harness-client",
+        "runvil-journal",
+        "runvil-journal",
         "[dependencies]\nharness-runner = { path = \"../../crates-harness/harness-runner\" }\n",
     );
     let violations = product_boundary_violations(root.path());
@@ -276,8 +261,8 @@ fn family_classification_follows_directory_and_prefix_rules() {
         Family::Host
     );
     assert_eq!(
-        family(Path::new("crates-client/runvil-client"), "runvil-client"),
-        Family::Client
+        family(Path::new("crates-host/runvil-host"), "runvil-host"),
+        Family::Host
     );
     assert_eq!(
         family(Path::new("crates/runvil-types"), "runvil-types"),

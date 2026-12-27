@@ -222,6 +222,7 @@ impl<'a> runvil_harness::plugin::RenderContext<'a>
 impl<'a> runvil_harness::plugin::ToolContext<'a>
 impl<'a> runvil_harness::vfs::OpEvent<'a>
 impl<'de, T> serde_core::de::Deserialize<'de> for runvil_harness::effect::PackToolSets<T> where T: serde_core::de::Deserialize<'de>
+impl<Func, Fut> runvil_harness::harness::Timer for Func where Func: core::ops::function::Fn(core::time::Duration) -> Fut + core::marker::Send + core::marker::Sync, Fut: core::future::future::Future<Output = ()> + core::marker::Send + 'static
 impl<Func> runvil_harness::PromptFinder for Func where Func: core::ops::function::Fn(&str) -> core::result::Result<alloc::string::String, runvil_types::Error> + core::marker::Send + core::marker::Sync
 impl<Func> runvil_harness::plugin::PackFactory for Func where Func: core::ops::function::Fn(&runvil_types::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::Pack>, runvil_types::Error> + core::marker::Send + core::marker::Sync
 impl<T: core::clone::Clone> core::clone::Clone for runvil_harness::effect::PackToolSets<T>

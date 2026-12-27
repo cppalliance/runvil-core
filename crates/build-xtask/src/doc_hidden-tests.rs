@@ -262,7 +262,6 @@ fn files_outside_the_facades_and_containers_are_not_scanned() {
     let mut files = BANNED_DIR_LIBS.to_vec();
     files.extend([
         ("crates/plugin-mcp/src/lib.rs", HIDDEN),
-        ("crates-client/runvil-client/src/lib.rs", HIDDEN),
         ("crates/runvil-types/src/lib.rs", HIDDEN),
         ("crates-engine/target/debug/out.rs", HIDDEN),
         ("crates-engine/runvil-engine/src/notes.md", HIDDEN),

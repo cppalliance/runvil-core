@@ -122,6 +122,9 @@ jobs:
       - name: Harness facade docs
         run: cargo doc -p runvil-harness --no-deps
 
+      - name: Host facade docs
+        run: cargo doc -p runvil-host --no-deps
+
       - name: Engine docs (private items)
         run: cargo doc --locked --no-deps --all-features -p runvil-runtime --document-private-items
 
@@ -270,7 +273,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
       - name: Build the Engine crates at the floor
-        run: cargo build --locked -p runvil-engine -p runvil-runtime -p runvil-lua -p runvil-prompt -p runvil-markdown -p runvil-engine-types -p runvil-types -p runvil-vfs -p runvil-prelude -p runvil-plugin -p runvil-providers
+        run: cargo build --locked -p runvil-engine -p runvil-runtime -p runvil-lua -p runvil-prompt -p runvil-markdown -p runvil-engine-types -p runvil-types -p runvil-vfs -p runvil-prelude -p runvil-plugin -p host-providers
 
   # CheapSeek speaks OpenAI Chat Completions and sets CHEAPSEEK_BASE_URL.
   # The Harness runs the shipped prompt through a keyless DirectClient.
@@ -290,7 +293,7 @@ jobs:
 
       - name: Run hello.md through direct Chat Completions
         run: >-
-          cargo nextest run --locked -p harness-client --test live
+          cargo nextest run --locked -p runvil-harness --test live
           --run-ignored only --no-tests fail
           -E 'test(=a_host_runs_hello_directly_against_cheapseek)'
 

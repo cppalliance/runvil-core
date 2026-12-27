@@ -9,7 +9,6 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use harness_client::TokioTimer;
 use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
 use runvil_harness::{Harness, Host, PluginSet, RunSetup};
 use runvil_plugin_sys::{
@@ -300,7 +299,7 @@ return tostring(native_kit.double(21)) .. ':' .. tostring(native_kit.box(10)) ..
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(OfflineBroker),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     );
     let report = Harness::new(Arc::clone(&host), prompt, setup)
         .run()

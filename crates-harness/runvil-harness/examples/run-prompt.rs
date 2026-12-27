@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use harness_client::TokioTimer;
 use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
 use runvil_harness::{Harness, Host, RunSetup};
 use runvil_types::OfflineBroker;
@@ -40,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(OfflineBroker),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     )
     .args(r#"{"text":"desk"}"#);
 

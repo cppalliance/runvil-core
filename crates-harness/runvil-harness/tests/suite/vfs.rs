@@ -7,7 +7,6 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use harness_client::TokioTimer;
 use runvil_harness::RunSetup;
 use runvil_harness::harness::{MemoryRecorder, RecordKind, RunId};
 use runvil_harness::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
@@ -203,7 +202,7 @@ async fn a_hosts_edit_of_a_file_the_run_read_applies_while_the_run_waits_on_its_
     let setup = RunSetup::new(
         recorder.clone(),
         Arc::new(OfflineBroker),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     )
     .vfs(vfs.clone())
     .has_user(true);
@@ -254,7 +253,7 @@ async fn a_hosts_policy_and_watcher_never_see_a_store_operation() {
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(OfflineBroker),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     )
     .vfs(vfs.clone());
     let report = launch(KEEPS, setup)

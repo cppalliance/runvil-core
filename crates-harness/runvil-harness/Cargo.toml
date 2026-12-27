@@ -19,12 +19,13 @@ runvil-plugin.workspace = true
 runvil-types.workspace = true
 
 # The suite and the `run-prompt` example run a Host on tokio, as a real
-# Host does, and each of their runs sleeps on the stock tokio timer of
-# `harness-client`; the facade's own items name no tokio type.
+# Host does, and sleep via `Arc::new(tokio::time::sleep)`; the facade's
+# own items name no tokio type.
 [dev-dependencies]
-harness-client.workspace = true
+axum.workspace = true
+runvil-host.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 
 [lints]
 workspace = true

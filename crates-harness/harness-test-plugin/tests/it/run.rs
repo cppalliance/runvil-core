@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use harness_client::TokioTimer;
 use libloading::Library;
 use runvil_harness::harness::{
     FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder,
@@ -79,7 +78,12 @@ fn harness_over(host: &Arc<Host>, vfs: VfsRef) -> Harness {
 /// which records at `recorder`.
 fn harness_recorded(host: &Arc<Host>, vfs: VfsRef, recorder: Arc<dyn RunRecorder>) -> Harness {
     let prompt = host.parse(PROMPT).expect("the prompt parses");
-    let setup = RunSetup::new(recorder, Arc::new(OfflineBroker), Arc::new(TokioTimer)).vfs(vfs);
+    let setup = RunSetup::new(
+        recorder,
+        Arc::new(OfflineBroker),
+        Arc::new(tokio::time::sleep),
+    )
+    .vfs(vfs);
     Harness::new(Arc::clone(host), prompt, setup)
 }
 
@@ -192,7 +196,7 @@ async fn two_hosts_share_a_library_and_both_packs_share_each_execution() {
             let setup = RunSetup::new(
                 Arc::new(MemoryRecorder::new()),
                 Arc::new(OfflineBroker),
-                Arc::new(TokioTimer),
+                Arc::new(tokio::time::sleep),
             );
             let run = Harness::new(Arc::clone(&host), Arc::clone(&parsed), setup);
             assert_eq!(run_woken(run).await.result, Ok(id.to_owned()));

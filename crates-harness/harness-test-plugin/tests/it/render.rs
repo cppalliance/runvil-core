@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harness_client::TokioTimer;
 use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
 use runvil_harness::{Harness, Host, RunReport, RunSetup};
 use runvil_types::{
@@ -133,7 +132,7 @@ async fn run_over(
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(broker),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     );
     let report = Harness::new(Arc::clone(&host), parsed, setup)
         .run()
@@ -241,7 +240,7 @@ async fn a_library_tool_call_receives_the_caller_section_entry_and_model() {
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         Arc::new(broker),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     );
     let report = Harness::new(host, parsed, setup)
         .run()

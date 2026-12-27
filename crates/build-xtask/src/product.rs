@@ -11,14 +11,12 @@
 //! - Harness crates (`crates-harness/*`) may depend on `crates-harness/*`,
 //!   `host-plugins`, `runvil-engine`, `runvil-plugin`, `runvil-prelude`,
 //!   `runvil-types`, `runvil-vfs`, and (in `[dev-dependencies]` only)
-//!   `harness-client` or `runvil-host`; outside crates may depend on
+//!   `runvil-host`; outside crates may depend on
 //!   `crates-harness/*` only through `runvil-harness`.
 //! - Host crates (`crates-host/*`) may depend on `crates-host/*`,
 //!   `runvil-plugin`, `runvil-prelude`, `runvil-vfs`, and `runvil-types`, and
 //!   must never depend on Engine or Harness crates; outside crates other than
 //!   Harness (`host-plugins`) may depend on `crates-host/*` only through `runvil-host`.
-//! - Client crates (`crates-client/*`) may depend on `crates-client/*`,
-//!   `runvil-types`, `runvil-vfs`, `runvil-harness`, and `runvil-engine` (in `[dev-dependencies]`).
 //! - Speech crates use their own family and outside libraries. They have
 //!   one entry point, `runvil-speech`, for independent applications.
 //! - `crates/runvil-types` and `crates/runvil-vfs` are shared leaf crates and
@@ -34,12 +32,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The top-level directories holding workspace crates.
-pub(crate) const WORKSPACE_CRATE_DIRS: [&str; 6] = [
+pub(crate) const WORKSPACE_CRATE_DIRS: [&str; 5] = [
     "crates",
     "crates-engine",
     "crates-harness",
     "crates-host",
-    "crates-client",
     "crates-speech",
 ];
 
@@ -54,7 +51,6 @@ enum Family {
     Engine,
     Harness,
     Host,
-    Client,
     Speech,
     Shared,
     Contract,
@@ -74,7 +70,6 @@ fn family(dir: &Path, package: &str) -> Family {
         Some("crates-engine") => Family::Engine,
         Some("crates-harness") => Family::Harness,
         Some("crates-host") => Family::Host,
-        Some("crates-client") => Family::Client,
         Some("crates-speech") => Family::Speech,
         _ if matches!(package, "runvil-types" | "runvil-vfs") => Family::Shared,
         _ if matches!(package, "runvil-prelude" | "runvil-plugin") => Family::Contract,
@@ -167,10 +162,7 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         return Some("speech crates must be independently consumable".to_owned());
     }
     if to == Family::Speech && from != Family::Speech {
-        if matches!(
-            from,
-            Family::Engine | Family::Harness | Family::Host | Family::Client
-        ) {
+        if matches!(from, Family::Engine | Family::Harness | Family::Host) {
             return Some("speech belongs in the application".to_owned());
         }
         if dep.package != "runvil-speech" {
@@ -213,9 +205,6 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
         (Family::Engine, Family::Host) => {
             return Some("Engine crates must not depend on Host crates".to_owned());
         }
-        (Family::Engine, Family::Client) => {
-            return Some("Engine crates must not depend on Client crates".to_owned());
-        }
         (Family::Engine, Family::Contract) if dep.package != "runvil-prelude" => {
             return Some(
                 "Engine crates may depend on runvil-prelude, never runvil-plugin".to_owned(),
@@ -227,16 +216,9 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
                     .to_owned(),
             );
         }
-        (
-            Family::Host,
-            Family::Engine
-            | Family::Harness
-            | Family::Client
-            | Family::Build
-            | Family::Unaffiliated,
-        ) => {
+        (Family::Host, Family::Engine | Family::Harness | Family::Build | Family::Unaffiliated) => {
             return Some(
-                "Host crates must not depend on Engine, Harness, Client, build-*, or unaffiliated crates"
+                "Host crates must not depend on Engine, Harness, build-*, or unaffiliated crates"
                     .to_owned(),
             );
         }
@@ -248,19 +230,11 @@ fn boundary_breach(package: &CrateInfo, dep: &CrateInfo, is_dev: bool) -> Option
                     .to_owned(),
             );
         }
-        (Family::Harness, Family::Client) if !(is_dev && dep.package == "harness-client") => {
-            return Some(
-                "Harness crates may depend on harness-client only in [dev-dependencies]".to_owned(),
-            );
-        }
         (Family::Harness, Family::Build | Family::Unaffiliated) => {
             return Some(
                 "Harness crates may name only crates-harness/*, host-plugins, runvil-engine, runvil-plugin, runvil-prelude, runvil-vfs, and runvil-types"
                     .to_owned(),
             );
-        }
-        (Family::Client, Family::Build) => {
-            return Some("Client crates must not depend on build-* crates".to_owned());
         }
         _ => {}
     }

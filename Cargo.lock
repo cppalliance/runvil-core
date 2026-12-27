@@ -985,20 +985,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-client"
-version = "0.3.0"
-dependencies = [
- "axum",
- "runvil-client",
- "runvil-engine",
- "runvil-harness",
- "runvil-journal",
- "runvil-types",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "harness-runner"
 version = "0.3.0"
 dependencies = [
@@ -1019,7 +1005,6 @@ dependencies = [
 name = "harness-test-plugin"
 version = "0.3.0"
 dependencies = [
- "harness-client",
  "host-plugins",
  "libc",
  "libloading",
@@ -1068,6 +1053,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-client"
+version = "0.3.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "host-keys",
+ "host-providers",
+ "host-resources",
+ "httpdate",
+ "reqwest",
+ "runvil-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "host-keys"
+version = "0.3.0"
+dependencies = [
+ "apple-native-keyring-store",
+ "aws-lc-rs",
+ "flate2",
+ "host-providers",
+ "keyring-core",
+ "rand 0.9.5",
+ "runvil-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "tracing",
+ "url",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
+]
+
+[[package]]
+name = "host-mcp-registry"
+version = "0.3.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "host-plugin-loader"
 version = "0.3.0"
 dependencies = [
@@ -1094,6 +1131,18 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "host-providers"
+version = "0.3.0"
+dependencies = [
+ "percent-encoding",
+ "runvil-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
 ]
 
 [[package]]
@@ -2228,24 +2277,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runvil-client"
-version = "0.3.0"
-dependencies = [
- "axum",
- "bytes",
- "httpdate",
- "reqwest",
- "runvil-keys",
- "runvil-providers",
- "runvil-types",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "runvil-engine"
 version = "0.3.0"
 dependencies = [
@@ -2275,12 +2306,32 @@ dependencies = [
 name = "runvil-harness"
 version = "0.3.0"
 dependencies = [
- "harness-client",
+ "axum",
  "harness-runner",
  "host-plugins",
  "runvil-engine",
+ "runvil-host",
  "runvil-plugin",
  "runvil-types",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "runvil-host"
+version = "0.3.0"
+dependencies = [
+ "host-client",
+ "host-keys",
+ "host-mcp-registry",
+ "host-plugin-loader",
+ "host-plugins",
+ "host-providers",
+ "host-resources",
+ "runvil-plugin",
+ "runvil-plugin-sdk",
+ "runvil-types",
+ "runvil-vfs",
  "serde_json",
  "tokio",
 ]
@@ -2289,7 +2340,9 @@ dependencies = [
 name = "runvil-journal"
 version = "0.3.0"
 dependencies = [
+ "axum",
  "runvil-harness",
+ "runvil-host",
  "runvil-types",
  "rusqlite",
  "serde",
@@ -2297,27 +2350,6 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
-]
-
-[[package]]
-name = "runvil-keys"
-version = "0.3.0"
-dependencies = [
- "apple-native-keyring-store",
- "aws-lc-rs",
- "flate2",
- "keyring-core",
- "rand 0.9.5",
- "runvil-providers",
- "runvil-types",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "tracing",
- "url",
- "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
@@ -2343,18 +2375,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
-]
-
-[[package]]
-name = "runvil-mcp-registry"
-version = "0.3.0"
-dependencies = [
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "url",
 ]
 
 [[package]]
@@ -2402,18 +2422,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
-]
-
-[[package]]
-name = "runvil-providers"
-version = "0.3.0"
-dependencies = [
- "percent-encoding",
- "runvil-types",
- "serde",
- "serde_json",
- "sha2",
- "url",
 ]
 
 [[package]]

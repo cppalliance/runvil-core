@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use harness_client::TokioTimer;
 use runvil_harness::RunSetup;
 use runvil_harness::harness::{MemoryRecorder, RecordKind};
 use runvil_types::ModelId;
@@ -30,8 +29,12 @@ async fn the_harness_records_the_id_and_origin_of_each_round_on_the_selected_mod
     let model_id = ModelId::new("test", MODEL).expect("valid model id");
     let broker = SuiteBroker::echo(model_id.clone(), MODEL);
     let recorder = Arc::new(MemoryRecorder::new());
-    let setup = RunSetup::new(recorder.clone(), broker.clone(), Arc::new(TokioTimer))
-        .selected_model(model_id.clone());
+    let setup = RunSetup::new(
+        recorder.clone(),
+        broker.clone(),
+        Arc::new(tokio::time::sleep),
+    )
+    .selected_model(model_id.clone());
     let report = launch(INFERS_THEN_CHATS, setup)
         .run()
         .await
@@ -75,7 +78,7 @@ async fn a_local_model_id_can_be_selected_from_the_brokers_catalog() {
     let setup = RunSetup::new(
         Arc::new(MemoryRecorder::new()),
         broker.clone(),
-        Arc::new(TokioTimer),
+        Arc::new(tokio::time::sleep),
     )
     .selected_model(local_id.clone());
     let report = launch(INFERS_THEN_CHATS, setup)
