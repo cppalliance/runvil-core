@@ -71,6 +71,20 @@ struct Node {
     wakers: Mutex<Vec<(u64, Waker)>>,
 }
 
+impl Drop for Node {
+    fn drop(&mut self) {
+        // Detach each unique parent before dropping it. Otherwise the last
+        // leaf can recursively drop the entire chain on its caller's stack.
+        let mut next = self.parent.take();
+        while let Some(parent) = next {
+            let Some(mut node) = Arc::into_inner(parent) else {
+                break;
+            };
+            next = node.parent.take();
+        }
+    }
+}
+
 impl Node {
     /// This node and each of its ancestors, nearest first.
     fn chain(&self) -> impl Iterator<Item = &Node> {

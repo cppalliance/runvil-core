@@ -93,6 +93,31 @@ fn cloning_a_child_shares_the_childs_flag_not_the_parents() {
 }
 
 #[test]
+fn releasing_a_deep_branch_stops_at_the_first_shared_parent() {
+    thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let root = CancelHandle::new();
+            let shared = root.child();
+            let sibling = shared.child();
+            let mut leaf = shared.clone();
+            for _ in 0..100_000 {
+                leaf = leaf.child();
+            }
+            let near_leaf = Arc::downgrade(&leaf.inner);
+            drop(leaf);
+            assert!(near_leaf.upgrade().is_none());
+            assert_eq!(Arc::strong_count(&shared.inner), 2);
+            assert!(!sibling.is_canceled());
+            root.cancel();
+            assert!(sibling.is_canceled());
+        })
+        .expect("start a small-stack caller")
+        .join()
+        .expect("deep cleanup stays within the caller's stack");
+}
+
+#[test]
 fn cancel_propagates_down_a_grandchild_chain() {
     let parent = CancelHandle::new();
     let child = parent.child();

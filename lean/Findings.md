@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — Releasing a deep cancellation chain aborted the process
+
+[CancelHandle](../crates-engine/runvil-engine-types/src/cancel.rs) allows arbitrary nesting. A release build on Linux created and polled a 100,000-link chain on a 256 KiB thread stack, then aborted with stack overflow on dropping the leaf. The same program passed after making cleanup iterative.
+
+[Release](Runvil/crates-engine/runvil-engine-types/src/cancel/Release.lean) checks detachment before each unique parent drops, termination, preservation of shared ancestors and a bound of two active node destructors along parent edges. This excludes reentrant callbacks and makes no byte-level stack claim.
+
 ## Fixed — Counter seeding cloned live and frozen tool IDs
 
 [The scheduler](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) cloned every offered ID into temporary vectors and cloned matching adhoc bindings for membership tests. It now streams live references and gathers frozen references before updating counters, so a lookup failure cannot commit a partial selection. [CountSeeds](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/CountSeeds.lean) checks order, filtering, cache behavior and counter preservation.
