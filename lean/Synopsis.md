@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Moves serialized bytes into the handle cache. Tests exact-size pointer reuse, bytes, equality and invalidation after release. |
 | [scope_handle-tests.rs](../crates-engine/runvil-vfs/src/handle/scope_handle-tests.rs) | Closes the scope during a backend acquisition, then verifies the returned child's operations are refused. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Snapshots shared adhoc descriptors and releases the registry before sorting. |
 | [packs.rs](../crates-engine/runvil-lua/src/packs.rs) | Resolves the current adhoc tools using one key buffer and a fresh Lua array. |
@@ -506,6 +507,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [NativeJson.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/NativeJson.lean) | **Composition.** Native JSON publication requires a valid label and successful resolution, conversion, serialization, Lua creation, token issue and table store. Store failure consumes a token without adding a slot. A valid release removes the cache. Shrinking spare capacity can move the payload once. |
+| [extract_native_json.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_native_json.py) | **Adapter.** Checks ownership and borrowing from serialization through Lua string creation to slot storage. Assumes ordinary Serde and Lua behavior, successful cleanup, sequential token issue and no panic or allocator failure. |
 | [LiveIds.lean](Runvil/crates-engine/runvil-lua/src/packs/LiveIds.lean) | **Composition.** The adhoc Pack returns the same objects in canonical id order with one shared descriptor reference per tool and no binding clones. One reusable key of the longest required size suffices for every nonempty read. Assumes normalized single-segment descriptor names and standard sort and registry behavior. |
 | [extract_live_ids.py](Runvil/crates-engine/runvil-lua/src/packs/extract_live_ids.py) | **Adapter.** Checks Charon lock release, descriptor sharing and order, key construction, capacity requests and normalization sites. Excludes Lua allocator and GC costs. |
 | [BlockReturn.lean](Runvil/crates-engine/runvil-lua/src/section/BlockReturn.lean) | **Composition.** After a final resume without a jump, the exact marker advances, explicit nil and empty returns finish, and bad values fail. The first value alone matters and at most one renderer runs. Assumes a faithful observation of VM values, wrapper isolation and callback results. |

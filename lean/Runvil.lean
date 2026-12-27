@@ -272,6 +272,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.schema.StringChecks
 import Runvil.«crates-engine».«runvil-markdown».src.path.Grammar
 import Runvil.«crates-engine».«runvil-lua».src.packs.LiveIds
 import Runvil.«crates-engine».«runvil-vfs».src.handle.scope.ExplicitClose
+import Runvil.«crates-engine».«runvil-lua».src.prelude.native.NativeJson
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -280,6 +281,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``NativeJson.admission, ``NativeJson.published, ``NativeJson.failures,
+      ``NativeJson.lifetime, ``NativeJson.copy_bound,
       ``Vfs.ExplicitClose.closed_acquisition, ``Vfs.ExplicitClose.overlapping_spawn,
       ``Vfs.ExplicitClose.spawn_failure, ``Vfs.ExplicitClose.closed_operations,
       ``Vfs.ExplicitClose.closed_foreign_claim, ``Vfs.ExplicitClose.end_idempotent,

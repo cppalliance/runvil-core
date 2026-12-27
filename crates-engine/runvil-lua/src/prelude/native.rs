@@ -741,6 +741,15 @@ impl<'lua> LuaHost<'lua> {
             Value::UserData(_) => (LuaKind::UserData, None),
             Value::Thread(_) | Value::Error(_) | Value::Other(_) => (LuaKind::Opaque, None),
         };
+        self.push_handle(value, kind, string_bytes)
+    }
+
+    fn push_handle(
+        &mut self,
+        value: Value,
+        kind: LuaKind,
+        string_bytes: Option<Box<[u8]>>,
+    ) -> mlua::Result<LuaValue> {
         let token = issue_token(&NEXT_TOKEN)?;
         let slot_index = self.slots.len() + 1;
         self.arena_table.raw_set(slot_index, value)?;
@@ -907,6 +916,19 @@ impl<'lua> LuaHost<'lua> {
             .create_string(bytes)
             .map_err(|err| self.lua_error(err))?;
         self.push_value(Value::String(s))
+            .map_err(|err| self.lua_error(err))
+    }
+
+    fn new_owned_string(&mut self, bytes: Vec<u8>) -> Result<LuaValue, LuaStatus> {
+        self.check_fatal()?;
+        // Reuse the serialized bytes for the slot. Shed any spare capacity
+        // before Lua allocates its own copy.
+        let bytes = bytes.into_boxed_slice();
+        let s = self
+            .lua
+            .create_string(&bytes)
+            .map_err(|err| self.lua_error(err))?;
+        self.push_handle(Value::String(s), LuaKind::String, Some(bytes))
             .map_err(|err| self.lua_error(err))
     }
 
@@ -1603,10 +1625,11 @@ impl<'lua> LuaHost<'lua> {
         }
         let val = self.resolve_value(value)?;
         let json = to_json(self.lua, who, false, &val).map_err(|err| self.lua_error(err))?;
-        let text = serde_json::to_string(&json)
+        let bytes = serde_json::to_vec(&json)
             // lint-allow(flattened-error): author_refusal structures the serialization failure for Lua pcall
             .map_err(|err| self.lua_error(author_refusal(format!("{who}: {err}"))))?;
-        self.new_string(text.as_bytes())
+        drop(json);
+        self.new_owned_string(bytes)
     }
 }
 
@@ -1924,6 +1947,28 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn native_json_reuses_the_output_buffer_until_release() {
+        let vm = TestVm::new().build();
+        let mut cx = LuaHost::new(vm.lua(), false).unwrap();
+        let text = "x\0\nβ\"";
+        let input = cx.new_string(text.as_bytes()).unwrap();
+        let base = cx.mark().unwrap();
+        let bytes = serde_json::to_string(text).unwrap().into_bytes();
+        let exact = bytes.clone().into_boxed_slice().into_vec();
+        assert_eq!(exact.len(), exact.capacity());
+        let ptr = exact.as_ptr();
+        let owned = cx.new_owned_string(exact).unwrap();
+        assert_eq!(cx.string_bytes(owned).unwrap().as_ptr(), ptr);
+        let encoded = cx.to_json("test", input).unwrap();
+        assert_eq!(cx.string_bytes(encoded).unwrap(), bytes);
+        assert!(cx.raw_equal(owned, encoded).unwrap());
+        assert_eq!(cx.release_to(base), LuaStatus::Ok);
+        assert_eq!(cx.string_bytes(owned), Err(LuaStatus::ErrMisuse));
+        assert_eq!(cx.string_bytes(encoded), Err(LuaStatus::ErrMisuse));
+        assert_eq!(cx.string_bytes(input).unwrap(), text.as_bytes());
     }
 
     #[test]
