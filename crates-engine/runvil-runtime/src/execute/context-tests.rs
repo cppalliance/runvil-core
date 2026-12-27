@@ -169,8 +169,12 @@ fn vm_setup_hands_the_vm_the_chains_args() {
 
 #[test]
 fn a_string_passed_as_a_chains_args_is_their_one_text_field() {
-    let ctx = test_state(&test_prompt()).with_args(json!("chain text"));
+    let text = "chain text".to_owned();
+    let original = text.as_ptr();
+    let ctx = test_state(&test_prompt()).with_args(serde_json::Value::String(text));
     assert_eq!(**ctx.args(), json!({ "text": "chain text" }));
+    let stored = ctx.args()["text"].as_str().expect("the text field");
+    assert_eq!(stored.as_ptr(), original, "move the caller's text buffer");
 }
 
 #[test]

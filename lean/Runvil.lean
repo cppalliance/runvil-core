@@ -340,6 +340,7 @@ import Runvil.«crates-engine».«runvil-lua».src.proxy.KeyText
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.WaitForChain
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.Leaf
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.GrowingArena
+import Runvil.«crates-engine».«runvil-runtime».src.execute.context.ChainArgs
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -348,6 +349,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``ChainArgs.text, ``ChainArgs.unchanged, ``ChainArgs.once,
       ``GrowingArena.snapshot, ``GrowingArena.closed_after_growth, ``GrowingArena.room,
       ``GrowingArena.unique, ``GrowingArena.poll_keys, ``GrowingArena.copy_budget,
       ``Suspended.Round.stream_bound, ``Suspended.Round.selected_iff,

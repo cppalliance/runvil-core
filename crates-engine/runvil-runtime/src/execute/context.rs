@@ -529,18 +529,12 @@ impl ChainState {
     /// checks these arguments against it.
     #[must_use]
     pub(super) fn with_args(&self, args: serde_json::Value) -> Self {
-        let args = match args {
-            serde_json::Value::String(text) => {
-                serde_json::json!({ runvil_prompt::detail::TEXT_FIELD: text })
-            }
-            object => object,
-        };
         Self {
             shared: Arc::clone(&self.shared),
             prompt: Arc::clone(&self.prompt),
             store: self.store.as_ref().map(Arc::clone),
             reporting: self.reporting.clone(),
-            args: Arc::new(args),
+            args: Arc::new(chain_args(args)),
         }
     }
 
@@ -584,6 +578,19 @@ impl ChainState {
             args: Arc::clone(&self.args),
         }
     }
+}
+
+/// A string argument becomes the single text field without copying its buffer.
+pub(super) fn chain_args(args: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::String(text) = args else {
+        return args;
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        runvil_prompt::detail::TEXT_FIELD.to_owned(),
+        serde_json::Value::String(text),
+    );
+    serde_json::Value::Object(fields)
 }
 
 /// One shared empty JSON object installed in place of an ended chain's

@@ -160,7 +160,6 @@ def trace(graph, mode, shape, fail=None):
     method = "dispatch_" + mode
     line = ("child", "lineage", "next_child")
     listed = ("prompts", ("frontmatter", ("prompt", "ctx")))
-    inserted = []
 
     def rejects(stage):
         steps.append(stage)
@@ -207,12 +206,12 @@ def trace(graph, mode, shape, fail=None):
                 return test("lineage", "incremented")
             check(op, ("with_prompt", "ctx", "name", "accepted", line))
             return test("context", "executed")
-        if n == "insert":
-            check(a, (("new",), ("into", "TEXT_FIELD"), ("unwrap", ("to_value", "text"))))
-            inserted.append("text")
+        if n == "chain_args":
+            check(a, (args[1],))
+            return ("chain_args", args[1])
         if n == "accept_args_value":
-            check(a, ("prompt", args[1] if shape == "json" else ("Object", ("new",))))
-            check(inserted, ["text"] if shape == "text" else [])
+            given = ("Object", ("new",)) if shape == "absent" else ("chain_args", args[1])
+            check(a, ("prompt", given))
             return test("arguments", "accepted")
         if n in ("access", "current_model"):
             check(a, ("parent",))
@@ -246,7 +245,7 @@ def trace(graph, mode, shape, fail=None):
             steps.append("answer")
             return "inlineResult"
         elif n not in {"add", "with_args", "prompt", "frontmatter", "prompts", "iter",
-                       "prompt_named", "file", "new", "into", "to_value", "unwrap", "insert",
+                       "prompt_named", "file", "new",
                        "checked_add", "child", "with_prompt", "default_binding", "top",
                        "empty_args", "name", "to_owned", "default", "len"}:
             raise ValueError(f"unknown child operation {n}")

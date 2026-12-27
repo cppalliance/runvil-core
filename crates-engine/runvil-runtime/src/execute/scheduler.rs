@@ -30,7 +30,7 @@ use runvil_prompt::{Block, Prompt, Section};
 use runvil_types::{Error, ErrorCode, make_failure_error, place};
 use runvil_vfs::{ExecId, Origin, ScopeHandle, VfsError, VfsOp, VfsOutcome};
 
-use crate::execute::context::{ChainState, empty_args};
+use crate::execute::context::{ChainState, chain_args, empty_args};
 use crate::execute::run::{Effect, EffectAnswer, EffectId, Step, VfsAsker};
 use crate::execute::section_context::TaskSeed;
 use crate::section_path::{SectionIndex, SectionPos};
@@ -872,10 +872,7 @@ impl Scheduler {
                 .ok_or_else(|| error::make_prompt_not_held_error(name, caller.file()))?;
             let given = match args {
                 None => serde_json::json!({}),
-                Some(serde_json::Value::String(text)) => {
-                    serde_json::json!({ runvil_prompt::detail::TEXT_FIELD: text })
-                }
-                Some(object) => object,
+                Some(args) => chain_args(args),
             };
             let accepted = runvil_prompt::detail::accept_args_value(executed, given)?;
             let access = Arc::clone(chain.access()?);

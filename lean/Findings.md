@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — child string arguments were copied into a one-field object
+
+[Call and spawn](../crates-engine/runvil-runtime/src/execute/context.rs) and [execute](../crates-engine/runvil-runtime/src/execute/scheduler.rs) serialized an owned string again to build its text field. The Rust regression saw a different buffer before the change and the same buffer afterward. [ChainArgs](Runvil/crates-engine/runvil-runtime/src/execute/context/ChainArgs.lean) checks transfer through the shared converter. Only the four-byte field name needs an explicit string copy.
+
 ## Fixed — inbox routing rescanned every effect for each matching chain
 
 [The old lookup](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) restarted the effect iterator for every matching chain. The [counted probe](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/round_visits.py) saw 524,288 visits on a miss with 512 matching chains and 1,024 outstanding entries. One traversal now visits 1,024. Finding the lowest eligible index can take more work on early hits. [Round](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Round.lean) checks chain priority and visit bounds under valid indexing.
