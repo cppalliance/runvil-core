@@ -150,6 +150,10 @@ theorem put {a b : TaskArena} {c : Chain}
   · intro j old
     exact other j (fun eq => old (eq.symm ▸ free))
 
+def timerLedger (cs : Ledger) (c : Chain) : Except TimerRegistration.Failure TaskId → Ledger
+  | .error (.child _) => cs
+  | _ => advance cs c
+
 /-- The extracted result determines whether a reservation was consumed.
     A rejected issue burns a key. Counter exhaustion leaves even the
     reservation ledger alone. No timer path changes an older task. -/
@@ -158,9 +162,7 @@ theorem timer (slots : Slots n s.chains cs es) (recorded : Recorded s.tasks cs)
     {duration : Nat} {result out log}
     (run : s.prepare_timer id duration [] = some ((result, out), log)) :
     let c := s.chains id
-    let next := match result with
-      | .error (.child _) => cs
-      | _ => advance cs c
+    let next := timerLedger cs c result
     Slots n out.chains next es ∧ Recorded out.tasks next ∧
       (∀ j, s.tasks.entries j ≠ none → out.tasks.entries j = s.tasks.entries j) ∧
       match result with

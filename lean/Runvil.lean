@@ -353,6 +353,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.R
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.FreshPaths
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.TimerRegistration
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Registration
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Spawn
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -361,6 +362,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Registration.Spawn.full, ``Registration.Spawn.push, ``Registration.Spawn.timer_step,
+      ``Registration.Spawn.installed_worker, ``Registration.Spawn.capacity,
+      ``Registration.Spawn.success, ``Registration.Spawn.start,
       ``Registration.path_fits, ``Registration.reserve, ``Registration.root,
       ``Registration.extend, ``Registration.put, ``Registration.timer,
       ``TimerRegistration.insert, ``TimerRegistration.worker,
