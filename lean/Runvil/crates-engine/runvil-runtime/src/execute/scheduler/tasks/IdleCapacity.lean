@@ -73,7 +73,7 @@ theorem dispatch_empty (h : DispatchReply.Hooks E) (s after : DispatchReply.Stat
     (i : ChainIndex) (text : String) (e current : Entry E)
     (other : h.taskOf i ≠ h.main)
     (found : s.tasks.entries (h.taskOf i) = some e) (state : e.state = .Running)
-    (woke : notify h (posted h s (h.taskOf i) text e) e.owner (h.taskOf i) =
+    (woke : notify h (posted h s (h.taskOf i) text e) e.owner i =
       .ok (.ok (), after))
     (empty : after.inboxes.pending (h.taskOf i) = [])
     (held : after.tasks.entries (h.taskOf i) = some current) (live : current.state = .Running)

@@ -209,19 +209,20 @@ impl Scheduler {
                 )),
             );
         }
-        let task = self.chains[id].task.clone();
-        let Some(owner) = self.tasks.reply(&task, text, self.scope.as_ref()) else {
+        let task = &self.chains[id].task;
+        let Some(owner) = self.tasks.reply(task, text, self.scope.as_ref()) else {
             return Err(error::make_internal_error(
                 "a replying chain's task is running",
             ));
         };
-        self.wake_waiter(owner, &task)?;
-        if let Some(text) = self.inboxes.pop(&task) {
+        self.wake_waiter(owner, id)?;
+        let task = &self.chains[id].task;
+        if let Some(text) = self.inboxes.pop(task) {
             return self.answer_inline(id, Ok(Answer::Reply(text)));
         }
-        self.tasks.idle(&task);
+        self.tasks.idle(task);
         self.park_on_inbox(id);
-        self.close_past_idle_cap(&task);
+        self.close_past_idle_cap(id);
         Ok(())
     }
 

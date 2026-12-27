@@ -15,9 +15,9 @@ OPAQUE = [
     f"{S}::_::answer_inline", f"{S}::chain::Entered", f"{S}::chain::Walk",
     "runvil_runtime::execute::run::IssuedEffect", "runvil_runtime::error::make_internal_error",
     "runvil_runtime::error::make_lua_runtime_error", "runvil_vfs::handle::scope::ScopeHandle",
-    f"{S}::chain::_::index_mut", f"{S}::tasks::_::deliver", f"{S}::admission::_::wake_from_wait",
+    f"{S}::chain::_::end_wait_for_chain", f"{S}::tasks::_::deliver", f"{S}::admission::_::wake_from_wait",
 ]
-ARGS = f"--start-from {S}::Scheduler::dispatch_reply " + " ".join("--opaque " + p for p in OPAQUE)
+ARGS = f"--start-from {S}::Scheduler::dispatch_reply --start-from {S}::chain::Chain::end_wait_for " + " ".join("--opaque " + p for p in OPAQUE)
 
 
 def specialize(folder: Path) -> str:
@@ -26,7 +26,7 @@ def specialize(folder: Path) -> str:
     _, body = text.split("namespace runvil_runtime")
     body, _ = body.split("end runvil_runtime")
     for source, target in {
-        "chain.ChainArena.Insts.CoreOpsIndexIndexMutChainIndexChain.index_mut": "indexMut",
+        "chain.ChainArena.end_wait_for_chain": "endWaitForChain h",
         "chain.ChainArena.Insts.CoreOpsIndexIndexChainIndexChain.index": "lookup h",
         "chain.Chain.end_wait_for": "endWait",
         "chain.ChainIndex": "UInt32",
@@ -50,7 +50,7 @@ def specialize(folder: Path) -> str:
         "tasks.TaskArena.idle": "Idle.idle",
         "inbox.Inboxes.pop": "Inbox.Inboxes.pop",
         "inbox.Scheduler.park_on_inbox": "h.park",
-        "tasks.Scheduler.close_past_idle_cap": "h.cap",
+        "tasks.Scheduler.close_past_idle_cap": "capChain h",
         "Scheduler.answer_inline": "Routing.inlineAnswer h.route.internal",
         "Scheduler": "State E",
         "runvil_lua.protocol.answer.Answer.JoinAny": "joined",
@@ -76,4 +76,28 @@ def specialize(folder: Path) -> str:
         body, n = re.subn(r"\s+".join(map(re.escape, source.split())), target, body)
         if not n:
             raise ValueError(f"review reply dispatch at {source}")
-    return body.strip() + "\n"
+    # Attach the copied length to the result, then erase it at the dispatch boundary.
+    prefix, notify = body.split("def notify (h : Hooks E)")
+    notify, dispatch = notify.split("def dispatch (h : Hooks E)")
+    for source, target in [
+        ("State E)\n  := do", "State E) × Nat)\n  := do"),
+        ("Idle.M ((Except", "Idle.M (((Except"),
+        ("Routing.resume h.route", "charge ti (Routing.resume h.route"),
+        ("delivery))", "delivery)))"),
+        ("else ok (Except.ok (), { self with chains := ca })",
+         "else ok ((Except.ok (), { self with chains := ca }), 0)"),
+    ]:
+        if notify.count(source) != 1:
+            raise ValueError("review notification metering at " + source)
+        notify = notify.replace(source, target)
+    bridge = """private def endWaitForChain (h : Hooks E) (a : Routing.Arena (Payload E) E)
+    (owner child : UInt32) :=
+  WaitForChain.check a owner child (fun _ => true) Routing.Arena.states h.taskOf
+    Routing.Arena.put endWait
+
+def metered (h : Hooks E)"""
+    erase = """def notify (h : Hooks E) (s : State E) (owner child : UInt32) :=
+  Prod.fst <$> metered h s owner child
+
+def dispatch (h : Hooks E)"""
+    return prefix.strip() + "\n\n" + bridge + notify + erase + dispatch.rstrip("\n") + "\n"

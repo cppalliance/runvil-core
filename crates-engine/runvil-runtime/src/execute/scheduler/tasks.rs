@@ -683,12 +683,12 @@ impl Scheduler {
         TaskDelivery { task, outcome }
     }
 
-    /// Wakes `task`'s owner if it is parked on a set containing `task`.
-    pub(super) fn wake_waiter(&mut self, owner: ChainIndex, task: &TaskId) -> Result<()> {
-        if !self.chains[owner].end_wait_for(task) {
+    /// A reply or completion needs an owned ID only when it answers a wait.
+    pub(super) fn wake_waiter(&mut self, owner: ChainIndex, child: ChainIndex) -> Result<()> {
+        if !self.chains.end_wait_for_chain(owner, child) {
             return Ok(());
         }
-        let delivery = self.deliver(task.clone());
+        let delivery = self.deliver(self.chains[child].task.clone());
         self.wake_from_wait(owner, Ok(Answer::JoinAny(delivery)))
     }
 
@@ -882,16 +882,12 @@ impl Scheduler {
             self.inboxes.discard(&chain.task);
             owner
         };
-        if !self.chains.end_wait_for_chain(owner, id) {
-            return Ok(());
-        }
-        let task = self.chains[id].task.clone();
-        let delivery = self.deliver(task);
-        self.wake_from_wait(owner, Ok(Answer::JoinAny(delivery)))
+        self.wake_waiter(owner, id)
     }
 
     /// Holds the run to its idle cap once `replied` went idle.
-    pub(super) fn close_past_idle_cap(&mut self, replied: &TaskId) {
+    pub(super) fn close_past_idle_cap(&mut self, id: ChainIndex) {
+        let replied = &self.chains[id].task;
         let cap = self.ctx.limits().max_idle_tasks;
         let Some(task) = self.tasks.idle_longest_past(cap, replied, |owner| {
             Cow::Borrowed(&self.chains[owner].task)

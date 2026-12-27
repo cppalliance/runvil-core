@@ -1,3 +1,4 @@
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.WaitForChain
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Reply
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Routing
 
@@ -31,9 +32,11 @@ private structure Identity where
 
 private def lookup (h : Hooks E) (_ : Routing.Arena (Payload E) E) (i : UInt32) :
     Idle.M Identity := ok ⟨h.taskOf i⟩
-private def indexMut (a : Routing.Arena (Payload E) E) (i : UInt32) :
-    Idle.M (Chain (Payload E) E × (Chain (Payload E) E → Routing.Arena (Payload E) E)) :=
-  ok (a.states i, a.put i)
+private def capChain (h : Hooks E) (s : State E) (i : UInt32) := h.cap s (h.taskOf i)
+
+private def charge {α : Type} (t : TaskId) (result : Idle.M α) : Idle.M (α × Nat) :=
+  result.map fun a => (a, t.length)
+
 private def containsTask (ts : List TaskId) (t : TaskId) : Idle.M Bool := ok (decide (t ∈ ts))
 private def clearWait (_ : Payload E) : Idle.M (Payload E) := ok ⟨[], none⟩
 private def equalTask (x y : TaskId) : Idle.M Bool := ok (decide (x = y))
@@ -82,29 +85,36 @@ def endWait
       else ok (false, self)
     | Parked.Inbox _ => ok (false, self)
 
-def notify (h : Hooks E)
+private def endWaitForChain (h : Hooks E) (a : Routing.Arena (Payload E) E)
+    (owner child : UInt32) :=
+  WaitForChain.check a owner child (fun _ => true) Routing.Arena.states h.taskOf
+    Routing.Arena.put endWait
+
+def metered (h : Hooks E)
   (self : State E)
   (owner : UInt32)
-  (task : TaskId) :
-  Idle.M ((Except E Unit) ×
-    State E)
+  (child : UInt32) :
+  Idle.M (((Except E Unit) ×
+    State E) × Nat)
   := do
-  let (c, index_mut_back) ←
-    indexMut
-      self.chains owner
-  let (b, c1) ← endWait c task
+  let (b, ca) ←
+    endWaitForChain h self.chains owner
+      child
   if b
   then
-    let ca := index_mut_back c1
-    let ti ← ok task
+    let c ←
+      lookup h
+        ca child
+    let ti ← ok c.task
     let (delivery, self1) ←
       deliver h { self with chains := ca } ti
-    Routing.resume h.route self1 owner
+    charge ti (Routing.resume h.route self1 owner
       (Except.ok (joined
-      delivery))
-  else
-    let ca := index_mut_back c1
-    ok (Except.ok (), { self with chains := ca })
+      delivery)))
+  else ok ((Except.ok (), { self with chains := ca }), 0)
+
+def notify (h : Hooks E) (s : State E) (owner child : UInt32) :=
+  Prod.fst <$> metered h s owner child
 
 def dispatch (h : Hooks E)
   (self : State E)
@@ -126,11 +136,9 @@ def dispatch (h : Hooks E)
     Routing.inlineAnswer h.route.internal self id (Except.error
       e)
   else
-    let task ←
-      ok c.task
     let o ← ok h.scope
     let (o1, ta) ←
-      Reply.reply self.tasks task text o
+      Reply.reply self.tasks c.task text o
     match o1 with
     | none =>
       let e ←
@@ -140,19 +148,24 @@ def dispatch (h : Hooks E)
     | some owner =>
       let (r, self1) ←
         notify h { self with tasks := ta }
-          owner task
+          owner id
       let cf ← ok r
       match cf with
       | Except.ok _ =>
-        let (o2, i) ← Inbox.Inboxes.pop self1.inboxes task
+        let c1 ←
+          lookup h
+            self1.chains id
+        let (o2, i) ←
+          Inbox.Inboxes.pop self1.inboxes c1.task
         match o2 with
         | none =>
-          let ta1 ← Idle.idle self1.tasks task
+          let ta1 ←
+            Idle.idle self1.tasks c1.task
           let self2 ←
             h.park
               { self1 with tasks := ta1, inboxes := i } id
           let self3 ←
-            h.cap self2 task
+            capChain h self2 id
           ok (Except.ok (), self3)
         | some text1 =>
           Routing.inlineAnswer h.route.internal { self1 with inboxes := i }
@@ -174,12 +187,12 @@ def Waits (c : Chain (Payload E) E) (task : TaskId) : Prop :=
 
 /-- If the owner is not waiting on this task, no consumption takes place.
     The replacement remains available for the next wait. -/
-theorem no_wait (absent : ¬ Waits (s.chains.states e.owner) t) :
-    let p := posted h s t text e
-    notify h p e.owner t = ok (ok (), p) := by
+theorem no_wait_cost (absent : ¬ Waits (s.chains.states e.owner) (h.taskOf i)) :
+    let p := posted h s (h.taskOf i) text e
+    metered h p e.owner i = ok ((ok (), p), 0) := by
   let c := s.chains.states e.owner
-  have stop : endWait c t = ok (false, c) := by
-    change ¬ Waits c t at absent
+  have stop : endWait c (h.taskOf i) = ok (false, c) := by
+    change ¬ Waits c (h.taskOf i) at absent
     cases park : c.parked with
     | none => simp [endWait, park]
     | some p =>
@@ -191,8 +204,18 @@ theorem no_wait (absent : ¬ Waits (s.chains.states e.owner) t) :
       funext j
       by_cases hit : j = e.owner <;> simp [Suspended.write, c, hit]
     simp [Routing.Arena.put, eq]
-  change endWait (s.chains.states e.owner) t = ok (false, c) at stop
-  simp only [posted, notify, indexMut, bind, Except.bind, stop, same]
+  change endWait (s.chains.states e.owner) (h.taskOf i) = ok (false, c) at stop
+  by_cases eq : e.owner = i
+  · simp [posted, metered, endWaitForChain, WaitForChain.check, eq, bind, Except.bind, pure, Except.pure]
+  simp [posted, metered, endWaitForChain, WaitForChain.check, eq, bind, Except.bind,
+    pure, Except.pure, stop, same]
+
+theorem no_wait (absent : ¬ Waits (s.chains.states e.owner) (h.taskOf i)) :
+    let p := posted h s (h.taskOf i) text e
+    notify h p e.owner i = ok (ok (), p) := by
+  unfold notify
+  dsimp only
+  rw [no_wait_cost h s i text e absent]
   rfl
 
 def taken : State E :=
@@ -205,32 +228,44 @@ def taken : State E :=
 
 /-- An outstanding wait for this task is cleared, its latest reply and
     snapshot consumed, and the exact new text passed to owner admission. -/
-theorem owner_waits (state : e.state = .Running) (joins : Join.JoinsReturn h.join)
-    (waiting : Waits (s.chains.states e.owner) t) :
-    notify h (posted h s t text e) e.owner t =
-      Routing.resume h.route (taken h s t text e) e.owner (ok (joined ⟨t, ok text⟩)) := by
+theorem owner_waits_cost (distinct : e.owner ≠ i) (state : e.state = .Running) (joins : Join.JoinsReturn h.join)
+    (waiting : Waits (s.chains.states e.owner) (h.taskOf i)) :
+    metered h (posted h s (h.taskOf i) text e) e.owner i =
+      (Routing.resume h.route (taken h s (h.taskOf i) text e) e.owner
+        (ok (joined ⟨h.taskOf i, ok text⟩))).map (fun out => (out, (h.taskOf i).length)) := by
   obtain ⟨set, parked, mem⟩ := waiting
-  let p := posted h s t text e
+  let p := posted h s (h.taskOf i) text e
   let c := s.chains.states e.owner
   let clear := { c with parked := some (.Tasks ⟨[], none⟩) }
   let before := { p with chains := s.chains.put e.owner clear }
-  have stop : endWait c t = ok (true, clear) := by
+  have stop : endWait c (h.taskOf i) = ok (true, clear) := by
     simp [endWait, c, parked, containsTask, mem, bind, Except.bind, clearWait, clear]
-  have found : (asJoin before).tasks.entries t = some (Reply.published e text h.scope) := by
+  have found : (asJoin before).tasks.entries (h.taskOf i) = some (Reply.published e text h.scope) := by
     simp [asJoin, before, p, posted, Arena.put, Delivery.write]
-  have joinedNow := Join.deliver_waiting h.join (asJoin before) t _ (ok text) found
+  have joinedNow := Join.deliver_waiting h.join (asJoin before) (h.taskOf i) _ (ok text) found
     (by simp [Reply.published, state]) rfl joins
-  have sent : deliver h before t = ok (⟨t, ok text⟩, taken h s t text e) := by
+  have sent : deliver h before (h.taskOf i) = ok (⟨h.taskOf i, ok text⟩, taken h s (h.taskOf i) text e) := by
     unfold deliver
     rw [joinedNow]
     rfl
-  change notify h p e.owner t = _
-  have stop' : endWait (p.chains.states e.owner) t = _ := stop
-  simp only [notify, indexMut, bind, Except.bind, stop', ↓reduceIte]
-  change (do let (d, next) ← deliver h before t
-             Routing.resume h.route next e.owner (ok (joined d))) = _
+  change metered h p e.owner i = _
+  have stop' : endWait (p.chains.states e.owner) (h.taskOf i) = _ := stop
+  simp [metered, endWaitForChain, WaitForChain.check, distinct, bind, Except.bind, pure,
+    Except.pure, stop', lookup]
+  change (do let (d, next) ← deliver h before (h.taskOf i)
+             charge (h.taskOf i) (Routing.resume h.route next e.owner (ok (joined d)))) = _
   rw [sent]
   rfl
+
+theorem owner_waits (distinct : e.owner ≠ i) (state : e.state = .Running) (joins : Join.JoinsReturn h.join)
+    (waiting : Waits (s.chains.states e.owner) (h.taskOf i)) :
+    notify h (posted h s (h.taskOf i) text e) e.owner i =
+      Routing.resume h.route (taken h s (h.taskOf i) text e) e.owner
+        (ok (joined ⟨h.taskOf i, ok text⟩)) := by
+  unfold notify
+  rw [owner_waits_cost h s i text e distinct state joins waiting]
+  cases Routing.resume h.route (taken h s (h.taskOf i) text e) e.owner
+    (ok (joined ⟨h.taskOf i, ok text⟩)) <;> rfl
 
 /-- The main task goes straight to the Lua error handoff. -/
 theorem main_refused (main : h.taskOf i = h.main) :
@@ -253,7 +288,7 @@ include other found state
     On failure the owner's returned state is preserved verbatim, before
     any pop, idle, parking, or cap action by this dispatcher. -/
 theorem notify_failed (reason : E) (next : State E)
-    (failed : notify h (posted h s (h.taskOf i) text e) e.owner (h.taskOf i) =
+    (failed : notify h (posted h s (h.taskOf i) text e) e.owner i =
       ok (error reason, next)) :
     dispatch h s i text = ok (error reason, next) := by
   unfold posted at failed
@@ -264,7 +299,7 @@ theorem notify_failed (reason : E) (next : State E)
     replying chain, FIFO. Only an empty inbox takes the idle, park, cap
     path. Both continuations receive the notifying call's resulting state. -/
 theorem notify_succeeded (next : State E)
-    (woke : notify h (posted h s (h.taskOf i) text e) e.owner (h.taskOf i) =
+    (woke : notify h (posted h s (h.taskOf i) text e) e.owner i =
       ok (ok (), next)) :
     let task := h.taskOf i
     let pending := next.inboxes.pending task
@@ -303,7 +338,7 @@ theorem unclaimed_idle (absent : ¬ Waits (s.chains.states e.owner) (h.taskOf i)
   have held : p.tasks.entries task = some value := by
     simp [p, value, posted, Arena.put, Delivery.write]
   obtain ⟨boxes, update, sent⟩ := notify_succeeded h s i text e other found state p
-    (no_wait h s task text e absent)
+    (no_wait h s i text e absent)
   have noneLeft : p.inboxes.pending (h.taskOf i) = [] := empty
   rw [noneLeft] at update sent
   refine ⟨boxes, update, ?_⟩

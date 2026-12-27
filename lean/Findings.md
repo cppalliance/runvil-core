@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — replies copied the task path before checking for a waiter
+
+[Reply dispatch](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) cloned the entire ID even on rejection or an unclaimed reply. Delivery cloned it again. The [probe](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/reply_copies.py) caught 64 copied words with no waiter. All 32 cases now pass. [DispatchReply](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/DispatchReply.lean) proves zero words for a missed wait and one path for delivery under the stated slot and clock assumptions.
+
 ## Fixed — formatting the winning key created an extra full string
 
 [The key formatter](../crates-engine/runvil-lua/src/proxy.rs) copied a Lua string before inserting it into errors. It now writes valid runs directly, with one replacement per invalid chunk. The address regression failed before the change. A Rust allocation probe on the plain-table offer path with a 1 MiB winning key measured 2,097,417 → 1,048,841 requested bytes. [KeyText](Runvil/crates-engine/runvil-lua/src/proxy/KeyText.lean) bounds logical writes. Debug quoting and lookups requiring a string may still allocate.

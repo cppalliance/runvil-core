@@ -18,7 +18,7 @@ GET = """alloc.collections.btree.map.BTreeMap.get_mut (core.borrow.Borrow.Blanke
 
 def check_cap(source: str):
     for name, expected in {
-        "close_past_idle_cap": "189191ac2eb9560400ad576eb0cbacf939096f342eda4fc076ea78077f33da3b",
+        "close_past_idle_cap": "3da8a6d8b4a381487f7842e55d2012aed74cdc7bd98544b80bc6228a32556eca",
     }.items():
         body, = re.findall(rf"^    pub\(super\) fn {name}\b.*?^    }}", source, flags=re.M | re.S)
         if hashlib.sha256(" ".join(body.split()).encode()).hexdigest() != expected:
