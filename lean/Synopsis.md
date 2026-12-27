@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [data-tests.rs](../crates-engine/runvil-lua/src/data-tests.rs) | Exercises visible and hidden nested views under a constrained heap. Checks pass counts, serialized data and refusal when hidden values exceed the walk budget. |
 | [__impl_fanout.lua](../crates-engine/runvil-lua/src/__impl_fanout.lua) | Waits in spawn order and removes one completed arm in place, retaining tie order for the next wait and cleanup. |
 | [__impl_tasks.lua](../crates-engine/runvil-lua/src/__impl_tasks.lua) | Keeps the first spelling for Engine validation and matches all result slots by canonical task ID. |
 | [waits.rs](../crates-engine/runvil-runtime/src/execute/tests/waits.rs) | Checks padded aliases with and without a timer, distinct result records, and original text in overflow diagnostics. |
@@ -192,7 +193,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [ids.rs](../crates/runvil-types/src/tool/definition/ids.rs) | Validates Pack names, parses Tool IDs and exposes owned Pack IDs and borrowed membership. |
 | [registry.rs](../crates-engine/runvil-plugin/src/registry.rs) | Registers Packs and reserves their IDs even if setup fails. The proof covers insertion and conflict handling. |
 | [walk_budget.rs](../crates-engine/runvil-lua/src/walk_budget.rs) | Limits node count and bytes during conversion of Lua values. The proof covers the supplied charges. |
-| [data.rs](../crates-engine/runvil-lua/src/data.rs) | Charges records and text. The proof assumes the recorded size and excludes the rest of the Lua traversal. |
+| [data.rs](../crates-engine/runvil-lua/src/data.rs) | Charges records and text, including ignored list fields. Only views read by conversion trigger a copy pass. |
 | [compactors.rs](../crates-engine/runvil-lua/src/compactors.rs) | Decides whether a model call fits, merits compaction or must be refused. Counts groups and serialized call bytes without constructing an outgoing history. |
 | [frontmatter.rs](../crates-engine/runvil-prompt/src/frontmatter.rs) | Validates the decoded Pack list and linked prompt names and identifies the first invalid entry. |
 | [error.rs](../crates/runvil-types/src/error.rs) | Supplies `StampLimitExceeded` and the `Internal` code and standard prose checked by the final-result adapter. |
@@ -531,6 +532,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [PlainCopy.lean](Runvil/crates-engine/runvil-lua/src/data/PlainCopy.lean) | **Compiled projection.** Only a readable path to a view triggers the copy pass. Each affected table occurrence is copied once with one write per entry. Hidden subtrees keep their charges without copying or requesting a second pass. |
+| [extract_plain_copy.py](Runvil/crates-engine/runvil-lua/src/data/extract_plain_copy.py) | **Adapter.** Checks the Charon branches for visibility, passes, replay and table creation. Assumes stable iteration, supplied read decisions and charges after cycle and depth checks, and successful operations. Excludes physical heap costs, aborts and final JSON encoding. |
 | [JoinSlots.lean](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinSlots.lean) | **Source-checked composition.** Any sequence of deliveries for live IDs fills each completed position exactly once, retaining its success or error in caller order. Padded duplicates agree. Only pending positions are unwritten on timeout. |
 | [extract_join_slots.py](Runvil/crates-engine/runvil-lua/src/__impl_tasks/extract_join_slots.py) | **Adapter.** Checks result record construction and position matching in the embedded Lua. Assumes faithful yields, raw table writes and valid member replies. No length claim for sparse Lua tables. |
 | [TimedWait.lean](Runvil/crates-engine/runvil-lua/src/__impl_tasks/TimedWait.lean) | **Source-checked composition.** Failed preflight never starts a timer. A timed join reuses one timer. Completion or refusal requests cancellation once. A timeout keeps earlier results, and a failed cancellation supersedes a refusal. Input exhaustion means suspension. |

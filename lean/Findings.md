@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — unread Lua views could exhaust the conversion heap
+
+A list with an ignored field containing a sealed view of 50,000 values failed with 256 KiB of additional heap even though the JSON result was `[1]`. [The regression](../crates-engine/runvil-lua/src/data-tests.rs) checks this case, a marked list and a visible sibling view. [PlainCopy](Runvil/crates-engine/runvil-lua/src/data/PlainCopy.lean) checks that ignored subtrees incur their walk charges without triggering table copies.
+
 ## Fixed — a real glob result could point to a different file
 
 On Unix, a literal `a\b` and nested `a/b` can coexist. Glob returned the first spelling, but reading it opened the second file. [The regression](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) covers both files. Listing and globbing now refuse a literal backslash in a visited directory even on nonmatches. [RealName](Runvil/crates-engine/runvil-vfs/src/real/RealName.lean) checks rejection and canonical spelling under ordinary OS component rules.

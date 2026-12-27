@@ -624,6 +624,45 @@ fn text_past_the_byte_budget_is_too_large_with_a_fault_and_without_in_every_vm()
 }
 
 #[test]
+fn unread_views_are_charged_but_never_copied() {
+    let lua = Lua::new();
+    install_engine_view(&lua);
+    lua.globals()
+        .set("marked", lua.array_metatable())
+        .expect("the marker is a global");
+    let hidden = value(
+        &lua,
+        "local data = {}\n\
+         for i = 1, 50000 do data[i] = 'x' end\n\
+         return { nested = engine_view(data) }",
+    );
+    lua.globals()
+        .set("hidden", hidden)
+        .expect("the hidden table is shared");
+    // The copy of the hidden view would exceed the remaining heap, even
+    // when a visible view requires a second walk for its own copy.
+    lua.set_memory_limit(lua.used_memory() + 256 * 1024)
+        .expect("the limit is set");
+    for (source, walks, expected) in [
+        ("return { 1, x = hidden }", 1, json!([1])),
+        ("return setmetatable({ x = hidden }, marked)", 1, json!([])),
+        ("return { engine_view({ 2 }), x = hidden }", 2, json!([[2]])),
+    ] {
+        let before = WALKS_MADE.with(Cell::get);
+        assert_eq!(converted(&lua, source), expected);
+        assert_eq!(WALKS_MADE.with(Cell::get) - before, walks);
+    }
+    lua.set_app_data(HeapCeiling(64 * 1024));
+    assert_data_refused(
+        &lua,
+        &[(
+            "return { 1, x = hidden }",
+            "the value is too large to convert",
+        )],
+    );
+}
+
+#[test]
 fn a_read_that_fails_is_returned_as_it_is_whatever_fault_the_value_has() {
     // The copy of the view's data does not fit the memory that is left,
     // which Lua reports. The value holds a function too, which has no

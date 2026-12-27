@@ -82,11 +82,11 @@ pub(crate) fn data_of(lua: &Lua, value: Value) -> mlua::Result<Json> {
 }
 
 /// `value` with a plain copy of the view's data in place of every sealed
-/// view inside it, for a caller that converts the value with
+/// view that the conversion reads, for a caller that converts the value with
 /// `from_value`, which reads a view as the empty table it is.
 ///
-/// A value that holds no view is returned as it is, so its conversion is
-/// the one the caller always made. A table that holds a view becomes a
+/// A value with no such view is returned as it is, so its conversion is
+/// the one the caller always made. A table that holds such a view becomes a
 /// fresh table whose other entries are the table's own, and a copy keeps
 /// the list marker of the table it copies, so an empty list still converts
 /// to `[]`. The walk counts every value it visits against a
@@ -203,7 +203,9 @@ impl<'lua> PlainWalk<'lua> {
         if self.path.contains(&pointer) || self.path.len() >= DEPTH_LIMIT {
             return if live { Err(refused()) } else { Ok(None) };
         }
-        let is_view = pointer != table.to_pointer();
+        // Still walk and charge the data under an unread list field.
+        // No view there needs a copy or a second walk for its sake.
+        let is_view = live && pointer != table.to_pointer();
         self.path.push(pointer);
         let copy = self.entries(&data, is_view, live);
         self.path.pop();

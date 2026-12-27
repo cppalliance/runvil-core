@@ -310,6 +310,7 @@ import Runvil.«crates-engine».«runvil-lua».src.__impl_tasks.JoinSlots
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Send
 import Runvil.«crates-engine».«runvil-vfs».src.real.RealName
 import Runvil.«crates-engine».«runvil-engine-types».src.metrics.NestedDecode
+import Runvil.«crates-engine».«runvil-lua».src.data.PlainCopy
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -318,6 +319,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``PlainCopy.replay, ``PlainCopy.nested, ``PlainCopy.unread, ``PlainCopy.budget,
+      ``PlainCopy.passes, ``PlainCopy.bounded,
       ``NestedDecode.key_error, ``NestedDecode.first_error, ``NestedDecode.duplicate,
       ``NestedDecode.exhausted, ``NestedDecode.round_trip, ``NestedDecode.read_bound,
       ``Vfs.RealName.preserves_offset, ``Vfs.RealName.rejects_backslash,
