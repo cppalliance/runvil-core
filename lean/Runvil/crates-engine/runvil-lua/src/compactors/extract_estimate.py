@@ -44,7 +44,7 @@ def specialize(folder: Path) -> str:
           "projected_tokens unwrap_or_else")
     ops += check("estimate_tokens", "67c6df3dc1a257b50a62282ee8c1ff17e0eb8597aab77ac11ad58ccf34e31b6a",
           "iter map sum len")
-    ops += check("projected_tokens", "23c567807e2f0047c097ec226840b7ea8171236f2164bc24968cfb6ae5b65def",
+    ops += check("projected_tokens", "7450ae0cefc8a6975dd51dd32cff34b12be35919121644f0e16938ef2775270a",
           "turns ok branch into_iter next iter enumerate into_iter next deref content_chars len deref iter map sum content_chars content_chars into_iter next deref content_chars deref len len into_iter next is_object deref trim is_empty deref trim is_empty to_writer from_residual")
     ops += check("message_chars", "3a638c62d4a93788b82362bde52d874d156903bb23285dee7d9a35a20cd16d86",
           "to_writer into_iter next to_writer len len to_writer into_iter next len len")

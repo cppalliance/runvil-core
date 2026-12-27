@@ -384,6 +384,7 @@ pub(crate) fn estimate_records_tokens(records: &[Arc<MessageRecord>]) -> u64 {
 fn projected_tokens(records: &[Arc<MessageRecord>]) -> Option<u64> {
     let mut chars = ByteCounter(0);
     let mut count = 0;
+    // lint-allow(swallowed-error): estimation falls back to raw sizes, and dispatch reports the validation error
     for turn in turns(records).ok()? {
         match turn {
             Turn::System(system) => {
