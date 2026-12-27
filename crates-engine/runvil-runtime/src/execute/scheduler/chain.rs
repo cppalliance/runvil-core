@@ -339,7 +339,7 @@ pub(super) struct Chain {
     pub(super) entered: Option<Entered>,
     /// The chain's walk through the prompt tree the run shares.
     pub(super) walk: Walk,
-    /// The name of the section the chain most recently entered.
+    /// The last section name, released when the chain ends.
     pub(super) entered_name: String,
     /// The walk's `var` table.
     pub(super) var: Arc<serde_json::Value>,
@@ -539,6 +539,7 @@ impl Chain {
 
     /// Releases per-chain payloads that nothing reads after the chain ends.
     pub(super) fn clear_ended(&mut self) {
+        self.entered_name = String::new();
         self.var = null_var();
         self.anchor = ChatAnchor::default();
         self.seed = TaskSeed::default();
@@ -1239,6 +1240,26 @@ mod tests {
 
     fn call_of(parent: ChainIndex) -> ChainKind {
         ChainKind::Call { parent }
+    }
+
+    #[test]
+    fn ended_chains_release_the_section_name_and_leave_the_live_label_visible() {
+        let mut arena = ChainArena::new();
+        let mut parent = chain(ChainId::root(), ChainKind::Root);
+        parent.parked = Some(Parked::Simple(Blocked::Call));
+        let root = arena.push(parent).expect("room for parent");
+        let mut child = chain(ChainId::root().child(1), call_of(root));
+        child.task = arena[root].task.clone();
+        child.parked = Some(Parked::Inbox { waiting: true });
+        child.entered_name = "x".repeat(1 << 20);
+        let id = arena.push(child).expect("room for call");
+        assert_eq!(arena.leaf_of(&arena[root].task), Some(id));
+        arena[id].clear_ended();
+        assert_eq!(arena[id].entered_name.capacity(), 0);
+        assert_eq!(arena.leaf_of(&arena[root].task), None);
+        arena[root].parked = Some(Parked::Inbox { waiting: true });
+        assert_eq!(arena.leaf_of(&arena[root].task), Some(root));
+        assert_eq!(arena[root].section_name(), "Only");
     }
 
     #[test]

@@ -18,7 +18,13 @@ structure ChatAnchor where
   in_flight : Option (Nat × List Nat)
   measured : Option (Nat × Nat)
 
+/-- Bytes owned by the per-slot diagnostic label. -/
+structure Label where
+  text : String
+  capacity : Nat
+
 structure Chain where
+  entered_name : Label
   ctx : ForkContext.Context
   selection : Bool
   walk : Walk
@@ -65,6 +71,7 @@ def Chain.clear_ended
   (self : Chain) :
   Work Chain
   := do
+  let s ← ok (Label.mk "" 0)
   let a ← ok none
   let ca ←
     emptyAnchor
@@ -94,6 +101,7 @@ def Chain.clear_ended
         parked := none,
         ctx := cs,
         walk := w,
+        entered_name := s,
         var := a,
         anchor := ca
     }
@@ -104,7 +112,7 @@ abbrev Payload := Chain × Option Nat
 def clear (p : Payload) : Payload := p.1.clear_ended p.2
 
 def Released (p : Payload) : Prop :=
-  p.2 = none ∧ p.1.var = none ∧ p.1.parked = none ∧ p.1.walk.below = [] ∧
+  p.1.entered_name = ⟨"", 0⟩ ∧ p.2 = none ∧ p.1.var = none ∧ p.1.parked = none ∧ p.1.walk.below = [] ∧
   p.1.anchor.in_flight = none ∧ p.1.anchor.measured = none ∧
   p.1.seed.item = none ∧ p.1.seed.index = none ∧
   p.1.ctx.store = none ∧ p.1.ctx.args = empty
@@ -113,11 +121,21 @@ def Released (p : Payload) : Prop :=
     The current cursor and reporting identity survive. -/
 theorem cleared (p : Payload) : Released (clear p) ∧
     (clear p).1.ctx.emitter = p.1.ctx.emitter ∧ (clear p).1.walk.top = p.1.walk.top := by
-  rcases p with ⟨⟨_, poison, _⟩, _⟩
+  rcases p with ⟨⟨_, _, poison, _⟩, _⟩
   cases poison <;> exact ⟨by repeat' first | constructor | rfl, rfl, rfl⟩
 
 theorem idempotent (p : Payload) : clear (clear p) = clear p := by
-  rcases p with ⟨⟨_, poison, _⟩, _⟩
+  rcases p with ⟨⟨_, _, poison, _⟩, _⟩
   cases poison <;> rfl
+
+/-- No completed slot retains a label buffer. String::new is modeled with
+    zero capacity. This does not count labels copied to published events. -/
+theorem no_retained_labels (ps : List Payload) :
+    ((ps.map clear).map (fun p => p.1.entered_name.capacity)).sum = 0 := by
+  induction ps with
+  | nil => rfl
+  | cons p ps ih =>
+    have h := (cleared p).1.1
+    simp only [List.map_cons, List.sum_cons, h, ih, Nat.zero_add]
 
 end Runvil.ClearEnded

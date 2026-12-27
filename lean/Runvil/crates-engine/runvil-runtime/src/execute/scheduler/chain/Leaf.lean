@@ -1,3 +1,4 @@
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.ClearEnded
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Send
 
 /-! Last eligible chain in insertion order. The reversed list represents
@@ -133,5 +134,24 @@ theorem send_event (rows : List Row) (fits : rows.length < 2^32)
       have eq := names i spec.2.1
       simp only [Option.bind_some, eq]
       rfl
+
+open ClearEnded in
+/-- Dropping an ended slot's label cannot change which section is visible
+    to an inbox lookup. The old behavior retained the same unparked slot
+    with its previous label. Non-call and call parks both become absent. -/
+theorem visible_label (p : ClearEnded.Payload) (task query : List UInt32)
+    (before after : List Leaf.Row)
+    (fits : before.length + 1 + after.length < 2^32) :
+    let out := clear p
+    let state : Leaf.State := if out.1.parked.isSome then .parked else .running
+    let new : Leaf.Row := ⟨task, state, out.1.entered_name.text⟩
+    let old : Leaf.Row := ⟨task, .running, p.1.entered_name.text⟩
+    Leaf.current (before ++ new :: after) query = Leaf.current (before ++ old :: after) query := by
+  have gone := (cleared p).1.2.2.2.1
+  simp only [gone, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+  rw [Leaf.latest, Leaf.latest]
+  · have no : (Leaf.State.running == Leaf.State.parked) = false := rfl
+    simp [List.filter_append, Leaf.eligible, no]
+  all_goals simp only [List.length_append, List.length_cons]; omega
 
 end Runvil.Leaf

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — ended chains retained the last section name
+
+[Chain cleanup](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) left the label buffer in every ended arena slot. A Rust regression measured 1,048,576 bytes of capacity before the fix and zero afterward. [ClearEnded](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/ClearEnded.lean) checks that a fresh empty string replaces the old label. [Leaf](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Leaf.lean) checks that removing it leaves inbox label lookup unchanged. Terminal events use the recorded task target.
+
 ## Fixed — ambiguity diagnostics allocated a string for every line
 
 [Selectors](../crates-engine/runvil-markdown/src/selector.rs) and paths built a list of decimal strings before they knew whether all matches had a line number. [AtLines](Runvil/crates-engine/runvil-markdown/src/selector/AtLines.lean) checks that one missing line suppresses the entire list and that known lines keep their punctuation. For each caller the [Windows probe](Runvil/crates-engine/runvil-markdown/src/selector/line_alloc.rs) saw fresh allocations fall from 8,196 to one on 8,192 known lines, and from 8,194 to one with a trailing unknown line. The final buffer grew nine times and zero times respectively.
