@@ -195,6 +195,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Progress.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Progress.lean) | **Composition.** A drain starting with n entries and a cumulative additional work budget B stops in at most n + 2B + 1 turns. Cancellation seen at zero-based turn k forces a stop by k + 1. Supplies a finite handoff trace and a returning poll under successful delivery and cleanup. Assumes reached ticks return and projections agree. No arbitrary program termination claim. |
 | [ArrayPaths.lean](Runvil/crates-engine/runvil-runtime/src/schema/ArrayPaths.lean) | **Compiled projection and model.** Preserves indexed UTF-8 paths, order, early stopping and collector contents. One reserved path buffer per visited nonempty array suffices when errors have room. |
 | [extract_array_paths.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_array_paths.py) | **Adapter.** Assumes standard String operations, representable lengths, decimal formatting, integer log and returning child validators. Excludes nested allocations, allocator rounding and diagnostic storage. |
 | [Workers.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Workers.lean) | **Compiled audit and model.** A queued chain surviving removals reaches the front within the number of continuing turns initially ahead. A live drain cannot stop while it is waiting. |
