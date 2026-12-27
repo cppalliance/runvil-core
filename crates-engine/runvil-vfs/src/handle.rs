@@ -781,11 +781,7 @@ impl Access {
                 inner.glob_kind(claimed.as_str(), dirs_only)
             })?;
         if relative {
-            for matched in &mut matches {
-                if let Some(rest) = strip_root(matched) {
-                    *matched = rest;
-                }
-            }
+            relativize_matches(&mut matches);
         }
         Ok(matches)
     }
@@ -994,6 +990,15 @@ fn read_lines(
                 let _ = write!(out, "{number:>width$}| {text}");
             }
             Ok(out)
+        }
+    }
+}
+
+/// Strip one leading slash in place, keeping each backend string's buffer.
+fn relativize_matches(matches: &mut [String]) {
+    for matched in matches {
+        if matched.starts_with('/') {
+            matched.remove(0);
         }
     }
 }

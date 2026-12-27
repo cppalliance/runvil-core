@@ -1,5 +1,12 @@
 # Engine verification findings
 
+## Fixed — reallocation for relative glob names
+
+[Handle](../crates-engine/runvil-vfs/src/handle.rs) copied a rooted result
+to remove its first slash. The buffer identity test caught this separately
+from root mount routing. [Lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeGlob.lean)
+accounts for the in-place suffix shift and checks that only one slash is removed.
+
 ## Fixed — copied schemas during render validation
 
 [Render validation](../crates-engine/runvil-runtime/src/execute/scope.rs)

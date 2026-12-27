@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [semantics.rs](../crates-engine/runvil-vfs/src/handle/tests/semantics.rs) | Checks the spelling and backing buffers of relative and absolute glob results. |
 | [scope.rs](../crates-engine/runvil-runtime/src/execute/scope.rs) | Groups catalog offers by Pack and set for render requests and validation. |
 | [scope-tests-render.rs](../crates-engine/runvil-runtime/src/execute/scope-tests-render.rs) | Checks descriptor identity during validation and owned request contents. |
 | [lib.rs](../crates-engine/runvil-engine/src/lib.rs) | Publishes the caller contract for effects, withdrawals and completion. Re-exports the run types from the runtime. |
@@ -69,7 +70,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Splits borrowed input on either separator. Tests check mixed separators, Unicode and exact diagnostics on traversal. |
 | [router-tests.rs](../crates-engine/runvil-vfs/src/router-tests.rs) | Checks buffer reuse for root globs, retry after failed acquisition, session persistence after operation failure and a single release. |
 | [router.rs](../crates-engine/runvil-vfs/src/router.rs) | Routes paths to the longest serving mount and translates path prefixes at the backend boundary. |
-| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Also defers the origin copy until view acquisition succeeds. |
+| [handle.rs](../crates-engine/runvil-vfs/src/handle.rs) | Checks read permission on the source and write permission on the destination. Defers the view origin copy until success and converts relative glob results in place. |
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Counts origin construction across scope refusal, backend refusal and successful view creation. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Selects a conflict to report from candidate accesses. Also checks copy and rename publication. Candidate discovery and the clock test are inputs. |
 | [packs.rs](../crates-engine/runvil-engine-types/src/packs.rs) | Supplies reserved Pack IDs. Shares prelude code and tests source and ID identity, equality and native attachments. |
@@ -377,6 +378,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [RelativeGlob.lean](Runvil/crates-engine/runvil-vfs/src/handle/RelativeGlob.lean) | **Compiled projection.** Relative results lose exactly one leading slash in place. No fresh payloads, a shift of the remaining UTF-8 bytes per rooted name, no changes to absolute results or refusals. |
+| [extract_relative_glob.py](Runvil/crates-engine/runvil-vfs/src/handle/extract_relative_glob.py) | **Adapter.** Checks the post-processing loop given the mount response. Assumes standard String removal and slice iteration. |
 | [EndAccess.lean](Runvil/crates-engine/runvil-vfs/src/handle/scope/EndAccess.lean) | **Compiled trace.** Ending a retained child clears saved reads. Under serialized access its registered identity refuses view, attach and fork. No explicit clone in the two end frames. |
 | [extract_scope_end.py](Runvil/crates-engine/runvil-vfs/src/handle/scope/extract_scope_end.py) | **Adapter.** Tracks scope identity, access release, lock and merge order. Excludes concurrent reuse, in-flight operations and copying inside merge. |
 | [StoreView.lean](Runvil/crates-engine/runvil-vfs/src/handle/StoreView.lean) | **Compiled trace.** A refused view copies no origin. Success preserves the origin and copies its label and file bytes exactly once. Checks release after backend refusal. |
