@@ -1,5 +1,18 @@
 # Engine verification findings
 
+## Measured — registration costs
+
+[Registry](../crates-engine/runvil-plugin/src/registry.rs) scans installed
+IDs in order to reject conflicts, including unavailable Packs.
+[Lean](Runvil/crates-engine/runvil-plugin/src/IdScan.lean) counts
+49,995,000 ID comparisons to install 10,000 distinct Packs from empty.
+A local release probe took about 459 ms for 10,000 prepared descriptors
+and 18 μs for 20. A separate index would retain more data.
+[Conversion](Runvil/crates-engine/runvil-plugin/src/Descriptor.lean)
+also copies declaration text before refusal. With two 65,536-byte fields,
+duplicate registration requested 131,678 bytes from a declaration or 518
+from a prepared descriptor. Neither cost is fixed.
+
 ## Fixed — retaining discarded branch diagnostics
 
 [anyOf and oneOf](../crates-engine/runvil-runtime/src/schema.rs) built

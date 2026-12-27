@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [pack.rs](../crates-engine/runvil-plugin/src/pack.rs) | Converts Pack declarations into descriptors that share text across readers. |
 | [glob.rs](../crates-engine/runvil-vfs/src/glob.rs) | Checks pattern length and grammar before matching. |
 | [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Escapes literal path steps, including separators and ambiguous index-like suffixes. Tests Unicode, out-of-range endings and decoded title buffer reuse. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Validates the supported JSON Schema keywords and orders extra-key diagnostics. |
@@ -150,6 +151,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Depth.lean](Runvil/crates-engine/runvil-runtime/src/schema/Depth.lean) | **Compiled projection.** At most 129 simultaneous schema checks through depth refusal. Equality can restart at zero, for at most 257 live invocations across both functions. |
+| [extract_depth.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_depth.py) | **Adapter.** Checks recursive calls through object, array, branch and equality helpers. Assumes other callees do not reenter. Excludes stack bytes and total work. |
 | [Branches.lean](Runvil/crates-engine/runvil-runtime/src/schema/Branches.lean) | **Compiled projection.** Speculative checks preserve anyOf decisions and oneOf counts, including repeated choices, when they encounter the same prefix of errors until stopping. |
 | [extract_branches.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_branches.py) | **Adapter.** Checks iterator and callback selection. Assumes ordinary short-circuit any, filter and count. Excludes work before an error reaches the collector. |
 | [Numbers.lean](Runvil/crates-engine/runvil-runtime/src/schema/Numbers.lean) | **Compiled projection.** All mixed integer and finite binary64 orderings agree with exact scaled values. Whole signed integers are recognized exactly in the i64 range. |
@@ -379,6 +382,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [IdScan.lean](Runvil/crates-engine/runvil-plugin/src/IdScan.lean) | **Compiled projection.** A successful registration checks every installed ID. Adding n distinct Packs to k existing entries costs k×n + n×(n−1)/2 ID comparisons. |
+| [extract_id_scan.py](Runvil/crates-engine/runvil-plugin/src/extract_id_scan.py) | **Adapter.** Uses the registry projection with short-circuit search and arbitrary map order. Excludes byte comparisons and setup. |
+| [Descriptor.lean](Runvil/crates-engine/runvil-plugin/src/Descriptor.lean) | **Compiled projection.** Descriptor clones preserve shared text. Conversion from a declaration copies each field even on registration refusal. A prepared descriptor avoids those payload copies. |
+| [extract_descriptor.py](Runvil/crates-engine/runvil-plugin/src/extract_descriptor.py) | **Adapter.** Tracks Arc ownership and conversion before validation. Assumes terminating Arc operations and supplied registry acceptance. Excludes map, setup and diagnostic costs. |
 | [Context.lean](Runvil/crates-engine/runvil-plugin/src/Context.lean) | **Mixed.** Context starts with no attached model. A script call or name mismatch refuses attachment. Otherwise all unrelated fields survive. |
 | [extract_context.py](Runvil/crates-engine/runvil-plugin/src/extract_context.py) | **Adapter.** Checks context methods around dynamic files by source and model-name projections via Charon. Assumes the decoded tool origin and descriptor. |
 | [PackId.lean](Runvil/crates-engine/runvil-plugin/src/PackId.lean) | **Mixed.** Proves exact acceptance of two nonempty segments using lowercase ASCII letters, digits, dots, hyphens and underscores. Links registration to the concrete reserved and built-in IDs. |
