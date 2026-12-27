@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use runvil::event::Event;
-use runvil::harness::{FindTextPrompt, LiveServices, Record, RunId, Timer};
-use runvil::{Harness, Host, RunReport};
+use runvil_harness::event::Event;
+use runvil_harness::harness::{FindTextPrompt, LiveServices, Record, RunId, Timer};
+use runvil_harness::{Harness, Host, RunReport};
 use runvil_journal::{ForkPoint, Journal, Launch, RecordObserver, Session};
 use runvil_types::{
     BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, Message, ModelCatalog,

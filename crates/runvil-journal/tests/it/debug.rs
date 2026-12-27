@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use runvil::event::Event;
-use runvil::harness::{
+use runvil_harness::event::Event;
+use runvil_harness::harness::{
     FindTextPrompt, LiveServices, PromptSet, Record, RecordKind, RunId, RunMeta, Timer,
 };
-use runvil::plugin::{Pack, PackFactory, PackInfo, ToolContext};
-use runvil::{Harness, Host, PluginSet, RunSetup};
+use runvil_harness::plugin::{Pack, PackFactory, PackInfo, ToolContext};
+use runvil_harness::{Harness, Host, PluginSet, RunSetup};
 use runvil_journal::{
     ForkPoint, Journal, JournalError, Launch, RecordObserver, RunStatus, Session, StopCondition,
     section_timeline,
@@ -769,7 +769,7 @@ async fn fork_replays_steps_1_and_2_then_runs_edited_step_3_live() {
     let shared: Arc<dyn InferenceBroker> = broker1.clone();
     let setup1 = session1.setup(shared.clone(), Arc::new(FixedTimer));
     assert!(
-        matches!(&setup1.broker, runvil::harness::BrokerSource::Ready(broker) if Arc::ptr_eq(broker, &shared))
+        matches!(&setup1.broker, runvil_harness::harness::BrokerSource::Ready(broker) if Arc::ptr_eq(broker, &shared))
     );
     let report1 = pipeline(setup1).run().await.unwrap();
     let out1 = report1.result.unwrap();
@@ -1262,7 +1262,7 @@ impl InferenceBroker for PendingLiveBroker {
 }
 
 struct StopDuringReplayObserver {
-    control: Mutex<Option<runvil::RunControl>>,
+    control: Mutex<Option<runvil_harness::RunControl>>,
     fired: AtomicUsize,
 }
 
@@ -1285,7 +1285,7 @@ impl RecordObserver for StopDuringReplayObserver {
     }
 }
 
-async fn run_pipeline(journal: &Journal) -> runvil::RunReport {
+async fn run_pipeline(journal: &Journal) -> runvil_harness::RunReport {
     let session = journal.start(Launch {
         prompt: String::from("pipe.md"),
         args: String::from("{}"),

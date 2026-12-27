@@ -7,9 +7,9 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 
-use runvil::harness::FindTextPrompt;
-use runvil::plugin::PackRegistry;
-use runvil::{Harness, Host, RunSetup};
+use runvil_harness::harness::FindTextPrompt;
+use runvil_harness::plugin::PackRegistry;
+use runvil_harness::{Harness, Host, RunSetup};
 use runvil_types::{
     BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, Message, ModelCatalog,
     ModelDescriptor, ModelId, StreamBlockPosition, StreamDelta, StreamEvent, StreamEventSink,

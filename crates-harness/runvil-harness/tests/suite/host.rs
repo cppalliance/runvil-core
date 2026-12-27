@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use harness_client::TokioTimer;
-use runvil::harness::{MemoryRecorder, RecordKind};
-use runvil::{Harness, RunSetup};
+use runvil_harness::harness::{MemoryRecorder, RecordKind};
+use runvil_harness::{Harness, RunSetup};
 use runvil_types::{ModelId, OfflineBroker, StreamDelta};
 
 use crate::support::{Started, SuiteBroker, launch};

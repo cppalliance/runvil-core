@@ -13,9 +13,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use libloading::Library;
-use runvil::harness::{HostResources, PluginSource, PromptSet};
-use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil::{Host, HostBuilder, PluginSet};
+use runvil_harness::harness::{HostResources, PluginSource, PromptSet};
+use runvil_harness::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
+use runvil_harness::{Host, HostBuilder, PluginSet};
 use runvil_plugin_sys::{
     PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_ERR_UNSUPPORTED, RV_PLUGIN_LOAD, RvCall, RvHost,
 };
@@ -443,14 +443,14 @@ fn set_and_host_help_read_schemas_and_notes_from_the_library_via_rv_pack_help() 
     assert!(index.contains("Request `test`"));
 
     let pack_md = set
-        .help(&[runvil::HelpScope::from("test")])
+        .help(&[runvil_harness::HelpScope::from("test")])
         .expect("pack help renders");
     assert!(pack_md.contains("### Fixture Prelude"));
     assert!(pack_md.contains("Provides test fixture documentation."));
     assert!(pack_md.contains("Returns a greeting from the test fixture."));
 
     let tool_md = set
-        .help(&[runvil::HelpScope::from("test/hello")])
+        .help(&[runvil_harness::HelpScope::from("test/hello")])
         .expect("tool help renders");
     assert!(tool_md.starts_with("# `test/hello`"));
     assert!(tool_md.contains("Returns a greeting from the test fixture."));

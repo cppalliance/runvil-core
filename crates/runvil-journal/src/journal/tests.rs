@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use runvil::harness::{Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer};
-use runvil::{PromptFinder, RunSeed};
+use runvil_harness::harness::{Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer};
+use runvil_harness::{PromptFinder, RunSeed};
 use runvil_types::{BoxFuture, OfflineBroker, Timestamp};
 use serde_json::{Value, json};
 

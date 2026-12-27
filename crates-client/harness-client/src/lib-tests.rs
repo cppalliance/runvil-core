@@ -9,10 +9,10 @@ use std::time::Duration;
 use axum::http::{HeaderMap, header};
 use axum::routing::post;
 use axum::{Json, Router};
-use runvil::harness::{
+use runvil_harness::harness::{
     BrokerSource, FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, Timer,
 };
-use runvil::{Harness, Host, RunSetup};
+use runvil_harness::{Harness, Host, RunSetup};
 use runvil_types::{
     ErrorCode, ErrorFact, InferenceBroker, ModelId, OfflineBroker, SecretString, StreamDelta,
 };

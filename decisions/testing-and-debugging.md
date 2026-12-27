@@ -1,6 +1,6 @@
 # Testing and debugging: design decisions
 
-This page covers test support, fixtures, scripted models, the facade suites, the rules for test code, logs and traces, and dev tools. A step of a run returns effects: requests for outside work, such as a model reply, that the caller performs ([The Engine](engine.md)). A test steps a run on its own thread and answers every effect itself, so the clock, the seed, and the model's replies are values the test supplies. Each internal Engine crate has its own test support. The test support of `runvil-runtime` defines a scenario, which holds one test's setup, and a scripted model, which answers from a list of replies. The facades `runvil-engine` and `runvil`, which are crates of re-exports, each have a suite written against public paths. For debugging, the Harness writes every effect, answer, and event of a run to the Host's recorder.
+This page covers test support, fixtures, scripted models, the facade suites, the rules for test code, logs and traces, and dev tools. A step of a run returns effects: requests for outside work, such as a model reply, that the caller performs ([The Engine](engine.md)). A test steps a run on its own thread and answers every effect itself, so the clock, the seed, and the model's replies are values the test supplies. Each internal Engine crate has its own test support. The test support of `runvil-runtime` defines a scenario, which holds one test's setup, and a scripted model, which answers from a list of replies. The facades `runvil-engine` and `runvil-harness`, which are crates of re-exports, each have a suite written against public paths. For debugging, the Harness writes every effect, answer, and event of a run to the Host's recorder.
 
 ## 1. The Engine's test support
 
@@ -54,7 +54,7 @@ Each test is a separate function with a sentence for its name, so that one failu
 
 ### Harness tests write their own scripted brokers and use the stock offline broker and recorder
 
-A Harness test that needs a model's replies implements `runvil_types::InferenceBroker`. A test whose prompt asks no model uses `runvil_types::OfflineBroker`, the stock broker of a Host that runs prompts without a model ([The Harness and the Host API](harness-and-host.md)). `runvil::harness::MemoryRecorder` stores each run's records in a vector. `harness-runner` keeps the function that drives the effect loop public, so that tests have one entry point to the effect loop.
+A Harness test that needs a model's replies implements `runvil_types::InferenceBroker`. A test whose prompt asks no model uses `runvil_types::OfflineBroker`, the stock broker of a Host that runs prompts without a model ([The Harness and the Host API](harness-and-host.md)). `runvil_harness::harness::MemoryRecorder` stores each run's records in a vector. `harness-runner` keeps the function that drives the effect loop public, so that tests have one entry point to the effect loop.
 
 A public scripted broker would be test API that only the Harness's own tests use, so the Harness leaves it out. `OfflineBroker` is public because Hosts use it, and the tests use it because it is there.
 

@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use harness_client::TokioTimer;
-use runvil::harness::{FindTextPrompt, MemoryRecorder};
-use runvil::{Harness, Host, RunSetup};
+use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
+use runvil_harness::{Harness, Host, RunSetup};
 use runvil_types::OfflineBroker;
 
 /// The name the Host finds the greeting prompt by.

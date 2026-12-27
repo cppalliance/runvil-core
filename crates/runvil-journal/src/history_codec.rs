@@ -4,9 +4,11 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use runvil::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsAsker, VfsReceipt};
-use runvil::harness::{RecordKind, make_recorder_error};
-use runvil::vfs::{VfsError, VfsOutcome};
+use runvil_harness::effect::{
+    Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsAsker, VfsReceipt,
+};
+use runvil_harness::harness::{RecordKind, make_recorder_error};
+use runvil_harness::vfs::{VfsError, VfsOutcome};
 use runvil_types::{
     Error, InferenceOptions, InferenceRoundId, InferenceRoundOrigin, ModelBinding, ToolDescriptor,
     ToolId, chat_has_tools,

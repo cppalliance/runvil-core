@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness_client::TokioTimer;
-use runvil::harness::{FindTextPrompt, MemoryRecorder};
-use runvil::{Harness, Host, PluginSet, RunSetup};
+use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
+use runvil_harness::{Harness, Host, PluginSet, RunSetup};
 use runvil_plugin_sys::{
     RV_API_MAJOR, RV_API_MINOR, RV_ERR_UNSUPPORTED, RV_HOST_ATTACH, RV_HOST_DETACH, RV_INTEGER,
     RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_OPEN, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,

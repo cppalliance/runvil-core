@@ -8,10 +8,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use harness_client::TokioTimer;
-use runvil::RunSetup;
-use runvil::harness::{MemoryRecorder, RecordKind, RunId};
-use runvil::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
-use runvil::vfs::{
+use runvil_harness::RunSetup;
+use runvil_harness::harness::{MemoryRecorder, RecordKind, RunId};
+use runvil_harness::plugin::{Pack, PackInfo, PackRegistry, ToolContext};
+use runvil_harness::vfs::{
     MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsOp, VfsOutcome, VfsPath, VfsRef,
 };
 use runvil_types::{

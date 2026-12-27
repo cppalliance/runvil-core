@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use runvil::event::Event;
-use runvil::harness::{Record, RecordKind, RunId, RunMeta, StopAt};
+use runvil_harness::event::Event;
+use runvil_harness::harness::{Record, RecordKind, RunId, RunMeta, StopAt};
 use runvil_types::Error;
 use serde_json::Value;
 
@@ -364,7 +364,7 @@ fn effect_answer_label(payload: &serde_json::Value) -> &'static str {
 /// Callback invoked for each recorded entry during a journaled run.
 ///
 /// Hosts use this to stream live or replayed trace logs without competing with
-/// the journal for [`runvil::harness::RunRecorder`].
+/// the journal for [`runvil_harness::harness::RunRecorder`].
 pub trait RecordObserver: Send + Sync {
     /// Called once when the run opens at the journal.
     fn on_run_start(&self, _run: RunId, _meta: &RunMeta) {}

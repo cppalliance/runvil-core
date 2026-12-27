@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use runvil::harness::{FindTextPrompt, PromptSet, RunId, StopAt, StopCheck};
-use runvil::{Harness, Host, PromptFinder, RunSeed, RunSetup};
+use runvil_harness::harness::{FindTextPrompt, PromptSet, RunId, StopAt, StopCheck};
+use runvil_harness::{Harness, Host, PromptFinder, RunSeed, RunSetup};
 use runvil_types::{OfflineBroker, Timestamp};
 use serde_json::{Value, json};
 

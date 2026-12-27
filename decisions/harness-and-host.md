@@ -4,7 +4,7 @@ A Plugin set can receive one immutable JSON credential document before installat
 
 An application can share one `PluginSet` across Hosts. Each `Host` has its own Plugin attachments, default prompt finder and resource policy. For each execution the application supplies a `RunSetup` and creates one `Harness`. `Harness::run` steps the Engine, supplies live or recorded answers, records events, effects and answers, and returns a `RunReport`. A `RunControl` sends messages to the run, stops work in flight or cancels the run.
 
-## 1. The layers and the `runvil` crate
+## 1. The layers and the `runvil-harness` crate
 
 ### The Engine emits effects, the Harness answers them, and the Host decides policy
 
@@ -16,19 +16,19 @@ The same loop drives recording, replay and live continuation. The journal owns s
 
 A prompt file names a model by a role, such as `strong`, and a set of tools by a Pack id under `uses:`. The Host binds the roles, its Plugins supply the Packs, and `RunSetup.vfs` is the file system that the run's tool calls work in.
 
-### A Host uses `runvil` to drive a run
+### A Host uses `runvil-harness` to drive a run
 
-`runvil` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `RunReport` and `RunControl` at the crate root. `runvil::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources` and the stock prompt finders. `runvil::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
+`runvil-harness` exports `PluginSet`, `PluginSetBuilder`, `HelpScope`, `Host`, `HostBuilder`, `Harness`, `RunSetup`, `RunReport` and `RunControl` at the crate root. `runvil_harness::harness` includes the live `Plugin`, its `PluginInfo` metadata, `PluginReport`, `HostResources` and the stock prompt finders. `runvil_harness::plugin` has the Rust Plugin API, including `PackRegistry`, `Pack` and `PackFactory`. The C contract types are in `runvil-plugin-sys`.
 
 `PluginSet::builder()` accepts a Rust installer with `with_rust_plugin`, a linked C entry point with `with_plugin`, and libraries with `with_plugin_file` or `with_plugin_dir`. To reuse a load in another set, pass `with_loaded_plugin` a handle from `PluginSet::plugins()`, `load_plugin` or `load_plugin_file`. The new set checks the same Pack descriptors in its own installation order without reopening the library or repeating the load.
 
 For a standalone `PackRegistry`, `insert_plugin_dir` returns a `PluginReport` and leaves the accepted factories holding the loads. Each factory invocation gets its own attachment and Plugin run.
 
-The `runvil` facade keeps the Harness API in one crate. A Host that names shared items such as `Error` or `ModelId` depends directly on `runvil-types` and imports them from `runvil_types`.
+The `runvil-harness` facade keeps the Harness API in one crate. A Host that names shared items such as `Error` or `ModelId` depends directly on `runvil-types` and imports them from `runvil_types`.
 
-### `runvil` leaves out the Engine's stepping API
+### `runvil-harness` leaves out the Engine's stepping API
 
-`runvil::effect` exposes typed requests and answers for history. Code that steps a run itself imports `Run`, `Step` and `RunParams` from `runvil-engine`, as the Harness does. A Host drives the Harness and cancels through `RunControl`.
+`runvil_harness::effect` exposes typed requests and answers for history. Code that steps a run itself imports `Run`, `Step` and `RunParams` from `runvil-engine`, as the Harness does. A Host drives the Harness and cancels through `RunControl`.
 
 ### The Host controls saved destinations separately from keys
 
@@ -58,7 +58,7 @@ Import `InferenceBroker`, `ModelSelection` and `OfflineBroker` from `runvil_type
 
 ### The Harness's async code uses `futures-util`, and any executor can poll a run
 
-`harness-runner`, the crate with the effect loop, uses `futures-util` for its async work, and a structural check fails when `runvil` or an internal Harness crate lists `tokio` under `[dependencies]`. A Host therefore awaits `Harness::run` on whichever executor it has.
+`harness-runner`, the crate with the effect loop, uses `futures-util` for its async work, and a structural check fails when `runvil-harness` or an internal Harness crate lists `tokio` under `[dependencies]`. A Host therefore awaits `Harness::run` on whichever executor it has.
 
 A Host that uses the HTTP clients or `TokioTimer` polls the run on Tokio.
 
@@ -92,7 +92,7 @@ A parsed prompt is shared because a run only reads it. One parse compiles every 
 
 A missing link fails the parse at the `prompts:` line that names it. The stock finders can block on file reads, so discovery finishes before the run's future exists.
 
-`runvil::harness` has stock finders. `FindTextPrompt` serves one prompt from text, and `FindFilePrompt` serves one from a file. Each fails a find for any other name with the code `not_found` and the message `no prompt named {name}`, so the two fit a prompt that lists at most itself. `PromptSet` serves the prompts that a Host inserts as text, as files, and as directories, each file of a directory under its file name, such as `greet.md`. A Host whose prompts execute each other therefore gives its `Host` a `PromptSet`, or a finder of its own that serves each name.
+`runvil_harness::harness` has stock finders. `FindTextPrompt` serves one prompt from text, and `FindFilePrompt` serves one from a file. Each fails a find for any other name with the code `not_found` and the message `no prompt named {name}`, so the two fit a prompt that lists at most itself. `PromptSet` serves the prompts that a Host inserts as text, as files, and as directories, each file of a directory under its file name, such as `greet.md`. A Host whose prompts execute each other therefore gives its `Host` a `PromptSet`, or a finder of its own that serves each name.
 
 `FindTextPrompt::new` and `FindFilePrompt::new` return the finder inside an `Arc`, because that is how a `Host` holds its finder, so a Host passes the result on as it is. Each of them is complete when it is made. A `PromptSet` is filled first, and the Host then puts it into an `Arc` and may keep a second handle for `rescan`.
 
@@ -274,7 +274,7 @@ The timer is a required argument of `RunSetup::new`, so a Host that leaves it ou
 
 `harness-client` has a stock timer, `TokioTimer`. Its `sleep` returns one `tokio::time::sleep`, so the future needs a tokio runtime with its timer, and its `now` is the trait's default. A Host on tokio passes `Arc::new(TokioTimer)` to `RunSetup::new`.
 
-The timer is in `harness-client` because `runvil` excludes tokio and `harness-client` already depends on it. Each Host on tokio would otherwise write that timer itself. A Host on another runtime implements `Timer` over that runtime's sleep.
+The timer is in `harness-client` because `runvil-harness` excludes tokio and `harness-client` already depends on it. Each Host on tokio would otherwise write that timer itself. A Host on another runtime implements `Timer` over that runtime's sleep.
 
 ### The Host hands a Rust Plugin what its Packs need as the arguments of `install`
 

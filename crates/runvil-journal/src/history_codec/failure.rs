@@ -3,8 +3,8 @@
 
 use std::io::ErrorKind;
 
-use runvil::harness::make_recorder_error;
-use runvil::vfs::{PathReason, VfsError, canonical_range_reason};
+use runvil_harness::harness::make_recorder_error;
+use runvil_harness::vfs::{PathReason, VfsError, canonical_range_reason};
 use runvil_types::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};

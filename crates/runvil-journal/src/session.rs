@@ -11,13 +11,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
-use runvil::event::Event;
-use runvil::harness::{
+use runvil_harness::event::Event;
+use runvil_harness::harness::{
     BrokerSource, LiveServices, Record, RecordKind, RunId, RunMeta, StopAt, StopCheck, Timer,
     make_recorder_error,
 };
-use runvil::plugin::PackRegistry;
-use runvil::{Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup};
+use runvil_harness::plugin::PackRegistry;
+use runvil_harness::{Harness, Host, PromptFinder, RunControl, RunSeed, RunSetup};
 use runvil_types::{Error, InferenceBroker, Timestamp};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -1320,15 +1320,15 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::Duration;
 
-    use runvil::effect::{Effect, EffectAnswer, ToolCallOrigin, VfsReceipt};
-    use runvil::event::Event;
-    use runvil::harness::{
+    use runvil_harness::effect::{Effect, EffectAnswer, ToolCallOrigin, VfsReceipt};
+    use runvil_harness::event::Event;
+    use runvil_harness::harness::{
         FindTextPrompt, MemoryRecorder, Record, RecordKind, Replay, RunHistory, RunId, RunMeta,
         RunRecorder, StopAt, StopCheck, Timer,
     };
-    use runvil::ids::{ChainId, Provenance};
-    use runvil::vfs::VfsOutcome;
-    use runvil::{Harness, Host, RunControl, RunSeed, RunSetup};
+    use runvil_harness::ids::{ChainId, Provenance};
+    use runvil_harness::vfs::VfsOutcome;
+    use runvil_harness::{Harness, Host, RunControl, RunSeed, RunSetup};
     use runvil_types::{
         BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, ModelCatalog,
         ModelDescriptor, ModelId, OfflineBroker, StreamEventSink, ThinkingSupport, Timestamp,

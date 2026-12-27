@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 
 use std::time::Duration;
 
-use runvil::harness::{
+use runvil_harness::harness::{
     LiveServices, MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunModels, RunRecorder,
     StopAt, make_recorder_error,
 };
-use runvil::{Harness, RunSetup};
+use runvil_harness::{Harness, RunSetup};
 use runvil_journal::{ForkPoint, Journal, Launch};
 use runvil_types::{
     BoxFuture, Error, ErrorCode, ErrorFact, InferenceBroker, InferenceRequest, InferenceResponse,

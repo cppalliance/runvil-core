@@ -2,7 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use runvil::harness::StopAt;
+use runvil_harness::harness::StopAt;
 use serde_json::{Value, json};
 
 use super::ForkPoint;

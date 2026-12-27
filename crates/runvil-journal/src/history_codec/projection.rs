@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use runvil::harness::RecordKind;
+use runvil_harness::harness::RecordKind;
 use serde_json::Value;
 
 const AUXILIARY: &[&str] = &["model_decisions", "attribution"];

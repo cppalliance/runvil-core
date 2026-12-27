@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use runvil::harness::{Record, RecordKind, RunId};
+use runvil_harness::harness::{Record, RecordKind, RunId};
 use runvil_types::{InferenceMetrics, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -823,8 +823,8 @@ impl From<io::Error> for JournalError {
 
 #[cfg(test)]
 mod tests {
-    use runvil::effect::EffectAnswer;
-    use runvil::harness::{Record, RecordKind};
+    use runvil_harness::effect::EffectAnswer;
+    use runvil_harness::harness::{Record, RecordKind};
     use runvil_types::{ClientTimings, InferenceMetrics, InferenceResponse, TokenUsage};
     use serde_json::json;
 

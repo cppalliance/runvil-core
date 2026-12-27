@@ -1,5 +1,5 @@
 //! Public configuration constructors return universal `runvil_types::Error`, so a
-//! Host depending only on `runvil` and `harness-client` can propagate
+//! Host depending only on `runvil-harness` and `harness-client` can propagate
 //! setup errors with `?` without naming `runvil-client`.
 
 use harness_client::{BaseUrl, Dialect, Model};

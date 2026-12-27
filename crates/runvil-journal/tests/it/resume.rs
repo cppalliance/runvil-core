@@ -19,8 +19,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use runvil::harness::{RecordKind, RunId};
-use runvil::ids::{ChainId, TaskId};
+use runvil_harness::harness::{RecordKind, RunId};
+use runvil_harness::ids::{ChainId, TaskId};
 use runvil_journal::{ForkPoint, Journal, JournalError, Launch};
 use runvil_types::ErrorCode;
 use serde_json::json;
@@ -790,7 +790,7 @@ async fn a_recorded_write_replays_even_when_its_destination_is_now_a_directory()
     remove(&path);
 }
 
-async fn replay_over_changed_files(path: &Path, files: runvil::vfs::VfsRef) {
+async fn replay_over_changed_files(path: &Path, files: runvil_harness::vfs::VfsRef) {
     let recorded = journal(path).await;
     let probe = FileProbe::default();
     let phase = Phase::over_files(path, DESK, probe.mount(files)).await;
@@ -981,7 +981,7 @@ async fn a_round_that_panicked_fails_as_internal_again_on_replay_and_leaves_the_
         panic!("expected the held and panicked rounds, got {rounds:?}")
     };
     assert_ne!(slow.task_id, panicked.task_id);
-    let answered_at = |request: &runvil::harness::Record| {
+    let answered_at = |request: &runvil_harness::harness::Record| {
         let id = request.effect_id.unwrap();
         records
             .iter()

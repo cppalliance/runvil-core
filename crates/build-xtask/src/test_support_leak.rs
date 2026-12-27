@@ -1,8 +1,8 @@
 //! `test-support` leak guard: no non-dev dependency table anywhere in the
 //! workspace enables an Engine or Harness crate's `test-support`
 //! feature. The Engine family is its two root crates plus every
-//! `crates/runvil-internal/` member; the Harness family is the
-//! `crates/runvil` facade plus every `crates/harness-internal/` member.
+//! `crates-engine/` member; the Harness family is the
+//! `crates-harness/runvil-harness` facade plus every `crates-harness/` member.
 //!
 //! An Engine crate may keep test drivers behind its `test-support` feature
 //! (`runvil-runtime`'s serial driver and scripted model, for its

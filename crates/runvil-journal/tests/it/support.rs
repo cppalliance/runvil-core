@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use runvil::harness::{Record, RunId, RunMeta, RunRecorder, StopAt, Timer};
-use runvil::plugin::{Pack, PackInfo, PackRegistry, RenderContext, ToolContext};
-use runvil::vfs::{Op, Origin, Policy, Verdict, VfsOp, VfsPath, VfsRef};
-use runvil::{Harness, Host, PromptFinder, RunControl, RunReport, RunSetup};
+use runvil_harness::harness::{Record, RunId, RunMeta, RunRecorder, StopAt, Timer};
+use runvil_harness::plugin::{Pack, PackInfo, PackRegistry, RenderContext, ToolContext};
+use runvil_harness::vfs::{Op, Origin, Policy, Verdict, VfsOp, VfsPath, VfsRef};
+use runvil_harness::{Harness, Host, PromptFinder, RunControl, RunReport, RunSetup};
 use runvil_journal::{Journal, Launch, Session};
 use runvil_types::{
     BlockContent, BoxFuture, ClientTimings, Error, ErrorCode, InferenceBroker, InferenceMetrics,

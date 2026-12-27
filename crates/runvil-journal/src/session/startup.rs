@@ -11,10 +11,10 @@ use std::iter;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{MutexGuard, PoisonError};
 
-use runvil::effect::{EffectAnswer, VfsReceipt};
-use runvil::harness::{RecordKind, RunId, make_recorder_error};
-use runvil::vfs::{Origin, VfsRef};
-use runvil::{Prompt, RunControl, RunSetup};
+use runvil_harness::effect::{EffectAnswer, VfsReceipt};
+use runvil_harness::harness::{RecordKind, RunId, make_recorder_error};
+use runvil_harness::vfs::{Origin, VfsRef};
+use runvil_harness::{Prompt, RunControl, RunSetup};
 use runvil_types::{Error, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -347,12 +347,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use runvil::harness::{
+    use runvil_harness::harness::{
         FindTextPrompt, HostResources, MemoryRecorder, PromptSet, Record, Timer,
     };
-    use runvil::plugin::{Pack, PackInfo, ToolContext};
-    use runvil::vfs::{VfsError, VfsOp, VfsOutcome};
-    use runvil::{Harness, Host, RunSeed};
+    use runvil_harness::plugin::{Pack, PackInfo, ToolContext};
+    use runvil_harness::vfs::{VfsError, VfsOp, VfsOutcome};
+    use runvil_harness::{Harness, Host, RunSeed};
     use runvil_types::{
         BoxFuture, ModelId, ModelRole, OfflineBroker, PackId, ToolDescriptor, ToolId, ToolOutput,
     };

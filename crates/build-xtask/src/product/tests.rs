@@ -78,7 +78,12 @@ fn outside_crate_may_depend_on_engine_only_through_public_crates() {
 #[test]
 fn engine_crate_depending_on_harness_or_client_is_reported() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate_at(root.path(), "crates-harness/runvil", "runvil", "");
+    write_crate_at(
+        root.path(),
+        "crates-harness/runvil-harness",
+        "runvil-harness",
+        "",
+    );
     write_crate_at(
         root.path(),
         "crates-client/runvil-client",
@@ -89,7 +94,7 @@ fn engine_crate_depending_on_harness_or_client_is_reported() {
         root.path(),
         "crates-engine/runvil-engine",
         "runvil-engine",
-        "[dependencies]\nrunvil = { path = \"../../crates-harness/runvil\" }\n\
+        "[dependencies]\nrunvil-harness = { path = \"../../crates-harness/runvil-harness\" }\n\
          runvil-client = { path = \"../../crates-client/runvil-client\" }\n",
     );
     let violations = product_boundary_violations(root.path());
@@ -113,8 +118,8 @@ fn harness_crate_may_depend_on_engine_facade_and_dev_depend_on_harness_client() 
     );
     write_crate_at(
         root.path(),
-        "crates-harness/runvil",
-        "runvil",
+        "crates-harness/runvil-harness",
+        "runvil-harness",
         "[dependencies]\nrunvil-engine = { path = \"../../crates-engine/runvil-engine\" }\n\
          [dev-dependencies]\nharness-client = { path = \"../../crates-client/harness-client\" }\n",
     );
@@ -143,7 +148,7 @@ fn harness_crate_normally_depending_on_client_is_reported() {
 }
 
 #[test]
-fn outside_crate_reaching_past_runvil_into_harness_is_reported() {
+fn outside_crate_reaching_past_runvil_harness_into_harness_is_reported() {
     let root = tempfile::TempDir::new().expect("tempdir");
     write_crate_at(
         root.path(),
@@ -160,7 +165,7 @@ fn outside_crate_reaching_past_runvil_into_harness_is_reported() {
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
-        violations[0].contains("only through runvil"),
+        violations[0].contains("only through runvil-harness"),
         "{violations:?}"
     );
 }
@@ -175,32 +180,42 @@ fn plugin_crate_may_depend_only_on_runvil_plugin_and_runvil_types() {
         "",
     );
     write_crate(root.path(), "runvil-types", "runvil-types", "");
-    write_crate_at(root.path(), "crates-harness/runvil", "runvil", "");
+    write_crate_at(
+        root.path(),
+        "crates-harness/runvil-harness",
+        "runvil-harness",
+        "",
+    );
     write_crate(
         root.path(),
         "plugin-mcp",
         "plugin-mcp",
         "[dependencies]\nrunvil-plugin = { path = \"../../crates-engine/runvil-plugin\" }\n\
          runvil-types = { path = \"../runvil-types\" }\n\
-         runvil = { path = \"../../crates-harness/runvil\" }\n",
+         runvil-harness = { path = \"../../crates-harness/runvil-harness\" }\n",
     );
     let violations = product_boundary_violations(root.path());
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
-        violations[0].contains("plugin-mcp depends on runvil"),
+        violations[0].contains("plugin-mcp depends on runvil-harness"),
         "{violations:?}"
     );
 }
 
 #[test]
-fn plugin_crate_may_dev_depend_on_runvil_facade() {
+fn plugin_crate_may_dev_depend_on_runvil_harness_facade() {
     let root = tempfile::TempDir::new().expect("tempdir");
-    write_crate_at(root.path(), "crates-harness/runvil", "runvil", "");
+    write_crate_at(
+        root.path(),
+        "crates-harness/runvil-harness",
+        "runvil-harness",
+        "",
+    );
     write_crate(
         root.path(),
         "plugin-lexical",
         "plugin-lexical",
-        "[dev-dependencies]\nrunvil = { path = \"../../crates-harness/runvil\" }\n",
+        "[dev-dependencies]\nrunvil-harness = { path = \"../../crates-harness/runvil-harness\" }\n",
     );
     let violations = product_boundary_violations(root.path());
     assert!(violations.is_empty(), "{violations:?}");
@@ -227,7 +242,7 @@ fn family_classification_follows_directory_and_prefix_rules() {
         Family::Engine
     );
     assert_eq!(
-        family(Path::new("crates-harness/runvil"), "runvil"),
+        family(Path::new("crates-harness/runvil-harness"), "runvil-harness"),
         Family::Harness
     );
     assert_eq!(

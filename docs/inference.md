@@ -180,7 +180,7 @@ Runvil uses `tool_reply` for both the message block (`BlockContent::ToolReply`) 
 
 With a ready broker, use `session.setup(broker, timer)` for a start, resume or fork. For offline playback, `session.setup(Arc::new(OfflineBroker), timer)` can replay recorded model calls. The session supplies the recorder and history.
 
-To defer opening a broker, supply `services` as an `Arc<dyn runvil::harness::LiveServices>`. This example uses the same services for fresh discovery and for live tools and renders:
+To defer opening a broker, supply `services` as an `Arc<dyn runvil_harness::harness::LiveServices>`. This example uses the same services for fresh discovery and for live tools and renders:
 
 ```rust
 let setup = if session.replay_ready()? {
@@ -189,7 +189,7 @@ let setup = if session.replay_ready()? {
     let broker = services.resolve_broker().await?;
     session.setup(broker, timer).live_services(services)
 };
-let report = runvil::Harness::new(host, prompt, setup).run().await?;
+let report = runvil_harness::Harness::new(host, prompt, setup).run().await?;
 let text = report.result?;
 ```
 

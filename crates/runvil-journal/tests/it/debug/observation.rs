@@ -1,6 +1,6 @@
 //! An observed write and a deliberately changing, unobserved read.
 use super::*;
-use runvil::plugin::ReplayCall;
+use runvil_harness::plugin::ReplayCall;
 
 const SOURCE: &str = r"---
 name: tool

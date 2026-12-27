@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harness_client::TokioTimer;
-use runvil::harness::{FindTextPrompt, MemoryRecorder};
-use runvil::{Harness, Host, RunReport, RunSetup};
+use runvil_harness::harness::{FindTextPrompt, MemoryRecorder};
+use runvil_harness::{Harness, Host, RunReport, RunSetup};
 use runvil_types::{
     BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse, ModelCatalog,
     ModelDescriptor, ModelId, StreamEventSink, ThinkingSupport, ToolCall,

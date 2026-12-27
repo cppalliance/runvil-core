@@ -84,11 +84,11 @@ fn the_harness_facade_is_held_to_the_same_shape() {
         Some(FIXTURE_MANIFEST),
         &[("lib.rs", "pub use runvil_runtime::Run;\n")],
     );
-    let harness = root.path().join("crates-harness").join("runvil");
+    let harness = root.path().join("crates-harness").join("runvil-harness");
     write_facade(
         &harness,
         Some(
-            "[package]\nname = \"runvil\"\n\n[dependencies]\n\
+            "[package]\nname = \"runvil-harness\"\n\n[dependencies]\n\
              harness-runner.workspace = true\n\
              harness-sessions.workspace = true\n",
         ),

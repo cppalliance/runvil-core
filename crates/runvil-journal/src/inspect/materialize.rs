@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry};
 
-use runvil::harness::{Record, RecordKind};
-use runvil::vfs::{Access, FileType, Origin, VfsError, VfsOp, VfsRef, validate_store_path};
+use runvil_harness::harness::{Record, RecordKind};
+use runvil_harness::vfs::{Access, FileType, Origin, VfsError, VfsOp, VfsRef, validate_store_path};
 use serde_json::Value;
 
 use super::MaterializedFiles;

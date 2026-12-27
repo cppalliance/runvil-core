@@ -327,7 +327,9 @@ fn a_library_stays_open_until_the_last_arc_of_its_plugin_drops() {
 
     let dir = scratch("a_library_stays_open_until_the_last_arc_drops");
     let file = copy_fixture(&dir, "plugin");
-    let (set, reports) = runvil::PluginSet::builder().with_plugin_dir(&dir).build();
+    let (set, reports) = runvil_harness::PluginSet::builder()
+        .with_plugin_dir(&dir)
+        .build();
     assert!(reports[0].failures().is_empty(), "{reports:?}");
     let plugin = Arc::clone(&set.plugins()[0]);
     drop(set);

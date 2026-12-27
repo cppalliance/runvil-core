@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 
 use harness_client::TokioTimer;
 use libloading::Library;
-use runvil::harness::{
+use runvil_harness::harness::{
     FindTextPrompt, HostResources, MemoryRecorder, Record, RecordKind, RunId, RunMeta, RunRecorder,
 };
-use runvil::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsPath, VfsRef};
-use runvil::{Harness, Host, PluginSet, RunControl, RunReport, RunSetup};
+use runvil_harness::vfs::{MemoryBackend, Op, Origin, Policy, Verdict, VfsError, VfsPath, VfsRef};
+use runvil_harness::{Harness, Host, PluginSet, RunControl, RunReport, RunSetup};
 use runvil_types::{BoxFuture, Error, OfflineBroker};
 use serde_json::{Value, json};
 

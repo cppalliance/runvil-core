@@ -7,7 +7,7 @@ use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use runvil::harness::{Record, RecordKind, StopAt, StopCheck};
+use runvil_harness::harness::{Record, RecordKind, StopAt, StopCheck};
 use runvil_types::Timestamp;
 use rusqlite::{Connection, MAIN_DB, backup::NO_PROGRESS};
 use serde_json::{Value, json};
@@ -158,7 +158,7 @@ fn start(db: &mut Db, archive: &Value, parent: Option<i64>) -> Result<i64, Journ
 
 #[test]
 fn chat_summary_is_derived_from_one_ordered_answer_and_checked_on_read() {
-    use runvil::effect::EffectAnswer;
+    use runvil_harness::effect::EffectAnswer;
     use runvil_types::InferenceResponse;
 
     let mut db = Db::open(Path::new(":memory:")).unwrap();
@@ -461,8 +461,8 @@ fn finalized_pause_keeps_only_clean_outputs_but_retains_the_cancellation_tail() 
 
 #[tokio::test]
 async fn a_balanced_prefix_cannot_hide_a_completed_external_append_from_fork() {
-    use runvil::effect::EffectAnswer;
-    use runvil::harness::RunId;
+    use runvil_harness::effect::EffectAnswer;
+    use runvil_harness::harness::RunId;
     use runvil_types::ToolOutput;
 
     use crate::{ForkPoint, Journal, history_codec};

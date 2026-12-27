@@ -9,7 +9,7 @@ Keep one `BrokerPool` across runs to share HTTP connections and rate limits. Sup
 ```rust
 use std::sync::Arc;
 use harness_client::{BrokerConfig, BrokerPool, TokioTimer};
-use runvil::RunSetup;
+use runvil_harness::RunSetup;
 use runvil_types::ModelRole;
 
 let pool = BrokerPool::default();
@@ -39,7 +39,7 @@ For a single model, give `Model::from_endpoint` an `Endpoint` and the upstream m
 ```rust
 use std::sync::Arc;
 use harness_client::{Model, TokioTimer};
-use runvil::RunSetup;
+use runvil_harness::RunSetup;
 
 let client = Model::from_endpoint(endpoint, model)?
     .with_request_limits(receive_timeout, max_response_bytes);
@@ -72,7 +72,7 @@ cargo nextest run --locked -p harness-client --test live --run-ignored only --no
 
 ## Restore a run before opening connections
 
-Use `session.setup(broker.clone(), timer)` for a start, resume or fork with a ready broker. To defer opening a broker, supply an `Arc` implementing `runvil::harness::LiveServices`. When `session.replay_ready()?` is true, use `session.setup_deferred(services, timer)?` instead. Readiness depends on prepared Packs and startup settings, even before the first record. Fresh runs, forks at record zero and resumes interrupted before preparation need a ready broker.
+Use `session.setup(broker.clone(), timer)` for a start, resume or fork with a ready broker. To defer opening a broker, supply an `Arc` implementing `runvil_harness::harness::LiveServices`. When `session.replay_ready()?` is true, use `session.setup_deferred(services, timer)?` instead. Readiness depends on prepared Packs and startup settings, even before the first record. Fresh runs, forks at record zero and resumes interrupted before preparation need a ready broker.
 
 For replay, `LiveServices::local_models()` supplies the current role descriptors and catalog from memory. Its default gives Lua an empty list for `models.available()`. `BrokerConfig::local_models()` can resolve current selectors to a `ModelSelection` and `ModelCatalog` without reading credentials, building clients or contacting a provider. With a ready broker the Harness uses its `local_catalog()` and the setup's selections.
 

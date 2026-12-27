@@ -61,7 +61,7 @@ pub(super) const FACADES: [Facade; 2] = [
         allowed: &[],
     },
     Facade {
-        package: "runvil",
+        package: "runvil-harness",
         dir: crate::facade_shape::FACADE_DIRS[1],
         containers: &[
             crate::doc_hidden::HARNESS_DIR,

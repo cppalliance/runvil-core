@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use runvil::harness::{PromptSet, Record, RecordKind, RunId};
+use runvil_harness::harness::{PromptSet, Record, RecordKind, RunId};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
@@ -214,7 +214,7 @@ impl Journal {
     }
 
     /// Returns the saved entry name and a text-only finder for this run.
-    /// Pass them to [`host.parse_with(&sources, &entry)`](runvil::Host::parse_with).
+    /// Pass them to [`host.parse_with(&sources, &entry)`](runvil_harness::Host::parse_with).
     /// Names are exact keys, including names that look like paths. The finder
     /// never falls back to the Host's finder or reads the original files.
     ///

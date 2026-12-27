@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use runvil::effect::EffectAnswer;
-use runvil::harness::make_recorder_error;
+use runvil_harness::effect::EffectAnswer;
+use runvil_harness::harness::make_recorder_error;
 use runvil_types::{
     Error, ErrorCode, ErrorFact, InferenceMetrics, InferenceResponse, InferenceStopReason, Message,
     SourceSpan, ToolOutput, ToolOutputTrust,
@@ -210,7 +210,7 @@ fn fact(name: &str) -> Option<ErrorFact> {
 
 #[cfg(test)]
 mod tests {
-    use runvil::effect::EffectAnswer;
+    use runvil_harness::effect::EffectAnswer;
     use runvil_types::{InferenceResponse, RawProviderExchange, ToolCall};
     use serde_json::json;
 

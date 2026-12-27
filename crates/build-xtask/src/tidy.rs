@@ -1,6 +1,6 @@
 //! Tidy-style architecture checks for the Harness family, the sans-I/O
 //! Engine (dependency guard, clippy guard, and `test-support` leak guard,
-//! run from `engine_guards`), the `runvil-engine` and `runvil` facades'
+//! run from `engine_guards`), the `runvil-engine` and `runvil-harness` facades'
 //! source shape (run from `facade_shape`), the `doc(hidden)` ban over both
 //! facades and their containers (run from `doc_hidden`), the doctest ban
 //! over every workspace crate (run from `no_doctests`), the `Debug`
@@ -147,7 +147,7 @@ fn marker_violations(root: &Path) -> Vec<String> {
 }
 
 /// Whether a package name places the crate in a family that must have the
-/// marker: `harness-*` and `plugin-*`. The `runvil` facade falls outside
+/// marker: `harness-*` and `plugin-*`. The `runvil-harness` facade falls outside
 /// both prefixes, so it is exempt.
 fn family_requires_marker(name: &str) -> bool {
     ["harness-", "plugin-"]

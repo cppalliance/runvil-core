@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use runvil::RunSeed;
-use runvil::harness::{Record, RecordKind, StopAt, StopCheck};
+use runvil_harness::RunSeed;
+use runvil_harness::harness::{Record, RecordKind, StopAt, StopCheck};
 use runvil_types::Timestamp;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Row, params};
 use serde_json::{Value, json};
@@ -648,7 +648,7 @@ fn run_info_row(row: &Row<'_>, has_wall_start: bool) -> Result<RunInfo, JournalE
         None
     };
     Ok(RunInfo {
-        id: runvil::harness::RunId::from_raw(row.get("run_id")?),
+        id: runvil_harness::harness::RunId::from_raw(row.get("run_id")?),
         launch: Launch {
             prompt: row.get("prompt")?,
             args: row.get("args")?,
@@ -662,7 +662,7 @@ fn run_info_row(row: &Row<'_>, has_wall_start: bool) -> Result<RunInfo, JournalE
         result: row.get("result")?,
         parent_run_id: row
             .get::<_, Option<i64>>("parent_run_id")?
-            .map(runvil::harness::RunId::from_raw),
+            .map(runvil_harness::harness::RunId::from_raw),
         replayed_records: unsigned(row.get("replayed_records")?),
         paused_at_seq: row.get::<_, Option<i64>>("paused_at_seq")?.map(unsigned),
         record_count,

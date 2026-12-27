@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use runvil::harness::{FindTextPrompt, LiveServices, PromptSet, RecordKind};
-use runvil::plugin::{Pack, PackInfo, RenderContext, ToolContext};
-use runvil::vfs::{Op, Origin, VfsError, VfsOp, VfsOutcome, VfsRef};
-use runvil::{Harness, Host, PromptFinder, RunReport, RunSetup};
+use runvil_harness::harness::{FindTextPrompt, LiveServices, PromptSet, RecordKind};
+use runvil_harness::plugin::{Pack, PackInfo, RenderContext, ToolContext};
+use runvil_harness::vfs::{Op, Origin, VfsError, VfsOp, VfsOutcome, VfsRef};
+use runvil_harness::{Harness, Host, PromptFinder, RunReport, RunSetup};
 use runvil_journal::{ForkPoint, Journal, Launch, RunStatus, Session, StopCondition};
 use runvil_types::{
     BlockContent, BoxFuture, Error, InferenceBroker, InferenceRequest, InferenceResponse,
@@ -153,7 +153,7 @@ impl LiveServices for Services {
     fn prepare_render(&self, packs: &[PackId]) -> Result<(), Error> {
         assert_eq!(packs, &[PackId::parse("blobs").unwrap()]);
         if self.refuse_render {
-            return Err(runvil::harness::make_recorder_error(
+            return Err(runvil_harness::harness::make_recorder_error(
                 "missing private render state",
             ));
         }

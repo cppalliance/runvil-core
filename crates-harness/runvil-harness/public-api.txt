@@ -1,0 +1,1088 @@
+#[non_exhaustive] pub enum runvil_harness::HelpScope<'a>
+#[non_exhaustive] pub enum runvil_harness::effect::VfsReceipt
+#[non_exhaustive] pub enum runvil_harness::event::Event
+#[non_exhaustive] pub enum runvil_harness::harness::PluginSource
+#[non_exhaustive] pub enum runvil_harness::ids::AbandonReason
+#[non_exhaustive] pub enum runvil_harness::vfs::FileType
+#[non_exhaustive] pub enum runvil_harness::vfs::Mode
+#[non_exhaustive] pub enum runvil_harness::vfs::Op
+#[non_exhaustive] pub enum runvil_harness::vfs::PathReason
+#[non_exhaustive] pub enum runvil_harness::vfs::Verdict
+#[non_exhaustive] pub enum runvil_harness::vfs::VfsError
+#[non_exhaustive] pub enum runvil_harness::vfs::Writability
+#[non_exhaustive] pub struct runvil_harness::RunLimits { .. }
+#[non_exhaustive] pub struct runvil_harness::effect::PackToolSets<T> { .. }
+#[non_exhaustive] pub struct runvil_harness::effect::ToolCallOrigin { /* private fields */ }
+#[non_exhaustive] pub struct runvil_harness::ids::Provenance { .. }
+#[non_exhaustive] pub struct runvil_harness::metrics::ToolCallEvent { .. }
+#[non_exhaustive] pub struct runvil_harness::plugin::PackInfo { .. }
+#[non_exhaustive] pub struct runvil_harness::plugin::RenderContext<'a> { .. }
+#[non_exhaustive] pub struct runvil_harness::vfs::Entry { .. }
+#[non_exhaustive] pub struct runvil_harness::vfs::MemoryBackend { /* private fields */ }
+#[non_exhaustive] pub struct runvil_harness::vfs::Origin { .. }
+#[non_exhaustive] pub struct runvil_harness::vfs::RealBackend { /* private fields */ }
+#[non_exhaustive] pub struct runvil_harness::vfs::Stat { .. }
+auto runvil_harness::Harness: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::HelpScope: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::Host: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::HostBuilder: Freeze, !RefUnwindSafe, Send, !Sync, Unpin, !UnwindSafe
+auto runvil_harness::PluginSet: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::PluginSetBuilder: Freeze, !RefUnwindSafe, Send, !Sync, Unpin, !UnwindSafe
+auto runvil_harness::Prompt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::RunControl: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::RunLimits: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::RunReport: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::RunSeed: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::RunSetup: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::effect::Effect: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::effect::EffectAnswer: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::EffectId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::ToolCallOrigin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::VfsAsker: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::effect::VfsReceipt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::event::Event: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::Attachment: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::BrokerSource: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::harness::FindFilePrompt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::FindTextPrompt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::HostResources: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::harness::MemoryRecorder: !Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::Plugin: !Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::PluginInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::PluginReport: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::PluginSource: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::PromptSet: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::Record: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::RecordKind: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::Replay: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::RunHandle: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::harness::RunId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::RunMeta: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::StopAt: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::harness::StopCheck: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::ids::AbandonReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::ids::ChainId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::ids::Provenance: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::ids::TaskId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::metrics::ToolCallEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::packs::GlobalName: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::packs::PackRef: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::plugin::NativePrelude: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::plugin::PackDescriptor: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::plugin::PackInfo: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::plugin::PackRegistry: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::plugin::RenderContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::plugin::ReplayCall: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::plugin::ToolContext: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::prompt::Frontmatter: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::prompt::RoleRequirements: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::Access: !Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::vfs::AcquireContext: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::AllowAll: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::Entry: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::ExecId: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::FileType: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::MemoryBackend: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::Mode: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::ModeHandle: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::ModePolicy: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::Op: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::OpEvent: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::Origin: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::PathReason: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::RealBackend: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::ScopeHandle: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::Stat: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::Verdict: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::VfsError: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::VfsOp: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::VfsOutcome: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::VfsPath: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::VfsPathBuf: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+auto runvil_harness::vfs::VfsRef: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::vfs::VfsRefBuilder: Freeze, !RefUnwindSafe, Send, Sync, Unpin, !UnwindSafe
+auto runvil_harness::vfs::Writability: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+derives runvil_harness::Harness: Debug
+derives runvil_harness::HelpScope: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_harness::Host: Debug
+derives runvil_harness::HostBuilder: Debug
+derives runvil_harness::PluginSet: Debug
+derives runvil_harness::PluginSetBuilder: Debug
+derives runvil_harness::Prompt: Clone, Debug, Eq, PartialEq
+derives runvil_harness::RunControl: Clone, Debug
+derives runvil_harness::RunLimits: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+derives runvil_harness::RunReport: Clone, Debug, Eq, PartialEq
+derives runvil_harness::RunSeed: Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_harness::RunSetup: Debug
+derives runvil_harness::effect::Effect: Debug
+derives runvil_harness::effect::EffectAnswer: Debug
+derives runvil_harness::effect::EffectId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
+derives runvil_harness::effect::ToolCallOrigin: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_harness::effect::VfsAsker: Clone, Debug, Eq, PartialEq
+derives runvil_harness::effect::VfsReceipt: Clone, Debug, Eq, PartialEq
+derives runvil_harness::event::Event: Clone, Debug, Deserialize, PartialEq, Serialize
+derives runvil_harness::harness::Attachment: Debug
+derives runvil_harness::harness::BrokerSource: Clone, Debug
+derives runvil_harness::harness::FindFilePrompt: Debug
+derives runvil_harness::harness::FindTextPrompt: Debug
+derives runvil_harness::harness::HostResources: Clone, Debug, Default
+derives runvil_harness::harness::MemoryRecorder: Debug, Default
+derives runvil_harness::harness::Plugin: Debug
+derives runvil_harness::harness::PluginInfo: Clone, Debug, Eq, PartialEq
+derives runvil_harness::harness::PluginReport: Debug
+derives runvil_harness::harness::PluginSource: Clone, Debug, Eq, PartialEq
+derives runvil_harness::harness::PromptSet: Debug, Default
+derives runvil_harness::harness::Record: Clone, Debug, Eq, PartialEq
+derives runvil_harness::harness::RecordKind: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_harness::harness::Replay: Debug
+derives runvil_harness::harness::RunHandle: Debug
+derives runvil_harness::harness::RunId: Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
+derives runvil_harness::harness::RunMeta: Clone, Debug, Eq, PartialEq
+derives runvil_harness::harness::StopAt: Clone, Copy, Debug, Eq, PartialEq
+derives runvil_harness::harness::StopCheck: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_harness::ids::AbandonReason: Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize
+derives runvil_harness::ids::ChainId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
+derives runvil_harness::ids::Provenance: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
+derives runvil_harness::ids::TaskId: Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize
+derives runvil_harness::metrics::ToolCallEvent: Clone, Debug, Deserialize, Eq, PartialEq, Serialize
+derives runvil_harness::packs::GlobalName: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
+derives runvil_harness::packs::PackRef: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil_harness::plugin::NativePrelude: Clone, Debug
+derives runvil_harness::plugin::PackDescriptor: Clone, Debug
+derives runvil_harness::plugin::PackInfo: Clone, Copy, Debug
+derives runvil_harness::plugin::PackRegistry: Debug, Default
+derives runvil_harness::plugin::RenderContext: Debug
+derives runvil_harness::plugin::ReplayCall: Clone, Copy, Debug
+derives runvil_harness::plugin::ToolContext: Debug
+derives runvil_harness::prompt::Frontmatter: Clone, Debug, Deserialize, Eq, PartialEq
+derives runvil_harness::prompt::RoleRequirements: Clone, Copy, Debug, Deserialize, Eq, PartialEq
+derives runvil_harness::vfs::Access: Debug
+derives runvil_harness::vfs::AcquireContext: Clone, Debug
+derives runvil_harness::vfs::AllowAll: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+derives runvil_harness::vfs::Entry: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_harness::vfs::ExecId: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_harness::vfs::FileType: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_harness::vfs::MemoryBackend: Clone, Debug, Default
+derives runvil_harness::vfs::Mode: Clone, Copy, Debug, Eq, PartialEq
+derives runvil_harness::vfs::ModeHandle: Clone, Debug
+derives runvil_harness::vfs::ModePolicy: Debug
+derives runvil_harness::vfs::Op: Clone, Copy, Debug, Eq, Hash, PartialEq
+derives runvil_harness::vfs::OpEvent: Debug
+derives runvil_harness::vfs::Origin: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_harness::vfs::PathReason: Clone, Copy, Debug, Eq, PartialEq
+derives runvil_harness::vfs::RealBackend: Clone, Debug
+derives runvil_harness::vfs::ScopeHandle: Clone, Debug
+derives runvil_harness::vfs::Stat: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_harness::vfs::Verdict: Clone, Debug, Eq, PartialEq
+derives runvil_harness::vfs::VfsError: Clone, Debug, Eq, PartialEq
+derives runvil_harness::vfs::VfsOp: Clone, Debug, Eq, PartialEq
+derives runvil_harness::vfs::VfsOutcome: Clone, Debug, Eq, PartialEq
+derives runvil_harness::vfs::VfsPath: Clone, Debug, Eq, Hash, PartialEq
+derives runvil_harness::vfs::VfsPathBuf: Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd
+derives runvil_harness::vfs::VfsRef: Clone, Debug, Default
+derives runvil_harness::vfs::VfsRefBuilder: Debug
+derives runvil_harness::vfs::Writability: Clone, Copy, Debug, Eq, Hash, PartialEq
+impl core::convert::From<runvil_harness::ids::ChainId> for runvil_harness::ids::TaskId
+impl core::convert::From<runvil_harness::plugin::PackInfo> for runvil_harness::plugin::PackDescriptor
+impl core::convert::From<runvil_harness::vfs::VfsPath> for runvil_harness::vfs::VfsPathBuf
+impl core::error::Error for runvil_harness::vfs::VfsError
+impl core::fmt::Display for runvil_harness::RunSeed
+impl core::fmt::Display for runvil_harness::effect::EffectId
+impl core::fmt::Display for runvil_harness::harness::RunId
+impl core::fmt::Display for runvil_harness::ids::ChainId
+impl core::fmt::Display for runvil_harness::ids::TaskId
+impl core::fmt::Display for runvil_harness::packs::GlobalName
+impl core::fmt::Display for runvil_harness::vfs::PathReason
+impl core::fmt::Display for runvil_harness::vfs::VfsError
+impl core::fmt::Display for runvil_harness::vfs::VfsPath
+impl core::fmt::Display for runvil_harness::vfs::VfsPathBuf
+impl core::ops::drop::Drop for runvil_harness::harness::Attachment
+impl core::ops::drop::Drop for runvil_harness::harness::RunHandle
+impl core::ops::drop::Drop for runvil_harness::vfs::Access
+impl core::str::traits::FromStr for runvil_harness::ids::ChainId
+impl core::str::traits::FromStr for runvil_harness::ids::ChainId { type Err = runvil_types::Error }
+impl core::str::traits::FromStr for runvil_harness::ids::TaskId
+impl core::str::traits::FromStr for runvil_harness::ids::TaskId { type Err = runvil_types::Error }
+impl core::str::traits::FromStr for runvil_harness::packs::GlobalName
+impl core::str::traits::FromStr for runvil_harness::packs::GlobalName { type Err = runvil_types::Error }
+impl runvil_harness::PromptFinder for runvil_harness::harness::FindFilePrompt
+impl runvil_harness::PromptFinder for runvil_harness::harness::FindTextPrompt
+impl runvil_harness::PromptFinder for runvil_harness::harness::PromptSet
+impl runvil_harness::harness::RunRecorder for runvil_harness::harness::MemoryRecorder
+impl runvil_harness::vfs::Policy for runvil_harness::vfs::AllowAll
+impl runvil_harness::vfs::Policy for runvil_harness::vfs::ModePolicy
+impl runvil_harness::vfs::Vfs for runvil_harness::vfs::MemoryBackend
+impl runvil_harness::vfs::Vfs for runvil_harness::vfs::RealBackend
+impl runvil_harness::vfs::Vfs for runvil_harness::vfs::VfsRef
+impl<'a> core::convert::From<&'a str> for runvil_harness::HelpScope<'a>
+impl<'a> runvil_harness::plugin::RenderContext<'a>
+impl<'a> runvil_harness::plugin::ToolContext<'a>
+impl<'a> runvil_harness::vfs::OpEvent<'a>
+impl<'de, T> serde_core::de::Deserialize<'de> for runvil_harness::effect::PackToolSets<T> where T: serde_core::de::Deserialize<'de>
+impl<Func> runvil_harness::PromptFinder for Func where Func: core::ops::function::Fn(&str) -> core::result::Result<alloc::string::String, runvil_types::Error> + core::marker::Send + core::marker::Sync
+impl<Func> runvil_harness::plugin::PackFactory for Func where Func: core::ops::function::Fn(&runvil_types::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::Pack>, runvil_types::Error> + core::marker::Send + core::marker::Sync
+impl<T: core::clone::Clone> core::clone::Clone for runvil_harness::effect::PackToolSets<T>
+impl<T: core::cmp::Eq> core::cmp::Eq for runvil_harness::effect::PackToolSets<T>
+impl<T: core::cmp::PartialEq> core::cmp::PartialEq for runvil_harness::effect::PackToolSets<T>
+impl<T: core::fmt::Debug> core::fmt::Debug for runvil_harness::effect::PackToolSets<T>
+impl<T> core::marker::Freeze for runvil_harness::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::marker::Freeze + core::marker::Freeze
+impl<T> core::marker::Send for runvil_harness::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::marker::Send + core::marker::Send
+impl<T> core::marker::Sync for runvil_harness::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::marker::Sync + core::marker::Sync
+impl<T> core::marker::Unpin for runvil_harness::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::marker::Unpin + core::marker::Unpin
+impl<T> core::panic::unwind_safe::RefUnwindSafe for runvil_harness::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::panic::unwind_safe::RefUnwindSafe + core::panic::unwind_safe::RefUnwindSafe
+impl<T> core::panic::unwind_safe::UnwindSafe for runvil_harness::effect::PackToolSets<T> where alloc::vec::Vec<T>: core::panic::unwind_safe::UnwindSafe + core::panic::unwind_safe::UnwindSafe
+impl<T> runvil_harness::effect::PackToolSets<T>
+impl<T> serde_core::ser::Serialize for runvil_harness::effect::PackToolSets<T> where T: serde_core::ser::Serialize
+pub async fn runvil_harness::Harness::run(self) -> core::result::Result<runvil_harness::RunReport, runvil_types::Error>
+pub const fn runvil_harness::RunSeed::as_bytes(&self) -> &[u8; 32]
+pub const fn runvil_harness::RunSeed::from_bytes(bytes: [u8; 32]) -> runvil_harness::RunSeed
+pub const fn runvil_harness::effect::EffectId::get(self) -> u64
+pub const fn runvil_harness::engine_global_docs() -> &'static [(&'static str, &'static str)]
+pub const fn runvil_harness::engine_help() -> &'static str
+pub const fn runvil_harness::harness::RecordKind::as_str(self) -> &'static str
+pub const fn runvil_harness::harness::RunId::from_raw(raw: i64) -> Self
+pub const fn runvil_harness::harness::RunId::get(self) -> i64
+pub const fn runvil_harness::harness::StopCheck::as_str(self) -> &'static str
+pub const fn runvil_harness::plugin::PackInfo::description(self, description: &'static str) -> runvil_harness::plugin::PackInfo
+pub const fn runvil_harness::plugin::PackInfo::help(self, help: &'static str) -> runvil_harness::plugin::PackInfo
+pub const fn runvil_harness::plugin::PackInfo::new(fqn: &'static str) -> runvil_harness::plugin::PackInfo
+pub const fn runvil_harness::plugin::PackInfo::prelude(self, prelude: &'static str) -> runvil_harness::plugin::PackInfo
+pub const fn runvil_harness::vfs::Access::id(&self) -> runvil_harness::vfs::ExecId
+pub enum runvil_harness::effect::Effect
+pub enum runvil_harness::effect::EffectAnswer
+pub enum runvil_harness::effect::VfsAsker
+pub enum runvil_harness::harness::BrokerSource
+pub enum runvil_harness::harness::RecordKind
+pub enum runvil_harness::harness::Replay
+pub enum runvil_harness::harness::StopCheck
+pub enum runvil_harness::vfs::VfsOp
+pub enum runvil_harness::vfs::VfsOutcome
+pub fn runvil_harness::Harness::control(&self) -> runvil_harness::RunControl
+pub fn runvil_harness::Harness::new(host: alloc::sync::Arc<runvil_harness::Host>, prompt: alloc::sync::Arc<runvil_harness::Prompt>, setup: runvil_harness::RunSetup) -> runvil_harness::Harness
+pub fn runvil_harness::Host::builder(prompts: alloc::sync::Arc<dyn runvil_harness::PromptFinder>) -> runvil_harness::HostBuilder
+pub fn runvil_harness::Host::help(&self, scopes: &[runvil_harness::HelpScope<'_>]) -> core::result::Result<alloc::string::String, runvil_types::Error>
+pub fn runvil_harness::Host::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_harness::plugin::PackDescriptor>
+pub fn runvil_harness::Host::parse(&self, name: &str) -> core::result::Result<alloc::sync::Arc<runvil_harness::Prompt>, runvil_types::Error>
+pub fn runvil_harness::Host::parse_with(&self, finder: &dyn runvil_harness::PromptFinder, name: &str) -> core::result::Result<alloc::sync::Arc<runvil_harness::Prompt>, runvil_types::Error>
+pub fn runvil_harness::Host::plugin_reports(&self) -> &[runvil_harness::harness::PluginReport]
+pub fn runvil_harness::HostBuilder::build(self) -> alloc::sync::Arc<runvil_harness::Host>
+pub fn runvil_harness::HostBuilder::build_selected(self, settings: &alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>) -> core::result::Result<alloc::sync::Arc<runvil_harness::Host>, runvil_types::Error>
+pub fn runvil_harness::HostBuilder::build_with_settings(self, settings: impl core::ops::function::Fn(&runvil_harness::harness::Plugin) -> core::option::Option<serde_json::value::Value>) -> alloc::sync::Arc<runvil_harness::Host>
+pub fn runvil_harness::HostBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> runvil_harness::HostBuilder
+pub fn runvil_harness::HostBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> runvil_harness::HostBuilder
+pub fn runvil_harness::HostBuilder::with_plugin_file(self, path: impl core::convert::Into<std::path::PathBuf>) -> runvil_harness::HostBuilder
+pub fn runvil_harness::HostBuilder::with_plugins(self, plugins: alloc::sync::Arc<runvil_harness::PluginSet>) -> Self
+pub fn runvil_harness::HostBuilder::with_resources(self, resources: runvil_harness::harness::HostResources) -> runvil_harness::HostBuilder
+pub fn runvil_harness::HostBuilder::with_rust_plugin(self, install: impl core::ops::function::FnOnce(&mut runvil_harness::plugin::PackRegistry) -> core::result::Result<(), runvil_types::Error> + core::marker::Send + 'static) -> runvil_harness::HostBuilder
+pub fn runvil_harness::PluginSet::builder() -> runvil_harness::PluginSetBuilder
+pub fn runvil_harness::PluginSet::help(&self, scopes: &[runvil_harness::HelpScope<'_>]) -> core::result::Result<alloc::string::String, runvil_types::Error>
+pub fn runvil_harness::PluginSet::packs(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_harness::plugin::PackDescriptor>
+pub fn runvil_harness::PluginSet::plugins(&self) -> &[alloc::sync::Arc<runvil_harness::harness::Plugin>]
+pub fn runvil_harness::PluginSetBuilder::build(self) -> (alloc::sync::Arc<runvil_harness::PluginSet>, alloc::vec::Vec<runvil_harness::harness::PluginReport>)
+pub fn runvil_harness::PluginSetBuilder::with_credentials(self, document: serde_json::map::Map<alloc::string::String, serde_json::value::Value>) -> Self
+pub fn runvil_harness::PluginSetBuilder::with_loaded_plugin(self, plugin: alloc::sync::Arc<runvil_harness::harness::Plugin>) -> Self
+pub fn runvil_harness::PluginSetBuilder::with_plugin(self, entry: runvil_plugin_sys::PluginEntry) -> Self
+pub fn runvil_harness::PluginSetBuilder::with_plugin_dir(self, directory: impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn runvil_harness::PluginSetBuilder::with_plugin_file(self, path: impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn runvil_harness::PluginSetBuilder::with_rust_plugin(self, install: impl core::ops::function::FnOnce(&mut runvil_harness::plugin::PackRegistry) -> core::result::Result<(), runvil_types::Error> + core::marker::Send + 'static) -> Self
+pub fn runvil_harness::Prompt::file(&self) -> &str
+pub fn runvil_harness::Prompt::frontmatter(&self) -> &runvil_harness::prompt::Frontmatter
+pub fn runvil_harness::Prompt::linked(&self) -> impl core::iter::traits::iterator::Iterator<Item = &alloc::sync::Arc<runvil_harness::Prompt>>
+pub fn runvil_harness::Prompt::parse(finder: &dyn runvil_harness::PromptFinder, name: &str) -> core::result::Result<runvil_harness::Prompt, runvil_types::Error>
+pub fn runvil_harness::Prompt::source(&self) -> &str
+pub fn runvil_harness::Prompt::tool_info(&self) -> &alloc::sync::Arc<runvil_types::ToolDescriptor>
+pub fn runvil_harness::PromptFinder::find(&self, name: &str) -> core::result::Result<alloc::string::String, runvil_types::Error>
+pub fn runvil_harness::RunControl::cancel(&self)
+pub fn runvil_harness::RunControl::send(&self, text: alloc::string::String) -> bool
+pub fn runvil_harness::RunControl::stop_round(&self)
+pub fn runvil_harness::RunSetup::args(self, args: impl core::convert::Into<alloc::string::String>) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::has_user(self, has_user: bool) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::history(self, history: alloc::sync::Arc<dyn runvil_harness::harness::RunHistory>) -> Self
+pub fn runvil_harness::RunSetup::limits(self, limits: runvil_harness::RunLimits) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::live_services(self, services: alloc::sync::Arc<dyn runvil_harness::harness::LiveServices>) -> Self
+pub fn runvil_harness::RunSetup::max_tool_calls_in_flight(self, max: core::num::nonzero::NonZeroUsize) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::new(recorder: alloc::sync::Arc<dyn runvil_harness::harness::RunRecorder>, broker: alloc::sync::Arc<dyn runvil_types::InferenceBroker>, timer: alloc::sync::Arc<dyn runvil_harness::harness::Timer>) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::resources(self, resources: runvil_harness::harness::HostResources) -> Self
+pub fn runvil_harness::RunSetup::restored(recorder: alloc::sync::Arc<dyn runvil_harness::harness::RunRecorder>, broker: runvil_harness::harness::BrokerSource, timer: alloc::sync::Arc<dyn runvil_harness::harness::Timer>) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::role_models(self, role_models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelId>) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::seed(self, seed: runvil_harness::RunSeed) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::selected_model(self, model: runvil_types::ModelId) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::stops(self, stops: alloc::vec::Vec<runvil_harness::harness::StopAt>) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::streaming(self, sink: impl core::ops::function::Fn(runvil_types::InferenceRound, runvil_types::StreamDelta) + core::marker::Send + core::marker::Sync + 'static) -> runvil_harness::RunSetup
+pub fn runvil_harness::RunSetup::vfs(self, vfs: runvil_harness::vfs::VfsRef) -> runvil_harness::RunSetup
+pub fn runvil_harness::effect::Effect::record(&self) -> serde_json::value::Value
+pub fn runvil_harness::effect::EffectAnswer::record(&self) -> serde_json::value::Value
+pub fn runvil_harness::effect::PackToolSets::new(pack: runvil_types::PackId, static_set: alloc::vec::Vec<T>, dynamic_set: alloc::vec::Vec<T>) -> runvil_harness::effect::PackToolSets<T>
+pub fn runvil_harness::effect::ToolCallOrigin::caller(&self) -> runvil_types::ToolCaller
+pub fn runvil_harness::effect::ToolCallOrigin::model(&self) -> core::option::Option<&str>
+pub fn runvil_harness::effect::ToolCallOrigin::new(section: impl core::convert::Into<alloc::string::String>, caller: runvil_types::ToolCaller) -> runvil_harness::effect::ToolCallOrigin
+pub fn runvil_harness::effect::ToolCallOrigin::with_entry(self, entry: impl core::convert::Into<alloc::string::String>) -> runvil_harness::effect::ToolCallOrigin
+pub fn runvil_harness::effect::ToolCallOrigin::with_model(self, model: impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_harness::effect::VfsReceipt::of(outcome: &runvil_harness::vfs::VfsOutcome) -> runvil_harness::effect::VfsReceipt
+pub fn runvil_harness::event::Event::provenance(&self) -> &runvil_harness::ids::Provenance
+pub fn runvil_harness::event::Event::section(&self) -> &str
+pub fn runvil_harness::harness::Attachment::begin_run(self: &alloc::sync::Arc<Self>, resources: runvil_harness::harness::HostResources) -> core::result::Result<alloc::sync::Arc<runvil_harness::harness::RunHandle>, runvil_types::Error>
+pub fn runvil_harness::harness::FindFilePrompt::new(name: impl core::convert::Into<alloc::string::String>, path: impl core::convert::Into<std::path::PathBuf>) -> alloc::sync::Arc<runvil_harness::harness::FindFilePrompt>
+pub fn runvil_harness::harness::FindTextPrompt::new(name: impl core::convert::Into<alloc::string::String>, text: impl core::convert::Into<alloc::string::String>) -> alloc::sync::Arc<runvil_harness::harness::FindTextPrompt>
+pub fn runvil_harness::harness::HostResources::new() -> runvil_harness::harness::HostResources
+pub fn runvil_harness::harness::HostResources::provide(&mut self, name: &str, read: impl core::ops::function::Fn() -> core::option::Option<serde_json::value::Value> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::harness::LiveServices::local_models(&self) -> runvil_harness::harness::RunModels { .. }
+pub fn runvil_harness::harness::LiveServices::prepare_render(&self, _packs: &[runvil_types::PackId]) -> core::result::Result<(), runvil_types::Error> { .. }
+pub fn runvil_harness::harness::LiveServices::prepare_tool<'a>(&'a self, _tool: &'a runvil_types::ToolId) -> runvil_types::BoxFuture<'a, core::result::Result<(), runvil_types::Error>> { .. }
+pub fn runvil_harness::harness::LiveServices::resolve_broker(&self) -> runvil_types::BoxFuture<'_, core::result::Result<alloc::sync::Arc<dyn runvil_types::InferenceBroker>, runvil_types::Error>> { .. }
+pub fn runvil_harness::harness::MemoryRecorder::meta(&self, run: runvil_harness::harness::RunId) -> core::option::Option<runvil_harness::harness::RunMeta>
+pub fn runvil_harness::harness::MemoryRecorder::new() -> Self
+pub fn runvil_harness::harness::MemoryRecorder::records(&self, run: runvil_harness::harness::RunId) -> alloc::vec::Vec<runvil_harness::harness::Record>
+pub fn runvil_harness::harness::MemoryRecorder::result(&self, run: runvil_harness::harness::RunId) -> core::option::Option<core::result::Result<alloc::string::String, runvil_types::Error>>
+pub fn runvil_harness::harness::MemoryRecorder::stops(&self, run: runvil_harness::harness::RunId) -> alloc::vec::Vec<runvil_harness::harness::StopAt>
+pub fn runvil_harness::harness::Plugin::attach(self: &alloc::sync::Arc<Self>) -> core::result::Result<alloc::sync::Arc<runvil_harness::harness::Attachment>, runvil_types::Error>
+pub fn runvil_harness::harness::Plugin::attach_with(self: &alloc::sync::Arc<Self>, settings: &str) -> core::result::Result<alloc::sync::Arc<runvil_harness::harness::Attachment>, runvil_types::Error>
+pub fn runvil_harness::harness::Plugin::catalog(&self, fqn: &str) -> core::result::Result<(alloc::vec::Vec<runvil_types::ToolDescriptor>, core::option::Option<alloc::string::String>), runvil_types::Error>
+pub fn runvil_harness::harness::Plugin::help(&self, fqn: &str, tool: &str) -> core::result::Result<core::option::Option<alloc::string::String>, runvil_types::Error>
+pub fn runvil_harness::harness::Plugin::info(&self) -> runvil_harness::harness::PluginInfo
+pub fn runvil_harness::harness::Plugin::name(&self) -> &str
+pub fn runvil_harness::harness::Plugin::packs(&self) -> &[runvil_harness::plugin::PackDescriptor]
+pub fn runvil_harness::harness::Plugin::source(&self) -> &runvil_harness::harness::PluginSource
+pub fn runvil_harness::harness::Plugin::version(&self) -> &str
+pub fn runvil_harness::harness::PluginInfo::name(&self) -> &str
+pub fn runvil_harness::harness::PluginInfo::source(&self) -> &runvil_harness::harness::PluginSource
+pub fn runvil_harness::harness::PluginInfo::version(&self) -> &str
+pub fn runvil_harness::harness::PluginReport::failures(&self) -> &[runvil_types::Error]
+pub fn runvil_harness::harness::PluginReport::new(plugins: alloc::vec::Vec<runvil_harness::harness::PluginInfo>, failures: alloc::vec::Vec<runvil_types::Error>) -> Self
+pub fn runvil_harness::harness::PluginReport::plugins(&self) -> &[runvil_harness::harness::PluginInfo]
+pub fn runvil_harness::harness::PromptSet::insert(&mut self, name: impl core::convert::Into<alloc::string::String>, text: impl core::convert::Into<alloc::string::String>)
+pub fn runvil_harness::harness::PromptSet::insert_dir(&mut self, directory: impl core::convert::Into<std::path::PathBuf>) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::harness::PromptSet::insert_file(&mut self, name: impl core::convert::Into<alloc::string::String>, path: impl core::convert::Into<std::path::PathBuf>)
+pub fn runvil_harness::harness::PromptSet::names(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn runvil_harness::harness::PromptSet::new() -> runvil_harness::harness::PromptSet
+pub fn runvil_harness::harness::PromptSet::rescan(&self) -> alloc::vec::Vec<runvil_types::Error>
+pub fn runvil_harness::harness::RecordKind::parse(text: &str) -> core::option::Option<Self>
+pub fn runvil_harness::harness::RunHandle::extra_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::Pack>, runvil_types::Error>
+pub fn runvil_harness::harness::RunHandle::new_pack(self: &alloc::sync::Arc<Self>, fqn: &str) -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::Pack>, runvil_types::Error>
+pub fn runvil_harness::harness::RunHandle::restore_pack(self: &alloc::sync::Arc<Self>, fqn: &str, recorded: &[serde_json::value::Value], metadata: &serde_json::value::Value) -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::Pack>, runvil_types::Error>
+pub fn runvil_harness::harness::RunHistory::answer(&self, answer: &runvil_harness::effect::EffectAnswer, file: core::option::Option<&core::result::Result<runvil_harness::vfs::VfsOutcome, runvil_harness::vfs::VfsError>>) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::harness::RunHistory::cancel_at(&self, _point: runvil_harness::harness::StopAt, canceled: bool) -> bool { .. }
+pub fn runvil_harness::harness::RunHistory::dispatched(&self, _round: runvil_types::InferenceRoundId, _binding: &runvil_types::ModelBinding) { .. }
+pub fn runvil_harness::harness::RunHistory::effect(&self, effect: &runvil_harness::effect::Effect) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::harness::RunHistory::inbox(&self, _after: u64) { .. }
+pub fn runvil_harness::harness::RunHistory::model_decisions(self: alloc::sync::Arc<Self>) -> core::option::Option<alloc::sync::Arc<dyn runvil_types::ModelDecisions>> { .. }
+pub fn runvil_harness::harness::RunHistory::prepared(&self, run: runvil_harness::harness::RunId, packs: serde_json::value::Value) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>>
+pub fn runvil_harness::harness::RunHistory::recorded_packs(&self) -> core::result::Result<core::option::Option<serde_json::value::Value>, runvil_types::Error> { .. }
+pub fn runvil_harness::harness::RunHistory::replay(&self, provenance: &runvil_harness::ids::Provenance) -> core::result::Result<(runvil_harness::harness::Replay, alloc::vec::Vec<(usize, runvil_harness::vfs::VfsOp)>), runvil_types::Error>
+pub fn runvil_harness::harness::RunHistory::start(&self, control: runvil_harness::RunControl, prompt: &runvil_harness::Prompt, setup: &mut runvil_harness::RunSetup) -> core::result::Result<core::option::Option<runvil_types::Timestamp>, runvil_types::Error>
+pub fn runvil_harness::harness::RunHistory::unread(&self, texts: &[alloc::string::String])
+pub fn runvil_harness::harness::RunHistory::wait(&self, at: core::option::Option<usize>) -> runvil_types::BoxFuture<'_, ()>
+pub fn runvil_harness::harness::RunRecorder::append(&self, run: runvil_harness::harness::RunId, record: runvil_harness::harness::Record) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>>
+pub fn runvil_harness::harness::RunRecorder::append_event<'a>(&'a self, run: runvil_harness::harness::RunId, record: runvil_harness::harness::Record, _event: &'a runvil_harness::event::Event) -> runvil_types::BoxFuture<'a, core::result::Result<(), runvil_types::Error>> { .. }
+pub fn runvil_harness::harness::RunRecorder::begin_run(&self, meta: runvil_harness::harness::RunMeta) -> runvil_types::BoxFuture<'_, core::result::Result<runvil_harness::harness::RunId, runvil_types::Error>>
+pub fn runvil_harness::harness::RunRecorder::end_run(&self, run: runvil_harness::harness::RunId, result: core::result::Result<alloc::string::String, runvil_types::Error>) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>>
+pub fn runvil_harness::harness::RunRecorder::record_stop(&self, _run: runvil_harness::harness::RunId, _stop: runvil_harness::harness::StopAt) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>> { .. }
+pub fn runvil_harness::harness::StopCheck::parse(text: &str) -> core::option::Option<Self>
+pub fn runvil_harness::harness::Timer::now(&self) -> runvil_types::Timestamp { .. }
+pub fn runvil_harness::harness::Timer::sleep(&self, duration: core::time::Duration) -> runvil_types::BoxFuture<'static, ()>
+pub fn runvil_harness::harness::insert_plugin_dir(packs: &mut runvil_harness::plugin::PackRegistry, directory: &std::path::Path, resources: &runvil_harness::harness::HostResources) -> runvil_harness::harness::PluginReport
+pub fn runvil_harness::harness::load_plugin(entry: runvil_plugin_sys::PluginEntry) -> core::result::Result<alloc::sync::Arc<runvil_harness::harness::Plugin>, runvil_types::Error>
+pub fn runvil_harness::harness::load_plugin_dir(directory: &std::path::Path) -> alloc::vec::Vec<core::result::Result<alloc::sync::Arc<runvil_harness::harness::Plugin>, runvil_types::Error>>
+pub fn runvil_harness::harness::load_plugin_file(path: &std::path::Path) -> core::result::Result<alloc::sync::Arc<runvil_harness::harness::Plugin>, runvil_types::Error>
+pub fn runvil_harness::harness::make_recorder_error(cause: impl core::convert::Into<alloc::boxed::Box<dyn core::error::Error + core::marker::Send + core::marker::Sync>>) -> runvil_types::Error
+pub fn runvil_harness::ids::AbandonReason::why(self) -> &'static str
+pub fn runvil_harness::ids::ChainId::child(&self, index: u32) -> Self
+pub fn runvil_harness::ids::ChainId::entry(&self, index: u32) -> alloc::string::String
+pub fn runvil_harness::ids::ChainId::root() -> Self
+pub fn runvil_harness::ids::Provenance::new(task: runvil_harness::ids::TaskId, seq: u32) -> runvil_harness::ids::Provenance
+pub fn runvil_harness::metrics::ToolCallEvent::new(id: impl core::convert::Into<alloc::string::String>, name: impl core::convert::Into<alloc::string::String>, arguments: serde_json::value::Value) -> runvil_harness::metrics::ToolCallEvent
+pub fn runvil_harness::metrics::ToolCallEvent::with_tool(self, tool: core::option::Option<runvil_types::ToolId>) -> runvil_harness::metrics::ToolCallEvent
+pub fn runvil_harness::metrics::ToolCallEvent::with_vendor(self, vendor: core::option::Option<alloc::string::String>) -> runvil_harness::metrics::ToolCallEvent
+pub fn runvil_harness::packs::GlobalName::parse(s: &str) -> core::result::Result<runvil_harness::packs::GlobalName, runvil_types::Error>
+pub fn runvil_harness::packs::PackRef::id(&self) -> &runvil_types::PackId
+pub fn runvil_harness::packs::PackRef::vendor(&self) -> &str
+pub fn runvil_harness::plugin::Pack::call<'a>(&'a self, cx: runvil_harness::plugin::ToolContext<'a>, args: serde_json::value::Value) -> runvil_types::BoxFuture<'a, core::result::Result<runvil_types::ToolOutput, runvil_types::Error>>
+pub fn runvil_harness::plugin::Pack::catalog_metadata(&self) -> serde_json::value::Value { .. }
+pub fn runvil_harness::plugin::Pack::native_prelude(&self) -> core::option::Option<runvil_harness::plugin::NativePrelude> { .. }
+pub fn runvil_harness::plugin::Pack::observe_replay(&self, call: runvil_harness::plugin::ReplayCall<'_>) -> core::result::Result<(), runvil_types::Error> { .. }
+pub fn runvil_harness::plugin::Pack::ready(&self) -> runvil_types::BoxFuture<'_, core::result::Result<(), runvil_types::Error>> { .. }
+pub fn runvil_harness::plugin::Pack::render<'a>(&'a self, _cx: runvil_harness::plugin::RenderContext<'a>, offered: alloc::vec::Vec<runvil_types::ToolDescriptor>) -> runvil_types::BoxFuture<'a, core::result::Result<alloc::vec::Vec<runvil_types::ToolDescriptor>, runvil_types::Error>> { .. }
+pub fn runvil_harness::plugin::Pack::tools(&self) -> alloc::vec::Vec<runvil_types::ToolDescriptor>
+pub fn runvil_harness::plugin::PackFactory::catalog(&self, _id: &runvil_types::PackId) -> core::result::Result<(alloc::vec::Vec<runvil_types::ToolDescriptor>, core::option::Option<alloc::string::String>), runvil_types::Error> { .. }
+pub fn runvil_harness::plugin::PackFactory::help(&self, id: &runvil_types::PackId) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil_types::Error> { .. }
+pub fn runvil_harness::plugin::PackFactory::new_pack(&self, id: &runvil_types::PackId) -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::Pack>, runvil_types::Error>
+pub fn runvil_harness::plugin::PackFactory::tool_help(&self, id: &runvil_types::PackId, tool: &str) -> core::result::Result<core::option::Option<alloc::borrow::Cow<'static, str>>, runvil_types::Error> { .. }
+pub fn runvil_harness::plugin::PackRegistry::insert(&mut self, info: impl core::convert::Into<runvil_harness::plugin::PackDescriptor>, factory: impl runvil_harness::plugin::PackFactory + 'static) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::plugin::PackRegistry::insert_shared(&mut self, info: impl core::convert::Into<runvil_harness::plugin::PackDescriptor>, factory: alloc::sync::Arc<dyn runvil_harness::plugin::PackFactory>) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::plugin::PackRegistry::insert_unavailable(&mut self, info: impl core::convert::Into<runvil_harness::plugin::PackDescriptor>, reason: runvil_types::Error) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::plugin::PackRegistry::insert_with(&mut self, info: impl core::convert::Into<runvil_harness::plugin::PackDescriptor>, setup: impl core::ops::function::FnOnce() -> core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::PackFactory>, runvil_types::Error>) -> core::result::Result<(), runvil_types::Error>
+pub fn runvil_harness::plugin::PackRegistry::into_entries(self) -> impl core::iter::traits::iterator::Iterator<Item = (runvil_harness::plugin::PackDescriptor, runvil_types::PackId, core::result::Result<alloc::sync::Arc<dyn runvil_harness::plugin::PackFactory>, runvil_types::Error>)>
+pub fn runvil_harness::plugin::PackRegistry::list(&self) -> impl core::iter::traits::iterator::Iterator<Item = &runvil_harness::plugin::PackDescriptor>
+pub fn runvil_harness::plugin::PackRegistry::new() -> runvil_harness::plugin::PackRegistry
+pub fn runvil_harness::plugin::RenderContext::new(entry: &'a str, model: &'a runvil_types::ModelDescriptor) -> Self
+pub fn runvil_harness::plugin::ToolContext::files(&self) -> &'a dyn runvil_harness::plugin::ToolFiles
+pub fn runvil_harness::plugin::ToolContext::model(&self) -> core::option::Option<&'a runvil_types::ModelDescriptor>
+pub fn runvil_harness::plugin::ToolContext::new(tool: &'a runvil_types::ToolId, origin: &'a runvil_harness::effect::ToolCallOrigin, files: &'a dyn runvil_harness::plugin::ToolFiles) -> Self
+pub fn runvil_harness::plugin::ToolContext::origin(&self) -> &'a runvil_harness::effect::ToolCallOrigin
+pub fn runvil_harness::plugin::ToolContext::tool(&self) -> &'a runvil_types::ToolId
+pub fn runvil_harness::plugin::ToolContext::with_model(self, model: &'a runvil_types::ModelDescriptor) -> core::result::Result<Self, runvil_types::Error>
+pub fn runvil_harness::plugin::ToolFiles::request(&self, op: runvil_harness::vfs::VfsOp) -> runvil_types::BoxFuture<'_, core::result::Result<runvil_harness::vfs::VfsOutcome, runvil_harness::vfs::VfsError>>
+pub fn runvil_harness::prompt::Frontmatter::description(&self) -> &str
+pub fn runvil_harness::prompt::Frontmatter::max_tool_iterations(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_harness::prompt::Frontmatter::name(&self) -> &str
+pub fn runvil_harness::prompt::Frontmatter::prompts(&self) -> &[alloc::string::String]
+pub fn runvil_harness::prompt::Frontmatter::role_requirements(&self, role: runvil_types::ModelRole) -> core::option::Option<&runvil_harness::prompt::RoleRequirements>
+pub fn runvil_harness::prompt::Frontmatter::runvil(&self) -> core::option::Option<u32>
+pub fn runvil_harness::prompt::Frontmatter::title(&self) -> core::option::Option<&str>
+pub fn runvil_harness::prompt::Frontmatter::tool_info(&self) -> &alloc::sync::Arc<runvil_types::ToolDescriptor>
+pub fn runvil_harness::prompt::Frontmatter::uses(&self) -> &[runvil_harness::packs::PackRef]
+pub fn runvil_harness::prompt::RoleRequirements::min_context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn runvil_harness::prompt::RoleRequirements::thinking(&self) -> core::option::Option<bool>
+pub fn runvil_harness::vfs::Access::append(&self, path: &str, contents: &[u8]) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::close(self) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::copy(&self, from: &str, to: &str) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::exists(&self, path: &str) -> core::result::Result<bool, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::glob(&self, pattern: &str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::list(&self, path: &str) -> core::result::Result<alloc::vec::Vec<runvil_harness::vfs::Entry>, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::mkdir(&self, path: &str, recursive: bool) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::perform(&self, op: &runvil_harness::vfs::VfsOp) -> core::result::Result<runvil_harness::vfs::VfsOutcome, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::read(&self, path: &str) -> core::result::Result<alloc::vec::Vec<u8>, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::read_range(&self, path: &str, offset: u64, len: u64) -> core::result::Result<alloc::vec::Vec<u8>, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::read_string(&self, path: &str) -> core::result::Result<alloc::string::String, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::remove(&self, path: &str, recursive: bool) -> core::result::Result<bool, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::rename(&self, from: &str, to: &str) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::stat(&self, path: &str) -> core::result::Result<runvil_harness::vfs::Stat, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::str_replace(&self, path: &str, old: &str, new: &str) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Access::write(&self, path: &str, contents: &[u8]) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::AcquireContext::id(&self) -> runvil_harness::vfs::ExecId
+pub fn runvil_harness::vfs::Entry::new(name: impl core::convert::Into<alloc::string::String>, stat: runvil_harness::vfs::Stat) -> runvil_harness::vfs::Entry
+pub fn runvil_harness::vfs::Entry::with_description(self, description: core::option::Option<alloc::string::String>) -> runvil_harness::vfs::Entry
+pub fn runvil_harness::vfs::MemoryBackend::new() -> runvil_harness::vfs::MemoryBackend
+pub fn runvil_harness::vfs::ModeHandle::set(&self, mode: runvil_harness::vfs::Mode)
+pub fn runvil_harness::vfs::ModePolicy::handle(&self) -> runvil_harness::vfs::ModeHandle
+pub fn runvil_harness::vfs::ModePolicy::new(mode: runvil_harness::vfs::Mode) -> runvil_harness::vfs::ModePolicy
+pub fn runvil_harness::vfs::OpEvent::op(&self) -> runvil_harness::vfs::Op
+pub fn runvil_harness::vfs::OpEvent::origin(&self) -> &'a runvil_harness::vfs::Origin
+pub fn runvil_harness::vfs::OpEvent::path(&self) -> &'a runvil_harness::vfs::VfsPath
+pub fn runvil_harness::vfs::Origin::at(label: impl core::convert::Into<alloc::string::String>, file: impl core::convert::Into<alloc::string::String>, line: u32) -> runvil_harness::vfs::Origin
+pub fn runvil_harness::vfs::Origin::new(label: impl core::convert::Into<alloc::string::String>) -> runvil_harness::vfs::Origin
+pub fn runvil_harness::vfs::PathReason::tag(self) -> &'static str
+pub fn runvil_harness::vfs::Policy::check(&self, op: runvil_harness::vfs::Op, path: &runvil_harness::vfs::VfsPath) -> runvil_harness::vfs::Verdict
+pub fn runvil_harness::vfs::RealBackend::identity() -> runvil_harness::vfs::RealBackend
+pub fn runvil_harness::vfs::RealBackend::rooted(dir: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<runvil_harness::vfs::RealBackend, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::RealBackend::with_writability(self, writability: runvil_harness::vfs::Writability) -> runvil_harness::vfs::RealBackend
+pub fn runvil_harness::vfs::ScopeHandle::end(&self)
+pub fn runvil_harness::vfs::ScopeHandle::end_access(&self, owner: core::option::Option<runvil_harness::vfs::ExecId>, child: runvil_harness::vfs::ExecId)
+pub fn runvil_harness::vfs::ScopeHandle::join(&self, owner: runvil_harness::vfs::ExecId, child: runvil_harness::vfs::ExecId)
+pub fn runvil_harness::vfs::ScopeHandle::spawn(&self, parent: &runvil_harness::vfs::Access, origin: runvil_harness::vfs::Origin) -> core::result::Result<runvil_harness::vfs::Access, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Stat::new(file_type: runvil_harness::vfs::FileType, size: u64) -> runvil_harness::vfs::Stat
+pub fn runvil_harness::vfs::Stat::with_created(self, created: core::option::Option<std::time::SystemTime>) -> runvil_harness::vfs::Stat
+pub fn runvil_harness::vfs::Stat::with_mode(self, mode: core::option::Option<u32>) -> runvil_harness::vfs::Stat
+pub fn runvil_harness::vfs::Stat::with_modified(self, modified: core::option::Option<std::time::SystemTime>) -> runvil_harness::vfs::Stat
+pub fn runvil_harness::vfs::Vfs::acquire(&mut self, cx: &runvil_harness::vfs::AcquireContext) -> core::result::Result<alloc::boxed::Box<dyn runvil_harness::vfs::VfsAccess>, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::Vfs::read_only(&self) -> bool { .. }
+pub fn runvil_harness::vfs::Vfs::release(&mut self, id: runvil_harness::vfs::ExecId) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::append(&mut self, path: &runvil_harness::vfs::VfsPath, contents: &[u8]) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::chmod(&mut self, path: &runvil_harness::vfs::VfsPath, mode: u32) -> core::result::Result<(), runvil_harness::vfs::VfsError> { .. }
+pub fn runvil_harness::vfs::VfsAccess::close(&mut self) -> core::result::Result<(), runvil_harness::vfs::VfsError> { .. }
+pub fn runvil_harness::vfs::VfsAccess::copy(&mut self, from: &runvil_harness::vfs::VfsPath, to: &runvil_harness::vfs::VfsPath) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::exists(&self, path: &runvil_harness::vfs::VfsPath) -> core::result::Result<bool, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::glob(&self, pattern: &str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::glob_kind(&self, pattern: &str, dirs_only: bool) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, runvil_harness::vfs::VfsError> { .. }
+pub fn runvil_harness::vfs::VfsAccess::list(&self, path: &runvil_harness::vfs::VfsPath) -> core::result::Result<alloc::vec::Vec<runvil_harness::vfs::Entry>, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::mkdir(&mut self, path: &runvil_harness::vfs::VfsPath, recursive: bool) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::read(&self, path: &runvil_harness::vfs::VfsPath) -> core::result::Result<alloc::vec::Vec<u8>, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::read_link(&self, path: &runvil_harness::vfs::VfsPath) -> core::result::Result<runvil_harness::vfs::VfsPathBuf, runvil_harness::vfs::VfsError> { .. }
+pub fn runvil_harness::vfs::VfsAccess::read_range(&self, path: &runvil_harness::vfs::VfsPath, offset: u64, len: u64) -> core::result::Result<alloc::vec::Vec<u8>, runvil_harness::vfs::VfsError> { .. }
+pub fn runvil_harness::vfs::VfsAccess::remove(&mut self, path: &runvil_harness::vfs::VfsPath, recursive: bool) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::rename(&mut self, from: &runvil_harness::vfs::VfsPath, to: &runvil_harness::vfs::VfsPath) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::stat(&self, path: &runvil_harness::vfs::VfsPath) -> core::result::Result<runvil_harness::vfs::Stat, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsAccess::str_replace(&mut self, path: &runvil_harness::vfs::VfsPath, old: &str, new: &str) -> core::result::Result<(), runvil_harness::vfs::VfsError> { .. }
+pub fn runvil_harness::vfs::VfsAccess::symlink(&mut self, target: &runvil_harness::vfs::VfsPath, link: &runvil_harness::vfs::VfsPath) -> core::result::Result<(), runvil_harness::vfs::VfsError> { .. }
+pub fn runvil_harness::vfs::VfsAccess::write(&mut self, path: &runvil_harness::vfs::VfsPath, contents: &[u8]) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsError::tag(&self) -> &'static str
+pub fn runvil_harness::vfs::VfsPath::as_str(&self) -> &str
+pub fn runvil_harness::vfs::VfsPath::to_buf(&self) -> runvil_harness::vfs::VfsPathBuf
+pub fn runvil_harness::vfs::VfsPathBuf::as_str(&self) -> &str
+pub fn runvil_harness::vfs::VfsRef::acquire(&self, origin: runvil_harness::vfs::Origin) -> core::result::Result<runvil_harness::vfs::Access, runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsRef::acquire_scope(&self, origin: runvil_harness::vfs::Origin) -> core::result::Result<(runvil_harness::vfs::Access, runvil_harness::vfs::ScopeHandle), runvil_harness::vfs::VfsError>
+pub fn runvil_harness::vfs::VfsRef::builder() -> runvil_harness::vfs::VfsRefBuilder
+pub fn runvil_harness::vfs::VfsRef::is_fresh_default(&self) -> bool
+pub fn runvil_harness::vfs::VfsRef::new(backend: impl runvil_harness::vfs::Vfs + 'static) -> runvil_harness::vfs::VfsRef
+pub fn runvil_harness::vfs::VfsRef::overlay(&self, prefix: &str, backend: impl runvil_harness::vfs::Vfs + 'static) -> runvil_harness::vfs::VfsRef
+pub fn runvil_harness::vfs::VfsRefBuilder::build(self) -> runvil_harness::vfs::VfsRef
+pub fn runvil_harness::vfs::VfsRefBuilder::mount(self, prefix: &str, backend: impl runvil_harness::vfs::Vfs + 'static) -> runvil_harness::vfs::VfsRefBuilder
+pub fn runvil_harness::vfs::VfsRefBuilder::on_op(self, sink: impl core::ops::function::Fn(runvil_harness::vfs::OpEvent<'_>) + core::marker::Send + core::marker::Sync + 'static) -> runvil_harness::vfs::VfsRefBuilder
+pub fn runvil_harness::vfs::VfsRefBuilder::policy(self, policy: impl runvil_harness::vfs::Policy + core::marker::Sync + 'static) -> runvil_harness::vfs::VfsRefBuilder
+pub fn runvil_harness::vfs::canonical_range_reason(value: &str) -> core::option::Option<&'static str>
+pub fn runvil_harness::vfs::validate_store_path(raw: &str) -> core::result::Result<(), runvil_harness::vfs::VfsError>
+pub mod runvil_harness::effect
+pub mod runvil_harness::event
+pub mod runvil_harness::harness
+pub mod runvil_harness::ids
+pub mod runvil_harness::metrics
+pub mod runvil_harness::packs
+pub mod runvil_harness::plugin
+pub mod runvil_harness::prompt
+pub mod runvil_harness::vfs
+pub runvil_harness::HelpScope::All
+pub runvil_harness::HelpScope::Engine
+pub runvil_harness::HelpScope::Index
+pub runvil_harness::HelpScope::Topic(..)
+pub runvil_harness::HelpScope::Topic::0: &'a str
+pub runvil_harness::RunLimits::lua_memory_bytes: core::num::nonzero::NonZeroUsize
+pub runvil_harness::RunLimits::max_concurrency: core::num::nonzero::NonZeroUsize
+pub runvil_harness::RunLimits::max_idle_tasks: core::num::nonzero::NonZeroUsize
+pub runvil_harness::RunLimits::max_tool_iterations: core::num::nonzero::NonZeroU32
+pub runvil_harness::RunLimits::tool_iterations_ceiling: core::num::nonzero::NonZeroU32
+pub runvil_harness::RunReport::result: core::result::Result<alloc::string::String, runvil_types::Error>
+pub runvil_harness::RunReport::run_id: runvil_harness::harness::RunId
+pub runvil_harness::RunReport::unread: alloc::vec::Vec<alloc::string::String>
+pub runvil_harness::RunSetup::args: alloc::string::String
+pub runvil_harness::RunSetup::broker: runvil_harness::harness::BrokerSource
+pub runvil_harness::RunSetup::has_user: bool
+pub runvil_harness::RunSetup::history: core::option::Option<alloc::sync::Arc<dyn runvil_harness::harness::RunHistory>>
+pub runvil_harness::RunSetup::limits: runvil_harness::RunLimits
+pub runvil_harness::RunSetup::live_services: core::option::Option<alloc::sync::Arc<dyn runvil_harness::harness::LiveServices>>
+pub runvil_harness::RunSetup::max_tool_calls_in_flight: core::num::nonzero::NonZeroUsize
+pub runvil_harness::RunSetup::recorder: alloc::sync::Arc<dyn runvil_harness::harness::RunRecorder>
+pub runvil_harness::RunSetup::resources: core::option::Option<runvil_harness::harness::HostResources>
+pub runvil_harness::RunSetup::role_models: alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelId>
+pub runvil_harness::RunSetup::seed: core::option::Option<runvil_harness::RunSeed>
+pub runvil_harness::RunSetup::selected_model: core::option::Option<runvil_types::ModelId>
+pub runvil_harness::RunSetup::stops: alloc::vec::Vec<runvil_harness::harness::StopAt>
+pub runvil_harness::RunSetup::streaming: core::option::Option<runvil_harness::harness::HostSink>
+pub runvil_harness::RunSetup::timer: alloc::sync::Arc<dyn runvil_harness::harness::Timer>
+pub runvil_harness::RunSetup::vfs: runvil_harness::vfs::VfsRef
+pub runvil_harness::effect::Effect::Chat { .. }
+pub runvil_harness::effect::Effect::Chat::after: core::option::Option<(runvil_types::InferenceRoundId, u64)>
+pub runvil_harness::effect::Effect::Chat::binding: runvil_types::ModelBinding
+pub runvil_harness::effect::Effect::Chat::frozen_tools: core::option::Option<serde_json::value::Value>
+pub runvil_harness::effect::Effect::Chat::messages: alloc::vec::Vec<runvil_types::Message>
+pub runvil_harness::effect::Effect::Chat::round: runvil_types::InferenceRound
+pub runvil_harness::effect::Effect::Chat::tools: alloc::vec::Vec<alloc::sync::Arc<runvil_types::ToolDescriptor>>
+pub runvil_harness::effect::Effect::Render { .. }
+pub runvil_harness::effect::Effect::Render::binding: runvil_types::ModelBinding
+pub runvil_harness::effect::Effect::Render::entry: alloc::string::String
+pub runvil_harness::effect::Effect::Render::offered: alloc::vec::Vec<runvil_harness::effect::PackToolSets<runvil_types::ToolDescriptor>>
+pub runvil_harness::effect::Effect::Timer { .. }
+pub runvil_harness::effect::Effect::Timer::duration: core::time::Duration
+pub runvil_harness::effect::Effect::ToolCall { .. }
+pub runvil_harness::effect::Effect::ToolCall::alias: alloc::string::String
+pub runvil_harness::effect::Effect::ToolCall::args: serde_json::value::Value
+pub runvil_harness::effect::Effect::ToolCall::model: core::option::Option<runvil_types::ModelDescriptor>
+pub runvil_harness::effect::Effect::ToolCall::origin: runvil_harness::effect::ToolCallOrigin
+pub runvil_harness::effect::Effect::ToolCall::survives_stop: bool
+pub runvil_harness::effect::Effect::ToolCall::tool: runvil_types::ToolId
+pub runvil_harness::effect::Effect::Vfs { .. }
+pub runvil_harness::effect::Effect::Vfs::access: alloc::sync::Arc<runvil_harness::vfs::Access>
+pub runvil_harness::effect::Effect::Vfs::asker: runvil_harness::effect::VfsAsker
+pub runvil_harness::effect::Effect::Vfs::op: runvil_harness::vfs::VfsOp
+pub runvil_harness::effect::EffectAnswer::Chat(..)
+pub runvil_harness::effect::EffectAnswer::Chat::0: core::result::Result<alloc::boxed::Box<runvil_types::InferenceResponse>, runvil_types::Error>
+pub runvil_harness::effect::EffectAnswer::Dropped
+pub runvil_harness::effect::EffectAnswer::Render(..)
+pub runvil_harness::effect::EffectAnswer::Render::0: alloc::vec::Vec<runvil_harness::effect::PackToolSets<runvil_types::ToolDescriptor>>
+pub runvil_harness::effect::EffectAnswer::Timer
+pub runvil_harness::effect::EffectAnswer::ToolCall(..)
+pub runvil_harness::effect::EffectAnswer::ToolCall::0: core::result::Result<runvil_types::ToolOutput, runvil_types::Error>
+pub runvil_harness::effect::EffectAnswer::Vfs(..)
+pub runvil_harness::effect::EffectAnswer::Vfs::0: core::result::Result<runvil_harness::vfs::VfsOutcome, runvil_harness::vfs::VfsError>
+pub runvil_harness::effect::EffectAnswer::VfsReceipt(..)
+pub runvil_harness::effect::EffectAnswer::VfsReceipt::0: core::result::Result<runvil_harness::effect::VfsReceipt, runvil_harness::vfs::VfsError>
+pub runvil_harness::effect::PackToolSets::dynamic_set: alloc::vec::Vec<T>
+pub runvil_harness::effect::PackToolSets::pack: runvil_types::PackId
+pub runvil_harness::effect::PackToolSets::static_set: alloc::vec::Vec<T>
+pub runvil_harness::effect::ToolCallOrigin::entry: core::option::Option<alloc::string::String>
+pub runvil_harness::effect::ToolCallOrigin::section: alloc::string::String
+pub runvil_harness::effect::VfsAsker::Lua { .. }
+pub runvil_harness::effect::VfsAsker::Lua::store: runvil_harness::ids::ChainId
+pub runvil_harness::effect::VfsAsker::Tool { .. }
+pub runvil_harness::effect::VfsAsker::Tool::call: runvil_harness::effect::EffectId
+pub runvil_harness::effect::VfsReceipt::Bool(..)
+pub runvil_harness::effect::VfsReceipt::Bool::0: bool
+pub runvil_harness::effect::VfsReceipt::Bytes(..)
+pub runvil_harness::effect::VfsReceipt::Bytes::0: u64
+pub runvil_harness::effect::VfsReceipt::Count(..)
+pub runvil_harness::effect::VfsReceipt::Count::0: u64
+pub runvil_harness::effect::VfsReceipt::Done
+pub runvil_harness::effect::VfsReceipt::Stat(..)
+pub runvil_harness::effect::VfsReceipt::Stat::0: runvil_harness::vfs::Stat
+pub runvil_harness::event::Event::AssistantReply { .. }
+pub runvil_harness::event::Event::AssistantReply::finish_reason: core::option::Option<alloc::string::String>
+pub runvil_harness::event::Event::AssistantReply::metrics: core::option::Option<runvil_types::InferenceMetrics>
+pub runvil_harness::event::Event::AssistantReply::model: alloc::string::String
+pub runvil_harness::event::Event::AssistantReply::origin: runvil_types::InferenceRoundOrigin
+pub runvil_harness::event::Event::AssistantReply::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::AssistantReply::round: runvil_types::InferenceRoundId
+pub runvil_harness::event::Event::AssistantReply::section: alloc::string::String
+pub runvil_harness::event::Event::AssistantReply::text: alloc::string::String
+pub runvil_harness::event::Event::AssistantReply::turn: u32
+pub runvil_harness::event::Event::AssistantToolCalls { .. }
+pub runvil_harness::event::Event::AssistantToolCalls::calls: alloc::vec::Vec<runvil_harness::metrics::ToolCallEvent>
+pub runvil_harness::event::Event::AssistantToolCalls::model: alloc::string::String
+pub runvil_harness::event::Event::AssistantToolCalls::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::AssistantToolCalls::round: runvil_types::InferenceRoundId
+pub runvil_harness::event::Event::AssistantToolCalls::section: alloc::string::String
+pub runvil_harness::event::Event::AssistantToolCalls::turn: u32
+pub runvil_harness::event::Event::InboxMessage { .. }
+pub runvil_harness::event::Event::InboxMessage::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::InboxMessage::section: alloc::string::String
+pub runvil_harness::event::Event::InboxMessage::text: alloc::string::String
+pub runvil_harness::event::Event::InboxWaiting { .. }
+pub runvil_harness::event::Event::InboxWaiting::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::InboxWaiting::section: alloc::string::String
+pub runvil_harness::event::Event::Lua { .. }
+pub runvil_harness::event::Event::Lua::message: alloc::string::String
+pub runvil_harness::event::Event::Lua::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::Lua::section: alloc::string::String
+pub runvil_harness::event::Event::LuaChunkFailed { .. }
+pub runvil_harness::event::Event::LuaChunkFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::LuaChunkFailed::section: alloc::string::String
+pub runvil_harness::event::Event::LuaChunkStarted { .. }
+pub runvil_harness::event::Event::LuaChunkStarted::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::LuaChunkStarted::section: alloc::string::String
+pub runvil_harness::event::Event::LuaChunkSucceeded { .. }
+pub runvil_harness::event::Event::LuaChunkSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::LuaChunkSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::LuaLibraryLoadFailed { .. }
+pub runvil_harness::event::Event::LuaLibraryLoadFailed::library: alloc::string::String
+pub runvil_harness::event::Event::LuaLibraryLoadFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::LuaLibraryLoadFailed::section: alloc::string::String
+pub runvil_harness::event::Event::LuaLibraryLoadStarted { .. }
+pub runvil_harness::event::Event::LuaLibraryLoadStarted::library: alloc::string::String
+pub runvil_harness::event::Event::LuaLibraryLoadStarted::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::LuaLibraryLoadStarted::section: alloc::string::String
+pub runvil_harness::event::Event::LuaLibraryLoadSucceeded { .. }
+pub runvil_harness::event::Event::LuaLibraryLoadSucceeded::library: alloc::string::String
+pub runvil_harness::event::Event::LuaLibraryLoadSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::LuaLibraryLoadSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::LuaTeardownStarted { .. }
+pub runvil_harness::event::Event::LuaTeardownStarted::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::LuaTeardownStarted::section: alloc::string::String
+pub runvil_harness::event::Event::LuaTeardownSucceeded { .. }
+pub runvil_harness::event::Event::LuaTeardownSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::LuaTeardownSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::ModelMetadataDegraded { .. }
+pub runvil_harness::event::Event::ModelMetadataDegraded::message: alloc::string::String
+pub runvil_harness::event::Event::ModelMetadataDegraded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ModelMetadataDegraded::section: alloc::string::String
+pub runvil_harness::event::Event::ModelMetadataDegraded::turn: u32
+pub runvil_harness::event::Event::ModelTurnCompleted { .. }
+pub runvil_harness::event::Event::ModelTurnCompleted::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ModelTurnCompleted::section: alloc::string::String
+pub runvil_harness::event::Event::ModelTurnFailed { .. }
+pub runvil_harness::event::Event::ModelTurnFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ModelTurnFailed::section: alloc::string::String
+pub runvil_harness::event::Event::ModelTurnTruncated { .. }
+pub runvil_harness::event::Event::ModelTurnTruncated::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ModelTurnTruncated::section: alloc::string::String
+pub runvil_harness::event::Event::Request { .. }
+pub runvil_harness::event::Event::Request::body: serde_json::value::Value
+pub runvil_harness::event::Event::Request::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::Request::section: alloc::string::String
+pub runvil_harness::event::Event::Request::turn: u32
+pub runvil_harness::event::Event::Response { .. }
+pub runvil_harness::event::Event::Response::body: serde_json::value::Value
+pub runvil_harness::event::Event::Response::finish_reason: core::option::Option<alloc::string::String>
+pub runvil_harness::event::Event::Response::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::Response::reasoning_content: core::option::Option<alloc::string::String>
+pub runvil_harness::event::Event::Response::section: alloc::string::String
+pub runvil_harness::event::Event::Response::turn: u32
+pub runvil_harness::event::Event::RunFailed { .. }
+pub runvil_harness::event::Event::RunFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::RunFailed::section: alloc::string::String
+pub runvil_harness::event::Event::RunStarted { .. }
+pub runvil_harness::event::Event::RunStarted::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::RunStarted::section: alloc::string::String
+pub runvil_harness::event::Event::RunSucceeded { .. }
+pub runvil_harness::event::Event::RunSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::RunSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::SectionFinished { .. }
+pub runvil_harness::event::Event::SectionFinished::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::SectionFinished::section: alloc::string::String
+pub runvil_harness::event::Event::SectionStarted { .. }
+pub runvil_harness::event::Event::SectionStarted::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::SectionStarted::section: alloc::string::String
+pub runvil_harness::event::Event::TaskAbandoned { .. }
+pub runvil_harness::event::Event::TaskAbandoned::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::TaskAbandoned::reason: runvil_harness::ids::AbandonReason
+pub runvil_harness::event::Event::TaskAbandoned::section: alloc::string::String
+pub runvil_harness::event::Event::TaskAbandoned::task: runvil_harness::ids::TaskId
+pub runvil_harness::event::Event::TaskCanceled { .. }
+pub runvil_harness::event::Event::TaskCanceled::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::TaskCanceled::section: alloc::string::String
+pub runvil_harness::event::Event::TaskCanceled::task: runvil_harness::ids::TaskId
+pub runvil_harness::event::Event::TaskFailed { .. }
+pub runvil_harness::event::Event::TaskFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::TaskFailed::section: alloc::string::String
+pub runvil_harness::event::Event::TaskFailed::task: runvil_harness::ids::TaskId
+pub runvil_harness::event::Event::TaskStarted { .. }
+pub runvil_harness::event::Event::TaskStarted::args: core::option::Option<serde_json::value::Value>
+pub runvil_harness::event::Event::TaskStarted::index: core::option::Option<u64>
+pub runvil_harness::event::Event::TaskStarted::item: core::option::Option<serde_json::value::Value>
+pub runvil_harness::event::Event::TaskStarted::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::TaskStarted::section: alloc::string::String
+pub runvil_harness::event::Event::TaskStarted::target: alloc::string::String
+pub runvil_harness::event::Event::TaskStarted::task: runvil_harness::ids::TaskId
+pub runvil_harness::event::Event::TaskStarted::var: serde_json::value::Value
+pub runvil_harness::event::Event::TaskSucceeded { .. }
+pub runvil_harness::event::Event::TaskSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::TaskSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::TaskSucceeded::task: runvil_harness::ids::TaskId
+pub runvil_harness::event::Event::Thinking { .. }
+pub runvil_harness::event::Event::Thinking::model: alloc::string::String
+pub runvil_harness::event::Event::Thinking::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::Thinking::round: runvil_types::InferenceRoundId
+pub runvil_harness::event::Event::Thinking::section: alloc::string::String
+pub runvil_harness::event::Event::Thinking::text: alloc::string::String
+pub runvil_harness::event::Event::Thinking::turn: u32
+pub runvil_harness::event::Event::ToolCallFailed { .. }
+pub runvil_harness::event::Event::ToolCallFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ToolCallFailed::section: alloc::string::String
+pub runvil_harness::event::Event::ToolCallSucceeded { .. }
+pub runvil_harness::event::Event::ToolCallSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ToolCallSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::ToolResult { .. }
+pub runvil_harness::event::Event::ToolResult::alias: alloc::string::String
+pub runvil_harness::event::Event::ToolResult::content: alloc::string::String
+pub runvil_harness::event::Event::ToolResult::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ToolResult::section: alloc::string::String
+pub runvil_harness::event::Event::ToolResult::tool: runvil_types::ToolId
+pub runvil_harness::event::Event::ToolResult::tool_call_id: alloc::string::String
+pub runvil_harness::event::Event::ToolResult::trusted: bool
+pub runvil_harness::event::Event::ToolResult::turn: u32
+pub runvil_harness::event::Event::ToolResult::vendor: core::option::Option<alloc::string::String>
+pub runvil_harness::event::Event::ToolScopeValidationFailed { .. }
+pub runvil_harness::event::Event::ToolScopeValidationFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ToolScopeValidationFailed::section: alloc::string::String
+pub runvil_harness::event::Event::ToolScopeValidationStarted { .. }
+pub runvil_harness::event::Event::ToolScopeValidationStarted::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ToolScopeValidationStarted::section: alloc::string::String
+pub runvil_harness::event::Event::ToolScopeValidationSucceeded { .. }
+pub runvil_harness::event::Event::ToolScopeValidationSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::ToolScopeValidationSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::VfsAppendFailed { .. }
+pub runvil_harness::event::Event::VfsAppendFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsAppendFailed::section: alloc::string::String
+pub runvil_harness::event::Event::VfsAppendSucceeded { .. }
+pub runvil_harness::event::Event::VfsAppendSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsAppendSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::VfsDeleteFailed { .. }
+pub runvil_harness::event::Event::VfsDeleteFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsDeleteFailed::section: alloc::string::String
+pub runvil_harness::event::Event::VfsDeleteSucceeded { .. }
+pub runvil_harness::event::Event::VfsDeleteSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsDeleteSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::VfsExistsFailed { .. }
+pub runvil_harness::event::Event::VfsExistsFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsExistsFailed::section: alloc::string::String
+pub runvil_harness::event::Event::VfsExistsSucceeded { .. }
+pub runvil_harness::event::Event::VfsExistsSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsExistsSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::VfsGlobFailed { .. }
+pub runvil_harness::event::Event::VfsGlobFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsGlobFailed::section: alloc::string::String
+pub runvil_harness::event::Event::VfsGlobSucceeded { .. }
+pub runvil_harness::event::Event::VfsGlobSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsGlobSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::VfsReadFailed { .. }
+pub runvil_harness::event::Event::VfsReadFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsReadFailed::section: alloc::string::String
+pub runvil_harness::event::Event::VfsReadNumberedFailed { .. }
+pub runvil_harness::event::Event::VfsReadNumberedFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsReadNumberedFailed::section: alloc::string::String
+pub runvil_harness::event::Event::VfsReadNumberedSucceeded { .. }
+pub runvil_harness::event::Event::VfsReadNumberedSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsReadNumberedSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::VfsReadSucceeded { .. }
+pub runvil_harness::event::Event::VfsReadSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsReadSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::VfsReplaceFailed { .. }
+pub runvil_harness::event::Event::VfsReplaceFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsReplaceFailed::section: alloc::string::String
+pub runvil_harness::event::Event::VfsReplaceSucceeded { .. }
+pub runvil_harness::event::Event::VfsReplaceSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsReplaceSucceeded::section: alloc::string::String
+pub runvil_harness::event::Event::VfsWriteFailed { .. }
+pub runvil_harness::event::Event::VfsWriteFailed::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsWriteFailed::section: alloc::string::String
+pub runvil_harness::event::Event::VfsWriteSucceeded { .. }
+pub runvil_harness::event::Event::VfsWriteSucceeded::provenance: runvil_harness::ids::Provenance
+pub runvil_harness::event::Event::VfsWriteSucceeded::section: alloc::string::String
+pub runvil_harness::harness::BrokerSource::Deferred(..)
+pub runvil_harness::harness::BrokerSource::Deferred::0: alloc::sync::Arc<dyn runvil_harness::harness::LiveServices>
+pub runvil_harness::harness::BrokerSource::Ready(..)
+pub runvil_harness::harness::BrokerSource::Ready::0: alloc::sync::Arc<dyn runvil_types::InferenceBroker>
+pub runvil_harness::harness::PluginSource::Library(..)
+pub runvil_harness::harness::PluginSource::Library::0: std::path::PathBuf
+pub runvil_harness::harness::PluginSource::Linked
+pub runvil_harness::harness::Record::effect_id: core::option::Option<u64>
+pub runvil_harness::harness::Record::kind: runvil_harness::harness::RecordKind
+pub runvil_harness::harness::Record::payload: serde_json::value::Value
+pub runvil_harness::harness::Record::task_id: alloc::string::String
+pub runvil_harness::harness::Record::task_seq: u32
+pub runvil_harness::harness::RecordKind::Answer
+pub runvil_harness::harness::RecordKind::Effect
+pub runvil_harness::harness::RecordKind::Event
+pub runvil_harness::harness::Replay::Live
+pub runvil_harness::harness::Replay::Recorded { .. }
+pub runvil_harness::harness::Replay::Recorded::answer: runvil_harness::effect::EffectAnswer
+pub runvil_harness::harness::Replay::Recorded::at: usize
+pub runvil_harness::harness::Replay::Stopped
+pub runvil_harness::harness::RunMeta::seed: runvil_harness::RunSeed
+pub runvil_harness::harness::RunMeta::started_at: runvil_types::Timestamp
+pub runvil_harness::harness::StopAt::after: u64
+pub runvil_harness::harness::StopAt::at: runvil_harness::harness::StopCheck
+pub runvil_harness::harness::StopAt::check: u32
+pub runvil_harness::harness::StopAt::reached: u32
+pub runvil_harness::harness::StopCheck::AfterStep
+pub runvil_harness::harness::StopCheck::BeforeStep
+pub runvil_harness::harness::StopCheck::Waiting
+pub runvil_harness::ids::AbandonReason::OwnerAborted
+pub runvil_harness::ids::AbandonReason::OwnerFailed
+pub runvil_harness::ids::AbandonReason::OwnerReturned
+pub runvil_harness::ids::AbandonReason::RunTerminated
+pub runvil_harness::ids::AbandonReason::ToolLoopExhausted
+pub runvil_harness::ids::Provenance::seq: u32
+pub runvil_harness::ids::Provenance::task: runvil_harness::ids::TaskId
+pub runvil_harness::metrics::ToolCallEvent::arguments: serde_json::value::Value
+pub runvil_harness::metrics::ToolCallEvent::id: alloc::string::String
+pub runvil_harness::metrics::ToolCallEvent::name: alloc::string::String
+pub runvil_harness::metrics::ToolCallEvent::tool: core::option::Option<runvil_types::ToolId>
+pub runvil_harness::metrics::ToolCallEvent::vendor: core::option::Option<alloc::string::String>
+pub runvil_harness::plugin::PackDescriptor::description: alloc::sync::Arc<str>
+pub runvil_harness::plugin::PackDescriptor::fqn: alloc::sync::Arc<str>
+pub runvil_harness::plugin::PackDescriptor::help: core::option::Option<alloc::sync::Arc<str>>
+pub runvil_harness::plugin::PackDescriptor::prelude: core::option::Option<alloc::sync::Arc<str>>
+pub runvil_harness::plugin::PackInfo::description: &'static str
+pub runvil_harness::plugin::PackInfo::fqn: &'static str
+pub runvil_harness::plugin::PackInfo::help: core::option::Option<&'static str>
+pub runvil_harness::plugin::PackInfo::prelude: core::option::Option<&'static str>
+pub runvil_harness::plugin::RenderContext::entry: &'a str
+pub runvil_harness::plugin::RenderContext::model: &'a runvil_types::ModelDescriptor
+pub runvil_harness::plugin::ReplayCall::args: &'a serde_json::value::Value
+pub runvil_harness::plugin::ReplayCall::model: core::option::Option<&'a runvil_types::ModelDescriptor>
+pub runvil_harness::plugin::ReplayCall::origin: &'a runvil_harness::effect::ToolCallOrigin
+pub runvil_harness::plugin::ReplayCall::result: core::option::Option<&'a core::result::Result<runvil_types::ToolOutput, runvil_types::Error>>
+pub runvil_harness::plugin::ReplayCall::tool: &'a runvil_types::ToolId
+pub runvil_harness::vfs::Entry::description: core::option::Option<alloc::string::String>
+pub runvil_harness::vfs::Entry::name: alloc::string::String
+pub runvil_harness::vfs::Entry::stat: runvil_harness::vfs::Stat
+pub runvil_harness::vfs::FileType::BlockDevice
+pub runvil_harness::vfs::FileType::CharDevice
+pub runvil_harness::vfs::FileType::Directory
+pub runvil_harness::vfs::FileType::Fifo
+pub runvil_harness::vfs::FileType::File
+pub runvil_harness::vfs::FileType::Socket
+pub runvil_harness::vfs::FileType::Symlink
+pub runvil_harness::vfs::Mode::Agent
+pub runvil_harness::vfs::Mode::Ask
+pub runvil_harness::vfs::Mode::Plan
+pub runvil_harness::vfs::Op::Append
+pub runvil_harness::vfs::Op::Chmod
+pub runvil_harness::vfs::Op::Copy
+pub runvil_harness::vfs::Op::Delete
+pub runvil_harness::vfs::Op::Exists
+pub runvil_harness::vfs::Op::Glob
+pub runvil_harness::vfs::Op::List
+pub runvil_harness::vfs::Op::Mkdir
+pub runvil_harness::vfs::Op::Read
+pub runvil_harness::vfs::Op::ReadLink
+pub runvil_harness::vfs::Op::Rename
+pub runvil_harness::vfs::Op::Stat
+pub runvil_harness::vfs::Op::Symlink
+pub runvil_harness::vfs::Op::Write
+pub runvil_harness::vfs::Origin::file: alloc::string::String
+pub runvil_harness::vfs::Origin::label: alloc::string::String
+pub runvil_harness::vfs::Origin::line: u32
+pub runvil_harness::vfs::PathReason::Absolute
+pub runvil_harness::vfs::PathReason::Backslash
+pub runvil_harness::vfs::PathReason::Control
+pub runvil_harness::vfs::PathReason::Empty
+pub runvil_harness::vfs::PathReason::EmptySegment
+pub runvil_harness::vfs::PathReason::IntoDescendant
+pub runvil_harness::vfs::PathReason::ReservedName
+pub runvil_harness::vfs::PathReason::TooLong
+pub runvil_harness::vfs::PathReason::Traversal
+pub runvil_harness::vfs::PathReason::UnsafeSuffix
+pub runvil_harness::vfs::PathReason::Wildcard
+pub runvil_harness::vfs::Stat::created: core::option::Option<std::time::SystemTime>
+pub runvil_harness::vfs::Stat::file_type: runvil_harness::vfs::FileType
+pub runvil_harness::vfs::Stat::mode: core::option::Option<u32>
+pub runvil_harness::vfs::Stat::modified: core::option::Option<std::time::SystemTime>
+pub runvil_harness::vfs::Stat::size: u64
+pub runvil_harness::vfs::Verdict::Allow
+pub runvil_harness::vfs::Verdict::Ask(..)
+pub runvil_harness::vfs::Verdict::Ask::0: alloc::string::String
+pub runvil_harness::vfs::Verdict::Deny(..)
+pub runvil_harness::vfs::Verdict::Deny::0: alloc::string::String
+pub runvil_harness::vfs::VfsError::AlreadyExists { .. }
+pub runvil_harness::vfs::VfsError::AlreadyExists::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::Anchor { .. }
+pub runvil_harness::vfs::VfsError::Anchor::anchor: alloc::string::String
+pub runvil_harness::vfs::VfsError::Anchor::count: usize
+pub runvil_harness::vfs::VfsError::Anchor::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::ApprovalRequired { .. }
+pub runvil_harness::vfs::VfsError::ApprovalRequired::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::ApprovalRequired::reason: alloc::string::String
+pub runvil_harness::vfs::VfsError::Backend { .. }
+pub runvil_harness::vfs::VfsError::Backend::message: alloc::string::String
+pub runvil_harness::vfs::VfsError::Conflict { .. }
+pub runvil_harness::vfs::VfsError::Conflict::detail: alloc::string::String
+pub runvil_harness::vfs::VfsError::Conflict::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::CrossMount { .. }
+pub runvil_harness::vfs::VfsError::CrossMount::detail: alloc::string::String
+pub runvil_harness::vfs::VfsError::CrossMount::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::DirectoryNotEmpty { .. }
+pub runvil_harness::vfs::VfsError::DirectoryNotEmpty::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::InvalidPath { .. }
+pub runvil_harness::vfs::VfsError::InvalidPath::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::InvalidPath::reason: runvil_harness::vfs::PathReason
+pub runvil_harness::vfs::VfsError::InvalidRange { .. }
+pub runvil_harness::vfs::VfsError::InvalidRange::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::InvalidRange::reason: &'static str
+pub runvil_harness::vfs::VfsError::Io { .. }
+pub runvil_harness::vfs::VfsError::Io::kind: core::io::error::ErrorKind
+pub runvil_harness::vfs::VfsError::Io::message: alloc::string::String
+pub runvil_harness::vfs::VfsError::Io::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::Io::raw_os_error: core::option::Option<i32>
+pub runvil_harness::vfs::VfsError::IsADirectory { .. }
+pub runvil_harness::vfs::VfsError::IsADirectory::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::NotADirectory { .. }
+pub runvil_harness::vfs::VfsError::NotADirectory::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::NotFound { .. }
+pub runvil_harness::vfs::VfsError::NotFound::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::NotUtf8 { .. }
+pub runvil_harness::vfs::VfsError::NotUtf8::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::NotUtf8::valid_up_to: usize
+pub runvil_harness::vfs::VfsError::OutsideRoot { .. }
+pub runvil_harness::vfs::VfsError::OutsideRoot::detail: alloc::string::String
+pub runvil_harness::vfs::VfsError::OutsideRoot::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::PermissionDenied { .. }
+pub runvil_harness::vfs::VfsError::PermissionDenied::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::PermissionDenied::reason: alloc::string::String
+pub runvil_harness::vfs::VfsError::ReadOnly { .. }
+pub runvil_harness::vfs::VfsError::ReadOnly::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::RootProtected { .. }
+pub runvil_harness::vfs::VfsError::RootProtected::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::ScopeEnded { .. }
+pub runvil_harness::vfs::VfsError::ScopeEnded::path: alloc::string::String
+pub runvil_harness::vfs::VfsError::Unsupported { .. }
+pub runvil_harness::vfs::VfsError::Unsupported::detail: alloc::string::String
+pub runvil_harness::vfs::VfsError::Unsupported::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Append { .. }
+pub runvil_harness::vfs::VfsOp::Append::contents: alloc::vec::Vec<u8>
+pub runvil_harness::vfs::VfsOp::Append::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Copy { .. }
+pub runvil_harness::vfs::VfsOp::Copy::from: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Copy::to: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Delete { .. }
+pub runvil_harness::vfs::VfsOp::Delete::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Exists { .. }
+pub runvil_harness::vfs::VfsOp::Exists::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Glob { .. }
+pub runvil_harness::vfs::VfsOp::Glob::pattern: alloc::string::String
+pub runvil_harness::vfs::VfsOp::List { .. }
+pub runvil_harness::vfs::VfsOp::List::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Mkdir { .. }
+pub runvil_harness::vfs::VfsOp::Mkdir::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Mkdir::recursive: bool
+pub runvil_harness::vfs::VfsOp::Read { .. }
+pub runvil_harness::vfs::VfsOp::Read::end: core::option::Option<i64>
+pub runvil_harness::vfs::VfsOp::Read::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Read::start: core::option::Option<i64>
+pub runvil_harness::vfs::VfsOp::ReadNumbered { .. }
+pub runvil_harness::vfs::VfsOp::ReadNumbered::end: core::option::Option<i64>
+pub runvil_harness::vfs::VfsOp::ReadNumbered::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::ReadNumbered::start: core::option::Option<i64>
+pub runvil_harness::vfs::VfsOp::ReadRange { .. }
+pub runvil_harness::vfs::VfsOp::ReadRange::len: u64
+pub runvil_harness::vfs::VfsOp::ReadRange::offset: u64
+pub runvil_harness::vfs::VfsOp::ReadRange::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Remove { .. }
+pub runvil_harness::vfs::VfsOp::Remove::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Remove::recursive: bool
+pub runvil_harness::vfs::VfsOp::Rename { .. }
+pub runvil_harness::vfs::VfsOp::Rename::from: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Rename::to: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Stat { .. }
+pub runvil_harness::vfs::VfsOp::Stat::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::StrReplace { .. }
+pub runvil_harness::vfs::VfsOp::StrReplace::new: alloc::string::String
+pub runvil_harness::vfs::VfsOp::StrReplace::old: alloc::string::String
+pub runvil_harness::vfs::VfsOp::StrReplace::path: alloc::string::String
+pub runvil_harness::vfs::VfsOp::Write { .. }
+pub runvil_harness::vfs::VfsOp::Write::contents: alloc::vec::Vec<u8>
+pub runvil_harness::vfs::VfsOp::Write::path: alloc::string::String
+pub runvil_harness::vfs::VfsOutcome::Bool(..)
+pub runvil_harness::vfs::VfsOutcome::Bool::0: bool
+pub runvil_harness::vfs::VfsOutcome::Bytes(..)
+pub runvil_harness::vfs::VfsOutcome::Bytes::0: alloc::vec::Vec<u8>
+pub runvil_harness::vfs::VfsOutcome::Entries(..)
+pub runvil_harness::vfs::VfsOutcome::Entries::0: alloc::vec::Vec<runvil_harness::vfs::Entry>
+pub runvil_harness::vfs::VfsOutcome::Paths(..)
+pub runvil_harness::vfs::VfsOutcome::Paths::0: alloc::vec::Vec<alloc::string::String>
+pub runvil_harness::vfs::VfsOutcome::Stat(..)
+pub runvil_harness::vfs::VfsOutcome::Stat::0: runvil_harness::vfs::Stat
+pub runvil_harness::vfs::VfsOutcome::Text(..)
+pub runvil_harness::vfs::VfsOutcome::Text::0: alloc::string::String
+pub runvil_harness::vfs::VfsOutcome::Unit
+pub runvil_harness::vfs::Writability::ReadOnly
+pub runvil_harness::vfs::Writability::ReadWrite
+pub struct runvil_harness::Harness { /* private fields */ }
+pub struct runvil_harness::Host { /* private fields */ }
+pub struct runvil_harness::HostBuilder { /* private fields */ }
+pub struct runvil_harness::PluginSet { /* private fields */ }
+pub struct runvil_harness::PluginSetBuilder { /* private fields */ }
+pub struct runvil_harness::Prompt { /* private fields */ }
+pub struct runvil_harness::RunControl { /* private fields */ }
+pub struct runvil_harness::RunReport { .. }
+pub struct runvil_harness::RunSeed(/* private fields */)
+pub struct runvil_harness::RunSetup { .. }
+pub struct runvil_harness::effect::EffectId(/* private fields */)
+pub struct runvil_harness::harness::Attachment { /* private fields */ }
+pub struct runvil_harness::harness::FindFilePrompt { /* private fields */ }
+pub struct runvil_harness::harness::FindTextPrompt { /* private fields */ }
+pub struct runvil_harness::harness::HostResources { /* private fields */ }
+pub struct runvil_harness::harness::MemoryRecorder { /* private fields */ }
+pub struct runvil_harness::harness::Plugin { /* private fields */ }
+pub struct runvil_harness::harness::PluginInfo { /* private fields */ }
+pub struct runvil_harness::harness::PluginReport { /* private fields */ }
+pub struct runvil_harness::harness::PromptSet { /* private fields */ }
+pub struct runvil_harness::harness::Record { .. }
+pub struct runvil_harness::harness::RunHandle { /* private fields */ }
+pub struct runvil_harness::harness::RunId(/* private fields */)
+pub struct runvil_harness::harness::RunMeta { .. }
+pub struct runvil_harness::harness::StopAt { .. }
+pub struct runvil_harness::ids::ChainId(/* private fields */)
+pub struct runvil_harness::ids::TaskId(/* private fields */)
+pub struct runvil_harness::packs::GlobalName { /* private fields */ }
+pub struct runvil_harness::packs::PackRef { /* private fields */ }
+pub struct runvil_harness::plugin::NativePrelude(/* private fields */)
+pub struct runvil_harness::plugin::PackDescriptor { .. }
+pub struct runvil_harness::plugin::PackRegistry { /* private fields */ }
+pub struct runvil_harness::plugin::ReplayCall<'a> { .. }
+pub struct runvil_harness::plugin::ToolContext<'a> { /* private fields */ }
+pub struct runvil_harness::prompt::Frontmatter { /* private fields */ }
+pub struct runvil_harness::prompt::RoleRequirements { /* private fields */ }
+pub struct runvil_harness::vfs::Access { /* private fields */ }
+pub struct runvil_harness::vfs::AcquireContext { /* private fields */ }
+pub struct runvil_harness::vfs::AllowAll;
+pub struct runvil_harness::vfs::ExecId(/* private fields */)
+pub struct runvil_harness::vfs::ModeHandle { /* private fields */ }
+pub struct runvil_harness::vfs::ModePolicy { /* private fields */ }
+pub struct runvil_harness::vfs::OpEvent<'a> { /* private fields */ }
+pub struct runvil_harness::vfs::ScopeHandle(/* private fields */)
+pub struct runvil_harness::vfs::VfsPath { /* private fields */ }
+pub struct runvil_harness::vfs::VfsPathBuf(/* private fields */)
+pub struct runvil_harness::vfs::VfsRef { /* private fields */ }
+pub struct runvil_harness::vfs::VfsRefBuilder { /* private fields */ }
+pub trait runvil_harness::PromptFinder: core::marker::Send + core::marker::Sync
+pub trait runvil_harness::harness::LiveServices: core::marker::Send + core::marker::Sync
+pub trait runvil_harness::harness::RunHistory: core::marker::Send + core::marker::Sync
+pub trait runvil_harness::harness::RunRecorder: core::marker::Send + core::marker::Sync
+pub trait runvil_harness::harness::Timer: core::marker::Send + core::marker::Sync
+pub trait runvil_harness::plugin::Pack: core::marker::Send + core::marker::Sync
+pub trait runvil_harness::plugin::PackFactory: core::marker::Send + core::marker::Sync
+pub trait runvil_harness::plugin::ToolFiles: core::marker::Send + core::marker::Sync
+pub trait runvil_harness::vfs::Policy: core::marker::Send
+pub trait runvil_harness::vfs::Vfs: core::marker::Send
+pub trait runvil_harness::vfs::VfsAccess: core::marker::Send
+pub type runvil_harness::harness::HostSink = alloc::sync::Arc<dyn core::ops::function::Fn(runvil_types::InferenceRound, runvil_types::StreamDelta) + core::marker::Send + core::marker::Sync>
+pub type runvil_harness::harness::RunModels = (alloc::collections::btree::map::BTreeMap<runvil_types::ModelRole, runvil_types::ModelDescriptor>, runvil_types::ModelCatalog)

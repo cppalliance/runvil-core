@@ -1,4 +1,4 @@
-use runvil::vfs::VfsOp;
+use runvil_harness::vfs::VfsOp;
 use serde_json::{Map, Value};
 
 const READS: [&str; 7] = [
@@ -112,7 +112,7 @@ fn contents(fields: &Map<String, Value>) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use runvil::vfs::VfsOp;
+    use runvil_harness::vfs::VfsOp;
     use serde_json::json;
 
     use super::op;

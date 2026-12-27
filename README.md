@@ -20,7 +20,7 @@ The workspace is grouped into five flat top-level directories with directory-sco
 | Directory / Crate | What it is |
 |---|---|
 | `crates-engine/` (`runvil-engine`, `runvil-plugin`, `runvil-runtime`, `runvil-lua`, `runvil-prompt`, `runvil-markdown`, `runvil-vfs`, `runvil-engine-types`) | Deterministic Engine crates under one `crates-engine/clippy.toml` (zero `tokio`, `reqwest`, or OS entropy). Outside crates import only `runvil-engine` and `runvil-plugin`. |
-| `crates-harness/` (`runvil`, `harness-runner`, `harness-plugin-loader`, `harness-test-plugin`) | Runtime-agnostic Harness crates (zero normal `tokio`). A Host uses the `runvil` facade to run prompts. |
+| `crates-harness/` (`runvil-harness`, `harness-runner`, `harness-plugin-loader`, `harness-test-plugin`) | Runtime-agnostic Harness crates (zero normal `tokio`). A Host uses the `runvil-harness` facade to run prompts. |
 | `crates-client/` (`runvil-providers`, `runvil-client`, `harness-client`) | `Client` and `Model` for Anthropic, Google Gemini and OpenAI-compatible endpoints, `Broker` for configured models and roles, and `TokioTimer`. |
 | `crates-speech/` (`runvil-speech`, `speech-engine`, `speech-whisper`, `speech-whisper-ffi`, `speech-assets`) | Batch WAV transcription and live revisioned hypotheses with local Whisper and Silero. Applications import `runvil-speech`. |
 | `crates/` (`runvil-types`, `runvil-journal`, `plugin-mcp`, `plugin-lexical`, `build-xtask`) | Shared types for errors, models, tools and inference (`runvil-types`), the SQLite run journal (`runvil-journal`), the built-in MCP client Plugin (`plugin-mcp`), the `lexical` native-prelude Plugin (`plugin-lexical`), and workspace structural checks (`build-xtask`). |
@@ -31,7 +31,7 @@ No crate here is published to crates.io. A Host names the crates it uses by git,
 
 ```toml
 [dependencies]
-runvil = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
+runvil-harness = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 runvil-types = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 harness-client = { version = "0.3.0", git = "https://github.com/cppalliance/runvil-core", rev = "<commit>" }
 ```
@@ -41,8 +41,8 @@ Configure a client once and share it across runs. Given an `Endpoint`, its upstr
 ```rust
 use std::sync::Arc;
 use harness_client::{Model, TokioTimer};
-use runvil::harness::MemoryRecorder;
-use runvil::{Harness, RunSetup};
+use runvil_harness::harness::MemoryRecorder;
+use runvil_harness::{Harness, RunSetup};
 
 let broker = Arc::new(Model::from_endpoint(endpoint, model)?);
 let setup = RunSetup::new(
@@ -62,7 +62,7 @@ The Harness loads library Plugins through the C contract in [runvil-plugin-api](
 
 Two examples show the whole path in one file each:
 
-- `cargo run -p runvil --example run-prompt` runs one prompt through the Harness, as a Host does.
+- `cargo run -p runvil-harness --example run-prompt` runs one prompt through the Harness, as a Host does.
 - `cargo run -p runvil-engine --example greeter` steps a run directly on the Engine.
 
 ## Contributing

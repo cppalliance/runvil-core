@@ -6,13 +6,13 @@
 //! choices. [`Client`] connects to one endpoint for discovery and model
 //! selection; [`Model`] represents one configured model. Both [`Broker`] and
 //! [`Model`] implement [`runvil_types::InferenceBroker`]. Pass the configured
-//! broker in an `Arc` to [`runvil::RunSetup::new`]. Clone the `Arc` to share
+//! broker in an `Arc` to [`runvil_harness::RunSetup::new`]. Clone the `Arc` to share
 //! the same connection pool and rate limits across runs.
 //!
 //! ```text
 //! use std::sync::Arc;
 //! use harness_client::{Broker, TokioTimer};
-//! use runvil::RunSetup;
+//! use runvil_harness::RunSetup;
 //! use runvil_types::ModelRole;
 //!
 //! let broker = Broker::builder()
@@ -35,8 +35,8 @@
 //! use std::num::NonZeroU32;
 //! use std::sync::Arc;
 //! use harness_client::{Model, TokioTimer};
-//! use runvil::harness::MemoryRecorder;
-//! use runvil::{Harness, Host, Prompt, RunSetup};
+//! use runvil_harness::harness::MemoryRecorder;
+//! use runvil_harness::{Harness, Host, Prompt, RunSetup};
 //! use runvil_types::{Error, SecretString};
 //!
 //! async fn run(host: Arc<Host>, prompt: Arc<Prompt>, key: SecretString) -> Result<String, Error> {
@@ -50,15 +50,15 @@
 //! ```
 //!
 //! A single [`Model`] lists its configured model. For a multi-model broker,
-//! choose an exact ID with [`runvil::RunSetup::selected_model`].
-//! An explicit `default` in [`runvil::RunSetup::role_models`] takes precedence.
+//! choose an exact ID with [`runvil_harness::RunSetup::selected_model`].
+//! An explicit `default` in [`runvil_harness::RunSetup::role_models`] takes precedence.
 //!
 //! The Harness sends each round through [`runvil_types::InferenceBroker::infer`].
-//! [`runvil::RunSetup::streaming`] gives the Host live text
+//! [`runvil_harness::RunSetup::streaming`] gives the Host live text
 //! and reasoning previews. Only the final reply determines which tools run.
 //!
-//! [`runvil::Harness::run`] returns recording or history errors directly.
-//! Check [`runvil::RunReport::result`] for the final text or the error that
+//! [`runvil_harness::Harness::run`] returns recording or history errors directly.
+//! Check [`runvil_harness::RunReport::result`] for the final text or the error that
 //! ended the run, including model failures and cancellation.
 //!
 //! ## Web search and timing
@@ -68,7 +68,7 @@
 //!
 //! [`TokioTimer`] is the stock timer of a Host that runs on tokio. Each of
 //! its sleeps is one sleep on tokio's timer. It is in this crate because
-//! `runvil` excludes tokio, and this crate depends on tokio for the sleeps.
+//! `runvil-harness` excludes tokio, and this crate depends on tokio for the sleeps.
 //!
 //! ## Invariants
 //!
@@ -85,13 +85,13 @@ mod test_support;
 
 use std::time::Duration;
 
-use runvil::harness::{HostResources, Timer};
 pub use runvil_client::{
     ALL_PROVIDERS, BaseUrl, Broker, BrokerConfig, BrokerPool, Client, DEFAULT_BRAVE_BASE_URL,
     Dialect, Endpoint, InferCall, InferInput, Model, ModelChoice, ProviderSpec, RateLimit,
     SafeSearch, SearchFreshness, SearchRequest, SearchResult, SearchResults, WEB_SEARCH_RESOURCE,
     WebSearchClient, WebSearchResource, provider_by_name, resolve_model_slug,
 };
+use runvil_harness::harness::{HostResources, Timer};
 use runvil_types::{BoxFuture, Error};
 use serde_json::Value;
 

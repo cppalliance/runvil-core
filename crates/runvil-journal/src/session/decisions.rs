@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use runvil::harness::{Record, RecordKind, make_recorder_error};
+use runvil_harness::harness::{Record, RecordKind, make_recorder_error};
 use runvil_types::{Error, ModelDecisions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

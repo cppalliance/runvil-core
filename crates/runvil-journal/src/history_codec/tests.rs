@@ -3,9 +3,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use runvil::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsReceipt};
-use runvil::harness::{Record, RecordKind};
-use runvil::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
+use runvil_harness::effect::{Effect, EffectAnswer, PackToolSets, ToolCallOrigin, VfsReceipt};
+use runvil_harness::harness::{Record, RecordKind};
+use runvil_harness::vfs::{Entry, FileType, PathReason, Stat, VfsError, VfsOutcome};
 use runvil_types::{
     ClientTimings, ContextWindowLayout, Error, ErrorCode, ErrorFact, InferenceMetrics,
     InferenceRequest, InferenceResponse, InferenceRound, InferenceRoundId, InferenceRoundOrigin,
@@ -754,7 +754,7 @@ fn receipt_only_or_disagreeing_file_evidence_fails_closed() {
 
 #[test]
 fn range_failures_round_trip_only_the_line_readers_reasons() {
-    use runvil::vfs::{Origin, VfsOp, VfsRef};
+    use runvil_harness::vfs::{Origin, VfsOp, VfsRef};
 
     let access = VfsRef::default()
         .acquire(Origin::new("range codec"))

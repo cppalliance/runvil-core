@@ -223,10 +223,15 @@ fn an_engine_source_suppressing_disallowed_methods_is_reported() {
         "macro_rules! m {\n    () => {\n        #[expect(clippy::style, reason = \"its group\")]\n        \
          fn g() {}\n    };\n}\nfn main() {}\n",
     );
-    test_support::write_crate_at(root.path(), "crates-harness/runvil", "runvil", "");
+    test_support::write_crate_at(
+        root.path(),
+        "crates-harness/runvil-harness",
+        "runvil-harness",
+        "",
+    );
     write(
         root.path(),
-        "crates-harness/runvil/src/main.rs",
+        "crates-harness/runvil-harness/src/main.rs",
         "#[expect(clippy::disallowed_methods, reason = \"entry point\")]\nfn main() {}\n",
     );
     let found = engine_clippy_violations(root.path());

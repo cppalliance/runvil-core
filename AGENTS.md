@@ -7,7 +7,7 @@ Multi-crate Rust workspace for the Engine, the Harness that runs it, `plugin-mcp
 Seven terms have exactly one meaning each, everywhere in this repository: code comments, docs, rulebooks, and plans. Write them capitalized.
 
 - **Engine**: the `runvil-*` crates. The Engine parses a prompt and steps a run. Whenever a run needs a model reply, a Pack's render of the tools a section offers it, a Pack tool's result, a timer, or a file operation, the Engine emits an effect and waits for its caller to answer it. In production the caller is the Harness.
-- **Harness**: the `runvil` crate, which is the facade a Host uses to run prompts, and the `harness-*` crates. The Harness steps the Engine, performs every effect, returns each answer, and records every run through the recorder the Host supplies. Production code runs prompts only through the Harness.
+- **Harness**: the `runvil-harness` crate, which is the facade a Host uses to run prompts, and the `harness-*` crates. The Harness steps the Engine, performs every effect, returns each answer, and records every run through the recorder the Host supplies. Production code runs prompts only through the Harness.
 - **Host**: an application that runs prompts through the Harness, such as Runvil Agent. The Host makes every policy decision. It may also use the Engine's parser and types to read prompts and show events.
 - **Pack**: code which installs an optional native prelude, an optional Lua prelude, and zero or more tools.
 - **Plugin**: an entry point which installs zero or more Packs.
@@ -35,7 +35,7 @@ Seven terms have exactly one meaning each, everywhere in this repository: code c
 
 `decisions/` describes the design as it stands today, with the reason for each part where one is known. Runvil is an exploration, so a page is the current answer, and it changes when the code does.
 
-- Pages: `prompt-language.md` (the prompt file, sections, Lua globals, `jump`, `call`, `execute`), `models-and-conversations.md` (the `models` API, the model loop, messages, compaction), `tasks-and-fanout.md` (tasks, fanout, the scheduler's order, inboxes), `files-and-the-vfs.md` (the `store` API, the VFS, conflicts), `engine.md` (parsing, the run state machine, effects, limits, `Error`, the facades), `harness-and-host.md` (the `runvil` crate, `Host`, `RunSetup`, the effect loop, the recorder, stop and cancel), `tools-and-packs.md` (tools, Packs, Plugins, the C contract), and `testing-and-debugging.md` (test support, fixtures, the rules for test code, logs).
+- Pages: `prompt-language.md` (the prompt file, sections, Lua globals, `jump`, `call`, `execute`), `models-and-conversations.md` (the `models` API, the model loop, messages, compaction), `tasks-and-fanout.md` (tasks, fanout, the scheduler's order, inboxes), `files-and-the-vfs.md` (the `store` API, the VFS, conflicts), `engine.md` (parsing, the run state machine, effects, limits, `Error`, the facades), `harness-and-host.md` (the `runvil-harness` crate, `Host`, `RunSetup`, the effect loop, the recorder, stop and cancel), `tools-and-packs.md` (tools, Packs, Plugins, the C contract), and `testing-and-debugging.md` (test support, fixtures, the rules for test code, logs).
 - Read the page for a part as background before changing how that part behaves.
 - The code is the fact. When a page differs from the code, correct the page in the same change.
 - A change to what a prompt author, a Host, or a caller of the Engine sees updates its entry in the same change. A change to how the code works inside leaves the pages alone.
@@ -61,7 +61,7 @@ Seven terms have exactly one meaning each, everywhere in this repository: code c
 - Lint: `cargo clippy --workspace --all-targets --all-features`, with `CARGO_BUILD_WARNINGS=deny`. Clippy covers `cargo check`, so never run a standalone `cargo check --workspace`.
 - Format: `cargo fmt --all --check`.
 - Docs: `cargo doc --workspace --no-deps --all-features` and `cargo doc -p runvil-engine --no-deps` (default features), both with `RUSTDOCFLAGS="-D warnings"`. Clippy does not run rustdoc lints, so never skip these.
-- Facade surface: `cargo +<nightly> xtask api --check`, with the nightly named in `crates/build-xtask/src/api/toolchain.rs` and `CARGO_BUILD_WARNINGS` unset (`Remove-Item Env:CARGO_BUILD_WARNINGS` in PowerShell). It checks both facades for references to private items, re-exports of shared items, and differences from their listings, `crates-engine/runvil-engine/public-api.txt` and `crates-harness/runvil/public-api.txt`.
+- Facade surface: `cargo +<nightly> xtask api --check`, with the nightly named in `crates/build-xtask/src/api/toolchain.rs` and `CARGO_BUILD_WARNINGS` unset (`Remove-Item Env:CARGO_BUILD_WARNINGS` in PowerShell). It checks both facades for references to private items, re-exports of shared items, and differences from their listings, `crates-engine/runvil-engine/public-api.txt` and `crates-harness/runvil-harness/public-api.txt`.
 - Custom lints: `cargo dylint --all -- --locked --workspace --all-targets --all-features`, with `cargo-dylint` and `dylint-link` installed. The lints and their UI tests live in `cppalliance/dylints`, at the `rev` the root `Cargo.toml`'s `[workspace.metadata.dylint]` pins; a new lint lands there first.
 - Structural checks: `cargo test -p build-xtask`.
 - Deslopfy: `cargo deslopfy` (rules and exclusions live in `deslopfy.toml`).

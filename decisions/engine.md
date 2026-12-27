@@ -293,7 +293,7 @@ The code names the party at fault, and a failure with the wrong one of these cod
 
 ### `runvil-engine` contains re-exports, and each item has one path
 
-The crate consists of `pub use` lines, at the root and in `pub mod` blocks, and private crates define every item. The code calls such a crate a facade. Each line re-exports one item by name from the crate that defines it. A structural check rejects a glob, a list, and an item definition, and `cargo xtask api` rejects a re-exported module. The `runvil` crate, which a Host depends on, is a facade too ([The Harness and the Host API](harness-and-host.md)).
+The crate consists of `pub use` lines, at the root and in `pub mod` blocks, and private crates define every item. The code calls such a crate a facade. Each line re-exports one item by name from the crate that defines it. A structural check rejects a glob, a list, and an item definition, and `cargo xtask api` rejects a re-exported module. The `runvil-harness` crate, which a Host depends on, is a facade too ([The Harness and the Host API](harness-and-host.md)).
 
 A caller finds the Engine's stepping API in one crate. The owner's reason: "I dont want types scattered around different crates. I have discovered it becomes hard to browse the cargo doc that way." Each line names a single item because a re-exported module or crate would expose everything that the module later gains, and a second path to an item would make the API ambiguous.
 

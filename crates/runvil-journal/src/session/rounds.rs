@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use runvil::harness::{Record, RecordKind};
+use runvil_harness::harness::{Record, RecordKind};
 use runvil_types::{InferenceRoundId, ModelBinding};
 use serde_json::{Value, json};
 

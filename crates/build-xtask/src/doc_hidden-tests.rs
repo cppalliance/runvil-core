@@ -28,7 +28,10 @@ const HIDDEN: &[u8] = b"#[doc(hidden)]\npub struct Seam;\n";
 /// reported missing.
 const BANNED_DIR_LIBS: [(&str, &[u8]); 2] = [
     ("crates-engine/runvil-engine/src/lib.rs", b"pub use x::Y;\n"),
-    ("crates-harness/runvil/src/lib.rs", b"pub use x::Y;\n"),
+    (
+        "crates-harness/runvil-harness/src/lib.rs",
+        b"pub use x::Y;\n",
+    ),
 ];
 
 /// Asserts a hidden item in `path`, beside a clean source under every
@@ -245,7 +248,7 @@ fn every_rs_file_under_the_facade_and_the_container_is_scanned() {
 
 #[test]
 fn a_doc_hidden_under_the_harness_facade_is_rejected() {
-    assert_scanned("crates-harness/runvil/src/log.rs");
+    assert_scanned("crates-harness/runvil-harness/src/log.rs");
 }
 
 #[test]

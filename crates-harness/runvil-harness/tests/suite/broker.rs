@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use harness_client::TokioTimer;
-use runvil::RunSetup;
-use runvil::harness::{MemoryRecorder, RecordKind};
+use runvil_harness::RunSetup;
+use runvil_harness::harness::{MemoryRecorder, RecordKind};
 use runvil_types::ModelId;
 use serde_json::json;
 

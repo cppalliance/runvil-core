@@ -99,7 +99,7 @@ fn the_harness_crates_are_the_four_crates_under_crates_harness() {
         dir.join("harness-plugin-loader"),
         dir.join("harness-runner"),
         dir.join("harness-test-plugin"),
-        dir.join("runvil"),
+        dir.join("runvil-harness"),
     ];
     assert_eq!(covered.len(), expected.len(), "covered: {covered:?}");
     for expected_dir in &expected {

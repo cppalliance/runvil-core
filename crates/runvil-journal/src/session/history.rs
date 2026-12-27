@@ -4,11 +4,11 @@
 use std::future::pending;
 use std::sync::{Arc, PoisonError};
 
-use runvil::effect::{Effect, EffectAnswer};
-use runvil::harness::{Replay, RunHistory, RunId, StopAt, make_recorder_error};
-use runvil::ids::Provenance;
-use runvil::vfs::{VfsError, VfsOp, VfsOutcome};
-use runvil::{Prompt, RunControl, RunSetup};
+use runvil_harness::effect::{Effect, EffectAnswer};
+use runvil_harness::harness::{Replay, RunHistory, RunId, StopAt, make_recorder_error};
+use runvil_harness::ids::Provenance;
+use runvil_harness::vfs::{VfsError, VfsOp, VfsOutcome};
+use runvil_harness::{Prompt, RunControl, RunSetup};
 use runvil_types::{BoxFuture, Error, InferenceRoundId, ModelBinding, ModelDecisions, Timestamp};
 use serde_json::Value;
 

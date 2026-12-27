@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use harness_client::TokioTimer;
-use runvil::harness::MemoryRecorder;
-use runvil::{Harness, RunSetup};
+use runvil_harness::harness::MemoryRecorder;
+use runvil_harness::{Harness, RunSetup};
 use runvil_types::{ErrorCode, OfflineBroker};
 
 use crate::support::launch;
