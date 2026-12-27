@@ -33,7 +33,7 @@ def specialize(folder: Path) -> str:
     src = (root / "crates-engine/runvil-vfs/src/real.rs").read_text("utf8")
     bodies = re.findall(r"(?ms)^    fn (?:rename|check_writable)\(.*?^    }|^fn check_rename_dest\(.*?^}", src)
     if len(bodies) != 3 or hashlib.sha256(" ".join(" ".join(bodies).split()).encode()).hexdigest() != (
-            "363a84aef9e2b9c44b6cdec5cf588a1edb3526196714161fd95af3344383b399"):
+            "8168f095d9c6b84a74e3ddb83e8ee7c02741f9a12bde27bfac8effb55678d48d"):
         raise ValueError("review rename and destination gate")
     data = json.loads((folder / "runvil_vfs.llbc").read_text("utf8"))
     if data["has_errors"]:
