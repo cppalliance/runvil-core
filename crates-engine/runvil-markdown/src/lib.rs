@@ -40,6 +40,6 @@ mod test_support;
 
 pub use block::{Block, Kind};
 pub use parse::{parse, parse_body};
-pub use path::{Path, Step, Steps, escape_title, split};
+pub use path::{Path, Step, Steps, escape_title, push_escaped_title, split};
 pub use render::{Writer, render, write_shifted};
 pub use selector::{Pick, Selector, nth, pick, position};

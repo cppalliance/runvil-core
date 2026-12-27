@@ -34,7 +34,8 @@ def specialize(folder: Path) -> str:
     methods = {}
     # Guard the branch predicates, captured offsets and slice bindings.
     for method, digest in (
-        ("escape_title", "c3c3a6725c557727ae61c2fcc81cb4b4243fde84e8b6aac90698f90fbf32a1f9"),
+        ("escape_title", "3c34cc66fcdb38e31eda2252c0c41b7e7afcf84e2d3fb28420094a560760090d"),
+        ("push_escaped_title", "ab36530c6a1ff58be5b0c8fb9c4c635ce7d6048a1da70fb1fd43da11defbc0ac"),
         ("step", "9b10a8f8dd7b3ea7fad65de5257668ef6a6e6937be7c3aef1ac5601877e8cdc6"),
         ("finish_title", "b2b24bb00e109458565fb11a716adb14e0ca96e610fee43996981f6c5fee5131"),
         ("index", "0904ee92449cf8c6d075cbca5259e02e2794cde3df79cef5bd3f6c57e95d5fbd"),
@@ -50,12 +51,19 @@ def specialize(folder: Path) -> str:
         return [name(fns[c["call"]["func"]["Regular"]["kind"]["Fun"]])[-1]
                 for c in values(body, "Call")]
 
-    writer = calls(methods["escape_title"])
+    builder = calls(methods["escape_title"])
+    if builder != ["new", "push_escaped_title"]:
+        raise ValueError("review standalone title buffer")
+    writer = calls(methods["push_escaped_title"])
     if writer != ["bytes", "enumerate", "into_iter", "next", "filter", "is_some", "from", "len",
-                  "with_capacity", "char_indices", "into_iter", "next", "push", "eq", "push", "push", "to_owned"]:
+                  "reserve", "char_indices", "into_iter", "next", "push", "eq", "push", "push", "push_str"]:
         raise ValueError("review title buffering and writes")
-    tests = [s["data"]["branches"] for s in values(methods["escape_title"], "Switch")]
-    slash_escape, separator = [t[0]["Value"][1][0]["Char"] for t in tests[4]]
+    tests = [s["data"]["branches"] for s in values(methods["push_escaped_title"], "Switch")]
+    chars = {v[0]: v[1][0]["Char"] for v in values(data, "Value")
+             if isinstance(v, list) and len(v) == 2 and isinstance(v[1], list) and v[1]
+             and isinstance(v[1][0], dict) and "Char" in v[1][0]}
+    slash_escape, separator = [chars[t["Value"][0] if "Value" in t else t["Deduplicated"]]
+                               for t, _ in tests[4]]
     bracket = chr(int(tests[1][2][0]["Value"][1][0]["Integer"]["Unsigned"][1]))
     if (slash_escape, separator, bracket) != ("\\", "/", "["):
         raise ValueError("review escaped punctuation")
@@ -95,8 +103,8 @@ def write : Text → Text
     if separator c || mark c cs then '\\' :: c :: write cs else c :: write cs
 
 def escape (title : Text) : Output :=
-  if extra title == 0 then ⟨title, bytes title, """ + str(writer.count("to_owned")) + r"""⟩
-  else ⟨write title, bytes title + extra title, """ + str(writer.count("with_capacity")) + r"""⟩
+  if extra title == 0 then ⟨title, bytes title, """ + str(builder.count("new")) + r"""⟩
+  else ⟨write title, bytes title + extra title, """ + str(builder.count("new")) + r"""⟩
 
 def literal : Text → Option Text
   | [] => some []

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — formatting a section address duplicated every escaped title
+
+[Section paths](../crates-engine/runvil-runtime/src/section_path.rs) built a temporary string for every name and copied it into the result. The [canonical path proof](Runvil/crates-engine/runvil-runtime/src/section_path/Canonical.lean) checks direct output sizing and title boundaries. With the destination preallocated, a release probe over six 4 KiB titles went from six temporary allocations requesting 26,625 bytes to zero, with identical output.
+
 ## Fixed — direct tool calls could bypass an unavailable Pack
 
 An Engine caller could supply an undeclared Pack marked unavailable alongside its catalog tools. Named offers refused it, but lookup exposed its object and a direct call emitted a tool request. [Requirements](Runvil/crates-engine/runvil-runtime/src/execute/context/Requirements.lean) now rejects this conflict at startup. An absent roster entry remains distinct from explicit unavailability. [Pack objects](Runvil/crates-engine/runvil-lua/src/packs/Objects.lean) assumes the VM uses the checked inputs for the run.

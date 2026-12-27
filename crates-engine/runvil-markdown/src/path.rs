@@ -175,6 +175,14 @@ fn is_integer(text: &str) -> bool {
 /// title.
 #[must_use]
 pub fn escape_title(title: &str) -> String {
+    let mut step = String::new();
+    push_escaped_title(&mut step, title);
+    step
+}
+
+/// Appends one escaped title to a path without adding a separator.
+/// A caller assembling multiple steps can write them into the same buffer.
+pub fn push_escaped_title(path: &mut String, title: &str) {
     // Size the output before writing. Only the last bracket can open
     // an index, and an integer suffix contains no characters to escape.
     let mut separators = 0;
@@ -194,16 +202,16 @@ pub fn escape_title(title: &str) -> String {
     });
     let extra = separators + usize::from(index.is_some());
     if extra == 0 {
-        return title.to_owned();
+        path.push_str(title);
+        return;
     }
-    let mut step = String::with_capacity(title.len() + extra);
+    path.reserve(title.len() + extra);
     for (at, ch) in title.char_indices() {
         if matches!(ch, '\\' | '/') || index == Some(at) {
-            step.push('\\');
+            path.push('\\');
         }
-        step.push(ch);
+        path.push(ch);
     }
-    step
 }
 
 impl fmt::Display for Step {
@@ -492,6 +500,19 @@ mod tests {
         assert_eq!(escape_title("Appendix [2]"), r"Appendix \[2]");
         assert_eq!(escape_title("Notes [old]"), "Notes [old]");
         assert_eq!(escape_title(r"C:\Users"), r"C:\\Users");
+    }
+
+    #[test]
+    fn a_path_keeps_its_buffer_and_each_escaped_title_reads_back_separately() {
+        let mut path = String::with_capacity(256);
+        let original = path.as_ptr();
+        let titles = ["Main", r"Input/Output\", "東京[-2]", "A[0]", r"\/[3]"];
+        for title in titles {
+            path.push('/');
+            super::push_escaped_title(&mut path, title);
+        }
+        assert_eq!(path.as_ptr(), original);
+        assert_from_top(&path, &titles.map(step));
     }
 
     #[test]

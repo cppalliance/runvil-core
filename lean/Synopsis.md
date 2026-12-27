@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [lib.rs](../crates-engine/runvil-markdown/src/lib.rs) | Exports `push_escaped_title` for appending to an existing path buffer. |
 | [packs.rs](../crates-engine/runvil-engine/tests/suite/packs.rs) | Checks refusal before effects when two catalog tools share an unavailable Pack. Existing declaration diagnostics and undeclared Packs without a roster entry remain valid. |
 | [tools.md](../docs/engine/tools.md) | Explains the startup refusal for catalog tools from an unavailable Pack. |
 | [proxy.rs](../crates-engine/runvil-lua/src/proxy.rs) | Looks up registered backing tables without copying refusal labels. Tests repeated walks, length and the diagnostic conversion. |
@@ -102,7 +103,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [semantics.rs](../crates-engine/runvil-vfs/src/real/tests/semantics.rs) | Checks the descendant requirement on files, directories and repeated recursive wildcards. |
 | [pack.rs](../crates-engine/runvil-plugin/src/pack.rs) | Converts Pack declarations into descriptors that share text across readers. |
 | [glob.rs](../crates-engine/runvil-vfs/src/glob.rs) | Checks pattern length and grammar before matching. |
-| [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Escapes literal path steps, including separators and ambiguous index-like suffixes. Tests Unicode, out-of-range endings and decoded title buffer reuse. |
+| [path.rs](../crates-engine/runvil-markdown/src/path.rs) | Appends escaped steps directly to an existing path, including separators and ambiguous index-like suffixes. Tests Unicode, out-of-range endings and decoded title buffer reuse. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Validates the supported JSON Schema keywords and orders extra-key diagnostics. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks zero extra-key vector capacity for permissive rules and sorted keys for restrictive rules. Exercises long undeclared names and the escape bound for every Unicode scalar. |
 | [observe.rs](../crates-engine/runvil-vfs/src/observe.rs) | Exposes borrowed paths, operations and origins for observer callbacks. |
@@ -184,7 +185,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [error.rs](../crates/runvil-types/src/error.rs) | Supplies `StampLimitExceeded` and the `Internal` code and standard prose checked by the final-result adapter. |
 | [chain.rs](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) | Bounds chain creation and maintains walks, call depth, chats and suspended responses. Direct matches and a single-pass reader search expose answer delivery and unread recovery to extraction. |
 | [tool_call.rs](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) | Gates ad-hoc calls on schema validation and fills slots in parallel tool batches. The extracted check runs between answer conversion and the batch completion callback. |
-| [section_path.rs](../crates-engine/runvil-runtime/src/section_path.rs) | Defines a position in a sibling list. The walk proof includes `SectionIndex::next`. A local jump accepts a child or a distinct sibling, under the visible-name assumptions. |
+| [section_path.rs](../crates-engine/runvil-runtime/src/section_path.rs) | Builds absolute addresses in one destination string and defines a position in a sibling list. The walk proof includes `SectionIndex::next`. A local jump accepts a child or a distinct sibling, under the visible-name assumptions. |
 | [error-tests.rs](../crates/runvil-types/src/error-tests.rs) | Pins the new code to the run error family. |
 | [Cargo.toml](../crates-engine/runvil-engine-types/Cargo.toml) | Makes counter injection available to tests only through the test-support feature. |
 | [Cargo.toml](../crates-engine/runvil-runtime/Cargo.toml) | Enables the stamp test helper for runtime tests and Serde’s rc support for shared tool descriptors. |
@@ -252,6 +253,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Canonical.lean](Runvil/crates-engine/runvil-runtime/src/section_path/Canonical.lean) | **Composition.** Escaped titles stay distinct across slash boundaries, decode in order and resolve exactly along the matching chain. Counts UTF-8 bytes, separators and zero intermediate title buffers. |
+| [extract_canonical_path.py](Runvil/crates-engine/runvil-runtime/src/section_path/extract_canonical_path.py) | **Adapter.** Checks Charon step scans and the direct writer. Assumes an existing named chain, canonical trimmed titles, unique siblings, no parent steps and successful writes. Excludes output capacity changes and general malformed paths. |
 | [Miss.lean](Runvil/crates-engine/runvil-runtime/src/section_path/Miss.lean) | **Source-checked model.** A missing absolute step follows a successful prefix and identifies the parent and absent title. Alternatives preserve order and contain exactly the selectable nonempty titles at that level, excluding self for siblings. |
 | [extract_section_miss.py](Runvil/crates-engine/runvil-runtime/src/section_path/extract_section_miss.py) | **Adapter.** Checks Charon traversal, failure and iterator call sites, including no staging copies of titles. Assumes valid parsed steps, supplied slices and sibling uniqueness. Excludes diagnostic formatting and allocation. |
 | [LibraryKey.lean](Runvil/crates-engine/runvil-runtime/src/section_path/LibraryKey.lean) | **Composition.** Dot-separated library identities round-trip, distinguish positions, and use at most 125 characters at six levels. Relative reads and jumps use the library as origin. Child jumps suspend the running section and sibling jumps preserve existing returns. |
@@ -612,7 +615,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [FinishTitle.lean](Runvil/crates-engine/runvil-markdown/src/path/FinishTitle.lean) | **Extracted.** Rejects empty titles. Reuses the decoded buffer when capacity is at most the larger of eight bytes and twice the trimmed length. Copies plus shifts at most the final title size. |
 | [extract_finish_title.py](Runvil/crates-engine/runvil-markdown/src/path/extract_finish_title.py) | **Adapter.** Checks finishing after index removal. Assumes aligned slice bounds, String truncation, drain and exact requested capacity on a fresh copy. Excludes initial decoding and allocator internals. |
 | [EscapeTitle.lean](Runvil/crates-engine/runvil-markdown/src/path/EscapeTitle.lean) | **Compiled projection.** A nonempty trimmed title survives escaping and decoding, including integer suffixes. Exactly the emitted UTF-8 length is requested for one result. |
-| [extract_escape_title.py](Runvil/crates-engine/runvil-markdown/src/path/extract_escape_title.py) | **Adapter.** Checks escape, step, index and integer parsing. Assumes ASCII boundaries, the last bracket projection and String operations. Excludes delimiter and parent rules and allocator behavior. |
+| [extract_escape_title.py](Runvil/crates-engine/runvil-markdown/src/path/extract_escape_title.py) | **Adapter.** Checks both standalone and appended escaping, step, index and integer parsing. Assumes ASCII boundaries, the last bracket projection and String operations. Excludes delimiter and parent rules and allocator behavior. |
 | [Assembly.lean](Runvil/crates-engine/runvil-markdown/src/parse/Assembly.lean) | **Extracted.** The heading stack gives the nearest shallower parent and strict nesting. Preorder preserves file order and normalized body bytes. |
 | [extract_assembly.py](Runvil/crates-engine/runvil-markdown/src/parse/extract_assembly.py) | **Adapter.** Projects fold, close and place for entries with no initial children. Relies on source slicing and excludes rendering. |
 | [Sources.lean](Runvil/crates-engine/runvil-markdown/src/parse/cut/Sources.lean) | **Extracted.** A nonempty block stream with valid starts partitions the normalized body once. Header bytes precede it and the first body line accounts for the header. |

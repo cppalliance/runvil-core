@@ -24,7 +24,7 @@
 use std::fmt::Write as _;
 
 use runvil_lua::{Library, LibraryBlock, LibraryKey, SectionRead, SectionText};
-use runvil_markdown::{Steps, escape_title, split};
+use runvil_markdown::{Steps, push_escaped_title, split};
 use runvil_prompt::{Block, Prompt, Section, detail};
 use runvil_types::Error;
 
@@ -269,7 +269,7 @@ pub(crate) fn path_from_top(prompt: &Prompt, pos: &SectionPos) -> String {
             break;
         };
         path.push('/');
-        path.push_str(&escape_title(section.name()));
+        push_escaped_title(&mut path, section.name());
         slice = section.children();
     }
     path
