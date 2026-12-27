@@ -1,5 +1,11 @@
 # Engine verification findings
 
+## Fixed — Catalog construction duplicated every parsed ID
+
+[ToolCatalog::new](../crates-engine/runvil-engine-types/src/tools.rs) cloned each parsed ID and its segment strings into a temporary set while retaining another copy for output. One insertion-ordered map now owns the parsed keys through duplicate checking and moves them into the shared result. [Catalog](Runvil/crates-engine/runvil-engine-types/src/tools/Catalog.lean) proves transfer order and the exact suffix left unread on refusal. It assumes ordinary map, hashing and iterator semantics.
+
+A release allocator probe comparing the successful construction loops on 4,096 four-segment tools measured 57,991 versus 36,889 allocations and 2,191,068 versus 1,739,706 peak live bytes above the input baseline. This includes parsing and output storage. It excludes fixture creation and allocator metadata.
+
 ## Fixed — Pack scans copied names for comparisons
 
 [Offer expansion](../crates-engine/runvil-lua/src/vm.rs), [count seeding](../crates-engine/runvil-lua/src/tools.rs) and [render grouping and layout](../crates-engine/runvil-runtime/src/execute/scope.rs) constructed temporary Pack IDs. [Membership](Runvil/crates/runvil-types/src/tool/definition/ids/Membership.lean) proves borrowed comparison equivalent. [CatalogPacks](Runvil/crates-engine/runvil-lua/src/vm/CatalogPacks.lean) and [Grouping](Runvil/crates-engine/runvil-runtime/src/execute/scope/Grouping.lean) separate output ownership from probes.

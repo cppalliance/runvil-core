@@ -66,21 +66,25 @@ impl ToolCatalog {
     /// error if a `ToolDescriptor` lacks a valid [`ToolId`] or two `ToolDescriptor`
     /// values share a [`ToolId`].
     pub fn new(tools: impl IntoIterator<Item = ToolDescriptor>) -> Result<Self, Error> {
-        let mut seen = std::collections::BTreeSet::new();
-        let mut entries = Vec::new();
+        // The duplicate check and the ordered result share the same owned IDs.
+        let mut entries = indexmap::IndexMap::new();
         for tool in tools {
             let id = ToolId::from_tool_info(&tool)?;
-            if !seen.insert(id.clone()) {
-                let text = id.to_string();
-                return Err(make_invalid_id_error(
-                    format!("duplicate tool identity `{text}` in the tool catalog"),
-                    &text,
-                ));
+            match entries.entry(id) {
+                indexmap::map::Entry::Occupied(held) => {
+                    let text = held.key().to_string();
+                    return Err(make_invalid_id_error(
+                        format!("duplicate tool identity `{text}` in the tool catalog"),
+                        &text,
+                    ));
+                }
+                indexmap::map::Entry::Vacant(slot) => {
+                    slot.insert(Arc::new(tool));
+                }
             }
-            entries.push((id, Arc::new(tool)));
         }
         Ok(Self {
-            entries: Arc::from(entries),
+            entries: Arc::from_iter(entries),
         })
     }
 

@@ -30,27 +30,36 @@ def specialize(folder: Path) -> str:
         return method.split(":= do\n", 1)[1].split("\n\n", 1)[0]
 
     if " ".join(body("new_loop").split()) != (
-        f"loop (fun (iter1, seen1, entries1) => tools.ToolCatalog.new_loop.body {ITER} "
-        "iter1 seen1 entries1) (iter, seen, entries)"
+        f"loop (fun (iter1, entries1) => tools.ToolCatalog.new_loop.body {ITER} "
+        "iter1 entries1) (iter, entries)"
     ):
         raise ValueError("review catalog loop state")
     # Represent the iterator by its finite input list and successful arcs
-    # by the value they share. Both errors project to absence of a catalog.
+    # by the value they share. Keep the unconsumed suffix and any duplicate key.
     loop = body("new_loop.body")
     loop = re.sub(r"\n +(?=\S)(?!(?:let |if |then|else|match |\| |ok ))", " ", loop)
-    error = (r"let text ← alloc\.string\.ToString\.Blanket\.to_string [\w.]+\.CoreFmtDisplay val\s+"
+    error = (r"let text ← alloc\.string\.ToString\.Blanket\.to_string [\w.]+\.CoreFmtDisplay ti\s+"
              r"let a ← core\.fmt\.rt\.Argument\.new_display alloc\.string\.String\.Insts\.CoreFmtDisplay text\s+"
              r"let a1 ← core\.fmt\.Arguments\.new \(Array\.make \d+#usize \[ (?:\d+#u8, )*\d+#u8 \]\) "
              r"\(Array\.make 1#usize \[ a \]\)\s+let s ← alloc\.fmt\.format a1\s+"
              r"let s1 ← core\.hint\.must_use s\s+let s2 ← alloc\.string\.String\.Insts\.CoreOpsDerefDerefStr\.deref text\s+"
-             r"let e ← runvil_types\.error\.make_invalid_id_error s1 s2\s+ok \(done \(core\.result\.Result\.Err e\)\)")
-    loop, count = re.subn(error, "none", loop)
+             r"let e1 ← runvil_types\.error\.make_invalid_id_error s1 s2\s+ok \(done \(core\.result\.Result\.Err e1\)\)")
+    loop, count = re.subn(error, "refused (some ti) iter1", loop)
     if count != 1:
         raise ValueError("review duplicate ToolId failure")
-    result = ("private def buildLoop (identify : Tool → Option String) (seen : List String)\n"
-              "    (entries : List (String × Tool)) : List Tool → Option (Catalog Tool)\n"
+    # The entry API moves val into a vacant slot. Preserve that ownership
+    # event. Any additional clone or a different backward update must fail.
+    update = (
+        "let (a1, insert_back) ← indexmap.inner.entry.VacantEntry.insert slot a\n"
+        "        let ve := insert_back a1\n"
+        "        let im := entry_back (indexmap.map.entry.Entry.Vacant ve)\n"
+        "        ok (cont (iter1, im))")
+    if "CoreCloneClone.clone" in loop:
+        raise ValueError("review catalog ownership: an explicit clone entered the loop")
+    result = ("private def buildLoop (identify : Tool → Option String)\n"
+              "    (entries : List (String × Tool)) : List Tool → Attempt Tool\n"
               + loop + "\n\n"
-              "def build (identify : Tool → Option String) (tools1 : List Tool) : Option (Catalog Tool) :=\n"
+              "def inspect (identify : Tool → Option String) (tools1 : List Tool) : Attempt Tool :=\n"
               + re.sub(r"\n +(?=\S)(?!(?:let |tools\.ToolCatalog))", " ", body("new")) + "\n\n"
               "def get (self : Catalog Tool) (id : String) : Option Tool :=\n"
               + re.sub(r"\n +(?=\S)(?!(?:let |ok ))", " ", body("get")) + "\n\n"
@@ -58,25 +67,29 @@ def specialize(folder: Path) -> str:
     for old, new in [
         (f"  let (o, iter1) ← {ITER}.iteratorIteratorInst.next iter\n  match o with\n", ""),
         ("core.option.Option.None =>", "[] =>"),
-        ("alloc.rcs.arc.ArcSlice.Insts.CoreConvertFromVec.from entries", "id entries"),
-        ("ok (done (core.result.Result.Ok { entries := a }))", "some { entries := a }"),
+        ("alloc.rcs.arc.ArcSlice.Insts.CoreIterTraitsCollectFromIterator.from_iter "
+         f"(indexmap.map.IndexMap.Insts.CoreIterTraitsCollectIntoIteratorPairIntoIter {ID} "
+         f"(alloc.rcs.arc.Arc {TOOL}) std.hash.random.RandomState) entries", "id entries"),
+        ("ok (done (core.result.Result.Ok { entries := a }))", "⟨some { entries := a }, none, [], []⟩"),
         ("core.option.Option.Some tool =>", "tool :: iter1 =>"),
         (ID + ".from_tool_info", "identify"),
         ("core.result.Result.Insts.CoreOpsTry_traitTry.branch", "id"),
         ("core.ops.control_flow.ControlFlow.Continue val", "some val"),
-        (ID + ".Insts.CoreCloneClone.clone", "id"),
-        ("alloc.collections.btree.set.BTreeSet.insert " + ID + ".Insts.CoreCmpOrd", "insertId"),
+        (f"let (e, entry_back) ← indexmap.map.IndexMap.entry {ID}.Insts.CoreHashHash "
+         f"{ID}.Insts.CoreCmpEq std.hash.random.RandomState.Insts.CoreHashBuildHasherDefaultHasher entries val",
+         "let e := lookupSlot entries val"),
+        ("indexmap.map.entry.Entry.Occupied held", "some held"),
+        ("indexmap.inner.entry.OccupiedEntry.key held", "id held"),
+        ("indexmap.map.entry.Entry.Vacant slot", "none"),
         ("alloc.rcs.arc.Arc.new", "id"),
-        ("alloc.vec.Vec.push entries (val, a)", "entries ++ [(val, a)]"),
-        ("ok (cont (iter1, seen1, entries1))", "buildLoop identify seen1 entries1 iter1"),
+        (update, "record .move val (buildLoop identify (entries ++ [(val, a)]) iter1)"),
         ("core.ops.control_flow.ControlFlow.Break residual =>\n"
          "      let r1 ← core.result.Result.Insts.CoreOpsTry_traitFromResidualResultNeverE.from_residual "
          "tools.ToolCatalog (core.convert.From.Blanket runvil_types.error.Error) residual\n"
-         "      ok (done r1)", "none => none"),
-        ("alloc.collections.btree.set.BTreeSetTGlobal.new " + ID, "[]"),
-        (f"alloc.vec.Vec.new ({ID} × (alloc.rcs.arc.Arc {TOOL}))", "[]"),
+         "      ok (done r1)", "none => refused none iter1"),
+        (f"indexmap.map.IndexMapKVRandomState.new {ID} (alloc.rcs.arc.Arc {TOOL})", "[]"),
         (ITER + ".into_iter tools1", "tools1"),
-        ("tools.ToolCatalog.new_loop " + ITER + " iter seen entries", "buildLoop identify seen entries iter"),
+        ("tools.ToolCatalog.new_loop " + ITER + " iter entries", "buildLoop identify entries iter"),
         (DEREF + " self.entries", "self.entries"),
         ("core.slice.Slice.iter s", "s"),
         ("let (o, _) ← core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.find_map "

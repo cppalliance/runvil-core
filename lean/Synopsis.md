@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [tools-tests.rs](../crates-engine/runvil-engine-types/src/tools-tests.rs) | Checks uniqueness, complete ID lookup, input order and the untouched iterator suffix on duplicate refusal. |
 | [tests-render.rs](../crates-engine/runvil-lua/src/tools/tests-render.rs) | Checks exact Pack count seeding, nested tool expansion and first offer order across modes and overlapping names. |
 | [path.rs](../crates-engine/runvil-vfs/src/path.rs) | Recognizes rooted canonical names before building segments. Regression tests cover Unicode, parents, aliases, empty names and root escape. |
 | [protocol.rs](../crates-engine/runvil-lua/src/protocol.rs) | Renders the three task delivery fields inline before adding the request flag. |
@@ -110,7 +111,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [seed.rs](../crates-engine/runvil-engine-types/src/seed.rs) | Parses borrowed seed text or UTF-8 bytes. Tests malformed input, byte offsets and wire compatibility. |
 | [Cargo.toml](../crates-engine/runvil-prompt/Cargo.toml) | Uses the workspace’s ordered set to validate larger enum declarations. |
 | [Cargo.toml](../Cargo.toml) | Declares the already locked indexmap dependency for direct workspace use. |
-| [Cargo.lock](../Cargo.lock) | Records the prompt crate’s direct dependency on indexmap. |
+| [Cargo.lock](../Cargo.lock) | Records direct indexmap dependencies for prompt choices and the Engine tool catalog. |
 | [event.rs](../crates-engine/runvil-engine-types/src/event.rs) | Defines event payloads and accessors for section and provenance. |
 | [args-tests.rs](../crates-engine/runvil-prompt/src/args-tests.rs) | Checks that required names and enum choices retain their decoded string allocations. |
 | [execution.rs](../crates/runvil-types/src/tool/execution.rs) | Exposes consuming access to the result text. |
@@ -180,7 +181,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [memory-tests.rs](../crates-engine/runvil-vfs/src/memory-tests.rs) | Checks source-error precedence, directory and file-ancestor refusals, self-copy and unchanged contents. |
 | [inbox.rs](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) | Stores per-task messages. Queue proofs cover consumption, restoration, teardown and reuse of the staged buffer when creating a main queue. Event delivery, batch application and receive dispatch are checked through their callback handoffs. Wake admission is checked separately. Delivery now checks reader, chat and queue priority through `deliver_to`. |
 | [cancel.rs](../crates-engine/runvil-engine-types/src/cancel.rs) | Creates child handles and polls ancestor flags. Waiter registration uses a mutex history model. Cancellation detaches the batch and unlocks before waking. Scheduling and external callbacks remain open. |
-| [tools.rs](../crates-engine/runvil-engine-types/src/tools.rs) | Catalog construction, lookup and tool-call origins. Wire decoding starts after deserialization. |
+| [tools.rs](../crates-engine/runvil-engine-types/src/tools.rs) | Catalog construction uses one ordered map to check IDs and own entries. Also defines lookup and tool-call origins. Wire decoding starts after deserialization. |
 | [context.rs](../crates-engine/runvil-plugin/src/context.rs) | Accepts a model descriptor only for a model caller with a compatible name. Server identity and call authorization are separate. |
 | [metrics.rs](../crates-engine/runvil-engine-types/src/metrics.rs) | Constructs a tool-call report entry, preserving its original ID, alias and arguments and attaching optional identity and vendor. |
 | [emitter.rs](../crates-engine/runvil-engine-types/src/emitter.rs) | Assigns a per-task sequence to each event and effect. Library reports defer the path copy until publication. Thinking reports accept owned or borrowed strings. Rust tests check reasoning, tool batch and nested JSON buffer identity. The extracted guard closes the shared sink at exhaustion. Publication releases the lock before requesting cancellation. A Rust test drains the failure and checks old and new handles remain closed. |
@@ -204,7 +205,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [tool_call.rs](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) | Gates ad-hoc calls on schema validation and fills slots in parallel tool batches. The extracted check runs between answer conversion and the batch completion callback. |
 | [section_path.rs](../crates-engine/runvil-runtime/src/section_path.rs) | Builds absolute addresses in one destination string and defines a position in a sibling list. The walk proof includes `SectionIndex::next`. A local jump accepts a child or a distinct sibling, under the visible-name assumptions. |
 | [error-tests.rs](../crates/runvil-types/src/error-tests.rs) | Pins the new code to the run error family. |
-| [Cargo.toml](../crates-engine/runvil-engine-types/Cargo.toml) | Makes counter injection available to tests only through the test-support feature. |
+| [Cargo.toml](../crates-engine/runvil-engine-types/Cargo.toml) | Uses the workspace indexmap for catalog construction and gates counter injection on test support. |
 | [Cargo.toml](../crates-engine/runvil-runtime/Cargo.toml) | Enables the stamp test helper for runtime tests and Serde’s rc support for shared tool descriptors. |
 | [error_value.rs](../crates-engine/runvil-lua/src/error_value.rs) | Classifies the run-fatal stamp failure in the exhaustive Lua error mapping. |
 | [error.rs](../crates-engine/runvil-runtime/src/error.rs) | Builds error 706 with the per-task limit in its facts. |
@@ -247,8 +248,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | [extract_cancel_wake.py](Runvil/crates-engine/runvil-engine-types/src/cancel/extract_cancel_wake.py) | **Adapter.** Reads the cancellation loop and guard drop directly from Charon. Assumes normal mutex recovery, vector iteration and callback return. |
 | [Waiters.lean](Runvil/crates-engine/runvil-engine-types/src/cancel/Waiters.lean) | **Mixed.** A racing cancel gives a ready poll or detaches the registered waker, assuming fresh keys and coherent mutex handoff. Counts one handle clone and one registration per level. Proves the key period and displacement on reuse. |
 | [extract_waiters.py](Runvil/crates-engine/runvil-engine-types/src/cancel/extract_waiters.py) | **Adapter.** Extracts the constructor and clone. Checks register, poll, drain, cancellation and drop bodies for changes. Uses per-node histories with no intervening drop or re-poll of the same waiter. |
-| [Catalog.lean](Runvil/crates-engine/runvil-engine-types/src/tools/Catalog.lean) | **Extracted.** Catalog construction accepts distinct tool IDs. Successful lookup returns an original entry, preserving the input order in listings. |
-| [extract_catalog.py](Runvil/crates-engine/runvil-engine-types/src/tools/extract_catalog.py) | **Adapter.** Extracts the constructor loop, listing and lookup. Checks the borrowed predicate against source and assumes canonical IDs. |
+| [Catalog.lean](Runvil/crates-engine/runvil-engine-types/src/tools/Catalog.lean) | **Extracted.** Each unique key moves once into the catalog in input order. Lookup recovers the original tool. Invalid or repeated IDs stop before the next input and return no partial catalog. |
+| [extract_catalog.py](Runvil/crates-engine/runvil-engine-types/src/tools/extract_catalog.py) | **Adapter.** Extracts the constructor loop, listing and lookup. Checks the borrowed predicate against source. Assumes canonical IDs, faithful IndexMap entry and ordered iteration, Arc collection and successful allocation. Excludes hashing and formatting. |
 | [Origin.lean](Runvil/crates-engine/runvil-engine-types/src/tools/Origin.lean) | **Mixed.** Script origins reject model names. Accepted origins preserve decoded fields. |
 | [extract_origin.py](Runvil/crates-engine/runvil-engine-types/src/tools/extract_origin.py) | **Adapter.** Extracts origin builders and getters. Checks the post-deserialization branch for changes. |
 | [Propagation.lean](Runvil/crates-engine/runvil-engine-types/src/cancel/Propagation.lean) | **Extracted with a visibility model.** A child inherits its parent’s cancellation. Canceling a child leaves the parent poll unchanged. A positive ordered poll stays positive with no more loads, assuming coherent reads. |

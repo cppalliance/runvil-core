@@ -207,6 +207,18 @@ fn catalog_preserves_order_and_first_match_lookup() {
 }
 
 #[test]
+fn catalog_stops_at_the_first_duplicate_without_reading_the_tail() {
+    let mut tools = ["z", "a", "z", "later"].into_iter().map(catalog_info);
+    let error = ToolCatalog::new(&mut tools).expect_err("the third tool repeats the first");
+    assert_eq!(error.code, ErrorCode::InvalidValue);
+    assert_eq!(
+        error.message,
+        "duplicate tool identity `fixtures/tools/z` in the tool catalog"
+    );
+    assert_eq!(tools.next(), Some(catalog_info("later")));
+}
+
+#[test]
 fn catalog_rejects_duplicate_tool_ids() {
     let error = ToolCatalog::new([catalog_info("inspect"), catalog_info("inspect")])
         .expect_err("a repeated tool identity must be rejected at catalog construction");
