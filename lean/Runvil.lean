@@ -235,6 +235,8 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chain.C
 import Runvil.«crates-engine».«runvil-vfs».src.handle.RelativeError
 import Runvil.«crates-engine».«runvil-vfs».src.router.MountedError
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.AllChains
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.HostProgress
+import Runvil.«crates-engine».«runvil-lua».src.protocol.record.Validation
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -243,6 +245,11 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``RecordValidation.accepted_iff, ``RecordValidation.plain_record,
+      ``RecordValidation.budget_order,
+      ``HostProgress.answered, ``HostProgress.monotone, ``HostProgress.calls,
+      ``HostProgress.available, ``HostProgress.decreases, ``HostProgress.bound,
+      ``HostProgress.eventual, ``HostProgress.fresh, ``HostProgress.published_bound,
       ``AllChains.Others.cost_le, ``AllChains.Served.spent, ``AllChains.spent,
       ``AllChains.decreases, ``AllChains.cost_bound, ``AllChains.drain, ``AllChains.poll,
       ``Vfs.RelativeError.fields_identity, ``Vfs.RelativeError.rebuild_path,

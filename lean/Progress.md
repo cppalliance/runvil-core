@@ -4,10 +4,10 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine and runtime | Effect history, admission, startup, ordered spawns, conditional FIFO, per-chain and whole-queue work bounds, reply-clock handoff, settlement, cancellation debt, store, schema traversal, paths and type lists | Spawn admission, VM and run termination, leaf checks |
+| Engine and runtime | Effect history, admission, startup, ordered spawns, conditional FIFO, drain and responsive polling bounds, reply-clock handoff, settlement, cancellation debt, store, schema traversal, paths and type lists | Spawn admission, VM return and callback assumptions, leaf checks |
 | Engine types | Stamp exhaustion, cancellation, paths, catalog, shared preludes, events and wire fields, seed, decisions and names | Event decoding and metrics payloads |
 | Prompt and Markdown | Arguments, schema, enum costs, source partition, tree assembly, line bounds, Unicode columns, error context, titles, event-to-render round trips, absolute paths, ordered search and level shifts | Relative paths and traversal errors |
-| Lua and Plugin | VM setup, native dispatch, arena and iterator lifetime, wrapper freshness, source lines, replay, coroutines, mirrored variable construction, model selection, live counter views, budgets, yield routing, calls, turn assembly, conversation-wide pairing, store requests, JSON depth, cycles and key ordering, in-place pruning, argument elision, output clipping, summary filtering, excerpts and handover bounds, lists, lines and registration | Payload conversion and remaining copy costs |
+| Lua and Plugin | VM setup, native dispatch, arena and iterator lifetime, wrapper freshness, source lines, replay, coroutines, mirrored variable construction, model selection, live counter views, budgets, yield routing, calls, record admission, turn assembly, conversation-wide pairing, store requests, JSON depth, cycles and key ordering, in-place pruning, argument elision, output clipping, summary filtering, excerpts and handover bounds, lists, lines and registration | Payload conversion and remaining copy costs |
 | VFS | Permissions, conflicts, reply clocks, mounts, ranges, glob retention, view sharing, containment, real reads, staging, publication, parent rollback, append, removal, rename, OS, mounted and store errors | Path mapping and backend contracts |
 
 See the [file synopsis](Synopsis.md), [findings](Findings.md) and [checks and trust limits](README.md).

@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [record.rs](../crates-engine/runvil-lua/src/protocol/record.rs) | Checks individual message fields and enforces normalized payload budgets before dispatch. |
 | [files-and-the-vfs.md](../decisions/files-and-the-vfs.md) | Records which namespace callers see on mounted operation failures. |
 | [store.rs](../crates-engine/runvil-vfs/src/handle/tests/store.rs) | Checks allocation identity, path spelling and detail replacement for errors returned by store operations. |
 | [error.rs](../crates-engine/runvil-vfs/src/error.rs) | Selects mutable path fields and defines stable error and path reason tags and the diagnostic payloads carried to the caller. |
@@ -233,6 +234,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [HostProgress.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/HostProgress.lean) | **Composition.** A registered pending poll with no input wait exposes a real outstanding request. For a completed fresh run, pending polls are bounded by published requests plus input continuations. Eventual completion assumes returning polls, faithful effect transitions without wrapping, responsive answers and a finite input wait budget. |
 | [AllChains.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/AllChains.lean) | **Composition.** A resumed poll returns under finite per-chain work budgets, even if the ready queue grows. Remaining arena capacity pays for new chains. Requires reached operations to match cursor and credit transitions, bounded initial work per new chain and returning callbacks and cleanup. A poll can still report pending effects. |
 | [ChainProgress.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/ChainProgress.lean) | **Composition.** A straight sibling traversal takes at most blocks plus twice the sections plus one chain turn. General traversals charge each deferred dispatch or VM handoff and the target suffix on every jump. |
 | [extract_chain_progress.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/extract_chain_progress.py) | **Adapter.** Checks entry, completion and jump paths against Charon. Assumes stable cursors between turns, representable indices, returning callbacks and service. No bound on arbitrary VM work or unbounded jumps. |
@@ -454,6 +456,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Validation.lean](Runvil/crates-engine/runvil-lua/src/protocol/record/Validation.lean) | **Projection.** A decoded Lua record is accepted exactly under the role, ID, calls, compact hint, 8 KiB metadata and normalized size rules. Private replay and failure flags cannot be injected. Depth, value and byte failures keep their priority. |
+| [extract_record_validation.py](Runvil/crates-engine/runvil-lua/src/protocol/record/extract_record_validation.py) | **Adapter.** Checks parse_record control, decoder failures, constants and construction. Assumes field decoders, normalized sizes and serialized length. Excludes genuine userdata replay. |
 | [TableWalk.lean](Runvil/crates-engine/runvil-lua/src/json/TableWalk.lean) | **Projection.** A cycle or depth above 127 fails or gives the debug placeholder. The 100,000 held-key bound stays hard. Nested returns restore the prior pointer and key stack. |
 | [extract_json_table.py](Runvil/crates-engine/runvil-lua/src/json/extract_json_table.py) | **Adapter.** Checks table and key guards. Assumes stable table identities, key iteration, caller-supplied depth and shape. Excludes temporary Lua handles. |
 | [Keys.lean](Runvil/crates-engine/runvil-lua/src/json/Keys.lean) | **Projection.** Sorting borrowed table keys agrees with owned positions and copies zero string bytes in the comparator. Collection succeeds exactly within the held-key budget and preserves uniqueness. |
