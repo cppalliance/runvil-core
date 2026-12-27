@@ -4,11 +4,11 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 
 | Area | Checked so far | Next |
 | --- | --- | --- |
-| Engine façade and runtime | Run operations, effects, shutdown, task replies, inbox routing, construction, shared rosters, status, child calls, conditional ID bounds | Dispatch accounting and slot ownership |
-| Engine types | Stamps, unlock order, effect handoff, cancellation polls, waiter races, task paths, catalog, origins and shared preludes | Event construction, live key uniqueness and wake completion |
+| Engine façade and runtime | Run operations, effects, shutdown, task replies, inbox routing, construction, shared rosters, status, child calls, conditional ID bounds, local jumps and interruption | Render reply accounting and slot ownership |
+| Engine types | Stamps, unlock order, effect handoff, cancellation polls and wakes, task paths, catalog, origins and shared preludes | Event construction, live key uniqueness and registration |
 | Prompt and Markdown | Finite links, defaults, argument traversal, schema checks, selection, fences and label costs | Parsing, scalar checks and section resolution |
 | Lua and Plugin | VM setup, compaction, usage anchors, coroutines, walk budgets, Pack IDs and model attachment | Tool offers and remaining copy costs |
-| VFS | Byte ranges, permissions, conflicts, clone cost, parent containment, removal, scope end, view copy costs and lexical paths | Live access and remaining backend operations |
+| VFS | Byte ranges, permissions, conflicts, clone cost, parent containment, removal, scope end, view copy costs and mount routing | Live access and remaining backend operations |
 
 Resume with the first open entry. Replace rows as work lands. Use the [synopsis](Synopsis.md) for
 file coverage, the [findings](Findings.md) for defects and the [guide](README.md) for checks and trust limits.

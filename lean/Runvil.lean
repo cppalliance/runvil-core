@@ -102,6 +102,11 @@ import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Record
 import Runvil.«crates-engine».«runvil-prompt».src.args.Traversal
 import Runvil.«crates-engine».«runvil-runtime».src.execute.context.Roster
 import Runvil.«crates-engine».«runvil-engine-types».src.packs.Prelude
+import Runvil.«crates-engine».«runvil-engine-types».src.cancel.Wake
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Interrupted
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.ModelDispatch
+import Runvil.«crates-engine».«runvil-runtime».src.section_path.Neighbor
+import Runvil.«crates-engine».«runvil-vfs».src.Router
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -110,6 +115,15 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Vfs.Router.component_boundary, ``Vfs.Router.route, ``Vfs.Router.unique_route,
+      ``Vfs.Router.round_trip,
+      ``Neighbor.position_iff, ``Neighbor.child_jump, ``Neighbor.sibling_jump,
+      ``Neighbor.refusal_iff,
+      ``ModelDispatch.attempts_issue, ``ModelDispatch.issued, ``ModelDispatch.refused,
+      ``ModelDispatch.render_issued, ``ModelDispatch.render_refused,
+      ``Interrupted.poll_limit, ``Interrupted.stop_before_chain,
+      ``Cancel.Wake.unlocked, ``Cancel.Wake.local_poll, ``Cancel.Wake.exact_callbacks,
+      ``Cancel.Wake.ready_or_woken,
       ``EngineTypes.Prelude.owned_input, ``EngineTypes.Prelude.clone_shares,
       ``EngineTypes.Prelude.install_order, ``EngineTypes.Prelude.installed_iff,
       ``EngineTypes.Prelude.prompt_budget,
