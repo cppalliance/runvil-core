@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — full scratch copy during path normalization
+
+[`canonicalize`](../crates-engine/runvil-vfs/src/path.rs) replaced every
+backslash before splitting, copying even slash-only input. It now splits
+directly on either separator. [Lean](Runvil/crates-engine/runvil-vfs/src/Path.lean)
+checks equivalent segments and no scratch copy. Invalid paths still need
+their original text for diagnostics. A mixed-separator regression covers both outcomes.
+
 ## Fixed — copying an origin for a rejected store view
 
 [`Store::view`](../crates-engine/runvil-vfs/src/handle.rs) copied the caller's

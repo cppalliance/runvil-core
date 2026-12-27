@@ -121,9 +121,8 @@ pub(crate) fn canonicalize(path: &str) -> Result<VfsPath, VfsError> {
             reason: PathReason::Empty,
         });
     }
-    let normalized = path.replace('\\', "/");
     let mut segments: Vec<&str> = Vec::new();
-    for segment in normalized.split('/') {
+    for segment in path.split(['/', '\\']) {
         match segment {
             "" | "." => {}
             ".." => {
@@ -140,7 +139,7 @@ pub(crate) fn canonicalize(path: &str) -> Result<VfsPath, VfsError> {
     let canonical = if segments.is_empty() {
         "/".to_owned()
     } else {
-        let mut s = String::with_capacity(normalized.len() + 1);
+        let mut s = String::with_capacity(path.len() + 1);
         for segment in &segments {
             s.push('/');
             s.push_str(segment);
@@ -212,6 +211,21 @@ mod tests {
     #[test]
     fn backslashes_from_windows_machines_are_separators() -> Result<(), VfsError> {
         assert_eq!(canonical("/a\\b/c")?, "/a/b/c");
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_separators_preserve_names_and_the_original_traversal_error() -> Result<(), VfsError> {
+        assert_eq!(canonical(r"\/É\.\a//..\目录\\")?, "/É/目录");
+        assert_eq!(canonical(r"é\..//")?, "/");
+        let path = r"目录\..//..\file";
+        assert_eq!(
+            canonicalize(path),
+            Err(VfsError::InvalidPath {
+                path: path.to_owned(),
+                reason: PathReason::Traversal,
+            })
+        );
         Ok(())
     }
 
