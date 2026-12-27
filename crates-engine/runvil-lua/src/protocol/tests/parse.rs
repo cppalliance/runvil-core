@@ -127,6 +127,47 @@ fn leaf_structural_and_adhoc_requests_parse_their_fields() {
 }
 
 #[test]
+fn task_and_store_names_validate_before_request_payloads() {
+    use runvil_vfs::VfsOp;
+
+    assert_parsed_requests([
+        (
+            "{ op = 'ready', task = '0.1.2' }",
+            Request::Ready {
+                task: "0.1.2".parse().expect("task id"),
+            },
+        ),
+        (
+            "{ op = 'store', store_op = 'write', path = 'a.md', contents = 'café' }",
+            Request::Store {
+                op: VfsOp::Write {
+                    path: "a.md".to_owned(),
+                    contents: "café".as_bytes().to_vec(),
+                },
+            },
+        ),
+    ]);
+    assert_refused_yields(&[
+        (
+            r"{ op = 'send', task = '\255', text = false }",
+            "task must be a valid UTF-8 string",
+        ),
+        (
+            r"{ op = 'store', store_op = '\255', path = false }",
+            "store_op must be a valid UTF-8 string",
+        ),
+        (
+            "{ op = 'store', store_op = 'unknown' }",
+            r#"unknown store operation "unknown""#,
+        ),
+        (
+            "{ op = 'status', task = 7 }",
+            "task must be a string, got integer",
+        ),
+    ]);
+}
+
+#[test]
 fn single_value_yields_use_the_same_scalar_rules_as_block_returns() {
     let lua = Lua::new();
     for value in [

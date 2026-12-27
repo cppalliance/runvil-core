@@ -62,14 +62,15 @@ def specialize(folder: Path) -> str:
         return [tags[c["Deduplicated"] if "Deduplicated" in c else c["Value"][0]]
                 for c, _ in test["data"]["branches"]]
 
-    text = body("call_text", "5d8d512b9529721b98497534111b88129fc5f4fb934672309b5eb0cee21d7ea3")
-    args = body("call_args", "23f394873780b9f55e613340ce21f143398f6c45494dd62464ea3b096764dba3")
-    raw, shape, converted, object_test = values(args, "Switch")
+    text = body("call_text", "89c79f5b5a8c59507c6a62a1c5c070e433cd446c23af7f75ae37e44eaf5c26cd")
+    args = body("call_args", "9c0ad8f9824b7925482acb1a7373ba3f28f10a8da60ac956665e4fcf9bc804fc")
+    raw, shape, utf8, converted, object_test = values(args, "Switch")
     nil, string, table, other = shape["branches"]
     if (labels(raw) != ["Ok", "Err"] or labels(shape) != ["Nil", "String", "Table"]
             or labels(converted) != ["Ok", "Err"] or labels(object_test) != ["Object"]
-            or calls(text) != ["to_str", "deref", "to_owned", "not_utf8", "call_error"]
-            or calls(nil) or calls(string) != ["call_text", "map", "map"]
+            or calls(text) != ["to_str", "not_utf8", "call_error"]
+            or calls(nil) or calls(string) != ["call_text", "branch", "from_residual", "deref", "to_owned"]
+            or calls(utf8["branches"][1]) != ["from_residual"]
             or calls(table)[0] != "to_json" or calls(other)[-1] != "call_error"
             or calls(object_test["branches"][1])[-1] != "call_error"
             or calls(converted["branches"][1]) != ["make_lua_error"]):
@@ -109,7 +110,7 @@ def specialize(folder: Path) -> str:
     return f"""def decode : Input α ε → Parsed (Option (Arg α)) (Failure ε) × Nat
   | .unreadable => (.malformed, 0)
   | .nil => (.ok none, 0)
-  | .text value => (.ok (some (.text value)), {calls(text).count("to_owned")} * value.utf8ByteSize)
+  | .text value => (.ok (some (.text value)), {calls(string).count("to_owned")} * value.utf8ByteSize)
   | .invalidText => (.argument .notUtf8, 0)
   | .object data => (.ok (some (.object data)), 0)
   | .list => (.argument (.message "{message}"), 0)

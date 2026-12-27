@@ -9,7 +9,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mlua::{Lua, Value};
+use mlua::{BorrowedStr, Lua, Value};
 use runvil_engine_types::ids::TaskId;
 use runvil_types::{Error, ModelBinding};
 use runvil_vfs::VfsOp;
@@ -57,16 +57,19 @@ fn call_error(message: String) -> FieldFailure {
 
 /// Reads one author-supplied string value as UTF-8 text; invalid UTF-8 is
 /// the call's error naming the argument.
-fn call_text(value: &mlua::LuaString, name: &str) -> std::result::Result<String, FieldFailure> {
+fn call_text(
+    value: &mlua::LuaString,
+    name: &str,
+) -> std::result::Result<BorrowedStr, FieldFailure> {
     match value.to_str() {
-        Ok(text) => Ok(text.to_owned()),
+        Ok(text) => Ok(text),
         Err(_) => Err(call_error(error::not_utf8(name))),
     }
 }
 
-/// Reads one author-supplied required string argument. Every wrong shape,
+/// Borrows one required string for immediate parsing. Every wrong shape,
 /// absent included, is the call's error, raised at the call site.
-fn call_string(table: &mlua::Table, name: &str) -> std::result::Result<String, FieldFailure> {
+fn call_str(table: &mlua::Table, name: &str) -> std::result::Result<BorrowedStr, FieldFailure> {
     match table.raw_get::<Value>(name) {
         Ok(Value::String(value)) => call_text(&value, name),
         Ok(other) => Err(call_error(format!(
@@ -75,6 +78,11 @@ fn call_string(table: &mlua::Table, name: &str) -> std::result::Result<String, F
         ))),
         Err(_) => Err(FieldFailure::Malformed),
     }
+}
+
+/// Copies a required string when the request keeps its text.
+fn call_string(table: &mlua::Table, name: &str) -> std::result::Result<String, FieldFailure> {
+    Ok(call_str(table, name)?.to_owned())
 }
 
 /// What the `args` of a `call`, an `execute`, or a spawn must be, the
@@ -95,9 +103,9 @@ fn call_args(
 ) -> std::result::Result<Option<serde_json::Value>, FieldFailure> {
     match table.raw_get::<Value>("args") {
         Ok(Value::Nil) => Ok(None),
-        Ok(Value::String(text)) => call_text(&text, "args")
-            .map(serde_json::Value::String)
-            .map(Some),
+        Ok(Value::String(text)) => Ok(Some(serde_json::Value::String(
+            call_text(&text, "args")?.to_owned(),
+        ))),
         Ok(value @ Value::Table(_)) => match to_json(lua, "args", false, &value) {
             Ok(object @ serde_json::Value::Object(_)) => Ok(Some(object)),
             Ok(_) => Err(call_error(format!("{ARGS_SHAPE}, got a list"))),
@@ -346,8 +354,8 @@ fn call_optional_line(
 /// Parses a `store` request: the operation name and its author-supplied
 /// arguments.
 fn parse_store(table: &mlua::Table) -> std::result::Result<Request, FieldFailure> {
-    let op = call_string(table, "store_op")?;
-    let op = match op.as_str() {
+    let op = call_str(table, "store_op")?;
+    let op = match &*op {
         "write" => VfsOp::Write {
             path: call_string(table, "path")?,
             contents: call_string(table, "contents")?.into_bytes(),
@@ -399,7 +407,7 @@ fn parse_task_id(text: &str) -> std::result::Result<TaskId, FieldFailure> {
 
 /// Reads the author-supplied `task` id off the request table.
 fn call_task(table: &mlua::Table) -> std::result::Result<TaskId, FieldFailure> {
-    parse_task_id(&call_string(table, "task")?)
+    parse_task_id(&call_str(table, "task")?)
 }
 
 /// Parses a `spawn` request.

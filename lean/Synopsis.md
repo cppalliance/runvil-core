@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [parse.rs](../crates-engine/runvil-lua/src/protocol/parse.rs) | Borrows UTF-8 text for task and store selection, owning only retained payload strings. |
+| [parse.rs](../crates-engine/runvil-lua/src/protocol/tests/parse.rs) | Checks borrowed input, caller-visible outcomes and invalid tokens. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Sweeps dead scopes, collapses ordered epochs, drops empty regions and updates the next pruning threshold. |
 | [names.rs](../crates-engine/runvil-engine-types/src/names.rs) | Validates every field before exposing borrowed segments or collecting an owned global name. |
 | [names-tests.rs](../crates-engine/runvil-engine-types/src/names-tests.rs) | Checks input addresses and validation of later segments. |
@@ -385,6 +387,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [RequestText.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/RequestText.lean) | **Compiled projection.** Borrows task IDs and store operation names. Checks validation, all eight store routes, ordered payload fields, and one copy for retained strings. |
+| [extract_request_text.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_request_text.py) | **Adapter.** Checks switches, literals and field readers. Assumes Lua reads, UTF-8, TaskId parsing and diagnostic construction. Excludes payload conversion, lifetime and allocator behavior. |
 | [CallArgs.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/CallArgs.lean) | **Compiled projection and composition.** Call, execute and spawn validate the target first. Distinguishes malformed reads from catchable argument refusals, preserves nil, text and objects and counts text copies. |
 | [extract_call_args.py](Runvil/crates-engine/runvil-lua/src/protocol/parse/extract_call_args.py) | **Adapter.** Checks branches and payload moves. Assumes raw field, UTF-8, JSON and later validation outcomes. |
 | [ToolInputs.lean](Runvil/crates-engine/runvil-lua/src/protocol/parse/ToolInputs.lean) | **Compiled projection.** Requires paired metadata, decodes model and script calls, preserves batch order and turn, copies each ID once on success and stops at the first bad row. |

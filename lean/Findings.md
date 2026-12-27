@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — temporary task and store selector strings
+
+[Request parsing](../crates-engine/runvil-lua/src/protocol/parse.rs)
+now borrows the Lua text until a field needs ownership. The
+[proof](Runvil/crates-engine/runvil-lua/src/protocol/parse/RequestText.lean)
+checks task ID handoff and all eight store routes. Warmed release probes
+saved one allocation per request, including invalid IDs and operations.
+
 ## Fixed — temporary name segments on the Pack reference path
 
 [Pack references](../crates-engine/runvil-engine-types/src/packs.rs)
