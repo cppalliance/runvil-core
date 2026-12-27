@@ -256,7 +256,13 @@ def map_visitors(folder, struct=None, crate_name="runvil_engine_types"):
 
     visitors = {resolve(f["signature"]["inputs"][0], types): f for f in body("visit_map")}
 
-    def payload(visitor, order, required=()):
+    def payload(visitor, order, required=(), *, on_read=None):
+        # Optionally inject symbolic MapAccess errors and observe read order.
+        def read(op, label, ty, result):
+            if on_read is None:
+                return result
+            return on_read(op, label, ty, result)
+
         pending = list(order)[::-1]
         labels = []
         key = None
@@ -270,8 +276,8 @@ def map_visitors(folder, struct=None, crate_name="runvil_engine_types"):
                     labels.extend(arms[i] for i in range(len(arms)))
                 if pending:
                     key = pending.pop()
-                    return ok(("Option", 1, ((ty, key, ()),)))
-                return ok(("Option", 0, ()))
+                    return read(op, labels[key], None, ok(("Option", 1, ((ty, key, ()),))))
+                return read(op, None, None, ok(("Option", 0, ())))
             if op == "branch":
                 return vs[0]
             if op == "is_some":
@@ -279,7 +285,7 @@ def map_visitors(folder, struct=None, crate_name="runvil_engine_types"):
             if op == "next_value" and vs == ["map"]:
                 if struct is None and labels[key] == "item":
                     return present_item(resolve(ptr["generics"]["types"][0], types), labels[key])
-                return ok(labels[key])
+                return read(op, labels[key], ptr["generics"]["types"][0], ok(labels[key]))
             if op == "duplicate_field" and vs == [labels[key]]:
                 return ("duplicate", labels[key])
             if op == "missing_field" and required:
