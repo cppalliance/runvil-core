@@ -275,7 +275,7 @@ impl VfsAccess for RealAccess {
                 path: path.to_string(),
             });
         }
-        let created = create_parent(&real, path)?;
+        let created = create_parent(&real, path, self.0.root.as_deref())?;
         let result = atomic_write(&real, path, contents);
         if result.is_err() {
             rollback_dirs(&created);
@@ -291,7 +291,7 @@ impl VfsAccess for RealAccess {
                 path: path.to_string(),
             });
         }
-        let created = create_parent(&real, path)?;
+        let created = create_parent(&real, path, self.0.root.as_deref())?;
         let result = (|| {
             let mut file = fs::OpenOptions::new()
                 .create(true)
@@ -384,7 +384,7 @@ impl VfsAccess for RealAccess {
             });
         }
         if recursive {
-            let created = create_parent(&real, path)?;
+            let created = create_parent(&real, path, self.0.root.as_deref())?;
             let result = fs::create_dir(&real).map_err(|err| map_io(path.as_str(), &err));
             if result.is_err() {
                 rollback_dirs(&created);
@@ -451,7 +451,7 @@ impl VfsAccess for RealAccess {
             RenameDest::Ready => false,
             RenameDest::ReplaceEmptyDir => true,
         };
-        let created = create_parent(&real_to, to)?;
+        let created = create_parent(&real_to, to, self.0.root.as_deref())?;
         match platform::rename(&real_from, &real_to, replace_empty_dir) {
             Ok(()) => Ok(()),
             Err((blame_dest, err)) => {
@@ -486,7 +486,7 @@ impl VfsAccess for RealAccess {
             });
         }
         let bytes = fs::read(&real_from).map_err(|err| map_io(from.as_str(), &err))?;
-        let created = create_parent(&real_to, to)?;
+        let created = create_parent(&real_to, to, self.0.root.as_deref())?;
         let result = atomic_write(&real_to, to, &bytes);
         if result.is_err() {
             rollback_dirs(&created);
@@ -704,7 +704,11 @@ fn create_temp_file(
 }
 
 /// Creates the destination's missing ancestor directories top-down.
-fn create_parent(real: &Path, path: &VfsPath) -> Result<Vec<PathBuf>, VfsError> {
+fn create_parent(
+    real: &Path,
+    path: &VfsPath,
+    root: Option<&Path>,
+) -> Result<Vec<PathBuf>, VfsError> {
     let mut pairs: Vec<(&str, &Path)> = Vec::new();
     let mut v_cur = path.as_str();
     let mut r_cur = real;
@@ -712,7 +716,11 @@ fn create_parent(real: &Path, path: &VfsPath) -> Result<Vec<PathBuf>, VfsError> 
         let Some(r_parent) = r_cur.parent() else {
             break;
         };
-        if v_parent.is_empty() {
+        // An in-root link can shorten the resolved path. The virtual
+        // parent count alone must never take us to or above the mount.
+        if v_parent.is_empty()
+            || root.is_some_and(|root| r_parent == root || !r_parent.starts_with(root))
+        {
             break;
         }
         pairs.push((v_parent, r_parent));

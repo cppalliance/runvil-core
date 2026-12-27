@@ -175,11 +175,11 @@ theorem published (parent : Path) (name : Name)
 copy. Failure schedules rollback of exactly the prepared directories. -/
 theorem rollback_after_failure (fs : Fs E) (access : Access) (parent : Path) (name : Name)
     (dirs : List Path) (prior : List Event) (err : Failure E)
-    (prepared : fs.prepare (parent ++ [name]) s = .ok dirs)
+    (prepared : fs.prepare (parent ++ [name]) s access.root = .ok dirs)
     (implementation : fs.publish (parent ++ [name]) s contents = (publish os s parent name contents).1)
     (failed : (publish os s parent name contents).1 = .error err) :
     commit fs access (parent ++ [name]) s contents prior =
-      ((.error err, access), prior ++ [.prepare (parent ++ [name]) s,
+      ((.error err, access), prior ++ [.prepare (parent ++ [name]) s access.root,
         .publish (parent ++ [name]) s contents, .rollback dirs]) := by
   simp [commit, prepared, implementation, failed]
 

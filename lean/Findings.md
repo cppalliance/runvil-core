@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — parent preparation could step above a mount
+
+[Parent creation](../crates-engine/runvil-vfs/src/real.rs) followed virtual depth after resolving a shorter real path. A test simulating a vanished mount reproduced directory creation above it. All five callers now supply the root. [Parents](Runvil/crates-engine/runvil-vfs/src/real/Parents.lean) checks that probes, creation and rollback are limited to proper descendants. This does not close races with concurrent filesystem changes.
+
 ## Fixed — discarded original argument copies during successful elision
 
 [Pruning](../crates-engine/runvil-lua/src/compactors/prune.rs) cloned a complete message and its output before replacing the old arguments. [ClientBlocks](Runvil/crates-engine/runvil-lua/src/compactors/ClientBlocks.lean) checks the new ordered handoff across messages. A release probe of a single 3 MB call without provider output fell from 3,001,672 allocated bytes to 947. Separate owned Lua and provider views still require their own final payloads.

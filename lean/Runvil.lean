@@ -207,6 +207,7 @@ import Runvil.«crates-engine».«runvil-lua».src.prelude.native.FieldKeys
 import Runvil.«crates-engine».«runvil-vfs».src.real.Publication
 import Runvil.«crates-engine».«runvil-lua».src.markdown.SearchList
 import Runvil.«crates-engine».«runvil-lua».src.compactors.ClientBlocks
+import Runvil.«crates-engine».«runvil-vfs».src.real.Parents
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -215,6 +216,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Parents.identity_count, ``Parents.race, ``Parents.owns, ``Parents.top_down,
+      ``Parents.rooted, ``Parents.shortened, ``Parents.prepared, ``Parents.rolled_back,
+      ``Parents.boundary,
       ``ClientBlocks.same_order, ``ClientBlocks.across_messages, ``ClientBlocks.copies,
       ``ClientBlocks.synchronized,
       ``Markdown.SearchList.root_iff, ``Markdown.SearchList.next_iff,

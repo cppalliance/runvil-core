@@ -44,6 +44,31 @@ fn a_failed_write_leaves_the_destination_unchanged_and_no_temp_file_behind() -> 
 }
 
 #[test]
+fn a_shortened_resolution_never_recreates_a_missing_mount_or_its_parent() -> Result<(), VfsError> {
+    let temp =
+        TempRoot::new("a_shortened_resolution_never_recreates_a_missing_mount_or_its_parent");
+    // An in-mount link at /a/b/link resolved to the mount itself.
+    // Simulate the mount disappearing before parent preparation.
+    let outside = temp.path().join("outside");
+    let mount = outside.join("mount");
+    let target = mount.join("file");
+    let virtual_path = path("/a/b/link/file")?;
+    let created = super::super::create_parent(&target, &virtual_path, Some(&mount))?;
+    assert!(!outside.exists(), "created a directory outside the mount");
+    assert!(created.is_empty());
+
+    // Identity mode has no mount boundary. A rooted operation can
+    // still prepare ordinary descendants below the mount.
+    let created = super::super::create_parent(&target, &virtual_path, None)?;
+    assert_eq!(created, [outside, mount.clone()]);
+    let sub = mount.join("sub");
+    let child = sub.join("file");
+    let created = super::super::create_parent(&child, &path("/a/b/link/sub/file")?, Some(&mount))?;
+    assert_eq!(created, [sub]);
+    Ok(())
+}
+
+#[test]
 fn a_failed_copy_leaves_source_and_destination_unchanged() -> Result<(), VfsError> {
     let temp = TempRoot::new("a_failed_copy_leaves_source_and_destination_unchanged");
     let mut access = rooted_access(temp.path())?;

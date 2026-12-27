@@ -29,7 +29,7 @@ structure Fs (E : Type) where
   platform : JoinVirtual.Platform E
   isDir : Path → Bool
   read : Path → Except E Bytes
-  prepare : Path → String → Except (Failure E) (List Path)
+  prepare : Path → String → Option Path → Except (Failure E) (List Path)
   publish : Path → String → Bytes → Result E
 
 inductive Event where
@@ -37,7 +37,7 @@ inductive Event where
   | resolve (s : String)
   | isDir (real : Path)
   | read (real : Path)
-  | prepare (real : Path) (s : String)
+  | prepare (real : Path) (s : String) (root : Option Path)
   | publish (real : Path) (s : String) (data : Bytes)
   | rollback (created : List Path)
 
@@ -51,8 +51,8 @@ private def resolve (fs : Fs E) (access : Access) (s : String) :=
   emit (.resolve s) ((JoinVirtual.resolve fs.platform access.root s).1.mapError Failure.vfs)
 private def directory (fs : Fs E) (real : Path) := emit (.isDir real) (fs.isDir real)
 private def copyOriginal (s : String) := emit (.copyOriginal s) s
-private def prepare (fs : Fs E) (real : Path) (s : String) :=
-  emit (.prepare real s) (fs.prepare real s)
+private def prepare (fs : Fs E) (real : Path) (s : String) (root : Option Path) :=
+  emit (.prepare real s root) (fs.prepare real s root)
 private def publish (fs : Fs E) (real : Path) (s : String) (data : Bytes) :=
   emit (.publish real s data) (fs.publish real s data)
 private def rollback (created : List Path) := emit (.rollback created) ()
@@ -96,7 +96,9 @@ def write (fs : Fs E)
           copyOriginal path1
         pure (Except.error (Failure.directory s), self)
       else
-        let r2 ← prepare fs p path1
+        let o ←
+          pure self.root
+        let r2 ← prepare fs p path1 o
         let cf2 ← pure r2
         match cf2 with
         | Except.ok val1 =>
@@ -163,7 +165,9 @@ def copy (fs : Fs E)
             let cf3 ← pure r4
             match cf3 with
             | Except.ok val2 =>
-              let r5 ← prepare fs p1 «to»
+              let o ←
+                pure self.root
+              let r5 ← prepare fs p1 «to» o
               let cf4 ←
                 pure r5
               match cf4 with
@@ -217,8 +221,8 @@ abbrev Outcome (E : Type) := (Result E × Access) × List Event
 A failed publication retains the original error and requests rollback
 of that entire list once. Success never requests that rollback. -/
 def commit (target : Path) (s : String) (data : Bytes) (before : List Event) : Outcome E :=
-  let prepared := before ++ [.prepare target s]
-  match fs.prepare target s with
+  let prepared := before ++ [.prepare target s a.root]
+  match fs.prepare target s a.root with
   | .error e => ((.error e, a), prepared)
   | .ok created =>
     let sent := prepared ++ [.publish target s data]
@@ -254,7 +258,7 @@ theorem write_steps (s : String) (data : Bytes) :
       cases dir : fs.isDir target with
       | true => simp [ro, h, dir]
       | false =>
-        cases prep : fs.prepare target s with
+        cases prep : fs.prepare target s a.root with
         | error => simp [ro, h, dir, prep]
         | ok => cases pub : fs.publish target s data <;> simp [ro, h, dir, prep, pub]
 
@@ -300,7 +304,7 @@ theorem copy_steps (src dst : String) :
             cases read : fs.read source with
             | error => simp [ro, h, t, ds, dt, read]
             | ok data =>
-              cases prep : fs.prepare target dst with
+              cases prep : fs.prepare target dst a.root with
               | error => simp [ro, h, t, ds, dt, read, prep]
               | ok => cases pub : fs.publish target dst data <;> simp [ro, h, t, ds, dt, read, prep, pub]
 
@@ -310,9 +314,9 @@ private theorem sends (target : Path) (s : String) (data : Bytes) (before : List
     (path : Path) (v : String) (payload : Bytes)
     (prior : Event.publish path v payload ∉ before)
     (sent : Event.publish path v payload ∈ (commit fs a target s data before).2) :
-    path = target ∧ v = s ∧ payload = data ∧ ∃ dirs, fs.prepare target s = .ok dirs := by
+    path = target ∧ v = s ∧ payload = data ∧ ∃ dirs, fs.prepare target s a.root = .ok dirs := by
   unfold commit at sent
-  cases h : fs.prepare target s with
+  cases h : fs.prepare target s a.root with
   | error => simp [prior, h] at sent
   | ok dirs =>
     cases h' : fs.publish target s data <;> simp [prior, h, h'] at sent <;>

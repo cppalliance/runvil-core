@@ -56,6 +56,7 @@ def specialize(folder: Path) -> str:
         f"core.result.Result.map_err {inst}": "mapError fs",
         "real.RealAccess.check_writable": "checkWritable",
         "real.RealAccess.resolve": "resolve fs",
+        "core.option.Option.as_deref std.path.PathBuf.Insts.CoreOpsDerefDerefPath": "pure",
         "real.create_parent": "prepare fs",
         "real.atomic_write": "publish fs",
         "real.rollback_dirs": "rollback",

@@ -16,7 +16,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
 | [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
-| [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks temporary file creation leaves the target absent even for a predicted process and counter name. |
+| [atomicity.rs](../crates-engine/runvil-vfs/src/real/tests/atomicity.rs) | Checks a shortened path cannot recreate a missing mount or its parent, and temporary file creation leaves the target absent even for a predicted process and counter name. |
 | [stdlib.rs](../crates-engine/runvil-lua/src/stdlib.rs) | Loads stock Lua definitions before caching replacements. Only replacement chunks strip debug information. |
 | [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
 | [tests-stats.rs](../crates-engine/runvil-lua/src/tools/tests-stats.rs) | Exercises Pack order independent of tool order, seeded zeros, visibility and live updates. |
@@ -576,6 +576,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Parents.lean](Runvil/crates-engine/runvil-vfs/src/real/Parents.lean) | **Projection.** Every rooted parent probe, creation and rollback request stays strictly below the root. Only newly created directories enter the reverse cleanup list. |
+| [extract_real_parents.py](Runvil/crates-engine/runvil-vfs/src/real/extract_real_parents.py) | **Adapter.** Checks both Charon loops and all five root arguments. Assumes normalized components and OS replies. Concurrent filesystem replacement and cleanup success remain outside the proof. |
 | [Publication.lean](Runvil/crates-engine/runvil-vfs/src/real/Publication.lean) | **Projection.** Exclusive sibling creation precedes permissions, write, sync, close and rename. First failure preserves the error, attempts temp removal and requests directory rollback. |
 | [extract_publication.py](Runvil/crates-engine/runvil-vfs/src/real/extract_publication.py) | **Adapter.** Checks Charon closure captures and call order. Assumes host results. No guarantee of cleanup success or crash durability. |
 | [RealWrite.lean](Runvil/crates-engine/runvil-vfs/src/real/RealWrite.lean) | **Extracted.** Checks read-only rejection, source and target resolution, one full source read, publication and cleanup on failure. Connects successful names to rooted paths. |
