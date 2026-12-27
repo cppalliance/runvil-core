@@ -567,11 +567,13 @@ exercise the boundary with injected counters.
 effect issue spends a distinct ordinary stamp. With a stable emitter task
 per chain, the arena and stamp limits give at most (2³² − 1)² issues,
 even with shared tasks. Successful model requests pay for their own round.
-A [live Render reply](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Rounds.lean) can spend the earlier issue only once. Allow one
-unpaired direct dispatch as the run closes. Under this accounting,
-[`next_ids`](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Capacity.lean)
-proves both next increments fit in `u64`. Establishing these premises for
-every driver path is still open. The [isolated table](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Issue.lean)
+A [live Render reply](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Rounds.lean) can spend the earlier issue only once.
+[Both writers](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/EffectSources.lean)
+use chain emitters. [RoundGuard](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/RoundGuard.lean)
+derives at most one unpaired direct attempt and space for both next increments.
+This assumes matching stamp and effect histories, genuine Render receipts,
+accurate callback attribution and sticky cancellation visible after refusal.
+The [isolated table](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/Issue.lean)
 has no guard at `u64::MAX`.
 
 ## Cancellation waiter identity requires a fresh key

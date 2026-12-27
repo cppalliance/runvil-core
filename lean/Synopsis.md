@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [vfs_op.rs](../crates-engine/runvil-vfs/src/vfs_op.rs) | Defines the file requests and results that cross the access boundary. |
 | [require.rs](../crates-engine/runvil-lua/src/require.rs) | Builds the library tables before publishing an active load and arms the Lua guard before returning. |
 | [__impl_require.lua](../crates-engine/runvil-lua/src/__impl_require.lua) | Caches completed loads by identity, handles cycles and removes incomplete entries through a close guard. |
 | [reports.rs](../crates-engine/runvil-lua/src/tests/require/reports.rs) | Forces memory failures while preparing libraries and checks balanced reports, retry and a later jump. |
@@ -242,6 +243,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [RoundGuard.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/RoundGuard.lean) | **Composition.** A direct failed stamp stops further direct attempts under visible sticky cancellation. At most one unpaired direct round is possible. The next round and effect increments fit in u64. |
+| [extract_round_guard.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/extract_round_guard.py) | **Adapter.** Checks ready-turn dispatch and stamp failure routing. Assumes closed sinks are already interrupted, cancellation visibility, accurate callback attribution, ordered stamp history and genuine Render receipts. |
 | [EffectSources.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/EffectSources.lean) | **Composition.** The two table writers can spend at most (2³² − 1)² stamps across live arena slots. The next effect increment fits and the same bound limits responsive pending polls plus input allowance. |
 | [extract_effect_sources.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/effects/extract_effect_sources.py) | **Adapter.** Checks both issue sites and their selected emitters. Requires stable per-slot identity, ordered matching of writes to grants, and separate round accounting. |
 | [HostProgress.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/HostProgress.lean) | **Composition.** A registered pending poll with no input wait exposes a real outstanding request. For a completed fresh run, pending polls are bounded by published requests plus input continuations. Eventual completion assumes returning polls, faithful effect transitions without wrapping, responsive answers and a finite input wait budget. |
@@ -650,6 +653,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Perform.lean](Runvil/crates-engine/runvil-vfs/src/vfs_op/Perform.lean) | **Projection.** All 15 operations preserve the request fields and call one matching access method. Errors propagate unchanged, delete and strict remove remain distinct, and stat preserves the observed fields. |
+| [extract_perform.py](Runvil/crates-engine/runvil-vfs/src/vfs_op/extract_perform.py) | **Adapter.** Checks Charon shared borrows and payload moves for seven outcomes. Assumes standard conversions and supplied method results. Excludes backend internals. |
 | [Metadata.lean](Runvil/crates-engine/runvil-vfs/src/stat/Metadata.lean) | **Extracted.** Stat preserves optional timestamps and mode separately. Directory entries retain owned names and optional annotations without duplicating them on identity conversion. |
 | [extract_metadata.py](Runvil/crates-engine/runvil-vfs/src/stat/extract_metadata.py) | **Adapter.** Checks stat_of and stat and entry builders. File type decoding, timestamps and mode responses are inputs. |
 | [PlainLines.lean](Runvil/crates-engine/runvil-vfs/src/handle/PlainLines.lean) | **Projection.** A bounded plain read spanning the entire file reuses the input buffer and removes only the final line ending. Partial selections copy just the trimmed excerpt. |
