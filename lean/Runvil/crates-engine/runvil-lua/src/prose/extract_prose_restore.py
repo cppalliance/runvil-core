@@ -70,7 +70,7 @@ def specialize(folder: Path) -> str:
     install = (root / "require.rs").read_text("utf8")
     start = install.index("pub(crate) fn install<")
     pin(install[start:install.index("\n}", start) + 2],
-        "35973212b4423d104f394ed110377ec8ada7855b7383b7e6e1c42db5c62062ca")
+        "960fced67b038147c9adb98e71e1f886b34afd5e3a56218f045364f06b7a4c29")
     pin((root / "__impl_require.lua").read_text("utf8"),
         "131af485b95f7854142bcb8ed14932e1a1adee606217a3dded33e76d60ebeb20")
     pin((root / "__impl_globals.lua").read_text("utf8"),
