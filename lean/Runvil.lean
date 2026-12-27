@@ -108,6 +108,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.chat.Mo
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.Neighbor
 import Runvil.«crates-engine».«runvil-vfs».src.Router
 import Runvil.«crates-engine».«runvil-prompt».src.sections.Lines
+import Runvil.«crates-engine».«runvil-vfs».src.router.MountCache
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -116,6 +117,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Vfs.MountCache.hit, ``Vfs.MountCache.refused, ``Vfs.MountCache.opened,
+      ``Vfs.MountCache.balance, ``Vfs.MountCache.copied_bytes,
       ``Lines.same_line, ``Lines.prose_and_opening, ``Lines.invalid_offset,
       ``Lines.single_pass,
       ``Vfs.Router.component_boundary, ``Vfs.Router.route, ``Vfs.Router.unique_route,

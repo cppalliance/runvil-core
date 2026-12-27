@@ -15,7 +15,6 @@
 //! down to every mount.
 
 use std::cell::RefCell;
-use std::collections::btree_map::Entry as BTreeEntry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -147,9 +146,11 @@ impl RoutingAccess {
         op: impl FnOnce(&mut dyn VfsAccess) -> Result<R, VfsError>,
     ) -> Result<R, VfsError> {
         let mut acquired = self.acquired.borrow_mut();
-        let session = match acquired.entry(prefix.clone()) {
-            BTreeEntry::Occupied(entry) => entry.into_mut(),
-            BTreeEntry::Vacant(entry) => entry.insert(lock(backend).acquire(&self.cx)?),
+        let session = if let Some(session) = acquired.get_mut(prefix) {
+            session
+        } else {
+            let session = lock(backend).acquire(&self.cx)?;
+            acquired.entry(prefix.clone()).or_insert(session)
         };
         op(session.as_mut())
     }

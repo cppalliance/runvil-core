@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — mount key copied on every lookup
+
+[Routing access](../crates-engine/runvil-vfs/src/router.rs) now borrows
+the prefix on lookup and only clones it to cache an acquired session.
+First success costs a second map lookup. [Lean](Runvil/crates-engine/runvil-vfs/src/router/MountCache.lean)
+bounds the per-key copy cost until close. The [Rust probe](Runvil/crates-engine/runvil-vfs/src/router/mount_alloc.rs)
+observed one 65,537-byte request on each of refusal, retry and hit before
+the fix. Only the successful retry made one afterward.
+
 ## Fixed — repeated line counting from the start of the prompt
 
 [Headings](../crates-engine/runvil-prompt/src/sections.rs) and

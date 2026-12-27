@@ -40,6 +40,44 @@ fn the_longest_prefix_mount_wins_and_acquires_lazily() -> Result<(), VfsError> {
 }
 
 #[test]
+fn an_acquire_refusal_retries_but_a_read_error_keeps_the_session() -> Result<(), VfsError> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let first = AtomicBool::new(true);
+    let backend = TestFs::default().on_acquire(move |_| {
+        if first.swap(false, Ordering::Relaxed) {
+            return Err(VfsError::Backend {
+                message: "retry".to_owned(),
+            });
+        }
+        Ok(())
+    });
+    let vfs = VfsRef::builder().mount("/m", backend.clone()).build();
+    let session = access(&vfs)?;
+    assert!(matches!(
+        session.read("/m/missing"),
+        Err(VfsError::Backend { .. })
+    ));
+    assert!(matches!(
+        session.read("/m/missing"),
+        Err(VfsError::NotFound { .. })
+    ));
+    session.write("/m/file", b"ok")?;
+    session.close()?;
+    assert!(matches!(
+        backend.calls().as_slice(),
+        [
+            Call::Acquire(first),
+            Call::Acquire(retry),
+            Call::Op(Op::Read, missing),
+            Call::Op(Op::Write, file),
+            Call::Release(released)
+        ] if first == retry && retry == released && missing == "/missing" && file == "/file"
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_longer_mount_shadows_the_same_prefix_of_a_shorter_one() -> Result<(), VfsError> {
     let base = TestFs::seeded(&[("/f.txt", "base-f"), ("/mnt/f.txt", "base-mnt")]);
     let shadow = TestFs::seeded(&[("/f.txt", "shadow-mnt")]);
