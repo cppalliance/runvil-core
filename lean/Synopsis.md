@@ -492,6 +492,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [BlockReturn.lean](Runvil/crates-engine/runvil-lua/src/section/BlockReturn.lean) | **Composition.** After a final resume without a jump, the exact marker advances, explicit nil and empty returns finish, and bad values fail. The first value alone matters and at most one renderer runs. Assumes a faithful observation of VM values, wrapper isolation and callback results. |
+| [extract_block_return.py](Runvil/crates-engine/runvil-lua/src/section/extract_block_return.py) | **Adapter.** Checks Charon marker comparison, return branches, first-value conversion sites and source pins. Text and error creation, Lua memory and pointer representation remain external. |
 | [Turns.lean](Runvil/crates-engine/runvil-lua/src/projection/Turns.lean) | **Compiled projection.** Each group preserves call order, stops after the first batch or before an incompatible record and keeps replay and reply starts separate. Flattening groups recovers all records in order with at most twice as many record reads as inputs. |
 | [extract_turn_groups.py](Runvil/crates-engine/runvil-lua/src/projection/extract_turn_groups.py) | **Adapter.** Checks Charon split, break and continue branches. Starts after validation and any leading system composition. Assumes stable record references and successful slice operations. The bound covers grouping only. |
 | [Estimate.lean](Runvil/crates-engine/runvil-lua/src/compactors/Estimate.lean) | **Composition.** Estimation over borrowed groups agrees with summing the projected messages, including empty fragments, multipart gaps, per-item replay overhead, late rounding and invalid-call fallback. |
