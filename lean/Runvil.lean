@@ -178,6 +178,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.PatternReaders
 import Runvil.«crates-engine».«runvil-runtime».src.schema.ArrayPaths
 import Runvil.«crates-engine».«runvil-engine-types».src.metrics.ToolEvent
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.Progress
+import Runvil.«crates-engine».«runvil-runtime».src.schema.SchemaWalk
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -186,6 +187,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``SchemaWalk.recursive_report, ``SchemaWalk.node_errors, ``SchemaWalk.object_order,
+      ``SchemaWalk.array_order, ``SchemaWalk.child_order, ``SchemaWalk.guards,
+      ``SchemaWalk.probe_verdict, ``SchemaWalk.first_errors, ``SchemaWalk.valid_iff,
+      ``SchemaWalk.same_decision,
       ``Progress.empty_progress, ``Progress.Prefix.cost, ``Progress.bounded,
       ``Progress.canceled, ``Progress.StopsBy.drained, ``Progress.StopsBy.result,
       ``Progress.resumed, ``Progress.cycle, ``Progress.poll_returns,
