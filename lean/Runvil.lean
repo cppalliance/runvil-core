@@ -307,6 +307,7 @@ import Runvil.«crates-engine».«runvil-lua».src.coro.WaitList
 import Runvil.«crates-engine».«runvil-lua».src.__impl_tasks.TimedWait
 import Runvil.«crates-engine».«runvil-vfs».src.handle.DescendantWalk
 import Runvil.«crates-engine».«runvil-lua».src.__impl_tasks.JoinSlots
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.inbox.Send
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -315,6 +316,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Inbox.Send.refusal, ``Inbox.Send.unavailable, ``Inbox.Send.stopped,
+      ``Inbox.Send.queued_fifo, ``Inbox.Send.admitted, ``Inbox.Send.quiet_fifo,
       ``CancelTimer.author_refused, ``CancelTimer.author_live,
       ``CancelTimer.author_terminal,
       ``JoinSlots.slot, ``JoinSlots.aliases, ``JoinSlots.balance, ``JoinSlots.full,
