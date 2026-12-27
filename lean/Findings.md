@@ -1,5 +1,14 @@
 # Engine verification findings
 
+## Fixed — Pack roster cloned for every linked prompt
+
+[Startup](../crates-engine/runvil-runtime/src/execute/context.rs) duplicated
+the entire roster and its vendor and refusal strings for the main prompt
+and every linked prompt. Each now takes one shared reference when a roster
+exists. The [proof](Runvil/crates-engine/runvil-runtime/src/execute/context/Roster.lean)
+tracks identity and reference counts. The [regression](../crates-engine/runvil-runtime/src/execute/context-tests.rs)
+failed on the old implementation even with no declared Packs.
+
 ## Fixed — full scratch copy during path normalization
 
 [`canonicalize`](../crates-engine/runvil-vfs/src/path.rs) replaced every

@@ -183,7 +183,7 @@ pub struct ToolSet {
     /// Every Pack the caller reports the run holds, with or without tools:
     /// one entry per Pack, holding its vendor when it can serve the run and
     /// the reason, written for the model, when it can't.
-    roster: BTreeMap<PackId, RosterEntry>,
+    roster: Option<Arc<BTreeMap<PackId, RosterEntry>>>,
     /// The run catalog: every catalog tool's `ToolDescriptor` by id, the handle
     /// the caller's context holds, which is what Lua sees.
     catalog: ToolCatalog,
@@ -196,6 +196,17 @@ impl ToolSet {
     pub fn new(
         declared: Vec<PackId>,
         roster: BTreeMap<PackId, RosterEntry>,
+        catalog: ToolCatalog,
+    ) -> Self {
+        Self::with_shared_roster(declared, Some(Arc::new(roster)), catalog)
+    }
+
+    /// Builds a prompt's tool set with the run's shared roster. A run
+    /// without a roster has no entries to share.
+    #[must_use]
+    pub fn with_shared_roster(
+        declared: Vec<PackId>,
+        roster: Option<Arc<BTreeMap<PackId, RosterEntry>>>,
         catalog: ToolCatalog,
     ) -> Self {
         Self {
@@ -216,7 +227,8 @@ impl ToolSet {
     /// model, when it cannot. Tests read it through `test_support`.
     #[must_use]
     pub(crate) fn roster(&self) -> &BTreeMap<PackId, RosterEntry> {
-        &self.roster
+        static EMPTY: BTreeMap<PackId, RosterEntry> = BTreeMap::new();
+        self.roster.as_deref().unwrap_or(&EMPTY)
     }
 
     /// Returns the run catalog.
@@ -234,7 +246,7 @@ impl ToolSet {
         if DiscoveryTool::of(id).is_some() {
             return Some(DiscoveryTool::VENDOR);
         }
-        self.roster.get(&id.pack()).and_then(RosterEntry::vendor)
+        self.roster().get(&id.pack()).and_then(RosterEntry::vendor)
     }
 }
 

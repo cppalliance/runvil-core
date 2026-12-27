@@ -59,7 +59,7 @@ pub struct RunParams {
     /// Each roster Pack by name, with its vendor when it can serve and the
     /// reason when it's unavailable; set by `with_packs`, and `None` without a
     /// roster.
-    pub(super) packs: Option<BTreeMap<PackId, RosterEntry>>,
+    pub(super) packs: Option<Arc<BTreeMap<PackId, RosterEntry>>>,
     /// The run's Pack preludes; set by `with_preludes`.
     pub(super) preludes: Vec<Prelude>,
 }
@@ -200,7 +200,7 @@ impl RunParams {
         mut self,
         roster: impl IntoIterator<Item = (PackId, RosterEntry)>,
     ) -> RunParams {
-        self.packs = Some(roster.into_iter().collect());
+        self.packs = Some(Arc::new(roster.into_iter().collect()));
         self
     }
 

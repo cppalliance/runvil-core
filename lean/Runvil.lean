@@ -100,6 +100,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.execute.Construct
 import Runvil.«crates-engine».«runvil-vfs».src.Path
 import Runvil.«crates-engine».«runvil-engine-types».src.emitter.Record
 import Runvil.«crates-engine».«runvil-prompt».src.args.Traversal
+import Runvil.«crates-engine».«runvil-runtime».src.execute.context.Roster
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -108,6 +109,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``Roster.shared, ``Roster.absent,
       ``Capacity.handoff,
       ``Traversal.first_issue, ``Traversal.all_valid, ``Traversal.stop_at_first,
       ``Traversal.array_order, ``Traversal.object_order, ``Traversal.supplied,

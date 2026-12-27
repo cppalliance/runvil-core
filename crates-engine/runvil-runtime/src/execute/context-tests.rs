@@ -191,6 +191,23 @@ fn forks_swap_only_their_own_fields() {
 }
 
 #[test]
+fn linked_prompts_share_one_pack_roster_even_for_undeclared_packs() {
+    let prompt = linking_prompt("", "");
+    let entry = RosterEntry::Unavailable {
+        reason: "the server is down".to_owned(),
+    };
+    let params = RunParams::new(TEST_SEED, runvil_types::Timestamp::UNIX_EPOCH)
+        .with_packs([(pack("web"), entry.clone())]);
+    let ctx = state_over(&prompt, params);
+    let linked = ctx
+        .with_prompt("review.md", json!({}), ChainId::root().child(0))
+        .expect("the run holds the linked prompt");
+    let roster = ctx.tool_set().roster_for_test();
+    assert_eq!(roster.get(&pack("web")), Some(&entry));
+    assert!(std::ptr::eq(roster, linked.tool_set().roster_for_test()));
+}
+
+#[test]
 fn each_prompt_of_a_run_gets_its_own_tool_set_model_set_and_preludes() {
     let prompt = linking_prompt(
         "uses: [web]\nmodels: { strong: { thinking: true } }\n",

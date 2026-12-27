@@ -15,12 +15,12 @@ ARGS = f"--start-from {SELECTION}::ModelRole::ALL --include {SELECTION}"
 # including the ordering of checks and the handoff to ChainState::refusal.
 # Changes require reviewing the Lean projection, even with --write.
 REVIEWED = {
-    "build": "0a3a8048bc0923248b6365193a968cd421cbc5e68204ff8524c80ef36c5cd706",
+    "build": "3d7466536603edcfe3f913154c056429ad7b5683045c7dd2f6ee1aaa86718be2",
     "root": "0db1f298618f5046c7459e06fc807e4e1f06d4bf90c614b839a687184e7d5d5a",
     "refusal(&self)": "19ca610f60c56d63a6c4dd5224343344d5ec922f6b100cba7fa1bd11311a1887",
     "check_packs": "3ce9444f73bbedc5e45a925453ecd6b58323aace22bed854db73f9c7fb696fc6",
     "fill_model_set": "16eede86c69259835de793478c5a9d364df503b832f0f2f464f445029fb75b37",
-    "refusal": "c3adaec8621b3bf6669bad7b3e1627c8c8e7f16dd11fd9160630da7d6ba36245",
+    "refusal": "f85b6ee420947a1b6c3b199290c31a44dbcbc1ddb50cba1208ecff44687c21c9",
 }
 
 

@@ -142,12 +142,12 @@ impl PromptState {
         } else {
             String::new()
         };
-        requirements.check_packs(&prompt, &prefix, params.packs.as_ref());
+        requirements.check_packs(&prompt, &prefix, params.packs.as_deref());
         let model_set = requirements.fill_model_set(&prompt, &prefix, params);
         let uses = prompt.frontmatter().uses();
-        let tool_set = ToolSet::new(
+        let tool_set = ToolSet::with_shared_roster(
             uses.iter().map(|entry| entry.id().clone()).collect(),
-            params.packs.clone().unwrap_or_default(),
+            params.packs.clone(),
             params.tools.clone(),
         );
         let preludes = uses
@@ -774,12 +774,13 @@ impl Requirements {
     /// Run-wide gaps have no prompt location and appear once, regardless
     /// of how many prompts share the catalog, roster and role map.
     fn refusal(self, params: &RunParams) -> Option<Error> {
+        let packs = params.packs.iter().flat_map(|roster| roster.keys());
         let reserved: BTreeSet<_> = params
             .tools
             .tools()
             .iter()
             .map(|(id, _)| id.pack())
-            .chain(params.packs.iter().flat_map(BTreeMap::keys).cloned())
+            .chain(packs.cloned())
             .filter(is_reserved)
             .collect();
         let unbound = !self.resumed
