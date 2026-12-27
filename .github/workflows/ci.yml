@@ -22,6 +22,9 @@ jobs:
           lake-package-directory: lean
           build: "true"
           test: "true"
+      - name: Replay proofs in a fresh Lean kernel
+        working-directory: lean
+        run: lake env leanchecker --fresh Runvil
 
   fmt:
     runs-on: ubuntu-latest
@@ -305,7 +308,7 @@ jobs:
   # or that job bypasses this gate.
   ci-green:
     runs-on: ubuntu-latest
-    needs: [fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy]
+    needs: [lean, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy]
     if: always()
     steps:
       - name: Verify every job succeeded

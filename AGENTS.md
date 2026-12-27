@@ -57,7 +57,7 @@ Seven terms have exactly one meaning each, everywhere in this repository: code c
 
 ## Verification
 
-- Tests: `cargo nextest run --locked --workspace --all-features`.
+- Run `cargo xtask verify` for workspace tests (`cargo nextest run --locked --workspace --all-features`), the Lean build and shared traces. Use `cargo xtask verify --full` for Rust extraction and fresh kernel replay as well. See [setup](lean/README.md#run-the-checks).
 - Lint: `cargo clippy --workspace --all-targets --all-features`, with `CARGO_BUILD_WARNINGS=deny`. Clippy covers `cargo check`, so never run a standalone `cargo check --workspace`.
 - Format: `cargo fmt --all --check`.
 - Docs: `cargo doc --workspace --no-deps --all-features` and `cargo doc -p runvil-engine --no-deps` (default features), both with `RUSTDOCFLAGS="-D warnings"`. Clippy does not run rustdoc lints, so never skip these.

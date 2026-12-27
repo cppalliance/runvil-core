@@ -24,6 +24,7 @@ mod test_support_leak;
 mod tidy;
 mod tool_info_sync;
 mod unsafe_allowlist;
+mod verify;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
     };
     match args.get(1).map(String::as_str) {
         Some("api") => api::run(root, &args[2..]),
+        Some("verify") => verify::run(root, &args[2..]),
         Some("tidy") => {
             let violations = tidy::all_violations(root);
             if violations.is_empty() {
@@ -53,6 +55,8 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: cargo xtask tidy | cargo +<pinned nightly> xtask api [--check | --bless]");
+    eprintln!(
+        "usage: cargo xtask tidy | cargo xtask verify [--full] | cargo +<pinned nightly> xtask api [--check | --bless]"
+    );
     ExitCode::from(2)
 }

@@ -67,6 +67,9 @@ Two examples show the whole path in one file each:
 
 ## Contributing
 
+Run `cargo xtask verify` for workspace tests, Lean proofs and shared traces.
+Use `cargo xtask verify --full` to also compare the proofs' inputs with compiled Rust and replay them in a fresh kernel. See [verification setup](lean/README.md#run-the-checks).
+
 Every change must pass the formatting, lint, and test checks that CI runs. [AGENTS.md](AGENTS.md) explains the project's terms and conventions and how to run those checks locally.
 
 ## License

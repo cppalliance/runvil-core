@@ -81,9 +81,26 @@ exercise the surrounding run loop and withdrawal behavior.
 
 ## Run the checks
 
-From this directory, use [Elan](https://lean-lang.org/getting-started/)
-or put the compiler pinned in [lean-toolchain](lean-toolchain) on PATH.
-The Lean project has no external package dependencies.
+Install [cargo-nextest](https://nexte.st/docs/installation/) and
+[Elan](https://lean-lang.org/getting-started/) or put the pinned
+[Lean toolchain](lean-toolchain) on PATH alongside cargo-nextest.
+From the repository root run
+
+```sh
+cargo xtask verify
+cargo xtask verify --full
+```
+
+The first command runs all workspace tests with all features, builds the
+proofs incrementally and runs the shared traces. The second also checks
+[Rust extraction](#check-the-link-to-rust) before the Lean build and
+replays the proofs in a fresh kernel afterward. On Windows only extraction
+runs in the default WSL distribution. Install its prerequisites there.
+Both commands stop at the first failure. Fix the reported step and rerun
+the same command. Neither command updates checked-in proof definitions.
+
+For just the Lean checks, run the following from `lean/`. The Lean project
+has no external package dependencies.
 
 ```sh
 lake build

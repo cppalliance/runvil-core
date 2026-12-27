@@ -1,6 +1,6 @@
 # File-by-file synopsis
 
-[LEAN.md](../LEAN.md) records the verified revision, resume commands and CI plan.
+[LEAN.md](../LEAN.md) records the verification checkpoint, resume commands and CI gate.
 
 Start with the [caller example and check commands](README.md). The Engine
 publishes the API in `runvil-engine`. Proofs cover selected guarantees in
@@ -1000,5 +1000,9 @@ trusted translation. Tests supply evidence for the examples they run.
 | [lean-toolchain](lean-toolchain) | Pins Lean 4.36.0. |
 | [lakefile.toml](lakefile.toml) | Builds the `Runvil` library, treats warnings as errors and sets the trace executable as the test driver. |
 | [lake-manifest.json](lake-manifest.json) | Records Lake’s resolved package dependencies. The project currently needs only the bundled Lean libraries. |
-| [ci.yml](../.github/workflows/ci.yml) | Adds a Linux job to regenerate and compare Rust extractions, build the proofs and replay the shared example. |
+| [ci.yml](../.github/workflows/ci.yml) | Requires the Linux job for `ci-green`. It compares Rust extractions, builds Lean, runs the shared traces and replays proofs in a fresh kernel. |
+| [Workspace guidance](../AGENTS.md) and [contributing guide](../README.md) | Point contributors to the standard and full verification commands. |
+| [main.rs](../crates/build-xtask/src/main.rs) | Routes `cargo xtask verify` to the workspace checks. |
+| [verify.rs](../crates/build-xtask/src/verify.rs) | Runs workspace tests and Lean checks. Full mode adds Rust extraction and fresh kernel replay. |
+| [verify-tests.rs](../crates/build-xtask/src/verify-tests.rs) | Checks arguments, working directories, command order and failure propagation without launching nested test runs. |
 | [.gitignore](../.gitignore) | Excludes Lean build output, local verification tool installations and Python caches throughout the mirrored tree. |

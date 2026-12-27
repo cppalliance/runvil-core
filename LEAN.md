@@ -1,6 +1,6 @@
 # Resume Engine verification
 
-Use the existing **detached** `lean` worktree. Keep it in place. The last verified code is `b05b8a9b` on the approved base `8f00c6c6`. Local `master` was at `3839f06f` and has separate changes. Use Windows Git for this worktree. No new branches or merge commits. Get authorization before another rebase.
+Work from the repository root. Use Windows Git on this machine. The original proof sweep used base `8f00c6c6`. The integration target is local `master` at `3839f06f`. The separate `lean` worktree is detached. Check both revisions before resuming and avoid parallel edits to the same files.
 
 ## Evidence and limits
 
@@ -16,36 +16,19 @@ Register claims in [Runvil.lean](lean/Runvil.lean). Update the synopsis and prog
 
 ## Run locally
 
-On this machine, start in PowerShell 7. The bundled tools and build outputs are ignored.
+Install [the tools](lean/README.md#run-the-checks). On this machine, from either checkout in PowerShell 7, the ignored Lean installation is available in the detached worktree.
 
 ```powershell
-Set-Location C:\Users\Vinnie\cursor\lean
 git status --short --branch
 git log -3 --oneline
-$env:Path = (Resolve-Path lean/.tools/lean-4.36.0-windows/bin).Path + ";" + $env:Path
-Push-Location lean
-try { lake build && lake test } finally { Pop-Location }
+$env:Path = (Resolve-Path ../lean/lean/.tools/lean-4.36.0-windows/bin).Path + ";" + $env:Path
+cargo xtask verify
 ```
 
-Run the affected Rust tests and check the compiled Rust projection after any implementation change. Replace the adapter name below as needed. Omit `--only timer_registration` for the full sweep. Use `--write` only for intentional updates and review the diff.
+Use `cargo xtask verify --full` before handoff. It runs workspace tests, compares all Rust extractions on Linux x86-64 or the default WSL distribution, builds Lean, runs shared traces and replays proofs in a fresh kernel. The shorter command skips extraction and fresh replay. Ordinary Cargo builds stay independent of Lean.
 
-```powershell
-wsl.exe -d Ubuntu --exec bash -lc 'export PATH="$PWD/lean/.tools:$PATH" CARGO_TARGET_DIR="/tmp/runvil-lean-$UID/target"; python3 -B lean/extract.py --only timer_registration'
-cargo nextest run --locked --workspace --all-features
-```
+For one adapter run `bash lean/check-extraction.sh --only timer_registration` in Linux or WSL from the repo root. Use `--write` only for intentional changes and review the diff.
 
-Before a checkpoint run `lake env leanchecker --fresh Runvil` from `lean/`. For a new machine follow [setup](lean/README.md#run-the-checks). Full extraction uses Linux x86-64 or WSL, Python 3.11+ and `bash lean/check-extraction.sh` from the repo root.
+## GitHub Actions
 
-## Normal build and CI
-
-- **Local** — Keep Cargo builds independent. Run focused extraction while editing. The current [pre-push hook](.githooks/pre-push) does not run Lean. A combined test command on Linux with the toolchains installed can run the following from the repo root.
-
-```bash
-set -e
-cargo nextest run --locked --workspace --all-features
-bash lean/check-extraction.sh
-(cd lean && lake build && lake test && lake env leanchecker --fresh Runvil)
-```
-
-- **GitHub Actions** — This worktree's [CI workflow](.github/workflows/ci.yml) already compares Rust, builds Lean and runs the traces on Ubuntu. The job is absent from the recorded master revision. Add `lean` to `ci-green.needs` alongside all existing jobs. Add a step after the Lean action with `working-directory: lean` and `run: lake env leanchecker --fresh Runvil` for the same replay used here.
-- **Enforcement** — Test on a clean runner and confirm stale extraction or a failed proof turns the aggregate check red. Require `ci-green` for master in the GitHub ruleset. See [job dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds) and [required checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging). These are proposed changes. No remote settings or hooks were changed.
+The [CI workflow](.github/workflows/ci.yml) runs Rust tests and Lean in parallel. The Lean job checks all extractions, builds proofs, tests traces and runs fresh kernel replay. `ci-green` requires every job including Lean to succeed. After publishing, confirm a clean runner passes and require [the aggregate check](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging) for master in GitHub. Remote settings and hooks are unchanged.
