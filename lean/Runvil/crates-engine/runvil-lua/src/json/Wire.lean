@@ -104,4 +104,96 @@ theorem lines_size (write : Row → Except ε Bytes)
   exact rows_size write conforms rs (fun r mem => by have h := budget r mem; omega)
     data (Except.ok.inj done)
 
+open Walk
+
+/-! Successful strict encodings only. The first charge list keeps
+    object-key preflight separate from the later value visits. The two
+    lists concatenate at each object boundary. A compact numeric token
+    of at most 24 bytes is a premise, as are ordinary punctuation and
+    the correspondence between each visit and its charge. -/
+inductive Part where
+  | value | items | fields | rows
+
+def comma (rest : Nat) := if rest = 0 then 0 else 1
+
+inductive Layout : Part → List Charge → List Charge → Nat → Prop
+  | atom {n} (positive : 0 < n) (short : n ≤ 24) : Layout .value [] [.node] n
+  | text (s : String) :
+      Layout .value [] [.node, .text s.toUTF8.data.toList] (content s + 2)
+  | array {charges n} : Layout .items [] charges n →
+      Layout .value [] (.node :: charges) (n + 2)
+  | object {keys charges n} : Layout .fields keys charges n →
+      Layout .value [] (.node :: (keys ++ charges)) (n + 2)
+  | emptyItems : Layout .items [] [] 0
+  | emptyFields : Layout .fields [] [] 0
+  | emptyRows : Layout .rows [] [] 0
+  | item {cs rest n m} : Layout .value [] cs n → Layout .items [] rest m →
+      Layout .items [] (cs ++ rest) (n + comma m + m)
+  | field {cs keys rest n m} (key : String) : Layout .value [] cs n →
+      Layout .fields keys rest m →
+      Layout .fields (.text key.toUTF8.data.toList :: keys) (cs ++ rest)
+        (content key + 3 + n + comma m + m)
+  | row {cs rest n m} : Layout .value [] cs n → Layout .rows [] rest m →
+      Layout .rows [] (cs ++ rest) (n + 1 + m)
+
+private def allowance (cs : List Charge) :=
+  6 * (cs.map Charge.bytes).sum + 28 * (cs.map Charge.nodes).sum
+
+private theorem split_cost (a b : List Charge) :
+    allowance (a ++ b) = allowance a + allowance b := by
+  simp only [allowance, List.map_append, List.sum_append]
+  omega
+
+private theorem node_cost (cs : List Charge) :
+    allowance (.node :: cs) = 28 + allowance cs := by
+  simp only [allowance, List.map_cons, Charge.bytes, Charge.nodes, List.sum_cons]
+  omega
+
+private theorem text_cost (s : String) (cs : List Charge) :
+    allowance (.text s.toUTF8.data.toList :: cs) = 6 * s.utf8ByteSize + allowance cs := by
+  have len : s.toUTF8.data.toList.length = s.utf8ByteSize := rfl
+  simp only [allowance, List.map_cons, Charge.bytes, Charge.nodes, List.sum_cons, len]
+  omega
+
+private def reserve : Part → Nat
+  | .value => 4
+  | _ => 0
+
+private theorem layout_bound {part keys cs n} (h : Layout part keys cs n) :
+    n + reserve part ≤ allowance keys + allowance cs := by
+  have zero : allowance [] = 0 := rfl
+  induction h with
+  | text s =>
+    have cap := bound s
+    rw [node_cost, text_cost, zero, reserve]
+    omega
+  | field key _ _ ih tail =>
+    have cap := bound key
+    simp only [text_cost, split_cost, reserve]
+    simp only [reserve, zero] at ih tail
+    unfold comma
+    split <;> omega
+  | item x y ih tail =>
+    simp only [split_cost, reserve]
+    simp only [reserve, zero] at ih tail
+    unfold comma
+    split <;> omega
+  | _ =>
+    simp only [reserve, node_cost, split_cost, zero] at *
+    omega
+
+/-- An accepted strict encoding or row stream fits six bytes per
+    charged byte and 28 per visited value, including all punctuation.
+    Hence twice the payload is at most nineteen times the heap ceiling.
+    This is a loose bound on output length, not peak allocated space. -/
+theorem payload {part cs n} (layout : Layout part [] cs n)
+    (limit : Option Nat) (paid : (walk (WalkBudget.for_vm limit) cs).isSome = true) :
+    n ≤ 6 * (cs.map Charge.bytes).sum + 28 * (cs.map Charge.nodes).sum ∧
+    2 * n ≤ 19 * limit.getD (64 * 1024 * 1024) := by
+  have size := layout_bound layout
+  have fits := (vm_acceptance limit cs).mp paid
+  have zero : allowance [] = 0 := rfl
+  rw [zero, allowance] at size
+  omega
+
 end Runvil.JsonWire

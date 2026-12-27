@@ -331,6 +331,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``JsonWire.payload,
       ``JsonWire.lossy_width, ``JsonWire.quoted, ``JsonWire.lines_size,
       ``JsonScalar.no_node, ``JsonScalar.text_budget, ``JsonScalar.integral,
       ``JsonScalar.special, ``JsonScalar.expansion, ``JsonScalar.retained,
