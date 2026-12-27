@@ -73,6 +73,8 @@ def inspect_writer(folder: Path):
                 literals[i] = payload[0]
         elif isinstance(payload, dict) and "Adt" in payload:
             types[i] = name(ts[payload["Adt"]["id"]])
+        elif isinstance(payload, dict) and payload.keys() & {"Array", "Scalar"}:
+            types[i] = payload
 
     def key(ref):
         return ref["Value"][0] if "Value" in ref else ref["Deduplicated"]
