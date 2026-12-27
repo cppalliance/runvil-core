@@ -304,6 +304,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``ErrorRendering.windows_identifier,
       ``Timers.stop_live, ``Timers.stop_terminal,
       ``CancelTimer.refused, ``CancelTimer.live, ``CancelTimer.terminal,
       ``Vfs.ModePolicy.no_late_inspection, ``Vfs.ModePolicy.inspection_refusal,

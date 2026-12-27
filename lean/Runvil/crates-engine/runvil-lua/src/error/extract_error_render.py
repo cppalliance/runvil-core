@@ -69,8 +69,8 @@ def specialize(folder: Path) -> str:
           "index rsplit_once filter is_empty contains contains")
     check("call_once", "67457279831376dfdf17ce3000c0196a5bdde9b8965e91c8ccc9f60f3d1afa8a",
           "is_address eq as_slice contains")
-    check("is_address", "188aaba1fade6bc5a4def6e03d9f21d07b4cc21dae40b13a4836bdab16386619",
-          "strip_prefix is_some_and len bytes all")
+    check("is_address", "b38350920b2a83cf3538bd31165f8558c4c92137571b3ef1b4be8c3d643c7fd0",
+          "strip_prefix is_some_and len bytes all starts_with len bytes all")
     check("call_mut", "38de52a88b7c3fb480772b404eb919bc5bc90ede3006e92ad489abb11db54f87",
           "is_ascii_digit contains")
     check("call_once", "9defe1c80284f2fcda9c91d1ad55ef453e4c5795c6524970606666f11e35d999",
@@ -78,7 +78,8 @@ def specialize(folder: Path) -> str:
     check("call_mut", "a1d33a380c27c17f14d8b8e7de819b76a1cb902356f87a48ae5e5ddb14d286e1",
           "is_ascii_digit contains")
     return r"""def address (msvc : Bool) (width : Nat) (s : Bytes) : Bool :=
-  if msvc then s.length == width && s.all (hex 65)
+  if msvc then
+    (width != 16 || s.take 2 == [48, 48]) && s.length == width && s.all (hex 65)
   else match s with
     | 48 :: 120 :: ds => 1 ≤ ds.length && ds.length ≤ width && ds.all (hex 97)
     | _ => false
