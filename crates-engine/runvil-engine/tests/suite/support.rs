@@ -26,6 +26,7 @@ type Handler = Box<dyn Fn(&Value) -> Result<ToolOutput, runvil_types::Error>>;
 pub(super) struct Tool {
     pub(super) id: &'static str,
     pub(super) ops: Vec<VfsOp>,
+    pub(super) changes_files: bool,
     pub(super) handler: Handler,
 }
 
@@ -37,6 +38,7 @@ impl Tool {
         Self {
             id,
             ops,
+            changes_files: false,
             handler: Box::new(move |_| Ok(ToolOutput::trusted(text.clone()))),
         }
     }
@@ -48,8 +50,15 @@ impl Tool {
         Self {
             id,
             ops: Vec::new(),
+            changes_files: false,
             handler: Box::new(move |_| Ok(ToolOutput::untrusted(text.clone()))),
         }
+    }
+
+    /// Marks the tool as one whose calls change files.
+    pub(super) fn changes_files(mut self) -> Self {
+        self.changes_files = true;
+        self
     }
 }
 
@@ -138,6 +147,7 @@ pub(super) fn shout() -> Tool {
     Tool {
         id: "example/text/shout",
         ops: Vec::new(),
+        changes_files: false,
         handler: Box::new(|args| match args.get("text").and_then(Value::as_str) {
             Some(text) => Ok(ToolOutput::trusted(text.to_uppercase())),
             None => Err(runvil_types::Error::from_text(

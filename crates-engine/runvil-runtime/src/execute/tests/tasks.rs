@@ -203,14 +203,14 @@ fn spawned_task_persists_item_and_sys_index_across_fallthrough_and_jump() {
         )
         .prose(
             "### StepOne",
-            "S1:{{ item.name }}/{{ item.meta.tag }}@{{ sys.index }}\n\n\
+            "S1:{{item.name}}/{{item.meta.tag}}@{{sys.index}}\n\n\
              ```lua\n\
              var.seen = prose .. '[' .. item.name .. ':' .. sys.index .. ']'\n\
              ```",
         )
         .prose(
             "### StepTwo",
-            "S2:{{ item.name }}@{{ sys.index }}\n\n\
+            "S2:{{item.name}}@{{sys.index}}\n\n\
              ```lua\n\
              var.seen = var.seen .. '->' .. prose\n\
              jump('../StepThree')\n\
@@ -219,7 +219,7 @@ fn spawned_task_persists_item_and_sys_index_across_fallthrough_and_jump() {
         .section("### Unused", "error('jump must skip Unused')")
         .prose(
             "### StepThree",
-            "S3:{{ item.meta.tag }}@{{ sys.index }}\n\n\
+            "S3:{{item.meta.tag}}@{{sys.index}}\n\n\
              ```lua\n\
              return var.seen .. '->' .. prose .. '[' .. item.meta.tag .. ':' .. sys.index .. ']'\n\
              ```",

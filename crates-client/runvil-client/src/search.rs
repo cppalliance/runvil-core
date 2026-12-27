@@ -26,6 +26,9 @@ const MAX_QUERY_LEN: usize = 400;
 /// Inclusive upper bound on requested result `count`.
 const MAX_COUNT: u32 = 20;
 
+/// Inclusive upper bound on requested `max_snippets`.
+const MAX_SNIPPETS: u32 = 3;
+
 /// Maximum length in characters for free-form string parameters (`country`,
 /// `search_lang`, and domain entries).
 const MAX_STRING_LEN: usize = 128;
@@ -180,6 +183,9 @@ pub struct SearchRequest {
     /// Maximum number of results (`1..=20`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    /// Maximum extra snippets per result (`0..=3`); unset uses rank-tiered caps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_snippets: Option<u32>,
     /// Freshness filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freshness: Option<SearchFreshness>,
@@ -215,6 +221,7 @@ impl SearchRequest {
         SearchRequest {
             query: query.into(),
             count: None,
+            max_snippets: None,
             freshness: None,
             country: None,
             search_lang: None,
@@ -264,6 +271,13 @@ impl SearchRequest {
         {
             return Err(invalid(format!(
                 "web_search: count must be between 1 and {MAX_COUNT}"
+            )));
+        }
+        if let Some(max_snippets) = self.max_snippets
+            && max_snippets > MAX_SNIPPETS
+        {
+            return Err(invalid(format!(
+                "web_search: max_snippets must be between 0 and {MAX_SNIPPETS}"
             )));
         }
         for (field, value) in [
@@ -328,7 +342,7 @@ pub struct SearchResult {
     /// Relative or published age, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age: Option<String>,
-    /// Site display name or derived hostname, when available.
+    /// Site display name when present and non-redundant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_name: Option<String>,
     /// Additional snippets, omitted when empty.

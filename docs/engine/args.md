@@ -31,4 +31,4 @@ end
 return json.encode(selected)
 ```
 
-Use `#`, `pairs`, `ipairs`, `next`, `json.encode`, or prose substitution (`{{ args }}`, `{{ args.limit }}`). Reassigning `args` or changing a nested value raises. Put results in locals or `var`.
+Use `#`, `pairs`, `ipairs`, `next`, `json.encode`, or prose substitution (`{{args}}`, `{{args.limit}}`). Reassigning `args` or changing a nested value raises. Put results in locals or `var`.

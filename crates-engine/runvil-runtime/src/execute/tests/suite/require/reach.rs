@@ -17,7 +17,7 @@ fn a_nested_fanout_worker_requires_a_top_level_library() {
         .prose(
             "helpers",
             "
-            for {{ item }}
+            for {{item}}
 
             ```lua
             local seen = prose
@@ -53,13 +53,13 @@ fn a_nested_worker_reads_and_requires_a_top_level_section_by_one_path() {
             "### Worker",
             "
             local read = prompt.section('/house_style')
-            local raw = read:find('{{ item }}', 1, true) ~= nil
+            local raw = read:find('{{item}}', 1, true) ~= nil
             return tostring(raw) .. '|' .. require '/house_style'",
         )
         .prose(
             "house_style",
             "
-            Plain words for {{ item }}.
+            Plain words for {{item}}.
 
             ```lua
             return prose

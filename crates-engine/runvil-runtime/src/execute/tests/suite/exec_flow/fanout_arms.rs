@@ -191,7 +191,7 @@ fn fanout_arm_persists_item_and_sys_index_across_fallthrough_and_jump() {
         .prose(
             "### SectionA",
             "
-            A={{ item.name }}/{{ item.user.role }}#{{ sys.index }}
+            A={{item.name}}/{{item.user.role}}#{{sys.index}}
 
             ```lua
             var.trace = prose .. '(' .. item.name .. ':' .. sys.index .. ')'
@@ -200,7 +200,7 @@ fn fanout_arm_persists_item_and_sys_index_across_fallthrough_and_jump() {
         .prose(
             "### SectionB",
             "
-            B={{ item.name }}/{{ item.user.role }}#{{ sys.index }}
+            B={{item.name}}/{{item.user.role}}#{{sys.index}}
 
             ```lua
             var.trace = var.trace .. '->' .. prose .. '(' .. item.user.role .. ':' .. sys.index .. ')'
@@ -211,7 +211,7 @@ fn fanout_arm_persists_item_and_sys_index_across_fallthrough_and_jump() {
         .prose(
             "### SectionC",
             "
-            C={{ item.name }}#{{ sys.index }}:{{ item }}
+            C={{item.name}}#{{sys.index}}:{{item}}
 
             ```lua
             return var.trace .. '->' .. prose .. '(' .. item.name .. ':' .. sys.index .. ')'
@@ -238,14 +238,14 @@ fn call_execute_and_unseeded_spawn_do_not_inherit_item_or_sys_index_and_parent_t
         .prose(
             "Only",
             "
-            Exec {{ item.name }}
+            Exec {{item.name}}
 
             ```lua
             assert(item == nil, 'executed prompt sees nil item')
             local ok_idx = pcall(function() return sys.index end)
             assert(not ok_idx, 'executed prompt has no sys.index')
             local ok_prose, err_prose = pcall(function() return prose end)
-            assert(not ok_prose and tostring(err_prose):find('{{ item.name }} is nil', 1, true), tostring(err_prose))
+            assert(not ok_prose and tostring(err_prose):find('{{item.name}} is nil', 1, true), tostring(err_prose))
             return 'exec-clean'
             ```",
         )
@@ -273,7 +273,7 @@ fn call_execute_and_unseeded_spawn_do_not_inherit_item_or_sys_index_and_parent_t
         .prose(
             "### Challenge",
             "
-            Challenge {{ item.name }} #{{ sys.index }}
+            Challenge {{item.name}} #{{sys.index}}
 
             ```lua
             return var.checks .. '|' .. prose .. '|' .. item.name .. ':' .. sys.index
@@ -282,14 +282,14 @@ fn call_execute_and_unseeded_spawn_do_not_inherit_item_or_sys_index_and_parent_t
         .prose(
             "### Helper",
             "
-            Helper {{ item }} / {{ sys.index }}
+            Helper {{item}} / {{sys.index}}
 
             ```lua
             assert(item == nil, 'call child sees nil item')
             local ok_idx, err_idx = pcall(function() return sys.index end)
             assert(not ok_idx and tostring(err_idx):find(\"unknown sys field 'index'\", 1, true), tostring(err_idx))
             local ok_prose, err_prose = pcall(function() return prose end)
-            assert(not ok_prose and tostring(err_prose):find('{{ item }} is nil', 1, true), tostring(err_prose))
+            assert(not ok_prose and tostring(err_prose):find('{{item}} is nil', 1, true), tostring(err_prose))
             return 'call-clean'
             ```",
         )

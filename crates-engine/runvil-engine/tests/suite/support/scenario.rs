@@ -169,7 +169,8 @@ impl Scenario {
         };
         let mut ctx = RunParams::new(TEST_SEED, self.started_at).with_models(roles);
         if let Some(tool) = &self.tool {
-            let info = tool_info(tool.id, json!({ "type": "object" }))?;
+            let info = tool_info(tool.id, json!({ "type": "object" }))?
+                .with_changes_files(tool.changes_files);
             ctx = ctx.with_tools(ToolCatalog::new([info])?);
         }
         if let Some(edit) = &self.params {
@@ -284,7 +285,9 @@ impl Driver {
                 && !registered.ops.is_empty()
             {
                 for op in &registered.ops {
-                    self.run.request_file(id, op.clone());
+                    self.run
+                        .request_file(id, op.clone())
+                        .map_err(|error| format!("scenario tool request refused: {error}"))?;
                 }
                 let answer = EffectAnswer::ToolCall((registered.handler)(args));
                 self.pending_tool = Some((held, answer));

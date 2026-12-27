@@ -769,7 +769,9 @@ fn strip_unit_word<'a>(text: &'a str, units: &[&str]) -> Option<&'a str> {
     None
 }
 
-/// Classifies an error envelope that arrives inside a 200 response stream.
+/// Classifies an error envelope that arrives inside a 200 response stream,
+/// reading classification signals from `raw_body` and attaching the bounded,
+/// control-escaped `detail` to the error's message.
 ///
 /// The envelope carries body text alone, so only the body-text rules apply,
 /// in this order. Text that names a context limit is
@@ -779,11 +781,11 @@ fn strip_unit_word<'a>(text: &'a str, units: &[&str]) -> Option<&'a str> {
 /// [`ErrorCode::Refused`]. Any other text is [`ErrorCode::Transport`], because
 /// the stream died in flight.
 ///
-/// The prose is the code's fixed phrase alone. `body` must already be bounded
+/// The prose is the code's fixed phrase alone. `detail` must already be bounded
 /// and control-escaped. The error's message ends with it after `: `.
 #[must_use]
-pub fn make_classify_stream_error(body: &str) -> Error {
-    let lower = body.to_lowercase();
+pub fn classify_stream_error(raw_body: &str, detail: &str) -> Error {
+    let lower = raw_body.to_lowercase();
     let error = if names_any(&lower, OVERFLOW_PHRASES) {
         let (prompt_tokens, window) = overflow_counts(&lower);
         make_context_overflow_error(prompt_tokens, window, phrase(ErrorCode::ContextOverflow))
@@ -799,7 +801,17 @@ pub fn make_classify_stream_error(body: &str) -> Error {
         };
         Error::phrased(code)
     };
-    error.with_detail(body)
+    error.with_detail(detail)
+}
+
+/// Classifies an error envelope that arrives inside a 200 response stream.
+///
+/// Delegates to [`classify_stream_error`] with `body` as both the
+/// classification text and the diagnostic detail. `body` must already be
+/// bounded and control-escaped.
+#[must_use]
+pub fn make_classify_stream_error(body: &str) -> Error {
+    classify_stream_error(body, body)
 }
 
 /// Builds an HTTP failure: `phrase` with the status appended.

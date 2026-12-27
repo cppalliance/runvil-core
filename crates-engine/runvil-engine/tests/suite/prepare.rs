@@ -79,6 +79,7 @@ fn a_run_calls_its_tools_as_the_caller_supplied_catalog_describes_them() -> Test
     let fetch = Tool {
         id: "web/fetch",
         ops: Vec::new(),
+        changes_files: false,
         handler: Box::new(|_| Ok(ToolOutput::trusted(r#"{"title":"Ada"}"#))),
     };
     let scenario = over_catalog(Scenario::tool(fetch, []), &info)?;

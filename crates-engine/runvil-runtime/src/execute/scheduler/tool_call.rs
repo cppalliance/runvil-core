@@ -814,11 +814,13 @@ impl Scheduler {
             model,
             survives_stop: binding.survives_stop(),
         };
+        let changes_files = binding.changes_files();
         let resume = Continuation::ToolCall(ToolCallContinuation {
             binding,
             report,
             site,
             access: Arc::new(access),
+            changes_files,
         });
         self.issue(id, effect, resume);
         Ok(())

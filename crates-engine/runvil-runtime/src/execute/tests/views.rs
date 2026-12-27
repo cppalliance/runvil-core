@@ -80,7 +80,7 @@ fn a_bare_global_holding_a_var_table_renders_as_its_data_in_prose() {
         first = { name = var.files[1], all = var.files }
         ```
 
-        Files: {{ files }}; first {{ first.name }} of {{ first.all }}.
+        Files: {{files}}; first {{first.name}} of {{first.all}}.
 
         ```lua
         return prose
@@ -213,7 +213,7 @@ fn a_bare_global_holding_an_args_table_renders_as_its_data_in_prose() {
         first = { name = args.files[1], all = args.files, whole = args }
         ```
 
-        Files: {{ files }}; first {{ first.name }} of {{ first.all }}; whole {{ first.whole }}.
+        Files: {{files}}; first {{first.name}} of {{first.all}}; whole {{first.whole}}.
 
         ```lua
         return prose
@@ -248,7 +248,7 @@ fn an_item_table_passes_across_tool_calls_var_fanout_and_bare_globals_as_its_dat
             var.summary = called .. '|' .. sub[1].text .. ',' .. sub[2].text .. '|' .. item.value
             ```
 
-            Tags: {{ copied }}; item={{ item.value }}.
+            Tags: {{copied}}; item={{item.value}}.
 
             ```lua
             return var.summary .. '|' .. prose .. '|' .. var.copy.value

@@ -193,6 +193,12 @@ fn every_address_that_ends_a_text_or_stands_before_a_traceback_is_taken_out() {
             true,
             Some("error object is a table value"),
         ),
+        (
+            "table: 000002A685E68F60",
+            true,
+            (size_of::<usize>() == 8).then_some("error object is a table value"),
+        ),
+        ("order id: 1234567890123456", true, None),
         (msvc_table.as_str(), false, None),
         ("table: 0x55d0c0a1e2f0", true, None),
         ("table: C2D0", true, None),

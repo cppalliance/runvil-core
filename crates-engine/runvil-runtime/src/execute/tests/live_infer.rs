@@ -46,7 +46,7 @@ fn unread_preamble_prose_stays_inert_and_explicit_infer_requires_a_model() {
     // explicit `models.infer` of the prose requires a binding.
     let unread = PromptSource::new()
         .preamble("var.omit = ''")
-        .preamble_prose("{{ var.omit }}")
+        .preamble_prose("{{var.omit}}")
         .section("Result", "return 'ok'");
     let trace = Scenario::new(unread.build()).run();
     assert_eq!(

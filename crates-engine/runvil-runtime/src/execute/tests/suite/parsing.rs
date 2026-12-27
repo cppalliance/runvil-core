@@ -132,7 +132,7 @@ fn verify_prologue_prose_epilog(prompt: &Prompt) {
         transform.prologue().map(LuaProgram::source),
         Some("var.subject = args.text")
     );
-    assert_eq!(transform.prose(), "Write about {{ var.subject }}.");
+    assert_eq!(transform.prose(), "Write about {{var.subject}}.");
     assert_eq!(
         transform.epilog().map(LuaProgram::source),
         Some("return models.infer(prose)")

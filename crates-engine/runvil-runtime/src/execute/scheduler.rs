@@ -66,6 +66,41 @@ fn prompt_origin(prompt: &Prompt, label: &str, blocks: &[Block]) -> Origin {
     Origin::at(label, prompt.frontmatter().name(), first_chunk_line(blocks))
 }
 
+/// Whether `op` mutates files or directories.
+fn is_mutating(op: &VfsOp) -> bool {
+    matches!(
+        op,
+        VfsOp::Write { .. }
+            | VfsOp::Append { .. }
+            | VfsOp::StrReplace { .. }
+            | VfsOp::Delete { .. }
+            | VfsOp::Mkdir { .. }
+            | VfsOp::Remove { .. }
+            | VfsOp::Rename { .. }
+            | VfsOp::Copy { .. }
+    )
+}
+
+/// The path reported when a tool file request is refused before issue.
+fn op_path(op: &VfsOp) -> &str {
+    match op {
+        VfsOp::Write { path, .. }
+        | VfsOp::Append { path, .. }
+        | VfsOp::StrReplace { path, .. }
+        | VfsOp::Delete { path }
+        | VfsOp::Mkdir { path, .. }
+        | VfsOp::Remove { path, .. }
+        | VfsOp::Read { path, .. }
+        | VfsOp::ReadNumbered { path, .. }
+        | VfsOp::Exists { path }
+        | VfsOp::Stat { path }
+        | VfsOp::List { path }
+        | VfsOp::ReadRange { path, .. } => path,
+        VfsOp::Glob { pattern } => pattern,
+        VfsOp::Rename { from, .. } | VfsOp::Copy { from, .. } => from,
+    }
+}
+
 /// The run's phase, as the step loop reads it.
 enum Phase {
     /// No chain has started: the next step checks that the run can start,
@@ -102,6 +137,7 @@ fn parked_on(request: &Request) -> Option<Parked> {
         | Request::Send { .. }
         | Request::Arrivals
         | Request::Cancel { .. }
+        | Request::CancelTimer { .. }
         | Request::AdhocToolDone { .. } => None,
     }
 }
@@ -392,23 +428,41 @@ impl Scheduler {
     }
 
     /// Applies one file request of the open tool call `call`.
-    pub(crate) fn request_file(&mut self, call: EffectId, op: VfsOp) {
+    ///
+    /// # Errors
+    /// Returns [`VfsError::PermissionDenied`] when a tool whose descriptor
+    /// leaves `changes_files` false asks for a mutating file operation.
+    pub(crate) fn request_file(
+        &mut self,
+        call: EffectId,
+        op: VfsOp,
+    ) -> std::result::Result<(), VfsError> {
         if matches!(self.phase, Phase::Done) {
-            return;
+            return Ok(());
         }
         match self.effects.asking(call) {
-            Asking::Awaited(chain, access) => {
+            Asking::Awaited(chain, access, changes_files) => {
+                if !changes_files && is_mutating(&op) {
+                    return Err(VfsError::PermissionDenied {
+                        path: op_path(&op).to_owned(),
+                        reason: "tool does not declare changes_files".to_owned(),
+                    });
+                }
                 let effect = Effect::Vfs {
                     asker: VfsAsker::Tool { call },
                     access,
                     op,
                 };
                 self.issue(chain, effect, Continuation::ToolVfs);
+                Ok(())
             }
-            Asking::Orphaned => {}
-            Asking::NotACall => self.end(Err(error::make_internal_error(
-                "a file request named an effect that is no outstanding tool call of the run",
-            ))),
+            Asking::Orphaned => Ok(()),
+            Asking::NotACall => {
+                self.end(Err(error::make_internal_error(
+                    "a file request named an effect that is no outstanding tool call of the run",
+                )));
+                Ok(())
+            }
         }
     }
 
@@ -676,7 +730,7 @@ impl Scheduler {
                 let answer = self.prepare_timer(id, duration).map(Answer::Timer);
                 self.answer_inline(id, answer)
             }
-            Request::JoinAny { tasks } => self.dispatch_join_any(id, tasks),
+            Request::JoinAny { tasks, timer } => self.dispatch_join_any(id, tasks, timer),
             Request::Ready { task } => {
                 let answer = self.tasks.owned(id, &task).map(TaskEntry::is_ready);
                 self.answer_inline(id, answer.map(Answer::Ready))
@@ -703,6 +757,10 @@ impl Scheduler {
             }
             Request::Cancel { task } => {
                 let answer = self.cancel_task(id, &task);
+                self.answer_inline(id, answer.map(|()| Answer::Cancel))
+            }
+            Request::CancelTimer { task } => {
+                let answer = self.cancel_timer(id, &task);
                 self.answer_inline(id, answer.map(|()| Answer::Cancel))
             }
             Request::ToolCall { alias, args, model } => {

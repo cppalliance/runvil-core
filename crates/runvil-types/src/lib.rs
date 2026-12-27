@@ -112,10 +112,10 @@ mod timestamp;
 mod tool;
 
 pub use crate::error::{
-    Error, ErrorCode, ErrorFact, SourceSpan, classify_http_failure, coordinates, escape_controls,
-    make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
-    make_failure_error, make_invalid_id_error, make_invalid_parts_error, phrase, place,
-    prose_retry_seconds, with_fact,
+    Error, ErrorCode, ErrorFact, SourceSpan, classify_http_failure, classify_stream_error,
+    coordinates, escape_controls, make_classify_http_failure_error, make_classify_stream_error,
+    make_context_overflow_error, make_failure_error, make_invalid_id_error,
+    make_invalid_parts_error, phrase, place, prose_retry_seconds, with_fact,
 };
 pub use crate::future::BoxFuture;
 pub use crate::inference::broker::{InferenceBroker, OfflineBroker};

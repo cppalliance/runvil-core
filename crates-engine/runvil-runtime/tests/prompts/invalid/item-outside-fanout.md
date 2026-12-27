@@ -6,7 +6,7 @@ runvil: 0
 
 ## Main
 
-This uses {{ item }} without being inside a fanout arm.
+This uses {{item}} without being inside a fanout arm.
 
 ```lua
 return prose

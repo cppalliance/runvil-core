@@ -35,9 +35,10 @@ const MAX_BRAVE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Field character caps applied to cleaned Brave result text.
 const MAX_TITLE_CHARS: usize = 512;
-const MAX_DESCRIPTION_CHARS: usize = 2048;
+const MAX_DESCRIPTION_CHARS: usize = 512;
 const MAX_SNIPPETS: usize = 3;
-const MAX_SNIPPET_CHARS: usize = 600;
+const MAX_SNIPPET_CHARS: usize = 480;
+const MIN_OVERLAP_CHARS: usize = 30;
 const MAX_AGE_CHARS: usize = 64;
 const MAX_URL_CHARS: usize = 2048;
 
@@ -92,6 +93,7 @@ const NAMED_ENTITIES: [(&str, char); 13] = [
 pub(super) struct ValidatedBraveQuery {
     query: String,
     count: u32,
+    max_snippets: Option<u32>,
     freshness: Option<SearchFreshness>,
     safesearch: Option<SafeSearch>,
     country: Option<String>,
@@ -142,6 +144,7 @@ pub(super) fn validate_brave_request(
             .count
             .unwrap_or(DEFAULT_RESULT_COUNT)
             .clamp(1, BRAVE_MAX_COUNT),
+        max_snippets: request.max_snippets,
         freshness: request.freshness,
         safesearch: request.safesearch,
         country,
@@ -222,7 +225,9 @@ pub(super) async fn execute_brave_search(
         if let Some(lang) = &prepared.search_lang {
             query.append_pair("search_lang", lang);
         }
-        query.append_pair("extra_snippets", "true");
+        if prepared.max_snippets != Some(0) {
+            query.append_pair("extra_snippets", "true");
+        }
     }
 
     let mut token = HeaderValue::from_str(api_key).map_err(|_| {
@@ -415,7 +420,7 @@ fn clean_and_filter_results(
     let limit = usize::try_from(prepared.count).unwrap_or(usize::MAX);
     let mut seen_urls: HashSet<String> = HashSet::new();
     let mut per_host: HashMap<String, usize> = HashMap::new();
-    let results = raw_hits
+    let mut results: Vec<SearchResult> = raw_hits
         .into_iter()
         .filter_map(clean_hit)
         .filter(|(_, host, _)| domain_matches(host, prepared))
@@ -429,6 +434,7 @@ fn clean_and_filter_results(
         .map(|(hit, _, _)| hit)
         .take(limit)
         .collect();
+    post_process_results(&mut results, prepared.max_snippets);
     SearchResults {
         query: prepared.query.clone(),
         results,
@@ -457,7 +463,8 @@ fn clean_hit(raw: RawHit) -> Option<(SearchResult, String, String)> {
     }
 
     let title = clean_opt(raw.title, MAX_TITLE_CHARS);
-    let description = clean_opt(raw.description, MAX_DESCRIPTION_CHARS);
+    let description =
+        clean_snippet_text(&raw.description.unwrap_or_default(), MAX_DESCRIPTION_CHARS);
     let age = non_empty(clean_opt(raw.age, MAX_AGE_CHARS));
     let profile_site = non_empty(clean_opt(raw.site_name, usize::MAX));
     let host_group = host
@@ -465,12 +472,12 @@ fn clean_hit(raw: RawHit) -> Option<(SearchResult, String, String)> {
         .filter(|rest| !rest.is_empty())
         .unwrap_or(&host)
         .to_owned();
-    let site_name = profile_site.or_else(|| Some(host_group.clone()));
+    let site_name = profile_site.filter(|name| !is_redundant_site_name(name, &host_group, &title));
     let extra_snippets = raw
         .extra_snippets
         .iter()
         .take(MAX_SNIPPETS)
-        .map(|snippet| clean_text(snippet, MAX_SNIPPET_CHARS))
+        .map(|snippet| clean_snippet_text(snippet, MAX_SNIPPET_CHARS))
         .filter(|snippet| !snippet.is_empty())
         .collect();
 
@@ -486,6 +493,122 @@ fn clean_hit(raw: RawHit) -> Option<(SearchResult, String, String)> {
         host,
         host_group,
     ))
+}
+
+pub(super) fn is_redundant_site_name(name: &str, host_group: &str, title: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if lower == host_group {
+        return true;
+    }
+    if host_group
+        .split('.')
+        .next()
+        .is_some_and(|label| !label.is_empty() && lower == label)
+    {
+        return true;
+    }
+    [" - ", " | ", " : "].iter().any(|sep| {
+        title
+            .rsplit_once(sep)
+            .is_some_and(|(_, suffix)| suffix.trim().to_lowercase() == lower)
+    })
+}
+
+/// Applies intra-hit snippet deduplication, rank-tiered snippet slicing (or
+/// `max_snippets_override`), and description-vs-snippet deduplication.
+fn post_process_results(results: &mut [SearchResult], max_snippets_override: Option<u32>) {
+    for (idx, hit) in results.iter_mut().enumerate() {
+        let cap = match max_snippets_override {
+            Some(k) => usize::try_from(k).unwrap_or(usize::MAX).min(MAX_SNIPPETS),
+            None => match idx + 1 {
+                1..=3 => 2,
+                4..=6 => 1,
+                _ => 0,
+            },
+        };
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for snippet in std::mem::take(&mut hit.extra_snippets) {
+            let cand_norm = normalize_probe(&snippet);
+            if cand_norm.is_empty() {
+                continue;
+            }
+            let cand_len = cand_norm.chars().count();
+            if kept.iter().any(|(_, existing)| {
+                existing.chars().count() >= cand_len && is_covered_by(&cand_norm, existing)
+            }) {
+                continue;
+            }
+            let mut replaced = None;
+            let mut pos = 0;
+            while pos < kept.len() {
+                let existing_len = kept[pos].1.chars().count();
+                if cand_len > existing_len && is_covered_by(&kept[pos].1, &cand_norm) {
+                    if replaced.is_none() {
+                        kept[pos] = (snippet.clone(), cand_norm.clone());
+                        replaced = Some(pos);
+                        pos += 1;
+                    } else {
+                        kept.remove(pos);
+                    }
+                } else {
+                    pos += 1;
+                }
+            }
+            if replaced.is_none() {
+                kept.push((snippet, cand_norm));
+            }
+        }
+        // Slice to the rank cap before clearing description so a hit with no
+        // surviving snippets always keeps its description.
+        kept.truncate(cap);
+        if !kept.is_empty() {
+            let desc_norm = normalize_probe(&hit.description);
+            let desc_len = desc_norm.chars().count();
+            if !desc_norm.is_empty() {
+                if kept.iter().any(|(_, snip_norm)| {
+                    snip_norm.chars().count() >= desc_len && is_covered_by(&desc_norm, snip_norm)
+                }) {
+                    hit.description.clear();
+                } else {
+                    kept.retain(|(_, snip_norm)| {
+                        !(desc_len > snip_norm.chars().count()
+                            && is_covered_by(snip_norm, &desc_norm))
+                    });
+                }
+            }
+        }
+        hit.extra_snippets = kept.into_iter().map(|(snippet, _)| snippet).collect();
+    }
+}
+
+fn normalize_probe(text: &str) -> String {
+    let collapsed = text
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    collapsed
+        .trim_end_matches(['.', '\u{2026}', ' '])
+        .to_owned()
+}
+
+fn is_covered_by(shorter_norm: &str, longer_norm: &str) -> bool {
+    if shorter_norm == longer_norm {
+        return true;
+    }
+    let shorter_len = shorter_norm.chars().count();
+    if shorter_len < MIN_OVERLAP_CHARS {
+        return false;
+    }
+    if longer_norm.contains(shorter_norm) {
+        return true;
+    }
+    let prefix_len = shorter_len.saturating_mul(80) / 100;
+    let prefix_end = shorter_norm
+        .char_indices()
+        .nth(prefix_len)
+        .map_or(shorter_norm.len(), |(idx, _)| idx);
+    longer_norm.contains(&shorter_norm[..prefix_end])
 }
 
 fn domain_matches(host: &str, prepared: &ValidatedBraveQuery) -> bool {
@@ -569,7 +692,111 @@ fn clean_text(raw: &str, limit: usize) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    decode_entities(&collapsed).chars().take(limit).collect()
+    truncate_clean(&decode_entities(&collapsed), limit)
+}
+
+fn clean_snippet_text(raw: &str, limit: usize) -> String {
+    let decoded = decode_entities(&strip_markup(raw));
+    let stripped = strip_numeric_footnotes(&decoded);
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_clean(&collapsed, limit)
+}
+
+/// Removes inline numeric citation brackets `[N]` (1..=4 ASCII digits) while
+/// leaving non-numeric brackets such as `[PDF]` or `[sic]` intact.
+fn strip_numeric_footnotes(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() && j - (i + 1) < 4 {
+                j += 1;
+            }
+            let digits = j - (i + 1);
+            if (1..=4).contains(&digits) && j < bytes.len() && bytes[j] == b']' {
+                i = j + 1;
+                continue;
+            }
+        }
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Truncates `text` to at most `limit` characters, reserving 3 chars for
+/// `"..."` and preferring a sentence terminator (>= 65% of budget) or ASCII
+/// whitespace (>= 70% of budget) over a mid-word cut.
+pub(super) fn truncate_clean(text: &str, limit: usize) -> String {
+    if limit == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    if limit <= 3 {
+        return ".".repeat(limit);
+    }
+    let budget = limit - 3;
+    let head: String = text.chars().take(budget).collect();
+    let tail = &text[head.len()..];
+    let sentence_floor = budget.saturating_mul(65) / 100;
+    let word_floor = budget.saturating_mul(70) / 100;
+
+    let trailing_sentence =
+        (head.ends_with(['.', '!', '?']) && tail.starts_with(' ') && budget >= sentence_floor)
+            .then_some(head.len());
+    let sentence_cut = head
+        .char_indices()
+        .enumerate()
+        .filter_map(|(char_idx, (byte_idx, ch))| {
+            let end_bytes = byte_idx + ch.len_utf8();
+            if matches!(ch, '.' | '!' | '?')
+                && head[end_bytes..].starts_with(' ')
+                && char_idx + 1 >= sentence_floor
+            {
+                Some(end_bytes)
+            } else {
+                None
+            }
+        })
+        .last();
+
+    let cut = trailing_sentence
+        .or(sentence_cut)
+        .or_else(|| {
+            if tail
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_whitespace())
+                && budget >= word_floor
+            {
+                return Some(head.len());
+            }
+            head.char_indices()
+                .enumerate()
+                .filter_map(|(char_idx, (byte_idx, ch))| {
+                    (ch.is_ascii_whitespace() && char_idx >= word_floor).then_some(byte_idx)
+                })
+                .last()
+        })
+        .unwrap_or(head.len());
+
+    let mut out = head[..cut]
+        .trim_end_matches(|ch: char| {
+            ch.is_ascii_whitespace() || matches!(ch, ',' | ';' | ':' | '-')
+        })
+        .to_owned();
+    if out.is_empty() {
+        out = head;
+    }
+    out.push_str("...");
+    out
 }
 
 fn strip_markup(raw: &str) -> String {

@@ -309,39 +309,50 @@ pub(crate) fn missing_list_item(item: i64) -> String {
 }
 
 /// The shape a table's sorted `keys` give it, checking the rules in order.
-fn shape(keys: &[Value], marked: bool) -> Shape {
-    let is_item = |key: &Value| matches!(key, Value::Integer(_));
-    let items = keys.iter().filter(|key| is_item(key)).count();
+fn shape(keys: &TableKeys, marked: bool) -> mlua::Result<Shape> {
+    let mut items = 0usize;
+    let mut first_non_item = None;
+    let mut first_non_object_key = None;
+    for index in 1..=keys.len {
+        let key: Value = keys.list.raw_get(index)?;
+        if matches!(key, Value::Integer(_)) {
+            items += 1;
+        } else {
+            if first_non_item.is_none() {
+                first_non_item = Some(key.type_name());
+            }
+            if !matches!(key, Value::String(_)) && first_non_object_key.is_none() {
+                first_non_object_key = Some(key.type_name());
+            }
+        }
+    }
     if marked {
-        if let Some(key) = keys.iter().find(|key| !is_item(key)) {
-            return Shape::Broken(Rule::MarkedKey(key.type_name()));
+        if let Some(kind) = first_non_item {
+            return Ok(Shape::Broken(Rule::MarkedKey(kind)));
         }
     } else {
-        if let Some(key) = keys
-            .iter()
-            .find(|key| !matches!(key, Value::Integer(_) | Value::String(_)))
-        {
-            return Shape::Broken(Rule::KeyType(key.type_name()));
+        if let Some(kind) = first_non_object_key {
+            return Ok(Shape::Broken(Rule::KeyType(kind)));
         }
         if items == 0 {
-            return Shape::Object;
+            return Ok(Shape::Object);
         }
-        if items < keys.len() {
-            return Shape::Broken(Rule::Mixed);
+        if items < keys.len {
+            return Ok(Shape::Broken(Rule::Mixed));
         }
     }
-    match missing_item(keys, items) {
+    Ok(match missing_item(keys, items)? {
         Some(item) => Shape::Broken(Rule::Missing(item)),
         None => Shape::List,
-    }
+    })
 }
 
 /// The first of 1 to `count` absent from the integer `keys`, which are in
 /// ascending order.
-fn missing_item(keys: &[Value], count: usize) -> Option<i64> {
+fn missing_item(keys: &TableKeys, count: usize) -> mlua::Result<Option<i64>> {
     let mut expected: i64 = 1;
-    for key in keys {
-        let Value::Integer(key) = key else {
+    for index in 1..=keys.len {
+        let Value::Integer(key) = keys.list.raw_get::<Value>(index)? else {
             continue;
         };
         match key.cmp(&expected) {
@@ -351,13 +362,22 @@ fn missing_item(keys: &[Value], count: usize) -> Option<i64> {
         }
     }
     let count = i64::try_from(count).unwrap_or(i64::MAX);
-    (expected <= count).then_some(expected)
+    Ok((expected <= count).then_some(expected))
+}
+
+/// A table's sorted keys held in a Lua list so Rust holds one reference
+/// rather than one per key.
+struct TableKeys {
+    list: Table,
+    len: usize,
+    held: usize,
 }
 
 /// A table's keys in visiting order, and how many of them hold a Lua
 /// reference. Gives `None` as soon as more than `room` keys hold references.
-fn entries(table: &Table, room: usize) -> mlua::Result<Option<(Vec<Value>, usize)>> {
-    let mut found = Vec::new();
+fn entries(lua: &Lua, table: &Table, room: usize) -> mlua::Result<Option<TableKeys>> {
+    let list = lua.create_table()?;
+    let mut places = Vec::new();
     let mut held = 0;
     for pair in table.pairs::<Value, Value>() {
         let (key, _) = pair?;
@@ -375,13 +395,15 @@ fn entries(table: &Table, room: usize) -> mlua::Result<Option<(Vec<Value>, usize
                 return Ok(None);
             }
         }
-        found.push((order::position(&key), key));
+        places.push(order::position(&key));
+        list.raw_set(places.len(), key)?;
     }
-    found.sort_by(|left, right| order::compare_places(&left.0, &right.0));
-    Ok(Some((
-        found.into_iter().map(|(_, key)| key).collect(),
+    order::sort_list(&list, 0, &places, order::compare_places)?;
+    Ok(Some(TableKeys {
+        list,
+        len: places.len(),
         held,
-    )))
+    }))
 }
 
 /// `json.encode(value [, options])`: `value` as one line of compact JSON.
@@ -459,11 +481,12 @@ fn debug_option(lua: &Lua, options: &Value, function: &str) -> mlua::Result<bool
             )));
         }
     };
-    let Some((keys, _)) = entries(&table, HELD_KEY_LIMIT)? else {
+    let Some(keys) = entries(lua, &table, HELD_KEY_LIMIT)? else {
         return Err(too_large_for(function, None));
     };
     let mut debug = false;
-    for key in keys {
+    for index in 1..=keys.len {
+        let key: Value = keys.list.raw_get(index)?;
         if !matches!(&key, Value::String(name) if name == "debug") {
             return Err(author_refusal(format!(
                 "{function}: unknown option {}",
@@ -633,23 +656,24 @@ impl<'a> Encoder<'a> {
         if level > DEPTH_LIMIT {
             return self.fail(&too_deep(), "[too deep]".to_owned());
         }
-        let (keys, held) = self.keys_of(&data)?;
-        let shape = shape(&keys, self.is_marked(&data));
+        let keys = self.keys_of(&data)?;
+        let shape = shape(&keys, self.is_marked(&data))?;
         self.tables.push(pointer);
-        self.held += held;
+        self.held += keys.held;
         let encoded = match shape {
-            Shape::List => self.list(&data, keys, level).map(Json::Array),
-            Shape::Object => self.object(&data, keys, level),
-            Shape::Broken(_) if self.debug => self.fallback(&data, keys, level),
+            Shape::List => self.list(&data, &keys, level).map(Json::Array),
+            Shape::Object => self.object(&data, &keys, level),
+            Shape::Broken(_) if self.debug => self.fallback(&data, &keys, level),
             Shape::Broken(rule) => Err(self.error(&rule.text())),
         };
-        self.held -= held;
+        self.held -= keys.held;
         self.tables.pop();
         encoded
     }
 
-    fn keys_of(&self, data: &Table) -> mlua::Result<(Vec<Value>, usize)> {
-        entries(data, HELD_KEY_LIMIT.saturating_sub(self.held))?.ok_or_else(|| self.too_large())
+    fn keys_of(&self, data: &Table) -> mlua::Result<TableKeys> {
+        entries(self.lua, data, HELD_KEY_LIMIT.saturating_sub(self.held))?
+            .ok_or_else(|| self.too_large())
     }
 
     fn is_marked(&self, table: &Table) -> bool {
@@ -658,9 +682,10 @@ impl<'a> Encoder<'a> {
             .is_some_and(|metatable| metatable == self.marker)
     }
 
-    fn list(&mut self, data: &Table, keys: Vec<Value>, level: usize) -> mlua::Result<Vec<Json>> {
-        let mut items = Vec::with_capacity(keys.len());
-        for key in keys {
+    fn list(&mut self, data: &Table, keys: &TableKeys, level: usize) -> mlua::Result<Vec<Json>> {
+        let mut items = Vec::with_capacity(keys.len);
+        for index in 1..=keys.len {
+            let key: Value = keys.list.raw_get(index)?;
             let value: Value = data.raw_get(&key)?;
             self.path.push(key);
             let item = self.value(&value, level + 1);
@@ -672,18 +697,20 @@ impl<'a> Encoder<'a> {
 
     /// Encodes an object whose keys are all strings, checking every key's
     /// text before reading or encoding any value.
-    fn object(&mut self, data: &Table, keys: Vec<Value>, level: usize) -> mlua::Result<Json> {
-        for key in &keys {
-            if let Value::String(name) = key {
+    fn object(&mut self, data: &Table, keys: &TableKeys, level: usize) -> mlua::Result<Json> {
+        for index in 1..=keys.len {
+            let key: Value = keys.list.raw_get(index)?;
+            if let Value::String(ref name) = key {
                 self.charge_bytes(name.as_bytes().len())?;
                 if !self.debug && name.to_str().is_err() {
-                    self.path.push(key.clone());
+                    self.path.push(key);
                     return Err(self.error(NOT_UTF8));
                 }
             }
         }
-        let mut object = Map::with_capacity(keys.len());
-        for key in keys {
+        let mut object = Map::with_capacity(keys.len);
+        for index in 1..=keys.len {
+            let key: Value = keys.list.raw_get(index)?;
             let Value::String(ref name) = key else {
                 continue;
             };
@@ -700,9 +727,10 @@ impl<'a> Encoder<'a> {
         Ok(Json::Object(object))
     }
 
-    fn fallback(&mut self, data: &Table, keys: Vec<Value>, level: usize) -> mlua::Result<Json> {
-        let mut object = Map::with_capacity(keys.len());
-        for key in keys {
+    fn fallback(&mut self, data: &Table, keys: &TableKeys, level: usize) -> mlua::Result<Json> {
+        let mut object = Map::with_capacity(keys.len);
+        for index in 1..=keys.len {
+            let key: Value = keys.list.raw_get(index)?;
             let name = match &key {
                 Value::Boolean(flag) => flag.to_string(),
                 Value::Integer(integer) => integer.to_string(),
@@ -726,21 +754,28 @@ impl<'a> Encoder<'a> {
             Unsealed::Data(data) => data,
             Unsealed::Unreadable(label) => return Err(self.error(&unreadable(&label))),
         };
-        let (keys, _) = self.keys_of(&data)?;
+        let keys = self.keys_of(&data)?;
         let marked = self.is_marked(&data);
-        let has_items = keys.iter().any(|key| matches!(key, Value::Integer(_)));
-        if let (false, false, Some(key)) = (marked, has_items, keys.first()) {
+        let mut has_items = false;
+        for index in 1..=keys.len {
+            if matches!(keys.list.raw_get::<Value>(index)?, Value::Integer(_)) {
+                has_items = true;
+                break;
+            }
+        }
+        if !marked && !has_items && keys.len > 0 {
+            let key: Value = keys.list.raw_get(1)?;
             return Err(author_refusal(format!(
                 "{} expects a list, got a table with a {} key",
                 self.prefix,
                 key.type_name()
             )));
         }
-        if let Shape::Broken(rule) = shape(&keys, marked) {
+        if let Shape::Broken(rule) = shape(&keys, marked)? {
             return Err(self.error(&rule.text()));
         }
         self.tables.push(data.to_pointer());
-        let items = self.list(&data, keys, 0);
+        let items = self.list(&data, &keys, 0);
         self.tables.pop();
         items
     }

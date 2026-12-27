@@ -6,7 +6,7 @@ runvil: 0
 
 ## Only
 
-Previous reply was {{ reply }}.
+Previous reply was {{reply}}.
 
 ```lua
 return prose

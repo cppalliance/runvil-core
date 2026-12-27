@@ -169,8 +169,17 @@ impl Run {
 
     /// Reports one file request of an open tool call: the tool behind the
     /// `ToolCall` effect `call` asks for `op`.
-    pub fn request_file(&mut self, call: EffectId, op: VfsOp) {
-        self.scheduler.request_file(call, op);
+    ///
+    /// # Errors
+    /// Returns [`VfsError::PermissionDenied`] when a tool whose
+    /// descriptor leaves `changes_files` false requests a mutating file
+    /// operation, issuing no `Vfs` effect.
+    pub fn request_file(
+        &mut self,
+        call: EffectId,
+        op: VfsOp,
+    ) -> std::result::Result<(), runvil_vfs::VfsError> {
+        self.scheduler.request_file(call, op)
     }
 
     /// Whether the run's result is decided: it has reported its end

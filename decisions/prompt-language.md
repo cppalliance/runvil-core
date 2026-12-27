@@ -104,7 +104,7 @@ A break needs a blank line above it, or Markdown reads the line above as a headi
 
 ### The Engine renders the placeholders in `prose` at the block's first read
 
-Each Lua block has its own `prose`. The Engine substitutes the `{{ }}` placeholders when the block first reads the global, and it stores the result for later reads. The Engine discards prose that a block leaves unread, bad placeholders included. An assignment to `prose` raises an error.
+Each Lua block has its own `prose`. The Engine checks placeholder syntax when the prompt is parsed (rejecting unclosed `{{`, whitespace inside delimiters, empty segments, bare `{{var}}` or `{{sys}}`, and `{{prose}}`). It resolves the `{{...}}` placeholders when the block first reads the global, and it stores the result for later reads. The Engine discards prose that a block leaves unread, so runtime errors such as missing keys never fire there. An assignment to `prose` raises an error.
 
 The Engine sends prose to a model when a Lua block passes it to a call such as `models.infer(prose)` ([Model calls and conversations](models-and-conversations.md)).
 
@@ -262,9 +262,9 @@ Apart from writes, a view behaves like the table it stands for. `#`, `pairs`, `n
 
 ### A placeholder names data in `args`, `item`, `var`, `sys`, or a Lua global
 
-A placeholder is a path between double braces, such as `{{ var.greeting }}`. The first segment selects the source: `args` for the arguments, `item` for the member a task or a fanout arm runs for, `var`, or `sys`. Any other first segment reads the Lua global of that name. The segments after the first are keys, as in `{{ args.query }}` and `{{ item.name }}`. A string renders as written, a number as text, and a table as compact JSON, so `{{ args }}` renders the whole object and `{{ item }}` renders the whole item.
+A placeholder is a path between double braces with no whitespace inside, such as `{{var.greeting}}`. The first segment selects the source: `args` for the arguments, `item` for the member a task or a fanout arm runs for, `var`, or `sys`. Any other first segment reads the Lua global of that name. The segments after the first are keys, as in `{{args.query}}` and `{{item.name}}`. A string renders as written, a number as text, and a table as compact JSON, so `{{args}}` renders the whole object and `{{item}}` renders the whole item.
 
-A missing key, a null value, or a path that ends at a function raises an error at the read of `prose`, and an uncaught one ends the run with the code `substitution`. The error distinguishes a missing key from a path that resolves to JSON null so the author knows whether the key exists. Arrays and objects keep the nulls inside them, and bare `{{ item }}` renders a null item as `null`.
+A missing key, a null value, or a path that ends at a function raises an error at the read of `prose`, and an uncaught one ends the run with the code `substitution`. The error distinguishes a missing key from a path that resolves to JSON null so the author knows whether the key exists. Arrays and objects keep the nulls inside them, and bare `{{item}}` renders a null item as `null`.
 
 The owner's rule: "No function calls in {{ }}." Substitution is data only: a placeholder that called a function would let prose invoke tools.
 
@@ -317,7 +317,7 @@ An error string that is one of those two texts changes with it, as in `error('us
 A `__name` that is empty, or that holds a `: ` or a line break, keeps its text, and `(address)` takes the place of the address.
 An error string that ends the same way changes too: on Linux and macOS, `error('size: 0x1f', 0)` reads `error object is a size value`, and `error('bad byte: 0x1f')` ends in `bad byte: (address)`.
 A hex number with more digits than a memory address has, 16 on a 64-bit machine, is no address and stays.
-Windows prints an address as uppercase hex digits at the full width with no `0x` in front, so there those two strings stay, and `error('size: 000000000000001F', 0)` reads `error object is a size value`.
+Windows prints an address as uppercase hex digits at the full width with no `0x` in front, so on 64-bit Windows only a 16-digit uppercase hex text starting with `00` counts as an address: there `error('size: 0x1f', 0)`, `error('bad byte: 0x1f')`, and `error('order id: 1234567890123456', 0)` stay, while `error('size: 000000000000001F', 0)` reads `error object is a size value`.
 The Engine cannot tell such a string from a raised value, and it changes both so that no address stays in a failure.
 Every other value prints as in stock Lua.
 Two tables therefore print the same text, and code that must tell them apart compares them with `==`.

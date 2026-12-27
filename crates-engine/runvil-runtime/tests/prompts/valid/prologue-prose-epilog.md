@@ -13,7 +13,7 @@ Transform one model response.
 var.subject = args.text
 ```
 
-Write about {{ var.subject }}.
+Write about {{var.subject}}.
 
 ```lua
 return models.infer(prose)

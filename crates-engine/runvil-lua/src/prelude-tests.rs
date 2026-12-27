@@ -456,3 +456,18 @@ fn a_rust_panic_during_install_preludes_returns_an_internal_error() {
         err.message
     );
 }
+
+#[test]
+fn a_prelude_global_colliding_with_an_unreserved_engine_global_is_refused() {
+    let vm = section_vm();
+    assert_eq!(crate::reserved_name("engine_extra"), None);
+    vm.lua()
+        .globals()
+        .raw_set("engine_extra", 1)
+        .expect("raw-setting the global succeeds");
+    let message = install_failure(&vm, &[prelude("kit", "engine_extra = 2")]);
+    assert!(
+        message.contains("which is already an Engine global"),
+        "unexpected message: {message}"
+    );
+}

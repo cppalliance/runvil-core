@@ -24,6 +24,7 @@ fn files_tool() -> FnTool {
         ))
     })
     .description("reads, writes, or lists the run's files")
+    .changes_files()
 }
 
 fn asked_op(args: &Value) -> VfsOp {
@@ -124,7 +125,10 @@ fn drive_files(mut run: Run, mut perform: impl FnMut(Asked<'_>) -> Performed) ->
         );
         for IssuedEffect { id, effect, .. } in effects {
             match &effect {
-                Effect::ToolCall { args, .. } => run.request_file(id, asked_op(args)),
+                Effect::ToolCall { args, .. } => {
+                    run.request_file(id, asked_op(args))
+                        .expect("fixture tool declares changes_files");
+                }
                 Effect::Vfs {
                     asker: VfsAsker::Tool { call },
                     access,
@@ -484,7 +488,10 @@ fn a_canceled_tasks_tool_call_is_joined_and_its_access_refuses_every_later_opera
         }
         for IssuedEffect { id, effect, .. } in effects {
             match &effect {
-                Effect::ToolCall { args, .. } => run.request_file(id, asked_op(args)),
+                Effect::ToolCall { args, .. } => {
+                    run.request_file(id, asked_op(args))
+                        .expect("fixture tool declares changes_files");
+                }
                 Effect::Vfs {
                     asker: VfsAsker::Tool { call },
                     access,

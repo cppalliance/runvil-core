@@ -188,7 +188,8 @@ impl fmt::Display for RunId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunMeta {
     /// The seed the Harness drew and passed to the Engine. A replay passes
-    /// it back through `RunSetup::seed`, and the run's id derives from it.
+    /// it back through `RunSetup::seed`, and the Engine derives the run's
+    /// guard nonce from it.
     pub seed: RunSeed,
     /// When the run started, as the timer of its setup read it. The Engine
     /// receives the same value as `started_at`, so the record and the

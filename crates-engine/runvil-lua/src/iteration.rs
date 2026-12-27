@@ -117,22 +117,30 @@ pub(crate) fn install_deterministic_iteration(lua: &Lua) -> Result<()> {
                 if value.is_nil() {
                     continue;
                 }
-                let place = match WalkPlace::of(&key) {
-                    Ok(place) => place,
+                let later = match match &after {
+                    Ok(Some(after)) => after
+                        .compare_value(&key)
+                        .map(|order| order == Ordering::Less),
+                    Ok(None) => order::check_walk_key(&key).map(|()| true),
+                    Err(_) => order::check_walk_key(&key).map(|()| false),
+                } {
+                    Ok(later) => later,
                     Err(type_name) => {
                         unplaced.refuse(&key, type_name);
                         continue;
                     }
                 };
-                let later = match &after {
-                    Ok(Some(after)) => place.compare(after) == Ordering::Greater,
-                    Ok(None) => true,
-                    Err(_) => false,
+                if !later {
+                    continue;
+                }
+                let earlier = match &least {
+                    Some((least, ..)) => match least.compare_value(&key) {
+                        Ok(order) => order == Ordering::Greater,
+                        Err(_) => continue,
+                    },
+                    None => true,
                 };
-                let earlier = least
-                    .as_ref()
-                    .is_none_or(|(least, ..)| place.compare(least) == Ordering::Less);
-                if later && earlier {
+                if earlier && let Ok(place) = WalkPlace::of(&key) {
                     least = Some((place, key, value));
                 }
             }
@@ -210,13 +218,7 @@ fn pairs(lua: &Lua, make_iterator: &Function, value: Value) -> mlua::Result<Mult
     // the refusal looks at the table as it was when the walk began.
     let data = view_data(lua, &table)?;
     let listed = order::listed(&data)?;
-    let order = lua.create_table_with_capacity(listed, 0)?;
-    for index in 1..=listed {
-        let key = i64::try_from(index).map(Value::Integer).map_err(|_| {
-            mlua::Error::runtime("table index exceeds the integer range".to_owned())
-        })?;
-        order.raw_set(index, key)?;
-    }
+    let order = lua.create_table()?;
     let mut places = Vec::new();
     let mut unplaced = FirstRefusal::default();
     for pair in data.pairs::<Value, Value>() {
@@ -229,7 +231,7 @@ fn pairs(lua: &Lua, make_iterator: &Function, value: Value) -> mlua::Result<Mult
         match WalkPlace::of(&key) {
             Ok(place) => {
                 places.push(place);
-                order.raw_set(listed + places.len(), key)?;
+                order.raw_set(places.len(), key)?;
             }
             Err(type_name) => unplaced.refuse(&key, type_name),
         }
@@ -237,9 +239,9 @@ fn pairs(lua: &Lua, make_iterator: &Function, value: Value) -> mlua::Result<Mult
     unplaced
         .into_result()
         .map_err(|type_name| refused("pairs", type_name))?;
-    order::sort_list(&order, listed, &places, WalkPlace::compare)?;
-    let count = listed + places.len();
-    let iterator = make_iterator.call::<Function>((data, order, count))?;
+    order::sort_list(&order, 0, &places, WalkPlace::compare)?;
+    let count = places.len();
+    let iterator = make_iterator.call::<Function>((data, order, listed, count))?;
     let mut iterator_value = MultiValue::new();
     iterator_value.push_back(Value::Function(iterator));
     iterator_value.push_back(Value::Table(table));

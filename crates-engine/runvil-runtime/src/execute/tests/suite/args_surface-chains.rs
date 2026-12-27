@@ -133,7 +133,7 @@ fn a_placeholder_in_a_chain_reads_the_args_that_chain_reads() {
         .prose(
             "Told",
             "
-            Asked for {{ args.query }}.
+            Asked for {{args.query}}.
 
             ```lua
             return prose

@@ -611,11 +611,15 @@ impl Offering {
             )));
         }
         match target {
-            Value::Table(table) => array(lua, verb, &table)?
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| self.target(lua, verb, entry, Some(index + 1)))
-                .collect(),
+            Value::Table(table) => {
+                let (entries, len) = array(lua, verb, &table)?;
+                let mut targets = Vec::with_capacity(len);
+                for index in 1..=len {
+                    let entry: Value = entries.raw_get(index)?;
+                    targets.push(self.target(lua, verb, &entry, Some(index))?);
+                }
+                Ok(targets)
+            }
             single => Ok(vec![self.target(lua, verb, &single, None)?]),
         }
     }
@@ -714,8 +718,9 @@ impl Offering {
     }
 }
 
-/// The entries of the array `table`.
-fn array(lua: &Lua, verb: &str, table: &Table) -> mlua::Result<Vec<Value>> {
+/// The entries of the array `table`, held in a Lua list so Rust holds one
+/// reference rather than one per entry.
+fn array(lua: &Lua, verb: &str, table: &Table) -> mlua::Result<(Table, usize)> {
     let data = view_data(lua, table)?;
     let has_len = data == *table
         && match table.metatable() {
@@ -743,7 +748,8 @@ fn array(lua: &Lua, verb: &str, table: &Table) -> mlua::Result<Vec<Value>> {
             "{verb} takes an array of at most {HELD_KEY_LIMIT} entries, got {len}"
         )));
     }
-    let mut entries = Vec::with_capacity(count);
+    let entries = lua.create_table()?;
+    let mut end = 0usize;
     for (index, key) in (1..=count).zip(1_i64..) {
         let mut entry = table.raw_get::<Value>(key)?;
         if entry.is_nil() {
@@ -752,10 +758,12 @@ fn array(lua: &Lua, verb: &str, table: &Table) -> mlua::Result<Vec<Value>> {
         match entry {
             Value::Nil => break,
             Value::Table(_) => return Err(make_wrong_type_error(verb, &entry, Some(index))),
-            _ => entries.push(entry),
+            _ => {
+                end = index;
+                entries.raw_set(index, entry)?;
+            }
         }
     }
-    let end = entries.len();
     let mut outside = FirstRefusal::default();
     for pair in table.pairs::<Value, Value>() {
         let (key, _) = pair?;
@@ -778,7 +786,7 @@ fn array(lua: &Lua, verb: &str, table: &Table) -> mlua::Result<Vec<Value>> {
     if end < count {
         return Err(make_wrong_type_error(verb, &Value::Nil, Some(end + 1)));
     }
-    Ok(entries)
+    Ok((entries, end))
 }
 
 /// The refusal of `entry`, at `index` of an array or alone, as a value

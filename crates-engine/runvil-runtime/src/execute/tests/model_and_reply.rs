@@ -232,7 +232,7 @@ fn a_required_helper_survives_prologue_model_and_epilog() {
             var.question = decorate(args.text)
             ```
 
-            Ask using {{ var.question }}.
+            Ask using {{var.question}}.
 
             ```lua
             return decorate(models.infer(prose))

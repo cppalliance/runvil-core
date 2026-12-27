@@ -18,13 +18,19 @@
 -- have an `__index` metamethod, which a walk does not call.
 local rawget = rawget
 
--- The iterator of one walk over `data`: the keys in `order`, 1 to
--- `count`, each with its value. A key whose value is nil by the time the
--- walk reaches it is left out. `order` is a list the Engine made and has
--- no metatable.
-return function(data, order, count)
+-- The iterator of one walk over `data`: the list indices 1 to `listed`,
+-- then the non-list keys in `order`, 1 to `count`, each with its value.
+-- A key whose value is nil by the time the walk reaches it is left out.
+-- `order` is a list the Engine made and has no metatable.
+return function(data, order, listed, count)
+  local index = 0
   local position = 0
   return function()
+    while index < listed do
+      index = index + 1
+      local value = rawget(data, index)
+      if value ~= nil then return index, value end
+    end
     while position < count do
       position = position + 1
       local key = order[position]
@@ -33,7 +39,7 @@ return function(data, order, count)
     end
     -- The walk is over. Lua collects the iterator only later, so it lets
     -- go of the table and the keys now.
-    data, order, count = nil, nil, 0
+    data, order, listed, count = nil, nil, 0, 0
     return nil, nil
   end
 end

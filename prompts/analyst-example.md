@@ -22,7 +22,7 @@ models.use("strong")
 
 Analyze the following input carefully and return a short factual summary with no preamble:
 
-{{ args.text }}
+{{args.text}}
 
 ```lua
 return models.infer(prose)

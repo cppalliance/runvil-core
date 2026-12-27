@@ -24,7 +24,7 @@ fn prose_snapshots_section_state_at_the_first_read() {
     // is visible in the rendered string.
     let source = only(
         "
-        The word is {{ var.word }}.
+        The word is {{var.word}}.
 
         ```lua
         var.word = 'mutated'
@@ -40,7 +40,7 @@ fn prose_memoizes_after_the_first_read() {
     // never reaches the memoized string.
     let source = only(
         "
-        The word is {{ var.word }}.
+        The word is {{var.word}}.
 
         ```lua
         var.word = 'one'
@@ -55,11 +55,11 @@ fn prose_memoizes_after_the_first_read() {
 
 #[test]
 fn unread_prose_never_evaluates_and_never_errors() {
-    // The template contains an unclosed `{{` and a missing key; a block
-    // that never reads `prose` runs clean because neither is evaluated.
+    // A syntactically valid placeholder naming a missing key never errors when
+    // Lua never reads `prose`.
     let source = only(
         "
-        An unclosed {{ placeholder and a {{ var.missing }} key.
+        A {{var.missing}} key.
 
         ```lua
         return 'ok'
@@ -75,14 +75,14 @@ fn a_second_prose_lua_pair_evaluates_fresh() {
     // while the first pair's memoized string survives in `var`.
     let source = only(
         "
-        First: {{ var.word }}.
+        First: {{var.word}}.
 
         ```lua
         var.word = 'one'
         var.first = prose
         ```
 
-        Second: {{ var.word }}.
+        Second: {{var.word}}.
 
         ```lua
         var.word = 'two'
@@ -111,19 +111,26 @@ fn prose_assignment_is_rejected() {
 }
 
 #[test]
-fn recursive_prose_reference_is_rejected_at_the_read_site() {
+fn recursive_prose_reference_is_rejected_at_parse_time() {
     let source = only(
         "
-        Recursion: {{ prose }}.
+        Recursion: {{prose}}.
 
         ```lua
-        local ok, err = pcall(function() return prose end)
-        assert(not ok, 'a recursive {{ prose }} must fail')
-        assert(tostring(err):match('prose'), 'the error names prose: ' .. tostring(err))
-        return 'ok'
+        return prose
         ```",
     );
-    assert_eq!(Scenario::new(source).run().text(), "ok");
+    let err = runvil_prompt::Prompt::parse(&|_: &str| Ok(source.clone()), "prompt")
+        .expect_err("recursive {{prose}} must fail at parse time");
+    assert_eq!(err.code, ErrorCode::Substitution, "{err:?}");
+    assert_eq!(
+        err.facts
+            .get(&runvil_types::ErrorFact::Reason)
+            .and_then(|v| v.as_str()),
+        Some("serialize"),
+        "{err:?}"
+    );
+    assert_eq!(err.at, at_line(9), "{err:?}");
 }
 
 #[test]
@@ -131,17 +138,22 @@ fn pcall_catches_a_read_site_substitution_error() {
     // The caught error names the template's line, not the read's.
     let source = only(
         "
-        Missing: {{ var.missing }}.
+        Missing: {{var.missing}}.
 
         ```lua
         local ok, err = pcall(function() return prose end)
         assert(not ok, 'the read must fail')
+        var.missing = 'recovered'
+        local retried = prose
+        assert(retried == 'Missing: recovered.', 'retry must render: ' .. tostring(retried))
+        var.missing = 'later'
+        assert(prose == retried, 'the first successful render must memoize')
         return tostring(err)
         ```",
     );
     let caught = Scenario::new(source).run().text().to_owned();
     assert!(
-        caught.starts_with("prompt:9: missing {{ var.missing }}"),
+        caught.starts_with("prompt:9: missing {{var.missing}}"),
         "the substitution error surfaces on its template's line: {caught}"
     );
 }
@@ -153,7 +165,7 @@ fn an_uncaught_read_error_fails_the_run() {
     let source = only(
         "
         Intro.
-        Missing: {{ var.missing }}.
+        Missing: {{var.missing}}.
 
         ```lua
         return prose
@@ -163,7 +175,7 @@ fn an_uncaught_read_error_fails_the_run() {
     let error = trace.error();
     let rendered = error.to_string();
     assert!(
-        rendered.contains("missing {{ var.missing }}"),
+        rendered.contains("missing {{var.missing}}"),
         "the substitution error reaches the run failure: {rendered}"
     );
     assert_eq!(error.code, ErrorCode::Substitution, "{error:?}");
@@ -179,9 +191,9 @@ fn an_uncaught_read_error_fails_the_run() {
 #[test]
 fn unconsumed_prose_is_discarded_at_section_end() {
     // The first section's buffer is never followed by a Lua fence; it
-    // discards without evaluation, so its bad placeholder cannot fail.
+    // discards without evaluation, so its missing key cannot fail.
     let source = PromptSource::new()
-        .prose("First", "{{ var.missing }} is never read here.")
+        .prose("First", "{{var.missing}} is never read here.")
         .section("Second", "return 'ok'");
     assert_eq!(Scenario::new(source.build()).run().text(), "ok");
 }
@@ -194,7 +206,7 @@ fn trailing_prose_after_the_last_fence_is_inert() {
         return 'ok'
         ```
 
-        Trailing {{ var.missing }} commentary.",
+        Trailing {{var.missing}} commentary.",
     );
     assert_eq!(Scenario::new(source).run().text(), "ok");
 }
@@ -237,7 +249,7 @@ fn lazy_prose_composes_with_a_library_metatable() {
         .prose(
             "Only",
             "
-            Hello {{ var.word }}.
+            Hello {{var.word}}.
 
             ```lua
             require '/capture'

@@ -218,6 +218,18 @@ pub(crate) enum WalkPlace {
     Scalar(SortKey),
 }
 
+/// Checks whether `key` has a place in the walk order without copying
+/// string bytes.
+///
+/// # Errors
+/// Returns `key`'s type name when the walk order has no place for it.
+pub(crate) fn check_walk_key(key: &Value) -> Result<(), &'static str> {
+    match key {
+        Value::Boolean(_) | Value::Integer(_) | Value::Number(_) | Value::String(_) => Ok(()),
+        other => Err(other.type_name()),
+    }
+}
+
 impl WalkPlace {
     /// The place of `key`, or the name of its type when the order has no
     /// place for it.
@@ -232,6 +244,41 @@ impl WalkPlace {
             (WalkPlace::Index(_), WalkPlace::Scalar(_)) => Ordering::Less,
             (WalkPlace::Scalar(_), WalkPlace::Index(_)) => Ordering::Greater,
             (WalkPlace::Scalar(left), WalkPlace::Scalar(right)) => left.compare(right),
+        }
+    }
+
+    /// Orders `self` against a raw Lua key without allocating for string
+    /// keys.
+    ///
+    /// # Errors
+    /// Returns `key`'s type name when the walk order has no place for it.
+    pub(crate) fn compare_value(&self, key: &Value) -> Result<Ordering, &'static str> {
+        match (self, key) {
+            (WalkPlace::Index(left), Value::Integer(right)) if *right >= 1 => Ok(left.cmp(right)),
+            (
+                WalkPlace::Index(_),
+                Value::Boolean(_) | Value::Integer(_) | Value::Number(_) | Value::String(_),
+            ) => Ok(Ordering::Less),
+            (WalkPlace::Scalar(_), Value::Integer(right)) if *right >= 1 => Ok(Ordering::Greater),
+            (WalkPlace::Scalar(left), Value::Boolean(right)) => match left {
+                SortKey::Bool(left) => Ok(left.cmp(right)),
+                _ => Ok(left.rank().cmp(&0)),
+            },
+            (WalkPlace::Scalar(left), Value::Integer(right)) => match left {
+                SortKey::Integer(left) => Ok(left.cmp(right)),
+                SortKey::Float(left) => Ok(compare_integer_float(*right, *left).reverse()),
+                _ => Ok(left.rank().cmp(&1)),
+            },
+            (WalkPlace::Scalar(left), Value::Number(right)) => match left {
+                SortKey::Integer(left) => Ok(compare_integer_float(*left, *right)),
+                SortKey::Float(left) => Ok(left.total_cmp(right)),
+                _ => Ok(left.rank().cmp(&1)),
+            },
+            (WalkPlace::Scalar(left), Value::String(right)) => match left {
+                SortKey::Text(left) => Ok(left.as_slice().cmp(&right.as_bytes())),
+                _ => Ok(left.rank().cmp(&2)),
+            },
+            (_, other) => Err(other.type_name()),
         }
     }
 }

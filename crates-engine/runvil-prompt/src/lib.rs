@@ -54,6 +54,7 @@ pub mod detail;
 mod error;
 mod fence;
 mod frontmatter;
+mod placeholder;
 mod prompt;
 mod sections;
 

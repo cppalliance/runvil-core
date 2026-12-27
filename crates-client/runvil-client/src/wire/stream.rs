@@ -19,13 +19,14 @@ use std::time::{Duration, Instant};
 
 use runvil_types::{
     ClientTimings, Error, InferenceMetrics, InferenceResponse, MessageRole, ProviderReplayData,
-    StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, escape_controls,
-    make_classify_stream_error,
+    StreamBlockKind, StreamBlockPosition, StreamDelta, StreamEvent, classify_stream_error,
+    escape_controls,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::parse::{SignatureField, Span, normalize, response_metadata};
+use crate::retry::MAX_RETRY_BODY_BYTES;
 
 /// Reads a whole response body from `next_chunk`, refusing it once it would
 /// exceed `cap` bytes.
@@ -395,7 +396,7 @@ impl StreamAccumulator {
     /// # Errors
     /// Returns an [`Error`] with code `MalformedResponse` when the
     /// payload is not valid JSON or a recognized field has the wrong
-    /// shape, and the [`make_classify_stream_error`] result when the payload is
+    /// shape, and the [`classify_stream_error`] result when the payload is
     /// a mid-stream error envelope (`Transport` unless its text names a
     /// known cause).
     fn apply(&mut self, data: &str, emit: &impl Fn(StreamEvent)) -> Result<Applied, Error> {
@@ -418,12 +419,17 @@ impl StreamAccumulator {
         // A mid-stream `error` envelope is how servers such as llama.cpp
         // report a failure after the 200 has already been sent: the
         // completion died in flight, so it is a transport failure unless
-        // the bounded, control-escaped message names a known cause.
+        // the bounded raw message names a known cause.
         if let Some(envelope) = chunk.get("error").filter(|error| !error.is_null()) {
             let message = envelope
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("stream error envelope omitted its message");
+            let mut end = message.len().min(MAX_RETRY_BODY_BYTES);
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            let raw_body = &message[..end];
             let escaped = escape_controls(message, 2000);
             if envelope.get("code").and_then(Value::as_str) == Some("malformed_response") {
                 return Err(
@@ -431,7 +437,7 @@ impl StreamAccumulator {
                         .with_detail(&escaped),
                 );
             }
-            return Err(make_classify_stream_error(&escaped));
+            return Err(classify_stream_error(raw_body, &escaped));
         }
         // A blank summary cannot replace an earlier reported name.
         if let Some((key, Value::String(model))) = chunk.remove_entry("model")

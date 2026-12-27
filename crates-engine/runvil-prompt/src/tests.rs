@@ -327,3 +327,47 @@ fn body_text_reads_in_place_refuses_outside_slices_and_compares_by_text() {
     assert_eq!(first, "alpha");
     assert_eq!(format!("{second:?}"), format!("{:?}", "alpha"));
 }
+
+#[test]
+fn parse_validates_prose_placeholders_and_honors_escapes() {
+    let valid = PromptSource::new()
+        .prose(
+            "Only",
+            r"Tight {{args.name}} {{var.x}} {{item}} \{{ args.spaced \}} \\{{sys.id}}",
+        )
+        .build();
+    parse_ok(&valid);
+
+    for (body, expected_reason, expected_line) in [
+        ("Line 1\nBad {{ args.name }}", "whitespace", 10),
+        ("Line 1\nOpen {{unclosed", "unclosed", 10),
+        ("Line 1\nEmpty {{}}", "empty_segment", 10),
+        ("Line 1\nDot {{var.}}", "empty_segment", 10),
+        ("Line 1\nDouble {{var..x}}", "empty_segment", 10),
+        ("Line 1\nBare {{var}}", "bad_path", 10),
+        ("Line 1\nBare {{sys}}", "bad_path", 10),
+        ("Line 1\nSelf {{prose}}", "serialize", 10),
+        ("Line 1\nSelf {{prose.x}}", "serialize", 10),
+    ] {
+        // Section with no lua fence, with a trailing fence, and trailing prose after a fence.
+        for wrapped in [
+            body.to_owned(),
+            format!("{body}\n\n```lua\nreturn prose\n```"),
+            format!("```lua\nreturn 1\n```\n\n{body}"),
+        ] {
+            let err = parse_err(&PromptSource::new().prose("Only", &wrapped).build());
+            assert_eq!(err.code, ErrorCode::Substitution, "{wrapped:?}: {err:?}");
+            assert_eq!(
+                err.facts.get(&ErrorFact::Reason).and_then(|v| v.as_str()),
+                Some(expected_reason),
+                "{wrapped:?}: {err:?}"
+            );
+            let offset = if wrapped.starts_with("```lua") { 4 } else { 0 };
+            assert_eq!(
+                err.at.as_ref().map(|at| at.start_line.get()),
+                Some(expected_line + offset),
+                "{wrapped:?}: {err:?}"
+            );
+        }
+    }
+}

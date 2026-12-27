@@ -10,6 +10,10 @@ use runvil_types::Error;
 
 use crate::{Prompt, Section};
 
+pub use crate::placeholder::{
+    check_placeholder_path, make_substitution_error, path_preview, placeholder_line,
+};
+
 /// The name of the one argument a prompt with no `args:` key declares,
 /// and the field a string given as a chain's arguments goes under.
 pub const TEXT_FIELD: &str = crate::args::TEXT_FIELD;

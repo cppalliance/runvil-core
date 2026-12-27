@@ -40,7 +40,7 @@ fn model_required_when_arm_infer_has_no_binding() {
         tasks.fanout('Worker', {'alpha'})\n\
         ```\n\n\
         ### Worker\n\n\
-        Ask the model about {{ item }}.\n\n\
+        Ask the model about {{item}}.\n\n\
         ```lua\nreturn models.infer(prose)\n```\n";
     let trace = Scenario::new(md).run();
     let error = trace.error();

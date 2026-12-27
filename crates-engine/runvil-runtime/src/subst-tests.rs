@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use runvil_types::SourceSpan;
+use runvil_types::{ErrorCode, ErrorFact, SourceSpan};
 use serde_json::json;
 
 use super::*;
@@ -99,31 +99,31 @@ fn substitution_diagnostics_escape_and_bound_the_placeholder() {
 }
 
 const SUBST_OK: &[(&str, &str)] = &[
-    ("hi {{ args.name }}!", "hi Acme Corp!"),
-    ("at most {{ args.limit }}", "at most 3"),
+    ("hi {{args.name}}!", "hi Acme Corp!"),
+    ("at most {{args.limit}}", "at most 3"),
     (
-        "cell={{ args.row.a }} row={{ args.row }} tags={{ args.tags }}",
+        "cell={{args.row.a}} row={{args.row}} tags={{args.tags}}",
         "cell=1 row={\"a\":1} tags=[\"x\",\"y\"]",
     ),
     (
-        "got {{ args }}",
+        "got {{args}}",
         "got {\"limit\":3,\"name\":\"Acme Corp\",\"none\":null,\"row\":{\"a\":1},\"tags\":[\"x\",\"y\"]}",
     ),
-    ("a {{ var.kind }} paper", "a library paper"),
-    ("{{ var.count }}", "3"),
-    ("{{ var.row }}", "{\"a\":1}"),
-    ("{{ var.row.a }}", "1"),
-    ("{{ var.arr }}", "[1,2,3]"),
-    ("{{ var.empty_obj }}", "{}"),
-    ("{{ var.empty_arr }}", "[]"),
-    ("id {{ sys.id }}", "id 1"),
-    ("at {{ sys.when }}", "at 2026-07-29T00:00:00Z"),
+    ("a {{var.kind}} paper", "a library paper"),
+    ("{{var.count}}", "3"),
+    ("{{var.row}}", "{\"a\":1}"),
+    ("{{var.row.a}}", "1"),
+    ("{{var.arr}}", "[1,2,3]"),
+    ("{{var.empty_obj}}", "{}"),
+    ("{{var.empty_arr}}", "[]"),
+    ("id {{sys.id}}", "id 1"),
+    ("at {{sys.when}}", "at 2026-07-29T00:00:00Z"),
     ("plain text", "plain text"),
     ("a { b } c {", "a { b } c {"),
     (r"literal \{{ args }} here", "literal {{ args }} here"),
     (r"close \}} brace", "close }} brace"),
     (r"back \\ slash", r"back \ slash"),
-    (r"\{{x}}{{ args.name }}", "{{x}}Acme Corp"),
+    (r"\{{x}}{{args.name}}", "{{x}}Acme Corp"),
     (r"a\b", r"a\b"),
     ("trailing\\", "trailing\\"),
 ];
@@ -136,7 +136,7 @@ fn resolves_placeholders_and_escapes() {
     let empty = json!({});
     assert_eq!(
         substitute(
-            "got {{ args }}",
+            "got {{args}}",
             &empty,
             None,
             &empty,
@@ -152,53 +152,59 @@ fn resolves_placeholders_and_escapes() {
 
 const SUBST_ERR: &[(&str, &str, Option<&str>)] = &[
     (
-        "{{ args.query }}",
+        "{{args.query}}",
         "missing_key",
-        Some("missing {{ args.query }} [MissingKey at byte 0]"),
+        Some("missing {{args.query}} [MissingKey at byte 0]"),
     ),
     (
-        "{{ args.row.b }}",
+        "{{args.row.b}}",
         "missing_key",
-        Some("missing {{ args.row.b }} [MissingKey at byte 0]"),
+        Some("missing {{args.row.b}} [MissingKey at byte 0]"),
     ),
     (
-        "{{ args.name.x }}",
+        "{{args.name.x}}",
         "missing_key",
-        Some("missing {{ args.name.x }} [MissingKey at byte 0]"),
+        Some("missing {{args.name.x}} [MissingKey at byte 0]"),
     ),
     (
-        "{{ args.none }}",
+        "{{args.none}}",
         "null_value",
-        Some("{{ args.none }} resolves to JSON null [NullValue at byte 0]"),
+        Some("{{args.none}} resolves to JSON null [NullValue at byte 0]"),
     ),
-    ("{{ var.n }}", "null_value", None),
-    ("{{ var.nope }}", "missing_key", None),
-    ("{{ var.empty_obj.a.b }}", "missing_key", None),
-    ("{{ var.empty_arr.0 }}", "missing_key", None),
+    ("{{var.n}}", "null_value", None),
+    ("{{var.nope}}", "missing_key", None),
+    ("{{var.empty_obj.a.b}}", "missing_key", None),
+    ("{{var.empty_arr.0}}", "missing_key", None),
     (
-        "{{ sys.bogus }}",
+        "{{sys.bogus}}",
         "missing_key",
-        Some("missing {{ sys.bogus }} [MissingKey at byte 0]"),
+        Some("missing {{sys.bogus}} [MissingKey at byte 0]"),
     ),
-    ("open {{ args", "unclosed", None),
-    ("{{ var. }}", "empty_segment", None),
-    ("{{ var..x }}", "empty_segment", None),
-    ("{{ var. .x }}", "empty_segment", None),
-    ("{{ var.x. }}", "empty_segment", None),
-    ("{{ var. .x .y }}", "empty_segment", None),
+    ("open {{args", "unclosed", None),
+    ("{{ var.x }}", "whitespace", None),
+    ("{{args.name }}", "whitespace", None),
+    ("{{ args.name}}", "whitespace", None),
+    ("{{var. .x}}", "whitespace", None),
+    ("{{var.\tx}}", "whitespace", None),
+    ("{{var.\nx}}", "whitespace", None),
+    ("{{}}", "empty_segment", None),
+    ("{{var.}}", "empty_segment", None),
+    ("{{var..x}}", "empty_segment", None),
+    ("{{var.x.}}", "empty_segment", None),
+    ("{{prose}}", "serialize", None),
     (
-        "prefix {{ ghost.x }}",
+        "prefix {{ghost.x}}",
         "unknown_namespace",
-        Some("unknown namespace or global 'ghost' in {{ ghost.x }} [UnknownNamespace at byte 7]"),
+        Some("unknown namespace or global 'ghost' in {{ghost.x}} [UnknownNamespace at byte 7]"),
     ),
-    ("{{ ghost }}", "unknown_namespace", None),
-    ("{{ reply }}", "unknown_namespace", None),
-    ("{{ var }}", "bad_path", None),
-    ("{{ sys }}", "bad_path", None),
+    ("{{ghost}}", "unknown_namespace", None),
+    ("{{reply}}", "unknown_namespace", None),
+    ("{{var}}", "bad_path", None),
+    ("{{sys}}", "bad_path", None),
     (
-        "{{ item.x }}",
+        "{{item.x}}",
         "missing_key",
-        Some("missing {{ item.x }} [MissingKey at byte 0]"),
+        Some("missing {{item.x}} [MissingKey at byte 0]"),
     ),
 ];
 
@@ -219,7 +225,7 @@ fn replacement_produced_delimiters_are_not_resubstituted() {
     let sys = json!({});
     let args = json!({ "name": "SECRET" });
     let out = substitute(
-        "value: {{ var.payload }}",
+        "value: {{var.payload}}",
         &args,
         None,
         &var,
@@ -234,8 +240,8 @@ fn replacement_produced_delimiters_are_not_resubstituted() {
 
 #[test]
 fn a_failure_is_a_substitution_error_with_its_reason_fact_and_lua_kind() {
-    let e = err_of("see {{ var.nope }}");
-    let detail = "missing {{ var.nope }}";
+    let e = err_of("see {{var.nope}}");
+    let detail = "missing {{var.nope}}";
     assert_eq!(e.code, ErrorCode::Substitution);
     assert_eq!(e.message, format!("{detail} [MissingKey at byte 4]"));
     assert_eq!(
@@ -253,11 +259,17 @@ fn a_failure_is_a_substitution_error_with_its_reason_fact_and_lua_kind() {
 
 #[test]
 fn a_null_value_names_the_escaped_path_in_the_message_and_prose() {
-    let key = format!("a\n{}", "x".repeat(90));
+    let ws_key = format!("a\n{}", "x".repeat(90));
+    let ws_var = json!({ &ws_key: null });
+    let ws_err =
+        sub_stock(&format!("\u{e9} {{{{var.{ws_key}}}}}"), &ws_var, &json!({})).unwrap_err();
+    assert_eq!(reason(&ws_err), Some("whitespace"));
+
+    let key = format!("a\u{1b}{}", "x".repeat(90));
     let var = json!({ &key: null });
-    let e = sub_stock(&format!("\u{e9} {{{{ var.{key} }}}}"), &var, &json!({})).unwrap_err();
+    let e = sub_stock(&format!("\u{e9} {{{{var.{key}}}}}"), &var, &json!({})).unwrap_err();
     let detail = format!(
-        "{{{{ var.a\\n{}... }}}} resolves to JSON null",
+        "{{{{var.a\\u{{001b}}{}...}}}} resolves to JSON null",
         "x".repeat(74)
     );
     assert_eq!(reason(&e), Some("null_value"));
@@ -272,8 +284,8 @@ fn a_null_value_names_the_escaped_path_in_the_message_and_prose() {
 fn a_failure_is_placed_on_its_placeholders_line_of_the_prose() {
     let empty = json!({});
     for (prose, newlines) in [
-        ("one\ntwo {{ var.nope }}", 1),
-        ("one\n\nthree\n{{ unclosed", 3),
+        ("one\ntwo {{var.nope}}", 1),
+        ("one\n\nthree\n{{unclosed", 3),
     ] {
         let e = sub_stock(prose, &empty, &empty).expect_err("the placeholder fails");
         assert_eq!(
@@ -284,7 +296,7 @@ fn a_failure_is_placed_on_its_placeholders_line_of_the_prose() {
     }
     assert_eq!(
         substitute(
-            "{{ var.nope }}",
+            "{{var.nope}}",
             &STOCK_ARGS,
             None,
             &empty,
@@ -312,9 +324,9 @@ fn bare_global_resolves_scalars_dotted_paths_and_tables_and_rejects_non_json() {
         _ => Ok(GlobalLookup::MissingGlobal),
     };
     for (prose, expected) in [
-        ("the answer is {{ answer }}", "the answer is 42"),
-        ("cell {{ row.a.b }}", "cell 2"),
-        ("{{ row }}", "{\"a\":1}"),
+        ("the answer is {{answer}}", "the answer is 42"),
+        ("cell {{row.a.b}}", "cell 2"),
+        ("{{row}}", "{\"a\":1}"),
     ] {
         let out = substitute(
             prose,
@@ -331,7 +343,7 @@ fn bare_global_resolves_scalars_dotted_paths_and_tables_and_rejects_non_json() {
     }
 
     let e = substitute(
-        "{{ f }}",
+        "{{f}}",
         &STOCK_ARGS,
         None,
         &empty,
@@ -344,7 +356,7 @@ fn bare_global_resolves_scalars_dotted_paths_and_tables_and_rejects_non_json() {
     assert_eq!(reason(&e), Some("serialize"));
     assert_eq!(
         e.message,
-        "global 'f' in {{ f }} is not JSON data [Serialize at byte 0]: global `f` is a function"
+        "global 'f' in {{f}} is not JSON data [Serialize at byte 0]: global `f` is a function"
     );
     assert!(!e.prose.contains("is a function"));
 }
@@ -367,31 +379,30 @@ fn item_resolves_whole_and_dotted_paths_and_fails_on_nil_missing_or_null_fields(
 
     let scalar = json!("the angle");
     assert_eq!(
-        sub_item("topic: {{ item }}", Some(&scalar)).unwrap(),
+        sub_item("topic: {{item}}", Some(&scalar)).unwrap(),
         "topic: the angle"
     );
-    assert_eq!(sub_item("{{ item }}", Some(&Value::Null)).unwrap(), "null");
+    assert_eq!(sub_item("{{item}}", Some(&Value::Null)).unwrap(), "null");
 
     let object = json!({
         "name": "Acme",
         "count": 4,
         "active": true,
         "user": { "name": "Ada", "roles": ["author", "reviewer"] },
-        "first name": "Grace",
         "none": null,
     });
     for (prose, expected) in [
         (
-            "whole={{ item }}",
-            "whole={\"active\":true,\"count\":4,\"first name\":\"Grace\",\"name\":\"Acme\",\"none\":null,\"user\":{\"name\":\"Ada\",\"roles\":[\"author\",\"reviewer\"]}}",
+            "whole={{item}}",
+            "whole={\"active\":true,\"count\":4,\"name\":\"Acme\",\"none\":null,\"user\":{\"name\":\"Ada\",\"roles\":[\"author\",\"reviewer\"]}}",
         ),
         (
-            "{{ item.name }}/{{ item.count }}/{{ item.active }}",
+            "{{item.name}}/{{item.count}}/{{item.active}}",
             "Acme/4/true",
         ),
         (
-            "{{ item.user.name }}:{{ item.user.roles }}:{{ item.first name }}",
-            "Ada:[\"author\",\"reviewer\"]:Grace",
+            "{{item.user.name}}:{{item.user.roles}}",
+            "Ada:[\"author\",\"reviewer\"]",
         ),
     ] {
         assert_eq!(
@@ -403,58 +414,58 @@ fn item_resolves_whole_and_dotted_paths_and_fails_on_nil_missing_or_null_fields(
 
     for (prose, item, expected_reason, expected_msg) in [
         (
-            "{{ item }}",
+            "{{item}}",
             None,
             "nil_item",
-            "{{ item }} is nil (no item is seeded into this section) [NilItem at byte 0]",
+            "{{item}} is nil (no item is seeded into this section) [NilItem at byte 0]",
         ),
         (
-            "{{ item.name }}",
+            "{{item.name}}",
             None,
             "nil_item",
-            "{{ item.name }} is nil (no item is seeded into this section) [NilItem at byte 0]",
+            "{{item.name}} is nil (no item is seeded into this section) [NilItem at byte 0]",
         ),
         (
-            "{{ item.missing }}",
+            "{{item.missing}}",
             Some(&object),
             "missing_key",
-            "missing {{ item.missing }} [MissingKey at byte 0]",
+            "missing {{item.missing}} [MissingKey at byte 0]",
         ),
         (
-            "{{ item.user.missing }}",
+            "{{item.user.missing}}",
             Some(&object),
             "missing_key",
-            "missing {{ item.user.missing }} [MissingKey at byte 0]",
+            "missing {{item.user.missing}} [MissingKey at byte 0]",
         ),
         (
-            "{{ item.name.sub }}",
+            "{{item.name.sub}}",
             Some(&object),
             "missing_key",
-            "missing {{ item.name.sub }} [MissingKey at byte 0]",
+            "missing {{item.name.sub}} [MissingKey at byte 0]",
         ),
         (
-            "{{ item.user.roles.0 }}",
+            "{{item.user.roles.0}}",
             Some(&object),
             "missing_key",
-            "missing {{ item.user.roles.0 }} [MissingKey at byte 0]",
+            "missing {{item.user.roles.0}} [MissingKey at byte 0]",
         ),
         (
-            "{{ item.none }}",
+            "{{item.none}}",
             Some(&object),
             "null_value",
-            "{{ item.none }} resolves to JSON null [NullValue at byte 0]",
+            "{{item.none}} resolves to JSON null [NullValue at byte 0]",
         ),
         (
-            "{{ item. }}",
+            "{{item.}}",
             None,
             "empty_segment",
-            "empty or padded path segment in {{ item. }} [EmptySegment at byte 0]",
+            "empty path segment in {{item.}} [EmptySegment at byte 0]",
         ),
         (
-            "{{ item..x }}",
+            "{{item..x}}",
             Some(&object),
             "empty_segment",
-            "empty or padded path segment in {{ item..x }} [EmptySegment at byte 0]",
+            "empty path segment in {{item..x}} [EmptySegment at byte 0]",
         ),
     ] {
         let err = sub_item(prose, item).expect_err("expected item placeholder failure");
@@ -469,11 +480,11 @@ fn item_resolves_whole_and_dotted_paths_and_fails_on_nil_missing_or_null_fields(
         json!(["a", "b"]),
         Value::Null,
     ] {
-        let err = sub_item("{{ item.key }}", Some(&non_object))
+        let err = sub_item("{{item.key}}", Some(&non_object))
             .expect_err("indexing a non-object item fails");
         assert_eq!(reason(&err), Some("missing_key"), "item: {non_object}");
         assert_eq!(
-            err.message, "missing {{ item.key }} [MissingKey at byte 0]",
+            err.message, "missing {{item.key}} [MissingKey at byte 0]",
             "item: {non_object}"
         );
     }

@@ -114,6 +114,9 @@ pub enum Request {
         /// in this order with a result waiting, or canceled, is the one
         /// delivered when several are.
         tasks: NonEmpty<TaskId>,
+        /// The wait shim's internal timeout timer, kept apart from `tasks`
+        /// so author-supplied ids can never wait on a timer.
+        timer: Option<TaskId>,
     },
     /// `tasks.ready(task)`: the non-blocking check whether `task` has
     /// ended (in any terminal state, delivered or not), or holds a reply no
@@ -174,6 +177,11 @@ pub enum Request {
     /// task already in a terminal state is left as it is.
     Cancel {
         /// The task to cancel.
+        task: TaskId,
+    },
+    /// Internal timeout-timer cancellation yielded by the wait shims.
+    CancelTimer {
+        /// The timer id returned by [`Request::Timer`].
         task: TaskId,
     },
     /// `tools.call(id_or_tool, args)`: suspending dispatch of a tool

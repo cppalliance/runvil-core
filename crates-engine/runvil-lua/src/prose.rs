@@ -6,7 +6,9 @@
 //! The global stays unresolved until its first runtime read, which
 //! snapshots the section state (the section's `var` table, the live
 //! `sys`, and the bare globals), renders every `{{ }}` substitution once
-//! through the Engine's callback, and memoizes the string for later reads.
+//! through the Engine's callback, and memoizes the first successful render
+//! for later reads. A failed render leaves the memo empty, so the next read
+//! renders again.
 //! Assigning to `prose` raises, and `{{ prose }}` inside the template is
 //! rejected as recursive.
 //!

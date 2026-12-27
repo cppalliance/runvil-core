@@ -156,6 +156,38 @@ fn a_caught_fanout_failure_lets_the_caller_continue() {
 }
 
 #[test]
+fn a_caught_fanout_failure_joins_canceled_arms_before_later_store_access() {
+    let scripted = ScriptedChat::new(vec![text("boom-answer")]);
+    let md = sections(&[
+        (
+            "Parent",
+            "local ok, err = pcall(tasks.fanout, 'Worker', {'slow', 'boom'})\n\
+             assert(not ok, 'the fatal arm error reaches the caller')\n\
+             local seen = store.read('shared.txt')\n\
+             store.write('shared.txt', seen .. ':after')\n\
+             return store.read('shared.txt')",
+        ),
+        (
+            "### Worker",
+            "if item == 'slow' then store.write('shared.txt', 'from-slow') end\n\
+             local _ = models.infer(item .. ':1')\n\
+             if item == 'boom' then error('fatal arm error') end\n\
+             return 'slow'",
+        ),
+    ]);
+    let mut rig = Rig::start(
+        scheduler_scenario(md)
+            .chat(&scripted)
+            .hold(|effect| matches!(effect, Effect::Chat { .. })),
+    );
+    rig.settle();
+    rig.release(asks("boom:1"));
+    let rig = rig.finish();
+
+    assert_eq!(rig.trace().text(), "from-slow:after");
+}
+
+#[test]
 fn cancellation_while_suspended_in_a_fanout_arm_cancels_the_run() {
     let md = sections(&[
         (
@@ -272,7 +304,7 @@ fn fanout_arm_failing_with_substitution_while_sibling_is_live_preserves_code_and
         .prose(
             "### Worker",
             "```lua\nif item == 'slow' then\n  return models.infer('wait')\nend\n```\n\n\
-             Bad: {{ ghost }}\n\n\
+             Bad: {{ghost}}\n\n\
              ```lua\nreturn prose\n```",
         )
         .build();

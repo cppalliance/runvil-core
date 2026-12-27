@@ -27,7 +27,7 @@ pub(crate) struct ModelsListEntry {
     pub(crate) description: String,
     #[serde(default)]
     pub(crate) context: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_thinking_support")]
     pub(crate) thinking: Option<ThinkingSupport>,
     #[serde(default)]
     pub(crate) provider: Option<String>,
@@ -49,6 +49,34 @@ pub(crate) struct ModelsListEntry {
     pub(crate) voices: Vec<String>,
     #[serde(default)]
     controls: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Decodes `thinking` leniently so an unrecognized mode string maps to `None`
+/// instead of failing the entire `/models` catalog response.
+fn deserialize_thinking_support<'de, D>(
+    deserializer: D,
+) -> Result<Option<ThinkingSupport>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum WireThinkingSupport {
+        Never,
+        Always,
+        Switchable,
+        #[serde(other)]
+        Unknown,
+    }
+
+    Ok(
+        match Option::<WireThinkingSupport>::deserialize(deserializer)? {
+            Some(WireThinkingSupport::Never) => Some(ThinkingSupport::Never),
+            Some(WireThinkingSupport::Always) => Some(ThinkingSupport::Always),
+            Some(WireThinkingSupport::Switchable) => Some(ThinkingSupport::Switchable),
+            Some(WireThinkingSupport::Unknown) | None => None,
+        },
+    )
 }
 
 /// A send or read that failed: `Timeout` when `error` was a timeout and

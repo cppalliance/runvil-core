@@ -227,6 +227,7 @@ impl Request {
             "arrivals" => YieldParse::Request(Request::Arrivals),
             "concurrency" => classify(parse_concurrency(table)),
             "cancel" => classify(parse_cancel(table)),
+            "cancel_timer" => classify(parse_cancel_timer(table)),
             "tool_call" => classify(parse_tool_call(lua, table)),
             "tool_calls" => classify(parse_tool_calls(lua, table)),
             "adhoc_tool_done" => match parse_adhoc_tool_done(table) {
@@ -496,7 +497,17 @@ fn parse_join_any(table: &mlua::Table) -> std::result::Result<Request, FieldFail
     let Some(tasks) = NonEmpty::from_vec(tasks) else {
         return Err(FieldFailure::Malformed);
     };
-    Ok(Request::JoinAny { tasks })
+    let timer = match table.raw_get::<Value>("timer") {
+        Ok(Value::Nil) => None,
+        Ok(Value::String(text)) => {
+            let Ok(text) = text.to_str() else {
+                return Err(call_error(error::not_utf8("task")));
+            };
+            Some(parse_task_id(&text)?)
+        }
+        _ => return Err(FieldFailure::Malformed),
+    };
+    Ok(Request::JoinAny { tasks, timer })
 }
 
 /// Parses a `ready` request: the one task id.
@@ -516,6 +527,13 @@ fn parse_status(table: &mlua::Table) -> std::result::Result<Request, FieldFailur
 /// Parses a `cancel` request: the one task id.
 fn parse_cancel(table: &mlua::Table) -> std::result::Result<Request, FieldFailure> {
     Ok(Request::Cancel {
+        task: call_task(table)?,
+    })
+}
+
+/// Parses an internal `cancel_timer` request: the one timer id.
+fn parse_cancel_timer(table: &mlua::Table) -> std::result::Result<Request, FieldFailure> {
+    Ok(Request::CancelTimer {
         task: call_task(table)?,
     })
 }

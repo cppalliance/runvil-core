@@ -17,7 +17,7 @@ Computes a greeting for its `name` argument in Lua, substitutes it into the pros
 var.greeting = "Hello, " .. args.name .. "!"
 ```
 
-Repeat exactly, with no extra words: {{ var.greeting }}
+Repeat exactly, with no extra words: {{var.greeting}}
 
 ```lua
 return models.infer(prose)

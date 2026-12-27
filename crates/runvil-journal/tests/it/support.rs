@@ -631,9 +631,16 @@ impl InferenceBroker for Script {
         self.started.send_modify(|started| *started += 1);
         let tool = request
             .tools()
-            .first()
+            .iter()
+            .find(|tool| tool.name.ends_with("_read"))
+            .or_else(|| request.tools().first())
             .map(|tool| tool.name.clone())
             .unwrap_or_default();
+        let write_tool = request
+            .tools()
+            .iter()
+            .find(|tool| tool.name.ends_with("_write"))
+            .map_or_else(|| tool.clone(), |tool| tool.name.clone());
         let mut released = self.released.subscribe();
         Box::pin(async move {
             if let Some(Reply::Held(_)) = reply {
@@ -669,7 +676,7 @@ impl InferenceBroker for Script {
                     ],
                 ),
                 Some(Reply::QuietTwice) => quiet(&tool, &["call-1", "call-2"]),
-                Some(Reply::Write) => writes(&tool, &["call-1"]),
+                Some(Reply::Write) => writes(&write_tool, &["call-1"]),
                 Some(Reply::Stuck) => pending().await,
                 Some(Reply::Panic) => panic!("the script's round panicked"),
                 Some(Reply::Scan) => scan(&tool, &["call-1"], SCAN),
@@ -683,13 +690,14 @@ impl InferenceBroker for Script {
 
 struct Desk {
     read: ToolDescriptor,
+    write: ToolDescriptor,
     reads: Arc<AtomicUsize>,
     script: Arc<Script>,
 }
 
 impl Pack for Desk {
     fn tools(&self) -> Vec<ToolDescriptor> {
-        Vec::from([self.read.clone()])
+        Vec::from([self.read.clone(), self.write.clone()])
     }
 
     fn render<'a>(
@@ -907,8 +915,15 @@ fn desk(reads: &Arc<AtomicUsize>, script: &Arc<Script>) -> PackRegistry {
                 "Reads the notes on the desk.",
                 json!({ "type": "object", "properties": {} }),
             );
+            let write = ToolId::parse(&format!("{id}/write"))?
+                .into_tool_info(
+                    "Writes the notes on the desk.",
+                    json!({ "type": "object", "properties": {} }),
+                )
+                .with_changes_files(true);
             let desk = Desk {
                 read,
+                write,
                 reads: Arc::clone(&reads),
                 script: Arc::clone(&desk_script),
             };

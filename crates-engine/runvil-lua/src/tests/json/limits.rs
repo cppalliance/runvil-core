@@ -120,3 +120,21 @@ fn an_object_or_options_table_with_more_string_keys_than_one_path_may_hold_is_re
         ),
     ]);
 }
+
+#[test]
+fn json_encode_near_the_memory_limit_fails_with_not_enough_memory_without_panicking() {
+    let vm = json_vm();
+    vm.exec("t = {} for i = 1, 50000 do t['k' .. i] = true end");
+    let lua = vm.lua();
+    lua.set_memory_limit(lua.used_memory() + 64 * 1024)
+        .expect("the limit is set");
+    let err = lua
+        .load("return json.encode(t)")
+        .eval::<String>()
+        .expect_err("encoding past the memory limit fails");
+    lua.set_memory_limit(0).expect("the limit resets");
+    assert!(
+        err.to_string().contains("not enough memory"),
+        "expected not enough memory, got: {err}"
+    );
+}

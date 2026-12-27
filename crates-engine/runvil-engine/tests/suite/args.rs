@@ -15,7 +15,7 @@ const DECLARED: &str = "args: { type: object, properties: { name: { type: string
 const GREETS_IN_PROSE: &str = concat!(
     "---\nname: greeter\ndescription: Greets its text argument in prose.\nrunvil: 0\n---\n\n",
     "## Greet\n\n",
-    "Hello, {{ args.text }}.\n\n",
+    "Hello, {{args.text}}.\n\n",
     "```lua\nreturn prose\n```\n",
 );
 

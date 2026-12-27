@@ -352,10 +352,15 @@ struct Probe {
 
 impl Pack for Probe {
     fn tools(&self) -> Vec<ToolDescriptor> {
-        vec![ToolId::parse("probe/read").unwrap().into_tool_info(
-            "Append and read two bytes.",
-            json!({ "type": "object", "properties": {} }),
-        )]
+        vec![
+            ToolId::parse("probe/read")
+                .unwrap()
+                .into_tool_info(
+                    "Append and read two bytes.",
+                    json!({ "type": "object", "properties": {} }),
+                )
+                .with_changes_files(true),
+        ]
     }
 
     fn call<'a>(

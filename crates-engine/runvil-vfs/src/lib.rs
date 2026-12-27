@@ -328,6 +328,30 @@ mod tests {
     }
 
     #[test]
+    fn plan_mode_denies_recursive_remove_and_rename_of_a_markdown_directory_holding_non_markdown()
+    -> Result<(), VfsError> {
+        let policy = ModePolicy::new(Mode::Agent);
+        let handle = policy.handle();
+        let vfs = VfsRef::with_policy(VfsRef::default(), policy);
+        let access = vfs.acquire(Origin::new("plan mode dir test"))?;
+        access.mkdir("/drafts.md", true)?;
+        access.write("/drafts.md/data.bin", b"secret")?;
+
+        handle.set(Mode::Plan);
+        assert!(matches!(
+            access.remove("/drafts.md", true),
+            Err(VfsError::PermissionDenied { ref path, .. }) if path == "/drafts.md/data.bin"
+        ));
+        assert!(matches!(
+            access.rename("/drafts.md", "/archive.md"),
+            Err(VfsError::PermissionDenied { ref path, .. }) if path == "/drafts.md/data.bin"
+        ));
+        assert_eq!(access.read("/drafts.md/data.bin")?, b"secret");
+        assert!(!access.exists("/archive.md")?);
+        Ok(())
+    }
+
+    #[test]
     fn a_copy_and_a_rename_get_the_verdict_and_the_reason_of_their_own_kind_in_each_mode()
     -> Result<(), VfsError> {
         /// A copy or a rename of `from` to `to` through an access.

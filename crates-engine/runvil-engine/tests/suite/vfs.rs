@@ -31,6 +31,7 @@ fn keep_note() -> Tool {
         ],
         "hello",
     )
+    .changes_files()
 }
 
 type Watched = Arc<Mutex<Vec<(Op, String, Origin)>>>;

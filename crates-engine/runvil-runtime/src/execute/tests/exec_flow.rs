@@ -60,7 +60,7 @@ fn call_runs_named_section_as_subroutine() {
         .prose(
             "Research",
             "
-            Research {{ args.text }}.
+            Research {{args.text}}.
 
             ```lua
             local answer = models.infer(prose)
@@ -99,7 +99,7 @@ fn nested_call_without_args_reads_the_chains_args() {
         .prose(
             "Inner",
             "
-            Args: {{ args.text }}
+            Args: {{args.text}}
 
             ```lua
             return models.infer(prose)

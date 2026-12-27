@@ -366,6 +366,9 @@ impl Prompt {
     ///   heading is empty, or two sibling sections have the same name.
     /// - `FenceInvalid` when a `lua` fence is left open, or anywhere in the
     ///   body a fence or line breaks the strict Lua fence rule.
+    /// - `Substitution` when a prose block contains an invalid `{{...}}`
+    ///   placeholder (unclosed, whitespace inside delimiters, empty segment,
+    ///   bare `{{var}}` or `{{sys}}`, or recursive `{{prose}}`).
     /// - `LuaCompile` when a Lua block fails to compile as Lua.
     /// - `Internal` when the parser fails through no fault of the prompt:
     ///   one of its own invariants breaks, or the Lua compiler cannot start.

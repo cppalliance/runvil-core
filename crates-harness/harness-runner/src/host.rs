@@ -68,15 +68,26 @@ impl Host {
     /// # Errors
     /// Returns the same finder, syntax or requirements errors as [`Self::parse`].
     pub fn parse_with(&self, finder: &dyn PromptFinder, name: &str) -> Result<Arc<Prompt>, Error> {
-        let parsed = Prompt::parse(finder, name);
-        match &parsed {
-            Ok(_) => tracing::debug!(prompt = name, "prompt parsed"),
-            Err(error) => tracing::debug!(prompt = name, %error, "prompt failed to parse"),
-        }
-        let prompt = parsed?;
-        self.plugins
+        let prompt = match Prompt::parse(finder, name) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                tracing::debug!(prompt = name, %error, "prompt failed to parse");
+                return Err(error);
+            }
+        };
+        if let Err(error) = self
+            .plugins
             .packs
-            .check_declared(&prompt, &self.attachments)?;
+            .check_declared(&prompt, &self.attachments)
+        {
+            tracing::debug!(
+                prompt = name,
+                %error,
+                "prompt refused for missing or unavailable packs"
+            );
+            return Err(error);
+        }
+        tracing::debug!(prompt = name, "prompt parsed");
         Ok(Arc::new(prompt))
     }
 

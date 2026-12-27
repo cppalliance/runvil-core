@@ -390,6 +390,7 @@ fn empty_engine_built_lists_encode_as_json_arrays() {
             CoroStep::Yielded(thread, values) => (thread, values),
         };
         let answer = match vm.request_from_yield(&values) {
+            YieldParse::Request(Request::Ready { .. }) => Ok(Answer::Ready(false)),
             YieldParse::Request(Request::Timer { .. }) => Ok(Answer::Timer(timer_id.clone())),
             YieldParse::Request(Request::JoinAny { .. }) => Ok(Answer::JoinAny(TaskDelivery {
                 task: timer_id.clone(),

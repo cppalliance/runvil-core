@@ -107,6 +107,45 @@ fn a_send_to_the_internal_timer_of_a_timed_join_any_raises_task_not_owned() {
 }
 
 #[test]
+fn author_task_operations_reject_an_internal_timer_id_with_task_not_owned() {
+    let scenario = main_with_tasks(
+        "local t = tasks.spawn('../Child')\n\
+         tasks.join_any({ t }, { timeout = 30 })\n\
+         local checks = {\n\
+           { 'status', function() return tasks.status('0.1') end },\n\
+           { 'ready', function() return tasks.ready('0.1') end },\n\
+           { 'cancel', function() return tasks.cancel('0.1') end },\n\
+           { 'join_any', function() return tasks.join_any({ '0.1' }) end },\n\
+           { 'join', function() return tasks.join({ '0.1' }) end },\n\
+           { 'join_timeout', function() return tasks.join({ '0.1' }, { timeout = 30 }) end },\n\
+         }\n\
+         local out = {}\n\
+         for _, check in ipairs(checks) do\n\
+           local ok, err = pcall(check[2])\n\
+           assert(not ok and err.kind == 'task_not_owned', check[1] .. ': ' .. tostring(err))\n\
+           out[#out + 1] = check[1] .. '=' .. err.kind\n\
+         end\n\
+         return table.concat(out, ' ')",
+        &[("Child", "return 'quick'")],
+    );
+    let mut rig = Rig::run(scenario.hold(is_timer));
+    assert_eq!(
+        rig.trace().text(),
+        "status=task_not_owned ready=task_not_owned cancel=task_not_owned \
+         join_any=task_not_owned join=task_not_owned join_timeout=task_not_owned"
+    );
+    assert_eq!(
+        rig.task_state_for_test(&task("0.1")),
+        Some(TaskState::Canceled)
+    );
+    assert_eq!(
+        rig.task_state_for_test(&task("0.2")),
+        None,
+        "tasks.join({{ '0.1' }}, {{ timeout = 30 }}) validated remaining before starting a timer"
+    );
+}
+
+#[test]
 fn join_returns_timed_out_with_the_unfinished_members_absent() {
     let scripted = ScriptedChat::new(vec![text("slow answer")]);
     let scenario = main_with_tasks(

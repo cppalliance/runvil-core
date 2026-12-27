@@ -17,7 +17,7 @@ fn a_failed_substitution_in_library_prose_is_placed_on_the_librarys_template_lin
             "lib",
             "
             Intro.
-            Needs {{ var.missing }}.
+            Needs {{var.missing}}.
 
             ```lua
             return prose
@@ -40,7 +40,7 @@ fn a_library_hands_its_prose_to_the_caller_and_leaves_the_callers_prose_alone() 
         .prose(
             "Main",
             "
-            First {{ var.word }}.
+            First {{var.word}}.
 
             ```lua
             var.word = 'one'
@@ -52,7 +52,7 @@ fn a_library_hands_its_prose_to_the_caller_and_leaves_the_callers_prose_alone() 
             var.summary = table.concat({ before, prose, text, tostring(ok) }, '|')
             ```
 
-            Second {{ var.word }}.
+            Second {{var.word}}.
 
             ```lua
             var.word = 'two'
@@ -64,7 +64,7 @@ fn a_library_hands_its_prose_to_the_caller_and_leaves_the_callers_prose_alone() 
         .prose(
             "house_style",
             "
-            Write in a {{ style }} voice for {{ args.text }}.
+            Write in a {{style}} voice for {{args.text}}.
 
             ```lua
             return prose
@@ -73,7 +73,7 @@ fn a_library_hands_its_prose_to_the_caller_and_leaves_the_callers_prose_alone() 
         .prose(
             "broken_style",
             "
-            Broken {{ style }}.
+            Broken {{style}}.
 
             ```lua
             var.broken_saw = prose

@@ -47,7 +47,8 @@ fn new_record(name: &PackId) -> Result<Arc<dyn Pack>, Error> {
         .into_tool_info(
             "Write a file through the call's files and name the caller.",
             json!({ "type": "object", "properties": {} }),
-        );
+        )
+        .with_changes_files(true);
     Ok(Arc::new(Record {
         tools: vec![record],
     }))

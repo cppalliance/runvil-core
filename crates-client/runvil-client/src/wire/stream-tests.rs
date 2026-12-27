@@ -596,6 +596,61 @@ fn error_envelope_naming_a_context_limit_is_a_context_overflow() {
     );
 }
 
+#[test]
+fn error_envelope_classifies_context_limit_past_2000_chars_while_bounding_detail() {
+    let prefix = "p".repeat(2500);
+    let message = format!(
+        "{prefix} This model's maximum context length is 4096 tokens, \
+         however you requested 5000 tokens"
+    );
+    let mut accumulator = StreamAccumulator::new();
+    let error = accumulator
+        .apply(
+            &serde_json::json!({ "error": {
+                "message": message,
+                "type": "invalid_request_error"
+            } })
+            .to_string(),
+            &no_delta,
+        )
+        .expect_err("an error envelope must fail the stream");
+    assert_eq!(error.code, ErrorCode::ContextOverflow);
+    assert_eq!(
+        (
+            error.facts.get(&ErrorFact::Count),
+            error.facts.get(&ErrorFact::Limit),
+        ),
+        (Some(&Value::from(5000_u32)), Some(&Value::from(4096_u32)),)
+    );
+    let detail = error
+        .message
+        .strip_prefix(&format!("{}: ", error.prose))
+        .expect("detail follows prose");
+    assert!(
+        detail.chars().count() <= 2003,
+        "detail was bounded: {detail}"
+    );
+    assert!(
+        !detail.contains("4096"),
+        "overflow tail stays out of detail"
+    );
+}
+
+#[test]
+fn error_envelope_truncates_raw_body_on_a_utf8_char_boundary() {
+    let mut prefix = "a".repeat(65_535);
+    prefix.push('é');
+    let message = format!("{prefix} maximum context length is 4096 tokens");
+    let mut accumulator = StreamAccumulator::new();
+    let error = accumulator
+        .apply(
+            &serde_json::json!({ "error": { "message": message } }).to_string(),
+            &no_delta,
+        )
+        .expect_err("an error envelope must fail the stream");
+    assert_eq!(error.code, ErrorCode::Transport);
+}
+
 const MALFORMED_CHUNKS: &[(&str, &str)] = &[
     ("not json", "undecodable payload"),
     ("[]", "non-object chunk"),

@@ -37,8 +37,7 @@ impl std::fmt::Display for QuotaResource {
     }
 }
 
-/// The file label of a VM that was given none: the label a prompt that
-/// came from no file has.
+/// The file label of a VM that was given none.
 pub(crate) const UNNAMED_FILE: &str = "prompt";
 
 /// Where a VM's failures are placed, held as the VM's app data.
@@ -580,7 +579,8 @@ fn reworded(text: &str, msvc: bool) -> Option<String> {
 /// and stays.
 fn is_address(text: &str, msvc: bool) -> bool {
     if msvc {
-        return text.len() == ADDRESS_DIGITS
+        return (ADDRESS_DIGITS != 16 || text.starts_with("00"))
+            && text.len() == ADDRESS_DIGITS
             && text
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte));

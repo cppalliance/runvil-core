@@ -215,6 +215,7 @@ pub runvil_client::SearchRequest::country: core::option::Option<alloc::string::S
 pub runvil_client::SearchRequest::exclude_domains: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub runvil_client::SearchRequest::freshness: core::option::Option<runvil_client::SearchFreshness>
 pub runvil_client::SearchRequest::include_domains: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub runvil_client::SearchRequest::max_snippets: core::option::Option<u32>
 pub runvil_client::SearchRequest::query: alloc::string::String
 pub runvil_client::SearchRequest::safesearch: core::option::Option<runvil_client::SafeSearch>
 pub runvil_client::SearchRequest::search_lang: core::option::Option<alloc::string::String>

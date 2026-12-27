@@ -125,10 +125,13 @@ local function fanout_impl(from, ...)
   local slot_of, live = {}, {}
 
   -- Ends every live arm. Best effort on an error path: a refused cancel
-  -- would only mask the failure already being raised.
+  -- would only mask the failure already being raised. Each canceled arm is
+  -- joined right away so its store writes happen-before the caller reads
+  -- or writes those paths after catching the fanout failure.
   local function cancel_live()
     for _, id in ipairs(live) do
       yield({ op = "cancel", task = id })
+      yield({ op = "join_any", tasks = { id } })
     end
     live, slot_of = {}, {}
   end

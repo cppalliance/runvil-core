@@ -18,7 +18,7 @@ fn lua_fence_separated_from_prose() {
 
 #[test]
 fn section_compiles_prologue_and_epilog_around_prose() {
-    let src = "---\r\nname: x\r\ndescription: d\r\n---\r\n\r\n## Transform\r\n\r\n \t\r\n```lua\r\nvar.before = args\r\n```\r\n\r\nAsk about {{ var.before }}.\r\n\r\n```lua\r\nreturn reply\r\n```\r\n";
+    let src = "---\r\nname: x\r\ndescription: d\r\n---\r\n\r\n## Transform\r\n\r\n \t\r\n```lua\r\nvar.before = args\r\n```\r\n\r\nAsk about {{var.before}}.\r\n\r\n```lua\r\nreturn reply\r\n```\r\n";
     let prompt = parse_ok(src);
     let section = prompt.entry().expect("has sections");
 
@@ -26,7 +26,7 @@ fn section_compiles_prologue_and_epilog_around_prose() {
         section.prologue().map(LuaProgram::source),
         Some("var.before = args")
     );
-    assert_eq!(section.prose(), "Ask about {{ var.before }}.");
+    assert_eq!(section.prose(), "Ask about {{var.before}}.");
     assert_eq!(
         section.epilog().map(LuaProgram::source),
         Some("return reply")

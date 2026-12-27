@@ -70,7 +70,7 @@ fn prose_substitution_sees_the_model_name_in_sys_model() {
         tools.call('tools/echo', { value = 'x' })
         ```
 
-        Model name is {{ sys.model }}.
+        Model name is {{sys.model}}.
 
         ```lua
         return prose
@@ -139,7 +139,7 @@ fn fanout_item_substitution_renders_a_table_member_as_compact_json() {
             -- prologue
             ```
 
-            Item: {{ item }}.
+            Item: {{item}}.
 
             ```lua
             return models.infer(prose)
@@ -173,7 +173,7 @@ fn reply_is_nil_in_first_section() {
 fn reply_substitution_is_an_unknown_global_error() {
     // `{{ reply }}` names no namespace and no bare global, so reading the
     // prose fails at the read site.
-    let source = PromptSource::new().prose("Only", "{{ reply }}\n\n```lua\nreturn prose\n```");
+    let source = PromptSource::new().prose("Only", "{{reply}}\n\n```lua\nreturn prose\n```");
     let trace = Scenario::new(source.build()).run();
     let err = trace.error();
     assert!(

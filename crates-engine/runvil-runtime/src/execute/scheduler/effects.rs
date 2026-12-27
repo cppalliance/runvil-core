@@ -143,6 +143,8 @@ pub(super) struct ToolCallContinuation {
     /// the call's abort, ends its identity and joins it back into the
     /// chain.
     pub(super) access: Arc<Access>,
+    /// Whether the tool's descriptor permits mutating file operations.
+    pub(super) changes_files: bool,
 }
 
 impl ToolCallContinuation {
@@ -218,8 +220,9 @@ pub(super) enum Arrival {
 /// What a file request finds of the effect it names as its tool call.
 #[derive(Debug)]
 pub(super) enum Asking {
-    /// A chain awaits the tool call: that chain, and the call's access.
-    Awaited(ChainIndex, Arc<Access>),
+    /// A chain awaits the tool call: that chain, the call's access, and
+    /// whether the tool declares `changes_files`.
+    Awaited(ChainIndex, Arc<Access>, bool),
     /// The chain stopped waiting on the effect, so the request is
     /// discarded. The entry keeps no kind, so the effect may be one that
     /// was no tool call.
@@ -298,7 +301,7 @@ impl EffectTable {
             Some(Some(Pending {
                 chain,
                 resume: Continuation::ToolCall(held),
-            })) => Asking::Awaited(*chain, Arc::clone(&held.access)),
+            })) => Asking::Awaited(*chain, Arc::clone(&held.access), held.changes_files),
             Some(None) => Asking::Orphaned,
             Some(Some(_)) | None => Asking::NotACall,
         }
@@ -463,6 +466,7 @@ mod tests {
             report: ScriptReport { turn: 0 },
             site: CallSite::Script,
             access: Arc::new(access),
+            changes_files: false,
         });
         (table.issue(chain, provenance(), timer(), resume), exec)
     }
@@ -471,11 +475,12 @@ mod tests {
     fn a_file_request_finds_an_awaited_tool_call_with_its_chain_and_its_access() {
         let mut table = EffectTable::default();
         let (call, exec) = issue_tool_call(&mut table, chain(4));
-        let Asking::Awaited(awaiting, access) = table.asking(call) else {
+        let Asking::Awaited(awaiting, access, changes_files) = table.asking(call) else {
             panic!("the call is awaited");
         };
         assert_eq!(awaiting, chain(4));
         assert_eq!(access.id(), exec, "the access is the call's own");
+        assert!(!changes_files);
         assert!(
             matches!(table.arrive(call), Arrival::Awaited(_)),
             "the lookup left the call in the table"

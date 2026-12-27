@@ -27,7 +27,7 @@ fn a_library_defaults_metatable_works_beside_read_only_args_and_prose() {
         .prose(
             "First",
             "
-            Tone: {{ tone }}.
+            Tone: {{tone}}.
 
             ```lua
             require '/defaults'
@@ -38,7 +38,7 @@ fn a_library_defaults_metatable_works_beside_read_only_args_and_prose() {
             var.n = 2
             ```
 
-            Second fence {{ var.n }}.
+            Second fence {{var.n}}.
 
             ```lua
             assert(prose == 'Second fence 2.', 'the second fence renders fresh: ' .. prose)

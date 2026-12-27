@@ -103,7 +103,8 @@ fn the_preamble_markdown_is_its_own_content() {
 
 #[test]
 fn preamble_lua_and_prose_are_live_blocks() {
-    let preamble = "```lua\nlocal first = 1\n```\n\nPlan {{ args }}.\n\n```lua\nstore.write('done', reply)\n```";
+    let preamble =
+        "```lua\nlocal first = 1\n```\n\nPlan {{args}}.\n\n```lua\nstore.write('done', reply)\n```";
     let src = PromptSource::new().preamble_prose(preamble);
     let prompt = parse_ok(&src.prose("S", "p").build());
     let blocks = preamble_of(&prompt).blocks();
@@ -114,7 +115,7 @@ fn preamble_lua_and_prose_are_live_blocks() {
     ));
     assert!(matches!(
         &blocks[1],
-        Block::Prose { text, .. } if text == "Plan {{ args }}."
+        Block::Prose { text, .. } if text == "Plan {{args}}."
     ));
     assert!(matches!(
         &blocks[2],

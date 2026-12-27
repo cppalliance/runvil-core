@@ -221,17 +221,27 @@ impl TaskArena {
         self.entries.insert(task, entry);
     }
 
-    /// The entry of a task `caller` owns, or a `TaskNotOwned` failure that
-    /// distinguishes a nonexistent id from a task owned by another chain.
+    /// The entry of an author-visible task `caller` owns, or a
+    /// `TaskNotOwned` failure that distinguishes a nonexistent id from a
+    /// task owned by another chain or an internal timer.
     pub(super) fn owned(&self, caller: ChainIndex, task: &TaskId) -> Result<&TaskEntry> {
         match self.entries.get(task) {
-            Some(entry) if entry.owner == caller => Ok(entry),
+            Some(entry) if entry.owner == caller && !entry.is_internal() => Ok(entry),
             Some(_) => Err(error::make_task_not_owned_error(task)),
             None => Err(error::make_task_not_found_error(task)),
         }
     }
 
-    /// The entry of a task `caller` owns or runs inside.
+    /// The entry of an internal effect-backed timer `caller` owns.
+    pub(super) fn owned_timer(&self, caller: ChainIndex, task: &TaskId) -> Result<&TaskEntry> {
+        match self.entries.get(task) {
+            Some(entry) if entry.owner == caller && entry.is_internal() => Ok(entry),
+            Some(_) => Err(error::make_task_not_owned_error(task)),
+            None => Err(error::make_task_not_found_error(task)),
+        }
+    }
+
+    /// The entry of an author-visible task `caller` owns or runs inside.
     pub(super) fn visible(
         &self,
         caller: ChainIndex,
@@ -239,7 +249,11 @@ impl TaskArena {
         task: &TaskId,
     ) -> Result<&TaskEntry> {
         match self.entries.get(task) {
-            Some(entry) if entry.owner == caller || caller_task == task => Ok(entry),
+            Some(entry)
+                if !entry.is_internal() && (entry.owner == caller || caller_task == task) =>
+            {
+                Ok(entry)
+            }
             Some(_) => Err(error::make_task_not_owned_error(task)),
             None => Err(error::make_task_not_found_error(task)),
         }
@@ -295,14 +309,6 @@ impl TaskArena {
             }
         }
         Ok(first)
-    }
-
-    /// Whether `task` is an internal effect-backed timer whose entry moved
-    /// to `Canceled`.
-    pub(super) fn is_canceled_timer(&self, task: &TaskId) -> bool {
-        self.entries.get(task).is_some_and(|entry| {
-            matches!(entry.backing, TaskBacking::Effect(_)) && entry.state == EntryState::Canceled
-        })
     }
 
     /// Moves a live task to `Ended`, holding `outcome`, and returns its
@@ -615,19 +621,34 @@ impl Scheduler {
         &mut self,
         id: ChainIndex,
         tasks: NonEmpty<TaskId>,
+        timer: Option<TaskId>,
     ) -> Result<()> {
         match self.tasks.first_deliverable(id, &tasks) {
             Ok(Some(index)) => {
                 let task = tasks.into_vec().swap_remove(index);
-                if self.tasks.is_canceled_timer(&task) {
-                    return self.answer_inline(id, Err(Error::canceled()));
-                }
                 let delivery = self.deliver(task);
                 self.answer_inline(id, Ok(Answer::JoinAny(delivery)))
             }
             Ok(None) => {
-                let waits_on_tasks = tasks.iter().any(|task| self.tasks.exec_of(task).is_some());
-                self.chains[id].parked = Some(Parked::Tasks(tasks.into_vec()));
+                let mut wait_set = tasks.into_vec();
+                if let Some(timer) = timer {
+                    let entry = match self.tasks.owned_timer(id, &timer) {
+                        Ok(entry) => entry,
+                        Err(error) => return self.answer_inline(id, Err(error)),
+                    };
+                    if entry.state == EntryState::Canceled {
+                        return self.answer_inline(id, Err(Error::canceled()));
+                    }
+                    if matches!(entry.outcome, Outcome::Waiting(_)) {
+                        let delivery = self.deliver(timer);
+                        return self.answer_inline(id, Ok(Answer::JoinAny(delivery)));
+                    }
+                    wait_set.push(timer);
+                }
+                let waits_on_tasks = wait_set
+                    .iter()
+                    .any(|task| self.tasks.exec_of(task).is_some());
+                self.chains[id].parked = Some(Parked::Tasks(wait_set));
                 let tree = ChainTree {
                     chains: &self.chains,
                     tasks: &self.tasks,
@@ -732,6 +753,15 @@ impl Scheduler {
                 provenance,
                 task: task.clone(),
             });
+        }
+        Ok(())
+    }
+
+    /// Cancels an internal timeout timer `caller` owns.
+    pub(super) fn cancel_timer(&mut self, caller: ChainIndex, task: &TaskId) -> Result<()> {
+        self.tasks.owned_timer(caller, task)?;
+        if let Some(TaskBacking::Effect(effect)) = self.tasks.stop(task, Stop::Canceled) {
+            self.abort_effect(effect);
         }
         Ok(())
     }

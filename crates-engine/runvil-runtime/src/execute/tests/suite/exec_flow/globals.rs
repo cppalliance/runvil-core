@@ -47,7 +47,7 @@ fn item_in_walked_prose_is_a_substitution_error() {
     let source = PromptSource::new().prose(
         "Only",
         "
-        Ask about {{ item }}.
+        Ask about {{item}}.
 
         ```lua
         return prose
@@ -56,8 +56,8 @@ fn item_in_walked_prose_is_a_substitution_error() {
     let trace = Scenario::new(source.build()).run();
     let rendered = trace.error().to_string();
     assert!(
-        rendered.contains("{{ item }} is nil"),
-        "the walked section's prose must reject {{ item }}: {rendered}"
+        rendered.contains("{{item}} is nil"),
+        "the walked section's prose must reject {{{{item}}}}: {rendered}"
     );
 }
 
@@ -259,7 +259,7 @@ fn bare_global_resolves_in_prose() {
         data = { score = 9 }
         ```
 
-        The answer is {{ answer }}; score {{ data.score }}; raw {{ data }}.
+        The answer is {{answer}}; score {{data.score}}; raw {{data}}.
 
         ```lua
         return prose
@@ -278,7 +278,7 @@ fn missing_bare_global_in_prose_errors() {
     let source = PromptSource::new().prose(
         "Only",
         "
-        {{ ghost }} here.
+        {{ghost}} here.
 
         ```lua
         return prose
@@ -310,7 +310,7 @@ fn bare_global_holding_json_null_in_prose_is_the_null_value_failure() {
         nothing = json.null
         ```
 
-        Value: {{ nothing }}.
+        Value: {{nothing}}.
 
         ```lua
         return prose
@@ -325,7 +325,7 @@ fn bare_global_holding_json_null_in_prose_is_the_null_value_failure() {
     );
     let rendered = error.to_string();
     assert!(
-        rendered.contains("{{ nothing }} resolves to JSON null [NullValue at byte "),
+        rendered.contains("{{nothing}} resolves to JSON null [NullValue at byte "),
         "the error is the null-value failure naming the global: {rendered}"
     );
 }
@@ -398,7 +398,7 @@ fn dotted_bare_global_walks_tables_without_converting_siblings_or_indexing_strin
         cfg = { name = 'ok', helper = function() return 1 end }
         ```
 
-        name={{ cfg.name }} pi={{ math.pi }}
+        name={{cfg.name}} pi={{math.pi}}
 
         ```lua
         return prose
@@ -415,7 +415,7 @@ fn dotted_bare_global_walks_tables_without_converting_siblings_or_indexing_strin
     let ghost_source = PromptSource::new().prose(
         "Only",
         "
-        {{ ghost.x }}
+        {{ghost.x}}
 
         ```lua
         return prose
@@ -442,7 +442,7 @@ fn dotted_bare_global_walks_tables_without_converting_siblings_or_indexing_strin
         str = 'hello'
         ```
 
-        {{ str.upper }}
+        {{str.upper}}
 
         ```lua
         return prose

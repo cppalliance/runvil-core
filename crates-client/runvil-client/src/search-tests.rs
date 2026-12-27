@@ -199,6 +199,7 @@ fn search_request_validates_fields_and_omits_unset_options() {
         json!({ "query": "x".repeat(401) }),
         json!({ "query": "ok", "count": 0 }),
         json!({ "query": "ok", "count": 21 }),
+        json!({ "query": "ok", "max_snippets": 4 }),
         json!({ "query": "ok", "unknown": true }),
         json!({ "query": "ok", "include_domains": ["bad/path"] }),
         json!({ "query": "ok", "country": "USA" }),
@@ -443,10 +444,7 @@ async fn direct_brave_mode_cleans_filters_deduplicates_redacts_and_isolates_redi
         "Fast \u{2014} reliable language."
     );
     assert_eq!(results.results[0].age.as_deref(), Some("2 days ago"));
-    assert_eq!(
-        results.results[0].site_name.as_deref(),
-        Some("rust-lang.org")
-    );
+    assert_eq!(results.results[0].site_name, None);
     assert_eq!(
         results.results[0].extra_snippets,
         vec!["Zero-cost abstractions.".to_owned()]
@@ -1141,24 +1139,26 @@ async fn brave_caps_snippets_to_3x600_strips_trackers_deduplicates_urls_and_grou
 
     assert_eq!(results.results.len(), 3);
 
-    // Hit 0: 3 extra snippets max, each <= 600 chars, description <= 2048 chars, #fragment stripped.
+    // Hit 0: rank #1 keeps at most 2 extra snippets, each <= 480 chars,
+    // description <= 512 chars, and #fragment stripped.
     assert_eq!(results.results[0].url, "https://example.com/p");
-    assert_eq!(results.results[0].description.chars().count(), 2048);
-    assert_eq!(results.results[0].extra_snippets.len(), 3);
+    assert_eq!(results.results[0].description.chars().count(), 512);
+    assert!(results.results[0].description.ends_with("..."));
+    assert_eq!(results.results[0].extra_snippets.len(), 2);
     assert_eq!(
         results.results[0].extra_snippets[0].chars().count(),
-        600,
-        "extra_snippets[0] capped at 600 chars"
+        480,
+        "extra_snippets[0] capped at 480 chars"
     );
+    assert!(results.results[0].extra_snippets[0].ends_with("..."));
     assert_eq!(results.results[0].extra_snippets[1], "second snippet");
-    assert_eq!(results.results[0].extra_snippets[2], "third snippet");
 
     // Hit 1: duplicate was dropped without consuming slot 2; www.example.com took slot 2; third hit on example.com dropped.
     assert_eq!(
         results.results[1].url,
         "http://www.example.com/other?keep=yes"
     );
-    assert_eq!(results.results[1].site_name.as_deref(), Some("example.com"));
+    assert_eq!(results.results[1].site_name, None);
 
     // Hit 2: root path normalized to `/` and empty `?` omitted.
     assert_eq!(results.results[2].url, "https://other.example.org/");
@@ -1250,4 +1250,216 @@ async fn brave_distinguishes_valid_empty_results_from_malformed_containers() {
     assert_eq!(mixed.results.len(), 1);
     assert_eq!(mixed.results[0].url, "https://example.com/ok");
     assert_eq!(mixed.results[0].title, "Good");
+}
+
+#[tokio::test]
+async fn brave_dedups_trims_by_rank_strips_footnotes_and_honors_max_snippets() {
+    let seen_params = Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let seen_cb = Arc::clone(&seen_params);
+    let overlap =
+        "Consolidated annual revenue increased significantly across every operating region";
+    let extended_overlap = format!("{overlap} during the fourth fiscal quarter.");
+    let desc_superset = "This much longer description covers the full finding in detail with supporting figures and dates.";
+    let desc_subset = "longer description covers the full finding in detail";
+    let app = Router::new().route(
+        "/res/v1/web/search",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let seen_cb = Arc::clone(&seen_cb);
+            let extended_overlap = extended_overlap.clone();
+            async move {
+                seen_cb.lock().expect("lock").push(params);
+                let mut rows = vec![
+                    json!({
+                        "title": "Revenue Report [1] - Reuters",
+                        "url": "https://a.example/1",
+                        "description": format!("{overlap}..."),
+                        "profile": { "name": "Reuters" },
+                        "extra_snippets": [
+                            extended_overlap,
+                            "Unique [42][3] detail [PDF] [sic] [12345] on guidance.",
+                            "Third extra snippet dropped by rank #1 cap."
+                        ]
+                    }),
+                    json!({
+                        "title": "SEC Filing 10-K",
+                        "url": "https://b.example/2",
+                        "description": desc_superset,
+                        "profile": { "name": "U.S. SEC" },
+                        "extra_snippets": [
+                            desc_subset,
+                            "Short duplicate note",
+                            "Short duplicate note longer superset is kept instead of the shorter note."
+                        ]
+                    }),
+                    json!({
+                        "title": "Third Hit",
+                        "url": "https://c.example/3",
+                        "description": "Hit three keeps description.",
+                        "extra_snippets": ["Alpha one", "Beta two", "Gamma three"]
+                    }),
+                    json!({
+                        "title": "Fourth Hit",
+                        "url": "https://d.example/4",
+                        "description": "Hit four description.",
+                        "extra_snippets": ["S1", "S2", "S3"]
+                    }),
+                    json!({
+                        "title": "Fifth Hit",
+                        "url": "https://e.example/5",
+                        "description": "Hit five description.",
+                        "extra_snippets": ["S1", "S2"]
+                    }),
+                    json!({
+                        "title": "Sixth Hit",
+                        "url": "https://f.example/6",
+                        "description": "Hit six description.",
+                        "extra_snippets": ["S1", "S2"]
+                    }),
+                    json!({
+                        "title": "Seventh Hit",
+                        "url": "https://g.example/7",
+                        "description": format!("{overlap}."),
+                        "extra_snippets": [extended_overlap, "S2", "S3"]
+                    }),
+                ];
+                // Make sure rank #1 also tests Unicode ellipsis trimming on description.
+                rows[0]["description"] = json!(format!("{overlap}\u{2026}"));
+                // Ensure hit 1 has shorter snippet replaced by longer superset.
+                rows[1]["extra_snippets"] = json!([
+                    desc_subset,
+                    "This is a distinct note about the company balance sheet.",
+                    "This is a distinct note about the company balance sheet and cash flow."
+                ]);
+                Json(json!({ "web": { "results": rows } }))
+            }
+        }),
+    );
+    let base = spawn_mock(app).await;
+    let backend = WebSearchResource::brave(secret(SECRET_KEY))
+        .with_base_url(&format!("{base}/res/v1"))
+        .expect("brave backend");
+    let client = WebSearchClient::try_new()
+        .expect("client")
+        .without_rate_limit();
+
+    // Default rank-tiered behavior.
+    let results = client
+        .search(&backend, &SearchRequest::new("earnings"))
+        .await
+        .expect("search");
+    assert_eq!(results.results.len(), 7);
+
+    // Hit 0: description matching snippet (with Unicode ellipsis) is cleared to "";
+    // serialized JSON still contains `"description":""`; `[42][3]` stripped while
+    // `[PDF]`, `[sic]`, `[12345]`, and title `[1]` remain; redundant `site_name` omitted.
+    assert_eq!(results.results[0].description, "");
+    let serialized = serde_json::to_value(&results.results[0]).expect("serialize");
+    assert_eq!(serialized.get("description"), Some(&json!("")));
+    assert_eq!(results.results[0].title, "Revenue Report [1] - Reuters");
+    assert_eq!(results.results[0].site_name, None);
+    assert_eq!(results.results[0].extra_snippets.len(), 2);
+    assert_eq!(
+        results.results[0].extra_snippets[1],
+        "Unique detail [PDF] [sic] [12345] on guidance."
+    );
+
+    // Hit 1: snippet contained in longer description is dropped; longer superset
+    // replaces shorter earlier snippet; non-redundant `site_name` is preserved.
+    assert_eq!(results.results[1].description, desc_superset);
+    assert_eq!(results.results[1].site_name.as_deref(), Some("U.S. SEC"));
+    assert_eq!(
+        results.results[1].extra_snippets,
+        vec!["This is a distinct note about the company balance sheet and cash flow.".to_owned()]
+    );
+
+    // Rank tiers: #1..#3 cap 2, #4..#6 cap 1, #7 cap 0 (description preserved!).
+    assert_eq!(results.results[2].extra_snippets.len(), 2);
+    assert_eq!(results.results[3].extra_snippets.len(), 1);
+    assert_eq!(results.results[4].extra_snippets.len(), 1);
+    assert_eq!(results.results[5].extra_snippets.len(), 1);
+    assert!(results.results[6].extra_snippets.is_empty());
+    assert_eq!(results.results[6].description, format!("{overlap}."));
+
+    // max_snippets = 0 omits `extra_snippets=true` on the wire and clears snippets.
+    let mut zero = SearchRequest::new("earnings");
+    zero.max_snippets = Some(0);
+    let zero_res = client.search(&backend, &zero).await.expect("zero search");
+    assert!(
+        zero_res
+            .results
+            .iter()
+            .all(|hit| hit.extra_snippets.is_empty() && !hit.description.is_empty())
+    );
+
+    // max_snippets = 3 overrides the rank #7 cap and keeps up to 3 snippets.
+    let mut three = SearchRequest::new("earnings");
+    three.max_snippets = Some(3);
+    let three_res = client.search(&backend, &three).await.expect("three search");
+    assert_eq!(three_res.results[2].extra_snippets.len(), 3);
+    assert_eq!(three_res.results[6].extra_snippets.len(), 3);
+    assert_eq!(three_res.results[6].description, "");
+
+    let params = seen_params.lock().expect("lock");
+    assert_eq!(
+        params[0].get("extra_snippets").map(String::as_str),
+        Some("true")
+    );
+    assert!(!params[1].contains_key("extra_snippets"));
+    assert_eq!(
+        params[2].get("extra_snippets").map(String::as_str),
+        Some("true")
+    );
+}
+
+#[test]
+fn truncate_clean_prefers_sentence_and_word_boundaries_with_valid_utf8() {
+    // Sentence cut >= 65% of budget (limit 40 -> budget 37 -> floor 24).
+    let sentence = "One two three four five six. Seven eight nine ten eleven twelve";
+    let cut_sentence = brave::truncate_clean(sentence, 40);
+    assert_eq!(cut_sentence, "One two three four five six....");
+
+    // Word cut >= 70% of budget with trailing comma stripped.
+    let words = "alpha beta gamma delta epsilon, zeta eta theta iota";
+    let cut_words = brave::truncate_clean(words, 36);
+    assert_eq!(cut_words, "alpha beta gamma delta epsilon...");
+
+    // Multi-byte UTF-8 hard cut stays valid and respects char limit.
+    let utf8 = "é".repeat(50);
+    let cut_utf8 = brave::truncate_clean(&utf8, 10);
+    assert_eq!(cut_utf8.chars().count(), 10);
+    assert_eq!(cut_utf8, format!("{}...", "é".repeat(7)));
+}
+
+#[test]
+fn site_name_omits_host_dns_label_and_title_suffix_matches() {
+    assert!(brave::is_redundant_site_name(
+        "reuters.com",
+        "reuters.com",
+        "News"
+    ));
+    assert!(brave::is_redundant_site_name(
+        "Reuters",
+        "reuters.com",
+        "News"
+    ));
+    assert!(brave::is_redundant_site_name(
+        "Acme News",
+        "example.org",
+        "Report | Acme News"
+    ));
+    assert!(brave::is_redundant_site_name(
+        "Acme News",
+        "example.org",
+        "Report - acme news"
+    ));
+    assert!(brave::is_redundant_site_name(
+        "Acme News",
+        "example.org",
+        "Report : Acme News"
+    ));
+    assert!(!brave::is_redundant_site_name(
+        "U.S. SEC",
+        "sec.gov",
+        "10-K Filing"
+    ));
 }

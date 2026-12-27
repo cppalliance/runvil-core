@@ -203,7 +203,8 @@ impl RunControl {
     /// Text sent before the run starts is delivered before its first step.
     /// True means accepted, not read: text the run never reads comes back
     /// on `RunReport::unread`, unless `Harness::run` returns an error,
-    /// which leaves no report.
+    /// which leaves no report, or the loop stalls, in which case only
+    /// messages the loop had not yet delivered to the run are returned.
     ///
     /// Once the run has started, the loop that drives it delivers each
     /// message the next time it waits, or at a later wait when it sees a
@@ -823,7 +824,12 @@ impl Driver<'_> {
                         .desk(call)
                         .and_then(|desk| desk.files.next_request())
                     {
-                        self.run.request_file(call, op);
+                        if let Err(error) = self.run.request_file(call, op) {
+                            if let Some(desk) = self.flights.desk(call) {
+                                desk.files.deliver(Err(error));
+                            }
+                            return Ok(());
+                        }
                         self.requested = true;
                         return Ok(());
                     }

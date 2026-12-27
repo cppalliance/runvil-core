@@ -222,7 +222,7 @@ A parked call waits the way every other effect of the run waits, on a wake, so a
 
 ### A pending run whose effects are all answered ends with an `Internal` error, unless its main chain waits for a message
 
-A `Step::Pending` with an empty effect list, while every earlier effect is answered, shows that the loop lost an effect. The loop ends the run with an `Internal` error: "the effect loop has nothing to await for a pending run". The Engine ends its own stalls with the code `stalled` or `internal`; see [The Engine](engine.md).
+A `Step::Pending` with an empty effect list, while every earlier effect is answered, shows that the loop lost an effect. The loop ends the run with an `Internal` error: "the effect loop has nothing to await for a pending run". Because the run never returned `Step::Done`, the report's unread list holds only messages the loop had not yet delivered to the run; messages the run already took into its inbox are omitted. The Engine ends its own stalls with the code `stalled` or `internal`; see [The Engine](engine.md).
 
 When the main chain, the run's root task, waits on its inbox of sent messages, `Step::Pending` sets `waiting_for_input`, and the loop waits for a `RunControl::send` or a cancel. The same applies to a run whose `has_user` is `false`, since a Host may still call `RunControl::send` from code.
 

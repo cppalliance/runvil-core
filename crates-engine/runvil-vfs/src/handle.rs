@@ -25,7 +25,7 @@ use crate::observe::{OpEvent, OpSink, Origin};
 use crate::path::{VfsPath, canonicalize, canonicalize_absolute};
 use crate::real::RealBackend;
 use crate::router::{Mounts, Router, VfsRefBuilder, mount_matches, rejoin};
-use crate::stat::{Entry, Stat};
+use crate::stat::{Entry, FileType, Stat};
 use crate::traits::{AcquireContext, AllowAll, ExecId, Op, Policy, Verdict, Vfs, VfsAccess};
 use crate::vfs_op::{VfsOp, VfsOutcome};
 use claims::Claims;
@@ -541,6 +541,15 @@ impl Access {
         }
     }
 
+    fn check_descendants(&self, op: Op, root: &VfsPath) -> Result<(), VfsError> {
+        let descendants = self.with_inner(|inner| collect_descendants(inner, root))?;
+        for path in descendants {
+            self.check_policy(op, &path)
+                .map_err(|err| self.relativize(err))?;
+        }
+        Ok(())
+    }
+
     fn fire(&self, op: Op, path: &VfsPath) {
         let (Some(sink), Some(origin)) = (&self.volume.sink, &self.origin) else {
             return;
@@ -717,14 +726,18 @@ impl Access {
     }
 
     fn remove_present(&self, path: &str, recursive: bool) -> Result<(), VfsError> {
+        let path = self.gate(Op::Delete, path)?;
+        if recursive {
+            self.check_descendants(Op::Delete, &path)?;
+        }
         let claim = if recursive {
             Claims::claim_subtree
         } else {
             Claims::claim_write
         };
-        self.gate_one(Op::Delete, path, claim, |inner, path| {
-            inner.remove(path, recursive)
-        })
+        self.admit(claim, &path)?;
+        self.fire(Op::Delete, &path);
+        self.with_inner(|inner| inner.remove(&path, recursive))
     }
 
     /// Reports whether anything exists at `path`.
@@ -812,13 +825,20 @@ impl Access {
     /// # Errors
     /// Returns an error when the policy denies the rename, on a claim conflict, or when the backend fails.
     pub fn rename(&self, from: &str, to: &str) -> Result<(), VfsError> {
-        self.gate_two(
-            Op::Rename,
-            from,
-            to,
-            Claims::claim_rename,
-            |inner, from, to| inner.rename(from, to),
-        )
+        let from = self.gate(Op::Rename, from)?;
+        let to = self.gate(Op::Rename, to)?;
+        self.gate_parts(&from, &to)?;
+        self.check_descendants(Op::Rename, &from)?;
+        let to_key = self.claim_key(&to);
+        self.admit(
+            |claims, scope, id, from_key| {
+                Claims::claim_rename(claims, scope, id, from_key, &to_key)
+            },
+            &from,
+        )?;
+        self.fire(Op::Rename, &from);
+        self.fire(Op::Rename, &to);
+        self.with_inner(|inner| inner.rename(&from, &to))
     }
 
     /// Copies the file at `from` to `to`.
@@ -830,6 +850,35 @@ impl Access {
             inner.copy(from, to)
         })
     }
+}
+
+fn collect_descendants(
+    inner: &mut dyn VfsAccess,
+    root: &VfsPath,
+) -> Result<Vec<VfsPath>, VfsError> {
+    match inner.stat(root) {
+        Ok(stat) if stat.file_type == FileType::Directory => {}
+        Ok(_) | Err(VfsError::NotFound { .. }) => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    }
+    let mut found = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in inner.list(&dir)? {
+            let raw = if dir.as_str() == "/" {
+                format!("/{}", entry.name)
+            } else {
+                format!("{}/{}", dir.as_str(), entry.name)
+            };
+            let child = VfsPath::from_canonical(&raw);
+            if entry.stat.file_type == FileType::Directory {
+                stack.push(child.clone());
+            }
+            found.push(child);
+        }
+    }
+    found.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    Ok(found)
 }
 
 impl Drop for Access {

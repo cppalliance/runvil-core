@@ -26,7 +26,7 @@ You research people using live web tools and return a compact, factual summary.
 
 Your input is a request about a person:
 
-{{ args.text }}
+{{args.text}}
 
 Do this:
 

@@ -420,8 +420,9 @@ pub struct RunReport {
     /// returned, or the error that ended it. A cancel is the error whose
     /// code is `canceled`.
     pub result: Result<String, Error>,
-    /// Messages sent to the main chain that the run
-    /// never read, oldest first.
+    /// Messages sent to the main chain that the run never read, oldest
+    /// first. When the loop stalls and ends the run with an internal error,
+    /// it reports only messages the loop had not yet delivered to the run.
     pub unread: Vec<String>,
 }
 

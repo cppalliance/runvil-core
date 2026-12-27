@@ -268,7 +268,7 @@ fn duplicate_sibling_section_names_are_rejected() {
 
 #[test]
 fn section_markdown_is_the_sections_own_content() {
-    let own = "  indented first line\n\n```lua\nvar.n = 1\n```\n\ntext\n\n---\n\n{{ x }}";
+    let own = "  indented first line\n\n```lua\nvar.n = 1\n```\n\ntext\n\n---\n\n{{x}}";
     let src = format!(
         "---\nname: x\ndescription: d\n---\n\n## S\n\n\n{own}\n\n### Child\n\nchild text\n\n## Empty\n\n\n"
     );

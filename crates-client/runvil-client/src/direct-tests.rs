@@ -2831,3 +2831,44 @@ async fn fetch_models_rejects_incomplete_or_duplicate_pagination_while_healthy_p
     assert_eq!(healthy[0].id().server(), "openai");
     assert_eq!(healthy[1].id().server(), "openai-responses");
 }
+
+#[tokio::test]
+async fn fetch_models_maps_unknown_thinking_mode_to_none_without_failing_catalog() {
+    let app = Router::new().route(
+        "/models",
+        get(|| async {
+            axum::Json(serde_json::json!({
+                "data": [
+                    { "id": "known-switchable", "thinking": "switchable" },
+                    { "id": "unknown-adaptive", "thinking": "adaptive" },
+                    { "id": "known-never", "thinking": "never" },
+                    { "id": "known-always", "thinking": "always" },
+                    { "id": "omitted-thinking" }
+                ]
+            }))
+        }),
+    );
+    let root = spawn_mock(app).await;
+    let ep = Endpoint::new(
+        "openai",
+        provider_by_name("openai").unwrap(),
+        BaseUrl::new(&root).unwrap(),
+        Some(SecretString::new("test-key").unwrap()),
+    )
+    .unwrap();
+    let models = Client::new(ep).unwrap().fetch_models().await.unwrap();
+    let thinking_by_id: Vec<(&str, Option<ThinkingSupport>)> = models
+        .iter()
+        .map(|model| (model.id().name(), model.thinking()))
+        .collect();
+    assert_eq!(
+        thinking_by_id,
+        vec![
+            ("known-switchable", Some(ThinkingSupport::Switchable)),
+            ("unknown-adaptive", None),
+            ("known-never", Some(ThinkingSupport::Never)),
+            ("known-always", Some(ThinkingSupport::Always)),
+            ("omitted-thinking", None),
+        ]
+    );
+}

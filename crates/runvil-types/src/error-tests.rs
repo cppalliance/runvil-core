@@ -15,9 +15,10 @@ use super::ErrorCode::{
     Transport, Unavailable,
 };
 use super::{
-    Error, ErrorCode, ErrorFact, SourceSpan, classify_http_failure, coordinates, escape_controls,
-    make_classify_http_failure_error, make_classify_stream_error, make_context_overflow_error,
-    make_failure_error, make_invalid_parts_error, phrase, place, with_fact,
+    Error, ErrorCode, ErrorFact, SourceSpan, classify_http_failure, classify_stream_error,
+    coordinates, escape_controls, make_classify_http_failure_error, make_classify_stream_error,
+    make_context_overflow_error, make_failure_error, make_invalid_parts_error, phrase, place,
+    with_fact,
 };
 
 /// A cause with an optional cause of its own.
@@ -989,6 +990,19 @@ fn in_stream_error_envelopes_apply_body_rules_without_a_status() {
         );
         assert_eq!(error.message, format!("{}: {body}", error.prose), "{label}");
     }
+}
+
+#[test]
+fn classify_stream_error_reads_raw_body_and_attaches_separate_detail() {
+    let raw = format!(
+        "{} maximum context length is 8192 tokens, however you requested 9000 tokens",
+        "x".repeat(2500)
+    );
+    let detail = "truncated preview";
+    let error = classify_stream_error(&raw, detail);
+    assert_eq!(error.code, ContextOverflow);
+    assert_eq!(overflow(&error), (Some(9000), Some(8192)));
+    assert_eq!(error.message, format!("{}: {detail}", error.prose));
 }
 
 #[test]

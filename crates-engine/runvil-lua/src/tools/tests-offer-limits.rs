@@ -32,3 +32,21 @@ fn offer_verbs_accept_arrays_at_the_limit_and_refuse_arrays_past_it() {
         "an array at the bound is read whole and the verb still works after refusals"
     );
 }
+
+#[test]
+fn tools_offer_near_the_memory_limit_fails_with_not_enough_memory_without_panicking() {
+    let vm = lua_over(offer_set());
+    vm.exec("t = {} for i = 1, 50000 do t[i] = 'web' end");
+    let lua = vm.lua();
+    lua.set_memory_limit(lua.used_memory() + 64 * 1024)
+        .expect("the limit is set");
+    let err = lua
+        .load("tools.offer(t)")
+        .exec()
+        .expect_err("offering past the memory limit fails");
+    lua.set_memory_limit(0).expect("the limit resets");
+    assert!(
+        err.to_string().contains("not enough memory"),
+        "expected not enough memory, got: {err}"
+    );
+}

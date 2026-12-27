@@ -288,7 +288,7 @@ fn a_preamble_var_read_back_failure_at_the_fall_through_is_placed_on_its_last_lu
 #[test]
 fn a_failed_substitution_in_preamble_prose_keeps_its_code_on_its_template_line() {
     let md = PromptSource::new()
-        .preamble_prose("Needs {{ var.missing }}.")
+        .preamble_prose("Needs {{var.missing}}.")
         .preamble("return prose")
         .build();
     let trace = preamble_scenario(&md).run();

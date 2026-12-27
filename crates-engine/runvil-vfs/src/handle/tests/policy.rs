@@ -280,9 +280,9 @@ fn a_policy_that_refuses_writes_under_a_path_refuses_a_copy_and_a_rename_into_it
 }
 
 #[test]
-fn a_rename_of_a_directory_asks_about_its_own_path_and_nothing_under_it() -> Result<(), VfsError> {
-    // The policy guards `/vault/secret`, and the rename names the
-    // directory above it, so no question names a guarded path.
+fn a_rename_of_a_directory_asks_about_its_own_path_and_each_descendant() -> Result<(), VfsError> {
+    // The policy guards `/vault/secret` for reads, and the rename asks
+    // about `/vault`, `/taken`, and every descendant under `/vault`.
     let policy =
         AskedPolicy::refusing(|op, path| op == Op::Read && path.starts_with("/vault/secret"));
     let vfs = VfsRef::builder()
@@ -304,14 +304,11 @@ fn a_rename_of_a_directory_asks_about_its_own_path_and_nothing_under_it() -> Res
             asked(Op::Rename, "/taken"),
             asked(Op::Read, "/vault"),
             asked(Op::Write, "/taken"),
+            asked(Op::Rename, "/vault/secret"),
+            asked(Op::Rename, "/vault/secret/key"),
         ]
     );
-    assert_eq!(
-        access.read("/taken/secret/key")?,
-        b"k",
-        "the move took the guarded file with it, so a policy that guards a path has to \
-         refuse a rename of each directory above it"
-    );
+    assert_eq!(access.read("/taken/secret/key")?, b"k");
     Ok(())
 }
 

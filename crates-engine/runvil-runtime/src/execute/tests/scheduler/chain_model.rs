@@ -75,7 +75,7 @@ models.use('strong')
 assert(s.model == 'model-b' and sys.model == 'model-b', 'models.use after first call must update sys.model, got ' .. tostring(sys.model))
 ```
 
-model={{ sys.model }}
+model={{sys.model}}
 
 ```lua
 return prose

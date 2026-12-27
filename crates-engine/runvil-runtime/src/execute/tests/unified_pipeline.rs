@@ -21,7 +21,7 @@ fn finite_pipeline_runs_the_unified_surface_end_to_end() {
         .prose(
             "Draft",
             "
-            Summarize in one word: {{ args.text }}
+            Summarize in one word: {{args.text}}
 
             ```lua
             var.draft = models.infer(prose)

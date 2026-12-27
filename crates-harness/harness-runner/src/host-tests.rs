@@ -289,3 +289,80 @@ fn host_builder_runs_plugins_in_order_and_records_plugin_reports() {
         ]
     );
 }
+
+#[test]
+fn host_parse_logs_the_actual_outcome_at_debug_level() {
+    use std::sync::Mutex;
+
+    struct Messages(Arc<Mutex<Vec<String>>>);
+
+    struct MessageVisitor(Option<String>);
+
+    impl tracing::field::Visit for MessageVisitor {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "message" {
+                self.0 = Some(value.to_owned());
+            }
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = Some(format!("{value:?}"));
+            }
+        }
+    }
+
+    impl tracing::Subscriber for Messages {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut visitor = MessageVisitor(None);
+            event.record(&mut visitor);
+            if let Some(message) = visitor.0 {
+                self.0.lock().unwrap().push(message);
+            }
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    let capture = |sources: &[(&str, String)], name: &str| {
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = Messages(Arc::clone(&messages));
+        let h = host(sources);
+        let outcome = tracing::subscriber::with_default(subscriber, || h.parse(name));
+        let logged = messages.lock().unwrap().clone();
+        (outcome.is_ok(), logged)
+    };
+
+    assert_eq!(
+        capture(&[("ok.md", declaring("uses:\n  - acme/kit\n"))], "ok.md"),
+        (true, vec!["prompt parsed".to_owned()])
+    );
+    assert_eq!(
+        capture(
+            &[("refused.md", declaring("uses:\n  - acme/gone\n"))],
+            "refused.md",
+        ),
+        (
+            false,
+            vec!["prompt refused for missing or unavailable packs".to_owned()],
+        )
+    );
+    assert_eq!(
+        capture(&[], "missing.md"),
+        (false, vec!["prompt failed to parse".to_owned()])
+    );
+}

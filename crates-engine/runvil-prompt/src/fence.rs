@@ -15,7 +15,7 @@ use runvil_lua::LuaProgram;
 use runvil_types::{Error, ErrorCode, ErrorFact};
 
 use crate::sections::{PromptBody, line_add, newlines_before, nz_source_line};
-use crate::{Block, Result, error};
+use crate::{Block, Result, error, placeholder};
 
 /// The message for a `lua` fence whose opening line breaks the Opener rule,
 /// and for a Lookalike line.
@@ -227,9 +227,11 @@ pub(crate) fn compile_section_blocks(
 
     if openings.is_empty() {
         let pending = pending_prose(content, sec_start, 0..content.len(), &body.rules).trim();
+        let line = body.file_line_of(pending)?;
+        placeholder::validate_prose_placeholders(pending, line)?;
         return Ok(vec![Block::Prose {
             text: body.body_text(pending)?,
-            line: body.file_line_of(pending)?,
+            line,
         }]);
     }
 
@@ -262,9 +264,11 @@ pub(crate) fn compile_section_blocks(
 
         if !(pos == 0 && opening == leading_start) {
             let pending = pending_prose(content, sec_start, pos..opening, &body.rules).trim();
+            let line = body.file_line_of(pending)?;
+            placeholder::validate_prose_placeholders(pending, line)?;
             blocks.push(Block::Prose {
                 text: body.body_text(pending)?,
-                line: body.file_line_of(pending)?,
+                line,
             });
         }
 
@@ -293,9 +297,11 @@ pub(crate) fn compile_section_blocks(
 
     let trailing = pending_prose(content, sec_start, pos..content.len(), &body.rules).trim();
     if !trailing.is_empty() {
+        let line = body.file_line_of(trailing)?;
+        placeholder::validate_prose_placeholders(trailing, line)?;
         blocks.push(Block::Prose {
             text: body.body_text(trailing)?,
-            line: body.file_line_of(trailing)?,
+            line,
         });
     }
 

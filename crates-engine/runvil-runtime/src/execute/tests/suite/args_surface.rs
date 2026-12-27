@@ -59,7 +59,7 @@ fn a_placeholder_reads_a_field_of_args_at_any_depth() {
     let source = PromptSource::new().front(NESTED).prose(
         "Only",
         "
-        Depth {{ args.opts.depth }} of {{ args.opts }}, on {{ args.focus }}.
+        Depth {{args.opts.depth}} of {{args.opts}}, on {{args.focus}}.
 
         ```lua
         return prose
@@ -77,7 +77,7 @@ fn a_placeholder_reads_a_field_of_args_at_any_depth() {
 #[test]
 fn a_bare_args_placeholder_renders_the_whole_object_as_compact_json() {
     let whole = "
-        Whole: {{ args }}
+        Whole: {{args}}
 
         ```lua
         return prose
@@ -104,7 +104,7 @@ fn a_placeholder_for_a_field_args_lacks_is_a_substitution_error_pcall_catches() 
     let source = PromptSource::new().front(SEARCH).prose(
         "Only",
         "
-        Depth: {{ args.depth }}.
+        Depth: {{args.depth}}.
 
         ```lua
         local ok, err = pcall(function() return prose end)
@@ -115,7 +115,7 @@ fn a_placeholder_for_a_field_args_lacks_is_a_substitution_error_pcall_catches() 
     assert_eq!(
         papers(source.build()).run().text(),
         format!(
-            "lua|prompt:10: missing {{{{ args.depth }}}}. {}",
+            "lua|prompt:10: missing {{{{args.depth}}}}. {}",
             ErrorCode::Substitution.prose()
         )
     );
@@ -126,8 +126,8 @@ fn an_uncaught_placeholder_for_a_field_args_lacks_ends_the_run_on_its_template_l
     let source = PromptSource::new().front(SEARCH).prose(
         "Only",
         "
-        Query: {{ args.query }}.
-        Depth: {{ args.depth }}.
+        Query: {{args.query}}.
+        Depth: {{args.depth}}.
 
         ```lua
         return prose
@@ -138,7 +138,7 @@ fn an_uncaught_placeholder_for_a_field_args_lacks_ends_the_run_on_its_template_l
     assert_eq!(error.code, ErrorCode::Substitution, "{error:?}");
     assert_eq!(
         error.message,
-        "missing {{ args.depth }} [MissingKey at byte 32]"
+        "missing {{args.depth}} [MissingKey at byte 30]"
     );
     assert_eq!(error.at, at_line(11), "{error:?}");
 }
@@ -342,7 +342,7 @@ fn an_integer_argument_takes_a_whole_number_in_any_notation_and_holds_an_integer
     let source = PromptSource::new().front(SEARCH).prose(
         "Only",
         "
-        Limit {{ args.limit }}.
+        Limit {{args.limit}}.
 
         ```lua
         return prose .. ' ' .. math.type(args.limit) .. ' ' .. args.limit

@@ -140,25 +140,20 @@ local function start_timer(seconds)
   return result
 end
 
--- Ends a timed wait's timer. Idempotent through the cancel arm: a timer
--- that already fired and was delivered is left as it is.
+-- Ends a timed wait's timer. Idempotent through the cancel_timer arm: a
+-- timer that already fired and was delivered is left as it is.
 local function stop_timer(timer)
-  local ok, result = yield({ op = "cancel", task = timer })
+  local ok, result = yield({ op = "cancel_timer", task = timer })
   if not ok then fail(result) end
 end
 
--- One join_any round over `ids` with an optional live timer appended
--- after the members, so a finished member wins over a fired timer. Returns
--- the delivered id (or the timer's), ok, and result; a refused wait stops
--- the timer before it raises, so no timer outlives its wait.
+-- One join_any round over `ids` with an optional live timer passed apart
+-- from the author's members, so a finished member wins over a fired timer
+-- and author-supplied ids can never wait on a timer. Returns the delivered
+-- id (or the timer's), ok, and result; a refused wait stops the timer
+-- before it raises, so no timer outlives its wait.
 local function wait_round(ids, timer)
-  local set = ids
-  if timer ~= nil then
-    set = {}
-    for index, id in ipairs(ids) do set[index] = id end
-    set[#set + 1] = timer
-  end
-  local ok, task, task_ok, result = yield({ op = "join_any", tasks = set })
+  local ok, task, task_ok, result = yield({ op = "join_any", tasks = ids, timer = timer })
   if not ok then
     if timer ~= nil then stop_timer(timer) end
     fail(task)
@@ -219,7 +214,13 @@ local function tasks_join(set, opts)
     end
   end
   local timer
-  if timeout ~= nil then timer = start_timer(timeout) end
+  if timeout ~= nil then
+    for _, id in ipairs(remaining) do
+      local ok, err = yield({ op = "ready", task = id })
+      if not ok then fail(err) end
+    end
+    timer = start_timer(timeout)
+  end
   local results, timed_out = new_array(), false
   while #remaining > 0 do
     local task, ok, result = wait_round(remaining, timer)

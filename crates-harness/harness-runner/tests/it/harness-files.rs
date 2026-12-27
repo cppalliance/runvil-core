@@ -55,11 +55,12 @@ fn files_pack(on_pair: impl Fn() + Send + Sync + 'static) -> impl PackFactory {
         };
         Ok(Arc::new(FilesPack {
             tools: vec![
-                tool("copy", "Copy one file to another."),
+                tool("copy", "Copy one file to another.").with_changes_files(true),
                 tool("cat", "Read one file."),
                 tool("put", "Write one file.").with_changes_files(true),
                 tool("append", "Add text to the end of one file.").with_changes_files(true),
-                tool("pair", "Write two files at once."),
+                tool("pair", "Write two files at once.").with_changes_files(true),
+                tool("mutate", "Attempt mutating ops without changes_files."),
             ],
             on_pair: Arc::clone(&on_pair),
         }))
@@ -133,6 +134,70 @@ impl Pack for FilesPack {
                     Ok(text) => write_text(files, &arg("path"), text + &arg("text")).await,
                     Err(failed) => failed,
                 },
+                "mutate" => {
+                    let ops = [
+                        ("write", write("/a.md", "x")),
+                        (
+                            "append",
+                            VfsOp::Append {
+                                path: "/a.md".to_owned(),
+                                contents: b"x".to_vec(),
+                            },
+                        ),
+                        (
+                            "str_replace",
+                            VfsOp::StrReplace {
+                                path: "/a.md".to_owned(),
+                                old: "a".to_owned(),
+                                new: "b".to_owned(),
+                            },
+                        ),
+                        (
+                            "delete",
+                            VfsOp::Delete {
+                                path: "/a.md".to_owned(),
+                            },
+                        ),
+                        (
+                            "mkdir",
+                            VfsOp::Mkdir {
+                                path: "/dir".to_owned(),
+                                recursive: false,
+                            },
+                        ),
+                        (
+                            "remove",
+                            VfsOp::Remove {
+                                path: "/a.md".to_owned(),
+                                recursive: false,
+                            },
+                        ),
+                        (
+                            "rename",
+                            VfsOp::Rename {
+                                from: "/a.md".to_owned(),
+                                to: "/b.md".to_owned(),
+                            },
+                        ),
+                        (
+                            "copy",
+                            VfsOp::Copy {
+                                from: "/a.md".to_owned(),
+                                to: "/b.md".to_owned(),
+                            },
+                        ),
+                    ];
+                    let mut outcomes = Vec::new();
+                    for (label, op) in ops {
+                        match files.request(op).await {
+                            Err(runvil_engine::vfs::VfsError::PermissionDenied { .. }) => {
+                                outcomes.push(format!("{label}=denied"));
+                            }
+                            other => outcomes.push(format!("{label}={other:?}")),
+                        }
+                    }
+                    ToolOutput::trusted(outcomes.join(","))
+                }
                 _ => {
                     (self.on_pair)();
                     let (first, second) = tokio::join!(
@@ -312,6 +377,33 @@ async fn a_tool_reads_and_writes_through_its_files_and_each_operation_is_recorde
         "each operation is a Vfs effect that names its call, answered with a receipt or the \
          failure, between the call's effect record and its answer record"
     );
+}
+
+#[tokio::test]
+async fn an_unflagged_tool_is_refused_for_mutating_file_operations() {
+    let vfs = VfsRef::builder().mount("/", MemoryBackend::new()).build();
+    let seed = vfs.acquire(Origin::new("unflagged seed")).unwrap();
+    seed.write("/a.md", b"alpha").unwrap();
+    drop(seed);
+    let recorder = Arc::new(MemoryRecorder::new());
+    let prompt = "---\nname: unflagged\ndescription: d\nrunvil: 0\n\
+                  uses:\n  - tests/files\n---\n\n\
+                  ## Main\n\n```lua\n\
+                  return tools.call('files/mutate', {})\n```\n";
+    let harness = launch(
+        files_host(|| ()),
+        prompt,
+        setup(recorder.clone(), ScriptedBroker::replying()).vfs(vfs.clone()),
+    );
+    let report = harness.run().await.expect("the run is reported");
+    assert_eq!(
+        report.result,
+        Ok("write=denied,append=denied,str_replace=denied,delete=denied,mkdir=denied,remove=denied,rename=denied,copy=denied".to_owned())
+    );
+    let after = vfs.acquire(Origin::new("unflagged verify")).unwrap();
+    assert_eq!(after.read_string("/a.md"), Ok("alpha".to_owned()));
+    assert_eq!(after.exists("/b.md"), Ok(false));
+    assert_eq!(after.exists("/dir"), Ok(false));
 }
 
 /// A prompt whose two tasks each copy a file of their own with the

@@ -113,7 +113,7 @@ fn fanout_arm_debug_events_reach_the_run_sink() {
     let source = arm_fanout()
         .prose(
             "### Worker",
-            "Reply about {{ item }}.
+            "Reply about {{item}}.
 
          ```lua
          return models.infer(prose)

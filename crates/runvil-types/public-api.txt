@@ -1436,6 +1436,7 @@ pub fn runvil_types::OfflineBroker::models(&self) -> runvil_types::BoxFuture<'st
 pub fn runvil_types::OfflineBroker::supports_streaming(&self) -> bool
 pub fn runvil_types::chat_has_tools<T>(&[runvil_types::Message], &[T]) -> bool
 pub fn runvil_types::classify_http_failure(u16, &str, &str, bool) -> runvil_types::Error
+pub fn runvil_types::classify_stream_error(&str, &str) -> runvil_types::Error
 pub fn runvil_types::coordinates(&runvil_types::SourceSpan) -> alloc::string::String
 pub fn runvil_types::escape_controls(&str, usize) -> alloc::string::String
 pub fn runvil_types::is_active_effort_name(&str) -> bool
