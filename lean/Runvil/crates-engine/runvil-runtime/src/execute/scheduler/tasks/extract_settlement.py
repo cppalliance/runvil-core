@@ -24,13 +24,13 @@ TASK = "runvil_engine_types.ids.TaskId"
 ITER = "alloc.vec.into_iter.IntoIter"
 ITEM = "execute.scheduler.tasks.Abandoned"
 CHAIN = "execute.scheduler.chain.ChainIndex"
-EVENT = PREFIX + "finish_owned_tasks.closure.Insts.CoreOpsFunctionFnOncePairStringProvenanceEvent"
+EVENT = PREFIX + "finish_owned_tasks.closure.Insts.CoreOpsFunctionFnOnceTupleStringProvenanceTaskIdEvent"
 LINE = PREFIX + "settle_owned_tasks.closure.Insts.CoreOpsFunctionFnOnceTupleShared1TaskIdOptionNonZeroU32NonZeroU32Inner"
 
 
 def specialize(folder: Path) -> str:
     funs = (folder / "Funs.lean").read_text(encoding="utf-8")
-    # The finish callback receives the captured (task, reason) pair. The
+    # The finish callback receives the captured reason and a task from the emitter. The
     # line lookup is external. Reject changes to its forwarding closure.
     if "execute.scheduler.tasks.TaskArena.spawn_line_of c tupled_args" not in funs:
         raise ValueError("review spawn-line lookup")
@@ -44,6 +44,8 @@ def specialize(folder: Path) -> str:
     for old, new in {
         "execute.scheduler.chain.Scheduler.abort_effect": "abortEffect h",
         PREFIX + "end_backing " + EVENT: "endBacking h",
+        "alloc.borrow.Cow.Borrowed": "PathArg.borrowed",
+        "alloc.borrow.Cow.Owned": "PathArg.owned",
         f"core.option.Option.and_then ({LINE} T)": "spawnLine h",
         "execute.scheduler.tasks.TaskArena.abandon_live": "abandonLive h",
         "execute.scheduler.tasks.TaskArena.live_owners": "liveOwners h",

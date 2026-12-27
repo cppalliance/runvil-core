@@ -757,10 +757,12 @@ impl Scheduler {
     pub(super) fn cancel_task(&mut self, caller: ChainIndex, task: &TaskId) -> Result<()> {
         self.tasks.owned(caller, task)?;
         if let Some(backing) = self.tasks.stop(task, Stop::Canceled) {
-            self.end_backing(backing, task, |section, provenance| Event::TaskCanceled {
-                section,
-                provenance,
-                task: task.clone(),
+            self.end_backing(backing, Cow::Borrowed(task), |section, provenance, task| {
+                Event::TaskCanceled {
+                    section,
+                    provenance,
+                    task,
+                }
             });
         }
         Ok(())
@@ -914,10 +916,12 @@ impl Scheduler {
         for chain in chains.into_iter().rev() {
             self.abandon_owned_tasks(chain, AbandonReason::OwnerReturned);
         }
-        self.end_backing(backing, &task, |section, provenance| Event::TaskSucceeded {
-            section,
-            provenance,
-            task: task.clone(),
+        self.end_backing(backing, Cow::Owned(task), |section, provenance, task| {
+            Event::TaskSucceeded {
+                section,
+                provenance,
+                task,
+            }
         });
     }
 
@@ -1006,16 +1010,18 @@ impl Scheduler {
                     idle,
                     backing,
                 } => {
-                    let chain_backed = self.end_backing(backing, &task, |section, provenance| {
-                        Event::TaskAbandoned {
-                            section,
-                            provenance,
-                            task: task.clone(),
-                            reason,
+                    let abandoned = |section, provenance, task| Event::TaskAbandoned {
+                        section,
+                        provenance,
+                        task,
+                        reason,
+                    };
+                    if collect_leaks && !idle {
+                        if self.end_backing(backing, Cow::Borrowed(&task), abandoned) {
+                            leaked.push(task);
                         }
-                    });
-                    if collect_leaks && chain_backed && !idle {
-                        leaked.push(task);
+                    } else {
+                        self.end_backing(backing, Cow::Owned(task), abandoned);
                     }
                 }
             }
@@ -1024,11 +1030,13 @@ impl Scheduler {
     }
 
     /// Ends the backing of a task the arena just stopped or closed.
+    /// Move an owned ID into the event. Borrow when the caller still
+    /// needs the ID, copying only if the event is actually stamped.
     pub(super) fn end_backing(
         &mut self,
         backing: TaskBacking,
-        task: &TaskId,
-        terminal: impl FnOnce(String, Provenance) -> Event,
+        task: Cow<'_, TaskId>,
+        terminal: impl FnOnce(String, Provenance, TaskId) -> Event,
     ) -> bool {
         let chain = match backing {
             TaskBacking::Chain { chain, .. } => chain,
@@ -1040,8 +1048,13 @@ impl Scheduler {
         let admitted = !self.admission.is_queued(chain);
         self.inboxes.discard(&self.chains[chain].task);
         self.abort_subtree(chain);
-        if admitted && let Some(target) = self.tasks.target_of(task) {
-            self.chains[chain].ctx.emitter().emit(target, terminal);
+        if admitted && let Some(target) = self.tasks.target_of(&task) {
+            self.chains[chain]
+                .ctx
+                .emitter()
+                .emit(target, |section, provenance| {
+                    terminal(section, provenance, task.into_owned())
+                });
         }
         true
     }

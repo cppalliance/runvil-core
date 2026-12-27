@@ -49,12 +49,13 @@ def specialize(folder: Path) -> str:
         "TaskArena.owned_timer": "checkTimer snapshot",
         "execute.scheduler.chain.Scheduler.abort_effect": "recordAbort",
     })
-    # Keep both task operands: the cleanup target and the event capture.
+    # The borrowed cleanup target now supplies the event ID.
     # The callback's event fields are checked by extract_event_builders.py.
     task = project(text, "cancel_task",
                    "def cancelTask (snapshot : Arena E → Visibility.TaskArena) (finish : Finish E)", {
         "TaskArena.owned": "checkTask snapshot",
         "Scheduler.end_backing Scheduler.cancel_task.closure.Insts."
-        "CoreOpsFunctionFnOncePairStringProvenanceEvent": "finish",
+        "CoreOpsFunctionFnOnceTupleStringProvenanceTaskIdEvent": "finish",
+        "(alloc.borrow.Cow.Borrowed task) ()": "task",
     })
     return timer + "\n" + task

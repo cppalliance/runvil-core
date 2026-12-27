@@ -21,7 +21,7 @@ private def checkTimer (snapshot : Arena E → Visibility.TaskArena)
 private def recordAbort (s : State E) (id : EffectId) : Work (State E) :=
   pure { s with aborts := id :: s.aborts }
 
-abbrev Finish (E : Type) := State E → TaskBacking → TaskId → TaskId → Work (Bool × State E)
+abbrev Finish (E : Type) := State E → TaskBacking → TaskId → Work (Bool × State E)
 
 private def checkTask (snapshot : Arena E → Visibility.TaskArena)
     (a : Arena E) (caller : ChainIndex) (task : TaskId) :
@@ -71,7 +71,7 @@ def cancelTask (snapshot : Arena E → Visibility.TaskArena) (finish : Finish E)
     | some backing =>
       let (_, self1) ←
         finish
-          { self with tasks := ta } backing task task
+          { self with tasks := ta } backing task
       pure (ok (), self1)
   | error residual =>
     let r1 ←
@@ -124,7 +124,7 @@ theorem author_live (finish : Finish E) (owned : e.owner = caller)
     (i : ChainIndex) (clock : UInt64) (chain : e.backing = .Chain i clock)
     (active : e.state.is_live = ok true) :
     cancelTask snapshot finish s caller t = (do
-      let (_, next) ← finish { s with tasks := s.tasks.put t (canceled e) } (.Chain i clock) t t
+      let (_, next) ← finish { s with tasks := s.tasks.put t (canceled e) } (.Chain i clock) t
       pure (ok (), next)) := by
   have yes : e.owner = caller ∧ Visibility.author (view e) = true :=
     ⟨owned, by simp [view, Visibility.author, chain]⟩

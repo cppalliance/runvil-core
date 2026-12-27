@@ -129,7 +129,7 @@ def specialize(folder: Path) -> str:
     # effect. The latter is checked by extract_store_dispatch.py.
     if sites_by_file != {"runvil-engine-types/src/emitter.rs": 9, runtime + ".rs": 2,
                          runtime + "/inbox.rs": 3, runtime + "/admission.rs": 2,
-                         runtime + "/chat.rs": 2, runtime + "/tasks.rs": 5}:
+                         runtime + "/chat.rs": 2, runtime + "/tasks.rs": 6}:
         raise ValueError(f"review new Engine builder sites: {sites_by_file}")
 
     data = json.loads((folder / "runvil_runtime.llbc").read_text(encoding="utf-8"))
@@ -183,7 +183,69 @@ def specialize(folder: Path) -> str:
     report.require(report.arg(label) == (2,) and report.arg(fn) == (3,))
     terminal, = [Flow(f, functions) for f in methods if name(f)[-1] == "end_backing"]
     _, (_, _, fn) = terminal.unique_call("emit")
-    terminal.require(terminal.arg(fn) == (4,))
+    terminal.require(terminal.tuple_args(fn) == [(4,), (3,)])
+    handoff, = [Flow(f, functions) for f in methods if name(f)[-3:] == ("end_backing", None, "call_once")]
+    handoff.check_handoff(terminal, "emit")
+    owned, (path,) = handoff.unique_call("into_owned")
+    result, (builder, operands) = handoff.unique_call("FnOnce")
+    handoff.require([op for op, _, _ in handoff.calls] == ["into_owned", "FnOnce"]
+                    and handoff.arg(path) == (1, (None, 1))
+                    and handoff.arg(builder) == (1, (None, 0)) and result == 0
+                    and handoff.tuple_args(operands) == [(2, (None, 0)), (2, (None, 1)), (owned,)])
+
+    def task_mode(parent, operand):
+        local = operand["Move"]["kind"]["Local"]
+        choices = []
+        parent.require(all(op != "clone" for op, _, _ in parent.calls))
+        for value in parent.defs[local]:
+            ty, args = value["Aggregate"]
+            cow, variant, _ = ty["Adt"]
+            parent.require(name(types[cow["id"]])[-1] == "Cow")
+            if parent.path[-1] == "finish_owned_tasks":
+                item, _ = parent.unique_call("next")
+                expected = (item, (1, 0), (0, 0))
+                # Short-circuit lowering repeats the same move in two branches.
+                if variant == 1:
+                    places = parent.defs[args[0]["Move"]["kind"]["Local"]]
+                    parent.require(all(parent.arg(v["Use"][0]) == expected for v in places))
+                else:
+                    parent.require(parent.arg(args[0]) == expected)
+            elif parent.path[-1] == "cancel_task":
+                parent.require(parent.arg(args[0]) == (3,))
+            else:
+                selected, _ = parent.unique_call("idle_longest_past")
+                parent.require(parent.arg(args[0]) == (selected, (1, 0)))
+            choices.append(types[cow["id"]]["kind"]["Enum"][variant]["name"])
+        parent.require(len(set(choices)) == 1)
+        return choices[0]
+
+    def abandonment(flow_fn, flow, parent):
+        # Charon duplicates the move arm when lowering the short-circuit
+        # condition. All three sites must pass the same captured reason.
+        ty = flow_fn["signature"]["inputs"][0]["Value"][1]["Ref"][1]["Value"]
+        for wrapper, op in (("call_once", "call_mut"), ("call_mut", "call")):
+            fn, = [f for f in methods if name(f) == flow.path[:-1] + (wrapper,)]
+            sig = fn["signature"]["inputs"][0]
+            if wrapper == "call_mut":
+                sig = sig["Value"][1]["Ref"][1]
+            layer = Flow(fn, functions)
+            dest, args = layer.unique_call(op)
+            layer.require(sig == {"Deduplicated": ty[0]} and len(layer.calls) == 1
+                          and dest == 0 and list(map(layer.arg, args)) == [(1,), (2,)])
+        modes = []
+        for op, _, args in parent.calls:
+            if op != "end_backing":
+                continue
+            modes.append(task_mode(parent, args[2]))
+            local = args[3]["Move"]["kind"]["Local"]
+            for value in parent.defs[local]:
+                if "Use" in value:
+                    captured, = parent.arg(value["Use"][0])
+                    value, = parent.defs[captured]
+                ctor, fields = value["Aggregate"]
+                parent.require(ctor["Adt"][0]["id"] == ty[1]["Adt"]["id"]
+                               and list(map(parent.arg, fields)) == [(3,)])
+        parent.require(modes == ["Owned", "Borrowed", "Owned"])
 
     sites = []
     limit = None
@@ -216,8 +278,21 @@ def specialize(folder: Path) -> str:
                 source = flow.path[-3]
                 parent, = [Flow(g, functions, caller=True) for g in methods if name(g) == flow.path[:-2]]
                 via = "end_backing" if source in ("cancel_task", "close_past_idle_cap", "finish_owned_tasks") else "emit"
-                flow.check_handoff(parent, via)
-                flow.require(flow.path[-1] == "call_once" and dest == 0
+                if via == "end_backing":
+                    flow.require(not flow.calls and flow.arg(args[2]) == (2, (None, 2)))
+                    if source == "finish_owned_tasks":
+                        abandonment(f, flow, parent)
+                        flow.require(flow.path[-1] == "call" and flow.arg(args[3]) == (1, (None, 0)))
+                    else:
+                        flow.check_handoff(parent, via)
+                        _, params = parent.unique_call(via)
+                        expected = "Borrowed" if source == "cancel_task" else "Owned"
+                        parent.require(task_mode(parent, params[2]) == expected)
+                        flow.require(flow.path[-1] == "call_once")
+                else:
+                    flow.check_handoff(parent, via)
+                    flow.require(flow.path[-1] == "call_once")
+                flow.require(dest == 0
                              and label == (2, (None, 0)) and key == (2, (None, 1)))
             sites.append((source + "_" + kind, kind, len(args) - 2))
     if limit != "RunFailed" or {k for _, k, _ in sites} != {
@@ -234,4 +309,16 @@ def specialize(folder: Path) -> str:
         payload = "".join(f" x{i}" for i in range(n))
         lines.append(f"| .{site}{payload} => .{kind} s p{payload}")
     lines += ["", f"def terminal (s : String) (p : Provenance) : Event := .{limit} s p"]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n\n" + """/-- Task payload and extra ID clones inside the terminal event builder.
+    Missing requests include queued and untargeted tasks. Only an issued
+    stamp executes the closure. The provenance has its own storage cost. -/
+def handoff (grant : Option Grant) (path : Settlement.PathArg) :
+    Option (Provenance × Settlement.TaskId) × List Settlement.TaskId :=
+  match grant, path with
+  | some (.Issued p), .owned id => (some (p, id), [])
+  | some (.Issued p), .borrowed id => (some (p, id), [id])
+  | _, _ => (none, [])
+
+def canceledPath (id : Settlement.TaskId) : Settlement.PathArg := .borrowed id
+def cappedPath (id : Settlement.TaskId) : Settlement.PathArg := .owned id
+"""

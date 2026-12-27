@@ -221,6 +221,32 @@ fn an_owner_that_ends_with_an_idle_task_keeps_its_own_result_and_abandons_the_ta
 }
 
 #[test]
+fn failing_owner_publishes_both_ids_without_replacing_its_failure_with_a_leak() {
+    let mut run = rig_of_sections(&[
+        (
+            "Main",
+            "local idle = tasks.spawn('../Replier')\n\
+             tasks.spawn('../Receiver')\n\
+             tasks.join_any({ idle })\n\
+             error('owner failed')",
+        ),
+        ("Replier", "tasks.reply('ready')\nreturn 'unreachable'"),
+        ("Receiver", "return tasks.receive()"),
+    ]);
+    let (result, events) = run.finish();
+    let error = result.expect_err("the owner failed");
+    assert!(error.message.contains("owner failed"), "{error:?}");
+    assert!(!error.facts.contains_key(&ErrorFact::Tasks));
+    assert_eq!(
+        successes_and_abandonments(&events),
+        [
+            (spawned(0), Some(AbandonReason::OwnerFailed)),
+            (spawned(1), Some(AbandonReason::OwnerFailed)),
+        ]
+    );
+}
+
+#[test]
 fn an_owner_that_ends_with_a_running_task_beside_an_idle_one_names_only_the_running_one() {
     let mut run = rig_of_sections(&[
         (

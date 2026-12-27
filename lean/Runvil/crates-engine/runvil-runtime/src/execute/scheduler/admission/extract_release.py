@@ -183,7 +183,7 @@ def specialize(folder: Path) -> str:
     # Check the task-backed entry from cancel_task into this unconditional walk.
     check(method("tasks", "cancel_task"), ["owned", "branch", ([], ["from_residual", "return"]),
           "stop", (["end_backing"], []), "return"])
-    check(args["cancel_task"]["end_backing"][0][:3], ["1", "stop.0", "3"])
+    check(args["cancel_task"]["end_backing"][0][:3], ["1", "stop.0", "Borrowed(3)"])
     check(method("tasks", "end_backing")[:5], [([], ["abort_effect", "return"]),
           "is_queued", "index", "discard", "abort_subtree"])
     check(args["end_backing"]["abort_subtree"], [["1", "2.0"]])

@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — terminal events recopied owned task IDs
+
+[Task cleanup](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) copied IDs again for abandonment and idle-cap events. [EventBuilders](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/EventBuilders.lean) checks the stamped handoff, including the borrowed IDs needed for explicit cancellation and leak diagnostics. With 4,096 stand-in IDs of 64 words each, the [Rust probe](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/terminal_copies.py) measured extra abandonment payload clones falling from 1 MiB to zero on shutdown and idle cleanup. A simultaneous leak report still needed 1 MiB. The probe excludes arena snapshots and provenance.
+
 ## Fixed — frontmatter line numbers could wrap
 
 [The header scanner](../crates-engine/runvil-prompt/src/frontmatter.rs) incremented a `u32` without checking. With the loop seeded at `u32::MAX` in an isolated Rust probe, the next delimiter caused a panic with overflow checks and returned zero without them. Both now return the existing parser arithmetic error. [YamlInput](Runvil/crates-engine/runvil-prompt/src/error/YamlInput.lean) checks every count through the closing delimiter. The Rust regression exercises the shared operation at the boundary.

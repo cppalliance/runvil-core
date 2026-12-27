@@ -41,10 +41,17 @@ structure State (A S : Type) where
   tasks : A
   chains : S
 
+inductive PathArg where
+  | borrowed (id : TaskId)
+  | owned (id : TaskId)
+
+def pathFor (collect idle : Bool) (id : TaskId) : PathArg :=
+  if collect && !idle then .borrowed id else .owned id
+
 structure Hooks (A S : Type) where
   abandon : A → ChainIndex → List Stopped × A
   owners : A → List ChainIndex
-  stop : State A S → TaskBacking → Option (TaskId × TaskId × Reason) → State A S
+  stop : State A S → TaskBacking → Option (PathArg × Reason) → State A S
   file : S → ChainIndex → String
   line : A → TaskId → Option UInt32
 
@@ -59,7 +66,7 @@ private def liveOwners (tasks : A) := ok (h.owners tasks)
 def chainBacked : TaskBacking → Bool
   | .Chain .. => true
   | .Effect _ => false
-private def endBacking (s : State A S) (b : TaskBacking) (i : TaskId) (ev : TaskId × Reason) :=
+private def endBacking (s : State A S) (b : TaskBacking) (i : PathArg) (ev : Reason) :=
   ok (chainBacked b, h.stop s b (some (i, ev)))
 private def abortEffect (s : State A S) (k : UInt64) := ok (h.stop s (.Effect k) none)
 private def success (r : Except Diagnostic α) := ok r.isOk
@@ -106,20 +113,28 @@ def finish_owned_tasks_loop.body
   | some stopped =>
     match stopped with
     | Stopped.Task task idle backing =>
-      let (chain_backed, self1) ←
-        endBacking h
-          self backing task (task, reason)
       if collect_leaks
       then
-        if chain_backed
+        if idle
         then
-          if idle
-          then ok (cont (iter1, self1, leaked))
-          else
+          let (_, self1) ←
+            endBacking h
+              self backing (PathArg.owned task) reason
+          ok (cont (iter1, self1, leaked))
+        else
+          let (b, self1) ←
+            endBacking h
+              self backing (PathArg.borrowed task) reason
+          if b
+          then
             let leaked1 ← push leaked task
             ok (cont (iter1, self1, leaked1))
-        else ok (cont (iter1, self1, leaked))
-      else ok (cont (iter1, self1, leaked))
+          else ok (cont (iter1, self1, leaked))
+      else
+        let (_, self1) ←
+          endBacking h
+            self backing (PathArg.owned task) reason
+        ok (cont (iter1, self1, leaked))
     | Stopped.Timer effect =>
       let self1 ← abortEffect h self effect
       ok (cont (iter1, self1, leaked))
@@ -253,18 +268,21 @@ def leaks (xs : List Stopped) : List TaskId :=
     | .Task id false (.Chain ..) => some id
     | _ => none
 
-def cleanup (s : State A S) (r : Reason) : Stopped → State A S
-  | .Task id _ b => h.stop s b (some (id, id, r))
+def cleanup (s : State A S) (r : Reason) (p : Stopped)
+    (collect : Bool := false) : State A S :=
+  match p with
+  | .Task id idle b => h.stop s b (some (pathFor collect idle id, r))
   | .Timer k => h.stop s (.Effect k) none
 
-def finish (s : State A S) (r : Reason) (xs : List Stopped) : State A S :=
-  xs.foldl (fun t p => cleanup h t r p) s
+def finish (s : State A S) (r : Reason) (xs : List Stopped)
+    (collect : Bool := false) : State A S :=
+  xs.foldl (fun t p => cleanup h t r p collect) s
 
 private theorem finish_loop (xs : List Stopped) (s : State A S) (r : Reason)
     (collect : Bool) (prior : List TaskId) (n : Nat) :
     let ids := if collect then leaks xs else []
     finish_owned_tasks_loop h xs s r collect prior n =
-      .ok ((prior ++ ids, finish h s r xs), n + ids.length) := by
+      .ok ((prior ++ ids, finish h s r xs collect), n + ids.length) := by
   induction xs generalizing s prior n with
   | nil => cases collect <;> simp [leaks, finish] <;> rfl
   | cons p xs ih =>
@@ -274,17 +292,17 @@ private theorem finish_loop (xs : List Stopped) (s : State A S) (r : Reason)
       cases collect <;> cases idle <;> cases b <;> first
         | exact ih _ _ _
         | simpa [leaks, finish, cleanup, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm]
-            using! ih (h.stop s _ (some (id, id, r))) (prior ++ [id]) (n + 1)
+            using! ih (h.stop s _ (some (.borrowed id, r))) (prior ++ [id]) (n + 1)
 
-def cleaned (s : State A S) (i : ChainIndex) (r : Reason) : State A S :=
+def cleaned (s : State A S) (i : ChainIndex) (r : Reason) (collect : Bool := false) : State A S :=
   let (xs, t) := h.abandon s.tasks i
-  finish h { s with tasks := t } r xs
+  finish h { s with tasks := t } r xs collect
 
-/-- Reporting changes only the diagnostic buffer. Every backing is
+/-- Reporting borrows IDs only for nonidle leak candidates. Every backing is
     settled in order, including idle children and internal timers. -/
 theorem finish_exact (s : State A S) (i : ChainIndex) (r : Reason) (collect : Bool) (n : Nat) :
     let ids := if collect then leaks (h.abandon s.tasks i).1 else []
-    finish_owned_tasks h s i r collect n = .ok ((ids, cleaned h s i r), n + ids.length) := by
+    finish_owned_tasks h s i r collect n = .ok ((ids, cleaned h s i r collect), n + ids.length) := by
   simpa [cleaned] using! finish_loop h (h.abandon s.tasks i).1
     { s with tasks := (h.abandon s.tasks i).2 } r collect [] n
 
@@ -324,7 +342,7 @@ theorem failure_no_push {T : Type} (s : State A S) (i : ChainIndex) (e : Diagnos
     locating the error at the first such spawn. Each reported ID costs one push. -/
 theorem success_report (s : State A S) (i : ChainIndex) (value : α) (n : Nat) :
     let ids := leaks (h.abandon s.tasks i).1
-    let t := cleaned h s i .OwnerReturned
+    let t := cleaned h s i .OwnerReturned true
     let outcome := if ids.isEmpty then Except.ok value else
       .error (Diagnostic.mk .TasksLive ids (h.file t.chains i) (ids.head?.bind (h.line t.tasks)))
     settle_owned_tasks h s i (.ok value) n = .ok ((outcome, t), n + ids.length) := by

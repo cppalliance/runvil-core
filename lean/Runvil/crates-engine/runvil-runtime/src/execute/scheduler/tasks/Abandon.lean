@@ -262,7 +262,7 @@ theorem diagnostics {S : Type} (h : Hooks Arena S) (s : State Arena S) (r : Reas
     (collect : Bool) (n : Nat) :
     let ids := if collect then s.tasks.entries.filterMap (leak i) else []
     finish_owned_tasks h s i r collect n =
-      .ok ((ids, cleaned h s i r), n + ids.length) := by
+      .ok ((ids, cleaned h s i r collect), n + ids.length) := by
   rw [exact_cleanup] at arena
   have same := congrArg Prod.fst (Except.ok.inj arena)
   dsimp only at same

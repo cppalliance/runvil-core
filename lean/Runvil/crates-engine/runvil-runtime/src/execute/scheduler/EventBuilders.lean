@@ -1,3 +1,4 @@
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Settlement
 import Runvil.«crates-engine».«runvil-engine-types».src.event.Coordinates
 
 /-! Follow the grant stream through actual Engine report constructors.
@@ -63,6 +64,19 @@ def construct (b : Builder) (s : String) (p : Provenance) : Event := match b wit
 | .tool_result_ToolResult x0 x1 x2 x3 x4 x5 x6 => .ToolResult s p x0 x1 x2 x3 x4 x5 x6
 
 def terminal (s : String) (p : Provenance) : Event := .RunFailed s p
+
+/-- Task payload and extra ID clones inside the terminal event builder.
+    Missing requests include queued and untargeted tasks. Only an issued
+    stamp executes the closure. The provenance has its own storage cost. -/
+def handoff (grant : Option Grant) (path : Settlement.PathArg) :
+    Option (Provenance × Settlement.TaskId) × List Settlement.TaskId :=
+  match grant, path with
+  | some (.Issued p), .owned id => (some (p, id), [])
+  | some (.Issued p), .borrowed id => (some (p, id), [id])
+  | _, _ => (none, [])
+
+def canceledPath (id : Settlement.TaskId) : Settlement.PathArg := .borrowed id
+def cappedPath (id : Settlement.TaskId) : Settlement.PathArg := .owned id
 -- END generated
 
 /-- Every selected constructor hands back exactly the coordinates supplied
@@ -161,5 +175,61 @@ theorem reports_unique (root : String) (buffer : EventBuffer Event) (rs : List R
   have sub := event_subset (publish root ⟨buffer, false⟩ rs)
   rw [all_keys] at sub
   exact ⟨sub, (Limit.no_duplicate_stamps buffer _).sublist sub⟩
+
+theorem abandonment_path (id : Settlement.TaskId) (collect idle : Bool) (p : Provenance) :
+    handoff (some (.Issued p)) (Settlement.pathFor collect idle id) =
+      (some (p, id), if collect && !idle then [id] else []) := by
+  cases collect <;> cases idle <;> rfl
+
+theorem terminal_paths (id : Settlement.TaskId) (p : Provenance) :
+    handoff (some (.Issued p)) (cappedPath id) = (some (p, id), []) ∧
+    handoff (some (.Issued p)) (canceledPath id) = (some (p, id), [id]) :=
+  ⟨rfl, rfl⟩
+
+theorem skipped_paths (path : Settlement.PathArg) (p : Provenance) :
+    handoff none path = (none, []) ∧
+    handoff (some .Closed) path = (none, []) ∧
+    handoff (some (.Limit p)) path = (none, []) := by
+  cases path <;> exact ⟨rfl, rfl, rfl⟩
+
+/-- Pair each stopped item with the grant, if any, at its handoff.
+    Even an arbitrary grant cannot cause a timer to build a task event. -/
+def extra (collect : Bool) (row : Settlement.Stopped × Option Grant) :
+    List Settlement.TaskId :=
+  match row.1 with
+  | .Task id idle (.Chain ..) => (handoff row.2 (Settlement.pathFor collect idle id)).2
+  | _ => []
+
+theorem shutdown_moves (rows : List (Settlement.Stopped × Option Grant)) :
+    rows.flatMap (extra false) = [] := by
+  induction rows with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.flatMap_cons, ih, List.append_nil]
+    match x with
+    | (.Task id idle (.Chain ..), some (.Issued p)) => cases idle <;> rfl
+    | (.Task _ _ (.Chain ..), some (.Limit _)) => rfl
+    | (.Task _ _ (.Chain ..), some .Closed) => rfl
+    | (.Task _ _ (.Chain ..), none) => rfl
+    | (.Task _ _ (.Effect _), _) => rfl
+    | (.Timer _, _) => rfl
+
+theorem leak_copies (rows : List (Settlement.Stopped × Option Grant)) :
+    (rows.flatMap (extra true)).Sublist (Settlement.leaks (rows.map Prod.fst)) := by
+  induction rows with
+  | nil => exact .slnil
+  | cons x xs ih =>
+    rw [List.flatMap_cons, List.map_cons]
+    match x with
+    | (.Task _ true (.Chain ..), some (.Issued _)) => exact ih
+    | (.Task _ false (.Chain ..), some (.Issued _)) => exact ih.cons_cons _
+    | (.Task _ idle (.Chain ..), some (.Limit _)) =>
+      cases idle <;> first | exact ih | exact ih.cons _
+    | (.Task _ idle (.Chain ..), some .Closed) =>
+      cases idle <;> first | exact ih | exact ih.cons _
+    | (.Task _ idle (.Chain ..), none) =>
+      cases idle <;> first | exact ih | exact ih.cons _
+    | (.Task _ idle (.Effect _), _) => cases idle <;> exact ih
+    | (.Timer _, _) => exact ih
 
 end Runvil.EventBuilders

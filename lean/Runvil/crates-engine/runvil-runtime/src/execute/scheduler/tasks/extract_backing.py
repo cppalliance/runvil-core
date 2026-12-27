@@ -128,9 +128,9 @@ def specialize(folder: Path) -> str:
         ("id", [("Chain", 0), ("Effect", 1)], None, [], [("abort_effect", "self", "id.0"), ("return", False)]),
         ("is_queued", "admission", "id.0"), ("index", "chains", "id.0"),
         ("discard", "inboxes", f"index.{field('task')}"), ("abort_subtree", "self", "id.0"),
-        ("Not(is_queued)", [(False, 1)], 0, [("target_of", "tasks", "3"),
+        ("Not(is_queued)", [(False, 1)], 0, [("deref", "3"), ("target_of", "tasks", "deref"),
          ("target_of", [("Some", 0)], 1, [("index", "chains", "id.0"),
-          ("emitter", f"index.{field('ctx')}"), ("deref", "emitter"), ("emit", "deref", "target_of.0", "4")], [])], []),
+          ("emitter", f"index.{field('ctx')}"), ("deref", "emitter"), ("emit", "deref", "target_of.0", "closure(4,3)")], [])], []),
         ("return", True)])
     orphan, children, abandon, awaited = leaf[0][0], tree[0][0], tree[4][0], tree[6][0]
     recursive, withdraw = tree[3][2][0], tree[8][2][0]
