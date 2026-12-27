@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [event.rs](../crates-engine/runvil-engine-types/src/event.rs) | Declares the tagged report vocabulary and coordinates for every serialized event. |
 | [parse.rs](../crates-engine/runvil-lua/src/protocol/parse.rs) | Borrows UTF-8 text for task and store selection, owning only retained payload strings. |
 | [parse.rs](../crates-engine/runvil-lua/src/protocol/tests/parse.rs) | Checks borrowed input, caller-visible outcomes and invalid tokens. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Sweeps dead scopes, collapses ordered epochs, drops empty regions and updates the next pruning threshold. |
@@ -143,6 +144,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Wire.lean](Runvil/crates-engine/runvil-engine-types/src/event/Wire.lean) | **Compiled projection.** On successful serialization all 52 tags recover their variant. Names and borrowed field positions match the declared schema, coordinates lead, and only an absent ToolResult vendor is skipped. No duplicate key or repeated field handoff. |
+| [extract_event_wire.py](Runvil/crates-engine/runvil-engine-types/src/event/extract_event_wire.py) | **Adapter.** Reads the unstructured Charon graph for the Serde derive. Assumes successful serializer operations and vendor presence. Excludes nested encoding, length hints, deserialization, allocator behavior and JSON bytes. |
 | [GlobalName.lean](Runvil/crates-engine/runvil-engine-types/src/names/GlobalName.lean) | **Compiled projection.** A global name round trips through its fields. A Pack reference accepts exactly a bare valid ID or a valid vendor and ID. The first invalid field wins over shape errors. Only successful results copy field text, once per output field. |
 | [extract_global_name.py](Runvil/crates-engine/runvil-engine-types/src/names/extract_global_name.py) | **Adapter.** Checks the split delimiter, validator, branch paths and ownership calls. Assumes Rust split and iterator semantics and the checked Pack ID parser. Counts segment buffers, excluding errors and allocator overhead. |
 | [Decision.lean](Runvil/crates-engine/runvil-engine-types/src/model_checks/Decision.lean) | **Compiled projection.** Unrecorded calls use live work directly. Recorded requests submit the original JSON payloads once. Only a corrupt recorded result calls the invalid-outcome hook. Replay is independent of live results when the recorder returns a fixed outcome. |

@@ -172,6 +172,7 @@ import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.CallArgs
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Backing
 import Runvil.«crates-engine».«runvil-vfs».src.handle.claims.Retention
 import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.RequestText
+import Runvil.«crates-engine».«runvil-engine-types».src.event.Wire
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -180,6 +181,8 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   for claim in [
+      ``EventWire.agrees, ``EventWire.header, ``EventWire.distinct,
+      ``EventWire.recover_variant, ``EventWire.once,
       ``RequestText.validation, ``RequestText.retained_text, ``RequestText.task_id,
       ``RequestText.store_operation, ``RequestText.unknown_store,
       ``RequestText.invalid_names,
