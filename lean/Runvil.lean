@@ -287,6 +287,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Vfs.Path.idempotent,
       ``NonEmpty.ownership, ``NonEmpty.extended, ``NonEmpty.element, ``NonEmpty.empty,
       ``NonEmpty.accepted, ``NonEmpty.first_failure, ``NonEmpty.copies,
       ``NonEmpty.message,

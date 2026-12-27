@@ -234,4 +234,102 @@ theorem absolute_boundary (p : String) (relative : p.startsWith '/' = false) :
     absolute p = .error .backend := by
   simp [absolute, relative]
 
+private def bare (cs : List Char) := '/' ∉ cs ∧ '\\' ∉ cs
+
+private theorem fields_bare (xs acc : List Char) (init : bare acc) :
+    ∀ ys ∈ List.splitOnPPrepend separator xs acc, bare ys := by
+  induction xs generalizing acc with
+  | nil => simpa [bare] using init
+  | cons c xs ih =>
+    rw [List.splitOnPPrepend_cons_eq_ite]
+    split
+    · intro ys mem
+      rcases List.mem_cons.mp mem with first | remaining
+      · subst ys; simpa [bare] using init
+      · exact ih [] (by simp [bare]) ys remaining
+    · apply ih
+      rename_i both
+      simp [separator] at both
+      simp [bare, init.1, init.2, Ne.symm both.1, Ne.symm both.2]
+
+private def plain (s : String) :=
+  bare s.toList ∧ s ≠ "" ∧ s ≠ "." ∧ s ≠ ".."
+
+private theorem names_clean (xs stack result : List String)
+    (fields : ∀ x ∈ xs, bare x.toList)
+    (accepted : ∀ x ∈ stack, plain x) (ok : walk xs stack = some result) :
+    ∀ x ∈ result, plain x := by
+  induction xs generalizing stack with
+  | nil =>
+    simp only [walk, Option.some.injEq] at ok
+    subst result
+    simpa using accepted
+  | cons x xs ih =>
+    have rest := ih (fields := fun y mem => fields y (List.mem_cons_of_mem _ mem))
+    rw [walk.eq_def] at ok
+    dsimp only at ok
+    split at ok
+    · exact rest _ accepted ok
+    · split at ok
+      · cases stack with
+        | nil => contradiction
+        | cons z zs => exact rest zs (fun y h => accepted y (List.mem_cons_of_mem _ h)) ok
+      · refine rest _ ?_ ok
+        intro y mem
+        rcases List.mem_cons.mp mem with eq | old
+        · subst y
+          exact ⟨fields x (by simp), by grind⟩
+        · exact accepted y old
+
+private theorem join_clean (parts : List (List Char)) (h : ∀ cs ∈ parts, bare cs) :
+    '\\' ∉ ['/'].intercalate parts := by
+  induction parts with
+  | nil => simp
+  | cons x xs ih =>
+    have head := (h x (by simp)).2
+    have tail := ih (fun y hy => h y (List.mem_cons_of_mem _ hy))
+    cases xs <;> simp_all [List.intercalate_cons_cons]
+
+private theorem rendered_ready (names : List String) (h : ∀ x ∈ names, plain x) :
+    ready (render names) = true := by
+  by_cases empty : names = []
+  · subst names; rfl
+  let parts := names.map String.toList
+  have all : ∀ cs ∈ parts, bare cs := by
+    intro cs mem
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp mem
+    exact (h x hx).1
+  have spelling : (render names).toList = '/' :: ['/'].intercalate parts := by
+    simpa [parts, List.map_map, Function.comp_def] using rendered parts
+  unfold ready
+  rw [spelling]
+  have split := List.splitOn_intercalate '/' (fun x hx => (all x hx).1) (by simp [parts, empty])
+  simp only [split, Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true]
+  right
+  refine ⟨by simp [join_clean parts all], ?_⟩
+  intro cs mem
+  obtain ⟨x, hx, rfl⟩ := List.mem_map.mp mem
+  obtain ⟨_, a, b, c⟩ := h x hx
+  simp only [bne_iff_ne]
+  exact ⟨⟨fun e => a (String.toList_inj.mp e), fun e => b (String.toList_inj.mp e)⟩,
+    fun e => c (String.toList_inj.mp e)⟩
+
+/-- Even a path built via dot removal, backslash conversion or popping
+    a parent is already in final form on its next use. -/
+theorem idempotent (p q : String) (ok : (canonicalize p).1 = .ok q) :
+    ready q = true ∧ canonicalize q = (.ok q, 0) ∧ stagingSites q = 0 := by
+  rw [unchanged, rebuild, normalize] at ok
+  split at ok
+  · contradiction
+  split at ok
+  · contradiction
+  · rename_i names done
+    cases ok
+    have clean := names_clean _ _ _ (fun x mem => by
+      obtain ⟨cs, member_, rfl⟩ := List.mem_map.mp mem
+      rw [String.toList_ofList]
+      exact fields_bare p.toList [] (by simp [bare]) cs member_) (by simp) done
+    have next := rendered_ready names clean
+    exact ⟨next, direct _ next⟩
+
 end Runvil.Vfs.Path
