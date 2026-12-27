@@ -1,3 +1,4 @@
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.tasks.Abandon
 import Runvil.«crates-engine».«runvil-runtime».src.execute.DriverLinks
 import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.effects.Awaited
 
@@ -217,5 +218,97 @@ theorem stop_rule {X T : Type} (tasks : Settlement.Hooks X T)
   intro a p
   obtain ⟨_, _, _, call⟩ := linked a p
   exact (ended call).1.internal
+
+open Abandon
+
+variable {S : Type} (hooks : Settlement.Hooks Arena S)
+  (children : Arena → ChainIndex → List ChainIndex)
+
+/-- Project the same stopped items into recursive backing work. The child
+    snapshot is a parameter because the chain store is outside this model. -/
+def arenaHooks : Hooks Arena where
+  call_children := children
+  abandon_owned_tasks a i :=
+    let (items, out) := hooks.abandon a i
+    (items.map Settlement.Stopped.backing, out)
+
+private def Survives (a b : Arena) : Prop :=
+  ∀ row ∈ b.entries, ∀ i, chosen i row.2 = true → row ∈ a.entries
+
+private theorem across {X : Type} {a b : State A P E Arena}
+    (f : State A P E Arena → X → M (State A P E Arena))
+    (step : ∀ u x v, f u x = .ok v → Survives u.tasks v.tasks)
+    (xs : List X) (call : xs.foldlM f a = .ok b) : Survives a.tasks b.tasks := by
+  induction xs generalizing a with
+  | nil =>
+    cases call
+    exact fun _ mem _ _ => mem
+  | cons x xs ih =>
+    rw [List.foldlM_cons] at call
+    obtain ⟨u, head, tail⟩ := unbind call
+    exact fun row mem i live => step a x u head row (ih tail row mem i live) i live
+
+private theorem untouched {a b : State A P E Arena} (call : abort_effect a k = .ok b) :
+    Survives a.tasks b.tasks := by
+  unfold abort_effect at call
+  obtain ⟨⟨_, _⟩, _, eq⟩ := unbind call
+  cases eq
+  exact fun _ mem _ _ => mem
+
+private theorem local_pass (linked : Linked hooks) (a : Arena) (chain : ChainIndex) :
+    Survives a ((arenaHooks hooks children).abandon_owned_tasks a chain).2 := by
+  obtain ⟨_, call⟩ := linked a chain
+  rw [exact_cleanup] at call
+  have eq := congrArg Prod.fst (Except.ok.inj call)
+  dsimp only at eq
+  simp only [arenaHooks, ← eq]
+  intro row mem i live
+  obtain ⟨old, found, rfl⟩ := List.mem_map.mp mem
+  by_cases hit : chosen chain old.2 = true
+  · simp [written, hit] at live
+    simp [chosen] at live
+  · simpa [written, hit] using found
+
+/-- Even nested aborts preserve each surviving live row verbatim,
+    including its owner, backing and pending reply. -/
+theorem surviving_task (linked : Linked hooks) {a b : State A P E Arena}
+    (call : end_backing (arenaHooks hooks children) fuel a backing = .ok b) :
+    ∀ row ∈ b.tasks.entries, ∀ i, chosen i row.2 = true → row ∈ a.tasks.entries := by
+  induction fuel generalizing a b backing with
+  | zero => contradiction
+  | succ n ih =>
+    cases backing with
+    | Effect => exact untouched call
+    | Chain chain _ =>
+      rw [end_backing, abort_subtree] at call
+      obtain ⟨u, first, rest⟩ := unbind call
+      have direct := local_pass hooks children linked u.tasks chain
+      cases owned : (arenaHooks hooks children).abandon_owned_tasks u.tasks chain with
+      | mk items tasks =>
+        rw [owned] at rest direct
+        obtain ⟨v, second, rest⟩ := unbind rest
+        obtain ⟨ids, _, last⟩ := unbind rest
+        have pre := across _ (fun _ _ _ => ih) _ first
+        have mid := across _ (fun _ _ _ => ih) items second
+        have post := across _ (fun _ _ _ => untouched) ids.toList last
+        intro row mem i live
+        exact pre row (direct row (mid row (post row mem i live) i live) i live) i live
+
+/-- A finite backing walk for each stop discharges the no-new-owner
+    condition. This permits arbitrary call-child lists and shared owners. -/
+theorem settled (linked : Linked hooks) (r : Settlement.Reason)
+    (walk : ∀ (a : Settlement.State Arena S) (p : Settlement.Stopped),
+      ∃ (before after : History.State A P E) (depth : Nat),
+      end_backing (arenaHooks hooks children) depth ⟨before, a.tasks⟩ p.backing =
+        .ok ⟨after, (Settlement.cleanup hooks a r p).tasks⟩)
+    (s : Settlement.State Arena S) (owners : hooks.owners s.tasks = liveOwners s.tasks)
+    (out : Settlement.State Arena S) (n m : Nat)
+    (call : Settlement.settle_all_tasks hooks s r n = .ok (out, m)) :
+    m = n ∧ ∀ row ∈ out.tasks.entries, row.2.state.is_live = .ok false := by
+  refine all_stopped hooks r ?_ linked s owners out n m call
+  intro a p i left
+  obtain ⟨row, mem, live⟩ := left
+  obtain ⟨_, _, _, stop⟩ := walk a p
+  exact ⟨row, surviving_task hooks children linked stop row mem i live, live⟩
 
 end Runvil.Registration.Backing
