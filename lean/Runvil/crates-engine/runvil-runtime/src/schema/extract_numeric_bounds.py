@@ -36,7 +36,7 @@ def specialize(folder: Path) -> str:
     fn, = [f for f in fs if f and helpers["path"](f) == "runvil_runtime::schema::check_number"
            and "Ident" in f["item_meta"]["name"][-1]]
     src = fn["item_meta"]["source_text"].replace("\r\n", "\n")
-    check(sha256(src.encode()).hexdigest(), "16bf1680bc1ecf35b38b72c03483a60ac403c738d380063723beb5a0475ae854")
+    check(sha256(src.encode()).hexdigest(), "4fc9dc299f8f68d247440a46a767da2d5931c7f5e7712f8067a97de81d063a6b")
 
     def variant(ty, i):
         return types[ty["id"]]["kind"]["Enum"][i]["name"]
@@ -105,7 +105,8 @@ def specialize(folder: Path) -> str:
                 return ("Some", (ordering[args[1]],))
             if op in ("eq", "ne"):
                 return (a == args[1]) == (op == "eq")
-            if op in ("new_display", "format", "must_use"):
+            # A format or to_string before push would allocate even in a probe.
+            if op == "new_display":
                 return a
             if op == "new":
                 check(a[-2:], [192, 0])

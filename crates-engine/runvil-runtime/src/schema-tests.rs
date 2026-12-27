@@ -351,6 +351,24 @@ fn enum_and_const_validate_without_dumping_huge_input_values() {
 }
 
 #[test]
+fn numeric_probes_skip_text_while_reports_keep_all_four_bound_failures() {
+    let schema = json!({
+        "minimum": 6, "exclusiveMinimum": 6,
+        "maximum": 4, "exclusiveMaximum": 4
+    });
+    let value = json!(5);
+    assert_eq!(
+        validate_arguments(&schema, &value),
+        Err("must be >= 6; must be > 6; must be <= 4; must be < 4".to_owned())
+    );
+    let mut probe = super::Errors::probe();
+    super::validate_node(&schema, &value, "", 0, &mut probe);
+    assert!(probe.is_full());
+    assert_eq!(probe.items.capacity(), 0);
+    assert!(validate_arguments(&json!({"anyOf": [schema, true]}), &value).is_ok());
+}
+
+#[test]
 fn numeric_bounds_support_inclusive_exclusive_and_large_integers() {
     let schema = json!({
         "type": "object",

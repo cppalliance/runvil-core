@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed - numeric probes allocated discarded bound diagnostics
+
+[Numeric checks](../crates-engine/runvil-runtime/src/schema.rs) eagerly formatted every failed bound before the collector could discard it. [NumericBounds](Runvil/crates-engine/runvil-runtime/src/schema/NumericBounds.lean) now checks that the collector renders at most the remaining report slots and no speculative text. An isolated Windows release probe of four simultaneous failures inside `anyOf` followed by a successful alternative fell from four allocations requesting 84 bytes to zero.
+
 ## Fixed - native JSON duplicated the serialized payload
 
 [Native JSON](../crates-engine/runvil-lua/src/prelude/native.rs) retained its serialized string while making another Rust copy for the slot. It now drops the JSON tree, shrinks the output buffer before creating the Lua string and moves that buffer into the slot. [NativeJson](Runvil/crates-engine/runvil-lua/src/prelude/native/NativeJson.lean) allows one relocation when shrinking. In a standalone Linux allocator probe on 4 MiB of ASCII, peak additional live requested bytes fell from 20,971,533 to 12,582,930. Shrinking happened in place on that allocator.

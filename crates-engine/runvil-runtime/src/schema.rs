@@ -425,32 +425,32 @@ fn check_number(schema: &Map<String, Value>, number: &Number, path: &str, errors
     {
         let exclusive = schema.get("exclusiveMinimum") == Some(&Value::Bool(true));
         if exclusive && ord != Ordering::Greater {
-            errors.push(path, format!("must be > {bound}"));
+            errors.push(path, format_args!("must be > {bound}"));
         } else if !exclusive && ord == Ordering::Less {
-            errors.push(path, format!("must be >= {bound}"));
+            errors.push(path, format_args!("must be >= {bound}"));
         }
     }
     if let Some(Value::Number(bound)) = schema.get("exclusiveMinimum")
         && let Some(ord) = compare_json_numbers(number, bound)
         && ord != Ordering::Greater
     {
-        errors.push(path, format!("must be > {bound}"));
+        errors.push(path, format_args!("must be > {bound}"));
     }
     if let Some(Value::Number(bound)) = schema.get("maximum")
         && let Some(ord) = compare_json_numbers(number, bound)
     {
         let exclusive = schema.get("exclusiveMaximum") == Some(&Value::Bool(true));
         if exclusive && ord != Ordering::Less {
-            errors.push(path, format!("must be < {bound}"));
+            errors.push(path, format_args!("must be < {bound}"));
         } else if !exclusive && ord == Ordering::Greater {
-            errors.push(path, format!("must be <= {bound}"));
+            errors.push(path, format_args!("must be <= {bound}"));
         }
     }
     if let Some(Value::Number(bound)) = schema.get("exclusiveMaximum")
         && let Some(ord) = compare_json_numbers(number, bound)
         && ord != Ordering::Less
     {
-        errors.push(path, format!("must be < {bound}"));
+        errors.push(path, format_args!("must be < {bound}"));
     }
 }
 

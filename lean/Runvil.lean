@@ -281,6 +281,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``NumericBounds.deferred,
       ``NativeJson.admission, ``NativeJson.published, ``NativeJson.failures,
       ``NativeJson.lifetime, ``NativeJson.copy_bound,
       ``Vfs.ExplicitClose.closed_acquisition, ``Vfs.ExplicitClose.overlapping_spawn,
@@ -292,7 +293,7 @@ run_cmd do
       ``PathGrammar.first_error, ``PathGrammar.unknown, ``PathGrammar.dangling,
       ``PathGrammar.triple_slash, ``PathGrammar.zero_first, ``PathGrammar.usable,
       ``PathGrammar.escaped, ``PathGrammar.trailing,
-      ``StringChecks.render_budget, ``StringChecks.report, ``StringChecks.verdict,
+      ``Validation.render_budget, ``StringChecks.report, ``StringChecks.verdict,
       ``StringChecks.accepted, ``StringChecks.work_bound,
       ``JsonKind.single, ``JsonKind.integer_iff, ``JsonKind.union_iff,
       ``JsonKind.unsupported, ``JsonKind.refusal_kind, ``JsonKind.cost,

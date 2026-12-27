@@ -37,39 +37,6 @@ def run (s : Spec) (checking : Bool) (prior : List Issue) : Work :=
   ⟨seen ++ mismatch s, scans, if s.pattern.isSome then 1 else 0⟩
 -- END generated
 
-/-- Rendering can occur only on a retained push. Count all render calls
-    over a stream, including attempts past the cap. -/
-def renders (fmt : FormatError) (e : Errors) : List Issue → Nat
-  | [] => 0
-  | x :: xs => (Id.run (renderCalls e)) + renders fmt (add fmt e x) xs
-
-private theorem conservation (fmt : FormatError) (e : Errors) (xs : List Issue) :
-    e.items.length + renders fmt e xs = (xs.foldl (add fmt) e).items.length := by
-  induction xs generalizing e with
-  | nil => simp [renders]
-  | cons x xs ih =>
-    have step : e.items.length + (Id.run (renderCalls e)) = (add fmt e x).items.length := by
-      cases e with
-      | mk items truncated checking =>
-        cases checking
-        · change items.length + (if items.length < 16 then 1 else 0) =
-            (if items.length < 16 then
-              Errors.mk (items ++ [fmt x.1 x.2]) truncated false
-            else Errors.mk items true false).items.length
-          split <;> simp
-        · rfl
-    rw [renders, ← Nat.add_assoc, step, List.foldl_cons, ih]
-
-theorem render_budget (fmt : FormatError) (xs : List Issue) :
-    renders fmt probe xs = 0 ∧ renders fmt initial xs = min 16 xs.length := by
-  have a := conservation fmt probe xs
-  have b := conservation fmt initial xs
-  rw [probe_summary] at a
-  rw [first_sixteen] at b
-  change 0 + _ = 0 at a
-  change 0 + _ = (summary fmt xs).items.length at b
-  exact ⟨by simpa using a, by simpa [summary] using b⟩
-
 /-- A reporting pass checks all applicable conditions, even at the cap,
     so a further mismatch still sets the omitted-error flag. -/
 theorem report (fmt : FormatError) (s : Spec) (prior : List Issue) :

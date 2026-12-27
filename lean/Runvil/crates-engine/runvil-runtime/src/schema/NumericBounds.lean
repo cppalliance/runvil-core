@@ -119,7 +119,7 @@ theorem accepts_iff (fmt : FormatError) (path : String) (x : Decoded) (lo hi : L
   simp [same_decision, valid_iff, leaf, issues, side_exact]
 
 /-- Each decoded numeric keyword triggers one comparison, including
-    redundant overlapping bounds. Each failure formats one reason. -/
+    redundant overlapping bounds. Each failure submits one deferred reason. -/
 def comparisons (limits : Limits) : Nat :=
   (if limits.ordinary.isSome then 1 else 0) + (if (additional limits.exclusive).isSome then 1 else 0)
 
@@ -164,5 +164,19 @@ theorem diagnostics (fmt : FormatError) (path : String) (x : Decoded) (lo hi : L
   have result := first_errors fmt (leaf (issues path x lo hi))
   simp only [leaf] at result
   simp [leaf, result, List.take_of_length_le small, Nat.not_lt.mpr small, probe_summary]
+
+/-- With deferred numeric arguments, no speculative failure invokes the
+    formatter. In a reporting walk only the remaining slots are rendered,
+    even when numeric bounds follow other failures on the same field. -/
+theorem deferred (fmt : FormatError) (prior : List Issue) (path : String)
+    (x : Decoded) (lo hi : Limits) :
+    let failures := issues path x lo hi
+    renders fmt probe (prior ++ failures) = 0 ∧
+    renders fmt initial (prior ++ failures) - renders fmt initial prior =
+      min (16 - prior.length) failures.length := by
+  dsimp only
+  rw [(render_budget fmt _).1, (render_budget fmt _).2, (render_budget fmt prior).2,
+    List.length_append]
+  omega
 
 end Runvil.NumericBounds
