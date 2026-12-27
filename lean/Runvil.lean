@@ -281,6 +281,7 @@ import Runvil.«crates-engine».«runvil-lua».src.protocol.TaskStatus
 import Runvil.«crates-engine».«runvil-lua».src.protocol.NonEmpty
 import Runvil.crates.«runvil-types».src.tool.definition.ids.Membership
 import Runvil.«crates-engine».«runvil-lua».src.vm.CatalogPacks
+import Runvil.«crates-engine».«runvil-vfs».src.memory.AtomicIO
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -289,6 +290,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Memory.AtomicIO.serialized, ``Memory.AtomicIO.new_log,
+      ``Memory.AtomicIO.last_write, ``Memory.AtomicIO.range_snapshot,
+      ``Memory.AtomicIO.rejected, ``Memory.AtomicIO.created,
+      ``Memory.AtomicIO.unrelated_file,
       ``Catalog.successful_moves, ``Catalog.first_refusal,
       ``Grouping.findPack_exact, ``Grouping.eliminated, ``Grouping.first_slot,
       ``Grouping.drain_once, ``Grouping.lookup_no_copies, ``Grouping.group_ownership,

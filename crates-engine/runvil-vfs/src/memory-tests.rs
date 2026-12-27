@@ -1,7 +1,7 @@
 use super::MemoryBackend;
 use crate::error::{PathReason, VfsError};
 use crate::stat::FileType;
-use crate::test_support::{assert_backend_crud_parity, context, path};
+use crate::test_support::{assert_backend_crud_parity, context, path, test_origin};
 use crate::traits::{ExecId, Vfs, VfsAccess};
 
 /// Returns a session on a backend pre-populated through the write
@@ -336,6 +336,24 @@ fn the_default_is_a_meaningful_empty_backend() -> Result<(), VfsError> {
     assert!(!access.exists(&path("/anything")?)?);
     assert!(access.list(&path("/")?)?.is_empty());
     Ok(())
+}
+
+#[test]
+fn concurrent_appends_through_clones_publish_whole_chunks() -> Result<(), VfsError> {
+    let backend = MemoryBackend::new();
+    let first = crate::VfsRef::new(backend.clone()).acquire(test_origin())?;
+    let second = crate::VfsRef::new(backend).acquire(test_origin())?;
+    let file = "/new/log";
+    std::thread::scope(|scope| -> Result<(), VfsError> {
+        let writer = scope.spawn(|| first.append(file, b"alpha"));
+        second.append(file, b"beta")?;
+        let snapshot = second.read(file)?;
+        writer.join().expect("append completes")?;
+        let final_bytes = second.read(file)?;
+        assert!(final_bytes == b"alphabeta" || final_bytes == b"betaalpha");
+        assert!(snapshot == final_bytes || (snapshot == b"beta" && final_bytes == b"betaalpha"));
+        Ok(())
+    })
 }
 
 #[test]
