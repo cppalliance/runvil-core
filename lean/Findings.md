@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — publishing the first model replaced the entire live sys object
+
+[First-call setup](../crates-engine/runvil-runtime/src/execute/section_context.rs) retained a model string, rebuilt the section JSON, replaced its model field and cloned the result into Lua. A [VM regression](../crates-engine/runvil-lua/src/vm.rs) observed a different entry-ID buffer despite exclusive ownership. Setup now forwards the borrowed name directly. [FirstModel](Runvil/crates-engine/runvil-lua/src/vm/FirstModel.lean) checks the single field update, including JSON null for an unresolved role. A unique object keeps its ID buffer. A shared snapshot requires a private copy. Forcing an unconditional copy breaks the proof.
+
 ## Fixed — each internal timer owned another copy of its label
 
 [Timer setup](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) stored an allocated copy of `timer` even though its backing already identifies it. The Rust regression found different buffers before the fix. Timers now share a static label and keep zero section-name capacity. Workers keep their original name buffer. [TimerRegistration](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/TimerRegistration.lean) checks the label, owner, path copies and both failure paths.

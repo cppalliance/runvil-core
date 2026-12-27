@@ -63,7 +63,22 @@ def specialize(folder):
     callback = mapping["call"]["args"][1]["Const"]["Value"][1][0]["FnDef"]
     live = fs[callback["kind"]["Fun"]]
     seed, _ = inspect("tool_call_counts",
-                      "25d1feb7cafd94cc9ddbc1bcad0f188b2fb95b940ed3a485df594f9191b88dd0")
+                      "d0e35a6079b46654871ef5a89b0285fffb7cf89809d52f3483524cc2a4c6f079")
+    first, _ = inspect("install_first_call_state",
+                       "fa8d622fe1910b30abb24bf2cc11d56ef625ffd6190ea5cf2c6d3da9b26f583a")
+    # The first call must only forward the borrowed deployment name.
+    # In particular it may not rebuild sys or clone its string fields.
+    ops = [name(fs[q["Call"]["call"]["func"]["Regular"]["kind"]["Fun"]])
+           for f in fs if f and isinstance(f["body"], dict) and name(f) == "install_first_call_state"
+           for q in statements(f["body"]["Structured"]["body"]) if "Call" in q]
+    if ops != ["install_tool_call_counts", "branch", "current_model", "branch", "as_ref",
+               "deployment", "map", "install_sys_model", "branch",
+               "from_residual", "from_residual", "from_residual"]:
+        raise ValueError("review first model handoff and sys copies")
+    installed, = first["install_sys_model"]
+    mapped, = first["map"]
+    if installed["call"]["args"][1]["Move"]["kind"] != mapped["dest"]["kind"]:
+        raise ValueError("expected the selected model name")
     if name(live) != "id" or {"clone", "collect", "by_id", "to_owned"} & (calls.keys() | seed.keys()):
         raise ValueError("review ID ownership")
     if len(calls["contains_id"]) != 1 or len(calls["push"]) != 3:
@@ -118,4 +133,12 @@ def select (cached : Bool) (source : Source) : Option (List String × Bool) :=
   else match source with
     | .live left right => some (left ++ right, false)
     | .frozen left right => (scan (left ++ right)).map (·, true)
+
+def installFirst (live : FirstModel.Live α) (countsOK : Bool)
+    (lookup : Except Unit (Option (Option String))) (lockOK shared : Bool) : FirstModel.Report α :=
+  if !countsOK then ⟨false, live, 0, 0⟩
+  else match lookup with
+    | .error _ => ⟨false, live, 0, 0⟩
+    | .ok none => ⟨true, live, 0, 0⟩
+    | .ok (some name) => FirstModel.publish live name lockOK shared
 """

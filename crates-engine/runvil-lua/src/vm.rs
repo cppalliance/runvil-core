@@ -24,8 +24,8 @@ use crate::bindings::{
 use crate::coro::{StashedFailure, block_guard, install_shims, take_failure};
 use crate::error::{self, Result, authored_at, prompt_file, set_call_line};
 use crate::globals::{
-    LiveSys, SYS_LIVE_POISONED, check_sys_object, install_args, install_item, install_log,
-    install_untrusted, seal_sys,
+    LiveSys, SYS_LIVE_POISONED, install_args, install_item, install_log, install_untrusted,
+    seal_sys,
 };
 use crate::hardening::{CancelHook, harden, install_cancel_hook, set_global_function};
 use crate::messages::{MessageList, install_messages};
@@ -534,20 +534,18 @@ impl SectionVm {
         set_global_function(&self.lua, "jump", &jump_fn).map_err(error::make_lua_error)
     }
 
-    /// Updates the live `sys` metadata in place at the section entry's first
-    /// tool call, exposing `sys.model` through the existing `_G.sys` proxy.
+    /// Publishes the selected model on the first tool call. An unresolved
+    /// role reads as Lua nil. Earlier prose snapshots keep their values.
     ///
     /// # Errors
-    /// Returns an `Internal` failure if `sys` is not a JSON object or the live
-    /// slot is poisoned.
-    pub fn re_seal_sys(&self, sys: &Json) -> Result<()> {
-        check_sys_object(sys)?;
+    /// Returns an `Internal` failure if the live slot is poisoned.
+    pub fn install_sys_model(&self, model: Option<&str>) -> Result<()> {
         let mut live = self
             .state
             .sys_live
             .lock()
             .map_err(|_| error::make_internal_error(SYS_LIVE_POISONED))?;
-        *live = Arc::new(sys.clone());
+        Arc::make_mut(&mut live)["model"] = Json::from(model);
         Ok(())
     }
 
@@ -971,6 +969,32 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::test_vm::{TestVm, offer_set};
+
+    #[test]
+    fn first_model_install_keeps_the_unique_sys_id_buffer() {
+        let sys = serde_json::json!({"id": "0.1234567890.42", "section_name": "Draft"});
+        let vm = TestVm::new().sys(&sys).build();
+        let before = {
+            let live = vm.state.sys_live.lock().expect("live sys");
+            assert_eq!(Arc::strong_count(&live), 1);
+            live["id"].as_str().expect("entry id").as_ptr()
+        };
+        vm.install_sys_model(Some("worker")).expect("first model");
+        let live = vm.state.sys_live.lock().expect("live sys");
+        assert_eq!(live["model"], "worker");
+        assert_eq!(live["id"].as_str().expect("entry id").as_ptr(), before);
+    }
+
+    #[test]
+    fn first_model_install_exposes_nil_for_an_unresolved_role_and_preserves_a_snapshot() {
+        let sys = serde_json::json!({"id": "0.7", "index": 3});
+        let vm = TestVm::new().sys(&sys).build();
+        let snapshot = Arc::clone(&vm.state.sys_live.lock().expect("live sys"));
+        assert!(vm.eval::<bool>("return not pcall(function() return sys.model end)"));
+        vm.install_sys_model(None).expect("unresolved role");
+        assert!(vm.eval::<bool>("return sys.model == nil and sys.id == '0.7' and sys.index == 3"));
+        assert_eq!(*snapshot, sys);
+    }
 
     /// Poisons `lock` by panicking on another thread while holding it.
     fn poison<T: Send + 'static>(lock: &Arc<Mutex<T>>) {

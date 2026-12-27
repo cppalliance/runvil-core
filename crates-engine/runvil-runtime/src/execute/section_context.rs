@@ -32,7 +32,7 @@ use runvil_lua::{
     Uninjected, install_preludes,
 };
 use runvil_prompt::BodyText;
-use runvil_types::{Error, ModelBinding, ToolId};
+use runvil_types::{Error, ModelBinding, ModelId, ToolId};
 
 use super::context::{ChainState, ReportingHandles};
 use crate::section_path::{self, SectionPos};
@@ -52,9 +52,8 @@ pub(super) struct TaskSeed {
 
 /// The values one section entry's Lua reads as `sys`.
 ///
-/// `index` and `model` are left out of [`SectionSys::to_json`] when unset,
-/// never written as null: Lua raises on an absent `sys` field but reads a
-/// null one as nil.
+/// The VM adds `model` on the first tool call. Before then the field is
+/// absent, so reading it raises. An unresolved role later reads as nil.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SectionSys {
     /// The run's `started_at` as RFC 3339, the same in every section.
@@ -76,8 +75,6 @@ pub(super) struct SectionSys {
     /// A spawned task chain's `opts.index`, across every section entry of
     /// that chain.
     pub(super) index: Option<u64>,
-    /// The name of the section's bound model, set by the first-call install.
-    pub(super) model: Option<String>,
 }
 
 impl SectionSys {
@@ -92,9 +89,6 @@ impl SectionSys {
         });
         if let Some(index) = self.index {
             sys["index"] = serde_json::Value::from(index);
-        }
-        if let Some(model) = &self.model {
-            sys["model"] = serde_json::Value::from(model.as_str());
         }
         sys
     }
@@ -313,7 +307,6 @@ impl SectionContext {
             section_name: section.name().to_owned(),
             section_count: ctx.section_count(),
             index: seed.index,
-            model: None,
         };
         let item = seed.item.as_ref().map(Arc::clone);
         let prompt_for_resolve = Arc::clone(ctx.prompt());
@@ -451,7 +444,6 @@ impl SectionContext {
     ) -> Result<&ToolCallCounts> {
         let Self {
             vm,
-            sys,
             counts,
             frozen_seeded,
             ..
@@ -467,7 +459,7 @@ impl SectionContext {
                 }
                 counts
             }
-            None => counts.insert(install_first_call_state(vm, sys, ids)?),
+            None => counts.insert(install_first_call_state(vm, ids)?),
         };
         if frozen {
             *frozen_seeded = true;
@@ -631,19 +623,15 @@ fn prose_renderer(
 ///
 /// # Errors
 /// Returns the failure of the counts install, the model resolution, or
-/// the `sys` re-seal.
+/// the `sys` update.
 fn install_first_call_state<'a>(
     vm: &SectionVm,
-    sys: &mut SectionSys,
     ids: impl IntoIterator<Item = &'a ToolId>,
 ) -> Result<ToolCallCounts> {
     let counts = vm.install_tool_call_counts(ids)?;
     let resolved_model = vm.current_model()?;
     if let Some(binding) = resolved_model.as_ref() {
-        sys.model = binding.deployment().map(|id| id.name().to_owned());
-        let mut enriched = sys.to_json();
-        enriched["model"] = serde_json::Value::from(sys.model.clone());
-        vm.re_seal_sys(&enriched)?;
+        vm.install_sys_model(binding.deployment().map(ModelId::name))?;
     }
     Ok(counts)
 }
@@ -688,7 +676,6 @@ mod tests {
             section_name: "Draft".to_owned(),
             section_count: 3,
             index: None,
-            model: None,
         }
     }
 
@@ -720,10 +707,9 @@ mod tests {
     }
 
     #[test]
-    fn sys_json_adds_a_set_index_as_a_number_and_a_set_model_as_a_string() {
+    fn sys_json_adds_a_set_index_as_a_number_before_the_first_model_install() {
         let sys = SectionSys {
             index: Some(4),
-            model: Some("qwen3".to_owned()),
             ..sys()
         };
         assert_eq!(
@@ -735,7 +721,6 @@ mod tests {
                 "section_name": "Draft",
                 "section_count": 3,
                 "index": 4,
-                "model": "qwen3",
             })
         );
     }

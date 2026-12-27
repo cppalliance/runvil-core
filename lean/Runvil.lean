@@ -363,6 +363,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``FirstModel.first, ``FirstModel.switch, ``CountSeeds.first_model,
       ``Registration.ChildLinks.dispatch, ``Registration.ChildLinks.section_id,
       ``Registration.Spawn.full, ``Registration.Spawn.push, ``Registration.Spawn.timer_step,
       ``Registration.Spawn.installed_worker, ``Registration.Spawn.capacity,

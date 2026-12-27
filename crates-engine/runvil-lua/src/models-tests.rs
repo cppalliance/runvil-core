@@ -69,7 +69,7 @@ fn changing_a_model_only_forks_a_shared_sys_when_the_slot_changes() {
 #[test]
 fn a_prose_lookup_can_read_and_change_live_sys_without_changing_the_snapshot() {
     let vm = models_vm();
-    vm.re_seal_sys(&serde_json::json!({"model": "m1"}))
+    vm.install_sys_model(Some("m1"))
         .expect("the seed model is visible");
     vm.install_lazy_prose(|state| {
         let lookup = (state.globals)(&["t", "field"]).map_err(mlua::Error::external)?;

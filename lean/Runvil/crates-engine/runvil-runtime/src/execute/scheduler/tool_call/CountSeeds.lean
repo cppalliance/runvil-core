@@ -1,4 +1,5 @@
 import Runvil.«crates-engine».«runvil-lua».src.tools.OfferKeys
+import Runvil.«crates-engine».«runvil-lua».src.vm.FirstModel
 
 /-! From successfully obtained tool sets through the handoff to counter
     installation. Strings stand for borrowed canonical IDs. The compiled
@@ -31,7 +32,35 @@ def select (cached : Bool) (source : Source) : Option (List String × Bool) :=
   else match source with
     | .live left right => some (left ++ right, false)
     | .frozen left right => (scan (left ++ right)).map (·, true)
+
+def installFirst (live : FirstModel.Live α) (countsOK : Bool)
+    (lookup : Except Unit (Option (Option String))) (lockOK shared : Bool) : FirstModel.Report α :=
+  if !countsOK then ⟨false, live, 0, 0⟩
+  else match lookup with
+    | .error _ => ⟨false, live, 0, 0⟩
+    | .ok none => ⟨true, live, 0, 0⟩
+    | .ok (some name) => FirstModel.publish live name lockOK shared
 -- END generated
+
+/-- A selected but unresolved replay role installs a present JSON null.
+    With no binding the model slot remains absent. A failed first call
+    leaves the live sys unchanged for retry, even after counts succeeded.
+    This makes no rollback claim about the tool counts themselves. -/
+theorem first_model (data : α) (countsOK lockOK shared : Bool)
+    (lookup : Except Unit (Option (Option String))) :
+    let live : FirstModel.Live α := ⟨data, none⟩
+    let out := installFirst live countsOK lookup lockOK shared
+    (out.ok = true ↔ countsOK = true ∧ (lookup = .ok none ∨
+      (lockOK = true ∧ lookup.toOption.join.isSome))) ∧
+    out.live.metadata = data ∧
+    (out.ok = false → out.live = live ∧ out.copies = 0 ∧ out.nameBytes = 0) ∧
+    (out.ok = true → out.live.model = lookup.toOption.join) ∧
+    (out.copies ≠ 0 ↔ shared = true ∧ out.ok = true ∧ out.live.model.isSome) := by
+  cases lookup with
+  | error => cases countsOK <;> simp [installFirst, Except.toOption]
+  | ok selected =>
+    cases selected <;> cases countsOK <;> cases lockOK <;> cases shared <;>
+      simp [installFirst, FirstModel.publish, Except.toOption]
 
 def visible (x : Candidate) : Bool :=
   x.discovery || x.catalog || x.adhoc == some true
