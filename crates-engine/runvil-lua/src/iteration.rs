@@ -136,7 +136,10 @@ pub(crate) fn install_deterministic_iteration(lua: &Lua) -> Result<()> {
                 let earlier = match &least {
                     Some((least, ..)) => match least.compare_value(&key) {
                         Ok(order) => order == Ordering::Greater,
-                        Err(_) => continue,
+                        Err(type_name) => {
+                            unplaced.refuse(&key, type_name);
+                            continue;
+                        }
                     },
                     None => true,
                 };

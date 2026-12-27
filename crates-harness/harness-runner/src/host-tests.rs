@@ -292,6 +292,7 @@ fn host_builder_runs_plugins_in_order_and_records_plugin_reports() {
 
 #[test]
 fn host_parse_logs_the_actual_outcome_at_debug_level() {
+    use std::fmt;
     use std::sync::Mutex;
 
     struct Messages(Arc<Mutex<Vec<String>>>);
@@ -305,7 +306,7 @@ fn host_parse_logs_the_actual_outcome_at_debug_level() {
             }
         }
 
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
             if field.name() == "message" {
                 self.0 = Some(format!("{value:?}"));
             }
