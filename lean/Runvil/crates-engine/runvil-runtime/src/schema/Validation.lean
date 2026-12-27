@@ -27,6 +27,7 @@ private def joinItems (items : List String) (sep : String) := ok (String.interca
 structure Errors where
   items : List String
   truncated : Bool
+  checking_only : Bool
 
 def limit : Nat := 16
 
@@ -36,25 +37,39 @@ abbrev Walk := Nat → Nat → String → Nat → Errors → Id Errors
 def initial : Id Errors := do
   let v ← ok []
   let b ← ok false
-  ok { items := v, truncated := b }
+  ok { items := v, truncated := b, checking_only := b }
+
+def probe : Id Errors := do
+  let e ← initial
+  ok { e with checking_only := true }
+
+def is_empty (self : Errors) : Id Bool := do
+  if self.truncated
+  then ok false
+  else empty self.items
 
 def is_full (self : Errors) : Id Bool := do
-  let i ← size self.items
-  ok (decide (i >= limit))
+  if self.checking_only
+  then ok self.truncated
+  else let i ← size self.items
+       ok (decide (i >= limit))
 
 def push
   (fmt : FormatError)
   (self : Errors) (path reason : String) :
   Id Errors
   := do
-  let i ← size self.items
-  if i < limit
-  then
-    let s ← ok reason
-    let s1 ← formatItem fmt path s
-    let v ← appendItem self.items s1
-    ok { self with items := v }
-  else ok { self with truncated := true }
+  if self.checking_only
+  then ok { self with truncated := true }
+  else
+    let i ← size self.items
+    if i < limit
+    then
+      let s ← ok reason
+      let s1 ← formatItem fmt path s
+      let v ← appendItem self.items s1
+      ok { self with items := v }
+    else ok { self with truncated := true }
 
 def finish
   (self : Errors) :
@@ -85,6 +100,15 @@ def validate_arguments (visit : Walk)
   let errors ← initial
   let errors1 ← visit schema1 value (toStr "") 0 errors
   finish errors1
+
+def accepts_branch (visit : Walk)
+  (branch : Nat) (value : Nat)
+  (depth : Nat) :
+  Id Bool
+  := do
+  let errors ← probe
+  let errors1 ← visit branch value (toStr "") depth errors
+  is_empty errors1
 -- END generated
 
 abbrev Issue := String × String
@@ -93,7 +117,7 @@ def add (fmt : FormatError) (e : Errors) (x : Issue) : Errors :=
   push fmt e x.1 x.2
 
 def summary (fmt : FormatError) (xs : List Issue) : Errors :=
-  ⟨(xs.take 16).map (fun x => fmt x.1 x.2), decide (xs.length > 16)⟩
+  ⟨(xs.take 16).map (fun x => fmt x.1 x.2), decide (xs.length > 16), false⟩
 
 private theorem next (fmt : FormatError) (xs : List Issue) (x : Issue) :
     add fmt (summary fmt xs) x = summary fmt (xs ++ [x]) := by
@@ -143,5 +167,49 @@ theorem diagnostic (visit : Walk) (schema value : Nat) (fmt : FormatError)
   split
   · rfl
   · split <;> simp
+
+/-- A speculative check marks the first failure without retaining any
+    message, even for a validator that continues after the first error. -/
+theorem probe_summary (fmt : FormatError) (xs : List Issue) :
+    xs.foldl (add fmt) probe = ⟨[], !xs.isEmpty, true⟩ := by
+  cases xs with
+  | nil => rfl
+  | cons x xs =>
+    change xs.foldl (add fmt) ⟨[], true, true⟩ = ⟨[], true, true⟩
+    induction xs with
+    | nil => rfl
+    | cons _ _ ih => exact ih
+
+theorem probe_full (fmt : FormatError) (xs : List Issue) :
+    is_full (xs.foldl (add fmt) probe) = true ↔ xs ≠ [] := by
+  rw [probe_summary]
+  cases xs <;> simp [is_full, ok]
+
+/-- Provided the visit stops only after an error, it can omit any
+    remaining failures without changing whether the branch matches. -/
+theorem probe_equivalent (visit : Walk) (branch value depth : Nat)
+    (fmt : FormatError) (seen full : List Issue)
+    (events : visit branch value "" depth probe = seen.foldl (add fmt) probe)
+    (ordered : seen <+: full)
+    (stop : seen = full ∨ is_full (seen.foldl (add fmt) probe) = true) :
+    accepts_branch visit branch value depth = true ↔
+    finish (full.foldl (add fmt) initial) = .ok () := by
+  have same : seen = [] ↔ full = [] := by
+    rw [probe_full] at stop
+    constructor
+    · intro h
+      exact (stop.resolve_right (fun hn => hn h)).symm.trans h
+    · intro h
+      simpa [h] using ordered
+  clear ordered stop
+  simp [accepts_branch, toStr, events, probe_summary, first_sixteen, summary,
+    is_empty, empty, ok, finish, same]
+  split <;> simp_all
+
+theorem report_ok (fmt : FormatError) (xs : List Issue) :
+    finish (xs.foldl (add fmt) initial) = .ok () ↔ xs = [] := by
+  rw [first_sixteen]
+  cases xs <;> simp [finish, summary, empty, ok]
+  split <;> simp
 
 end Runvil.Validation

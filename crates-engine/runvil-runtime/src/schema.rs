@@ -46,19 +46,33 @@ const MAX_U64_NEXT_F64: f64 = 18_446_744_073_709_551_616.0;
 struct Errors {
     items: Vec<String>,
     truncated: bool,
+    checking_only: bool,
 }
 
 impl Errors {
+    /// A combinator needs only the verdict. Mark the first omitted error
+    /// and stop the walk wherever it checks the collector's limit.
+    fn probe() -> Self {
+        Self {
+            checking_only: true,
+            ..Self::default()
+        }
+    }
+
     fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        !self.truncated && self.items.is_empty()
     }
 
     fn is_full(&self) -> bool {
-        self.items.len() >= MAX_ERRORS
+        if self.checking_only {
+            self.truncated
+        } else {
+            self.items.len() >= MAX_ERRORS
+        }
     }
 
     fn push(&mut self, path: &str, reason: impl AsRef<str>) {
-        if self.items.len() < MAX_ERRORS {
+        if !self.checking_only && self.items.len() < MAX_ERRORS {
             self.items.push(format_error(path, reason.as_ref()));
         } else {
             self.truncated = true;
@@ -407,6 +421,13 @@ fn check_number(schema: &Map<String, Value>, number: &Number, path: &str, errors
     }
 }
 
+/// A branch never contributes a path or a message to the caller's error.
+fn accepts_branch(branch: &Value, value: &Value, depth: usize) -> bool {
+    let mut errors = Errors::probe();
+    validate_node(branch, value, "", depth, &mut errors);
+    errors.is_empty()
+}
+
 /// Checks `anyOf` and `oneOf` combinators.
 fn check_combinators(
     schema: &Map<String, Value>,
@@ -418,11 +439,9 @@ fn check_combinators(
     if let Some(Value::Array(branches)) = schema.get("anyOf")
         && !branches.is_empty()
     {
-        let matched = branches.iter().any(|branch| {
-            let mut branch_errors = Errors::default();
-            validate_node(branch, value, path, depth + 1, &mut branch_errors);
-            branch_errors.is_empty()
-        });
+        let matched = branches
+            .iter()
+            .any(|branch| accepts_branch(branch, value, depth + 1));
         if !matched {
             errors.push(path, "must match at least one schema in anyOf");
         }
@@ -432,11 +451,7 @@ fn check_combinators(
     {
         let matched = branches
             .iter()
-            .filter(|branch| {
-                let mut branch_errors = Errors::default();
-                validate_node(branch, value, path, depth + 1, &mut branch_errors);
-                branch_errors.is_empty()
-            })
+            .filter(|branch| accepts_branch(branch, value, depth + 1))
             .count();
         if matched != 1 {
             errors.push(

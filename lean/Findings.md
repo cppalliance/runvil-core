@@ -1,5 +1,15 @@
 # Engine verification findings
 
+## Fixed — retaining discarded branch diagnostics
+
+[anyOf and oneOf](../crates-engine/runvil-runtime/src/schema.rs) built
+lists of messages just to test whether each was empty. A failing branch
+reserved four slots before the fix and zero afterward. The
+[collector](Runvil/crates-engine/runvil-runtime/src/schema/Validation.lean)
+keeps a failure bit, and the [decision proof](Runvil/crates-engine/runvil-runtime/src/schema/Branches.lean)
+preserves the verdict and exact match count assuming the same prefix of
+checks. Individual reasons can still be formatted before the push.
+
 ## Fixed — undeclared keys broke diagnostic limits
 
 [Schema errors](../crates-engine/runvil-runtime/src/schema.rs) repeated

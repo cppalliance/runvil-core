@@ -10,7 +10,9 @@ ARGS = (f"--start-from {S}::validate_arguments --opaque runvil_runtime"
         f" --include {S}::validate_arguments --include {S}::Errors"
         f" --include {S}::_::finish --include {S}::_::push --include {S}::_::is_full"
         f" --start-from {S}::Errors::push --start-from {S}::Errors::is_full"
-        f" --opaque serde_json::value::Value --include {S}::MAX_ERRORS --include {S}::_::default")
+        f" --opaque serde_json::value::Value --include {S}::MAX_ERRORS --include {S}::_::default"
+        f" --start-from {S}::accepts_branch --include {S}::accepts_branch"
+        f" --include {S}::_::probe --include {S}::_::is_empty")
 
 
 def specialize(folder: Path) -> str:
@@ -47,6 +49,7 @@ def specialize(folder: Path) -> str:
         "schema.format_error": "formatItem fmt",
         "serde_json.value.Value": "Nat",
         "def schema.validate_arguments": "def validate_arguments (visit : Walk)",
+        "def schema.accepts_branch": "def accepts_branch (visit : Walk)",
         "schema.validate_node": "visit",
         "RustM": "Id",
     }

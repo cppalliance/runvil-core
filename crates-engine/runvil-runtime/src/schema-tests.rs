@@ -5,6 +5,28 @@ use serde_json::{Value, json};
 use super::{additional_keys, validate_arguments};
 
 #[test]
+fn discarded_branches_keep_only_the_validation_decision() {
+    let mut probe = super::Errors::probe();
+    assert!(probe.is_empty());
+    assert!(!probe.is_full());
+    super::validate_node(
+        &json!({"required": ["a", "b"]}),
+        &json!({}),
+        "",
+        1,
+        &mut probe,
+    );
+    assert!(!probe.is_empty());
+    assert_eq!(probe.items.capacity(), 0);
+    assert!(probe.is_full());
+    for rule in ["anyOf", "oneOf"] {
+        let schema = json!({ (rule): [false, {"type":"integer"}] });
+        assert!(validate_arguments(&schema, &json!(7)).is_ok());
+        assert!(validate_arguments(&schema, &json!(false)).is_err());
+    }
+}
+
+#[test]
 fn debug_escapes_fit_the_extra_key_preview_bound() {
     for c in char::MIN..=char::MAX {
         let mut escape = c.escape_debug();
