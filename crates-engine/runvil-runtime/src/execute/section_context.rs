@@ -4,7 +4,7 @@
 //!
 //! [`SectionContext`] is born at a section entry and dies at its teardown.
 //! It owns the section VM plus the state the block walk reads and writes -
-//! the section's [`SectionSys`], a spawned chain's `item`, the tool-call
+//! the section's entry ID and name, a spawned chain's `item`, the tool-call
 //! counts, the stack of open [`AdhocCall`]s, and the completion flag its
 //! `Drop` reads - and it holds the frame's effective reporting handles
 //! (the task-scoped event emitter and the turn counter) seeded out of the
@@ -54,39 +54,39 @@ pub(super) struct TaskSeed {
 ///
 /// The VM adds `model` on the first tool call. Before then the field is
 /// absent, so reading it raises. An unresolved role later reads as nil.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct SectionSys {
+struct SectionSys<'a> {
     /// The run's `started_at` as RFC 3339, the same in every section.
-    pub(super) when: Arc<str>,
+    when: &'a str,
     /// The section entry's hierarchical id: the entering chain's id
     /// extended by its local entry counter, rendered as a dot-separated
     /// path.
-    pub(super) id: String,
+    id: &'a str,
     /// The nearest enclosing task: the main walk is task `0`, and a `call`
     /// child reports its caller's task. A chain passes it to `tasks.*` to
     /// speak about itself.
-    pub(super) taskid: TaskId,
+    taskid: String,
     /// The section's name, which is empty for the preamble. Fixed at
     /// construction, and the name the frame's `Drop` reports the teardown
     /// boundary and the completion observation under.
-    pub(super) section_name: String,
+    section_name: &'a str,
     /// The prompt's top-level section count, the preamble included.
-    pub(super) section_count: usize,
+    section_count: usize,
     /// A spawned task chain's `opts.index`, across every section entry of
     /// that chain.
-    pub(super) index: Option<u64>,
+    index: Option<u64>,
 }
 
-impl SectionSys {
+impl SectionSys<'_> {
     /// The JSON object the section VM seals as `sys`.
-    pub(super) fn to_json(&self) -> serde_json::Value {
+    fn into_json(self) -> serde_json::Value {
         let mut sys = serde_json::json!({
-            "when": &*self.when,
+            "when": self.when,
             "id": self.id,
-            "taskid": self.taskid.to_string(),
             "section_name": self.section_name,
             "section_count": self.section_count,
         });
+        // json! serializes expressions by reference, copying the rendered path.
+        sys["taskid"] = serde_json::Value::String(self.taskid);
         if let Some(index) = self.index {
             sys["index"] = serde_json::Value::from(index);
         }
@@ -225,8 +225,9 @@ pub(super) struct SectionContext {
     /// Whether [`SectionContext::mark_completed`] armed the frame's
     /// `SECTION_FINISHED`.
     completed: bool,
-    /// The section's `sys`. The first-call install sets its `model`.
-    sys: SectionSys,
+    /// The scheduler borrows the entry ID, and teardown reports the section name.
+    section_id: String,
+    section_name: String,
     /// A spawned task chain's `item` seed (a fanout arm's collection member)
     /// for `{{ item }}` substitution across the chain's sections; `None` on
     /// every other chain. Shared across every section entry and lazy `prose`
@@ -301,10 +302,10 @@ impl SectionContext {
         vm.seed_random(ctx.lua_random().entry_seed(&section_id))?;
         vm.apply_lua_limits(ctx.limits().lua_memory_bytes.get())?;
         let sys = SectionSys {
-            when: Arc::clone(ctx.when()),
-            id: section_id,
-            taskid: task_id.clone(),
-            section_name: section.name().to_owned(),
+            when: ctx.when(),
+            id: &section_id,
+            taskid: task_id.to_string(),
+            section_name: section.name(),
             section_count: ctx.section_count(),
             index: seed.index,
         };
@@ -320,7 +321,7 @@ impl SectionContext {
         let read = move |path: String, from: Option<LibraryKey>| {
             section_path::read_section(&path, &prompt_for_read, &pos_for_read, from.as_ref())
         };
-        let sys_json = sys.to_json();
+        let sys_json = sys.into_json();
         let vm = setup_section_vm(
             vm,
             ctx.args(),
@@ -343,7 +344,8 @@ impl SectionContext {
         Ok(Self {
             vm: Some(vm),
             completed: false,
-            sys,
+            section_id,
+            section_name: section.name().to_owned(),
             item,
             counts: None,
             frozen_seeded: false,
@@ -385,7 +387,7 @@ impl SectionContext {
     /// The section entry's id: the value its Lua reads as `sys.id`, which
     /// the walk assigned when it entered the section.
     pub(super) fn entry_id(&self) -> &str {
-        &self.sys.id
+        &self.section_id
     }
 
     /// Installs the scheduler's pending Markdown buffer, empty when no
@@ -647,11 +649,11 @@ impl Drop for SectionContext {
         };
         // The VM's teardown pair reports through the emitter's observer
         // seam, so it lands in the buffer ahead of the completion below.
-        vm.teardown(self.reporting.emitter.as_ref(), &self.sys.section_name);
+        vm.teardown(self.reporting.emitter.as_ref(), &self.section_name);
         if self.completed {
             self.reporting
                 .emitter
-                .report(&self.sys.section_name, event_lifecycle::SECTION_FINISHED);
+                .report(&self.section_name, event_lifecycle::SECTION_FINISHED);
         }
     }
 }
@@ -661,28 +663,34 @@ mod tests {
     //! Tests for the JSON a section's Lua reads as `sys`: its keys, their
     //! value types, and which optional keys are left out.
 
-    use std::sync::Arc;
-
     use runvil_engine_types::ids::{ChainId, TaskId};
     use serde_json::json;
 
     use super::SectionSys;
 
-    fn sys() -> SectionSys {
+    fn sys() -> SectionSys<'static> {
         SectionSys {
-            when: Arc::from("2026-10-26T18:00:00+00:00"),
-            id: "0.2.1".to_owned(),
-            taskid: TaskId::from(ChainId::root().child(2)),
-            section_name: "Draft".to_owned(),
+            when: "2026-10-26T18:00:00+00:00",
+            id: "0.2.1",
+            taskid: TaskId::from(ChainId::root().child(2)).to_string(),
+            section_name: "Draft",
             section_count: 3,
             index: None,
         }
     }
 
     #[test]
+    fn sys_json_moves_the_rendered_task_id_into_the_object() {
+        let sys = sys();
+        let rendered = sys.taskid.as_ptr();
+        let json = sys.into_json();
+        assert_eq!(json["taskid"].as_str().expect("task id").as_ptr(), rendered);
+    }
+
+    #[test]
     fn sys_json_holds_the_five_shared_fields_with_a_string_task_id() {
         assert_eq!(
-            sys().to_json(),
+            sys().into_json(),
             json!({
                 "when": "2026-10-26T18:00:00+00:00",
                 "id": "0.2.1",
@@ -695,7 +703,7 @@ mod tests {
 
     #[test]
     fn sys_json_leaves_out_an_unset_index_and_model_instead_of_writing_null() {
-        let json = sys().to_json();
+        let json = sys().into_json();
         assert!(
             json.get("index").is_none(),
             "an unset index is absent: {json}"
@@ -713,7 +721,7 @@ mod tests {
             ..sys()
         };
         assert_eq!(
-            sys.to_json(),
+            sys.into_json(),
             json!({
                 "when": "2026-10-26T18:00:00+00:00",
                 "id": "0.2.1",

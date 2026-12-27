@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — section setup retained a task path and recopied its rendered text
+
+[Section setup](../crates-engine/runvil-runtime/src/execute/section_context.rs) cloned the chain's task vector into each frame. It then formatted it and serialized that string through `json!`, which copied the bytes again. The frame now keeps its entry ID and section name. It formats the borrowed task once and moves the string into the JSON object. A pointer regression covers the move. [SectionJson](Runvil/crates-engine/runvil-runtime/src/execute/section_context/SectionJson.lean) distinguishes the two IDs and rejects another task string copy. This claim ends at VM setup.
+
 ## Fixed — publishing the first model replaced the entire live sys object
 
 [First-call setup](../crates-engine/runvil-runtime/src/execute/section_context.rs) retained a model string, rebuilt the section JSON, replaced its model field and cloned the result into Lua. A [VM regression](../crates-engine/runvil-lua/src/vm.rs) observed a different entry-ID buffer despite exclusive ownership. Setup now forwards the borrowed name directly. [FirstModel](Runvil/crates-engine/runvil-lua/src/vm/FirstModel.lean) checks the single field update, including JSON null for an unresolved role. A unique object keeps its ID buffer. A shared snapshot requires a private copy. Forcing an unconditional copy breaks the proof.
