@@ -26,7 +26,8 @@ def name(f):
     return [s["Ident"][0] for s in f["item_meta"]["name"] if "Ident" in s]
 
 
-def project(crate):
+def project(crate, methods=("read_mount", "write_mount", "two_path_mount", "mount_path",
+                            "ensure_writable", "mount_for", "copy", "rename")):
     functions = crate["fun_decls"]
     tags = {}
     traits = {}
@@ -73,6 +74,10 @@ def project(crate):
                     if fn == "two_path_mount":
                         ops.append(label(k["Call"]["call"]["args"][4]["Const"]))
                     ops.append(fn)
+            elif "Loop" in k:
+                ops.append(walk(k["Loop"]))
+            elif "Break" in k or "Continue" in k:
+                ops.append(k)
             elif "Switch" in k:
                 switch = k["Switch"]
                 d = switch["data"]
@@ -97,8 +102,7 @@ def project(crate):
 
     return [(tuple(name(f)[2:]), walk(f["body"]["Structured"]["body"])) for f in functions
             if f and name(f)[:2] == ["runvil_vfs", "router"]
-            and name(f)[2] in {"read_mount", "write_mount", "two_path_mount", "mount_path",
-                               "ensure_writable", "mount_for", "copy", "rename"}
+            and name(f)[2] in methods
             and "Structured" in f["body"]]
 
 

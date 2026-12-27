@@ -492,6 +492,32 @@ fn nested_mount_ancestors_exist_without_a_root_mount() -> Result<(), VfsError> {
 }
 
 #[test]
+fn shared_mount_ancestors_list_each_missing_segment_once() -> Result<(), VfsError> {
+    let base = TestFs::seeded(&[("/a/b/file", "old"), ("/a/z", "keep")]);
+    let vfs = VfsRef::builder()
+        .mount("/", base)
+        .mount("/a/b/one", MemoryBackend::new())
+        .mount("/a/b/two", MemoryBackend::new())
+        .mount("/a/c/one", MemoryBackend::new())
+        .mount("/a/c/two", MemoryBackend::new())
+        .mount("/ab/unrelated", MemoryBackend::new())
+        .build();
+    let files = access(&vfs)?;
+    assert!(files.exists("/a/c")?);
+    assert_eq!(files.stat("/a/c")?.file_type, FileType::Directory);
+    let entries = files.list("/a")?;
+    let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["b", "c", "z"]);
+    assert_eq!(entries[1].stat.file_type, FileType::Directory);
+    assert_eq!(files.list("/a/c")?.len(), 2);
+    assert!(matches!(
+        files.list("/a/absent"),
+        Err(VfsError::NotFound { .. })
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_directory_a_mount_sits_under_exists_and_lists_the_mount() -> Result<(), VfsError> {
     let base = TestFs::seeded(&[("/z.txt", "z")]);
     let guide = TestFs::seeded(&[("/page.md", "page")]);

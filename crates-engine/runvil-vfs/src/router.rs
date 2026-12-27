@@ -252,29 +252,19 @@ impl RoutingAccess {
         })
     }
 
-    /// The names of the directories that `path` has only because a mount
-    /// sits beneath it: the next path segment of every mount prefix below
-    /// `path`, sorted and without repeats. A mount at `/a/b` gives `/` the
-    /// name `a` and `/a` the name `b`, and gives `/a/b` and `/a/b/c` none.
-    fn mount_children(&self, path: &VfsPath) -> Vec<String> {
+    /// Borrow the next segment of each mount below `path`. Several mounts
+    /// can expose the same child. Existence checks need only the first.
+    fn mount_children<'a>(&'a self, path: &'a VfsPath) -> impl Iterator<Item = &'a str> {
         let below = path.as_str();
-        let mut names = BTreeSet::new();
-        for prefix in self.mounts.keys() {
+        self.mounts.keys().filter_map(move |prefix| {
             let rest = if below == "/" {
-                prefix.as_str().strip_prefix('/')
+                prefix.as_str().strip_prefix('/')?
             } else {
-                prefix
-                    .as_str()
-                    .strip_prefix(below)
-                    .and_then(|rest| rest.strip_prefix('/'))
+                prefix.as_str().strip_prefix(below)?.strip_prefix('/')?
             };
-            if let Some(name) = rest.and_then(|rest| rest.split('/').next())
-                && !name.is_empty()
-            {
-                names.insert(name.to_owned());
-            }
-        }
-        names.into_iter().collect()
+            let name = rest.split('/').next()?;
+            (!name.is_empty()).then_some(name)
+        })
     }
 
     /// Runs a glob through the mount serving `pattern` and restores the
@@ -324,7 +314,9 @@ impl VfsAccess for RoutingAccess {
 
     fn exists(&self, path: &VfsPath) -> Result<bool, VfsError> {
         match self.read_mount(path, |session, stripped| session.exists(stripped)) {
-            Ok(false) | Err(VfsError::NotFound { .. }) if !self.mount_children(path).is_empty() => {
+            Ok(false) | Err(VfsError::NotFound { .. })
+                if self.mount_children(path).next().is_some() =>
+            {
                 Ok(true)
             }
             served => served,
@@ -343,22 +335,29 @@ impl VfsAccess for RoutingAccess {
 
     fn list(&self, path: &VfsPath) -> Result<Vec<Entry>, VfsError> {
         let served = self.read_mount(path, |session, stripped| session.list(stripped));
-        let children = self.mount_children(path);
-        if children.is_empty() {
-            return served;
-        }
+        let mut children = self.mount_children(path).peekable();
         let mut entries = match served {
             Ok(entries) => entries,
-            Err(VfsError::NotFound { .. }) => Vec::new(),
+            Err(VfsError::NotFound { .. }) if children.peek().is_some() => Vec::new(),
             Err(other) => return Err(other),
         };
-        let before = entries.len();
+        // Insert as we go so mounts with a common ancestor occupy one slot.
+        let mut missing = BTreeSet::new();
         for name in children {
-            if entries.iter().all(|entry| entry.name != name) {
-                entries.push(Entry::new(name, Stat::new(FileType::Directory, 0)));
-            }
+            missing.insert(name);
         }
-        if entries.len() != before {
+        if missing.is_empty() {
+            return Ok(entries);
+        }
+        for entry in &entries {
+            missing.remove(entry.name.as_str());
+        }
+        if !missing.is_empty() {
+            entries.extend(
+                missing
+                    .into_iter()
+                    .map(|name| Entry::new(name, Stat::new(FileType::Directory, 0))),
+            );
             entries.sort_by(|left, right| left.name.cmp(&right.name));
         }
         Ok(entries)
@@ -366,7 +365,7 @@ impl VfsAccess for RoutingAccess {
 
     fn stat(&self, path: &VfsPath) -> Result<Stat, VfsError> {
         match self.read_mount(path, |session, stripped| session.stat(stripped)) {
-            Err(VfsError::NotFound { .. }) if !self.mount_children(path).is_empty() => {
+            Err(VfsError::NotFound { .. }) if self.mount_children(path).next().is_some() => {
                 Ok(Stat::new(FileType::Directory, 0))
             }
             served => served,

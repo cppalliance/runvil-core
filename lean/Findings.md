@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — virtual directory probes copied every child name
+
+[RoutingAccess](../crates-engine/runvil-vfs/src/router.rs) built a set and vector of owned names for existence and metadata checks. Listings also copied duplicate and already visible names. [MountChildren](Runvil/crates-engine/runvil-vfs/src/router/MountChildren.lean) checks the borrowed scan and exact additions. In a Windows Rust probe using the methods with a missing backend and 8,192 mounts under one shared child, allocation requests fell from 8,194 to zero for stat and 8,195 to three for list. The probe used stand-in paths and entries.
+
 ## Fixed — failed JSON fields retained unnecessary owned names
 
 [Object conversion](../crates-engine/runvil-lua/src/json.rs) copied full key names before descending, holding all ancestor copies through a child failure. It now keeps the Lua handles for diagnostics and copies names only at insertion. [Object](Runvil/crates-engine/runvil-lua/src/json/Object.lean) checks the prefix cost and error order. With two 65,536-byte keys above a failing function, the Rust regression counted 131,073 owned key bytes before and one after, for a successful sibling.
