@@ -238,6 +238,7 @@ impl Scheduler {
             return self.answer_inline(id, rejected.map(Answer::ToolCallsResult));
         }
         let mut batch = Vec::with_capacity(calls.len());
+        let mut pending = 0;
         for (slot, call) in calls.into_iter().enumerate() {
             let site = CallSite::Batch {
                 call_id: call.id,
@@ -253,14 +254,20 @@ impl Scheduler {
                 Err(error) => Err(error),
             };
             match issued {
-                Ok(()) => batch.push(None),
+                Ok(()) => {
+                    batch.push(None);
+                    pending = batch.len();
+                }
                 Err(error) => {
                     batch.push(Some(Err(error)));
                     break;
                 }
             }
         }
-        self.chains[id].parked = Some(Parked::Batch(batch));
+        self.chains[id].parked = Some(Parked::Batch {
+            slots: batch.into_boxed_slice(),
+            pending,
+        });
         self.answer_full_batch(id)
     }
 
@@ -527,28 +534,28 @@ impl Scheduler {
                 "a batched call lands as a tool result or a failure",
             )),
         };
-        let open = match &mut self.chains[id].parked {
-            Some(Parked::Batch(batch)) => batch.get_mut(slot).filter(|open| open.is_none()),
-            _ => None,
+        if let Some(Parked::Batch { slots, pending }) = &mut self.chains[id].parked
+            && *pending > 0
+            && let Some(open @ None) = slots.get_mut(slot)
+        {
+            *open = Some(landed);
+            *pending -= 1;
+            return self.answer_full_batch(id);
         }
-        .ok_or_else(|| {
-            error::make_internal_error(
-                "a batched call's answer fills an open slot of its chain's batch",
-            )
-        })?;
-        *open = Some(landed);
-        self.answer_full_batch(id)
+        Err(error::make_internal_error(
+            "a batched call's answer fills an open slot of its chain's batch",
+        ))
     }
 
     /// Answers the chain parked on a batch once no slot is open.
     fn answer_full_batch(&mut self, id: ChainIndex) -> Result<()> {
-        let Some(Parked::Batch(batch)) = &mut self.chains[id].parked else {
+        let Some(Parked::Batch { slots, pending }) = &mut self.chains[id].parked else {
             return Ok(());
         };
-        if batch.iter().any(Option::is_none) {
+        if *pending != 0 {
             return Ok(());
         }
-        let answer = std::mem::take(batch)
+        let answer = std::mem::take(slots)
             .into_iter()
             .flatten()
             .collect::<Result<Vec<_>>>();

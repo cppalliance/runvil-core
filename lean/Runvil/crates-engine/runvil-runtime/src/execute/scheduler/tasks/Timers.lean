@@ -152,7 +152,7 @@ def wake (h : Hooks E)
           | Status.Blocked.Queued => pure true
           | Status.Blocked.Inbox => pure false
         | Parked.Deferred _ => pure false
-        | Parked.Batch _ => pure false
+        | Parked.Batch _ _ => pure false
         | Parked.Tasks _ => pure false
         | Parked.Inbox _ => pure false
     if b1

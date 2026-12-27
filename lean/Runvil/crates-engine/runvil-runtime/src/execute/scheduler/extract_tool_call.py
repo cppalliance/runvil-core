@@ -16,18 +16,13 @@ OPAQUE = [
 )]
 ARGS = f"--start-from {S}::Scheduler::fill_batch_slot " + " ".join("--opaque " + p for p in OPAQUE)
 NAME = "execute.scheduler.tool_call.Scheduler.fill_batch_slot"
-FILTER = NAME + ".closure.Insts.CoreOpsFunctionFnOnceTupleShared2Mut1OptionResultToolReplyErrorBool"
-ERROR = NAME + ".closure_1.Insts.CoreOpsFunctionFnOnceTupleError"
 SIGNATURE = """def fill (self : Scheduler R A) (id : UInt32) (slot : Nat)
     (landed : R) : Decision R A := Id.run do"""
 
 
 def specialize(folder: Path) -> str:
     text = (folder / "Funs.lean").read_text(encoding="utf-8")
-    callbacks, method = text.split("def " + NAME + "\n")
-    for name in (FILTER, ERROR):
-        if "call_once := " + name + ".call_once" not in " ".join(callbacks.split()):
-            raise ValueError("review batch slot callback")
+    _, method = text.split("def " + NAME + "\n")
     projected = method.split(":= do\n  let landed ←\n    match answer with\n")
     if len(projected) != 2:
         raise ValueError("review changed answer conversion")
@@ -38,41 +33,29 @@ def specialize(folder: Path) -> str:
         raise ValueError("review changed access to scheduler in answer conversion")
     body = "\n  let (c, index_mut_back) ←" + tail.split("\n\n")[0]
 
-    filter_test = callbacks.split(FILTER + ".call_once\n  (c : ")[1].split(":= do\n")[1].split("\n\n")[0]
-    refusal = callbacks.split(ERROR + ".call_once\n  (c : ")[1].split(":= do\n")[1].split("\n\n")[0]
-    body = """private def isOpen {R : Type} (_ : Unit) (tupled_args : Option R) : Bool :=
-""" + filter_test + """
-
-private def slotError (_ : Unit) : String :=
-""" + refusal + "\n\n" + SIGNATURE + body
+    refusal = re.compile(
+        r"runvil_lua\.error\.make_internal_error \(core\.convert\.Into\.Blanket\s+"
+        r"alloc\.borrow\.CowAStrString\.Insts\.CoreConvertFromSharedAStr\)\s+"
+        r'\(toStr\s+("[^"]+")\)')
+    messages = set(refusal.findall(body))
+    if len(messages) != 1:
+        raise ValueError("review batch refusal")
+    body = "private def slotError (_ : Unit) : String :=\n  " + messages.pop() + "\n\n" + SIGNATURE + refusal.sub("ok (slotError ())", body)
     for source, target in {
-        "core.option.Option.is_none": "Option.isNone",
-        """runvil_lua.error.make_internal_error (core.convert.Into.Blanket
-    alloc.borrow.CowAStrString.Insts.CoreConvertFromSharedAStr) (toStr""": "(",
         "execute.scheduler.chain.ChainArena.Insts.CoreOpsIndexIndexMutChainIndexChain.index_mut": "indexMut",
         "execute.scheduler.chain.Parked.": "Parked.",
-        "alloc.vec.Vec.Insts.CoreOpsDerefDerefMutSlice.deref_mut": "borrow",
         """core.slice.Slice.get_mut
-              (core.Usize.Insts.CoreSliceIndexSliceIndexSliceT
-              (core.option.Option (core.result.Result
-              runvil_types.tool.protocol.ToolReply runvil_types.error.Error)))""": "getMut",
-        "core.option.Option.filter\n              " + FILTER: "filterMut isOpen",
-        "core.option.Option.ok_or_else\n      " + ERROR: "orError slotError",
-        "core.result.Result.Insts.CoreOpsTry_traitTry.branch": "borrow",
-        """core.result.Result.Insts.CoreOpsTry_traitFromResidualResultNeverE.from_residual
-        Unit (core.convert.From.Blanket runvil_types.error.Error)""": "propagate",
-        "core.ops.control_flow.ControlFlow.Continue": "Except.ok",
-        "core.ops.control_flow.ControlFlow.Break": "Except.error",
+            (core.Usize.Insts.CoreSliceIndexSliceIndexSliceT
+            (core.option.Option (core.result.Result
+            runvil_types.tool.protocol.ToolReply runvil_types.error.Error)))""": "getMut",
+        "core.result.Result.Err": "Except.error",
         "core.option.Option.Some": "some",
         "core.option.Option.None": "none",
+        "pending > 0#usize": "pending > 0",
+        "let pending1 ← pending - 1#usize": "let pending1 := pending - 1",
         "execute.scheduler.tool_call.Scheduler.answer_full_batch": "checkBatch",
     }.items():
         if source not in body:
             raise ValueError(f"review changed batch operation {source}")
         body = body.replace(source, target)
-    # Lean needs the result types for closures that never use their argument.
-    body = body.replace("ok (none, fun o1 => none)",
-                        "ok ((none : Option (Option R)), fun (_ : Option (Option R)) => (none : Option (Parked R A)))")
-    body = body.replace("ok (none, fun o2 => p)",
-                        "ok ((none : Option (Option R)), fun (_ : Option (Option R)) => p)")
     return body.rstrip() + "\n"

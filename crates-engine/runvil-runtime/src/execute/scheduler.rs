@@ -125,7 +125,10 @@ fn parked_on(request: &Request) -> Option<Parked> {
         Request::JoinAny { .. } => Some(Parked::Tasks(Vec::new())),
         Request::Receive | Request::Reply { .. } => Some(Parked::Inbox { waiting: false }),
         Request::ToolCall { .. } => Some(Parked::Simple(Blocked::ToolCall)),
-        Request::ToolCalls { .. } => Some(Parked::Batch(Vec::new())),
+        Request::ToolCalls { .. } => Some(Parked::Batch {
+            slots: Box::default(),
+            pending: 0,
+        }),
         Request::Store { .. } => Some(Parked::Simple(Blocked::Store)),
         Request::Spawn { .. }
         | Request::Timer { .. }

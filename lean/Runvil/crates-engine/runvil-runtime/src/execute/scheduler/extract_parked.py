@@ -51,8 +51,10 @@ def specialize(folder: Path) -> str:
         "core.ops.control_flow.ControlFlow.Continue val": "some val",
         "core.ops.control_flow.ControlFlow.Break residual": "none",
         "alloc.vec.Vec.new runvil_engine_types.ids.TaskId": "ok []",
-        """alloc.vec.Vec.new (core.option.Option (core.result.Result
-        runvil_types.tool.protocol.ToolReply runvil_types.error.Error))""": "ok []",
+        """alloc.BoxSlice.Insts.CoreDefaultDefault.default (core.option.Option
+        (core.result.Result runvil_types.tool.protocol.ToolReply
+        runvil_types.error.Error))""": "ok []",
+        "0#usize": "0",
         "core.option.Option.as_ref": "ok",
         "core.option.Option.Some": "some",
         "core.option.Option.None": "none",

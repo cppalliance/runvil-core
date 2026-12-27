@@ -9,7 +9,7 @@ open Except (ok)
 inductive Parked (A : Type) where
   | Simple (blocked : A)
   | Deferred (request : A)
-  | Batch (calls : A)
+  | Batch (calls : A) (pending : Nat)
   | Tasks (tasks : A)
   | Inbox (waiting : Bool)
 
@@ -180,7 +180,7 @@ def Chain.waits_on_inbox
     match p with
     | Parked.Simple _ => ok false
     | Parked.Deferred _ => ok false
-    | Parked.Batch _ => ok false
+    | Parked.Batch _ _ => ok false
     | Parked.Tasks _ => ok false
     | Parked.Inbox b => if b
                                                 then ok true
@@ -196,7 +196,7 @@ def Chain.end_inbox_wait
     match p with
     | Parked.Simple _ => ok (false, self)
     | Parked.Deferred _ => ok (false, self)
-    | Parked.Batch _ => ok (false, self)
+    | Parked.Batch _ _ => ok (false, self)
     | Parked.Tasks _ => ok (false, self)
     | Parked.Inbox waiting =>
       if waiting

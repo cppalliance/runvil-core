@@ -62,7 +62,7 @@ def endWait
     match p with
     | Parked.Simple _ => ok (false, self)
     | Parked.Deferred _ => ok (false, self)
-    | Parked.Batch _ => ok (false, self)
+    | Parked.Batch _ _ => ok (false, self)
     | Parked.Tasks set =>
       let s ← ok set.waits
       let b ←

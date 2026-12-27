@@ -179,6 +179,38 @@ fn a_rounds_catalog_calls_are_issued_in_one_step_and_append_in_call_order() {
 }
 
 #[test]
+fn a_failed_batch_waits_for_the_earlier_call() {
+    let md = one_section(
+        "tools.offer('tools/echo')
+         messages:user('two calls')
+         local ok, err = pcall(models.loop)
+         assert(not ok)
+         return err.code .. '|' .. #messages",
+    );
+    let mut run = loop_scenario(md).offer("echo", echo_tool()).into_run();
+    let (render, effect) = only_effect(run.step());
+    run.resume(render, pass_through(&effect));
+    let (round, _) = only_effect(run.step());
+    run.resume(
+        round,
+        calls_reply(&[
+            ("c1", "echo", json!({ "value": "one" })),
+            ("c2", "echo", json!({ "value": "two" })),
+        ]),
+    );
+    let (calls, _) = pending(run.step());
+    assert_eq!(calls.len(), 2);
+    let failure = runvil_types::Error::from_text(runvil_types::ErrorCode::Internal, "failed");
+    run.resume(calls[1].0, EffectAnswer::ToolCall(Err(failure)));
+    assert!(pending(run.step()).0.is_empty());
+    run.resume(calls[0].0, tool_text("first"));
+    let Step::Done { result, .. } = run.step() else {
+        panic!("the failed slot needs no further reply");
+    };
+    assert_eq!(text_of(result), "internal|1");
+}
+
+#[test]
 fn adhoc_calls_run_alone_between_their_neighbors() {
     let md = one_section(
         "tools.offer('tools/echo')\n\

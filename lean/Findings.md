@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — Batch readiness repeatedly scanned completed replies
+
+For `n` calls answered in order, dispatch and completion checks visited `n(n+3)/2` slots. At 1,000 replies this was 501,500 probes before final collection. [Tool calls](../crates-engine/runvil-runtime/src/execute/scheduler/tool_call.rs) now store a pending count alongside the fixed slots. [BatchCompletion](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tool_call/BatchCompletion.lean) proves 1,001 readiness comparisons for that batch in any reply order. The count excludes guarded slot access, shrinking a partially issued batch, allocation and collecting the final result.
+
 ## Fixed — One real filesystem session could publish another writer’s bytes
 
 After one session closed its staged file but before rename, a second session could read it, replace it or remove it using a legitimate destination name. On Windows, a paused write of A and a second write of B both succeeded, yet the first destination contained B and the second was gone. Exclusive file creation alone did not protect the interval.

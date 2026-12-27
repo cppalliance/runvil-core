@@ -170,7 +170,11 @@ pub(super) enum Parked {
     Deferred(Box<Request>),
     /// The answers of a `tool_calls` batch, in call order: `None` while a
     /// call is in flight, its text or failure once it lands.
-    Batch(Vec<Option<Result<runvil_types::ToolReply>>>),
+    Batch {
+        slots: Box<[Option<Result<runvil_types::ToolReply>>]>,
+        /// Number of empty slots. Each call can land only once.
+        pending: usize,
+    },
     /// The tasks of a `join_any` wait.
     Tasks(Vec<TaskId>),
     /// The inbox of the chain's task, read by `tasks.receive()`, or by
@@ -187,7 +191,7 @@ impl Parked {
         match self {
             Parked::Simple(blocked) => *blocked,
             Parked::Deferred(_) => Blocked::Queued,
-            Parked::Batch(_) => Blocked::ToolCall,
+            Parked::Batch { .. } => Blocked::ToolCall,
             Parked::Tasks(_) => Blocked::Tasks,
             Parked::Inbox { .. } => Blocked::Inbox,
         }

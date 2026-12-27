@@ -13,7 +13,7 @@ open Except (ok)
 inductive Pause where
   | Simple (cause : Blocked)
   | Deferred (request : Unit)
-  | Batch (answers : List Unit)
+  | Batch (answers : List Unit) (pending : Nat)
   | Tasks (waits : List Unit)
   | Inbox (waiting : Bool)
   deriving DecidableEq
@@ -33,7 +33,7 @@ def Pause.blocked
   | Pause.Simple blocked => ok blocked
   | Pause.Deferred _ =>
     ok Blocked.Queued
-  | Pause.Batch _ =>
+  | Pause.Batch _ _ =>
     ok Blocked.ToolCall
   | Pause.Tasks _ =>
     ok Blocked.Tasks
@@ -70,7 +70,7 @@ def View.blocked
             | Blocked.Inbox => ok false
           ok (val, b2)
         | Pause.Deferred _ => ok (val, false)
-        | Pause.Batch _ => ok (val, false)
+        | Pause.Batch _ _ => ok (val, false)
         | Pause.Tasks _ => ok (val, false)
         | Pause.Inbox _ => ok (val, false)
       if b
@@ -121,9 +121,10 @@ def parkedOn
     ok (some (Pause.Simple
       Blocked.ToolCall))
   | Kind.ToolCalls =>
-    let v ←
+    let s ←
       ok []
-    ok (some (Pause.Batch v))
+    ok (some (Pause.Batch s
+      0))
   | Kind.AdhocToolDone =>
     ok none
   | Kind.Chat =>
@@ -173,7 +174,7 @@ def observe (decode : A → Blocked) (s : Chain A E) : View A E :=
     | .Simple a => .Simple (decode a)
     | .Deferred _ => .Deferred ()
     | .Tasks _ => .Tasks []
-    | .Batch _ => .Batch []
+    | .Batch _ pending => .Batch [] pending
     | .Inbox b => .Inbox b⟩
 
 theorem answered (decode : A → Blocked) (s : Chain A E) (r : Running A E)
