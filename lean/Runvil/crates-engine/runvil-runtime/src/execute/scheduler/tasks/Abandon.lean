@@ -399,4 +399,75 @@ theorem all_stopped (closed : NoNewOwner h r) (linked : Linked h)
     exact (absent (((snapshot s.tasks).2.1 _).mpr original)).elim
   cases state : row.2.state <;> simp [EntryState.is_live, chosen, state] at *
 
+/-- Flatten the arena calls in execution order, including recursive
+    backing aborts. No registration or other arena writes between calls.
+    The log counts path clones inside abandon_live, excluding events. -/
+inductive Passes : Arena → Arena → List TaskId → Prop
+  | done (a : Arena) : Passes a a []
+  | step {a b c : Arena} {owner : ChainIndex} {items : List Stopped} {front rest : List TaskId}
+      (call : abandon_live a owner [] = .ok ((items, b), front))
+      (more : Passes b c rest) : Passes a c (front ++ rest)
+
+def livePath (row : Row) : Option TaskId := copied row.2.owner row
+
+private theorem split_paths (xs : Rows) :
+    ((xs.filterMap (copied i)) ++ (xs.map (written i)).filterMap livePath).Perm
+      (xs.filterMap livePath) := by
+  induction xs with
+  | nil => exact .nil
+  | cons x xs ih =>
+    by_cases hit : chosen i x.2 = true
+    · have owner : x.2.owner = i := by
+        exact beq_iff_eq.mp (Bool.and_eq_true_iff.mp hit).1
+      have prev : livePath x = copied i x := by unfold livePath; rw [owner]
+      have gone : livePath (written i x) = none := by
+        simp only [written, hit, ↓reduceIte]
+        cases x.2.backing <;> simp [livePath, copied, chosen]
+      cases path : copied i x <;>
+        simp only [List.map_cons, List.filterMap_cons, gone, prev, path, List.cons_append]
+      · exact ih
+      · exact ih.cons _
+    · have quiet : copied i x = none := by
+        cases kind : x.2.backing <;> simp [copied, kind, hit]
+      have same : written i x = x := by simp [written, hit]
+      cases path : livePath x <;>
+        simp only [List.map_cons, List.filterMap_cons, same, quiet, path]
+      · exact ih
+      · exact List.perm_middle.trans (ih.cons _)
+
+/-- Each initially live chain path occurs either in the clone log or
+    among surviving chains, with multiplicity preserved. -/
+theorem accounting {a b : Arena} {log : List TaskId} (calls : Passes a b log) :
+    (log ++ b.entries.filterMap livePath).Perm (a.entries.filterMap livePath) := by
+  induction calls with
+  | done => simp
+  | @step a b c owner items front rest call _ ih =>
+    rw [exact_cleanup, List.nil_append] at call
+    cases call
+    rw [List.append_assoc]
+    exact (ih.append_left _).trans (split_paths owner a.entries)
+
+private theorem keys (xs : Rows) :
+    (xs.filterMap livePath).Sublist (xs.map Prod.fst) := by
+  induction xs with
+  | nil => exact .slnil
+  | cons x xs ih =>
+    cases back : x.2.backing <;> by_cases hit : chosen x.2.owner x.2 = true <;>
+      simp only [List.filterMap_cons, List.map_cons, livePath, copied, back, hit, ↓reduceIte] <;>
+      first | exact ih.cons _ | exact ih.cons_cons _
+
+/-- With distinct map keys, no path is copied twice. Count u32 path
+    elements, including the cost of long IDs, independently of Vec capacity. -/
+theorem copy_bound {a b : Arena} {log : List TaskId} (calls : Passes a b log)
+    (unique : (a.entries.map Prod.fst).Nodup) :
+    log.Nodup ∧ log.length ≤ (a.entries.filterMap livePath).length ∧
+    (log.map List.length).sum ≤ ((a.entries.filterMap livePath).map List.length).sum := by
+  have perm := accounting calls
+  have once := perm.nodup_iff.mpr (unique.sublist (keys _))
+  refine ⟨(List.nodup_append.mp once).1, ?_, ?_⟩
+  · rw [← perm.length_eq, List.length_append]
+    omega
+  · rw [← (perm.map List.length).sum_nat, List.map_append, List.sum_append]
+    omega
+
 end Runvil.Abandon
