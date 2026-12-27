@@ -84,8 +84,8 @@ With Runvil Agent, put `{"docs":["A short document."]}` in `input.json` and conf
 ```sh
 runvil digest.md --input-file input.json --check
 runvil digest.md --input-file input.json --stop-after Summarize
-# Edit Format, then reuse the recorded responses.
-runvil replay 1 --until-before Format
+# Edit Format in digest.md, then reuse the recorded summaries.
+runvil replay 1 digest.md --until-after Summarize
 ```
 
 The revised `Format` section can reuse the saved summaries offline. If you add a model call there, it uses the current assignment for its role. Check the new provider before continuing: a new request can send it earlier conversation content. Inspect the answer for the provider, requested model and any name the service reported.
