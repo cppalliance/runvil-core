@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — each idle-cap check collected all idle tasks
+
+The selector now probes one past the cap with a borrowed iterator. Only overflow builds an owner set and scans for the best task. [IdleCap](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/IdleCap.lean) checks priority, exclusion and copy bounds. With 8,192 idle entries and one owner, [the Windows probe](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/idle_alloc.py) measured 262,080 → 0 requested bytes at the cap and 852,096 → 288 one over. It uses stand-in two-component IDs and sums requests including reallocations.
+
 ## Fixed — unread Lua views could exhaust the conversion heap
 
 A list with an ignored field containing a sealed view of 50,000 values failed with 256 KiB of additional heap even though the JSON result was `[1]`. [The regression](../crates-engine/runvil-lua/src/data-tests.rs) checks this case, a marked list and a visible sibling view. [PlainCopy](Runvil/crates-engine/runvil-lua/src/data/PlainCopy.lean) checks that ignored subtrees incur their walk charges without triggering table copies.

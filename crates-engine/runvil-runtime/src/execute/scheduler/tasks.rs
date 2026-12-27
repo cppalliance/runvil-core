@@ -389,29 +389,22 @@ impl TaskArena {
         except: &TaskId,
         task_of: impl Fn(ChainIndex) -> Cow<'a, TaskId>,
     ) -> Option<TaskId> {
-        let mut idle: Vec<(u64, &TaskId)> = self
+        let idle = self
             .entries
             .iter()
             .filter_map(|(task, entry)| match entry.state {
                 EntryState::Idle { since } => Some((since, task)),
                 _ => None,
-            })
-            .collect();
-        if idle.len() <= cap.get() {
-            return None;
+            });
+        // Probe for the first task past the cap without storing idle paths.
+        idle.clone().nth(cap.get())?;
+        let mut owning = BTreeSet::new();
+        for entry in self.entries.values().filter(|entry| entry.state.is_live()) {
+            owning.insert(task_of(entry.owner));
         }
-        idle.retain(|(_, task)| *task != except);
-        idle.sort_unstable_by_key(|(since, _)| *since);
-        let owning: BTreeSet<Cow<'a, TaskId>> = self
-            .entries
-            .values()
-            .filter(|entry| entry.state.is_live())
-            .map(|entry| task_of(entry.owner))
-            .collect();
-        idle.iter()
-            .find(|(_, task)| !owning.contains(*task))
-            .or_else(|| idle.first())
-            .map(|(_, task)| (*task).clone())
+        idle.filter(|(_, task)| *task != except)
+            .min_by_key(|(since, task)| (owning.contains(*task), *since))
+            .map(|(_, task)| task.clone())
     }
 
     /// Closes an idle task for the idle cap.
@@ -1213,6 +1206,28 @@ mod tests {
         assert!(!arena.wake(&task), "a running task is not idle");
         assert_eq!(arena.state_of(&task), Some(TaskState::Running));
         assert_eq!(arena.first_deliverable(chain(0), &[task]).ok(), Some(None));
+    }
+
+    #[test]
+    fn the_idle_cap_probes_only_idle_tasks_and_skips_owner_lookups_until_overflow() {
+        let mut arena = TaskArena::default();
+        let (first, _) = spawn(&mut arena, chain(0), 0);
+        let (second, _) = spawn(&mut arena, chain(0), 1);
+        let (third, _) = spawn(&mut arena, chain(0), 2);
+        let cap = NonZeroUsize::new(1).expect("the cap is non-zero");
+        arena.idle(&first);
+        assert_eq!(
+            arena.idle_longest_past(cap, &first, |_| panic!("within the cap")),
+            None
+        );
+        arena.idle(&third);
+        assert_eq!(
+            arena.idle_longest_past(cap, &third, task_of),
+            Some(first.clone())
+        );
+        assert!(arena.wake(&first));
+        arena.idle(&second);
+        assert_eq!(arena.idle_longest_past(cap, &second, task_of), Some(third));
     }
 
     #[test]

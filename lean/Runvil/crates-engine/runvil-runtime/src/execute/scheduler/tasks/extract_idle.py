@@ -1,4 +1,4 @@
-"""Extract idle, wake and close. Check the reviewed cap policy in IdleCap.lean."""
+"""Extract idle, wake and close. Guard the cap caller alongside extract_idle_cap.py."""
 import hashlib
 from pathlib import Path
 import re
@@ -17,10 +17,7 @@ GET = """alloc.collections.btree.map.BTreeMap.get_mut (core.borrow.Borrow.Blanke
 
 
 def check_cap(source: str):
-    # Aeneas cannot translate the higher-ranked lifetime in slice::Iter::find.
-    # Changes in either method need review before accepting the model again.
     for name, expected in {
-        "idle_longest_past": "93850f15f47af958c25b93fdd8a74674a357a6a0bc7655ec23f0dee5d6b460ae",
         "close_past_idle_cap": "8f901d0d425e38f2fb86fa52f4a3249c4c532ecfa95e474686c18799247b5b94",
     }.items():
         body, = re.findall(rf"^    pub\(super\) fn {name}\b.*?^    }}", source, flags=re.M | re.S)
