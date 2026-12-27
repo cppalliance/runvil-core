@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [order.rs](../crates-engine/runvil-lua/src/order.rs) | Shares ordering between owned positions and borrowed keys. Tests parity across mixed numeric types, non-UTF-8 strings and unsupported keys. |
 | [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model, looks up a configured binding and lists models visible to the script. |
 | [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
 | [detail.rs](../crates-engine/runvil-vfs/src/detail.rs) | Captures a reply epoch and joins that snapshot into an owner without importing later work. |
@@ -38,7 +39,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [detail.rs](../crates-engine/runvil-prompt/src/detail.rs) | Forwards runtime failures with the parsed prompt name and file. |
 | [prompt.rs](../crates-engine/runvil-prompt/src/prompt.rs) | Attaches context at the header and body boundaries. |
 | [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Fills unresolved span filenames, attaches names and preserves internal Rust locations. |
-| [json.rs](../crates-engine/runvil-lua/src/json.rs) | Emits one converted row at a time into a private output and preserves conversion error priority. |
+| [json.rs](../crates-engine/runvil-lua/src/json.rs) | Sorts retained keys by borrowing them. Emits one converted row at a time into a private output and preserves conversion error priority. |
 | [lines.rs](../crates-engine/runvil-lua/src/tests/json/lines.rs) | Checks invalid and cyclic suffixes, sparse inputs and no partial output. |
 | [error.rs](../crates-engine/runvil-prompt/src/error.rs) | Locates body spans using character columns even when input offsets count UTF-8 bytes. |
 | [error-tests.rs](../crates-engine/runvil-prompt/src/error-tests.rs) | Exercises duplicate Unicode headings at EOF, invalid byte boundaries and coordinate overflow. |
@@ -447,6 +448,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Keys.lean](Runvil/crates-engine/runvil-lua/src/json/Keys.lean) | **Projection.** Sorting borrowed table keys agrees with owned positions and copies zero string bytes in the comparator. Collection succeeds exactly within the held-key budget and preserves uniqueness. |
+| [extract_json_keys.py](Runvil/crates-engine/runvil-lua/src/json/extract_json_keys.py) | **Adapter.** Checks Charon key classification, comparator borrowing and collection. Assumes raw-byte Lua string ordering, unique table keys and a permutation sort. Excludes temporary Lua references and sort workspace. |
 | [Fragments.lean](Runvil/crates-engine/runvil-lua/src/projection/Fragments.lean) | **Projection.** For one authored turn of any length, appending text and nonempty parts preserves block order, role separators and the empty-text rule before calls. Charged payload bytes equal emitted bytes. |
 | [extract_fragments.py](Runvil/crates-engine/runvil-lua/src/projection/extract_fragments.py) | **Adapter.** Checks the projection loop, append and finish calls and both moves of the accumulated string. Assumes validated turn boundaries and standard string and block operations. Excludes allocator growth, call arguments and replay. |
 | [Selection.lean](Runvil/crates-engine/runvil-lua/src/models/Selection.lean) | **Projection.** Selecting a model publishes only after configuration and both locks succeed, cloning the binding once. Lookup preserves selection. Current observes the approved binding and catalog filtering keeps order and dense indexes. |

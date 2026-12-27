@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — JSON sorting duplicated each string key before checking output size
+
+[Table traversal](../crates-engine/runvil-lua/src/json.rs) stored owned sort positions alongside retained keys. Every string key copied its bytes before output encoding. Sorting the retained keys directly shares [the same ordering](../crates-engine/runvil-lua/src/order.rs), including invalid UTF-8. [Lean](Runvil/crates-engine/runvil-lua/src/json/Keys.lean) checks the explicit copy count, ordering and reference limit. Sorting now classifies each compared key on demand. CPU time and Lua reference operations remain outside the bound.
+
 ## Fixed — merging fragments copied discarded metadata and retained text twice
 
 [Projection](../crates-engine/runvil-lua/src/projection.rs) cloned the first record when merging a turn and copied its contents again into wire blocks. One turn now builds outgoing blocks directly and moves the text prefix. [Lean](Runvil/crates-engine/runvil-lua/src/projection/Fragments.lean) checks ordering and explicit byte copies. Charging a second prefix copy fails the proof. A release comparison of 100,000 five-record histories matched. A 1 MB text plus 1 MB URL case with 8 KB local metadata requested 2,001,122 bytes across five allocations, down from 4,009,004 across eleven. These counts exclude input construction and measure allocation requests, not peak residency.

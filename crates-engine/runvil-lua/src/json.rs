@@ -377,7 +377,7 @@ struct TableKeys {
 /// reference. Gives `None` as soon as more than `room` keys hold references.
 fn entries(lua: &Lua, table: &Table, room: usize) -> mlua::Result<Option<TableKeys>> {
     let list = lua.create_table()?;
-    let mut places = Vec::new();
+    let mut len = 0_usize;
     let mut held = 0;
     for pair in table.pairs::<Value, Value>() {
         let (key, _) = pair?;
@@ -395,15 +395,11 @@ fn entries(lua: &Lua, table: &Table, room: usize) -> mlua::Result<Option<TableKe
                 return Ok(None);
             }
         }
-        places.push(order::position(&key));
-        list.raw_set(places.len(), key)?;
+        len += 1;
+        list.raw_set(len, key)?;
     }
-    order::sort_list(&list, 0, &places, order::compare_places)?;
-    Ok(Some(TableKeys {
-        list,
-        len: places.len(),
-        held,
-    }))
+    order::sort_keys(&list, len)?;
+    Ok(Some(TableKeys { list, len, held }))
 }
 
 /// `json.encode(value [, options])`: `value` as one line of compact JSON.

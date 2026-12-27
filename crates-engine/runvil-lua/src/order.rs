@@ -26,14 +26,14 @@ use mlua::{Table, Value};
 /// equal (which would leave their order to `pairs`, the nondeterminism the
 /// sort exists to remove); only a mixed integer/float pair converts.
 #[derive(Debug)]
-pub(crate) enum SortKey {
+pub(crate) enum SortKey<T = Vec<u8>> {
     Bool(bool),
     Integer(i64),
     Float(f64),
-    Text(Vec<u8>),
+    Text(T),
 }
 
-impl SortKey {
+impl<T: Ord> SortKey<T> {
     /// The type's ordering rank: booleans, then numbers, then strings.
     fn rank(&self) -> u8 {
         match self {
@@ -46,7 +46,7 @@ impl SortKey {
     /// Orders two positions of any type: same types compare within their
     /// type, a mixed integer and float compares exactly, and a mixed type
     /// falls back to its rank.
-    pub(crate) fn compare(&self, other: &SortKey) -> Ordering {
+    pub(crate) fn compare(&self, other: &Self) -> Ordering {
         match (self, other) {
             (SortKey::Bool(left), SortKey::Bool(right)) => left.cmp(right),
             (SortKey::Integer(left), SortKey::Integer(right)) => left.cmp(right),
@@ -180,20 +180,36 @@ pub(crate) fn sort_key(key: &Value) -> Result<(SortKey, String), KeyError> {
 /// userdata, or a thread. Only its memory address tells two such keys
 /// apart, and no order made from an address is the same in two runs.
 pub(crate) fn position(key: &Value) -> Result<SortKey, &'static str> {
+    position_with(key, |text| text.as_bytes().to_vec())
+}
+
+fn position_with<'a, T>(
+    key: &'a Value,
+    text: impl FnOnce(&'a mlua::LuaString) -> T,
+) -> Result<SortKey<T>, &'static str> {
     match key {
         Value::Boolean(flag) => Ok(SortKey::Bool(*flag)),
         Value::Integer(integer) => Ok(SortKey::Integer(*integer)),
         Value::Number(number) => Ok(SortKey::Float(*number)),
-        Value::String(text) => Ok(SortKey::Text(text.as_bytes().to_vec())),
+        Value::String(name) => Ok(SortKey::Text(text(name))),
         other => Err(other.type_name()),
     }
 }
 
+/// Compare keys a walk already holds. Lua string order compares raw bytes,
+/// including invalid UTF-8, so these positions can borrow both strings.
+pub(crate) fn compare_keys(left: &Value, right: &Value) -> Ordering {
+    compare_places(
+        &position_with(left, std::convert::identity),
+        &position_with(right, std::convert::identity),
+    )
+}
+
 /// Orders the places [`position`] gives two keys: a key with a place comes
 /// before a key without one, and two keys without one go by type name.
-pub(crate) fn compare_places(
-    left: &Result<SortKey, &'static str>,
-    right: &Result<SortKey, &'static str>,
+pub(crate) fn compare_places<T: Ord>(
+    left: &Result<SortKey<T>, &'static str>,
+    right: &Result<SortKey<T>, &'static str>,
 ) -> Ordering {
     match (left, right) {
         (Ok(left), Ok(right)) => left.compare(right),
@@ -316,6 +332,45 @@ pub(crate) fn sort_list<P>(
     arrange(list, base, sources)
 }
 
+/// Sorts a Lua list of keys without retaining their bytes or one Rust
+/// reference per key. Only the two keys being compared need references.
+///
+/// # Errors
+/// Returns a failed Lua read or write.
+pub(crate) fn sort_keys(list: &Table, len: usize) -> mlua::Result<()> {
+    let mut sources: Vec<_> = (0..len).collect();
+    merge_keys(list, &mut sources, &mut vec![0; len])?;
+    arrange(list, 0, sources)
+}
+
+// A stable merge can propagate a failed Lua read. The order used by
+// sort_by must stay total, even if a comparison runs out of Lua memory.
+fn merge_keys(list: &Table, slots: &mut [usize], scratch: &mut [usize]) -> mlua::Result<()> {
+    if slots.len() <= 1 {
+        return Ok(());
+    }
+    let len = slots.len();
+    let (left, right) = slots.split_at_mut(len / 2);
+    merge_keys(list, left, scratch)?;
+    merge_keys(list, right, scratch)?;
+    let (mut i, mut j) = (0, 0);
+    while i < left.len() && j < right.len() {
+        let a = list.raw_get(left[i] + 1)?;
+        let b = list.raw_get(right[j] + 1)?;
+        if compare_keys(&a, &b) == Ordering::Greater {
+            scratch[i + j] = right[j];
+            j += 1;
+        } else {
+            scratch[i + j] = left[i];
+            i += 1;
+        }
+    }
+    scratch[i + j..left.len() + j].copy_from_slice(&left[i..]);
+    scratch[left.len() + j..len].copy_from_slice(&right[j..]);
+    slots.copy_from_slice(&scratch[..slots.len()]);
+    Ok(())
+}
+
 /// How many items the list in `table` has: the indices from 1 up that
 /// hold a value, to the first that holds none.
 ///
@@ -418,6 +473,32 @@ mod tests {
     use mlua::{Lua, Value};
 
     use super::{KeyError, SortKey, compare_integer_float, sort_key};
+
+    #[test]
+    fn borrowed_key_order_matches_owned_positions_including_non_utf8_names() {
+        let lua = Lua::new();
+        let keys = [
+            Value::Boolean(false),
+            Value::Boolean(true),
+            Value::Number(-0.5),
+            Value::Integer(1),
+            Value::Number(9_007_199_254_740_992.0),
+            Value::Integer(9_007_199_254_740_993),
+            Value::String(lua.create_string(b"a").expect("valid key")),
+            Value::String(lua.create_string(b"a\0z").expect("embedded NUL")),
+            Value::String(lua.create_string(b"\xfe").expect("raw bytes")),
+            Value::String(lua.create_string(b"\xff").expect("raw bytes")),
+            Value::Table(lua.create_table().expect("unsupported key")),
+        ];
+        for left in &keys {
+            for right in &keys {
+                assert_eq!(
+                    super::compare_keys(left, right),
+                    super::compare_places(&super::position(left), &super::position(right))
+                );
+            }
+        }
+    }
 
     #[test]
     fn compare_integer_float_orders_without_rounding_the_integer() {
