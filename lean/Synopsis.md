@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [real.rs](../crates-engine/runvil-vfs/src/real.rs) | Resolves existing ancestors and appends missing components under the canonical root. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Streams type alternatives and revisits names only for a reported mismatch. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks ignored entries, later matches, rejection order and probe handling. |
 | [metrics.rs](../crates-engine/runvil-engine-types/src/metrics.rs) | Reports raw arguments alongside independently optional tool and vendor bindings. |
@@ -514,6 +515,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Contain.lean](Runvil/crates-engine/runvil-vfs/src/real/Contain.lean) | **Compiled projection.** Resolution uses the nearest observed existing ancestor, rejects dangling links, propagates canonicalization errors and rechecks containment. At most n + 1 probes and n borrowed names for n components. |
+| [extract_contain.py](Runvil/crates-engine/runvil-vfs/src/real/extract_contain.py) | **Adapter.** Checks both loops. Assumes normalized components and host observations. Excludes filesystem races, virtual joining, OS internals and capacity growth. |
 | [PatternReaders.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/PatternReaders.lean) | **Composition.** Glob pruning keeps every unordered reader and the earliest competing ordered reader per scope. Under stable unique ordinals and fixed query snapshots, the diagnostic survives subsequent replacements and whole-scope removals. Bounds logical entries only. |
 | [Retention.lean](Runvil/crates-engine/runvil-vfs/src/handle/claims/Retention.lean) | **Compiled projection and model.** Pruning preserves admission if dead scopes stay dead and later claimants dominate a sampled view where one exists. Regions retain all unordered readers and at most one ordered representative per scope. Glob readers keep their original clock. |
 | [extract_retention.py](Runvil/crates-engine/runvil-vfs/src/handle/claims/extract_retention.py) | **Adapter.** Checks five methods and callbacks. Assumes finite maps, unique identities, complete iteration and representable counts. Excludes diagnostic selection, concurrent interleaving and allocated capacity. |
