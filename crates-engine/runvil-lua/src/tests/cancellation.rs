@@ -66,13 +66,13 @@ fn native_callbacks_use_the_first_cancel_handle() {
         } else {
             second.cancel();
         }
-        let result = LuaHost::run_open(vm.lua(), &vm.lua().globals(), |host, _| {
+        let result = LuaHost::run_open(vm.lua(), &vm.lua().globals(), |lua, _| {
             let expected = if cancel_first {
                 LuaStatus::ErrFatal
             } else {
                 LuaStatus::Ok
             };
-            assert_eq!(host.check_cancel(), expected);
+            assert_eq!(lua.check_cancel(), expected);
             Ok(())
         });
         assert_eq!(
