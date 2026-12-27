@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   lean:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Cache cargo
@@ -39,7 +39,7 @@ jobs:
         run: lake env leanchecker --fresh Runvil
 
   fmt:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -47,7 +47,7 @@ jobs:
         run: cargo fmt --all --check
 
   clippy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -60,7 +60,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -88,7 +88,7 @@ jobs:
   # reads directories, through Windows-only code that the Linux job never
   # compiles.
   test-windows:
-    runs-on: windows-latest
+    runs-on: ${{ vars.RUNVIL_WINDOWS_RUNNER && fromJSON(vars.RUNVIL_WINDOWS_RUNNER) || 'windows-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -102,7 +102,7 @@ jobs:
         run: cargo nextest run --locked --workspace --all-features
 
   docs:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
@@ -131,7 +131,7 @@ jobs:
   # The wording scan reads the rulebooks and the Engine crates with Node's
   # own modules, so it needs no install.
   wording:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -143,7 +143,7 @@ jobs:
         run: node --test tools/docs-claims.mjs
 
   supply-chain:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -186,7 +186,7 @@ jobs:
   # The date is read from that constant, never repeated here, so the two
   # cannot drift; exporting it as RUSTUP_TOOLCHAIN puts every cargo below on it.
   api-surface:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -229,7 +229,7 @@ jobs:
   # It runs on 24.04: the prebuilt cargo-dylint and dylint-link binaries
   # need glibc 2.38 or later.
   dylint:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -249,7 +249,7 @@ jobs:
   # [workspace.package]; this job builds them at that toolchain. The version
   # is read from the manifest, never repeated here, so the two cannot drift.
   msrv:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -278,7 +278,7 @@ jobs:
   # CheapSeek speaks OpenAI Chat Completions and sets CHEAPSEEK_BASE_URL.
   # The Harness runs the shipped prompt through a keyless DirectClient.
   live:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -307,7 +307,7 @@ jobs:
           fi
 
   deslopfy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -322,7 +322,7 @@ jobs:
   # needs: is a static list, so every newly added job must be added to it
   # or that job bypasses this gate.
   ci-green:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNVIL_LINUX_RUNNER && fromJSON(vars.RUNVIL_LINUX_RUNNER) || 'ubuntu-latest' }}
     needs: [lean, fmt, clippy, test, test-windows, docs, wording, supply-chain, api-surface, dylint, msrv, live, deslopfy]
     if: always()
     steps:
