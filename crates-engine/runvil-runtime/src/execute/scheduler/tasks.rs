@@ -101,8 +101,8 @@ pub(super) struct TaskEntry {
     pub(super) backing: TaskBacking,
     /// The chain that owns the task: its spawner.
     pub(super) owner: ChainIndex,
-    /// The name of the section the task's chain started at.
-    pub(super) target: String,
+    /// The worker's section name. Internal timers have no section.
+    target: String,
     /// The task's lifecycle state.
     pub(super) state: EntryState,
     /// The result the task left for its owner's waits.
@@ -118,6 +118,14 @@ pub(super) struct TaskEntry {
 }
 
 impl TaskEntry {
+    /// Timers report under a shared label, independent of their task id.
+    fn report_target(&self) -> &str {
+        match self.backing {
+            TaskBacking::Chain { .. } => &self.target,
+            TaskBacking::Effect(_) => "timer",
+        }
+    }
+
     /// True for an entry the author never sees: the effect-backed timer
     /// behind a timed wait.
     fn is_internal(&self) -> bool {
@@ -230,6 +238,17 @@ impl TaskArena {
             reply_clock: None,
         };
         self.entries.insert(task, entry);
+    }
+
+    /// Registers an internal timer without allocating a section name.
+    fn insert_timer(&mut self, task: TaskId, effect: EffectId, owner: ChainIndex) {
+        self.insert(
+            task,
+            TaskBacking::Effect(effect),
+            owner,
+            String::new(),
+            None,
+        );
     }
 
     /// The entry of an author-visible task `caller` owns, or a
@@ -526,12 +545,12 @@ impl TaskArena {
     /// The chain that owns `task` and the section `task` reports under.
     pub(super) fn owner_and_target(&self, task: &TaskId) -> Option<(ChainIndex, &str)> {
         let entry = self.entries.get(task)?;
-        Some((entry.owner, entry.target.as_str()))
+        Some((entry.owner, entry.report_target()))
     }
 
     /// The section `task`'s observations report under.
     pub(super) fn target_of(&self, task: &TaskId) -> Option<&str> {
-        self.entries.get(task).map(|entry| entry.target.as_str())
+        self.entries.get(task).map(TaskEntry::report_target)
     }
 
     /// The prompt line of the call that spawned `task`, when known.
@@ -788,13 +807,7 @@ impl Scheduler {
                 Continuation::Timer(task.clone()),
             )
             .ok_or_else(error::make_stamp_limit_error)?;
-        self.tasks.insert(
-            task.clone(),
-            TaskBacking::Effect(effect),
-            id,
-            "timer".to_owned(),
-            None,
-        );
+        self.tasks.insert_timer(task.clone(), effect, id);
         Ok(task)
     }
 
@@ -1119,9 +1132,27 @@ mod tests {
     /// Registers child task `index` of the root walk as an internal timer
     /// owned by `owner`.
     fn timer(arena: &mut TaskArena, owner: ChainIndex, index: u32) -> TaskId {
-        let backing = TaskBacking::Effect(EffectId(u64::from(index)));
-        arena.insert(task(index), backing, owner, "timer".to_owned(), None);
+        arena.insert_timer(task(index), EffectId(u64::from(index)), owner);
         task(index)
+    }
+
+    #[test]
+    fn internal_timers_share_their_target_without_copying_worker_names() {
+        let mut arena = TaskArena::default();
+        let first = timer(&mut arena, chain(0), 1);
+        let second = timer(&mut arena, chain(0), 2);
+        let target = arena.target_of(&first).expect("timer registered");
+        assert_eq!(target, "timer");
+        assert_eq!(arena.entries[&first].target.capacity(), 0);
+        assert!(std::ptr::eq(
+            target,
+            arena.target_of(&second).expect("timer registered")
+        ));
+        let worker = "worker".repeat(512);
+        let buffer = worker.as_ptr().addr();
+        arena.insert(task(3), chain_backing(3), chain(0), worker, None);
+        let stored = arena.target_of(&task(3)).expect("worker registered");
+        assert_eq!(stored.as_ptr().addr(), buffer);
     }
 
     #[test]

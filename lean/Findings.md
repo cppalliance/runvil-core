@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — each internal timer owned another copy of its label
+
+[Timer setup](../crates-engine/runvil-runtime/src/execute/scheduler/tasks.rs) stored an allocated copy of `timer` even though its backing already identifies it. The Rust regression found different buffers before the fix. Timers now share a static label and keep zero section-name capacity. Workers keep their original name buffer. [TimerRegistration](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/TimerRegistration.lean) checks the label, owner, path copies and both failure paths.
+
 ## Fixed — ended chains retained the last section name
 
 [Chain cleanup](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) left the label buffer in every ended arena slot. A Rust regression measured 1,048,576 bytes of capacity before the fix and zero afterward. [ClearEnded](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/ClearEnded.lean) checks that a fresh empty string replaces the old label. [Leaf](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Leaf.lean) checks that removing it leaves inbox label lookup unchanged. Terminal events use the recorded task target.
