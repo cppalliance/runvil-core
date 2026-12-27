@@ -9,6 +9,14 @@ bounds the per-key copy cost until close. The [Rust probe](Runvil/crates-engine/
 observed one 65,537-byte request on each of refusal, retry and hit before
 the fix. Only the successful retry made one afterward.
 
+## Fixed — temporary message references on replay
+
+[MessageList](../crates-engine/runvil-lua/src/messages.rs) built another
+vector of references to the entire history for each replay check. Serde
+now reads the existing vector directly. [Lean](Runvil/crates-engine/runvil-lua/src/messages/Replay.lean)
+checks the same element sequence and zero temporary reference slots,
+including across growing histories. The old compiled path fails the bound.
+
 ## Fixed — argument guide accepted null for a required default
 
 The [guide](../docs/engine/args.md) incorrectly said explicit null always

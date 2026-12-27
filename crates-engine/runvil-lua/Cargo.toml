@@ -13,7 +13,7 @@ mlua.workspace = true
 runvil-markdown.workspace = true
 runvil-engine-types.workspace = true
 runvil-vfs.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 
 [features]

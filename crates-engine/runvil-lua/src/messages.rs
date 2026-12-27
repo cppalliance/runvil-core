@@ -151,7 +151,7 @@ impl MessageList {
     /// Returns a recorder failure if the records cannot be serialized.
     pub fn input_digest(&self) -> Result<String> {
         let state = self.state();
-        input_digest(&state.records.iter().map(Arc::as_ref).collect::<Vec<_>>())
+        input_digest(&state.records)
     }
 
     /// Replaces the list's records wholesale; the last send and the frozen

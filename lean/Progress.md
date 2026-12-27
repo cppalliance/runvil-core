@@ -7,7 +7,7 @@ Goal — prove caller-visible behavior and bound avoidable copies across all eig
 | Engine façade and runtime | Run operations, effects, shutdown, task replies, inbox routing, construction, shared rosters, status, child calls, round accounting, local jumps, interruption and slot release | Full driver invariants, replay input costs |
 | Engine types | Stamps, unlock order, effect handoff, cancellation polls and wakes, task paths, catalog, origins and shared preludes | Event construction, live key uniqueness and registration |
 | Prompt and Markdown | Finite links, defaults, argument traversal, nulls, scalars, schema checks, sibling uniqueness, line mapping, fences and label costs | Parsing, enum formatting and section resolution |
-| Lua and Plugin | VM setup, compaction, usage anchors, coroutines, walk budgets, Pack IDs and model attachment | Tool offers and remaining copy costs |
+| Lua and Plugin | VM setup, compaction, replay records, usage anchors, coroutines, walk budgets, Pack IDs and model attachment | Tool offers and remaining copy costs |
 | VFS | Byte ranges, permissions, conflicts, clone cost, parent containment, removal, scope end, view copy costs, mount routing, session reuse and release | Live access and remaining backend operations |
 
 Resume with the first open entry. Replace rows as work lands. Use the [synopsis](Synopsis.md) for

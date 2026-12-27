@@ -19,6 +19,9 @@ trusted translation. Tests supply evidence for the examples they run.
 | [answer.rs](../crates-engine/runvil-lua/src/protocol/answer.rs) | Names the reason for a task suspension and maps it to a Lua status tag. |
 | [request.rs](../crates-engine/runvil-lua/src/protocol/request.rs) | Defines the 21 yielded request variants. The dispatch adapter checks their compiled names and order. |
 | [globals.rs](../crates-engine/runvil-lua/src/globals.rs) | Installs arguments after checking their object shape. Diagnostic conversion can itself fail. |
+| [Cargo.toml](../crates-engine/runvil-lua/Cargo.toml) | Enables Serde’s rc feature for borrowed serialization of shared records. |
+| [messages.rs](../crates-engine/runvil-lua/src/messages.rs) | Feeds the existing shared record vector to replay serialization. |
+| [messages-tests.rs](../crates-engine/runvil-lua/src/messages-tests.rs) | Checks parity with borrowed records including a repeated shared entry. |
 | [vm.rs](../crates-engine/runvil-lua/src/vm.rs) | Injects values, resumes a suspended thread and tears down a VM. Proofs track setup and cleanup calls, excluding Lua internals and panics. |
 | [params.rs](../crates-engine/runvil-runtime/src/execute/params.rs) | Collects the caller’s Pack roster once and shares it for the run. |
 | [context-tests.rs](../crates-engine/runvil-runtime/src/execute/context-tests.rs) | Checks that even a Pack neither prompt declares retains one roster identity across linked prompts. |
@@ -293,6 +296,8 @@ trusted translation. Tests supply evidence for the examples they run.
 | --- | --- |
 | [Coroutine.lean](Runvil/crates-engine/runvil-lua/src/vm/Coroutine.lean) | **Extracted.** A suspended thread gets the answer envelope. Proves when it suspends again, when a jump wins over an error or return and when the error mapper runs. |
 | [extract_coroutine.py](Runvil/crates-engine/runvil-lua/src/vm/extract_coroutine.py) | **Adapter.** Keeps coroutine identity, values, jump and error flow. Assumes normal returns through the panic wrapper. Lua and request parsing remain separate. |
+| [Replay.lean](Runvil/crates-engine/runvil-lua/src/messages/Replay.lean) | **Compiled projection and model.** Replay presents the same sequence, including repeated shared entries and failures, without a reference array for any conversation length. |
+| [extract_replay_records.py](Runvil/crates-engine/runvil-lua/src/messages/extract_replay_records.py) | **Adapter.** Traces the borrowed record field into input_digest. Trusts Serde sequence and Arc delegation and takes element encoding as input. Excludes digest internals. |
 | [WalkBudget.lean](Runvil/crates-engine/runvil-lua/src/WalkBudget.lean) | **Extracted.** A mixed charge sequence succeeds exactly when both byte and node limits fit. Checks remaining budget and partial node debit on byte refusal. |
 | [extract_walk_budget.py](Runvil/crates-engine/runvil-lua/src/extract_walk_budget.py) | **Adapter.** Extracts budget construction, node and byte checks and two Lua charge wrappers. VM limit and record sizes are inputs. Heap usage is outside the model. |
 | [UsageAnchor.lean](Runvil/crates-engine/runvil-lua/src/UsageAnchor.lean) | **Mixed.** A matching history prefix reuses measured tokens and estimates only the suffix. Accounts for non-replayed reasoning and exact fits. An edited prefix falls back to full estimation. |
