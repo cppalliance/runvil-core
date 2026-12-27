@@ -1,5 +1,13 @@
 # Engine verification findings
 
+## Fixed — extra title copy during Markdown level shifts
+
+[Rendering](../crates-engine/runvil-markdown/src/render.rs) now borrows
+ATX titles, fallbacks and single-part setext titles. The
+[proof](Runvil/crates-engine/runvil-markdown/src/render/Shifted.lean)
+counts one content write to the output in these cases. Joining several
+parts still requires a buffer.
+
 ## Fixed — temporary vectors for single Lua values
 
 [Protocol parsing](../crates-engine/runvil-lua/src/protocol/parse.rs)

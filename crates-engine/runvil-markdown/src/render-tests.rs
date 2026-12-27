@@ -292,6 +292,33 @@ fn write_shifted_demotes_atx_and_setext_headings_clamps_at_six_and_skips_fences(
 }
 
 #[test]
+fn shifted_headings_borrow_single_parts_and_only_allocate_to_join() {
+    use std::borrow::Cow;
+
+    use super::extract_heading_text;
+
+    for (lines, expected) in [
+        (&["  ## *café* ##\n"][..], "*café*"),
+        (&["# ###\n"], ""),
+        (&["  東京 # \n", "===\n"], "東京 #"),
+        (&["  \n", "\tpart\n", "---\n"], "part"),
+        (&["  \n", "---\n"], "fallback"),
+        (&[], "fallback"),
+    ] {
+        let text = extract_heading_text(lines, "fallback");
+        assert!(matches!(text, Cow::Borrowed(_)), "{lines:?}");
+        assert_eq!(text, expected, "{lines:?}");
+    }
+    let lines = ["  *one* \n", " two\n", "\tthree #\n", "---\n"];
+    let text = extract_heading_text(&lines, "unused");
+    assert!(matches!(text, Cow::Owned(_)));
+    assert_eq!(text, "*one* two three #");
+    let mut out = String::new();
+    crate::write_shifted("*one*\ntwo\nthree #\n---\n", 1, &mut out);
+    assert_eq!(out, "### *one* two three \\#\n");
+}
+
+#[test]
 fn shifted_headings_keep_literal_terminal_hashes() {
     for (input, expected, title) in [
         ("Topic #\n---\n", "### Topic \\#\n", "Topic #"),

@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [render.rs](../crates-engine/runvil-markdown/src/render.rs) | Borrows shifted heading text until another nonempty part needs joining. |
+| [render-tests.rs](../crates-engine/runvil-markdown/src/render-tests.rs) | Checks borrowing and joining for ATX and setext shifts. |
 | [render.rs](../crates-engine/runvil-markdown/src/render.rs) | Writes normalized Markdown in traversal order and separates adjacent prose. |
 | [parse.rs](../crates-engine/runvil-lua/src/protocol/parse.rs) | Routes single values from reply and ad-hoc completion to scalar conversion. |
 | [parse.rs](../crates-engine/runvil-lua/src/protocol/tests/parse.rs) | Checks nil, scalar and invalid return handling for both request types. |
@@ -403,6 +405,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Shifted.lean](Runvil/crates-engine/runvil-markdown/src/render/Shifted.lean) | **Compiled projection.** Shifting a heading preserves joined text and escape order. One effective part writes its content once, multiple parts twice including the join. |
+| [extract_shifted.py](Runvil/crates-engine/runvil-markdown/src/render/extract_shifted.py) | **Adapter.** Assumes heading lines, trimming and Cow semantics. Excludes line indexing, allocation growth, markers and escape bytes. |
 | [Render.lean](Runvil/crates-engine/runvil-markdown/src/Render.lean) | **Compiled projection and model.** Headings precede children. Rendering copies each source once and adds at most two separator bytes per block. Normalized body and header round trips fill the reservation exactly. |
 | [extract_render.py](Runvil/crates-engine/runvil-markdown/src/extract_render.py) | **Adapter.** Checks render order and separator handling. Assumes valid line boundaries, assigned sources, coalesced prose, header blank consumption and sufficient capacity. Excludes YAML, Markdown recognition and level shifts. |
 | [FinishTitle.lean](Runvil/crates-engine/runvil-markdown/src/path/FinishTitle.lean) | **Extracted.** Rejects empty titles. Reuses the decoded buffer when capacity is at most the larger of eight bytes and twice the trimmed length. Copies plus shifts at most the final title size. |

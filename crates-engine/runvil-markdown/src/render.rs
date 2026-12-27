@@ -1,5 +1,7 @@
 //! Blocks to text.
 
+use std::borrow::Cow;
+
 use crate::{Block, Kind};
 
 /// Writes a list of blocks as Markdown: the source of each block in file
@@ -124,10 +126,10 @@ fn before_closing_hashes(text: &str) -> Option<&str> {
 }
 
 /// Extracts the inline Markdown text of an ATX or setext heading's lines,
-/// falling back to `title` if empty.
-fn extract_heading_text(heading_lines: &[&str], title: &str) -> String {
+/// borrowing from the source or fallback title until two parts need joining.
+fn extract_heading_text<'a>(heading_lines: &[&'a str], title: &'a str) -> Cow<'a, str> {
     let Some(first_raw) = heading_lines.first() else {
-        return title.to_owned();
+        return Cow::Borrowed(title);
     };
     let trimmed = first_raw.trim_end_matches(['\r', '\n']);
     let after_indent = trimmed.trim_start_matches(' ');
@@ -135,10 +137,10 @@ fn extract_heading_text(heading_lines: &[&str], title: &str) -> String {
         let rest = after_indent.trim_start_matches('#');
         let rest = rest.trim_start_matches([' ', '\t']);
         let without_trailing_ws = rest.trim_end_matches([' ', '\t']);
-        return before_closing_hashes(without_trailing_ws)
+        let content = before_closing_hashes(without_trailing_ws)
             .unwrap_or(without_trailing_ws)
-            .trim_end_matches([' ', '\t'])
-            .to_owned();
+            .trim_end_matches([' ', '\t']);
+        return Cow::Borrowed(content);
     }
     // Setext heading: all lines except the final underline (`===` or `---`).
     let text_lines = if heading_lines.len() >= 2 {
@@ -146,22 +148,20 @@ fn extract_heading_text(heading_lines: &[&str], title: &str) -> String {
     } else {
         heading_lines
     };
-    let mut joined = String::new();
-    for line in text_lines {
-        let part = line.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if !joined.is_empty() {
-            joined.push(' ');
-        }
-        joined.push_str(part);
+    let mut parts = text_lines
+        .iter()
+        .map(|line| line.trim())
+        .filter(|part| !part.is_empty());
+    let Some(first) = parts.next() else {
+        return Cow::Borrowed(title);
+    };
+    let mut joined = Cow::Borrowed(first);
+    for part in parts {
+        let text = joined.to_mut();
+        text.push(' ');
+        text.push_str(part);
     }
-    if joined.is_empty() {
-        title.to_owned()
-    } else {
-        joined
-    }
+    joined
 }
 
 /// Writes `blocks` and the blocks under them to `writer`.
