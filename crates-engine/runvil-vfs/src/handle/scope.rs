@@ -373,6 +373,20 @@ impl Scope {
         }
     }
 
+    /// Check liveness before inspecting descendants for policy. No
+    /// clocks or claims are needed until the operation is admitted.
+    pub(super) fn check_active(&self, id: ExecId, path: &VfsPath) -> Result<(), VfsError> {
+        self.refuse_if_closed(path)?;
+        let inner = self.lock();
+        let identity = inner
+            .identities
+            .get(&id)
+            .ok_or_else(|| VfsError::ScopeEnded {
+                path: path.to_string(),
+            })?;
+        identity.refuse_if_ended(path)
+    }
+
     /// The identity's happens-before view.
     pub(super) fn view(&self, id: ExecId, path: &VfsPath) -> Result<View, VfsError> {
         let inner = self.lock();

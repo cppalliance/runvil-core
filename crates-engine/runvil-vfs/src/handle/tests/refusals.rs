@@ -147,6 +147,28 @@ fn a_backend_refusal_fails_spawn_and_releases_the_refused_child() -> Result<(), 
 }
 
 #[test]
+fn ended_access_refuses_before_descendant_inspection() -> Result<(), VfsError> {
+    for end_scope in [false, true] {
+        let backend = TestFs::default().on_acquire(|_| Err(refusal()));
+        let vfs = VfsRef::builder().mount("/", backend.clone()).build();
+        let (owner, scope) = vfs.acquire_scope(test_origin())?;
+        let child = scope.spawn(&owner, test_origin())?;
+        if end_scope {
+            scope.end();
+        } else {
+            scope.end_access(Some(owner.id()), child.id());
+        }
+        let ended = VfsError::ScopeEnded {
+            path: "/dir".to_owned(),
+        };
+        assert_eq!(child.remove("/dir", true), Err(ended.clone()));
+        assert_eq!(child.rename("/dir", "/moved"), Err(ended));
+        assert!(backend.calls().is_empty(), "the mount stays unopened");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_ended_identity_refuses_operations_and_spawns_while_the_scope_stays_open()
 -> Result<(), VfsError> {
     fn refused<T: fmt::Debug>(result: Result<T, VfsError>, expected: &str) {

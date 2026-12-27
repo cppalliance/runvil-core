@@ -10,10 +10,20 @@ END = "-- END generated\n"
 CHARON_ONLY = True
 ARGS = "--start-from \"{impl runvil_vfs::traits::Policy for runvil_vfs::ModePolicy}::check\" --start-from runvil_vfs::ModePolicy::handle --start-from runvil_vfs::ModeHandle::set --start-from runvil_vfs::ModePolicy::new --opaque runvil_vfs::path --opaque runvil_vfs::error --opaque runvil_vfs::handle --start-from runvil_vfs::handle::Access::check_policy --include runvil_vfs::handle::_::check_policy --include runvil_vfs::error::VfsError --start-from runvil_vfs::handle::Access::gate --include runvil_vfs::handle::_::gate --start-from runvil_vfs::handle::Access::copy --include runvil_vfs::handle::_::copy --start-from runvil_vfs::handle::Access::rename --include runvil_vfs::handle::_::rename"
 
+ARGS += (" --start-from runvil_vfs::handle::Access::remove_present"
+         " --include runvil_vfs::handle::_::remove_present"
+         " --include runvil_vfs::handle::_::check_descendants"
+         " --include runvil_vfs::handle::collect_descendants"
+         " --include runvil_vfs::handle::scope::_::check_active")
+
 PINS = {
     "gate": "c9870684c9eefe61fd0c4035a11d52e7fd862a3abd583557dc0cffd3903da0e4",
     "copy": "91aabb898596fe91e239eaefc39c7e25db0be31f5c14fe37e17d83d4346019d3",
-    "rename": "e2428dc3a9d08936d7034db4e8a74a25df5cab4c5cfc61c8ddfa12e778f9041b",
+    "rename": "087967ace45fc9f415be48934caa029ccc73c95abb21839c7df9045662a54986",
+    "remove_present": "7ba5d80adcdf47ceb9f36d0eb57574679168601fc3e86c9fd591aae7a25ee8a4",
+    "check_descendants": "6c8ff0e75db151678a1268b2c33d5e101732902ea6fc0e9ea415f277ed760434",
+    "collect_descendants": "393d558c7b96a49e7ee09211e10eb85719c3af027c03ec99b1a526ff98b60eef",
+    "check_active": "a6b61bb28b4e7d52fd9dff445b2d98b2cde7c17835553d772d4b172e5d74f20f",
     "check": "5c958567004b6c77edc54e109a44b854af3f579cd6ab26f78a0c9677857591de",
     "handle": "71914bb361e97701a89ac07d23d10100251cfa77dcc502771595adbf41e15565",
     "set": "99f081bdf047391356bec7b79d2fd9911047504f5d01bbc65f6863f417986ae2",
@@ -90,13 +100,61 @@ def specialize(folder: Path) -> str:
         if actual != ops.split():
             raise ValueError(f"policy call order changed: {actual}")
 
-    # Compose the canonical path branch with Observe.gate_two and the
-    # policy questions of Handle.gateParts. Exclude store-view rewriting.
-    for operation in ("copy", "rename"):
-        entry = body(operation)
-        verify(entry, "gate_two")
-        if variants(entry) != [operation.capitalize()]:
-            raise ValueError("review transfer operation")
+    # The source pins retain all operands and error constructors. Track the
+    # normal exit of each '?' to check where a failure stops further calls.
+    copy = body("copy")
+    verify(copy, "gate_two")
+    if variants(copy) != ["Copy"]:
+        raise ValueError("review copy operation")
+
+    def shape(b):
+        ops = []
+        for k in rows(b):
+            if "Call" in k:
+                fn = k["Call"]["call"]["func"]
+                ops.append("dynamic" if "Dynamic" in fn else name(fs[fn["Regular"]["kind"]["Fun"]]))
+            elif "Switch" in k:
+                ops.append([shape(branch) for branch in k["Switch"]["branches"]])
+            elif "Loop" in k:
+                ops.append(shape(k["Loop"]))
+            elif k == "Return":
+                ops.append("return")
+            elif "Continue" in k or "Break" in k:
+                ops.append(next(iter(k)))
+        return ops
+
+    def expect(n, expected):
+        actual = shape(body(n))
+        if actual != expected:
+            raise ValueError(f"review {n}: {actual}")
+
+    ret = "return"
+    fallible = ["branch", [[], ["from_residual", ret]]]
+
+    def success(fn, tail):
+        return [fn, "branch", [tail, ["from_residual"]]]
+
+    expect("check_active", ["refuse_if_closed", *fallible, "lock", "deref", "get", "ok_or_else",
+                            *fallible, "refuse_if_ended", ret])
+    loop = ["next", [["Break"], []], "check_policy", "map_err", "branch",
+            [["Continue"], ["from_residual", ret]]]
+    expect("check_descendants", ["deref", "check_active", "map_err", *fallible,
+                                 *success("with_inner", ["into_iter", loop, ret]), ret])
+    # The returned list is an input to the policy proof. Check traversal
+    # and sort placement, without asserting filesystem completeness.
+    fmt = ["new_display", "new", "format", "must_use"]
+    children = ["next", [["Break"], []], "as_str", "eq", [fmt, ["as_str", "new_display", *fmt]],
+                "deref", "from_canonical", "eq", [["clone", "push"], []], "push", "Continue"]
+    walk = ["pop", [[], ["Break"]], "dynamic", *fallible, "into_iter", children, "Continue"]
+    directory = ["new", "clone", "new", "into_vec", walk, "deref_mut", "sort_by", ret]
+    expect("collect_descendants", ["dynamic", [["eq", [directory, ["new"]]], [[["new"], []]]], ret])
+
+    admitted = ["claim_key", *success("admit", ["fire", "fire", "with_inner", ret])]
+    descendants = success("check_descendants", admitted)
+    expect("rename", [*success("gate", success("gate", success("gate_parts", descendants))), ret])
+    remove = [[[], []], *success("admit", ["fire", "with_inner", ret])]
+    conditional = [[success("check_descendants", remove), remove]]
+    expect("remove_present", [*success("gate", conditional), ret])
     gate = body("gate")
     verify(gate, "canonicalize branch")
     _, path = switches(gate)
@@ -167,4 +225,35 @@ def check (mode : Mode) (op : Op) (path : String) : Except Refusal Unit :=
   | .Ask => {outcome(cases["Ask"])}
   | .Plan => if path.endsWith {json.dumps(suffix)} then {outcome(yes)} else {outcome(no)}
   | .Agent => {outcome(cases["Agent"])}
+
+structure Inspection where
+  closed : Bool
+  ended_ : Option Bool
+  descendants : Except Refusal (List (Mode × String))
+
+def askEach (op : Op) : List (Mode × String) → Except Refusal Unit
+  | [] => .ok ()
+  | (m, p) :: xs =>
+    match check m op p with
+    | .error e => .error e
+    | .ok _ => askEach op xs
+
+/-- The flag records entering the backend for metadata, separate from
+the later notification and mutation. None denotes a missing identity. -/
+def inspect (op : Op) (root : String) (i : Inspection) : Except Refusal Unit × Bool :=
+  match EndAccess.closedCheck i.closed root with
+  | some _ => (.error (.scopeEnded root), false)
+  | none =>
+    match i.ended_ with
+    | none => (.error (.scopeEnded root), false)
+    | some ended_ =>
+      match EndAccess.endedCheck ended_ root with
+      | some _ => (.error (.scopeEnded root), false)
+      | none => (i.descendants.bind (askEach op), true)
+
+def checkedClaim (op : Op) (root : String) (recursive : Bool) (i : Inspection)
+    (claim : Except Refusal Unit) : Except Refusal Unit :=
+  if op == .Rename || (op == .Delete && recursive) then
+    (inspect op root i).1.bind fun _ => claim
+  else claim
 """

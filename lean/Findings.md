@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — ended file access could open a mount
+
+After access ended, recursive removal or rename could surface a backend error instead of `ScopeEnded`. A refusing lazy mount reproduced it. [The regression](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) checks both endings and zero backend calls. [ModePolicy](Runvil/crates-engine/runvil-vfs/src/lib/ModePolicy.lean) checks refusal before descendant inspection, after earlier path and policy gates. The final admission check stays in place. Concurrent closure during a walk is outside this proof.
+
 ## Fixed — Chat staged all call references and resolved each tool twice
 
 [Chat acceptance](../crates-engine/runvil-runtime/src/execute/scheduler/chat.rs) collected a temporary vector, built the event and resolved the same names again. It now remembers the first unknown call during reporting and checks remaining calls if a refused stamp skips reporting. [BatchReport](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chat/BatchReport.lean) relates both paths to the ordered client calls.

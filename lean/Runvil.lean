@@ -303,6 +303,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Vfs.ModePolicy.no_late_inspection, ``Vfs.ModePolicy.inspection_refusal,
+      ``Vfs.ModePolicy.ended_refusal, ``Vfs.ModePolicy.plan_tree,
+      ``Vfs.ModePolicy.blocked_descendant,
       ``Public.tool_file_denied,
       ``FileRequest.classification, ``FileRequest.denied,
       ``ToolPermission.policy,

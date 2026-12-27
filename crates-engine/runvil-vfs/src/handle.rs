@@ -542,6 +542,11 @@ impl Access {
     }
 
     fn check_descendants(&self, op: Op, root: &VfsPath) -> Result<(), VfsError> {
+        // The policy walk can open a mount. Check before it touches the
+        // backend, then admit as usual after all policy questions pass.
+        self.scope
+            .check_active(self.id, root)
+            .map_err(|err| self.relativize(err))?;
         let descendants = self.with_inner(|inner| collect_descendants(inner, root))?;
         for path in descendants {
             self.check_policy(op, &path)
