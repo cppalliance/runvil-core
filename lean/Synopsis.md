@@ -11,9 +11,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [stdlib.rs](../crates-engine/runvil-lua/src/stdlib.rs) | Loads stock Lua definitions before caching replacements. Only replacement chunks strip debug information. |
 | [tools.rs](../crates-engine/runvil-lua/src/tools.rs) | Reads counters under lock, aggregates borrowed Pack names, and collects all displayed names only on refusal. |
 | [tests-stats.rs](../crates-engine/runvil-lua/src/tools/tests-stats.rs) | Exercises Pack order independent of tool order, seeded zeros, visibility and live updates. |
-| [program.rs](../crates-engine/runvil-lua/src/program.rs) | Translates chunk lines by subtracting one before addition. Compile and runtime tests exercise the last representable line. |
+| [program.rs](../crates-engine/runvil-lua/src/program.rs) | Selects a fresh wrapper identifier, checks both parse passes and translates chunk lines by subtracting one before addition. Compile and runtime tests exercise the last representable line. |
 | [block.rs](../crates-engine/runvil-markdown/src/block.rs) | Reads source, line and kind and assigns sliced content to all block variants. |
 | [events.rs](../crates-engine/runvil-markdown/src/parse/events.rs) | Tracks nesting and extracts heading levels and inline titles. |
 | [bindings.rs](../crates-engine/runvil-lua/src/bindings.rs) | Borrows the ID on seeded counter updates. Only new counters store an owned key. Tests interleaved updates, seeding and key retention. |
@@ -422,6 +423,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [CompilePolicy.lean](Runvil/crates-engine/runvil-lua/src/program/CompilePolicy.lean) | **Projection.** Prompt publication requires initialization and both parses. Counts explicit source copies by failure stage and checks strip flags and library prerequisites. |
+| [extract_compile_policy.py](Runvil/crates-engine/runvil-lua/src/program/extract_compile_policy.py) | **Adapter.** Checks calls, branches, format strings and dump options. VM results are inputs. Excludes generated wrapper text and VM allocations. |
+| [MarkerName.lean](Runvil/crates-engine/runvil-lua/src/program/MarkerName.lean) | **Projection.** Generated wrapper identifiers cannot occur in the original byte stream. Their length is bounded by the larger of 16 and source length plus one. |
+| [extract_marker_name.py](Runvil/crates-engine/runvil-lua/src/program/extract_marker_name.py) | **Adapter.** Extracts marker stem, trim byte and length increment from Charon. Assumes standard string operations. |
 | [Stats.lean](Runvil/crates-engine/runvil-lua/src/tools/Stats.lean) | **Model.** Seeded zeros, Pack totals, visible tool lookup, least successor and distinct returned keys across live iteration. Assumes ordered snapshots, successful visibility and representable sums. |
 | [extract_stats.py](Runvil/crates-engine/runvil-lua/src/tools/extract_stats.py) | **Adapter.** Checks Charon call sites for direct reads and one owned key per hit, and pins visibility and proxy source. Excludes parsing and VM allocations. |
 | [AbsoluteLine.lean](Runvil/crates-engine/runvil-lua/src/program/AbsoluteLine.lean) | **Extracted.** One-based chunk offsets give the exact absolute line whenever representable. The last line succeeds and chunk zero keeps the previous-line convention. |
