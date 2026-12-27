@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — recursive policy checks rebuilt every child path
+
+The walk now restores one scratch buffer across siblings and sorts the retained paths in place. [DescendantWalk](Runvil/crates-engine/runvil-vfs/src/handle/DescendantWalk.lean) checks path writes, order and multiplicity. [Windows measurements](Runvil/crates-engine/runvil-vfs/src/handle/descendant_alloc.rs) for recursive removal of 8,192 files went from 24,581 allocations and 8,214 reallocations to 16,389 and 23. These counts cover the operation on the memory backend, excluding setup. They do not measure peak memory.
+
 ## Fixed — tasks.join rebuilt the entire pending array
 
 Every delivered member copied all remaining IDs into another table. [The regression](../crates-engine/runvil-lua/src/coro.rs) detected the change in table identity with padded and duplicate members. [JoinKeys](Runvil/crates-engine/runvil-lua/src/__impl_tasks/JoinKeys.lean) connects ordered in-place removal to the first raw spelling and all corresponding result slots. This saves one table per completed member. Selection, shifting and result slot scans still take quadratic work in the worst case.

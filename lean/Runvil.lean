@@ -305,6 +305,7 @@ import Runvil.«crates-engine».«runvil-lua».src.protocol.parse.WaitRequests
 import Runvil.«crates-engine».«runvil-lua».src.__impl_tasks.JoinKeys
 import Runvil.«crates-engine».«runvil-lua».src.coro.WaitList
 import Runvil.«crates-engine».«runvil-lua».src.__impl_tasks.TimedWait
+import Runvil.«crates-engine».«runvil-vfs».src.handle.DescendantWalk
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -313,6 +314,10 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Vfs.DescendantPath.reuse,
+      ``Vfs.DescendantWalk.coverage, ``Vfs.DescendantWalk.policy_order,
+      ``Vfs.DescendantWalk.bounds, ``Vfs.DescendantWalk.sibling_savings,
+      ``Vfs.DescendantWalk.first_invalid, ``Vfs.DescendantWalk.last_directory_first,
       ``TimedWait.routes, ``TimedWait.one_less, ``TimedWait.rejected,
       ``TimedWait.refused_start, ``TimedWait.started, ``TimedWait.completed,
       ``TimedWait.fired, ``TimedWait.refused, ``TimedWait.suspended, ``TimedWait.first,

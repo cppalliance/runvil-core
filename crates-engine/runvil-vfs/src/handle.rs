@@ -855,24 +855,33 @@ impl Access {
 
 /// A backend entry must contribute one literal component. Normalizing
 /// its spelling could redirect the walk and the policy to a different file.
-fn descendant_path(dir: &VfsPath, name: &str) -> Result<VfsPath, VfsError> {
-    let raw = if dir.as_str() == "/" {
-        format!("/{name}")
-    } else {
-        format!("{dir}/{name}")
-    };
+/// `raw` holds the directory and is restored on success for the next sibling.
+fn descendant_path(raw: &mut String, name: &str) -> Result<VfsPath, VfsError> {
+    let parent = raw.len();
+    if raw != "/" {
+        raw.push('/');
+    }
+    raw.push_str(name);
     let reason = match name {
         "" => PathReason::EmptySegment,
         "." | ".." => PathReason::Traversal,
         _ if name.contains('\\') => PathReason::Backslash,
         _ if name.contains('/') => {
+            raw.truncate(parent);
             return Err(VfsError::Backend {
-                message: format!("directory listing for {dir} returned a name containing '/'"),
+                message: format!("directory listing for {raw} returned a name containing '/'"),
             });
         }
-        _ => return Ok(VfsPath::from_canonical(&raw)),
+        _ => {
+            let path = VfsPath::from_canonical(raw);
+            raw.truncate(parent);
+            return Ok(path);
+        }
     };
-    Err(VfsError::InvalidPath { path: raw, reason })
+    Err(VfsError::InvalidPath {
+        path: std::mem::take(raw),
+        reason,
+    })
 }
 
 fn collect_descendants(
@@ -886,16 +895,23 @@ fn collect_descendants(
     }
     let mut found = Vec::new();
     let mut stack = vec![root.clone()];
+    let mut raw = String::new();
     while let Some(dir) = stack.pop() {
-        for entry in inner.list(&dir)? {
-            let child = descendant_path(&dir, &entry.name)?;
+        let entries = inner.list(&dir)?;
+        if entries.is_empty() {
+            continue;
+        }
+        raw.clear();
+        raw.push_str(dir.as_str());
+        for entry in entries {
+            let child = descendant_path(&mut raw, &entry.name)?;
             if entry.stat.file_type == FileType::Directory {
                 stack.push(child.clone());
             }
             found.push(child);
         }
     }
-    found.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    found.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
     Ok(found)
 }
 

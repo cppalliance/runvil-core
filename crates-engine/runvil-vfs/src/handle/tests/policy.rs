@@ -285,7 +285,6 @@ fn a_descendant_must_be_a_single_literal_name() -> Result<(), VfsError> {
     use crate::PathReason;
     use crate::test_support::path;
 
-    let dir = path("/data")?;
     for (name, reason) in [
         ("", PathReason::EmptySegment),
         (".", PathReason::Traversal),
@@ -293,19 +292,67 @@ fn a_descendant_must_be_a_single_literal_name() -> Result<(), VfsError> {
         (r"a\b", PathReason::Backslash),
     ] {
         assert_eq!(
-            descendant_path(&dir, name),
+            descendant_path(&mut "/data".to_owned(), name),
             Err(VfsError::InvalidPath {
                 path: format!("/data/{name}"),
                 reason,
             })
         );
     }
-    assert!(matches!(
-        descendant_path(&dir, "a/b"),
-        Err(VfsError::Backend { .. })
-    ));
-    assert_eq!(descendant_path(&dir, "a.b")?, path("/data/a.b")?);
-    assert_eq!(descendant_path(&path("/")?, "界")?, path("/界")?);
+    assert_eq!(
+        descendant_path(&mut "/data".to_owned(), "a/b"),
+        Err(VfsError::Backend {
+            message: "directory listing for /data returned a name containing '/'".to_owned()
+        })
+    );
+    assert_eq!(
+        descendant_path(&mut "/data".to_owned(), "a.b")?,
+        path("/data/a.b")?
+    );
+    assert_eq!(descendant_path(&mut "/".to_owned(), "界")?, path("/界")?);
+    Ok(())
+}
+
+#[test]
+fn siblings_reuse_the_directory_buffer_while_paths_keep_their_names() -> Result<(), VfsError> {
+    use super::super::descendant_path;
+
+    let mut raw = String::with_capacity(64);
+    raw.push_str("/界");
+    let allocation = raw.as_ptr();
+    let first = descendant_path(&mut raw, "long-name")?;
+    let second = descendant_path(&mut raw, "β")?;
+    assert_eq!(raw, "/界");
+    assert_eq!(raw.as_ptr(), allocation);
+    assert_eq!(first.as_str(), "/界/long-name");
+    assert_eq!(second.as_str(), "/界/β");
+    Ok(())
+}
+
+#[test]
+fn recursive_removal_sorts_across_directory_boundaries() -> Result<(), VfsError> {
+    let policy = AskedPolicy::allowing();
+    let vfs = VfsRef::builder()
+        .mount(
+            "/",
+            TestFs::seeded(&[("/tree/b/y", ""), ("/tree/a/x/z", ""), ("/tree/a!", "")]),
+        )
+        .policy(policy.clone())
+        .build();
+    access(&vfs)?.remove("/tree", true)?;
+    assert_eq!(
+        policy.take(),
+        [
+            "/tree",
+            "/tree/a",
+            "/tree/a!",
+            "/tree/a/x",
+            "/tree/a/x/z",
+            "/tree/b",
+            "/tree/b/y"
+        ]
+        .map(|name| asked(Op::Delete, name))
+    );
     Ok(())
 }
 

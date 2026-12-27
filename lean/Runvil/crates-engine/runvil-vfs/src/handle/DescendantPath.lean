@@ -3,7 +3,7 @@ import Runvil.«crates-engine».«runvil-vfs».src.Path
 /-!
 The input directory is already canonical. A backend entry is an arbitrary
 UTF-8 string, including names a virtual path cannot represent. Assume
-Rust character containment, formatting and Arc construction preserve
+Rust character containment, String appends and Arc construction preserve
 the input characters. The caller propagates any rejection before pushing
 the child to either the work stack or the list of policy questions.
 -/
@@ -21,6 +21,9 @@ def child (dir name : String) : Except Fault String :=
   else if name.toList.contains (Char.ofNat 92) then .error .backslash
   else if name.toList.contains (Char.ofNat 47) then .error .backend
   else .ok raw
+
+def restored (dir path : String) : ByteArray :=
+  path.toByteArray.extract 0 dir.utf8ByteSize
 -- END generated
 
 def plain (name : String) : Prop :=
@@ -40,6 +43,18 @@ theorem accepted (dir name path : String) :
   split
   · simp_all
   · simp_all [not_or, eq_comm]
+
+/-- The saved length ends exactly at the old UTF-8 boundary. Truncation
+restores every parent byte for the next sibling, even for a multibyte name. -/
+theorem reuse {dir name path : String} (ok : child dir name = .ok path) :
+    restored dir path = dir.toByteArray ∧ dir.utf8ByteSize ≤ path.utf8ByteSize := by
+  have suffix : ∃ tail, path = dir ++ tail := by
+    rw [((accepted dir name path).mp ok).2]
+    split
+    · subst dir; exact ⟨name, rfl⟩
+    · exact ⟨"/" ++ name, String.append_assoc ..⟩
+  obtain ⟨tail, rfl⟩ := suffix
+  simp [restored, ByteArray.extract_append, ← String.size_toByteArray]
 
 theorem literal_backslash (dir name : String) (bad : '\\' ∈ name.toList) :
     child dir name = .error .backslash := by

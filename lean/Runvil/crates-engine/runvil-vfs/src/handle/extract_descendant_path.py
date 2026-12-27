@@ -28,7 +28,7 @@ def specialize(folder: Path) -> str:
     f, = [f for f in fs if f and name(f) == "descendant_path" and isinstance(f["body"], dict)]
     # Pin operands, format strings and the receiver of from_canonical.
     if sha256(f["item_meta"]["source_text"].replace("\r\n", "\n").encode()).hexdigest() != (
-        "c1e705ea18c43fef21c3186f9aaef70782921b0824f040e0efbbbe267cf1d3f0"
+        "d4305e54c3ad8d964a3ab22f0f1092b39b4a15064526fc76f8bece7dd13cc631"
     ):
         raise ValueError("review descendant path operands")
 
@@ -88,12 +88,13 @@ def specialize(folder: Path) -> str:
 
     actual = trace(f["body"]["Structured"]["body"])
     fmt = ["new_display", "new", "format", "must_use"]
-    slash = ["contains", [[*fmt, "Backend", "Err"], ["deref", "from_canonical", "Ok"]], "return"]
+    ok = ["deref", "from_canonical", "truncate", "Ok"]
+    slash = ["contains", [["truncate", *fmt, "Backend", "Err"], ok], "return"]
     backslash = ["contains", [[], slash], "Backslash"]
     parent = ["eq", [["Traversal"], backslash]]
     current = ["eq", [["Traversal"], parent]]
-    if actual != ["as_str", "eq", [fmt, ["new_display", *fmt]], "eq", [["EmptySegment"], current],
-                  "InvalidPath", "Err", "return"]:
+    if actual != ["len", "ne", [["push"], []], "push_str", "eq", [["EmptySegment"], current],
+                  "take", "InvalidPath", "Err", "return"]:
         raise ValueError(f"review descendant path branches {actual}")
     empty, dot, dots = words
     back, forward = tests
@@ -104,4 +105,7 @@ def specialize(folder: Path) -> str:
   else if name.toList.contains (Char.ofNat {back}) then .error .backslash
   else if name.toList.contains (Char.ofNat {forward}) then .error .backend
   else .ok raw
+
+def restored (dir path : String) : ByteArray :=
+  path.toByteArray.extract 0 dir.utf8ByteSize
 """

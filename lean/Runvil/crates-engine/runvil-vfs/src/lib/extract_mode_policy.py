@@ -22,7 +22,7 @@ PINS = {
     "rename": "087967ace45fc9f415be48934caa029ccc73c95abb21839c7df9045662a54986",
     "remove_present": "7ba5d80adcdf47ceb9f36d0eb57574679168601fc3e86c9fd591aae7a25ee8a4",
     "check_descendants": "6c8ff0e75db151678a1268b2c33d5e101732902ea6fc0e9ea415f277ed760434",
-    "collect_descendants": "4dfe283d868770950c741a6cdb82541a0daaffd82091cfdfba47d1cfa3cf74b6",
+    "collect_descendants": "6aa2135fe40c9387ee5267d9cbe4d5dd0fd057b91537fb60d40643c0b60bdbd4",
     "check_active": "a6b61bb28b4e7d52fd9dff445b2d98b2cde7c17835553d772d4b172e5d74f20f",
     "check": "5c958567004b6c77edc54e109a44b854af3f579cd6ab26f78a0c9677857591de",
     "handle": "71914bb361e97701a89ac07d23d10100251cfa77dcc502771595adbf41e15565",
@@ -145,9 +145,10 @@ def specialize(folder: Path) -> str:
     stop = ["branch", [[], ["from_residual", "Break"]]]
     children = ["next", [["Break"], []], "deref", "descendant_path", *stop,
                 "eq", [["clone", "push"], []], "push", "Continue"]
-    walk = ["pop", [[], ["deref_mut", "sort_by", ret]], "dynamic", *stop,
-            "into_iter", children, "Continue"]
-    directory = ["new", "clone", "new", "into_vec", walk, ret]
+    entries = ["clear", "as_str", "push_str", "into_iter", children, "Continue"]
+    walk = ["pop", [[], ["deref_mut", "sort_unstable_by", ret]], "dynamic", *stop,
+            "is_empty", [[], entries], "Continue"]
+    directory = ["new", "clone", "new", "into_vec", "new", walk, ret]
     expect("collect_descendants", ["dynamic", [["eq", [directory, ["new"]]], [[["new"], []]]], ret])
 
     admitted = ["claim_key", *success("admit", ["fire", "fire", "with_inner", ret])]
