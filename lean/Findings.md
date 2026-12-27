@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — discarded original argument copies during successful elision
+
+[Pruning](../crates-engine/runvil-lua/src/compactors/prune.rs) cloned a complete message and its output before replacing the old arguments. [ClientBlocks](Runvil/crates-engine/runvil-lua/src/compactors/ClientBlocks.lean) checks the new ordered handoff across messages. A release probe of a single 3 MB call without provider output fell from 3,001,672 allocated bytes to 947. Separate owned Lua and provider views still require their own final payloads.
+
 ## Fixed — native field keys retained for an entire call
 
 [Named field operations](../crates-engine/runvil-lua/src/prelude/native.rs) pushed intermediate keys to the handle arena. In a release probe, 10,000 missing reads and 10,000 scalar writes grew one live slot to 20,001. The same operations now keep one slot. [FieldKeys](Runvil/crates-engine/runvil-lua/src/prelude/native/FieldKeys.lean) bounds retained results and their cached bytes.

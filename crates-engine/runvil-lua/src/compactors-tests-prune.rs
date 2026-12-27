@@ -147,6 +147,48 @@ fn elision_keeps_protected_subtrees_and_checks_nested_values_by_byte_length() {
 }
 
 #[test]
+fn elided_calls_update_client_blocks_across_messages_without_changing_provider_calls() {
+    use runvil_types::{Message, MessageBlock, ToolCall, ToolExecutor};
+    let a = json!({"blob": "a".repeat(1_024)});
+    let b = json!({"blob": "b".repeat(2_048)});
+    let mut records = tool_batch("a", "read", a.clone(), "done");
+    let first = ToolCall::from_parts("a", "read", a).expect("first");
+    let second = ToolCall::from_parts("b", "read", b).expect("second");
+    let mut provider = first.clone();
+    provider.executor = ToolExecutor::Provider;
+    provider.id = "remote".into();
+    let mut messages = vec![
+        Message::assistant("explanation"),
+        Message::assistant("more"),
+    ];
+    messages[0].blocks.push(MessageBlock::tool_call(first));
+    messages[0].blocks.push(MessageBlock::tool_call(provider));
+    messages[1]
+        .blocks
+        .push(MessageBlock::tool_call(second.clone()));
+    let source = Arc::make_mut(&mut records[0]);
+    source.tool_calls.push((&second).into());
+    source.output = messages.clone();
+    let (edited, changed) = elide_completed_tool_args(&group_units(&records), 0);
+    assert!(changed);
+    let flat = flatten_units(edited);
+    assert_eq!(records[0].output, messages);
+    for (i, bytes) in [1_024, 2_048].into_iter().enumerate() {
+        let mut expected = if i == 0 {
+            ToolCall::from_parts("a", "read", json!({})).expect("first")
+        } else {
+            second.clone()
+        };
+        expected
+            .arguments
+            .insert("blob".into(), json!(format!("[elided {bytes} bytes]")));
+        messages[i].blocks[1] = MessageBlock::tool_call(expected.clone());
+        assert_eq!(flat[0].tool_calls[i], (&expected).into());
+    }
+    assert_eq!(flat[0].output, messages);
+}
+
+#[test]
 fn signed_output_and_its_results_compact_as_one_unit() {
     use runvil_types::{InferenceResponse, Message, MessageBlock, MessageRole, ToolCall};
     let turn: InferenceResponse = serde_json::from_str(include_str!(

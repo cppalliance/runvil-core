@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use runvil_types::{BlockContent, MessageRole, ToolExecutor};
+use runvil_types::{BlockContent, Message, MessageBlock, MessageRole, ToolCall, ToolExecutor};
 use serde_json::{Map, Value};
 
 use super::{CHARS_PER_TOKEN, MESSAGE_OVERHEAD_TOKENS, record_chars};
@@ -227,26 +227,7 @@ pub(crate) fn elide_completed_tool_args(
                         && let Some(calls) = elided_calls(&record.tool_calls)
                     {
                         changed = true;
-                        let mut updated = MessageRecord::clone(record);
-                        let originals = updated
-                            .output
-                            .iter_mut()
-                            .flat_map(|message| &mut message.blocks)
-                            .filter_map(|block| match &mut block.kind {
-                                BlockContent::ToolCall(call)
-                                    if call.executor == ToolExecutor::Client =>
-                                {
-                                    Some(call)
-                                }
-                                _ => None,
-                            });
-                        for (original, view) in originals.zip(&calls) {
-                            if let Value::Object(args) = &view.arguments {
-                                original.arguments.clone_from(args);
-                            }
-                        }
-                        updated.tool_calls = calls;
-                        new_batch.push(Arc::new(updated));
+                        new_batch.push(Arc::new(with_elided_calls(record, calls)));
                     } else {
                         new_batch.push(Arc::clone(record));
                     }
@@ -257,6 +238,49 @@ pub(crate) fn elide_completed_tool_args(
         }
     }
     (out, changed)
+}
+
+/// The client calls in the original messages and the Lua view must agree.
+/// Build both from the shortened arguments without copying the discarded ones.
+fn with_elided_calls(record: &MessageRecord, calls: Vec<ToolCallRecord>) -> MessageRecord {
+    let mut views = calls.iter();
+    let mut output = Vec::with_capacity(record.output.len());
+    for message in &record.output {
+        let mut blocks = Vec::with_capacity(message.blocks.len());
+        for block in &message.blocks {
+            if let BlockContent::ToolCall(call) = &block.kind
+                && call.executor == ToolExecutor::Client
+                && let Some(view) = views.next()
+                && let Value::Object(args) = &view.arguments
+            {
+                blocks.push(MessageBlock {
+                    kind: BlockContent::ToolCall(ToolCall {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        arguments: args.clone(),
+                        executor: call.executor,
+                    }),
+                    replay: block.replay.clone(),
+                });
+            } else {
+                blocks.push(block.clone());
+            }
+        }
+        output.push(Message {
+            role: message.role,
+            blocks,
+            replay: message.replay.clone(),
+        });
+    }
+    MessageRecord {
+        role: record.role,
+        content: record.content.clone(),
+        tool_calls: calls,
+        tool_call_id: record.tool_call_id.clone(),
+        meta: record.meta.clone(),
+        output,
+        is_error: record.is_error,
+    }
 }
 
 /// Borrow the whole batch until one call actually needs a replacement.

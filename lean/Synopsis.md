@@ -12,7 +12,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | File | What it does and what the evidence covers |
 | --- | --- |
 | [native.rs](../crates-engine/runvil-lua/src/prelude/native.rs) | Forwards native field operations and calls directly to Lua tables and userdata. Tests receivers, refusal, nested calls and multiple returns. |
-| [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Scans tool arguments before rebuilding them. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
+| [prune.rs](../crates-engine/runvil-lua/src/compactors/prune.rs) | Scans tool arguments before rebuilding them and synchronizes client blocks from shortened arguments. Clips old tool output on UTF-8 boundaries while preserving its envelope and leaving the original shared record intact. |
 | [compactors-tests-prune.rs](../crates-engine/runvil-lua/src/compactors-tests-prune.rs) | Checks pinned, signed and recent batches, exact multibyte excerpts, metadata and failure flags. |
 | [markdown.rs](../crates-engine/runvil-lua/src/markdown.rs) | Resolves a path from the root. Uses selected child lists to locate the next step and returns the final matches directly. |
 | [section.rs](../crates-engine/runvil-lua/src/tests/markdown/section.rs) | Checks section identity and ordered selection with repeated titles. |
@@ -431,6 +431,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ClientBlocks.lean](Runvil/crates-engine/runvil-lua/src/compactors/ClientBlocks.lean) | **Projection.** Preserves non-client blocks and client identities. Each client consumes one view across message boundaries. With matching object views, each shortened argument reaches its corresponding provider block exactly once. |
+| [extract_client_blocks.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_client_blocks.py) | **Adapter.** Checks Charon iteration and clone sources. Models ordered blocks and object payloads by identity. Excludes metadata sizes and allocator capacity. |
 | [SearchList.lean](Runvil/crates-engine/runvil-lua/src/markdown/SearchList.lean) | **Projection.** Direct and deep Markdown search reserves parent slots before descendants and retains one handle per matched table identity in first occurrence order. |
 | [extract_search_list.py](Runvil/crates-engine/runvil-lua/src/markdown/extract_search_list.py) | **Adapter.** Checks the Charon search and callback. Assumes a finite successful preorder, stable rooted tables, raw field reads and sufficient traversal budget. |
 | [FieldKeys.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/FieldKeys.lean) | **Projection.** Successful named field calls retain only result slots and their byte caches, with no retained key handles. |
