@@ -68,7 +68,7 @@ trusted translation. Tests supply evidence for the examples they run.
 | [section_fences.rs](../crates-engine/runvil-prompt/src/tests/section_fences.rs) | Fails if a prose section requests its label and keeps the malformed-fence regression. |
 | [selector.rs](../crates-engine/runvil-markdown/src/selector.rs) | Converts a signed match number to a zero-based position. Checks signed selection, ambiguity and diagnostic call counts. |
 | [traits.rs](../crates-engine/runvil-vfs/src/traits.rs) | Defines `copy_range`, used by the default range reader. The proof covers byte selection after data is available. |
-| [memory.rs](../crates-engine/runvil-vfs/src/memory.rs) | The memory backend calls `copy_range`. The extracted copy path checks the destination before cloning. Validation and map internals remain assumptions. |
+| [memory.rs](../crates-engine/runvil-vfs/src/memory.rs) | The memory backend calls `copy_range` and lists sorted matches across files and directories. The extracted copy path checks the destination before cloning. Validation and map internals remain assumptions. |
 | [memory-tests.rs](../crates-engine/runvil-vfs/src/memory-tests.rs) | Checks source-error precedence, directory and file-ancestor refusals, self-copy and unchanged contents. |
 | [inbox.rs](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) | Stores per-task messages. Queue proofs cover consumption, restoration, teardown and reuse of the staged buffer when creating a main queue. Event delivery, batch application and receive dispatch are checked through their callback handoffs. Wake admission is checked separately. Delivery now checks reader, chat and queue priority through `deliver_to`. |
 | [cancel.rs](../crates-engine/runvil-engine-types/src/cancel.rs) | Creates child handles and polls ancestor flags. Waiter registration uses a mutex history model. Cancellation detaches the batch and unlocks before waking. Scheduling and external callbacks remain open. |
@@ -150,6 +150,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Numbers.lean](Runvil/crates-engine/runvil-runtime/src/schema/Numbers.lean) | **Compiled projection.** All mixed integer and finite binary64 orderings agree with exact scaled values. Whole signed integers are recognized exactly in the i64 range. |
+| [extract_numbers.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_numbers.py) | **Adapter.** Decodes constant bits and checks numeric branches. Assumes Serde accessors, finite floats, Rust conversion and truncation. Excludes decimal parsing. |
 | [ExtraField.lean](Runvil/crates-engine/runvil-runtime/src/schema/ExtraField.lean) | **Compiled projection.** An undeclared key displays at most its first 40 scalars with a truncation marker as needed. At most 403 displayed scalars per key, preserving control-free paths. |
 | [extract_extra_field.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_extra_field.py) | **Adapter.** Checks both restrictive branches, original-key lookup and preview iteration. Assumes character escape properties tested across Unicode. No total diagnostic byte bound. |
 | [Lookup.lean](Runvil/crates-engine/runvil-runtime/src/subst/Lookup.lean) | **Compiled projection.** Exact key reachability. Invalid paths stop before lookup. Built-in roots never consult Lua. Global names use one lookup, with temporary vector slots only for dotted paths. |
@@ -415,6 +417,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [MemoryGlob.lean](Runvil/crates-engine/runvil-vfs/src/glob/MemoryGlob.lean) | **Compiled projection.** Valid patterns compile once. Returns matching file and directory names except the root in global byte order. Clones exactly the output keys. Refusal retains the input spelling. |
+| [extract_memory_glob.py](Runvil/crates-engine/runvil-vfs/src/glob/extract_memory_glob.py) | **Adapter.** Composes grammar and matcher checks under a locked snapshot, UTF-8 byte ordering and a trusted sorting permutation. Excludes lock and allocation failure. |
+| [Matcher.lean](Runvil/crates-engine/runvil-vfs/src/glob/Matcher.lean) | **Compiled projection.** Proves greedy tokenization and exact byte-language recognition. Two scratch rows of input length plus one each, with fill and sweep visits bounded by twice row width times pattern bytes. |
+| [extract_matcher.py](Runvil/crates-engine/runvil-vfs/src/glob/extract_matcher.py) | **Adapter.** Translates the indexed loops to prefix rows. Assumes slice and vector operations, representable indices and successful allocation. |
 | [Glob.lean](Runvil/crates-engine/runvil-vfs/src/Glob.lean) | **Compiled projection.** Checks wildcard boundaries, public input length and exclusions, failure ordering, original spelling on error, trimming and backend byte limit. |
 | [extract_glob.py](Runvil/crates-engine/runvil-vfs/src/extract_glob.py) | **Adapter.** Checks public and canonical grammar calls. Assumes ordinary slice iteration. Excludes matching and backend I/O. |
 | [Observe.lean](Runvil/crates-engine/runvil-vfs/src/Observe.lean) | **Compiled projection.** Denied operations publish nothing. Accepted calls with sink and origin fire once per argument before backend entry, source first, including repeated paths and backend errors. |
