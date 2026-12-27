@@ -15,8 +15,15 @@ private def filterEntries (f : UInt32 → α → Id (Bool × UInt32)) (xs : List
 private def mapEntries (f : Unit → α → Id (UInt64 × Unit)) (xs : List α) (c : Unit) :
     M (List UInt64) := ok (xs.map fun p => (f c p).1)
 private def collectIds (xs : List UInt64) : M (Array UInt64) := ok xs.toArray
-private def findEntry (f : UInt32 → α → Id (Option UInt64 × UInt32)) (xs : List α) (c : UInt32) :
-    M (Option UInt64 × Unit) := ok (xs.findSome? fun p => (f c p).1, ())
+/-- Logical stream contents and count of source rows inspected on exhaustion.
+    Neither iterator adapter materializes the stream in Rust. -/
+structure ChatStream where
+  rows : List (UInt32 × UInt64)
+  visits : Nat
+
+private def chatEntries (f : Unit → α → Id (Option (UInt32 × UInt64) × Unit))
+    (xs : List α) (c : Unit) : M ChatStream :=
+  ok ⟨xs.filterMap fun p => (f c p).1, xs.length⟩
 private def anyEntry (f : Unit → α → Id (Bool × Unit)) (xs : List α) (c : Unit) :
     M (Bool × Unit) := ok (xs.any fun p => (f c p).1, ())
 private def present (v : Option α) : Id Bool := v.isSome
@@ -41,31 +48,26 @@ def entryKey
   pure (effect, ())
 
 def chatId
-    (c : UInt32) (tupled_args : (UInt64 × Option (Waiting A))) : Id ((Option UInt64) × UInt32) := do
+    (_c : Unit) (tupled_args : (UInt64 × Option (Waiting A))) : Id ((Option (UInt32 × UInt64)) × Unit) := do
   let (id, entry) := tupled_args
   match entry with
-  | none => pure (none, c)
+  | none => pure (none, ())
   | some p =>
     match p.resume with
     | Continuation.Infer _ _ =>
-      pure (none, c)
+      pure (none, ())
     | Continuation.Chat _ _ =>
-      let b ←
-        chainEq
-          p.chain c
-      if b
-      then pure (some id, c)
-      else pure (none, c)
+      pure (some (p.chain, id), ())
     | Continuation.Render _ =>
-      pure (none, c)
+      pure (none, ())
     | Continuation.ToolCall _ =>
-      pure (none, c)
+      pure (none, ())
     | Continuation.Vfs _ =>
-      pure (none, c)
+      pure (none, ())
     | Continuation.ToolVfs =>
-      pure (none, c)
+      pure (none, ())
     | Continuation.Timer _ =>
-      pure (none, c)
+      pure (none, ())
 
 def isLive
     (_c : Unit) (tupled_args : (UInt64 × Option (Waiting A))) : Id (Bool × Unit) := do
@@ -90,13 +92,11 @@ def EffectTable.awaited_by
     Lib.sort s
   ok (deref_mut_back s1)
 
-def EffectTable.awaited_round
-    (self : (EffectTable (Entries A) I)) (chain : UInt32) : M (Option UInt64) := do
+def EffectTable.awaited_chats
+    (self : (EffectTable (Entries A) I)) : M (ChatStream) := do
   let i ← readEntries self.outstanding
-  let (o, _) ←
-    findEntry chatId
-      i chain
-  ok o
+  chatEntries chatId
+    i ()
 
 def EffectTable.has_awaited
     (self : (EffectTable (Entries A) I)) : M Bool := do
@@ -109,7 +109,7 @@ def EffectTable.has_awaited
 
 /-- The iterator adapters may reuse the same captured values at each step. -/
 theorem queries_read_only (c : UInt32) (p : UInt64 × Option (Waiting A)) :
-    (byChain c p).2 = c ∧ (chatId c p).2 = c ∧
+    (byChain c p).2 = c ∧ (chatId () p).2 = () ∧
       (entryKey () p).2 = () ∧ (isLive () p).2 = () := by
   rcases p with ⟨i, _ | ⟨j, resume⟩⟩
   · exact ⟨rfl, rfl, rfl, rfl⟩
@@ -139,33 +139,23 @@ theorem awaited_by_spec (t : EffectTable (Entries A) I) (c : UInt32) :
     grind
 
 private theorem chat_test (c : UInt32) (i j : UInt64) (v : Option (Waiting A)) :
-    (chatId c (i, v)).1 = some j ↔ i = j ∧ ∃ r d, v = some ⟨c, .Chat r d⟩ := by
+    (chatId () (i, v)).1 = some (c, j) ↔ i = j ∧ ∃ r d, v = some ⟨c, .Chat r d⟩ := by
   rcases v with _ | ⟨k, resume⟩
   · simp [chatId]
-  · cases resume <;> simp [chatId, chainEq, bind, pure]
-    split <;> simp_all
+  · cases resume <;> simp [chatId, pure]
+    grind
 
-/-- A successful search returns a live chat belonging to this chain.
-    No assumption that a chain has at most one such chat is needed. -/
-theorem awaited_round_spec (t : EffectTable (Entries A) I) (c : UInt32) :
-    ∃ result, t.awaited_round c = ok result ∧
-      match result with
-      | some i => ∃ r d, t.outstanding[i]? = some (some ⟨c, .Chat r d⟩)
-      | none => ∀ (i r : UInt64) (d : Option A), t.outstanding[i]? ≠ some (some ⟨c, .Chat r d⟩) := by
-  let f := fun p : UInt64 × Option (Waiting A) => (chatId c p).1
-  refine ⟨t.outstanding.toList.findSome? f, rfl, ?_⟩
-  cases h : t.outstanding.toList.findSome? f with
-  | some i =>
-    obtain ⟨⟨j, v⟩, mem, hit⟩ := List.exists_of_findSome?_eq_some h
-    obtain ⟨rfl, r, d, rfl⟩ := (chat_test c j i v).mp hit
-    exact ⟨r, d, Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem⟩
-  | none =>
-    intro i r d lookup
-    have miss := List.findSome?_eq_none_iff.mp h (i, some ⟨c, .Chat r d⟩)
-      (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr lookup)
-    have hit := (chat_test c i i (some (Waiting.mk (A := A) c (.Chat r d)))).mpr
-      ⟨rfl, r, d, rfl⟩
-    cases miss.symm.trans hit
+/-- Each live chat is emitted in one pass. Orphans and all other
+    continuations are ignored. The iterator retains only its cursor. -/
+theorem awaited_chats_spec (t : EffectTable (Entries A) I) :
+    ∃ stream, t.awaited_chats = ok stream ∧ stream.visits = t.outstanding.size ∧
+      stream.rows.length ≤ stream.visits ∧
+      ∀ c k, (c, k) ∈ stream.rows ↔ ∃ r d, t.outstanding[k]? = some (some ⟨c, .Chat r d⟩) := by
+  refine ⟨⟨t.outstanding.toList.filterMap fun p => (chatId () p).1,
+    t.outstanding.toList.length⟩, rfl, by simp, List.length_filterMap_le _ _, ?_⟩
+  intro c k
+  simp [List.mem_filterMap, Std.HashMap.mem_toList_iff_getElem?_eq_some, chat_test]
+  grind
 
 /-- The scheduler's stall check sees a live continuation exactly when
     some effect ID still maps to a waiting chain. Orphans do not count. -/

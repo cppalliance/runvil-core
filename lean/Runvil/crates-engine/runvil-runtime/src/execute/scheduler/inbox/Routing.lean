@@ -168,8 +168,8 @@ theorem fallback (free : Unread s task)
   obtain ⟨out, lookup, valid⟩ := Round.first_live s.view task
   cases out with
   | some p =>
-    obtain ⟨l, c, r, shape, own, live, _⟩ := valid
-    exact (quiet (p.1, c) (by change _ ∈ s.view.chains; rw [shape]; simp) own p.2 live).elim
+    obtain ⟨⟨⟨c, mem, own⟩, live⟩, _⟩ := valid
+    exact (quiet (p.1, c) mem own p.2 live).elim
   | none =>
     obtain ⟨q, pushed, correct⟩ := Runvil.Inbox.push_fifo s.inboxes task text
     refine ⟨q, ?_, correct⟩
@@ -216,7 +216,7 @@ theorem interrupt_once (free : Unread s task) (i : UInt32) (k : UInt64)
   obtain ⟨out, lookup, valid⟩ := Round.first_live s.view task
   rw [selected] at lookup
   cases lookup
-  obtain ⟨_, _, _, _, _, ⟨r, d, live⟩, _⟩ := valid
+  obtain ⟨⟨_, ⟨r, d, live⟩⟩, _⟩ := valid
   have canceled : abort s k = ok { s with effects := (interrupted s i k).effects } := by
     rw [abort, Runvil.Extracted.orphan_open s.effects k ⟨i, .Chat r d⟩ live]
     rfl

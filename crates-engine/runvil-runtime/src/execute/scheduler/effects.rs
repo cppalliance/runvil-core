@@ -353,16 +353,17 @@ impl EffectTable {
         effects
     }
 
-    /// The `models.loop` round `chain` awaits, if it awaits one: a `chat`
-    /// request that has no answer yet.
-    pub(super) fn awaited_round(&self, chain: ChainIndex) -> Option<EffectId> {
-        self.outstanding.iter().find_map(|(id, entry)| match entry {
-            Some(Pending {
-                chain: awaiting,
-                resume: Continuation::Chat { .. },
-            }) if *awaiting == chain => Some(*id),
-            _ => None,
-        })
+    /// Each live chat with the chain waiting for it, in table traversal order.
+    pub(super) fn awaited_chats(&self) -> impl Iterator<Item = (ChainIndex, EffectId)> + '_ {
+        self.outstanding
+            .iter()
+            .filter_map(|(id, entry)| match entry {
+                Some(Pending {
+                    chain,
+                    resume: Continuation::Chat { .. },
+                }) => Some((*chain, *id)),
+                _ => None,
+            })
     }
 
     /// Whether any chain awaits an effect's answer.
@@ -718,6 +719,21 @@ mod tests {
         assert!(matches!(table.arrive(answered), Arrival::Orphaned));
         let (_, withdrawn) = table.take_step();
         assert_eq!(withdrawn, [owed], "the caller already answered {answered}");
+    }
+
+    #[test]
+    fn awaited_chats_yields_only_unanswered_live_rounds() {
+        let mut table = EffectTable::default();
+        let first = issue_round(&mut table, chain(2));
+        issue_timer(&mut table, chain(0));
+        let orphan = issue_round(&mut table, chain(1));
+        let second = issue_round(&mut table, chain(3));
+        table.orphan(orphan);
+        let mut chats: Vec<_> = table.awaited_chats().collect();
+        chats.sort_unstable_by_key(|(id, _)| id.index());
+        assert_eq!(chats, [(chain(2), first), (chain(3), second)]);
+        assert!(matches!(table.arrive(first), Arrival::Awaited(_)));
+        assert!(table.awaited_chats().eq([(chain(3), second)]));
     }
 
     #[test]

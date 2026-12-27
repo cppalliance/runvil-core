@@ -164,10 +164,10 @@ impl Scheduler {
 
     /// The first chain of this task waiting for a model round.
     fn inbox_round(&self, task: &TaskId) -> Option<(ChainIndex, super::EffectId)> {
-        self.chains
-            .iter()
-            .filter(|(_, chain)| &chain.task == task)
-            .find_map(|(id, _)| Some((id, self.effects.awaited_round(id)?)))
+        self.effects
+            .awaited_chats()
+            .filter(|(id, _)| &self.chains[*id].task == task)
+            .min_by_key(|(id, _)| id.index())
     }
 
     /// Applies one message to `task`'s inbox by the delivery rules.

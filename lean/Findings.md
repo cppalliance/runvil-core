@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — inbox routing rescanned every effect for each matching chain
+
+[The old lookup](../crates-engine/runvil-runtime/src/execute/scheduler/inbox.rs) restarted the effect iterator for every matching chain. The [counted probe](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/round_visits.py) saw 524,288 visits on a miss with 512 matching chains and 1,024 outstanding entries. One traversal now visits 1,024. Finding the lowest eligible index can take more work on early hits. [Round](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/inbox/Round.lean) checks chain priority and visit bounds under valid indexing.
+
 ## Fixed — inbox event labels scanned older chains after the answer was known
 
 [The arena](../crates-engine/runvil-runtime/src/execute/scheduler/chain.rs) used a forward filter and last match. With 4,096 stand-in chains the Rust method compared 4,096 IDs for the newest match. Reverse selection used one comparison for that case, six for the sixth newest and 4,096 for a miss. [Leaf](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/chain/Leaf.lean) proves the same section choice, both fallback rules and the exact comparison count.

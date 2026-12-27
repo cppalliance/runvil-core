@@ -347,6 +347,7 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Suspended.Round.stream_bound, ``Suspended.Round.selected_iff,
       ``Leaf.visits, ``Leaf.latest, ``Leaf.main_message, ``Leaf.send_event,
       ``ReplayKey.decode_space, ``ReplayKey.padded_path,
       ``DispatchReply.no_wait_cost, ``DispatchReply.owner_waits_cost,
@@ -1154,7 +1155,7 @@ run_cmd do
       ``done_requires_answer, ``hashMap_removes, ``arrive_refines, ``issue_exact,
       ``issue_refines, ``round_exact, ``counter_boundary, ``asking_exact, ``orphan_open,
       ``orphan_missing, ``orphan_repeated, ``orphan_isolated, ``orphan_loop_spec,
-      ``queries_read_only, ``awaited_by_spec, ``awaited_round_spec,
+      ``queries_read_only, ``awaited_by_spec, ``awaited_chats_spec,
       ``orphaned_lookup, ``orphan_all_spec, ``keep_exact, ``take_step_exact,
       ``reported_iff, ``report_sorted, ``all_answered_iff, ``poll_refines,
       ``withdrawal_iff, ``step_clears_report, ``withdrawals_increasing, ``reported_orphan,

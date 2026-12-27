@@ -21,7 +21,7 @@ OPAQUE = [
     f"{S}::chain::_::iter",
     f"{S}::tasks::_::wake",
     f"{S}::admission::_::wake_from_wait",
-    f"{S}::effects::_::awaited_round",
+    f"{S}::effects::_::awaited_chats",
     f"{S}::inbox::_::push",
     f"{S}::chain::_::settle",
     f"{S}::chain::Entered",
