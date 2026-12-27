@@ -165,18 +165,33 @@ pub(crate) enum Unsealed {
     Unreadable(String),
 }
 
+/// Reads the registered target without copying a refusal label just to
+/// walk or measure the view. An unregistered table has no target.
+fn view_backing(lua: &Lua, table: &Table) -> mlua::Result<Value> {
+    let Value::Table(registry) = lua.named_registry_value::<Value>(VIEW_BACKING_REGISTRY)? else {
+        return Ok(Value::Nil);
+    };
+    registry.raw_get(table)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static LABEL_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Resolves `table` in O(1) through [`VIEW_BACKING_REGISTRY`], never calling
 /// into Lua and never duck-typing author tables.
 ///
 /// # Errors
 /// Returns the `mlua` error of reading the registry table.
 pub(crate) fn unseal(lua: &Lua, table: &Table) -> mlua::Result<Unsealed> {
-    let Value::Table(registry) = lua.named_registry_value::<Value>(VIEW_BACKING_REGISTRY)? else {
-        return Ok(Unsealed::Data(table.clone()));
-    };
-    match registry.raw_get::<Value>(table)? {
+    match view_backing(lua, table)? {
         Value::Table(data) => Ok(Unsealed::Data(data)),
-        Value::String(label) => Ok(Unsealed::Unreadable(label.to_string_lossy())),
+        Value::String(label) => {
+            #[cfg(test)]
+            LABEL_COPIES.set(LABEL_COPIES.get() + 1);
+            Ok(Unsealed::Unreadable(label.to_string_lossy()))
+        }
         _ => Ok(Unsealed::Data(table.clone())),
     }
 }
@@ -207,9 +222,9 @@ pub(crate) fn view_len(lua: &Lua) -> mlua::Result<Function> {
 /// # Errors
 /// Returns the `mlua` error of reading the registry table.
 pub(crate) fn view_data(lua: &Lua, table: &Table) -> mlua::Result<Table> {
-    Ok(match unseal(lua, table)? {
-        Unsealed::Data(data) => data,
-        Unsealed::Unreadable(_) => table.clone(),
+    Ok(match view_backing(lua, table)? {
+        Value::Table(data) => data,
+        _ => table.clone(),
     })
 }
 
@@ -289,6 +304,29 @@ mod tests {
     use mlua::{Lua, Table, Value};
 
     use super::{Unsealed, read_only_proxy, read_only_walk, unseal, view_data};
+
+    #[test]
+    fn walking_and_measuring_a_nested_seal_do_not_copy_its_label() {
+        let lua = Lua::new();
+        let index = lua.create_function(|_, _: Value| Ok(Value::Nil)).unwrap();
+        let inner =
+            read_only_proxy(&lua, Value::Function(index), |_| String::new(), "sealed").unwrap();
+        let outer = read_only_proxy(&lua, Value::Table(inner), |_| String::new(), "outer").unwrap();
+        super::LABEL_COPIES.set(0);
+        for _ in 0..8 {
+            assert_eq!(
+                view_data(&lua, &outer).unwrap().to_pointer(),
+                outer.to_pointer()
+            );
+            assert_eq!(outer.len().unwrap(), 0);
+        }
+        assert_eq!(super::LABEL_COPIES.get(), 0);
+        assert!(matches!(
+            unseal(&lua, &outer).unwrap(),
+            Unsealed::Unreadable(label) if label == "sealed"
+        ));
+        assert_eq!(super::LABEL_COPIES.get(), 1);
+    }
 
     #[test]
     fn registered_engine_views_unseal_by_identity_while_author_proxies_do_not() {

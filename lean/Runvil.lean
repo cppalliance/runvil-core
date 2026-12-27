@@ -253,6 +253,7 @@ import Runvil.«crates-engine».«runvil-runtime».src.section_path.LibraryKey
 import Runvil.«crates-engine».«runvil-lua».src.prose.Memo
 import Runvil.«crates-engine».«runvil-runtime».src.section_path.Miss
 import Runvil.«crates-engine».«runvil-lua».src.prose.Restore
+import Runvil.«crates-engine».«runvil-lua».src.proxy.Views
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -261,6 +262,12 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Runvil.ProxyViews.initial_flat, ``Runvil.ProxyViews.resolution,
+      ``Runvil.ProxyViews.unregistered, ``Runvil.ProxyViews.wrap,
+      ``Runvil.ProxyViews.register_flat, ``Runvil.ProxyViews.surviving_view,
+      ``Runvil.ProxyViews.walk_target, ``Runvil.ProxyViews.idempotent,
+      ``Runvil.ProxyViews.unreadable, ``Runvil.ProxyViews.repeated_walks,
+      ``Runvil.ProxyViews.one_length_callback,
       ``Runvil.ProseRestore.block_order, ``Runvil.ProseRestore.raised,
       ``Runvil.ProseRestore.restored, ``Runvil.ProseRestore.retry,
       ``Runvil.ProseRestore.caller_hit,

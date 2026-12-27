@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — walking a view copied and discarded its refusal label
+
+[View lookup](../crates-engine/runvil-lua/src/proxy.rs) converted a function-backed view’s label to a Rust string even when a traversal needed only the table. [Views](Runvil/crates-engine/runvil-lua/src/proxy/Views.lean) checks zero label conversions over repeated walks. A diagnostic still converts the label once.
+
 ## Fixed — lazy prose could deadlock on a global lookup
 
 [Rendering](../crates-engine/runvil-lua/src/prose.rs) held the live `sys` lock across Lua lookup. A metamethod reading `sys` or an indirect read of `prose` could wait on its own lock. Both hangs reproduced. The [callback proof](Runvil/crates-engine/runvil-lua/src/prose/Memo.lean) checks that the guard drops before rendering, with no publication on failure. The shared snapshot splits only on a changed model field during model selection.

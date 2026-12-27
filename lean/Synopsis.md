@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [proxy.rs](../crates-engine/runvil-lua/src/proxy.rs) | Looks up registered backing tables without copying refusal labels. Tests repeated walks, length and the diagnostic conversion. |
 | [prose.rs](../crates-engine/runvil-lua/src/prose.rs) | Takes a shared snapshot before lookup, rejects reentrant reads and caches successful text. Tests recovery after a recursive access. |
 | [models-tests.rs](../crates-engine/runvil-lua/src/models-tests.rs) | Tests model changes inside a render, stable old snapshots and pointer sharing on absent and unchanged model fields. |
 | [hardening.rs](../crates-engine/runvil-lua/src/hardening.rs) | Publishes the same cancellation slot to the main hook and native callbacks at VM setup. |
@@ -479,6 +480,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Views.lean](Runvil/crates-engine/runvil-lua/src/proxy/Views.lean) | **Compiled projection.** Registered targets stay flat and live views retain their identity. Walking and measuring convert no labels. A VM shares one length callback. |
+| [extract_proxy_views.py](Runvil/crates-engine/runvil-lua/src/proxy/extract_proxy_views.py) | **Adapter.** Checks Charon registry and lookup paths. Assumes successful raw operations, weak keys, fresh proxies and a stable private registry. Excludes Lua handles and GC timing. |
 | [Restore.lean](Runvil/crates-engine/runvil-lua/src/prose/Restore.lean) | **Composition.** A library sees fresh templates in block order. A raise skips the suffix and restores the caller’s saved prose slot, cache state and jump guard. A retry can run and a memoized caller skips rendering. |
 | [extract_prose_restore.py](Runvil/crates-engine/runvil-lua/src/prose/extract_prose_restore.py) | **Adapter.** Checks Charon slot operations. The Rust bridge and Lua shims are pinned and manually modeled. Assumes successful restoration, normal unwinding and terminating callbacks. No rollback of `sys` or `var`. |
 | [Memo.lean](Runvil/crates-engine/runvil-lua/src/prose/Memo.lean) | **Compiled projection.** The first render retains one shared `sys` snapshot and releases its guard before the callback. A failed read leaves the memo retryable. A successful read publishes once, even with recursive lookups. |
