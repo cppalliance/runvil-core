@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [metrics.rs](../crates-engine/runvil-engine-types/src/metrics.rs) | Reports raw arguments alongside independently optional tool and vendor bindings. |
 | [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Reserves the maximum indexed path length once and reuses the buffer across array entries. |
 | [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Checks nested Unicode names, decimal index transitions and the error limit. |
 | [claims.rs](../crates-engine/runvil-vfs/src/handle/claims.rs) | Keeps one ordered glob reader per scope and pattern with the original priority and clock. |
@@ -148,6 +149,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [ToolEvent.lean](Runvil/crates-engine/runvil-engine-types/src/metrics/ToolEvent.lean) | **Compiled projection.** Tool and vendor bindings compose in either order. Rebinding preserves the original ID, name and arguments. Serde receives the borrowed arguments once and exactly the present optional fields. |
+| [extract_tool_event.py](Runvil/crates-engine/runvil-engine-types/src/metrics/extract_tool_event.py) | **Adapter.** Checks the constructor, setters and four wire layouts. Assumes ordinary string conversion and returning serializers. Excludes nested JSON encoding and allocator behavior. |
 | [Wire.lean](Runvil/crates-engine/runvil-engine-types/src/event/Wire.lean) | **Compiled projection.** On successful serialization all 52 tags recover their variant. Names and borrowed field positions match the declared schema, coordinates lead, and only an absent ToolResult vendor is skipped. No duplicate key or repeated field handoff. |
 | [extract_event_wire.py](Runvil/crates-engine/runvil-engine-types/src/event/extract_event_wire.py) | **Adapter.** Reads the unstructured Charon graph for the Serde derive. Assumes successful serializer operations and vendor presence. Excludes nested encoding, length hints, deserialization, allocator behavior and JSON bytes. |
 | [GlobalName.lean](Runvil/crates-engine/runvil-engine-types/src/names/GlobalName.lean) | **Compiled projection.** A global name round trips through its fields. A Pack reference accepts exactly a bare valid ID or a valid vendor and ID. The first invalid field wins over shape errors. Only successful results copy field text, once per output field. |

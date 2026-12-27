@@ -16,7 +16,7 @@ def name(f):
     return f["item_meta"]["name"][-1].get("Ident", [""])[0]
 
 
-def specialize(folder: Path) -> str:
+def graph(folder: Path, type_name: str):
     constants, traits = {}, {}
 
     def index(node):
@@ -34,8 +34,7 @@ def specialize(folder: Path) -> str:
         raise ValueError("incomplete event extraction")
     crate = data["translated"]
     fs = crate["fun_decls"]
-    event, = [f for f in crate["type_decls"] if f and name(f) == "Event"]
-    variants = event["kind"]["Enum"]
+    event, = [f for f in crate["type_decls"] if f and name(f) == type_name]
     ser, = [f for f in fs if f and isinstance(f["body"], dict) and name(f) == "serialize"]
     blocks = ser["body"]["Unstructured"]["body"]
 
@@ -53,6 +52,8 @@ def specialize(folder: Path) -> str:
     # Follow borrowed fields and static strings only. Deref and reborrow do
     # not allocate. The generic serializer, lengths and nested encoders are opaque.
     def project(vid, start, absent):
+        fields = (event["kind"]["Enum"][vid]["fields"] if vid is not None
+                  else event["kind"]["Struct"])
         refs = {1: "self"}
         sent, skipped = [], []
         block = start
@@ -84,7 +85,7 @@ def specialize(folder: Path) -> str:
                 args = c["call"]["args"]
                 op = method(c["call"]["func"])
                 if op == "Serializer.serialize_struct":
-                    if source(args[1]["Move"]) != "Event":
+                    if source(args[1]["Move"]) != type_name:
                         raise ValueError("unexpected struct")
                 elif op == "SerializeStruct.serialize_field":
                     sent.append((source(args[1]["Move"]), source(args[2]["Move"])))
@@ -94,7 +95,8 @@ def specialize(folder: Path) -> str:
                     return sent, skipped
                 elif op == "is_none":
                     slot = source(args[0]["Move"])
-                    if variants[vid]["fields"][slot]["name"] != "vendor":
+                    field = fields[slot]["name"]
+                    if field not in absent:
                         raise ValueError("review optional payload")
                     test = c["dest"]["kind"]["Local"]
                 elif op != "branch":
@@ -115,7 +117,7 @@ def specialize(folder: Path) -> str:
                     if scr["Value"]["Move"]["kind"]["Local"] != test:
                         raise ValueError("unexpected field switch")
                     (value, arm), = d["branches"]
-                    i = arm if resolve(value, constants)["Bool"] == absent else d["fallback"]
+                    i = arm if resolve(value, constants)["Bool"] == absent[field] else d["fallback"]
                 block = sw["branches"][i]
             else:
                 (jump,) = term.keys()
@@ -124,10 +126,17 @@ def specialize(folder: Path) -> str:
                 block = term[jump]["target"]
         raise ValueError("cycle in serializer")
 
+    return fs, event, blocks, constants, method, project
+
+
+def specialize(folder: Path) -> str:
+    _, event, blocks, constants, _, project = graph(folder, "Event")
+    variants = event["kind"]["Enum"]
+
     switch = blocks[0]["terminator"]["kind"]["Switch"]
     indices = {}
     for tag, arm in switch["data"]["branches"]:
-        ty, vid = resolve(tag, constants)["Discriminant"]
+        ty, vid = constants[tag["Deduplicated"] if "Deduplicated" in tag else tag["Value"][0]]["Discriminant"]
         if ty["id"] != event["def_id"]:
             raise ValueError("review serializer dispatch")
         indices[vid] = switch["branches"][arm]
@@ -151,8 +160,8 @@ def specialize(folder: Path) -> str:
         normal = [("kind", tag)] + [(k, i) for i, k in enumerate(fields)]
         if fields[:2] != ["section", "provenance"]:
             raise ValueError("review coordinates")
-        full = encode(*project(vid, indices[vid], False))
-        missing = encode(*project(vid, indices[vid], True))
+        full = encode(*project(vid, indices[vid], {"vendor": False}))
+        missing = encode(*project(vid, indices[vid], {"vendor": True}))
         actual.append(pattern + (full if full == missing else f"if absent then {missing} else {full}"))
         spec = encode(normal, [])
         if v["name"] == "ToolResult":
