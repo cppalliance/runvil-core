@@ -6,7 +6,7 @@ namespace Runvil.YieldRouting
 
 inductive Decoder where
   | infer | call | execute | spawn | timer | join_any | ready | status
-  | note | send | reply | concurrency | cancel | tool_call | tool_calls
+  | note | send | reply | concurrency | cancel | cancel_timer | tool_call | tool_calls
   | chat | store
   deriving DecidableEq
 
@@ -29,6 +29,7 @@ def wire : Route → String
   | .fields .reply => "reply"
   | .fields .concurrency => "concurrency"
   | .fields .cancel => "cancel"
+  | .fields .cancel_timer => "cancel_timer"
   | .fields .tool_call => "tool_call"
   | .fields .tool_calls => "tool_calls"
   | .fields .chat => "chat"
@@ -74,6 +75,7 @@ def routes : List (String × Route) :=
    ("arrivals", .Arrivals),
    ("concurrency", .fields .concurrency),
    ("cancel", .fields .cancel),
+   ("cancel_timer", .fields .cancel_timer),
    ("tool_call", .fields .tool_call),
    ("tool_calls", .fields .tool_calls),
    ("adhoc_tool_done", .completion),
@@ -114,7 +116,7 @@ private theorem scan_bound (t : String) (rows : List (String × Route)) :
     simp only [scan, List.length_cons]
     split <;> simp <;> omega
 
-theorem comparisons (tag : Option String) : (select tag).2 ≤ 21 := by
+theorem comparisons (tag : Option String) : (select tag).2 ≤ 22 := by
   cases tag with
   | none => exact Nat.zero_le _
   | some t => exact scan_bound t routes

@@ -79,7 +79,7 @@ def specialize(folder: Path) -> str:
     ok, = variants(result["branches"][0])
     refused, = variants(failure["branches"][1])
     block = body((None, "from_yield"),
-                 "79f5f8bd933a34df2da51c04acdffc04b3acf2004c7e4f2eb87bfbf14f62fa6d")
+                 "3faffd171bddb2d7934a291c0ed2ba402bc96fda68830f9e8f74359d843e497d")
     refs = {dest["kind"]["Local"]: globals_[place["Global"]["id"]]["value"]["Value"][1][0]["Str"]
             for dest, rhs in values(block, "Assign")
             if "Global" in (place := rhs.get("Ref", {}).get("place", {}).get("kind", {}))}

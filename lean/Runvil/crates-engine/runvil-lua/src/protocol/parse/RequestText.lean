@@ -16,10 +16,10 @@ inductive Failure where
   | unknownStore (name : String)
 
 inductive Verb where
-  | ready | status | cancel | send
+  | ready | status | cancel | cancel_timer | send
 
 inductive Task where
-  | Ready | Status | Cancel | Send
+  | Ready | Status | Cancel | CancelTimer | Send
 
 inductive Op where
   | Write | Append | Read | ReadNumbered | StrReplace | Delete | Glob | Exists
@@ -42,6 +42,7 @@ def taskPlan : Verb → Task × List String
   | .ready => (.Ready, [])
   | .status => (.Status, [])
   | .cancel => (.Cancel, [])
+  | .cancel_timer => (.CancelTimer, [])
   | .send => (.Send, ["text"])
 
 def storePlan : String → Option (Op × List Field)
@@ -86,6 +87,7 @@ theorem task_id (parse : String → Except Failure α) (verb : Verb) (s : String
           | .ready => (.Ready, [])
           | .status => (.Status, [])
           | .cancel => (.Cancel, [])
+          | .cancel_timer => (.CancelTimer, [])
           | .send => (.Send, ["text"])), 0) := by
   cases h : parse s <;> cases verb <;>
     simp [task, consume, read, Except.bind, Except.map, h, taskPlan]
