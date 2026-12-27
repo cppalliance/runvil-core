@@ -910,28 +910,34 @@ impl Scheduler {
 
     /// Dispatches a `store` request.
     fn dispatch_vfs(&mut self, id: ChainIndex, op: VfsOp) -> Result<()> {
-        let (made_for, view) = {
-            let chain = &self.chains[id];
-            let held = chain.ctx.store()?;
-            let view = Arc::new(held.store.view(chain.access()?).map_err(|cause| {
-                // lint-allow(swallowed-error): call line is optional diagnostic context on an existing error
-                let line = chain.frame().ok().and_then(|frame| frame.vm().call_line());
-                place(
-                    error::make_store_error(&cause),
-                    chain.ctx.prompt().file(),
-                    line,
-                )
-            })?);
-            (held.made_for.clone(), view)
-        };
+        let chain = &self.chains[id];
+        let held = chain.ctx.store()?;
+        let view = held.store.view(chain.access()?).map_err(|cause| {
+            // lint-allow(swallowed-error): call line is optional diagnostic context on an existing error
+            let line = chain.frame().ok().and_then(|frame| frame.vm().call_line());
+            place(
+                error::make_store_error(&cause),
+                chain.ctx.prompt().file(),
+                line,
+            )
+        })?;
+        // A view error takes precedence. Only a stamped effect needs an
+        // owned store path and a shared view.
+        let provenance = chain
+            .ctx
+            .emitter()
+            .stamp_effect()
+            .ok_or_else(error::make_stamp_limit_error)?;
         let kind = StoreOp::from_op(&op);
         let effect = Effect::Vfs {
-            asker: VfsAsker::Lua { store: made_for },
-            access: view,
+            asker: VfsAsker::Lua {
+                store: held.made_for.clone(),
+            },
+            access: Arc::new(view),
             op,
         };
-        self.issue(id, effect, Continuation::Vfs(kind))
-            .ok_or_else(error::make_stamp_limit_error)?;
+        self.effects
+            .issue(id, provenance, effect, Continuation::Vfs(kind));
         Ok(())
     }
 

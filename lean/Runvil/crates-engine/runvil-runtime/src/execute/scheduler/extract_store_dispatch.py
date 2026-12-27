@@ -1,6 +1,7 @@
 """Extract the Lua store dispatch gates and classifier with operation payloads opaque."""
 
 from pathlib import Path
+import json
 import re
 
 MODULE = "StoreDispatch.lean"
@@ -14,7 +15,7 @@ OPAQUE = [
     "runvil_runtime::error::make_stamp_limit_error", "runvil_runtime::error::make_determinism_error",
     "runvil_runtime::execute::section_context::_::vm", f"{S}::chain::_::index",
     f"{S}::chain::_::access", f"{S}::chain::_::frame", f"{S}::chain::_::section_name",
-    f"{S}::_::issue", f"{S}::place", "runvil_runtime::execute::context::ChainState",
+    f"{S}::effects::_::issue", f"{S}::place", "runvil_runtime::execute::context::ChainState",
     f"{S}::chain::ChainArena", f"{S}::tasks::TaskArena", f"{S}::inbox::Inboxes", f"{S}::admission::Admission",
 ]
 ARGS = f"--start-from {S}::Scheduler::dispatch_vfs " + " ".join("--opaque " + p for p in OPAQUE)
@@ -23,17 +24,52 @@ OP = "runvil_vfs.vfs_op.VfsOp"
 DISPATCH = "execute.scheduler.Scheduler.dispatch_vfs"
 
 
+def check_cleanup(folder: Path):
+    # Aeneas erases drops. Check the conditional drop of the initialized
+    # view in Charon, and its move into Arc::new on the opposite branch.
+    data = json.loads((folder.parents[1] / "llbc/runvil_runtime.llbc").read_text("utf-8"))
+    if data["has_errors"]:
+        raise ValueError("incomplete store dispatch")
+    functions = data["translated"]["fun_decls"]
+
+    def name(f):
+        return f["item_meta"]["name"][-1].get("Ident", [None])[0]
+
+    def ops(b):
+        return [s["kind"] for s in b["statements"]]
+
+    def occurrences(node, kind):
+        if isinstance(node, list):
+            for x in node:
+                yield from occurrences(x, kind)
+        elif isinstance(node, dict):
+            if kind in node:
+                yield node[kind]
+            for x in node.values():
+                yield from occurrences(x, kind)
+
+    body, = [f["body"]["Structured"] for f in functions if f and name(f) == "dispatch_vfs"]
+    view, = [v["index"] for v in body["locals"]["locals"] if v["name"] == "view"]
+    block = ops(body["body"])
+    for _ in range(4):  # store, access, view, stamp
+        switch, = [k["Switch"] for k in block if "Switch" in k]
+        granted, refused = map(ops, switch["branches"])
+        before = block[:block.index({"Switch": switch})]
+        block = granted
+    drop, = [k["Drop"] for k in refused if "Drop" in k and k["Drop"]["place"]["kind"] == {"Local": view}]
+    if drop["kind"] != "Conditional" or any(
+            p["kind"] == {"Local": view} for p in occurrences(before + refused, "Move")):
+        raise ValueError("review view cleanup on stamp refusal")
+    temp, = [p["kind"] for p, x in occurrences(granted, "Assign")
+             if x.get("Use", [{}])[0].get("Move", {}).get("kind") == {"Local": view}]
+    call, = [c["call"] for c in occurrences(granted, "Call")
+             if name(functions[c["call"]["func"]["Regular"]["kind"]["Fun"]]) == "new"]
+    if call["args"][0]["Move"]["kind"] != temp:
+        raise ValueError("review shared view construction")
+
+
 def specialize(folder: Path) -> str:
-    root = next(p.parent for p in Path(__file__).resolve().parents if (p / "lakefile.toml").exists())
-    rust = (root / "crates-engine/runvil-runtime/src/execute/scheduler.rs").read_text("utf-8")
-    issue = """
-        fn issue(&mut self, id: ChainIndex, effect: Effect, resume: Continuation) -> Option<EffectId> {
-            let provenance = self.chains[id].ctx.emitter().stamp_effect()?;
-            Some(self.effects.issue(id, provenance, effect, resume))
-        }
-    """
-    if " ".join(rust.split()).count(" ".join(issue.split())) != 1:
-        raise ValueError("review the stamp admission model in StoreDispatch.lean")
+    check_cleanup(folder)
     funs = (folder / "Funs.lean").read_text("utf-8")
     types = (folder / "Types.lean").read_text("utf-8")
     _, kind = types.split(f"inductive {KIND} where\n")
@@ -94,12 +130,15 @@ def specialize(folder: Path) -> str:
         "core.option.Option.ok_or_else P.Insts.CoreOpsFunctionFnOnceTupleError "
         "o (error.make_stamp_limit_error)": "checkStamp o",
         "core.result.Result.Ok": "Except.ok",
-        "alloc.rcs.arc.Arc.new": "pure",
+        "execute.context.ChainState.emitter chain.ctx": "pure chain.stamp",
+        "runvil_engine_types.emitter.Emitter.stamp_effect": "stamp",
+        "alloc.rcs.arc.Arc.new": "share",
         "runvil_engine_types.ids.ChainId.Insts.CoreCloneClone.clone": "copyOwner",
         "execute.run.Effect.Vfs": "Effect.vfs",
         "execute.run.VfsAsker.Lua": "Asker.lua",
-        "execute.scheduler.effects.Continuation.Vfs": "Continuation.vfs",
-        "execute.scheduler.Scheduler.issue": "issue",
+        "execute.scheduler.effects.Continuation.Vfs": "Extracted.Continuation.Vfs",
+        "execute.scheduler.effects.EffectTable.issue": "issue",
+        "ok (r5, self)": "release val2 (r5, self)",
         "execute.scheduler.Scheduler": "Scheduler",
         "execute.scheduler.chain.ChainIndex": "UInt32",
         OP: "Operation",

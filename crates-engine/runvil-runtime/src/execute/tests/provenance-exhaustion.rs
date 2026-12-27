@@ -1,6 +1,7 @@
 //! Shift one task's sequence to the boundary, then drive the usual Run API.
 
 use runvil_engine_types::cancel::CancelHandle;
+use runvil_engine_types::ids::ChainId;
 use runvil_prompt::test_support::one_section;
 
 use super::*;
@@ -91,6 +92,27 @@ fn an_effect_without_a_stamp_never_reaches_the_caller() {
     let (source, next) = write_boundary();
     let (run, cancel) = run_at(&source, "0", next);
     finish_at_limit(run, &cancel, Vec::new(), u32::MAX, &[]);
+}
+
+#[test]
+fn a_store_view_error_precedes_a_refused_stamp() {
+    let (source, next) = write_boundary();
+    let (mut run, cancel) = run_at(&source, "0", next - 1);
+    let Step::Pending { effects, .. } = run.step() else {
+        panic!("the last ordinary stamp must issue the first store write");
+    };
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].provenance.seq, u32::MAX - 1);
+    let Effect::Vfs { op, asker, .. } = &effects[0].effect else {
+        panic!("expected a store effect");
+    };
+    assert!(matches!(asker, VfsAsker::Lua { store } if *store == ChainId::root()));
+    let error = run
+        .scheduler_for_test()
+        .dispatch_store_past_the_scopes_end_for_test(op.clone())
+        .expect_err("the view must fail before another stamp is requested");
+    assert_eq!(error.code, ErrorCode::ScopeEnded);
+    assert!(!cancel.is_canceled());
 }
 
 #[test]

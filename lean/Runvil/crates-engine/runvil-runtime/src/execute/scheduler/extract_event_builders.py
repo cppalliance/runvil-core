@@ -125,7 +125,9 @@ def specialize(folder: Path) -> str:
         if count:
             sites_by_file[p.relative_to(engine).as_posix()] = count
     runtime = "runvil-runtime/src/execute/scheduler"
-    if sites_by_file != {"runvil-engine-types/src/emitter.rs": 9, runtime + ".rs": 1,
+    # Scheduler::issue and the deferred store dispatch both stamp an
+    # effect. The latter is checked by extract_store_dispatch.py.
+    if sites_by_file != {"runvil-engine-types/src/emitter.rs": 9, runtime + ".rs": 2,
                          runtime + "/inbox.rs": 3, runtime + "/admission.rs": 2,
                          runtime + "/chat.rs": 2, runtime + "/tasks.rs": 5}:
         raise ValueError(f"review new Engine builder sites: {sites_by_file}")
