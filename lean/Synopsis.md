@@ -11,6 +11,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [schema.rs](../crates-engine/runvil-runtime/src/schema.rs) | Defers string diagnostics until retained and skips regex compilation after a failed speculative check. |
+| [schema-tests.rs](../crates-engine/runvil-runtime/src/schema-tests.rs) | Counts deferred Display calls and checks Unicode length failure, pattern reporting and combinator acceptance. |
 | [scope.rs](../crates-engine/runvil-vfs/src/handle/scope.rs) | Closes an identity on final release while retaining the final clock for joins. |
 | [refusals.rs](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs) | Retries a saved child context after closure and checks sibling liveness, refusal before backend work and late joining. |
 | [compactors-tests.rs](../crates-engine/runvil-lua/src/compactors-tests.rs) | Compares borrowed estimates against dispatch over all four rounding offsets, mixed parts, replay and escaped tool calls. Checks fallback for invalid calls and lists. |
@@ -260,6 +262,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [StringChecks.lean](Runvil/crates-engine/runvil-runtime/src/schema/StringChecks.lean) | **Composition.** String length and regex probes agree with ordered reporting. Checks the exact compile condition, one scalar count at most and zero collector renders during probes. Only retained issues invoke the formatter in reports. |
+| [extract_string_checks.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_string_checks.py) | **Adapter.** Checks the two early exits, inequalities, regex branches and borrowed format arguments against Charon. Assumes correct scalar counts and regex outcomes. |
 | [JsonKind.lean](Runvil/crates-engine/runvil-runtime/src/schema/JsonKind.lean) | **Composition.** Integer recognition uses exact signed range checks. A mismatch reports the actual JSON kind. Non-names are skipped and an unsupported name admits every type, including inside unions. At most seven string comparisons per entry. |
 | [extract_json_kind.py](Runvil/crates-engine/runvil-runtime/src/schema/extract_json_kind.py) | **Adapter.** Executes the Charon JSON tag switches and literal comparisons. Assumes ordinary Serde representations, string equality and finite numbers. |
 | [NumericBounds.lean](Runvil/crates-engine/runvil-runtime/src/schema/NumericBounds.lean) | **Composition.** Finite JSON numeric constraints agree with exact comparisons. Boolean exclusivity tightens a bound and numeric exclusivity adds one. Probes and reports agree on acceptance, with at most four comparisons and ordered failures. |

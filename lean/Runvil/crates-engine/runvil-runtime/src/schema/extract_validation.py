@@ -43,10 +43,9 @@ def specialize(folder: Path) -> str:
         "alloc.slice.Slice.join (alloc.Slice.Insts.AllocSliceJoinShared0StrString\n"
         "        alloc.string.String.Insts.CoreBorrowBorrowStr)": "joinItems",
         "ok (i >= limit)": "ok (decide (i >= limit))",
-        "{T0 : Type _} (coreconvertAsRefT0StrInst : core.convert.AsRef T0 Str)": "(fmt : FormatError)",
+        "{T0 : Type _} (corefmtDisplayInst : core.fmt.Display T0)": "(fmt : FormatError)",
         "(path : Str) (reason : T0)": "(path reason : String)",
-        "coreconvertAsRefT0StrInst.as_ref reason": "ok reason",
-        "schema.format_error": "formatItem fmt",
+        "schema.format_error corefmtDisplayInst": "formatItem fmt",
         "serde_json.value.Value": "Nat",
         "def schema.validate_arguments": "def validate_arguments (visit : Walk)",
         "def schema.accepts_branch": "def accepts_branch (visit : Walk)",
@@ -57,5 +56,17 @@ def specialize(folder: Path) -> str:
         if old not in s:
             raise ValueError("review schema extraction for " + old)
         s = s.replace(old, new)
+    # Interpret the same control flow for format_error invocations. Display
+    # operands remain borrowed until this call. Reject an extra conversion
+    # even if it does not change the messages.
+    branch = s[s.index("  if self.checking_only", s.index("def push")):s.index("def finish")]
+    report = ("      let s ← formatItem fmt path reason\n"
+              "      let v ← appendItem self.items s\n"
+              "      ok { self with items := v }")
+    skip = "ok { self with truncated := true }"
+    if branch.count(report) != 1 or branch.count(skip) != 2 or branch.count("formatItem") != 1:
+        raise ValueError("review deferred formatting and render cost")
+    cost = branch.replace(report, "      ok 1").replace(skip, "ok 0")
+    s = s.replace("def finish", "def renderCalls (self : Errors) : Id Nat := do\n" + cost + "def finish")
     return re.sub(r"\n{3,}", "\n\n", s).replace("\ndef initial", "\n\n"
         "abbrev Walk := Nat → Nat → String → Nat → Errors → Id Errors\n\ndef initial") + "\n"

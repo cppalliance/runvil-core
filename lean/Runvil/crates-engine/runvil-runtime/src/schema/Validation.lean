@@ -65,11 +65,20 @@ def push
     let i ← size self.items
     if i < limit
     then
-      let s ← ok reason
-      let s1 ← formatItem fmt path s
-      let v ← appendItem self.items s1
+      let s ← formatItem fmt path reason
+      let v ← appendItem self.items s
       ok { self with items := v }
     else ok { self with truncated := true }
+
+def renderCalls (self : Errors) : Id Nat := do
+  if self.checking_only
+  then ok 0
+  else
+    let i ← size self.items
+    if i < limit
+    then
+      ok 1
+    else ok 0
 
 def finish
   (self : Errors) :

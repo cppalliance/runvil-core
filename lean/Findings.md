@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed - speculative string checks compiled unused patterns and rendered discarded failures
+
+A failed length check inside `anyOf` still triggered regex compilation and diagnostic formatting. [String checks](../crates-engine/runvil-runtime/src/schema.rs) now skip the regex after a failed probe and borrow formatting arguments until a message is retained. [StringChecks](Runvil/crates-engine/runvil-runtime/src/schema/StringChecks.lean) proves verdict agreement, ordered reporting and the call bounds. An isolated Windows release probe of a failed two-scalar minimum with a 2,048-letter anchored pattern and a succeeding alternative fell from 2,199 allocations requesting 1,373,495 bytes to zero. A pattern needed for the verdict still incurs regex costs.
+
 ## Fixed - stale VFS contexts corrupted the live count
 
 A backend could save a child's acquisition context, reopen it after the last reference closed, and then decrement the live count a second time. This prematurely ended a parent session in a [regression test](../crates-engine/runvil-vfs/src/handle/tests/refusals.rs). [Release](../crates-engine/runvil-vfs/src/handle/scope.rs) now closes the identity under the attachment lock. A late join can still read the clock. [References](Runvil/crates-engine/runvil-vfs/src/handle/scope/References.lean) checks both lock orders and rollback.

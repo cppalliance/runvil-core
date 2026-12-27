@@ -5,6 +5,41 @@ use serde_json::{Value, json};
 use super::{additional_keys, validate_arguments};
 
 #[test]
+fn only_reported_failures_render_their_reasons() {
+    struct Count<'a>(&'a std::cell::Cell<usize>);
+    impl std::fmt::Display for Count<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.set(self.0.get() + 1);
+            f.write_str("reason")
+        }
+    }
+    let calls = std::cell::Cell::new(0);
+    let mut probe = super::Errors::probe();
+    probe.push("s", format_args!("{}", Count(&calls)));
+    assert!(probe.is_full());
+    assert_eq!(calls.get(), 0);
+    let mut report = super::Errors::default();
+    for _ in 0..=super::MAX_ERRORS {
+        report.push("s", format_args!("{}", Count(&calls)));
+    }
+    assert_eq!(calls.get(), super::MAX_ERRORS);
+    assert!(report.truncated);
+    assert!(report.items.iter().all(|s| s == "field 's': reason"));
+}
+
+#[test]
+fn a_failed_length_probe_keeps_the_same_verdict_as_a_complete_report() {
+    let schema = json!({"minLength": 2, "pattern": "^a$"});
+    let short = json!("é");
+    assert_eq!(
+        validate_arguments(&schema, &short),
+        Err("length must be at least 2, got 1; does not match pattern \"^a$\"".to_owned())
+    );
+    assert!(!super::accepts_branch(&schema, &short, 0));
+    assert!(validate_arguments(&json!({"oneOf": [schema, true]}), &short).is_ok());
+}
+
+#[test]
 fn type_lists_ignore_non_names_and_keep_declaration_order_on_refusal() {
     let value = json!(true);
     for names in [json!([]), json!([1, false]), json!(["null", 0, "boolean"])] {

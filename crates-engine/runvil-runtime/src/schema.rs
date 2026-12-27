@@ -12,7 +12,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 
 use regex::RegexBuilder;
 use serde_json::{Map, Number, Value};
@@ -72,9 +72,9 @@ impl Errors {
         }
     }
 
-    fn push(&mut self, path: &str, reason: impl AsRef<str>) {
+    fn push(&mut self, path: &str, reason: impl Display) {
         if !self.checking_only && self.items.len() < MAX_ERRORS {
-            self.items.push(format_error(path, reason.as_ref()));
+            self.items.push(format_error(path, reason));
         } else {
             self.truncated = true;
         }
@@ -373,6 +373,9 @@ fn check_array(
 
 /// Checks `minLength`, `maxLength`, and `pattern` on a string.
 fn check_string(schema: &Map<String, Value>, text: &str, path: &str, errors: &mut Errors) {
+    if errors.checking_only && errors.truncated {
+        return;
+    }
     let min = schema.get("minLength").and_then(Value::as_u64);
     let max = schema.get("maxLength").and_then(Value::as_u64);
     if min.is_some() || max.is_some() {
@@ -380,13 +383,24 @@ fn check_string(schema: &Map<String, Value>, text: &str, path: &str, errors: &mu
         if let Some(min) = min
             && count < min
         {
-            errors.push(path, format!("length must be at least {min}, got {count}"));
+            errors.push(
+                path,
+                format_args!("length must be at least {min}, got {count}"),
+            );
         }
         if let Some(max) = max
             && count > max
         {
-            errors.push(path, format!("length must be at most {max}, got {count}"));
+            errors.push(
+                path,
+                format_args!("length must be at most {max}, got {count}"),
+            );
         }
+    }
+    // A failed length probe already decided this branch. A reporting
+    // walk still needs the pattern verdict for ordering and truncation.
+    if errors.checking_only && errors.truncated {
+        return;
     }
     if let Some(pattern) = schema.get("pattern").and_then(Value::as_str)
         && let Ok(regex) = RegexBuilder::new(pattern)
@@ -395,7 +409,7 @@ fn check_string(schema: &Map<String, Value>, text: &str, path: &str, errors: &mu
             .build()
         && !regex.is_match(text)
     {
-        errors.push(path, format!("does not match pattern {pattern:?}"));
+        errors.push(path, format_args!("does not match pattern {pattern:?}"));
     }
 }
 
@@ -608,9 +622,9 @@ fn join_field(path: &str, field: &str) -> String {
 }
 
 /// Formats one validation error at `path` with `reason`.
-fn format_error(path: &str, reason: &str) -> String {
+fn format_error(path: &str, reason: impl Display) -> String {
     if path.is_empty() {
-        reason.to_owned()
+        reason.to_string()
     } else if path.contains('[') {
         format!("{path}: {reason}")
     } else {
