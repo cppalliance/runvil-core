@@ -11,6 +11,7 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [models.rs](../crates-engine/runvil-lua/src/models.rs) | Selects the active model, looks up a configured binding and lists models visible to the script. |
 | [admission-tests.rs](../crates-engine/runvil-runtime/src/execute/scheduler/admission-tests.rs) | Checks membership through queue gaps and removals. |
 | [detail.rs](../crates-engine/runvil-vfs/src/detail.rs) | Captures a reply epoch and joins that snapshot into an owner without importing later work. |
 | [var.rs](../crates-engine/runvil-lua/src/var.rs) | Guards variable writes, preserves dense list indexes and mirrors accepted mutations into stored values. |
@@ -446,6 +447,10 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Selection.lean](Runvil/crates-engine/runvil-lua/src/models/Selection.lean) | **Projection.** Selecting a model publishes only after configuration and both locks succeed, cloning the binding once. Lookup preserves selection. Current observes the approved binding and catalog filtering keeps order and dense indexes. |
+| [extract_model_selection.py](Runvil/crates-engine/runvil-lua/src/models/extract_model_selection.py) | **Adapter.** Checks four model callbacks against Charon. Assumes configuration, filtering inputs, lock outcomes, stable state and successful Lua returns. |
+| [Rebuild.lean](Runvil/crates-engine/runvil-lua/src/var/Rebuild.lean) | **Projection.** An absent seed or object initializes the variable store. Rebuilding preserves both JSON shapes and child order with one place and two backing tables per container and one conversion per scalar. |
+| [extract_var_rebuild.py](Runvil/crates-engine/runvil-lua/src/var/extract_var_rebuild.py) | **Adapter.** Checks construction and recursive writes. Assumes distinct keys, successful Lua operations and faithful scalars. Excludes proxy and metatable allocations. |
 | [WriteGuard.lean](Runvil/crates-engine/runvil-lua/src/var/WriteGuard.lean) | **Projection.** Checks valid names, dense list updates, rejected writes before mutation, mirror order and no guard path construction on success. |
 | [extract_var_guard.py](Runvil/crates-engine/runvil-lua/src/var/extract_var_guard.py) | **Adapter.** Checks Charon refusal and table callback. Assumes mlua key and table facts. A second raw setter can fail after the first succeeds. |
 | [Handover.lean](Runvil/crates-engine/runvil-lua/src/compactors/Handover.lean) | **Composition.** The complete handover fits 48,000 bytes and the Engine estimate respects bounded input windows. No room suppresses dispatch. |
