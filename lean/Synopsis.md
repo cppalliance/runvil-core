@@ -188,6 +188,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [Workers.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/Workers.lean) | **Compiled audit and model.** A queued chain surviving removals reaches the front within the number of continuing turns initially ahead. A live drain cannot stop while it is waiting. |
+| [extract_workers.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/extract_workers.py) | **Adapter.** Checks reachable writes from admit, step and fail. Assumes accurate mutation traces, returning callbacks and no hidden writes through shared borrows. Excludes admission delay, VM time and overall termination. |
 | [Backing.lean](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/Backing.lean) | **Compiled projection and composition.** Cancellation preserves all unpaid IDs and unpublished requests. A targeted late reply discharges its debt without invoking the handler. |
 | [extract_backing.py](Runvil/crates-engine/runvil-runtime/src/execute/scheduler/tasks/extract_backing.py) | **Adapter.** Assumes finite traversal, accurate task and child snapshots and read-only scope and tool callbacks. |
 | [DriverLinks.lean](Runvil/crates-engine/runvil-runtime/src/execute/DriverLinks.lean) | **Composition.** Links driver callbacks to root startup, finite queue draining, delivery and settlement. Assumes shared fields agree and workers and task backings respect the remaining contracts. |
