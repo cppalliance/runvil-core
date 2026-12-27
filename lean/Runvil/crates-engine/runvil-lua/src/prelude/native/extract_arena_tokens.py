@@ -14,7 +14,7 @@ ARGS = " ".join("--start-from " + NATIVE + "LuaHost::" + s for s in ROOTS)
 ARGS += " --opaque runvil_lua " + " ".join("--include " + NATIVE + "_::" + s for s in ROOTS)
 ARGS += " " + " ".join("--include " + NATIVE + s for s in (
     "LuaKind", "ArenaSlot", "ActiveIter", "LuaValue", "LuaMark", "LuaIter", "issue_token",
-    "MARK_TAG", "NEXT_TOKEN", "LuaStatus", "LuaHost", "MAX_VALUES"))
+    "MARK_TAG", "NEXT_TOKEN", "LuaStatus", "LuaHost", "MAX_VALUES", "Snapshot"))
 ARGS += " --include runvil_lua::proxy::Unsealed"
 
 
@@ -83,10 +83,10 @@ def specialize(folder: Path) -> str:
 
     new = body((None, "new"), "78413e2ba9953defc27090aadace3dd34664ed7a955f7b58eb8a787bfd9558db")
     push = body((None, "push_value"), "13d4a6b2b9aa5bd2a661f2fbc7ce4ca8cd57fab7d09ba01377e6c30b8ada5dfd")
-    begin = body((None, "iter_begin"), "0bd1aa6791ae68e672f2150c6e14600132a48d0c2e2024dd876477b0e822dca4")
+    begin = body((None, "iter_begin"), "f1f4050e329aa39194a1be5cbb8e328e6f72fc66b4f7a3685833e5892ff1a028")
     for block, path in [(new, ["issue_token", "branch"]),
                         (push, ["issue_token", "branch", "len", "raw_set", "branch", "push"]),
-                        (begin, ["issue_token", "map_err", "branch", "push"])]:
+                        (begin, ["issue_token", "map_err", "branch", "then_some", "push"])]:
         trace = calls(block)
         sites = [i for i, op in enumerate(trace) if op == "issue_token"]
         if (not reads(block, "NEXT_TOKEN") or not sites
@@ -96,10 +96,10 @@ def specialize(folder: Path) -> str:
     search = body((None, "slot_index"), "172d459b7b2f251efafa7eafdd8397a5a8da0fa0b0f22ce34d6188d2c09e5f29")
     get = body((None, "resolve_value"), "60a6b9e0ac487207aeb491e16faa834ced9f8f5d554e08c7f642f7c8c385f82f")
     cache = body((None, "string_bytes"), "4d2e2bdc86b51b16d6c2fd48f7adaec895f67410d41bd0e99e9905d4279f2cb3")
-    walk = body((None, "iter_next"), "70045610aef391fea5541b275c9a0b6b0576f710ad948445c443202490fa6859")
+    walk = body((None, "iter_next"), "b8dbcdb0218ace700cc23595b6621841fb47837c5c5e5b236e606f62eb462949")
     if (calls(search) != ["deref", "binary_search_by_key", "ok"]
             or "slot_index" not in calls(get) or "slot_index" not in calls(cache)
-            or calls(walk)[4:7] != ["binary_search_by_key", "misuse", "index"]):
+            or calls(walk)[4:8] != ["binary_search_by_key", "misuse", "index_mut", "next_live"]):
         raise ValueError("review token lookups")
 
     mark = body((None, "mark"), "5970073ba9917d9b720f0f0ff7ab43af1544fe210e2b1ce084d2db70f0edcb33")

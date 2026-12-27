@@ -435,6 +435,8 @@ trusted translation. Tests supply evidence for the examples they run.
 
 | File | What it does and what the evidence covers |
 | --- | --- |
+| [IteratorSnapshot.lean](Runvil/crates-engine/runvil-lua/src/prelude/native/IteratorSnapshot.lean) | **Projection.** A successful read returns the first live entry, a lookup failure leaves the cursor intact, and exhaustion releases both Lua references. Subsequent checks stay at end. |
+| [extract_iterator_snapshot.py](Runvil/crates-engine/runvil-lua/src/prelude/native/extract_iterator_snapshot.py) | **Adapter.** Checks Charon raw reads, loop and retirement paths. Assumes a valid token and supplies table contents or errors. Excludes handle export and garbage collection. |
 | [Sanitize.lean](Runvil/crates-engine/runvil-lua/src/compactors/Sanitize.lean) | **Projection.** Visible summary spans exclude nested and crossed reasoning blocks. Blank output is refused. Untagged content preserves original whitespace. |
 | [extract_sanitize.py](Runvil/crates-engine/runvil-lua/src/compactors/extract_sanitize.py) | **Adapter.** Checks Charon scan and emission. Assumes Rust string matching, trim and slicing. Only exact lowercase think and analysis tags are recognized. |
 | [Pairing.lean](Runvil/crates-engine/runvil-lua/src/projection/Pairing.lean) | **Projection.** IDs stay unique across batches. Exactly one answer per call in any order, first missing in authored order and at most one map lookup per reply plus one final batch scan. |

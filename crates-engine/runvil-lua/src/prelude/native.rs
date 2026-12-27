@@ -470,13 +470,44 @@ struct ArenaSlot {
     string_bytes: Option<Box<[u8]>>,
 }
 
-/// One captured deterministic table iterator.
+/// Keep the token for repeated end checks, but pin Lua tables only
+/// while keys remain to inspect.
 struct ActiveIter {
     token: u64,
+    snapshot: Option<Snapshot>,
+}
+
+struct Snapshot {
     data: Table,
     keys: Table,
     count: usize,
     at: usize,
+}
+
+impl ActiveIter {
+    fn next_live(&mut self) -> mlua::Result<Option<(Value, Value)>> {
+        let Some(walk) = &mut self.snapshot else {
+            return Ok(None);
+        };
+        // Read through the captured keys. Commit progress only after
+        // both lookups succeed, so an error leaves the cursor intact.
+        let mut at = walk.at;
+        while at <= walk.count {
+            let key: Value = walk.keys.raw_get(at)?;
+            let val: Value = walk.data.raw_get(&key)?;
+            at += 1;
+            if !val.is_nil() {
+                if at > walk.count {
+                    self.snapshot = None;
+                } else {
+                    walk.at = at;
+                }
+                return Ok(Some((key, val)));
+            }
+        }
+        self.snapshot = None;
+        Ok(None)
+    }
 }
 
 /// Held error on a [`LuaHost`] call frame.
@@ -1265,10 +1296,12 @@ impl<'lua> LuaHost<'lua> {
         let token = issue_token(&NEXT_TOKEN).map_err(|err| self.lua_error(err))?;
         self.iters.push(ActiveIter {
             token,
-            data,
-            keys,
-            count,
-            at: 1,
+            snapshot: (count > 0).then_some(Snapshot {
+                data,
+                keys,
+                count,
+                at: 1,
+            }),
         });
         Ok(LuaIter(token))
     }
@@ -1283,26 +1316,15 @@ impl<'lua> LuaHost<'lua> {
         let Ok(idx) = self.iters.binary_search_by_key(&iter.0, |it| it.token) else {
             return Err(self.misuse("invalid iterator token"));
         };
-        let active = &self.iters[idx];
-        let data = active.data.clone();
-        let keys = active.keys.clone();
-        let count = active.count;
-        let mut at = active.at;
-        while at <= count {
-            let key: Value = keys.raw_get(at).map_err(|err| self.lua_error(err))?;
-            at += 1;
-            let val: Value = data
-                .raw_get(key.clone())
-                .map_err(|err| self.lua_error(err))?;
-            if !val.is_nil() {
-                self.iters[idx].at = at;
-                let k_handle = self.push_value(key).map_err(|err| self.lua_error(err))?;
-                let v_handle = self.push_value(val).map_err(|err| self.lua_error(err))?;
-                return Ok(Some((k_handle, v_handle)));
-            }
-        }
-        self.iters[idx].at = at;
-        Ok(None)
+        let Some((key, val)) = self.iters[idx]
+            .next_live()
+            .map_err(|err| self.lua_error(err))?
+        else {
+            return Ok(None);
+        };
+        let k_handle = self.push_value(key).map_err(|err| self.lua_error(err))?;
+        let v_handle = self.push_value(val).map_err(|err| self.lua_error(err))?;
+        Ok(Some((k_handle, v_handle)))
     }
 
     /// `RvLua::new_function`: wraps `callback` and `drop_guard` in an
@@ -2021,6 +2043,35 @@ mod tests {
         assert!(issue_token(&next).is_err());
         assert!(issue_token(&next).is_err());
         assert_eq!(next.load(Ordering::Relaxed), MARK_TAG);
+    }
+
+    #[test]
+    fn completed_walks_drop_both_tables_and_stay_done() {
+        let vm = TestVm::new().build();
+        let mut cx = LuaHost::new(vm.lua(), false).unwrap();
+        let table = cx.new_table(0, 0, 0).unwrap();
+        let one = LuaValue::integer(1);
+        let two = LuaValue::integer(2);
+        let three = LuaValue::integer(3);
+        let empty = cx.iter_begin(table).unwrap();
+        assert!(cx.iters[0].snapshot.is_none());
+        assert_eq!(cx.set(table, one, one), LuaStatus::Ok);
+        let single = cx.iter_begin(table).unwrap();
+        assert_eq!(cx.set(table, two, two), LuaStatus::Ok);
+        let pair = cx.iter_begin(table).unwrap();
+        assert_eq!(cx.set(table, one, three), LuaStatus::Ok);
+        assert_eq!(cx.iter_next(single).unwrap(), Some((one, three)));
+        assert!(cx.iters[1].snapshot.is_none());
+        assert_eq!(cx.iter_next(pair).unwrap(), Some((one, three)));
+        assert!(cx.iters[2].snapshot.is_some());
+        assert_eq!(cx.set(table, two, LuaValue::nil()), LuaStatus::Ok);
+        assert_eq!(cx.iter_next(pair).unwrap(), None);
+        assert!(cx.iters[2].snapshot.is_none());
+        assert_eq!(cx.set(table, two, two), LuaStatus::Ok);
+        for iter in [empty, single, pair] {
+            assert_eq!(cx.iter_next(iter).unwrap(), None);
+            assert_eq!(cx.iter_next(iter).unwrap(), None);
+        }
     }
 
     #[test]

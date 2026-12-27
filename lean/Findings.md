@@ -1,5 +1,9 @@
 # Engine verification findings
 
+## Fixed — completed native iterators retained Lua tables
+
+[Table walks](../crates-engine/runvil-lua/src/prelude/native.rs) pinned the data and key snapshot after exhaustion. After 100 completed walks of 1,000 integers, a release probe measured 908,928 additional Lua bytes after GC before the change and no growth afterward. [IteratorSnapshot](Runvil/crates-engine/runvil-lua/src/prelude/native/IteratorSnapshot.lean) checks reference release. A fixed-size token entry remains for repeated end checks.
+
 ## Fixed — nested reasoning tags exposed hidden summary text
 
 [Summary filtering](../crates-engine/runvil-lua/src/compactors/prompt.rs) stopped at the first closing tag, exposing the rest of an outer block. The [scan proof](Runvil/crates-engine/runvil-lua/src/compactors/Sanitize.lean) tracks both tag depths and permits emission only outside both blocks. Unclosed blocks hide the remaining text.
