@@ -262,6 +262,7 @@ import Runvil.«crates-engine».«runvil-markdown».src.path.Index
 import Runvil.«crates-engine».«runvil-engine-types».src.metrics.ToolDecode
 import Runvil.«crates-engine».«runvil-lua».src.compactors.Estimate
 import Runvil.«crates-engine».«runvil-lua».src.projection.Turns
+import Runvil.«crates-engine».«runvil-runtime».src.execute.scheduler.admission.SpawnAdmission
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
@@ -270,6 +271,9 @@ open Runvil Runvil.Table Runvil.Extracted
 -- Check the transitive dependencies of each guarantee, including imported proofs.
 run_cmd do
   let claims : List Lean.Name := [
+      ``Admission.SpawnAdmission.agrees, ``Admission.SpawnAdmission.admission,
+      ``Admission.SpawnAdmission.guaranteed, ``Admission.SpawnAdmission.blocked,
+      ``Admission.SpawnAdmission.service,
       ``Runvil.TurnGroups.boundary, ``Runvil.TurnGroups.barrier,
       ``Runvil.TurnGroups.partition,
       ``Runvil.Estimate.authored, ``Runvil.Estimate.equal_totals,
